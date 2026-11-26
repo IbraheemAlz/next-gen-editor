@@ -5380,6 +5380,21 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #356 — a table formatted by a banded "Grid Table 4"
+        table style (shaded bold header row, banded rows, a bold first
+        column, `<w:tblLook>` in both spellings; the e2e
+        `table-style-conditional.spec.ts` opens it). Zero-edit drift 0:
+        the inherited conditional formatting is never written. */
+        PrebuiltFixture {
+            name: "banded_table_style.docx",
+            bytes: format_docx::test_fixtures::banded_table_style_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::BANDED_TABLE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */
         PrebuiltFixture {

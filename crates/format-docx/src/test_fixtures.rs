@@ -1529,3 +1529,8 @@ pub use cell_decor::*;
 #[path = "test_fixtures_default_style.rs"]
 mod default_style;
 pub use default_style::*;
+
+/* Issue #356 — a table formatted by a banded table style. */
+#[path = "test_fixtures_table_style.rs"]
+mod table_style;
+pub use table_style::*;

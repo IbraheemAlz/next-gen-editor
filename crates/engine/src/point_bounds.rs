@@ -327,6 +327,18 @@ pub fn first_point_field_beyond_bound(doc: &DocumentTree) -> Option<String> {
             return Some(format!("style {id}: {why}"));
         }
     }
+    /* Issue #356 - every table-style part's paragraph properties. */
+    let mut table_ids: Vec<&String> = doc.table_styles.keys().collect();
+    table_ids.sort();
+    for id in table_ids {
+        if let Some(why) = doc.table_styles[id]
+            .parts
+            .values()
+            .find_map(|p| scan_props(&p.para))
+        {
+            return Some(format!("table style {id}: {why}"));
+        }
+    }
     if let Some(why) = scan_blocks(doc.blocks.iter(), 0) {
         return Some(why);
     }

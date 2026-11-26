@@ -317,8 +317,12 @@ pub(crate) fn table_content_key(
     layout-inert — a key blind to a layout input would serve stale boxes
     that the verified-hit check (structural, not a re-layout) can miss.
     Layout-inert today: the preferred widths (`tblW` / `tcW` — autofit
-    measures content), the table style id, the verbatim grab bags and
-    source markup, and the writer's dirty flag. */
+    measures content), the verbatim grab bags and source markup, and the
+    writer's dirty flag. Issue #356 — the table-style resolver
+    (`engine::resolve_table_format`) reads the style id (hashed as the
+    folded style it names, below), `<w:tblLook>`, the band sizes and the
+    row / cell structure, header flags and own borders / shading hashed
+    here; its output is a pure function of those. */
     let engine::Table {
         grid,
         props,
@@ -334,11 +338,24 @@ pub(crate) fn table_content_key(
         indent_twips,
         borders,
         cell_margins,
-        table_style_id: _,
+        table_style_id,
         layout,
         bidi_visual,
         grab_bag: _,
+        look,
+        row_band_size,
+        col_band_size,
     } = props;
+    /* Issue #356 — the style the id resolves to (folded `basedOn`
+    chain, the default table style when it names none): a change to the
+    style table must never serve a box laid out under the old one. */
+    hash_debug(
+        &engine::fold_table_style(tl.sctx.table_styles, table_style_id.as_deref()),
+        &mut h,
+    );
+    look.hash(&mut h);
+    row_band_size.hash(&mut h);
+    col_band_size.hash(&mut h);
     grid.hash(&mut h);
     matches!(layout, engine::TableLayout::Fixed).hash(&mut h);
     hash_debug(cell_margins, &mut h);
@@ -515,7 +532,14 @@ pub(crate) fn layout_table_box_persistent(
     let (content, capped) = table_content_key(tl, table, depth);
     let key = box_key(content, available_width_px, depth);
     if let Some(hit) = tl.cache.tables.boxes.get(&key) {
-        if cached_table_tree_is_consistent(&hit.table, table, available_width_px, depth, tl.scale) {
+        if cached_table_tree_is_consistent(
+            &hit.table,
+            table,
+            available_width_px,
+            depth,
+            tl.scale,
+            tl.sctx,
+        ) {
             #[cfg(test)]
             TABLE_CACHE_HITS.with(|n| n.set(n.get() + 1));
             let (laid, notes) = (hit.table.clone(), hit.notes.clone());
@@ -588,10 +612,15 @@ pub(crate) fn cached_table_tree_is_consistent(
     available_width_px: f32,
     depth: u32,
     scale: f32,
+    sctx: StyleContext,
 ) -> bool {
     if !cached_table_is_consistent(cached, table) {
         return false;
     }
+    /* Issue #356 — the cells' paragraphs were laid out (and stamped)
+    with their table-style layer: checked against the same view. */
+    let styled = (!sctx.table_styles.is_empty())
+        .then(|| engine::resolve_table_layers(table, sctx.table_styles));
     let want_columns = match table.props.layout {
         engine::TableLayout::Autofit => autofit_column_count(table, table.grid.len()),
         engine::TableLayout::Fixed => table.grid.len(),
@@ -602,7 +631,7 @@ pub(crate) fn cached_table_tree_is_consistent(
     {
         return false;
     }
-    for (row_box, row) in cached.rows.iter().zip(&table.rows) {
+    for (ri, (row_box, row)) in cached.rows.iter().zip(&table.rows).enumerate() {
         let exact =
             matches!(row.props.height, Some(engine::RowHeight::Exact { twips }) if twips > 0);
         let cant_split = row.props.cant_split
@@ -613,7 +642,7 @@ pub(crate) fn cached_table_tree_is_consistent(
         {
             return false;
         }
-        for (cell_box, cell) in row_box.cells.iter().zip(&row.cells) {
+        for (ci, (cell_box, cell)) in row_box.cells.iter().zip(&row.cells).enumerate() {
             let eff = engine::CellMargins::resolve_edges(
                 cell.props.cell_margins.as_ref(),
                 &table.props.cell_margins,
@@ -638,12 +667,15 @@ pub(crate) fn cached_table_tree_is_consistent(
             /* The width the layout offered the cell's blocks — the same
             arithmetic, in the same order, as `layout_table_box_uncached`. */
             let content_width = (cell_box.size.width - pad_left - pad_right).max(0.0);
+            let layer = styled.as_ref().and_then(|f| f.layer(ri, ci));
             if !cell_content_is_consistent(
                 &cell_box.content,
                 &cell.blocks,
                 content_width,
                 depth + 1,
                 scale,
+                sctx,
+                layer,
             ) {
                 return false;
             }
@@ -658,33 +690,51 @@ pub(crate) fn cached_table_tree_is_consistent(
 /// ([`cached_paragraph_is_consistent`] at the width the layout gave it),
 /// a table past the cap as one box per flattened paragraph, a nested
 /// table as a recursively consistent table box — and nothing else.
+/// Issue #356 — a paragraph is checked as `layout_cell_blocks` laid it
+/// out: under the cell's table-style `layer` (none for the paragraphs a
+/// table past the cap flattens to).
+#[allow(clippy::too_many_arguments)]
 fn cell_content_is_consistent(
     content: &[LayoutBlock],
     blocks: &[engine::Block],
     content_width: f32,
     depth: u32,
     scale: f32,
+    sctx: StyleContext,
+    layer: Option<&engine::TableCellLayer>,
 ) -> bool {
     let paragraph_width = content_width.max(1.0);
     let mut boxes = content.iter();
-    let paragraph_ok = |p: &engine::Paragraph, b: Option<&LayoutBlock>| matches!(b, Some(LayoutBlock::Paragraph(pb)) if cached_paragraph_is_consistent(pb, p, paragraph_width) && paragraph_decor::decor_matches(pb, p));
+    let paragraph_ok = |p: &engine::Paragraph,
+                        layer: Option<&engine::TableCellLayer>,
+                        b: Option<&LayoutBlock>| {
+        let p = sctx.in_cell(layer).cell_paragraph(p);
+        matches!(b, Some(LayoutBlock::Paragraph(pb)) if cached_paragraph_is_consistent(pb, &p, paragraph_width) && paragraph_decor::decor_matches(pb, &p))
+    };
     for block in blocks {
         match block {
             engine::Block::Paragraph(p) => {
-                if !paragraph_ok(p, boxes.next()) {
+                if !paragraph_ok(p, layer, boxes.next()) {
                     return false;
                 }
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 for p in flatten_table_paragraphs(t) {
-                    if !paragraph_ok(p, boxes.next()) {
+                    if !paragraph_ok(p, None, boxes.next()) {
                         return false;
                     }
                 }
             }
             engine::Block::Table(t) => match boxes.next() {
                 Some(LayoutBlock::Table(tb))
-                    if cached_table_tree_is_consistent(tb, t, content_width, depth, scale) => {}
+                    if cached_table_tree_is_consistent(
+                        tb,
+                        t,
+                        content_width,
+                        depth,
+                        scale,
+                        sctx,
+                    ) => {}
                 _ => return false,
             },
         }

@@ -1,0 +1,941 @@
+//! Issue #356 — table styles and their conditional formatting
+//! (ECMA-376 §17.7.6).
+//!
+//! A `<w:style w:type="table">` carries whole-table formatting (its own
+//! `<w:pPr>` / `<w:rPr>` / `<w:tblPr>` / `<w:tcPr>`) and up to twelve
+//! conditional parts (`<w:tblStylePr w:type="firstRow">`, `band1Horz`,
+//! the corner cells, …), each with paragraph, run and cell formatting.
+//! The reader mirrors them into [`TableStyle`]s
+//! ([`crate::DocumentTree::table_styles`]); a table names one through
+//! `<w:tblStyle>` and turns its conditions on through `<w:tblLook>`
+//! ([`TableLook`]).
+//!
+//! [`resolve_table_format`] is the ONE resolver every consumer reads: per
+//! cell the regions it belongs to ([`RegionSet`]), its shading and its
+//! four borders, and the paragraph / run layer its paragraphs inherit
+//! ([`TableCellLayer`], folded into the paragraph and run cascades by
+//! [`crate::StyleCascade::in_table_cell`]). Precedence, lowest first
+//! (§17.7.6): the whole table, the column bands, the row bands, the first
+//! / last column, the first / last row, the four corner cells; the cell's
+//! own `<w:tcPr>` (shading, `<w:tcBorders>`) and the paragraphs' / runs'
+//! direct formatting sit on top.
+//!
+//! Nothing here is ever written: the model keeps only what the source
+//! said, so inherited conditional formatting is never materialised and
+//! the writer stays byte-neutral (`styles.xml` rides the source package
+//! verbatim, `<w:tblLook>` the table's grab bag).
+//!
+//! Word-compat rules (clean-room behaviour notes, `plans/cleanroom/
+//! PRD_ONLYOFFICE.md` "Conditional bands"; Microsoft's [MS-OI29500]
+//! notes on §17.7.6.5 / §17.4.56):
+//! - `<w:cnfStyle>` on a paragraph, row or cell is transported but never
+//!   consumed: the conditions are recomputed from the live position, so a
+//!   row inserted, deleted or moved by the editor is formatted for where
+//!   it now sits.
+//! - Band membership is the floor division of the position by the band
+//!   size; row-band counting starts after the header row(s) only when the
+//!   first-row flag is on, the column shift only when the first-column
+//!   flag is on AND the style defines a non-empty first-column part.
+//! - A band size absent from the whole `basedOn` chain (and the table's
+//!   own `<w:tblPr>`) is zero: Word reads it so (ECMA-376 says one), and
+//!   zero turns the bands off.
+//! - First-row formatting extends over the leading rows flagged
+//!   `<w:tblHeader>` (repeated header rows).
+//! - Borders: the table's `<w:tblBorders>` (the style's, then the
+//!   table's own, per edge) give every cell its perimeter / inside edges
+//!   at the lowest level; a region's `<w:tcBorders>` maps its outer edges
+//!   to the cells on the region's boundary and `insideH` / `insideV` to
+//!   the edges between its cells; the cell's own `<w:tcBorders>` wins. On
+//!   an edge two cells share, an explicitly set CELL border (a region's or
+//!   the cell's own) beats a TABLE border; anything else keeps the paint
+//!   order rule (`render::scene`: a later cell's top / left over the
+//!   earlier cell's bottom / right). The table perimeter is folded into
+//!   the cells, so the paint pass needs no separate outer border.
+
+use crate::{
+    BlockPath, BorderStroke, BorderStyle, CellBorders, DocumentTree, MAX_STYLE_CHAIN,
+    ParaProperties, PathStep, SpanStyle, Table, VMergeRole, merged_borders,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// One `<w:tblStylePr w:type>` region (ST_TblStyleOverrideType). The
+/// discriminants ARE the precedence order (lowest first, §17.7.6).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TableRegion {
+    /// The style-level formatting and `w:type="wholeTable"`.
+    WholeTable = 0,
+    Band1Vert = 1,
+    Band2Vert = 2,
+    Band1Horz = 3,
+    Band2Horz = 4,
+    FirstCol = 5,
+    LastCol = 6,
+    FirstRow = 7,
+    LastRow = 8,
+    NeCell = 9,
+    NwCell = 10,
+    SeCell = 11,
+    SwCell = 12,
+}
+
+impl TableRegion {
+    /// Every region, lowest precedence first.
+    pub const PRECEDENCE: [TableRegion; 13] = [
+        TableRegion::WholeTable,
+        TableRegion::Band1Vert,
+        TableRegion::Band2Vert,
+        TableRegion::Band1Horz,
+        TableRegion::Band2Horz,
+        TableRegion::FirstCol,
+        TableRegion::LastCol,
+        TableRegion::FirstRow,
+        TableRegion::LastRow,
+        TableRegion::NeCell,
+        TableRegion::NwCell,
+        TableRegion::SeCell,
+        TableRegion::SwCell,
+    ];
+
+    /// The region a `<w:tblStylePr w:type>` names; `None` for a value
+    /// outside ST_TblStyleOverrideType.
+    pub fn from_ooxml(v: &str) -> Option<Self> {
+        Some(match v.trim() {
+            "wholeTable" => Self::WholeTable,
+            "band1Vert" => Self::Band1Vert,
+            "band2Vert" => Self::Band2Vert,
+            "band1Horz" => Self::Band1Horz,
+            "band2Horz" => Self::Band2Horz,
+            "firstCol" => Self::FirstCol,
+            "lastCol" => Self::LastCol,
+            "firstRow" => Self::FirstRow,
+            "lastRow" => Self::LastRow,
+            "neCell" => Self::NeCell,
+            "nwCell" => Self::NwCell,
+            "seCell" => Self::SeCell,
+            "swCell" => Self::SwCell,
+            _ => return None,
+        })
+    }
+
+    const fn bit(self) -> u16 {
+        1 << (self as u16)
+    }
+}
+
+/// The regions one cell belongs to (the whole table always).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct RegionSet(u16);
+
+impl RegionSet {
+    pub fn contains(self, region: TableRegion) -> bool {
+        self.0 & region.bit() != 0
+    }
+
+    fn insert(&mut self, region: TableRegion) {
+        self.0 |= region.bit();
+    }
+
+    /// The member regions, lowest precedence first.
+    pub fn iter(self) -> impl Iterator<Item = TableRegion> {
+        TableRegion::PRECEDENCE
+            .into_iter()
+            .filter(move |r| self.contains(*r))
+    }
+}
+
+/// `<w:tblLook>` (§17.4.56): which conditional parts of the table's
+/// style apply. Read from either form — the `w:val` hex bitmask and the
+/// ISO 29500 attributes (an attribute wins over the mask). Read-only: the
+/// element rides the table's grab bag verbatim (the `<w:widowControl>` /
+/// `<w:outlineLvl>` pattern), so the writer never spells it from here.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[serde(default)]
+pub struct TableLook {
+    pub first_row: bool,
+    pub last_row: bool,
+    pub first_column: bool,
+    pub last_column: bool,
+    pub no_h_band: bool,
+    pub no_v_band: bool,
+}
+
+impl TableLook {
+    /// The legacy `w:val` mask bits (§17.4.56 / [MS-OI29500]).
+    pub const FIRST_ROW: u16 = 0x0020;
+    pub const LAST_ROW: u16 = 0x0040;
+    pub const FIRST_COLUMN: u16 = 0x0080;
+    pub const LAST_COLUMN: u16 = 0x0100;
+    pub const NO_H_BAND: u16 = 0x0200;
+    pub const NO_V_BAND: u16 = 0x0400;
+
+    /// The flags a `w:val` mask spells.
+    pub fn from_bits(bits: u16) -> Self {
+        Self {
+            first_row: bits & Self::FIRST_ROW != 0,
+            last_row: bits & Self::LAST_ROW != 0,
+            first_column: bits & Self::FIRST_COLUMN != 0,
+            last_column: bits & Self::LAST_COLUMN != 0,
+            no_h_band: bits & Self::NO_H_BAND != 0,
+            no_v_band: bits & Self::NO_V_BAND != 0,
+        }
+    }
+}
+
+/// What one region of a table style gives the cells in it: their
+/// paragraphs' `<w:pPr>`, their runs' `<w:rPr>`, and the `<w:tcPr>`
+/// shading fill and `<w:tcBorders>` (the region's outer edges plus
+/// `insideH` / `insideV` between its cells).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct TableStylePart {
+    pub para: ParaProperties,
+    pub run: SpanStyle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shading: Option<[u8; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub borders: Option<CellBorders>,
+}
+
+impl TableStylePart {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Fold `parts`, lowest precedence first: the paragraph half through
+    /// the ONE direction-aware paragraph cascade, the run half through
+    /// `SpanStyle::merged_with`, the shading last-set-wins, the borders
+    /// per edge.
+    pub fn fold<'p>(parts: impl IntoIterator<Item = &'p TableStylePart>) -> TableStylePart {
+        let parts: Vec<&TableStylePart> = parts.into_iter().collect();
+        let mut out = TableStylePart {
+            para: ParaProperties::cascade(parts.iter().map(|p| &p.para)),
+            ..TableStylePart::default()
+        };
+        for p in &parts {
+            out.run = out.run.merged_with(p.run.clone());
+            out.shading = p.shading.or(out.shading);
+            out.borders = merged_borders(out.borders.take(), p.borders.clone());
+        }
+        out
+    }
+}
+
+/// Issue #356 — one `<w:style w:type="table">` as the reader mirrors it.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct TableStyle {
+    pub id: String,
+    /// `<w:basedOn w:val>` — the parent TABLE style.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<String>,
+    /// `w:default="1"`: the style of every table naming none, or one the
+    /// document does not define (§17.7.4.17, the last claimant).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
+    /// The style-level `<w:tblPr><w:tblBorders>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_borders: Option<CellBorders>,
+    /// `<w:tblStyleRowBandSize>` / `<w:tblStyleColBandSize>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_band_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub col_band_size: Option<u32>,
+    /// Region → formatting. [`TableRegion::WholeTable`] holds the
+    /// style-level `<w:pPr>` / `<w:rPr>` / `<w:tcPr>` with
+    /// `<w:tblStylePr w:type="wholeTable">` on top.
+    pub parts: BTreeMap<TableRegion, TableStylePart>,
+}
+
+impl TableStyle {
+    /// Every border set the style holds (the bounds repair / scans).
+    pub fn borders_mut(&mut self) -> impl Iterator<Item = &mut Option<CellBorders>> {
+        std::iter::once(&mut self.table_borders).chain(self.parts.values_mut().map(|p| &mut p.borders))
+    }
+}
+
+/// A table style with its `basedOn` chain folded (root first, leaf last).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoldedTableStyle {
+    pub table_borders: Option<CellBorders>,
+    pub row_band_size: Option<u32>,
+    pub col_band_size: Option<u32>,
+    pub parts: BTreeMap<TableRegion, TableStylePart>,
+}
+
+/// The style a table whose `<w:tblStyle>` is `style_id` is formatted
+/// with: that style when the document defines it, else the default table
+/// style (the smallest id among several claimants, so map order never
+/// decides). `None` when neither exists.
+pub fn applied_table_style<'s>(
+    styles: &'s HashMap<String, TableStyle>,
+    style_id: Option<&str>,
+) -> Option<&'s TableStyle> {
+    style_id.and_then(|id| styles.get(id)).or_else(|| {
+        styles
+            .values()
+            .filter(|s| s.is_default)
+            .min_by(|a, b| a.id.cmp(&b.id))
+    })
+}
+
+/// [`applied_table_style`] with its `basedOn` chain folded, cycle-safe
+/// and depth-capped at [`MAX_STYLE_CHAIN`] (a dangling parent ends it).
+pub fn fold_table_style(
+    styles: &HashMap<String, TableStyle>,
+    style_id: Option<&str>,
+) -> Option<FoldedTableStyle> {
+    let mut chain: Vec<&TableStyle> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut current = applied_table_style(styles, style_id);
+    while let Some(style) = current {
+        if chain.len() >= MAX_STYLE_CHAIN || !seen.insert(style.id.as_str()) {
+            break;
+        }
+        chain.push(style);
+        current = style.based_on.as_deref().and_then(|id| styles.get(id));
+    }
+    if chain.is_empty() {
+        return None;
+    }
+    chain.reverse();
+    let mut out = FoldedTableStyle::default();
+    for style in &chain {
+        out.table_borders = merged_borders(out.table_borders.take(), style.table_borders.clone());
+        out.row_band_size = style.row_band_size.or(out.row_band_size);
+        out.col_band_size = style.col_band_size.or(out.col_band_size);
+    }
+    for region in TableRegion::PRECEDENCE {
+        let levels: Vec<&TableStylePart> =
+            chain.iter().filter_map(|s| s.parts.get(&region)).collect();
+        if levels.is_empty() {
+            continue;
+        }
+        let part = TableStylePart::fold(levels);
+        if !part.is_empty() {
+            out.parts.insert(region, part);
+        }
+    }
+    Some(out)
+}
+
+/// What a table style gives one cell's paragraphs: the `<w:pPr>` and
+/// `<w:rPr>` of every region the cell is in, folded by precedence. It
+/// sits between the document defaults and the paragraph style chain
+/// (§17.7.2) — [`crate::StyleCascade::in_table_cell`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TableCellLayer {
+    pub para: ParaProperties,
+    pub run: SpanStyle,
+}
+
+impl TableCellLayer {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The resolved table-style formatting of one cell.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CellFormat {
+    pub regions: RegionSet,
+    /// The shading the cell paints: its own `<w:shd>` fill, else its
+    /// regions'.
+    pub shading: Option<[u8; 4]>,
+    /// The four edges the cell paints (logical: `left` = start), table
+    /// perimeter included; `inside_h` / `inside_v` are always `None`.
+    pub borders: CellBorders,
+    layer: usize,
+}
+
+/// Issue #356 — [`resolve_table_format`]'s answer: one [`CellFormat`]
+/// per model cell (`rows[r][c]`, vertical-merge continuations included —
+/// they paint nothing, their Restart cell owns the region).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TableFormat {
+    pub rows: Vec<Vec<CellFormat>>,
+    layers: Vec<TableCellLayer>,
+}
+
+impl TableFormat {
+    pub fn cell(&self, row: usize, cell: usize) -> Option<&CellFormat> {
+        self.rows.get(row)?.get(cell)
+    }
+
+    /// The paragraph / run layer of cell `(row, cell)`; `None` when the
+    /// table's style gives that cell's paragraphs nothing.
+    pub fn layer(&self, row: usize, cell: usize) -> Option<&TableCellLayer> {
+        let at = self.cell(row, cell)?.layer;
+        self.layers.get(at).filter(|l| !l.is_empty())
+    }
+}
+
+impl DocumentTree {
+    /// Issue #356 — the table-style formatting of `table` under this
+    /// document's table styles ([`resolve_table_format`]).
+    pub fn table_format(&self, table: &Table) -> TableFormat {
+        resolve_table_format(table, &self.table_styles)
+    }
+
+    /// Issue #356 — the table-style layer of the paragraph at `path`: that
+    /// of the INNERMOST table cell holding it (a nested table has its own
+    /// style; the enclosing cell's layer does not reach into it). `None`
+    /// outside any table or when the cell's style gives it nothing.
+    pub fn table_layer_at(&self, path: &BlockPath) -> Option<TableCellLayer> {
+        let at = path
+            .steps
+            .iter()
+            .rposition(|s| matches!(s, PathStep::Cell { .. }))?;
+        let PathStep::Cell { row, col } = path.steps[at] else {
+            return None;
+        };
+        let table = self.table_at_path(&BlockPath {
+            steps: path.steps[..at].to_vec(),
+        })?;
+        resolve_cell_layer(table, row as usize, col as usize, &self.table_styles)
+    }
+
+    /// Issue #356 — the run cascade base of the paragraph at `path` named
+    /// `style_id`: [`Self::resolve_style_run_cascade`] with the
+    /// table-style layer of its cell ([`Self::table_layer_at`]) — what the
+    /// renderer folds every span over (the caret / toolbar read-back).
+    pub fn run_cascade_at(&self, path: &BlockPath, style_id: Option<&str>) -> SpanStyle {
+        let layer = self.table_layer_at(path);
+        self.style_cascade()
+            .in_table_cell(layer.as_ref())
+            .run(&self.style_run_defaults, style_id)
+    }
+}
+
+/// Where a cell sits in the table grid.
+#[derive(Debug, Clone, Copy)]
+struct CellPos {
+    /// First and last row it covers (a vertical merge spans several).
+    row: usize,
+    last_row: usize,
+    /// First grid column and the grid columns it spans.
+    col: usize,
+    span: usize,
+}
+
+impl CellPos {
+    fn last_col(&self) -> usize {
+        self.col + self.span - 1
+    }
+}
+
+/// The geometry the region tests read.
+struct Grid {
+    rows: usize,
+    cols: usize,
+    /// The leading rows formatted as the first row (0 when the flag is off).
+    header_rows: usize,
+    row_band: usize,
+    col_band: usize,
+    /// First grid column the column bands count from.
+    col_band_from: usize,
+}
+
+/// What every query about one table's style reads, built once per table:
+/// the folded style, the `<w:tblLook>` switches and the grid geometry.
+struct TableStyleScope {
+    style: Option<FoldedTableStyle>,
+    look: TableLook,
+    grid: Grid,
+}
+
+impl TableStyleScope {
+    fn new(table: &Table, styles: &HashMap<String, TableStyle>) -> Self {
+        let style = fold_table_style(styles, table.props.table_style_id.as_deref());
+        let look = table.props.look.unwrap_or_default();
+        let nrows = table.rows.len();
+        let span_cols = table
+            .rows
+            .iter()
+            .map(|r| {
+                r.cells
+                    .iter()
+                    .map(|c| usize::from(c.props.grid_span.max(1)))
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0);
+        let header_rows = if look.first_row && nrows > 0 {
+            let flagged = table.rows.iter().take_while(|r| r.props.header).count();
+            flagged.max(1)
+        } else {
+            0
+        };
+        let band = |direct: Option<u32>, styled: Option<u32>| {
+            direct.or(styled).map_or(0, |n| n.min(1000) as usize)
+        };
+        let (styled_row_band, styled_col_band) = style
+            .as_ref()
+            .map_or((None, None), |s| (s.row_band_size, s.col_band_size));
+        let first_col_defined = style
+            .as_ref()
+            .is_some_and(|s| s.parts.contains_key(&TableRegion::FirstCol));
+        let grid = Grid {
+            rows: nrows,
+            cols: table.grid.len().max(span_cols),
+            header_rows,
+            row_band: band(table.props.row_band_size, styled_row_band),
+            col_band: band(table.props.col_band_size, styled_col_band),
+            col_band_from: usize::from(look.first_column && first_col_defined),
+        };
+        Self { style, look, grid }
+    }
+
+    fn parts(&self) -> Option<&BTreeMap<TableRegion, TableStylePart>> {
+        self.style.as_ref().map(|s| &s.parts)
+    }
+
+    /// The paragraph / run layer of a cell in `regions`.
+    fn layer(&self, regions: RegionSet) -> TableCellLayer {
+        let Some(parts) = self.parts() else {
+            return TableCellLayer::default();
+        };
+        let folded = TableStylePart::fold(regions.iter().filter_map(|r| parts.get(&r)));
+        TableCellLayer {
+            para: folded.para,
+            run: folded.run,
+        }
+    }
+}
+
+/// The grid column each cell of `row` starts at.
+fn cell_starts(row: &crate::TableRow) -> Vec<usize> {
+    let mut at = 0;
+    row.cells
+        .iter()
+        .map(|c| {
+            let col = at;
+            at += usize::from(c.props.grid_span.max(1));
+            col
+        })
+        .collect()
+}
+
+/// Issue #356 — the paragraph / run layer of ONE cell, `table.rows[row]
+/// .cells[cell]`, by the same rules as [`resolve_table_format`] without
+/// resolving the rest of the table (the caret / toolbar read-back).
+/// `None` when the cell does not exist or its style gives it nothing.
+pub fn resolve_cell_layer(
+    table: &Table,
+    row: usize,
+    cell: usize,
+    styles: &HashMap<String, TableStyle>,
+) -> Option<TableCellLayer> {
+    let model = table.rows.get(row)?;
+    let c = model.cells.get(cell)?;
+    let scope = TableStyleScope::new(table, styles);
+    scope.style.as_ref()?;
+    let pos = CellPos {
+        row,
+        last_row: row,
+        col: *cell_starts(model).get(cell)?,
+        span: usize::from(c.props.grid_span.max(1)),
+    };
+    let layer = scope.layer(cell_regions(&scope.grid, &scope.look, pos));
+    (!layer.is_empty()).then_some(layer)
+}
+
+/// Issue #356 — [`resolve_table_format`] without its paint half (every
+/// cell's `shading` / `borders` left empty): the regions and the
+/// paragraph / run layer of each cell, for the consumers that read only
+/// the text formatting (the autofit measure, the cached-layout check,
+/// the accessibility mirror). Same rules, same layers.
+pub fn resolve_table_layers(table: &Table, styles: &HashMap<String, TableStyle>) -> TableFormat {
+    let scope = TableStyleScope::new(table, styles);
+    let mut layers: Vec<TableCellLayer> = Vec::new();
+    let mut layer_of: HashMap<RegionSet, usize> = HashMap::new();
+    let mut rows: Vec<Vec<CellFormat>> = Vec::with_capacity(table.rows.len());
+    for (ri, row) in table.rows.iter().enumerate() {
+        let mut out = Vec::with_capacity(row.cells.len());
+        for (cell, col) in row.cells.iter().zip(cell_starts(row)) {
+            let pos = CellPos {
+                row: ri,
+                last_row: ri,
+                col,
+                span: usize::from(cell.props.grid_span.max(1)),
+            };
+            let regions = cell_regions(&scope.grid, &scope.look, pos);
+            let layer = *layer_of.entry(regions).or_insert_with(|| {
+                layers.push(scope.layer(regions));
+                layers.len() - 1
+            });
+            out.push(CellFormat {
+                regions,
+                layer,
+                ..CellFormat::default()
+            });
+        }
+        rows.push(out);
+    }
+    TableFormat { rows, layers }
+}
+
+/// Issue #356 — the ONE table-style resolver: `table` under `styles`.
+///
+/// A table that names no style takes the default table style (when the
+/// document has one); without any style the cells still get their
+/// borders folded from the table's own `<w:tblBorders>`.
+pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>) -> TableFormat {
+    let scope = TableStyleScope::new(table, styles);
+    let (grid, look) = (&scope.grid, &scope.look);
+    let nrows = table.rows.len();
+    let ncols = grid.cols;
+
+    /* Each cell's position: grid column by the running span sum, the
+    rows a vertical-merge Restart covers by the Continue cells below it
+    at the same grid column. */
+    let starts: Vec<Vec<usize>> = table.rows.iter().map(cell_starts).collect();
+    let continues_at = |row: usize, col: usize| {
+        table.rows.get(row).is_some_and(|r| {
+            r.cells
+                .iter()
+                .zip(&starts[row])
+                .any(|(c, &s)| s == col && c.props.v_merge == VMergeRole::Continue)
+        })
+    };
+    let mut positions: Vec<Vec<CellPos>> = Vec::with_capacity(nrows);
+    for (ri, row) in table.rows.iter().enumerate() {
+        let mut out = Vec::with_capacity(row.cells.len());
+        for (ci, cell) in row.cells.iter().enumerate() {
+            let col = starts[ri][ci];
+            let mut last_row = ri;
+            if cell.props.v_merge == VMergeRole::Restart {
+                while continues_at(last_row + 1, col) {
+                    last_row += 1;
+                }
+            }
+            out.push(CellPos {
+                row: ri,
+                last_row,
+                col,
+                span: usize::from(cell.props.grid_span.max(1)),
+            });
+        }
+        positions.push(out);
+    }
+
+    let table_borders = merged_borders(
+        scope.style.as_ref().and_then(|s| s.table_borders.clone()),
+        table.props.borders.clone(),
+    )
+    .unwrap_or_default();
+    let empty = BTreeMap::new();
+    let parts = scope.parts().unwrap_or(&empty);
+
+    let mut layers: Vec<TableCellLayer> = Vec::new();
+    let mut layer_of: HashMap<RegionSet, usize> = HashMap::new();
+    let mut rows: Vec<Vec<CellFormat>> = Vec::with_capacity(nrows);
+    let mut edges: Vec<Vec<[Edge; 4]>> = Vec::with_capacity(nrows);
+    for (ri, row) in table.rows.iter().enumerate() {
+        let mut out = Vec::with_capacity(row.cells.len());
+        let mut row_edges = Vec::with_capacity(row.cells.len());
+        for (ci, cell) in row.cells.iter().enumerate() {
+            let pos = positions[ri][ci];
+            let regions = cell_regions(grid, look, pos);
+            let layer = *layer_of.entry(regions).or_insert_with(|| {
+                layers.push(scope.layer(regions));
+                layers.len() - 1
+            });
+            let shading = cell.props.shading.or_else(|| {
+                regions
+                    .iter()
+                    .filter_map(|r| parts.get(&r).and_then(|p| p.shading))
+                    .last()
+            });
+            row_edges.push(cell_edges(
+                grid,
+                pos,
+                regions,
+                parts,
+                &table_borders,
+                cell.props.borders.as_ref(),
+            ));
+            out.push(CellFormat {
+                regions,
+                shading,
+                borders: CellBorders::default(),
+                layer,
+            });
+        }
+        rows.push(out);
+        edges.push(row_edges);
+    }
+    let skip = |r: usize, c: usize| table.rows[r].cells[c].props.v_merge == VMergeRole::Continue;
+    cell_border_beats_table_border(&positions, &mut edges, &skip, ncols);
+    for (ri, row) in rows.iter_mut().enumerate() {
+        for (ci, format) in row.iter_mut().enumerate() {
+            let [top, left, bottom, right] = std::mem::take(&mut edges[ri][ci]);
+            format.borders = CellBorders {
+                top: top.stroke,
+                left: left.stroke,
+                bottom: bottom.stroke,
+                right: right.stroke,
+                inside_h: None,
+                inside_v: None,
+            };
+        }
+    }
+    TableFormat { rows, layers }
+}
+
+/// The conditions a cell at `pos` meets under `look`.
+fn cell_regions(grid: &Grid, look: &TableLook, pos: CellPos) -> RegionSet {
+    let mut set = RegionSet::default();
+    set.insert(TableRegion::WholeTable);
+    let first_row = pos.row < grid.header_rows;
+    let last_row = look.last_row && grid.rows > 1 && pos.row + 1 == grid.rows;
+    let first_col = look.first_column && pos.col == 0;
+    let last_col = look.last_column && grid.cols > 1 && pos.last_col() + 1 >= grid.cols;
+    if !look.no_v_band && grid.col_band > 0 && pos.col >= grid.col_band_from {
+        let band = (pos.col - grid.col_band_from) / grid.col_band;
+        set.insert(if band % 2 == 0 {
+            TableRegion::Band1Vert
+        } else {
+            TableRegion::Band2Vert
+        });
+    }
+    if !look.no_h_band && grid.row_band > 0 && !first_row {
+        let band = (pos.row - grid.header_rows) / grid.row_band;
+        set.insert(if band % 2 == 0 {
+            TableRegion::Band1Horz
+        } else {
+            TableRegion::Band2Horz
+        });
+    }
+    for (on, region) in [
+        (first_col, TableRegion::FirstCol),
+        (last_col, TableRegion::LastCol),
+        (first_row, TableRegion::FirstRow),
+        (last_row, TableRegion::LastRow),
+        (first_row && last_col, TableRegion::NeCell),
+        (first_row && first_col, TableRegion::NwCell),
+        (last_row && last_col, TableRegion::SeCell),
+        (last_row && first_col, TableRegion::SwCell),
+    ] {
+        if on {
+            set.insert(region);
+        }
+    }
+    set
+}
+
+/// Who set an edge: a table border (`<w:tblBorders>`) or a cell border
+/// (a region's or the cell's own `<w:tcBorders>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EdgeSource {
+    #[default]
+    Table,
+    Cell,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Edge {
+    stroke: Option<BorderStroke>,
+    source: EdgeSource,
+}
+
+impl Edge {
+    fn painted_cell_border(&self) -> bool {
+        self.source == EdgeSource::Cell
+            && self
+                .stroke
+                .as_ref()
+                .is_some_and(|s| s.style != BorderStyle::None)
+    }
+}
+
+/// The inclusive row / grid-column range of the region instance a cell
+/// at `pos` belongs to.
+fn region_extent(region: TableRegion, grid: &Grid, pos: CellPos) -> ((usize, usize), (usize, usize)) {
+    let all_rows = (0, grid.rows.saturating_sub(1));
+    let all_cols = (0, grid.cols.saturating_sub(1));
+    let band_of = |at: usize, from: usize, size: usize, max: usize| {
+        let size = size.max(1);
+        let lo = from + (at.saturating_sub(from) / size) * size;
+        (lo, (lo + size - 1).min(max))
+    };
+    match region {
+        TableRegion::WholeTable => (all_rows, all_cols),
+        TableRegion::FirstRow => ((0, grid.header_rows.saturating_sub(1)), all_cols),
+        TableRegion::LastRow => ((pos.row, pos.row), all_cols),
+        TableRegion::Band1Horz | TableRegion::Band2Horz => (
+            band_of(pos.row, grid.header_rows, grid.row_band, all_rows.1),
+            all_cols,
+        ),
+        TableRegion::FirstCol => (all_rows, (0, 0)),
+        TableRegion::LastCol => (all_rows, (pos.last_col(), pos.last_col())),
+        TableRegion::Band1Vert | TableRegion::Band2Vert => (
+            all_rows,
+            band_of(pos.col, grid.col_band_from, grid.col_band, all_cols.1),
+        ),
+        TableRegion::NeCell | TableRegion::NwCell | TableRegion::SeCell | TableRegion::SwCell => {
+            ((pos.row, pos.last_row), (pos.col, pos.last_col()))
+        }
+    }
+}
+
+/// A region's (or the table's) border set mapped onto the four edges of
+/// a cell at `pos` inside the extent `(rows, cols)`: an edge on the
+/// extent's boundary takes the matching outer edge, an edge inside it
+/// `insideH` / `insideV`.
+fn mapped_edges(
+    b: &CellBorders,
+    pos: CellPos,
+    (rows, cols): ((usize, usize), (usize, usize)),
+) -> [Option<BorderStroke>; 4] {
+    let top = if pos.row <= rows.0 { &b.top } else { &b.inside_h };
+    let bottom = if pos.last_row >= rows.1 {
+        &b.bottom
+    } else {
+        &b.inside_h
+    };
+    let left = if pos.col <= cols.0 { &b.left } else { &b.inside_v };
+    let right = if pos.last_col() >= cols.1 {
+        &b.right
+    } else {
+        &b.inside_v
+    };
+    [top.clone(), left.clone(), bottom.clone(), right.clone()]
+}
+
+/// The four edges (`[top, left, bottom, right]`) of one cell, lowest
+/// level first: the table borders, each region's `<w:tcBorders>` by
+/// precedence, the cell's own `<w:tcBorders>`.
+fn cell_edges(
+    grid: &Grid,
+    pos: CellPos,
+    regions: RegionSet,
+    parts: &BTreeMap<TableRegion, TableStylePart>,
+    table_borders: &CellBorders,
+    own: Option<&CellBorders>,
+) -> [Edge; 4] {
+    let whole = region_extent(TableRegion::WholeTable, grid, pos);
+    let mut edges: [Edge; 4] = mapped_edges(table_borders, pos, whole).map(|stroke| Edge {
+        stroke,
+        source: EdgeSource::Table,
+    });
+    let overlay = |strokes: [Option<BorderStroke>; 4], edges: &mut [Edge; 4]| {
+        for (edge, stroke) in edges.iter_mut().zip(strokes) {
+            if stroke.is_some() {
+                *edge = Edge {
+                    stroke,
+                    source: EdgeSource::Cell,
+                };
+            }
+        }
+    };
+    for region in regions.iter() {
+        if let Some(b) = parts.get(&region).and_then(|p| p.borders.as_ref()) {
+            overlay(mapped_edges(b, pos, region_extent(region, grid, pos)), &mut edges);
+        }
+    }
+    if let Some(b) = own {
+        overlay(
+            [b.top.clone(), b.left.clone(), b.bottom.clone(), b.right.clone()],
+            &mut edges,
+        );
+    }
+    edges
+}
+
+/// On an edge two cells share, an explicitly painted CELL border beats a
+/// TABLE border: the table-sourced side is cleared so only the cell
+/// border paints. Applied only when every cell across the edge agrees (a
+/// partial overlap keeps both and the paint order decides). Vertical-
+/// merge continuations own nothing and are skipped.
+fn cell_border_beats_table_border(
+    positions: &[Vec<CellPos>],
+    edges: &mut [Vec<[Edge; 4]>],
+    skip: &dyn Fn(usize, usize) -> bool,
+    ncols: usize,
+) {
+    const TOP: usize = 0;
+    const LEFT: usize = 1;
+    const BOTTOM: usize = 2;
+    const RIGHT: usize = 3;
+    let nrows = positions.len();
+    /* Owner of each grid slot: (row, cell index). */
+    let mut owner: Vec<Vec<Option<(usize, usize)>>> = vec![vec![None; ncols]; nrows];
+    for (ri, row) in positions.iter().enumerate() {
+        for (ci, pos) in row.iter().enumerate() {
+            if skip(ri, ci) {
+                continue;
+            }
+            for r in pos.row..=pos.last_row.min(nrows.saturating_sub(1)) {
+                for c in pos.col..(pos.col + pos.span).min(ncols) {
+                    owner[r][c] = Some((ri, ci));
+                }
+            }
+        }
+    }
+    let neighbours = |ri: usize, ci: usize, side: usize| -> Vec<(usize, usize)> {
+        let pos = positions[ri][ci];
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut push = |slot: Option<(usize, usize)>| {
+            if let Some(o) = slot
+                && !out.contains(&o)
+            {
+                out.push(o);
+            }
+        };
+        match side {
+            TOP if pos.row > 0 => {
+                for c in pos.col..(pos.col + pos.span).min(ncols) {
+                    push(owner[pos.row - 1][c]);
+                }
+            }
+            BOTTOM if pos.last_row + 1 < nrows => {
+                for c in pos.col..(pos.col + pos.span).min(ncols) {
+                    push(owner[pos.last_row + 1][c]);
+                }
+            }
+            LEFT if pos.col > 0 => {
+                for r in pos.row..=pos.last_row.min(nrows.saturating_sub(1)) {
+                    push(owner[r][pos.col - 1]);
+                }
+            }
+            RIGHT if pos.last_col() + 1 < ncols => {
+                for r in pos.row..=pos.last_row.min(nrows.saturating_sub(1)) {
+                    push(owner[r][pos.last_col() + 1]);
+                }
+            }
+            _ => {}
+        }
+        out
+    };
+    let opposite = |side: usize| match side {
+        TOP => BOTTOM,
+        BOTTOM => TOP,
+        LEFT => RIGHT,
+        _ => LEFT,
+    };
+    let mut cleared: Vec<(usize, usize, usize)> = Vec::new();
+    for (ri, row) in positions.iter().enumerate() {
+        for ci in 0..row.len() {
+            if skip(ri, ci) {
+                continue;
+            }
+            for side in [TOP, LEFT, BOTTOM, RIGHT] {
+                if edges[ri][ci][side].source != EdgeSource::Table {
+                    continue;
+                }
+                let across = neighbours(ri, ci, side);
+                if !across.is_empty()
+                    && across
+                        .iter()
+                        .all(|&(r, c)| edges[r][c][opposite(side)].painted_cell_border())
+                {
+                    cleared.push((ri, ci, side));
+                }
+            }
+        }
+    }
+    for (ri, ci, side) in cleared {
+        edges[ri][ci][side].stroke = None;
+    }
+}

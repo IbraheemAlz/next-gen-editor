@@ -208,6 +208,18 @@ impl DocumentTree {
             n += repair_para_props(&mut style.para);
             n += repair_span_style_sizes(&mut style.run);
         }
+        /* Issue #356 - table styles: every part's paragraph / run
+        properties and every border set (the `first_*_beyond_bound`
+        scans read the same). */
+        for style in self.table_styles.values_mut() {
+            for part in style.parts.values_mut() {
+                n += repair_para_props(&mut part.para);
+                n += repair_span_style_sizes(&mut part.run);
+            }
+            for borders in style.borders_mut() {
+                n += border_bounds::repair_cell_borders(borders);
+            }
+        }
         n
     }
 }

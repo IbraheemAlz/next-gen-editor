@@ -668,6 +668,17 @@ fn read_docx_scoped(
     /* Issue #487 — the `LineNumber` character style the line-number
     gutter paints with (character styles are not mirrored above). */
     document.line_number_style = resolver.builtin_character_style("LineNumber", "line number");
+    /* Issue #356 — table styles (whole-table + conditional formatting)
+    for the table-style resolver; read-only, the part rides the package
+    verbatim. The part's last `w:default="1"` table style formats every
+    table that names none. */
+    for (id, def) in &style_table.by_id {
+        if let Some(t) = def.table.as_deref() {
+            let mut style = t.clone();
+            style.is_default = style_table.default_table.as_deref() == Some(id.as_str());
+            document.table_styles.insert(id.clone(), style);
+        }
+    }
     for (id, def) in &style_table.by_id {
         if !matches!(def.kind, crate::parts::styles::StyleKind::Paragraph) {
             continue;

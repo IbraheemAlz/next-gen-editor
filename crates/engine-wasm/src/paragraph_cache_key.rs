@@ -355,7 +355,9 @@ pub(crate) fn paragraph_layout_key(
     hash_span_style(&sctx.run_base(style_id.as_deref()), &mut h);
     /* Issue #355 — the theme decides what a font binding names. */
     let StyleContext {
-        // Reached through `run_base` / the marker texts hashed below.
+        // Reached through `run_base` / the marker texts hashed below
+        // (issue #356: a table cell's style layer rides the cascade, so
+        // `run_base` folds it).
         cascade: _,
         run_defaults: _,
         note_markers: _,
@@ -363,6 +365,12 @@ pub(crate) fn paragraph_layout_key(
         theme_key,
         note_self_mark,
         settings: _,
+        // Issue #356 — read only by the table layout, which lays out a
+        // cell paragraph with its layered properties
+        // (`StyleContext::cell_paragraph`): hashed above as the
+        // paragraph's `props`.
+        table_styles: _,
+        para_defaults: _,
     } = sctx;
     theme_key.hash(&mut h);
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the
