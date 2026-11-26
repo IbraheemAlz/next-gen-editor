@@ -1530,6 +1530,11 @@ pub use cell_decor::*;
 mod default_style;
 pub use default_style::*;
 
+/* Issue #354 — `settings.xml` trackRevisions / mirrorMargins. */
+#[path = "test_fixtures_settings.rs"]
+mod settings;
+pub use settings::*;
+
 /* Issues #630 / #451 / #432 — styles that bind lists and draw borders. */
 #[path = "test_fixtures_list_style.rs"]
 mod list_style;

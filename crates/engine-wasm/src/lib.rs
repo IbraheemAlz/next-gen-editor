@@ -3052,7 +3052,7 @@ fn float_host_path(paths: &[EngineBlockPath], f: &layout::FloatBox) -> Option<En
                 ),
             }
         }
-        layout::FloatAnchorRef::Header | layout::FloatAnchorRef::Footer => None,
+        layout::FloatAnchorRef::Header { .. } | layout::FloatAnchorRef::Footer { .. } => None,
     }
 }
 
@@ -6911,15 +6911,129 @@ fn collect_paragraph_image_rects(
                         frame_y: 0.0,
                         wrap: None,
                         /* Stamped by `collect_text_box_image_rects` for
-                        a picture inside a text-box story. */
+                        a picture inside a text-box story, by
+                        `collect_band_image_rects` for one of the header /
+                        footer being edited. */
                         story: Vec::new(),
                         story_rid: String::new(),
                         rtl: false,
+                        story_area: None,
                     });
                 }
                 pen += g.x_advance;
             }
         }
+    }
+}
+
+/// Issue #69 — the rect of the floating picture `f` addressed by `path`.
+/// `base` is the absolute device-px origin of the space `f.origin` is
+/// relative to (the page top-left for a page float, the parent's content
+/// rect for a float inside a text box). The EMU extent and the wrap mode
+/// are filled from the document model by `image_geometry`; the story
+/// fields by the caller that knows the story.
+fn float_image_rect(
+    f: &layout::FloatBox,
+    path: BridgeBlockPath,
+    base: (f32, f32),
+) -> bridge::ImageRect {
+    bridge::ImageRect {
+        path,
+        at: f.at,
+        rel_id: f.rel_id.clone(),
+        media_key: f.rel_id.clone(),
+        rect: BridgeRect {
+            x: base.0 + f.origin.x,
+            y: base.1 + f.origin.y,
+            w: f.size.width,
+            h: f.size.height,
+        },
+        width_emu: 0,
+        height_emu: 0,
+        floating: true,
+        frame_x: base.0 + f.frame_origin.x,
+        frame_y: base.1 + f.frame_origin.y,
+        wrap: None,
+        story: Vec::new(),
+        story_rid: String::new(),
+        rtl: false,
+        story_area: None,
+    }
+}
+
+/// Issue #573 — every picture of the header (`header`) or footer band of
+/// `page` — the part being edited, on the story's anchor page, `page_top`
+/// its absolute top: inline pictures through the band's paragraph and
+/// table boxes (placed exactly as `story_geometry` places the band's
+/// lines), floating ones from the page floats anchored in the band.
+/// Paths are story-rooted (`Block(i)` = the part's i-th block); every rect
+/// is tagged with the band area and the part's `rid`. Text boxes in a
+/// band are not addressable stories, so neither they nor their pictures
+/// are listed.
+fn collect_band_image_rects(
+    page: &layout::PageBox,
+    header: bool,
+    page_top: f32,
+    rid: &str,
+    out: &mut Vec<bridge::ImageRect>,
+) {
+    let band = if header { &page.header } else { &page.footer };
+    let Some(band) = band else {
+        return;
+    };
+    let start = out.len();
+    let content_x = page.margins.left;
+    let band_top = page_top
+        + if header {
+            page.header_band_top()
+        } else {
+            page.footer_band_top()
+        };
+    for (i, block) in band.blocks.iter().enumerate() {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                collect_paragraph_image_rects(
+                    p,
+                    content_x,
+                    band_top,
+                    &BridgeBlockPath::top(i as u32),
+                    out,
+                );
+            }
+            LayoutBlock::Table(t) => {
+                collect_table_image_rects(
+                    t,
+                    i as u32,
+                    content_x + t.origin.x,
+                    band_top + t.origin.y,
+                    out,
+                );
+            }
+        }
+    }
+    for f in &page.floats {
+        let block = match (f.anchor, header) {
+            (layout::FloatAnchorRef::Header { block }, true)
+            | (layout::FloatAnchorRef::Footer { block }, false) => block,
+            _ => continue,
+        };
+        if f.text_box.is_some() {
+            continue;
+        }
+        out.push(float_image_rect(
+            f,
+            BridgeBlockPath::top(block as u32),
+            (0.0, page_top),
+        ));
+    }
+    let area = if header {
+        bridge::HeaderFooterArea::Header
+    } else {
+        bridge::HeaderFooterArea::Footer
+    };
+    for im in &mut out[start..] {
+        im.story_area = Some(area);
+        im.story_rid = rid.to_string();
     }
 }
 
@@ -6963,27 +7077,7 @@ fn collect_text_box_image_rects(
         let Some(host) = float_host_path(&story_paths, nf) else {
             continue;
         };
-        out.push(bridge::ImageRect {
-            path: engine_to_bridge_path(host),
-            at: nf.at,
-            rel_id: nf.rel_id.clone(),
-            media_key: nf.rel_id.clone(),
-            rect: BridgeRect {
-                x: cx + nf.origin.x,
-                y: cy + nf.origin.y,
-                w: nf.size.width,
-                h: nf.size.height,
-            },
-            width_emu: 0,
-            height_emu: 0,
-            floating: true,
-            frame_x: cx + nf.frame_origin.x,
-            frame_y: cy + nf.frame_origin.y,
-            wrap: None,
-            story: Vec::new(),
-            story_rid: String::new(),
-            rtl: false,
-        });
+        out.push(float_image_rect(nf, engine_to_bridge_path(host), (cx, cy)));
     }
     let story: Vec<bridge::TextBoxHop> = chain
         .iter()
@@ -7000,6 +7094,7 @@ fn collect_text_box_image_rects(
     for im in &mut out[start..] {
         im.story = story.clone();
         im.story_rid = rid.clone();
+        im.story_area = Some(bridge::HeaderFooterArea::TextBox);
     }
     for nf in tb
         .floats
@@ -9502,9 +9597,10 @@ impl Engine {
     ///   adapters (#72), and GLOBAL ones (paint, viewport, zoom, stats,
     ///   undo/redo, save/export, fonts, a11y, enter/exit, snapshot /
     ///   recover) — fall through unchanged.
-    /// - `TextBoxOnly` — picture edits carry an explicit, body-rooted
-    ///   address and never move a text byte, so they are allowed while a
-    ///   text box is open (#206), rejected in other stories.
+    /// - `PictureStories` — picture edits never move a text byte: allowed
+    ///   while a text box is open (an explicit, body-rooted address, #206)
+    ///   or a header / footer (#573 — an empty `story` addresses the part
+    ///   being edited), rejected in note stories.
     /// - `ExitsStory` — document loads / close tear the story's ground
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
@@ -9521,8 +9617,13 @@ impl Engine {
         }
         match cmd.meta().story {
             bridge::StoryPolicy::Allowed => None,
-            bridge::StoryPolicy::TextBoxOnly
-                if matches!(self.active_story, StoryTarget::TextBox { .. }) =>
+            bridge::StoryPolicy::PictureStories
+                if matches!(
+                    self.active_story,
+                    StoryTarget::TextBox { .. }
+                        | StoryTarget::Header { .. }
+                        | StoryTarget::Footer { .. }
+                ) =>
             {
                 None
             }
@@ -9531,7 +9632,7 @@ impl Engine {
             so a REFUSED load leaves the open story, selection and
             document name alone ("`Event::Error` => no mutation"). */
             bridge::StoryPolicy::ExitsStory => None,
-            bridge::StoryPolicy::BodyOnly | bridge::StoryPolicy::TextBoxOnly => {
+            bridge::StoryPolicy::BodyOnly | bridge::StoryPolicy::PictureStories => {
                 Some(Event::error_kind(
                     bridge::ErrorKind::InStory,
                     match &self.active_story {
@@ -12034,24 +12135,30 @@ impl Engine {
                 if (incoming % 2 == 0) != want_even {
                     let filler_geom = emitted_pages
                         .last()
-                        .map(|p| (p.size, p.margins, p.header_offset, p.footer_offset))
+                        .map(|p| (p.size, p.header_offset, p.footer_offset))
                         .unwrap_or((
                             Size {
                                 width: geom.width,
                                 height: geom.height,
                             },
-                            geom.margins,
                             geom.header_offset,
                             geom.footer_offset,
                         ));
+                    /* Issue #354 — the filler is the previous section's
+                    page: its nominal margins at the filler's OWN number,
+                    through the one per-page helper (the last page's
+                    margins are mirrored for that page's parity). */
+                    let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
+                        scaled_paginator_geometry(s.geometry, scale).margins
+                    });
                     emitted_pages.push(PageBox {
                         size: filler_geom.0,
-                        margins: filler_geom.1,
+                        margins: nominal.for_page(incoming, doc.settings.mirror_margins),
                         blocks: Vec::new(),
                         header: None,
                         footer: None,
-                        header_offset: filler_geom.2,
-                        footer_offset: filler_geom.3,
+                        header_offset: filler_geom.1,
+                        footer_offset: filler_geom.2,
                         footnotes: layout::NoteBand::default(),
                         endnotes: layout::NoteBand::default(),
                         hf_role: layout::HeaderRole::Default,
@@ -12190,6 +12297,9 @@ impl Engine {
                     section.title_pg,
                     doc.settings.even_and_odd_headers,
                 )
+                /* Issue #354 — even-numbered pages swap the inside /
+                outside margins under `<w:mirrorMargins/>`. */
+                .with_mirror_margins(doc.settings.mirror_margins)
                 /* Issue #278 — a header / footer note an earlier
                 section's pages already carry is not placed again. */
                 .with_placed_band_notes(emitted_pages.iter().flat_map(|p| {
@@ -14355,6 +14465,10 @@ impl Engine {
     /// image rectangles (with resize addresses) for the shell's
     /// resize-handle overlay + image hit-testing. Reuses the cached
     /// layout snapshot like `document_geometry`, so it never re-lays-out.
+    /// Issue #573 — the pictures of a header / footer are listed only
+    /// while that part is the active story (clean-room cursor memo §2:
+    /// only the active story's drawings are hit-testable), on the story's
+    /// anchor page, tagged `story_area` + `story_rid`.
     fn image_geometry(&self) -> Result<Vec<bridge::ImageRect>, Box<Event>> {
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         self.ensure_layout_snapshot(self.scale(), false, target_y)?;
@@ -14365,6 +14479,13 @@ impl Engine {
         let pages = &snap.pages;
         let page_paths = &snap.page_paths;
         let gap = render::scene::PAGE_GAP_PT * self.scale();
+        /* Issue #573 — `(is_header, rid, anchor page)` of the part being
+        edited. */
+        let band_story: Option<(bool, &str, usize)> = match &self.active_story {
+            StoryTarget::Header { rid, page, .. } => Some((true, rid, *page as usize)),
+            StoryTarget::Footer { rid, page, .. } => Some((false, rid, *page as usize)),
+            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
+        };
         let mut out: Vec<bridge::ImageRect> = Vec::new();
         let mut page_top: f32 = 0.0;
         for (pi, page) in pages.iter().enumerate() {
@@ -14400,9 +14521,8 @@ impl Engine {
             /* Issue #69 — floating images were positioned by the
             paginator (`PageBox::floats`, page-relative px). Map each
             anchor back to a body block path so the shell can select and
-            drag it. Header / footer floats are painted but not
-            addressable from the body story — skipped here, like the
-            band's inline images. */
+            drag it. Header / footer floats are objects only while their
+            part is edited (issue #573, below). */
             for f in &page.floats {
                 /* Issue #83 — text boxes are stories, not pictures: they
                 are entered by click (`route_text_box_click`), never
@@ -14433,30 +14553,10 @@ impl Engine {
                             },
                         }
                     }
-                    layout::FloatAnchorRef::Header | layout::FloatAnchorRef::Footer => continue,
+                    layout::FloatAnchorRef::Header { .. }
+                    | layout::FloatAnchorRef::Footer { .. } => continue,
                 };
-                out.push(bridge::ImageRect {
-                    path,
-                    at: f.at,
-                    rel_id: f.rel_id.clone(),
-                    media_key: f.rel_id.clone(),
-                    rect: BridgeRect {
-                        x: f.origin.x,
-                        y: page_top + f.origin.y,
-                        w: f.size.width,
-                        h: f.size.height,
-                    },
-                    width_emu: 0,
-                    height_emu: 0,
-                    floating: true,
-                    frame_x: f.frame_origin.x,
-                    frame_y: page_top + f.frame_origin.y,
-                    /* Filled from the document model below. */
-                    wrap: None,
-                    story: Vec::new(),
-                    story_rid: String::new(),
-                    rtl: false,
-                });
+                out.push(float_image_rect(f, path, (0.0, page_top)));
             }
             /* Issue #206 — pictures inside text-box stories (and inside a
             box nested in one): the box frames were laid out with the
@@ -14471,6 +14571,11 @@ impl Engine {
                 };
                 collect_text_box_image_rects(f, (0.0, page_top), &[(host, f.at)], &mut out);
             }
+            if let Some((header, rid, anchor)) = band_story
+                && anchor == pi
+            {
+                collect_band_image_rects(page, header, page_top, rid, &mut out);
+            }
             page_top += page.size.height + gap;
         }
         /* Enrich each rect with its EMU extent from the document model
@@ -14484,11 +14589,19 @@ impl Engine {
             .map(|c| c.base_direction)
             .unwrap_or(ShapingDirection::Ltr);
         /* Issue #206 — a box picture's path is rooted in its story: resolve
-        each story tree once (keyed by its rid). */
+        each story tree once (keyed by its rid). Issue #573 — a band
+        picture's in the part being edited. */
         let mut story_trees: HashMap<String, Option<DocumentTree>> = HashMap::new();
+        let band_tree = band_story.and_then(|_| self.story_doc());
         for im in &mut out {
             let epath = bridge_path_to_engine(&im.path);
-            let tree = if im.story.is_empty() {
+            let in_band = matches!(
+                im.story_area,
+                Some(bridge::HeaderFooterArea::Header | bridge::HeaderFooterArea::Footer)
+            );
+            let tree = if in_band {
+                band_tree.as_ref()
+            } else if im.story.is_empty() {
                 Some(doc)
             } else {
                 story_trees
@@ -19477,15 +19590,14 @@ impl Engine {
     /// `a11y_cache` would diff against the old tree. (`do_recover` resets
     /// the same set for the same reason.)
     fn install_new_document(&mut self, doc: DocumentTree) -> Result<(), Box<Event>> {
-        /* Issue #345 — a document protected for tracked changes opens
-        with review mode on (and `protection_gate` keeps it on); leaving
-        one releases the review mode it forced. */
-        let tracked = Some(engine::ProtectionEdit::TrackedChanges);
-        if doc.protection_mode() == tracked {
-            self.tracking_changes = true;
-        } else if self.protection_mode() == tracked {
-            self.tracking_changes = false;
-        }
+        /* Issue #354 — review mode is the new document's own: on when it
+        was saved with `<w:trackRevisions/>` (Word's Track Changes), off
+        otherwise — a new / plain-text / HTML document and a `.docx`
+        without the setting open with it off, whatever the previous
+        document had. Issue #345 — a document protected for tracked
+        changes opens with it on too (and `protection_gate` keeps it on). */
+        self.tracking_changes = doc.settings.track_revisions
+            || doc.protection_mode() == Some(engine::ProtectionEdit::TrackedChanges);
         self.install_undo_stack(UndoStack::new(doc, UNDO_CAP));
         self.selection = Some(SelectionState {
             anchor: bpos_top(0, 0),
@@ -19727,6 +19839,19 @@ impl Engine {
         }
     }
 
+    /// Issue #354 — the `<w:trackRevisions/>` a save writes: the review
+    /// toggle. While `trackedChanges` protection forces review mode on,
+    /// the mode is the restriction's, not the user's toggle (which
+    /// `protection_gate` locks), so the document's own setting is kept as
+    /// it was read.
+    fn saved_track_revisions(&self, doc: &DocumentTree) -> bool {
+        if doc.protection_mode() == Some(engine::ProtectionEdit::TrackedChanges) {
+            doc.settings.track_revisions
+        } else {
+            self.tracking_changes
+        }
+    }
+
     /// Sprint 3 (UI Edition) — shared body for the legacy `SaveDocx`
     /// and the new `SaveDocument { format: Docx }` commands.
     fn save_docx_bytes(&self, origin: &'static str) -> Event {
@@ -19735,7 +19860,12 @@ impl Engine {
         reader that never evaluates fields still shows current text.
         The in-memory document is untouched — F9 is the user's explicit
         update; this is the file's. */
-        let (doc, _changed) = self.restamped_document(false);
+        let (mut doc, _changed) = self.restamped_document(false);
+        /* Issue #354 — review mode is engine state (no undo step); the
+        file's Track Changes setting is stamped from it here, and the
+        writer patches `settings.xml` only when it differs from the
+        source part. */
+        doc.settings.track_revisions = self.saved_track_revisions(&doc);
         /* Issue #134 — a document opened from `.docx` saves against its
         retained source package (`write_docx`: every sibling part
         byte-identical); an engine-authored one through the minimal-package
@@ -20000,11 +20130,25 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// Issue #573 — `true` while a header / footer part is the active
+    /// story: an image command's empty `story` then addresses a picture of
+    /// THAT part (`path` rooted in it), the only drawings that are objects
+    /// there (clean-room cursor memo §2).
+    fn editing_band_part(&self) -> bool {
+        matches!(
+            self.active_story,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
+        )
+    }
+
     /// Issue #206 — resolve an image command's `story` chain against the
     /// current tree: the engine hops plus a copy of the picture's inline
     /// object at `(path, at)` in that story (body when the chain is
     /// empty). `Err` is the honest reply for a chain past the nesting cap,
     /// a hop that names no text box, or an address holding no picture.
+    /// Issue #573 — while a header / footer is edited, the empty chain is
+    /// the part being edited (its text boxes are not addressable: a chain
+    /// is refused there).
     fn resolve_story_image(
         &self,
         origin: &str,
@@ -20012,6 +20156,33 @@ impl Engine {
         path: &EngineBlockPath,
         at: u32,
     ) -> Result<StoryImage, Box<Event>> {
+        let find = |d: &DocumentTree| {
+            d.paragraph_at_path(path).and_then(|p| {
+                p.inline_objects
+                    .iter()
+                    .find(|io| io.at == at && matches!(io.kind, engine::InlineKind::Image { .. }))
+                    .cloned()
+            })
+        };
+        if self.editing_band_part() {
+            if !story.is_empty() {
+                return Err(Box::new(Event::error_kind(
+                    bridge::ErrorKind::NoSuchTarget,
+                    format!(
+                        "{origin}: a header / footer addresses its own pictures with an empty \
+                         story; its text boxes are not addressable"
+                    ),
+                )));
+            }
+            let io = self.story_doc().and_then(|tree| find(&tree));
+            if io.is_none() {
+                return Err(Box::new(Event::error_kind(
+                    bridge::ErrorKind::NoSuchTarget,
+                    format!("{origin}: no picture at that address in the header / footer"),
+                )));
+            }
+            return Ok((Vec::new(), io));
+        }
         if story.len() > MAX_TEXT_BOX_LAYOUT_DEPTH as usize {
             return Err(Box::new(Event::error_kind(
                 bridge::ErrorKind::NestingTooDeep,
@@ -20023,14 +20194,6 @@ impl Engine {
             .map(|h| (bridge_path_to_engine(&h.path), h.at))
             .collect();
         let doc = self.undo.current();
-        let find = |d: &DocumentTree| {
-            d.paragraph_at_path(path).and_then(|p| {
-                p.inline_objects
-                    .iter()
-                    .find(|io| io.at == at && matches!(io.kind, engine::InlineKind::Image { .. }))
-                    .cloned()
-            })
-        };
         let io = if hops.is_empty() {
             find(doc)
         } else {
@@ -20049,11 +20212,23 @@ impl Engine {
     /// the body for none) as ONE undo step and re-lay-out: the paragraph
     /// layout LRU is cleared (the image spec rides the sentinel glyph; a
     /// story edit re-keys its box) and the pages re-paginate + repaint.
+    /// Issue #573 — while a header / footer is edited the edit runs in
+    /// that part (`resolve_story_image` gave no hops), through the story
+    /// transaction, keeping the selection.
     fn commit_image_edit(
         &mut self,
         hops: &[(EngineBlockPath, u32)],
         edit: impl FnOnce(&DocumentTree) -> DocumentTree,
     ) -> Event {
+        if self.editing_band_part() {
+            self.layout_cache.get_mut().clear();
+            self.invalidate_layout_snapshot();
+            let caret = self
+                .selection
+                .as_ref()
+                .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
+            return self.story_mutate(edit, caret, true);
+        }
         let Some(new_doc) = self.undo.current().with_text_box_story_edit(hops, edit) else {
             return Event::error_kind(
                 bridge::ErrorKind::NoSuchTarget,
@@ -32041,6 +32216,11 @@ mod insert_position_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_html_tests;
 
+/// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
+/// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_html_nbsp_tests;
+
 #[cfg(test)]
 mod a11y_direction_tests;
 
@@ -32053,6 +32233,12 @@ mod image_rtl_tests;
 /// on a text-box picture entering its box).
 #[cfg(test)]
 mod image_object_selection_tests;
+
+/// Issue #573 - the pictures of the header / footer being edited are
+/// objects: listed by `GetImageRects` only then, addressed by the image
+/// commands with an empty `story`, deleted through their sentinel.
+#[cfg(test)]
+mod band_picture_tests;
 
 #[cfg(test)]
 mod para_style_edit_tests;
@@ -32137,6 +32323,7 @@ mod table_cache_tests;
 /// (direction, document default, layout).
 #[cfg(test)]
 mod default_paragraph_style_tests;
+
 #[cfg(test)]
 mod part_media_tests;
 #[cfg(test)]
@@ -32144,6 +32331,10 @@ mod pbdr_start_end_tests;
 /// Issue #395 — paragraph borders defined on styles, on canvas.
 #[cfg(test)]
 mod pbdr_style_cascade_tests;
+/// Issue #354 — `settings.xml` trackRevisions (review mode) and
+/// mirrorMargins (per-page margins), end to end.
+#[cfg(test)]
+mod settings_toggle_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
