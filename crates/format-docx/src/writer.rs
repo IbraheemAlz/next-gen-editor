@@ -706,7 +706,15 @@ fn emit_doc_defaults(doc: &engine::DocumentTree, out: &mut String) {
     out.push_str("<w:docDefaults><w:rPrDefault>");
     emit_rpr(&doc.style_run_defaults, out);
     out.push_str("</w:rPrDefault><w:pPrDefault>");
-    emit_ppr(&doc.style_defaults, None, None, None, None, out);
+    /* Issue #451 — a `<w:numPr>` the defaults carry is written back. */
+    emit_ppr(
+        &doc.style_defaults,
+        None,
+        doc.style_defaults.list_item,
+        None,
+        None,
+        out,
+    );
     out.push_str("</w:pPrDefault></w:docDefaults>");
 }
 
@@ -739,7 +747,9 @@ fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String
         push_escaped_attr(next, out);
         out.push_str("\"/>");
     }
-    emit_ppr(&def.para, None, None, None, None, out);
+    /* Issue #451 — the style's list binding (`List Bullet`, a numbered
+    heading) is its `<w:numPr>`, in schema order with the rest. */
+    emit_ppr(&def.para, None, def.para.list_item, None, None, out);
     emit_rpr(&def.run, out);
     out.push_str("</w:style>");
 }
@@ -1145,7 +1155,9 @@ fn serialize_paragraph_body(
                 .as_ref()
                 .unwrap_or(&props),
             para.style_id.as_deref(),
-            para.list_item,
+            /* Issue #630 — the paragraph's OWN `<w:numPr>`: a list only
+            its style binds stays on `styles.xml`. */
+            para.direct_list_binding(),
             para.section_end.as_deref(),
             sp.map(|sp| sp.xml.as_slice()),
             out,
@@ -1386,9 +1398,9 @@ fn direction_is_inherited(para: &Paragraph) -> bool {
 /// value from `styles.xml`. Every field the default style does not touch
 /// is written exactly as before; borders and shading go as a whole (a
 /// paragraph mixing direct edges with the style's keeps them all), and
-/// the direction rides [`direction_is_inherited`]. The list binding is
-/// not covered (a `numPr` on the default style; the reader does not keep
-/// a direct `numPr` apart from an inherited one). `None` when nothing
+/// the direction rides [`direction_is_inherited`]. The list binding needs
+/// no step here: `emit_ppr` is given the paragraph's own `<w:numPr>`
+/// (`Paragraph::direct_list_binding`, issue #630). `None` when nothing
 /// changes — inside [`write_docx`] only, whose output carries the style
 /// table.
 fn without_default_style(para: &Paragraph, props: &ParaProperties) -> Option<ParaProperties> {
@@ -1449,7 +1461,8 @@ fn source_ppr_is_current(sp: &SourcePPr, para: &Paragraph) -> bool {
         && !sp.xml.windows(9).any(|w| w == b"<w:sectPr")
         && sp.props == para.props
         && sp.style_id == para.style_id
-        && sp.list_item == para.list_item
+        /* Issue #630 — the bytes spell the paragraph's own binding. */
+        && sp.list_item == para.direct_list_binding()
         /* Issues #262 / #303 — the bytes spell the paragraph-mark
         revisions. */
         && sp.mark_revisions == para.mark_revisions
@@ -1471,7 +1484,7 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     let live_children = ppr_children(
         live,
         para.style_id.as_deref(),
-        para.list_item,
+        para.direct_list_binding(),
         para.section_end.as_deref(),
     );
     let mut rec = sp.props.clone();
@@ -12034,3 +12047,9 @@ mod forbidden_chars_tests;
 #[cfg(test)]
 #[path = "writer_default_style_tests.rs"]
 mod default_style_tests;
+
+/// Issues #630 / #451 / #432 — lists a style binds, a style's and a
+/// paragraph's `<w:numPr>`, borders set by the border command.
+#[cfg(test)]
+#[path = "writer_list_style_tests.rs"]
+mod list_style_tests;

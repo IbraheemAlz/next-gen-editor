@@ -32016,6 +32016,13 @@ mod shell_default_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod empty_paragraph_direction_tests;
 
+/// Issues #630 / #432 - a style's list binds at once (`ApplyStyle`, list
+/// off on a style item) and a border set by the command survives a
+/// restyle; both lay out identically after `SaveDocx` + reopen
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod list_style_reopen_tests;
+
 /// Issue #503 (item 1) - the restore / replay door of the same bounds
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

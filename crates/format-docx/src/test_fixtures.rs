@@ -1529,3 +1529,8 @@ pub use cell_decor::*;
 #[path = "test_fixtures_default_style.rs"]
 mod default_style;
 pub use default_style::*;
+
+/* Issues #630 / #451 / #432 — styles that bind lists and draw borders. */
+#[path = "test_fixtures_list_style.rs"]
+mod list_style;
+pub use list_style::*;
