@@ -9474,7 +9474,11 @@ impl Engine {
                         if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
-                            DocumentTree::from_blocks(parsed.blocks)
+                            /* Issue #579 — the file's `data:` pictures
+                            become the document's media blobs. */
+                            let mut doc = DocumentTree::from_blocks(parsed.blocks);
+                            doc.media.extend(parsed.media);
+                            doc
                         }
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
@@ -18122,6 +18126,7 @@ impl Engine {
             plain: String::new(),
             html: String::new(),
             docx_fragment: Vec::new(),
+            media: Vec::new(),
         };
         let Some(sel) = self.selection.clone() else {
             return empty;
@@ -18136,16 +18141,30 @@ impl Engine {
         let doc = self.selection_doc();
         let estart = to_engine_pos(start);
         let eend = to_engine_pos(end);
-        let plain = doc.text_range(estart.clone(), eend.clone());
+        /* Issue #579 — a picture has no plain-text form: `plain` leaves
+        its U+FFFC sentinel out (it travels in `html`). */
+        let plain = doc.clipboard_plain_range(estart.clone(), eend.clone());
         /* The selection's blocks (paragraphs + any tables it spans),
         clipped at the endpoints — fed to the rich HTML serializer so
         the clipboard carries cell shading + borders + image extents
         for high-fidelity round-trip (UX_BEHAVIOR_SPEC §V). The
         paragraph-only `slice` still feeds the legacy `.docx`
         fragment path until `from_rich_paragraphs` learns to accept
-        blocks. */
+        blocks. Issue #579 — every picture's bytes ride its
+        `<img src="data:…">` (bounded), looked up in the REAL tree's
+        media map: the blobs are document-level, a story's synthetic
+        `selection_doc()` tree holds none of its own. */
         let block_slice = doc.slice_blocks(estart.clone(), eend.clone());
-        let html = engine::html::to_html_blocks(&block_slice);
+        let engine::html::ClipboardHtml { html, media } =
+            engine::html::to_clipboard_html(&block_slice, &self.undo.current().media);
+        let media = media
+            .into_iter()
+            .map(|(key, blob)| bridge::ClipboardMedia {
+                key,
+                content_type: blob.content_type,
+                data: blob.data,
+            })
+            .collect();
         /* Issue #57 — the shell's prefetch skips the ZIP build. Issue
         #213 — when the source document carries a retained package
         (issue #134), splice its styles/numbering/theme/fontTable parts
@@ -18174,6 +18193,7 @@ impl Engine {
             plain,
             html,
             docx_fragment,
+            media,
         }
     }
 
@@ -18250,7 +18270,16 @@ impl Engine {
     /// and splice them in at the caret, replacing any non-empty selection.
     /// The rich counterpart of `do_paste_plain`.
     fn do_paste_html(&mut self, html: String) -> Event {
-        let blocks_in = engine::html::from_html_blocks(&html);
+        /* Issue #579 — a `data:` picture is registered under a key minted
+        in THIS document (`engine::html::HtmlMedia`), not referenced by
+        the source document's key, which names nothing here — or another
+        picture. The worker decodes the new blob after the reply
+        (`pending_media_entries`). */
+        let (blocks_in, added_media) = {
+            let mut media = engine::html::HtmlMedia::new(&self.undo.current().media);
+            let blocks = engine::html::from_html_blocks_with_media(&html, &mut media);
+            (blocks, media.into_added())
+        };
         if blocks_in.is_empty() {
             /* No parseable content — leave the document untouched. */
             return self.selection_changed();
@@ -18266,10 +18295,14 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
-        let base = match self.paste_base("PasteHtml", &start, end) {
+        let mut base = match self.paste_base("PasteHtml", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
         };
+        /* The keys were minted against the current tree's media; deleting
+        the replaced selection never drops a blob (#299), so they are
+        still free in `base`. */
+        base.media.extend(added_media);
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -23532,6 +23565,7 @@ mod tests {
             plain: p_full,
             html: h_full,
             docx_fragment: d_full,
+            ..
         } = engine.do_get_selection_as_clipboard(true)
         else {
             panic!("expected ClipboardPayload");
@@ -23540,6 +23574,7 @@ mod tests {
             plain: p_lite,
             html: h_lite,
             docx_fragment: d_lite,
+            ..
         } = engine.do_get_selection_as_clipboard(false)
         else {
             panic!("expected ClipboardPayload");
@@ -31587,6 +31622,11 @@ mod insert_position_tests;
 /// index) is a document, not a trap (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_html_tests;
+
+/// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
+/// headless engine, paste into another under a NEW key (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_media_tests;
 
 #[cfg(test)]
 mod a11y_direction_tests;

@@ -29,6 +29,7 @@ export type {
     PdfConformance,
     ImageFit,
     ImageBlob,
+    ClipboardMedia,
     SelectionModifier,
     MoveDirection,
     BridgeBorderStyle,
