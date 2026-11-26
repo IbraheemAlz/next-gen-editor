@@ -437,6 +437,30 @@ struct UndoCarets {
 struct CompositionState {
     at: BridgeLogicalPos,
     text: String,
+    /// Issue #571 — the selection the composition replaces (clean-room
+    /// cursor memo §10), `[at.offset, end)` of `at`'s paragraph. The
+    /// preview lays the paragraph out without it (or, in review mode, with
+    /// it marked deleted); the document and the engine's selection are
+    /// untouched until the commit replaces the live selection.
+    replaces: Option<ReplacedRange>,
+}
+
+impl CompositionState {
+    /// Whether the preview changes the paragraph: composed text, or
+    /// (issue #571) a replaced selection taken out before any text came.
+    fn previews(&self) -> bool {
+        !self.text.is_empty() || self.replaces.is_some()
+    }
+}
+
+/// Issue #571 — see [`CompositionState::replaces`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ReplacedRange {
+    /// End offset of the replaced range in the composition's paragraph.
+    end: u32,
+    /// Review mode was on when the composition began: the commit will mark
+    /// the range deleted, so the preview strikes it instead of hiding it.
+    tracked: bool,
 }
 
 /// Issue #570 — the outcome of a collapsed Backspace / Delete step around
@@ -3692,11 +3716,16 @@ fn composition_overlay_ranges(
 /// gets an `underline` span, the on-canvas preview marker (Backlog #8). The
 /// composition inherits the resolved style at `off`, so its size / font match
 /// the text it is being typed into.
+///
+/// Issue #571 — `st` is the style the composition commits with: the style
+/// at `off` of the paragraph BEFORE a replaced selection was taken out of
+/// it (the first replaced character's, #276), which the caller reads.
 fn composition_layout_spans(
     para: &engine::Paragraph,
     sctx: StyleContext,
     off: u32,
     comp_len: u32,
+    st: &engine::SpanStyle,
     default_size: f32,
     scale: f32,
 ) -> Vec<StyleSpan> {
@@ -3725,7 +3754,11 @@ fn composition_layout_spans(
             });
         }
     }
-    let st = para.style_at(off);
+    /* Issue #571 — a composition that has only removed a selection so far
+    has no text of its own to style. */
+    if comp_len == 0 {
+        return out;
+    }
     /* Issue #355 — the preview shapes in the face the committed text
     around it resolves to (cascade + theme). */
     let (font_family, font_family_cs) = sctx.run_font_ids(
@@ -3763,6 +3796,85 @@ fn composition_layout_spans(
     out.push(comp.with_cs(cs));
     out.sort_by_key(|s| s.start);
     out
+}
+
+/// Issue #571 — what a paragraph lays out while the live IME composition
+/// previews in it ([`composition_preview`]).
+struct CompositionPreview<'a> {
+    /// The paragraph the preview is spliced into: the source paragraph, or
+    /// a layout-only copy without (review mode: with a deletion mark over)
+    /// the selection the composition replaces. Inline objects, field ranges
+    /// and the like are read from here.
+    base: std::borrow::Cow<'a, engine::Paragraph>,
+    /// `base`'s text with the composed text at the anchor.
+    text: String,
+    /// The style spans of `text`, hyperlink + revision overlays applied.
+    spans: Vec<StyleSpan>,
+}
+
+/// Issue #571 (clean-room cursor memo §10: a composition REPLACES the
+/// selection) — the ONE splice every preview site uses (the body loop,
+/// the header / footer band loop, the note / text-box story loop): the
+/// composition `c` at display offset `off` of `para`, and, when it
+/// replaces a selection `[off, replaced_end)`, that range taken out first
+/// (`Paragraph::delete_text` remaps spans, fields, inline objects,
+/// revisions and hyperlinks) — or, in review mode, where the commit marks
+/// the range deleted, struck through behind the composed text instead. The
+/// composed text takes the style the commit gives it: the replaced text's
+/// (#276), else the text's at the anchor. Layout-only, never stored.
+/// `replaced_end` is a DISPLAY offset (the body maps it into the field-code
+/// view); an end that is not a char boundary past `off` is ignored.
+fn composition_preview<'a>(
+    para: &'a engine::Paragraph,
+    c: &CompositionState,
+    off: u32,
+    replaced_end: Option<u32>,
+    sctx: StyleContext,
+    default_size: f32,
+    scale: f32,
+) -> CompositionPreview<'a> {
+    use std::borrow::Cow;
+    let style = para.style_at(off);
+    let end =
+        replaced_end.filter(|&e| e > off && para.text.get(off as usize..e as usize).is_some());
+    let tracked = c.replaces.is_some_and(|r| r.tracked);
+    let base: Cow<'a, engine::Paragraph> = match end {
+        Some(e) if tracked => {
+            let mut p = para.clone();
+            p.revisions.push(engine::Revision {
+                start: off,
+                end: e,
+                kind: engine::RevisionKind::Delete,
+                author: String::new(),
+                date: String::new(),
+                id: None,
+                prev_attrs: None,
+                move_name: None,
+            });
+            Cow::Owned(p)
+        }
+        Some(e) => Cow::Owned(para.delete_text(off, e)),
+        None => Cow::Borrowed(para),
+    };
+    let ins = c.text.len() as u32;
+    let b = base.as_ref();
+    let at = (off as usize).min(b.text.len());
+    let mut text = String::with_capacity(b.text.len() + c.text.len());
+    text.push_str(&b.text[..at]);
+    text.push_str(&c.text);
+    text.push_str(&b.text[at..]);
+    /* Issue #283 — the overlays shift past the preview text. */
+    let (links, revs) = composition_overlay_ranges(b, off, ins);
+    let spans = apply_revision_overlay(
+        apply_hyperlink_overlay(
+            composition_layout_spans(b, sctx, off, ins, &style, default_size, scale),
+            &links,
+            [0, 0, 0, 255],
+        ),
+        &revs,
+        [0, 0, 0, 255],
+    );
+    CompositionPreview { base, text, spans }
 }
 
 /// OOXML twips → layout px, the single conversion every twips-valued
@@ -4000,7 +4112,7 @@ fn layout_story_blocks_cut(
                 let comp = composition.filter(|c| {
                     bridge_to_engine_path(c.at.path.clone())
                         == EngineBlockPath::top(block_idx as u32)
-                        && !c.text.is_empty()
+                        && c.previews()
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
@@ -4091,27 +4203,22 @@ fn layout_note_paragraph_with_composition(
     max_width: f32,
     sctx: StyleContext,
 ) -> ParagraphBox {
-    let off = c.at.offset as usize;
+    let off = c.at.offset;
     let ins = c.text.len() as u32;
-    let mut text = String::with_capacity(para.text.len() + c.text.len());
-    text.push_str(&para.text[..off]);
-    text.push_str(&c.text);
-    text.push_str(&para.text[off..]);
-    /* Issue #283 — the overlays shift past the preview text like the
-    body / band preview paths' do. */
-    let (links, revs) = composition_overlay_ranges(para, off as u32, ins);
-    let spans = apply_revision_overlay(
-        apply_hyperlink_overlay(
-            composition_layout_spans(para, sctx, off as u32, ins, cfg.px_size, scale),
-            &links,
-            [0, 0, 0, 255],
-        ),
-        &revs,
-        [0, 0, 0, 255],
+    /* Issue #571 — the ONE splice (a replaced selection taken out). */
+    let preview = composition_preview(
+        para,
+        c,
+        off,
+        c.replaces.map(|r| r.end),
+        sctx,
+        cfg.px_size,
+        scale,
     );
-    let mut infos = build_inline_object_infos(para, cfg, scale, sctx);
+    let (text, spans) = (preview.text, preview.spans);
+    let mut infos = build_inline_object_infos(&preview.base, cfg, scale, sctx);
     for info in &mut infos {
-        if info.at as usize >= off {
+        if info.at >= off {
             info.at += ins;
         }
     }
@@ -4779,7 +4886,7 @@ fn lay_out_header_footer_box(
                 let comp = composition.filter(|c| {
                     bridge_to_engine_path(c.at.path.clone())
                         == EngineBlockPath::top(block_idx as u32)
-                        && !c.text.is_empty()
+                        && c.previews()
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
@@ -4788,31 +4895,21 @@ fn lay_out_header_footer_box(
                     effective_layout_indents(para, base_direction, scale);
                 let (mut lh_px, lh_exact, font_line) =
                     paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
-                let (text, spans) = if let Some(c) = comp {
-                    let off = c.at.offset as usize;
-                    let mut text = String::with_capacity(para.text.len() + c.text.len());
-                    text.push_str(&para.text[..off]);
-                    text.push_str(&c.text);
-                    text.push_str(&para.text[off..]);
-                    let (links, revs) =
-                        composition_overlay_ranges(para, off as u32, c.text.len() as u32);
-                    let spans = apply_revision_overlay(
-                        apply_hyperlink_overlay(
-                            composition_layout_spans(
-                                para,
-                                sctx,
-                                off as u32,
-                                c.text.len() as u32,
-                                cfg.px_size,
-                                scale,
-                            ),
-                            &links,
-                            [0, 0, 0, 255],
-                        ),
-                        &revs,
-                        [0, 0, 0, 255],
-                    );
-                    (text, spans)
+                /* Issue #571 — the ONE splice (a replaced selection taken
+                out). */
+                let preview = comp.map(|c| {
+                    composition_preview(
+                        para,
+                        c,
+                        c.at.offset,
+                        c.replaces.map(|r| r.end),
+                        sctx,
+                        cfg.px_size,
+                        scale,
+                    )
+                });
+                let (text, spans) = if let Some(p) = &preview {
+                    (p.text.clone(), p.spans.clone())
                 } else {
                     /* Issue #370 — an empty band paragraph is sized by
                     its mark, like the body's. */
@@ -4836,7 +4933,12 @@ fn lay_out_header_footer_box(
                 object) ride the body's inline-object path; their media
                 keys were resolved against the part's own rels at read
                 time. A composition preview shifts the anchors after it. */
-                let mut inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
+                let mut inline_infos = build_inline_object_infos(
+                    preview.as_ref().map_or(para, |p| &p.base),
+                    cfg,
+                    scale,
+                    sctx,
+                );
                 if let Some(c) = comp {
                     for info in &mut inline_infos {
                         if info.at >= c.at.offset {
@@ -12333,26 +12435,29 @@ impl Engine {
                             composition.filter(|_| matches!(self.active_story, StoryTarget::Body));
                         let comp = body_comp.and_then(|c| {
                             if bridge_to_engine_path(c.at.path.clone()) != para_path
-                                || c.text.is_empty()
+                                || !c.previews()
                             {
                                 return None;
                             }
                             /* Issue #77 — the composition anchor is a
                             SOURCE offset; in the code view `para` is the
-                            derived code text, so map the anchor onto it. */
-                            let off = if mode == FieldMode::Codes {
-                                self.undo
-                                    .current()
-                                    .paragraph_at_path(&para_path)
-                                    .map_or(c.at.offset, |sp| {
-                                        sp.source_offset_to_code_view(c.at.offset)
-                                    })
-                            } else {
-                                c.at.offset
+                            derived code text, so map the anchor (and,
+                            #571, the replaced range's end) onto it. */
+                            let to_display = |o: u32| {
+                                if mode == FieldMode::Codes {
+                                    self.undo
+                                        .current()
+                                        .paragraph_at_path(&para_path)
+                                        .map_or(o, |sp| sp.source_offset_to_code_view(o))
+                                } else {
+                                    o
+                                }
                             };
+                            let off = to_display(c.at.offset);
+                            let end = c.replaces.map(|r| to_display(r.end));
                             ((off as usize) <= para.text.len()
                                 && para.text.is_char_boundary(off as usize))
-                            .then_some((c, off as usize))
+                            .then_some((c, off, end))
                         });
                         /* Issue #82 — this paragraph's wrap cutouts
                         (the id `next_para_id` is about to be stamped). */
@@ -12381,29 +12486,11 @@ impl Engine {
                             owned_cuts.push(cut);
                         }
                         let cuts: &[layout::WrapCutout] = &owned_cuts;
-                        let para_box = if let Some((c, off)) = comp {
-                            let mut text = String::with_capacity(para.text.len() + c.text.len());
-                            text.push_str(&para.text[..off]);
-                            text.push_str(&c.text);
-                            text.push_str(&para.text[off..]);
-                            let (links, revs) =
-                                composition_overlay_ranges(para, off as u32, c.text.len() as u32);
-                            let spans = apply_revision_overlay(
-                                apply_hyperlink_overlay(
-                                    composition_layout_spans(
-                                        para,
-                                        sctx,
-                                        off as u32,
-                                        c.text.len() as u32,
-                                        cfg.px_size,
-                                        scale,
-                                    ),
-                                    &links,
-                                    [0, 0, 0, 255],
-                                ),
-                                &revs,
-                                [0, 0, 0, 255],
-                            );
+                        let para_box = if let Some((c, off, end)) = comp {
+                            /* Issue #571 — the ONE splice (a replaced
+                            selection taken out). */
+                            let CompositionPreview { text, spans, .. } =
+                                composition_preview(para, c, off, end, sctx, cfg.px_size, scale);
                             let base_direction = resolve_base_direction(para, &cfg);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, base_direction, scale);
@@ -18440,24 +18527,26 @@ impl Engine {
         /* Issue #64 — `None` anchors at the engine's LIVE caret (the
         serialized queue guarantees it reflects every click posted
         before this); with no selection at all, the document start —
-        the same fallback `do_update_composition` uses. */
-        let at = at.unwrap_or_else(|| {
-            self.selection
-                .as_ref()
-                .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone())
-        });
+        the same fallback `do_update_composition` uses. Issue #571 — over
+        a selection, at the selection's start (it is being replaced). */
+        let (at, replaces) = match at {
+            Some(at) => (at, None),
+            None => self.composition_anchor(),
+        };
         self.composition = Some(CompositionState {
             at: at.clone(),
             text: String::new(),
+            replaces,
         });
         /* The preview text lives outside the document, so the layout
         memo's revision key cannot see it change. */
         self.invalidate_layout_snapshot();
-        Event::CompositionUpdated {
-            at,
-            text: String::new(),
-            target_range: None,
+        /* Issue #571 — the replaced selection leaves the canvas as soon as
+        composing starts, not with the first composed character. */
+        if replaces.is_some() {
+            let _ = self.render_document(None);
         }
+        self.composition_updated(None)
     }
 
     /// `Command::UpdateComposition` — record the in-progress composed text.
@@ -18466,17 +18555,11 @@ impl Engine {
         text: String,
         target_range: Option<BridgeLogicalRange>,
     ) -> Event {
-        let at = match &self.composition {
-            Some(c) => c.at.clone(),
-            None => self
-                .selection
-                .as_ref()
-                .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone()),
+        let (at, replaces) = match &self.composition {
+            Some(c) => (c.at.clone(), c.replaces),
+            None => self.composition_anchor(),
         };
-        self.composition = Some(CompositionState {
-            at: at.clone(),
-            text: text.clone(),
-        });
+        self.composition = Some(CompositionState { at, text, replaces });
         /* The preview text changed but the doc revision did not — drop
         the layout memo or the repaint would reuse the previous
         composition's boxes. */
@@ -18484,10 +18567,69 @@ impl Engine {
         /* Backlog #8: repaint so the inline composition preview tracks the
         latest composed text. */
         let _ = self.render_document(None);
+        self.composition_updated(target_range)
+    }
+
+    /// Issue #571 (clean-room cursor memo §10: a composition REPLACES the
+    /// selection) — where a composition that starts now is anchored: over a
+    /// non-collapsed linear selection inside one paragraph, at the
+    /// selection's START, replacing it (the commit already replaces the
+    /// live selection, `do_insert_text_interactive`); otherwise at the live
+    /// caret, replacing nothing. A selection across paragraphs or cells
+    /// keeps the caret anchor (#633).
+    fn composition_anchor(&self) -> (BridgeLogicalPos, Option<ReplacedRange>) {
+        let Some(sel) = &self.selection else {
+            return (bpos_top(0, 0), None);
+        };
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        if start != end && start.path == end.path && matches!(sel.kind, SelectionKind::Linear) {
+            let replaces = ReplacedRange {
+                end: end.offset,
+                tracked: self.tracking_changes,
+            };
+            (start, Some(replaces))
+        } else {
+            (sel.caret.clone(), None)
+        }
+    }
+
+    /// The `CompositionUpdated` reply for the live composition. Issue #571
+    /// — over a selection it names the replaced range and the caret rect
+    /// at the composition anchor (the shell draws its caret there and
+    /// hides the selection highlight until the next `SelectionChanged`).
+    fn composition_updated(&self, target_range: Option<BridgeLogicalRange>) -> Event {
+        let Some(c) = &self.composition else {
+            return self.selection_changed();
+        };
+        let replaces = c.replaces.map(|r| BridgeLogicalRange {
+            start: c.at.clone(),
+            end: BridgeLogicalPos {
+                path: c.at.path.clone(),
+                offset: r.end,
+            },
+        });
+        /* The text before the anchor is the committed text, so the caret
+        rect at the anchor in the committed geometry is where the preview
+        starts. */
+        let caret = replaces.as_ref().and_then(|_| {
+            let geom = self.document_geometry().ok()?;
+            let scale = self.scale();
+            Some(caret_rect_geom(
+                &geom,
+                &c.at,
+                self.caret_fallback_rect(),
+                CARET_WIDTH * scale,
+                CaretAffinity::default(),
+                LineHint::Following,
+                |path| self.caret_mark_extents(path),
+            ))
+        });
         Event::CompositionUpdated {
-            at,
-            text,
+            at: c.at.clone(),
+            text: c.text.clone(),
             target_range,
+            replaces,
+            caret,
         }
     }
 
@@ -22302,7 +22444,7 @@ mod tests {
             mark_style: None,
         };
         /* Compose 3 bytes at offset 3 — splits the one committed span. */
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, 3, 16.0, 1.0);
+        let spans = composition_layout_spans(&p, empty_sctx(), 3, 3, &p.style_at(3), 16.0, 1.0);
         assert_eq!(spans.len(), 3, "split + composition span");
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert!(!spans[0].underline.is_visible());
@@ -22341,7 +22483,7 @@ mod tests {
             mark_revisions: Vec::new(),
             mark_style: None,
         };
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, 2, 16.0, 1.0);
+        let spans = composition_layout_spans(&p, empty_sctx(), 3, 2, &p.style_at(3), 16.0, 1.0);
         assert_eq!(spans.len(), 2);
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert_eq!((spans[1].start, spans[1].end), (3, 5));
@@ -23925,6 +24067,7 @@ mod tests {
         engine.composition = Some(CompositionState {
             at: bpos_top(0, 0),
             text: "stale ime preview".to_string(),
+            replaces: None,
         });
 
         let evt = engine.load_docx_bytes(&bytes, "test", None);
@@ -24468,6 +24611,7 @@ mod tests {
         engine.composition = Some(CompositionState {
             at: bpos_top(0, 0),
             text: "ime".to_string(),
+            replaces: None,
         });
         let (pages, ..) = engine
             .build_pages(engine.scale(), true, None)
@@ -26174,6 +26318,7 @@ mod tests {
         engine.composition = Some(CompositionState {
             at: bpos_top(0, 0),
             text: "ime".to_string(),
+            replaces: None,
         });
         let (pages, ..) = engine
             .build_pages(engine.scale(), true, None)

@@ -721,8 +721,8 @@ test('row 34: Backspace / Delete across a paragraph boundary leave the caret at 
  * inside the run at the caret; an empty commit undoes back to the state
  * before the composition. Driven through `CompositionEvent`s on the hidden
  * textarea (the real `HiddenInput` handlers). The commit and the empty /
- * cancelled commit are pinned; the preview while composing over a selection
- * still shows the selected text — #571. */
+ * cancelled commit are pinned here; the preview while composing over a
+ * selection by the `row 37 residue` test below (#571). */
 async function compose(page: Page, events: Array<[string, string]>): Promise<void> {
     await page.evaluate((evs) => {
         const ta = document.querySelector<HTMLTextAreaElement>('textarea[data-nge-hidden-input]');
@@ -803,4 +803,59 @@ test('row 37: IME composition replaces the selection inside its run; an empty or
         8 + utf8('か'),
     ]);
     expect(await paragraphs(page)).toEqual(['Hello woかrld!']);
+});
+
+/* Row 37 residue (#571) — memo §10: the composition REPLACES the selection
+ * as soon as composing starts, not only at the commit. While composing over
+ * `world` the canvas no longer paints it (worker-side ink count: headless
+ * Chrome never composites the interactive canvas), the selection highlight
+ * is gone and the caret sits where the composition starts; a cancel brings
+ * `world` back, still selected. */
+test('row 37 residue: composing over a selection takes it off the canvas at once — no highlight, the caret at the composition; a cancel restores it', async ({
+    page,
+}) => {
+    await openText(page, 'Hello world!');
+    const start = await caretAt(page, 0, 6);
+    await dispatch(page, {
+        type: 'SET_SELECTION',
+        range: { start: pos(0, 6), end: pos(0, 11) },
+        caret: pos(0, 11),
+    });
+    await settle(page);
+    const highlight = page.locator('.selection-rect');
+    await expect(highlight).not.toHaveCount(0);
+    const ink = async (): Promise<number> => {
+        await settle(page);
+        const all = await page.evaluate(() => (window as any).__engineClient.probePageInk());
+        return all[0] as number;
+    };
+    const before = await ink();
+    expect(before).toBeGreaterThan(0);
+    const caretX = async (): Promise<number> => {
+        const b = await page.locator('.caret').first().boundingBox();
+        if (!b) throw new Error('no caret overlay');
+        return b.x;
+    };
+    const startX = (await client(page, start.x, start.y)).x;
+    expect(Math.abs((await caretX()) - startX), 'the caret at the selection end').toBeGreaterThan(5);
+
+    /* compositionstart alone: `world` is off the canvas, no highlight, the
+       caret at the composition start. */
+    await compose(page, [['compositionstart', '']]);
+    await expect(highlight).toHaveCount(0);
+    expect(Math.abs((await caretX()) - startX), 'the caret at the composition').toBeLessThan(2);
+    const composing = await ink();
+    expect(composing, '`world` no longer painted').toBeLessThan(before * 0.8);
+    await compose(page, [['compositionupdate', 'に']]);
+    await expect(highlight).toHaveCount(0);
+    expect(Math.abs((await caretX()) - startX)).toBeLessThan(2);
+
+    /* A cancel (Escape in the IME: empty data, no final update) restores
+       the text, painted again, still selected. */
+    await compose(page, [['compositionend', '']]);
+    const s = await selection(page);
+    expect([s.start.offset, s.end.offset]).toEqual([6, 11]);
+    await expect(highlight).not.toHaveCount(0);
+    expect(await ink(), 'the same paint as before composing').toBe(before);
+    expect(await paragraphs(page)).toEqual(['Hello world!']);
 });
