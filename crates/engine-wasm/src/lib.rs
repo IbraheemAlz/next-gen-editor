@@ -439,6 +439,17 @@ struct CompositionState {
     text: String,
 }
 
+/// Issue #570 — the outcome of a collapsed Backspace / Delete step around
+/// fields ([`Engine::field_delete_step`]).
+#[derive(Debug, Clone, PartialEq)]
+enum FieldDeleteStep {
+    /// Delete `[start, end)` (clamped into the result when the caret is
+    /// inside a field).
+    Delete(BridgeLogicalPos, BridgeLogicalPos),
+    /// Select `[start, end)` — the step reached into a field from outside.
+    Select(BridgeLogicalPos, BridgeLogicalPos),
+}
+
 /// Audit gap C.H1 — viewport-culled lazy pagination state. Owned by
 /// `Engine`; mutated by `SetViewport` (the TS shell records the scrolled
 /// viewport band) and `ExpandLayout` (the shell asks the engine to flow
@@ -13618,7 +13629,8 @@ impl Engine {
         }
     }
 
-    /// Nearer-boundary variant (vertical walks, line home / end).
+    /// Nearer-boundary variant (the field-code view's vertical walks and
+    /// line home / end; entering the code view with a caret in a result).
     fn snap_nearest_field_boundary(&self, pos: BridgeLogicalPos) -> BridgeLogicalPos {
         let off = pos.offset;
         let snapped = self
@@ -13639,6 +13651,123 @@ impl Engine {
             },
             None => pos,
         }
+    }
+
+    /// The `[start, end)` result range of the field `pos` sits strictly
+    /// inside (`start < offset < end`), in `pos`'s own paragraph.
+    fn field_span_around(&self, pos: &BridgeLogicalPos) -> Option<(u32, u32)> {
+        self.fields_at_path(&pos.path)
+            .iter()
+            .find(|f| f.is_local() && f.start < pos.offset && pos.offset < f.end)
+            .map(|f| (f.start, f.end))
+    }
+
+    /// Issue #570 (clean-room cursor memo §3) — fields are atomic for
+    /// SELECTION, not for the caret. A collapsed caret may rest inside a
+    /// field's result, and a selection whose two ends both lie strictly
+    /// inside the SAME field stays a partial selection of that result.
+    /// Any other end strictly inside a field grows so the selection covers
+    /// the field whole: the FOCUS in the direction of travel (`forward`;
+    /// `None` = away from the anchor, the pointer's drag / shift-click),
+    /// the ANCHOR away from the focus. Each end keeps its side. An end at
+    /// a field's boundary counts as outside it (the model has one position
+    /// there, so "inside at the edge" and "just outside" are the same
+    /// offset).
+    ///
+    /// While the field-code view is on, the #77 rule holds unchanged (the
+    /// interior of a `{ … }` span has no display position): no end ever
+    /// rests inside a field, and a collapsed caret inside becomes the
+    /// whole field.
+    fn widen_selection_over_fields(
+        &self,
+        anchor: BridgeLogicalPos,
+        focus: BridgeLogicalPos,
+        forward: Option<bool>,
+    ) -> (BridgeLogicalPos, BridgeLogicalPos) {
+        let anchor_field = self.field_span_around(&anchor);
+        let focus_field = self.field_span_around(&focus);
+        if !self.field_code_view
+            && anchor_field.is_some()
+            && anchor_field == focus_field
+            && anchor.path == focus.path
+        {
+            return (anchor, focus);
+        }
+        /* A collapsed selection orders the anchor first: the whole field,
+        focus at its end (the #77 shape). */
+        let anchor_first = ordered(anchor.clone(), focus.clone()).0 == anchor;
+        let grow = |pos: BridgeLogicalPos, span: Option<(u32, u32)>, to_end: bool| match span {
+            Some((start, end)) => BridgeLogicalPos {
+                path: pos.path,
+                offset: if to_end { end } else { start },
+            },
+            None => pos,
+        };
+        (
+            grow(anchor, anchor_field, !anchor_first),
+            grow(focus, focus_field, forward.unwrap_or(anchor_first)),
+        )
+    }
+
+    /// Issue #570 — what a collapsed Backspace / Delete does to the raw
+    /// step `[start, end)` around fields. A caret strictly inside a field's
+    /// result edits the result: the step is clamped into it (the field
+    /// shrinks, `Paragraph::delete_text`; typing there grows it). A step
+    /// from outside that reaches into a field does not delete it: like
+    /// Word, the first press SELECTS what the step would remove widened
+    /// over the field, and the next press deletes that selection. The
+    /// field-code view never has a caret inside a field, so only the
+    /// second rule applies there.
+    fn field_delete_step(
+        &self,
+        caret: &BridgeLogicalPos,
+        start: BridgeLogicalPos,
+        end: BridgeLogicalPos,
+    ) -> FieldDeleteStep {
+        if !self.field_code_view
+            && let Some((fs, fe)) = self.field_span_around(caret)
+        {
+            let clamp = |p: BridgeLogicalPos| BridgeLogicalPos {
+                path: caret.path.clone(),
+                offset: if p.path == caret.path {
+                    p.offset.clamp(fs, fe)
+                } else if p.path.cmp_doc_order(&caret.path) == core::cmp::Ordering::Less {
+                    fs
+                } else {
+                    fe
+                },
+            };
+            return FieldDeleteStep::Delete(clamp(start), clamp(end));
+        }
+        let (lo, hi) = self.expand_over_fields(start.clone(), end.clone());
+        if lo == start && hi == end {
+            FieldDeleteStep::Delete(start, end)
+        } else {
+            FieldDeleteStep::Select(lo, hi)
+        }
+    }
+
+    /// Issue #570 — the first Backspace / Delete next to a field selects
+    /// `[lo, hi)` instead of deleting it; the caret takes the far end in
+    /// the direction of the key, so the selection reads as the step.
+    fn select_for_field_delete(
+        &mut self,
+        lo: BridgeLogicalPos,
+        hi: BridgeLogicalPos,
+        forward: bool,
+    ) -> Event {
+        let (anchor, caret) = if forward { (lo, hi) } else { (hi, lo) };
+        self.pending_format = None;
+        self.caret_affinity = CaretAffinity::default();
+        self.caret_line_hint = LineHint::Following;
+        let kind = derive_selection_kind(&anchor, &caret);
+        self.selection = Some(SelectionState {
+            anchor,
+            caret,
+            ideal_x: None,
+            kind,
+        });
+        self.selection_changed()
     }
 
     /// Widen an ORDERED `[start, end)` so it never partially covers a
@@ -13701,6 +13830,27 @@ impl Engine {
             return self.selection_changed();
         }
         self.field_code_view = enabled;
+        /* Issue #570 — the result view lets the caret rest inside a
+        field's result; the code view has no such position (a `{ … }`
+        span is atomic, #128). A caret inside moves to the nearer
+        boundary, a selection inside one field widens over it. */
+        if enabled && let Some(sel) = self.selection.clone() {
+            let (anchor, caret) = if sel.anchor == sel.caret {
+                let at = self.snap_nearest_field_boundary(sel.caret.clone());
+                (at.clone(), at)
+            } else {
+                self.widen_selection_over_fields(sel.anchor.clone(), sel.caret.clone(), None)
+            };
+            if anchor != sel.anchor || caret != sel.caret {
+                let kind = derive_selection_kind(&anchor, &caret);
+                self.selection = Some(SelectionState {
+                    anchor,
+                    caret,
+                    ideal_x: None,
+                    kind,
+                });
+            }
+        }
         /* The layout memo is keyed on the flag, but the paragraph LRU
         is content-keyed and the code text differs — nothing stale can
         be reused; the dirty tracker still needs the full page. */
@@ -14713,24 +14863,16 @@ impl Engine {
                 clamp_pos(d, caret),
             )
         });
-        /* Issue #77 — atomic fields: a range never partially covers a
-        field, and a collapsed caret strictly inside a field's result
-        becomes the whole field (a click inside a field selects it —
-        Word parity). The caret keeps its side; field-free input takes
-        the historical path untouched. */
-        let (lo, hi) = ordered(start.clone(), end.clone());
-        let (lo2, hi2) = self.expand_over_fields(lo.clone(), hi.clone());
-        let (anchor, caret) = if lo2 == lo && hi2 == hi {
-            if caret_is_start {
-                (end, caret)
-            } else {
-                (start, caret)
-            }
-        } else if start != end && caret_is_start {
-            (hi2, lo2)
+        let (anchor, caret) = if caret_is_start {
+            (end, caret)
         } else {
-            (lo2, hi2)
+            (start, caret)
         };
+        /* Issues #77 / #570 — a range never partially covers a field it
+        does not lie inside; a collapsed caret may rest inside a field's
+        result (a click inside a field places a caret there — memo §3).
+        The caret keeps its side. */
+        let (anchor, caret) = self.widen_selection_over_fields(anchor, caret, None);
         /* A caret move discards any armed sticky style (Backlog #11). */
         self.pending_format = None;
         /* Audit gap B.M4 — non-arrow selection change resets the BiDi
@@ -14757,10 +14899,12 @@ impl Engine {
             .selection
             .as_ref()
             .map_or_else(|| to.clone(), |s| s.anchor.clone());
-        /* Issue #77 — atomic fields: the moving end snaps out of a
-        field AWAY from the anchor, so the field is covered whole. */
-        let forward = ordered(anchor.clone(), to.clone()).0 == anchor;
-        let to = self.snap_out_of_field(to, forward);
+        /* Issues #77 / #570 — the moving end snaps out of a field AWAY
+        from the anchor (and an anchor left inside a field the moving end
+        is not in grows away from it), so every field the range reaches
+        into is covered whole; both ends inside one field select part of
+        its result. */
+        let (anchor, to) = self.widen_selection_over_fields(anchor, to, None);
         self.pending_format = None;
         /* Audit gap B.M4 — shift+click is a non-arrow caret motion;
         reset affinity so the new caret position renders at the
@@ -15140,26 +15284,31 @@ impl Engine {
         pre-move `doc` snapshot would clamp the new cell's caret out of
         the table. */
         let new_caret = self.with_selection_doc(|d| clamp_pos(d, new_caret));
-        /* Issue #77 — atomic fields: a horizontal step that lands
-        strictly inside a field's result continues to the boundary in
-        the direction of travel (one caret step per field); vertical
-        and line-edge landings snap to the nearer boundary. */
-        let new_caret = match direction {
-            MoveDirection::Left
-            | MoveDirection::Right
-            | MoveDirection::WordLeft
-            | MoveDirection::WordRight => {
-                let forward =
-                    new_caret.path != sel.caret.path || new_caret.offset > sel.caret.offset;
-                self.snap_out_of_field(new_caret, forward)
+        /* Issue #570 (clean-room cursor memo §3) — fields are atomic for
+        selection, not for the caret: a plain step may land inside a
+        field's result (Left / Right walk it one grapheme at a time). The
+        field-code view keeps the #77 rule — a `{ … }` span has no inner
+        display position — so there a horizontal step that lands strictly
+        inside a field continues to the boundary in the direction of
+        travel, and vertical / line-edge landings snap to the nearer one.
+        A Shift-extension widens over fields below. */
+        let forward = ordered(sel.caret.clone(), new_caret.clone()).0 == sel.caret;
+        let new_caret = if extend || !self.field_code_view {
+            new_caret
+        } else {
+            match direction {
+                MoveDirection::Left
+                | MoveDirection::Right
+                | MoveDirection::WordLeft
+                | MoveDirection::WordRight => self.snap_out_of_field(new_caret, forward),
+                MoveDirection::Up
+                | MoveDirection::Down
+                | MoveDirection::PageDown
+                | MoveDirection::PageUp
+                | MoveDirection::LineHome
+                | MoveDirection::LineEnd => self.snap_nearest_field_boundary(new_caret),
+                _ => new_caret,
             }
-            MoveDirection::Up
-            | MoveDirection::Down
-            | MoveDirection::PageDown
-            | MoveDirection::PageUp
-            | MoveDirection::LineHome
-            | MoveDirection::LineEnd => self.snap_nearest_field_boundary(new_caret),
-            _ => new_caret,
         };
         /* Word parity — Tab/Shift+Tab don't just move the caret: they
         select the destination cell's ENTIRE content (which collapses
@@ -15187,10 +15336,13 @@ impl Engine {
             return self.selection_changed();
         }
         self.pending_format = None;
-        let anchor = if extend {
-            sel.anchor.clone()
+        /* Issue #570 (memo §3) — after each Shift press, a selection whose
+        ends sit in different fields grows to cover them whole: the focus
+        in the direction of travel, the anchor away from it. */
+        let (anchor, new_caret) = if extend {
+            self.widen_selection_over_fields(sel.anchor.clone(), new_caret, Some(forward))
         } else {
-            new_caret.clone()
+            (new_caret.clone(), new_caret)
         };
         let kind = derive_selection_kind(&anchor, &new_caret);
         self.caret_affinity = new_affinity;
@@ -16358,8 +16510,14 @@ impl Engine {
         } else {
             return self.selection_changed();
         };
-        /* Issue #77 — atomic fields: the step widens to the whole field. */
-        let (del_start, del_end) = self.expand_over_fields(del_start, del_end);
+        /* Issues #77 / #570 — inside a field's result the step edits the
+        result; reaching into a field from outside selects it first. */
+        let (del_start, del_end) = match self.field_delete_step(&caret, del_start, del_end) {
+            FieldDeleteStep::Delete(s, e) => (s, e),
+            FieldDeleteStep::Select(lo, hi) => {
+                return self.select_for_field_delete(lo, hi, forward);
+            }
+        };
         let new_doc = temp.delete_range(to_engine_pos(del_start.clone()), to_engine_pos(del_end));
         self.commit_story_edit(&new_doc, del_start)
     }
@@ -18107,9 +18265,14 @@ impl Engine {
                 Err(e) => *e,
             };
         }
-        let Some((del_start, del_end)) = self.delete_target(sel.caret, forward, by_word) else {
+        let (del_start, del_end) = match self.delete_target(sel.caret, forward, by_word) {
+            Some(FieldDeleteStep::Delete(s, e)) => (s, e),
+            /* Issue #570 — the first press next to a field selects it. */
+            Some(FieldDeleteStep::Select(lo, hi)) => {
+                return self.select_for_field_delete(lo, hi, forward);
+            }
             /* Caret at a document edge — nothing to delete. */
-            return self.selection_changed();
+            None => return self.selection_changed(),
         };
         /* Epic #555 row 28 (clean-room cursor memo §7) — a collapsed
         Backspace / Delete never crosses a cell boundary: when the step
@@ -18193,19 +18356,20 @@ impl Engine {
             })
     }
 
-    /// The range a collapsed-caret delete should remove. `None` at the matching
-    /// document edge. A paragraph-boundary delete returns a cross-paragraph
-    /// range, which `delete_range` resolves as a merge. Issue #77 — a
-    /// range that reaches into a field's result widens to the whole
-    /// field: Backspace / Delete next to a field remove it as a unit.
+    /// What a collapsed-caret delete does. `None` at the matching document
+    /// edge. A paragraph-boundary delete returns a cross-paragraph range,
+    /// which `delete_range` resolves as a merge. Issues #77 / #570 — around
+    /// fields the step goes through [`Self::field_delete_step`]: inside a
+    /// result it edits the result; reaching into a field from outside, the
+    /// first press selects the field and the next one deletes it.
     fn delete_target(
         &self,
         caret: BridgeLogicalPos,
         forward: bool,
         by_word: bool,
-    ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
-        let (start, end) = self.delete_target_raw(caret, forward, by_word)?;
-        Some(self.expand_over_fields(start, end))
+    ) -> Option<FieldDeleteStep> {
+        let (start, end) = self.delete_target_raw(caret.clone(), forward, by_word)?;
+        Some(self.field_delete_step(&caret, start, end))
     }
 
     fn delete_target_raw(
@@ -27898,43 +28062,60 @@ mod tests {
         (sel.anchor.offset, sel.caret.offset)
     }
 
+    /// Issue #570 (memo §3) — Left / Right walk INTO a field's result one
+    /// grapheme at a time; Shift-extension still covers the field whole.
     #[test]
-    fn arrow_keys_step_over_a_field_in_one_move() {
+    fn arrow_keys_walk_into_a_field_result_and_shift_covers_it_whole() {
         let mut engine = two_field_engine();
-        engine.do_set_selection(
-            BridgeLogicalRange {
-                start: bpos_top(0, 4),
-                end: bpos_top(0, 4),
-            },
-            bpos_top(0, 4),
-        );
+        let park = |engine: &mut Engine, at: u32| {
+            engine.do_set_selection(
+                BridgeLogicalRange {
+                    start: bpos_top(0, at),
+                    end: bpos_top(0, at),
+                },
+                bpos_top(0, at),
+            );
+        };
+        park(&mut engine, 4);
         engine.do_move_caret(MoveDirection::Right, false);
         assert_eq!(caret_offsets(&engine), (5, 5), "onto the field's start");
         engine.do_move_caret(MoveDirection::Right, false);
-        assert_eq!(caret_offsets(&engine), (7, 7), "ONE step crosses the field");
+        assert_eq!(caret_offsets(&engine), (6, 6), "one step INTO the result");
+        engine.do_move_caret(MoveDirection::Right, false);
+        assert_eq!(caret_offsets(&engine), (7, 7));
         engine.do_move_caret(MoveDirection::Left, false);
-        assert_eq!(caret_offsets(&engine), (5, 5), "and one step back");
+        assert_eq!(caret_offsets(&engine), (6, 6), "and back into it");
         /* Shift+Right from the start covers the field whole. */
+        park(&mut engine, 5);
         engine.do_move_caret(MoveDirection::Right, true);
         assert_eq!(caret_offsets(&engine), (5, 7));
-        /* Ctrl+Right (word step) never rests inside a result either. */
-        engine.do_set_selection(
-            BridgeLogicalRange {
-                start: bpos_top(0, 0),
-                end: bpos_top(0, 0),
-            },
-            bpos_top(0, 0),
-        );
-        for _ in 0..6 {
-            engine.do_move_caret(MoveDirection::WordRight, false);
-            let (_, c) = caret_offsets(&engine);
-            /* The only strictly-inside offsets of `12` / `34` are 6 and 12. */
-            assert!(c != 6 && c != 12, "word step landed inside at {c}");
-        }
+        /* Shift+Left from the end, the same backwards. */
+        park(&mut engine, 7);
+        engine.do_move_caret(MoveDirection::Left, true);
+        assert_eq!(caret_offsets(&engine), (7, 5));
+        /* From a caret inside, the anchor grows away from the focus once
+        the focus leaves the field. */
+        park(&mut engine, 6);
+        engine.do_move_caret(MoveDirection::Right, true);
+        assert_eq!(caret_offsets(&engine), (5, 7));
+        park(&mut engine, 6);
+        engine.do_move_caret(MoveDirection::Left, true);
+        assert_eq!(caret_offsets(&engine), (7, 5));
+        /* Shrinking back over a covered field drops it in the direction
+        of travel (never a partial cover). */
+        park(&mut engine, 4);
+        engine.do_move_caret(MoveDirection::Right, true);
+        engine.do_move_caret(MoveDirection::Right, true);
+        assert_eq!(caret_offsets(&engine), (4, 7));
+        engine.do_move_caret(MoveDirection::Left, true);
+        assert_eq!(caret_offsets(&engine), (4, 5));
     }
 
+    /// Issue #570 — a click inside a field places a caret in its result
+    /// (`field_at_caret` names the field, unselected); ranges that reach
+    /// into a field from outside still widen over it.
     #[test]
-    fn a_collapsed_selection_inside_a_field_selects_it_whole() {
+    fn a_collapsed_selection_inside_a_field_stays_a_caret() {
         let mut engine = two_field_engine();
         let evt = engine.do_set_selection(
             BridgeLogicalRange {
@@ -27943,7 +28124,7 @@ mod tests {
             },
             bpos_top(0, 6),
         );
-        assert_eq!(caret_offsets(&engine), (5, 7));
+        assert_eq!(caret_offsets(&engine), (6, 6));
         let Event::SelectionChanged {
             field_at_caret,
             field_code_view,
@@ -27954,7 +28135,7 @@ mod tests {
         };
         assert!(!field_code_view);
         let f = field_at_caret.expect("field addressed");
-        assert!(f.selected);
+        assert!(!f.selected, "a caret in the field, not the field selected");
         assert_eq!(f.keyword, "PAGE");
         assert_eq!((f.start.offset, f.end.offset), (5, 7));
 
@@ -27980,6 +28161,28 @@ mod tests {
         assert_eq!(caret_offsets(&engine), (8, 13));
         engine.do_extend_selection(bpos_top(0, 6));
         assert_eq!(caret_offsets(&engine), (8, 5));
+
+        /* The field-code view keeps the #77 rule: entering it moves a
+        caret inside a result to the nearer boundary, and a click inside
+        a code span selects the field whole. */
+        engine.do_set_selection(
+            BridgeLogicalRange {
+                start: bpos_top(0, 6),
+                end: bpos_top(0, 6),
+            },
+            bpos_top(0, 6),
+        );
+        engine.do_set_field_code_view(true);
+        assert_eq!(caret_offsets(&engine), (5, 5));
+        engine.do_set_selection(
+            BridgeLogicalRange {
+                start: bpos_top(0, 12),
+                end: bpos_top(0, 12),
+            },
+            bpos_top(0, 12),
+        );
+        assert_eq!(caret_offsets(&engine), (11, 13));
+        engine.do_set_field_code_view(false);
     }
 
     #[test]
@@ -28012,35 +28215,68 @@ mod tests {
         assert!(field_at_caret.is_none());
     }
 
+    /// Issue #570 — Backspace / Delete next to a field select it first
+    /// (Word) and delete it with the next press; inside a result they
+    /// edit the result.
     #[test]
-    fn backspace_and_delete_remove_a_whole_field() {
+    fn backspace_and_delete_next_to_a_field_select_it_then_delete_it() {
         let mut engine = two_field_engine();
-        engine.do_set_selection(
-            BridgeLogicalRange {
-                start: bpos_top(0, 7),
-                end: bpos_top(0, 7),
-            },
-            bpos_top(0, 7),
-        );
+        let park = |engine: &mut Engine, at: u32| {
+            engine.do_set_selection(
+                BridgeLogicalRange {
+                    start: bpos_top(0, at),
+                    end: bpos_top(0, at),
+                },
+                bpos_top(0, at),
+            );
+        };
+        let text = |engine: &Engine| engine.undo.current().nth_paragraph(0).unwrap().clone();
+        park(&mut engine, 7);
+        let depth = engine.undo.depth();
+        let evt = engine.do_delete_at_caret(false, false);
+        let Event::SelectionChanged { field_at_caret, .. } = evt else {
+            panic!("SelectionChanged");
+        };
+        assert!(field_at_caret.expect("the field").selected);
+        assert_eq!(caret_offsets(&engine), (7, 5), "the first press selects");
+        assert_eq!(text(&engine).text, "Page 12 of 34");
+        assert_eq!(engine.undo.depth(), depth, "nothing deleted yet");
         engine.do_delete_at_caret(false, false);
-        let p = engine.undo.current().nth_paragraph(0).unwrap().clone();
+        let p = text(&engine);
         assert_eq!(p.text, "Page  of 34");
         assert_eq!(p.fields.len(), 1, "the PAGE field is gone as a unit");
         assert_eq!(p.fields[0].instruction, "NUMPAGES");
         assert_eq!((p.fields[0].start, p.fields[0].end), (9, 11));
         assert_eq!(caret_offsets(&engine), (5, 5));
-        /* Forward delete at a field's start removes it too. */
-        engine.do_set_selection(
-            BridgeLogicalRange {
-                start: bpos_top(0, 9),
-                end: bpos_top(0, 9),
-            },
-            bpos_top(0, 9),
-        );
+        /* Forward delete at a field's start: the same two presses. */
+        park(&mut engine, 9);
         engine.do_delete_at_caret(true, false);
-        let p = engine.undo.current().nth_paragraph(0).unwrap().clone();
+        assert_eq!(caret_offsets(&engine), (9, 11));
+        assert_eq!(text(&engine).text, "Page  of 34");
+        engine.do_delete_at_caret(true, false);
+        let p = text(&engine);
         assert_eq!(p.text, "Page  of ");
         assert!(p.fields.is_empty());
+
+        /* Inside a result the keys edit it: the field shrinks. */
+        let mut engine = two_field_engine();
+        park(&mut engine, 6);
+        engine.do_delete_at_caret(false, false);
+        let p = text(&engine);
+        assert_eq!(p.text, "Page 2 of 34");
+        assert_eq!((p.fields[0].start, p.fields[0].end), (5, 6));
+        assert_eq!(caret_offsets(&engine), (5, 5));
+        let mut engine = two_field_engine();
+        park(&mut engine, 12);
+        engine.do_delete_at_caret(true, false);
+        let p = text(&engine);
+        assert_eq!(p.text, "Page 12 of 3");
+        assert_eq!((p.fields[1].start, p.fields[1].end), (11, 12));
+        /* A word step from inside stops at the result's start. */
+        let mut engine = two_field_engine();
+        park(&mut engine, 6);
+        engine.do_delete_at_caret(false, true);
+        assert_eq!(text(&engine).text, "Page 2 of 34");
     }
 
     #[test]
@@ -32435,7 +32671,7 @@ mod wire_validation_tests {
         assert!(selection_valid(&e));
         /* A collapsed caret on a bogus path: the path falls back to the
         last paragraph (offset kept, snapped), which lands inside the
-        field — so the clamped position is then widened over it. */
+        field — a caret may rest there (issue #570, memo §3). */
         apply(
             &mut e,
             Command::SetSelection {
@@ -32445,18 +32681,18 @@ mod wire_validation_tests {
         );
         let sel = e.selection.clone().unwrap();
         assert_eq!(sel.caret.path, WirePath::top(0));
-        assert_eq!((sel.anchor.offset, sel.caret.offset), (4, 6));
+        assert_eq!((sel.anchor.offset, sel.caret.offset), (5, 5));
         assert!(selection_valid(&e));
-        /* A collapsed caret strictly inside the field selects it whole. */
+        /* A range from that caret out of the field covers it whole. */
         apply(
             &mut e,
             Command::SetSelection {
-                range: range(bpos_top(0, 5), bpos_top(0, 5)),
-                caret: bpos_top(0, 5),
+                range: range(bpos_top(0, 5), bpos_top(0, 8)),
+                caret: bpos_top(0, 8),
             },
         );
         let sel = e.selection.clone().unwrap();
-        assert_eq!((sel.anchor.offset, sel.caret.offset), (4, 6));
+        assert_eq!((sel.anchor.offset, sel.caret.offset), (4, 8));
         /* ExtendSelection: clamp, then snap away from the anchor. */
         apply(
             &mut e,

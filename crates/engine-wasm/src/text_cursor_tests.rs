@@ -362,3 +362,110 @@ fn an_empty_ime_commit_restores_the_text_and_the_selection() {
     );
     assert_eq!(e.undo.depth(), depth, "no undo step");
 }
+
+/* ------------------------------------------------------------------ */
+/* Row 14                                                              */
+
+/// `Due 10/23/2026 done` with a DATE field over `10/23/2026` ([4, 14)).
+fn date_field_engine() -> Engine {
+    let doc = DocumentTree::from_text("Due  done").insert_field_at(
+        engine::LogicalPos {
+            path: engine::BlockPath::top(0),
+            offset: 4,
+        },
+        "DATE",
+        "10/23/2026",
+    );
+    tests::test_engine_with_doc(doc)
+}
+
+/// `(anchor, caret)` offsets after `cmd`.
+fn selection_after(e: &mut Engine, cmd: Command) -> (u32, u32) {
+    match apply(e, cmd) {
+        Event::SelectionChanged { .. } => {
+            let s = e.selection.as_ref().expect("selection");
+            (s.anchor.offset, s.caret.offset)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn shift(direction: MoveDirection) -> Command {
+    Command::MoveCaret {
+        direction,
+        extend: true,
+    }
+}
+
+/// The paragraph's first field's result range.
+fn first_field(e: &Engine) -> (u32, u32) {
+    let f = &e.undo.current().nth_paragraph(0).unwrap().fields[0];
+    (f.start, f.end)
+}
+
+/// Issue #570 (memo §3) — fields are atomic for SELECTION, not for the
+/// caret: Right from just before a field lands one grapheme inside its
+/// result, Ctrl+Right stops inside it at a word-class change, a click in
+/// the result places a caret there, and typing there grows the field (the
+/// memo says nothing about typing in a result; #43's rule — Word keeps a
+/// field whose cached result you edit — stands). Shift+arrows still take
+/// the field whole unless both ends stay inside it.
+#[test]
+fn a_field_is_atomic_for_selection_but_not_for_the_caret() {
+    let mut e = date_field_engine();
+    assert_eq!(first_field(&e), (4, 14));
+
+    caret_at(&mut e, 4);
+    assert_eq!(press(&mut e, MoveDirection::Right), 5, "into the result");
+    assert_eq!(press(&mut e, MoveDirection::Right), 6);
+    caret_at(&mut e, 4);
+    assert_eq!(press(&mut e, MoveDirection::WordRight), 6, "`10` | `/`");
+
+    /* Shift+Right from the same place takes the field whole. */
+    caret_at(&mut e, 4);
+    assert_eq!(
+        selection_after(&mut e, shift(MoveDirection::Right)),
+        (4, 14)
+    );
+    /* Both ends inside the result: a partial selection of it. */
+    caret_at(&mut e, 6);
+    assert_eq!(selection_after(&mut e, shift(MoveDirection::Right)), (6, 7));
+    assert_eq!(selection_after(&mut e, shift(MoveDirection::Right)), (6, 8));
+    /* The focus leaves the field: the anchor grows over it. */
+    caret_at(&mut e, 13);
+    assert_eq!(
+        selection_after(&mut e, shift(MoveDirection::Right)),
+        (4, 14)
+    );
+
+    /* A click inside the result places a caret. */
+    let geom = e.document_geometry().expect("geometry");
+    let line = &geom[0];
+    let slot = line
+        .slots
+        .iter()
+        .find(|s| s.byte == 9)
+        .expect("a caret stop inside the result");
+    let y = line.y_top + line.height / 2.0;
+    let at = selection_after(
+        &mut e,
+        Command::PlaceCaretAtPoint {
+            page: 0,
+            at: BridgePoint { x: slot.x, y },
+        },
+    );
+    assert_eq!(at, (9, 9), "a caret, not the field selected");
+    /* Typing there edits the cached result; the field grows. */
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "X".into(),
+        },
+    );
+    assert_eq!(
+        e.undo.current().nth_paragraph(0).unwrap().text,
+        "Due 10/23X/2026 done"
+    );
+    assert_eq!(first_field(&e), (4, 15));
+}

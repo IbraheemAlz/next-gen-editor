@@ -31,9 +31,10 @@
  * from the current headings and pagination). Real engine behaviour end
  * to end — no "Engine pending" gate.
  *
- * When the selection addresses a field (`state.fieldAtCaret()` — a
- * click inside a field selects it whole, issue #77), a chip names its
- * keyword and opens the **field-code editor**: a plain `<input>`
+ * When the selection addresses a field (`state.fieldAtCaret()` — the
+ * field selected whole, or a caret inside its result or at its edge:
+ * issue #570, fields are atomic for selection, not for the caret), a chip
+ * names its keyword and opens the **field-code editor**: a plain `<input>`
  * prefilled with the instruction; Apply dispatches
  * `Command::SetFieldInstruction` against the field's own position (the
  * cached result stays until the next update — Word parity).

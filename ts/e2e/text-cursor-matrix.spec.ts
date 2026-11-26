@@ -511,7 +511,7 @@ test("row 11: only the active story's pictures are hit-testable (header picture 
 /* Row 14 — memo §3 "Fields": a selection whose ends sit in different
  * fields grows in the direction of travel to cover them whole — fields
  * are atomic for selection. Not for the caret (Left / Right enter the
- * result): ours is atomic for the caret too since #77 — #570. */
+ * result): the `row 14 residue` test below (#570). */
 test('row 14: a field is atomic for selection — Shift+Right and a drag cover it whole', async ({
     page,
 }) => {
@@ -560,6 +560,66 @@ test('row 14: a field is atomic for selection — Shift+Right and a drag cover i
         fStart,
         utf8(text) - 2,
     ]);
+});
+
+/* Row 14 residue (#570) — memo §3: "The caret enters the field result …
+ * fields are atomic for selection, not for the caret." Right from just
+ * before the field lands one grapheme inside its result; a click inside
+ * places a caret there (typing there edits the cached result, the field
+ * keeps it); Shift+Right inside the result selects part of it. Backspace /
+ * Delete next to a field select it first and delete it with the next press
+ * (Word; the memo is silent). */
+test('row 14 residue: the caret enters a field result — Right steps inside, a click places a caret, Backspace selects the field first', async ({
+    page,
+}) => {
+    await dispatch(page, { type: 'SET_RENDER_DATE', year: 2026, month: 10, day: 23 });
+    await openText(page, 'Due  done');
+    const evt = await dispatch(page, { type: 'INSERT_FIELD', at: pos(0, 4), kind: 'Date' });
+    expect(evt.type).not.toBe('ERROR');
+    expect((await paragraphs(page))[0]).toBe('Due 10/23/2026 done');
+    const fStart = 4;
+    const fEnd = 4 + utf8('10/23/2026');
+
+    /* Right from just before the field: one grapheme into the result. */
+    await caretAt(page, 0, fStart);
+    await page.keyboard.press('ArrowRight');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: fStart + 1 });
+    await page.keyboard.press('ArrowRight');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: fStart + 2 });
+    /* Shift+Right with both ends inside the result: part of it. */
+    await page.keyboard.press('Shift+ArrowRight');
+    let s = await selection(page);
+    expect([s.start.offset, s.end.offset]).toEqual([fStart + 2, fStart + 3]);
+    /* Left from the end walks back into it too. */
+    await caretAt(page, 0, fEnd);
+    await page.keyboard.press('ArrowLeft');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: fEnd - 1 });
+
+    /* A click in the middle of the result places a caret there. */
+    const inside = fStart + utf8('10/23');
+    const r = await caretAt(page, 0, inside);
+    await caretAt(page, 0, 0);
+    await clickAt(page, r.x, r.y + r.h / 2);
+    expect(await caretOffset(page), 'a caret, not the field selected').toEqual({
+        block: 0,
+        offset: inside,
+    });
+    await page.keyboard.type('X');
+    expect((await paragraphs(page))[0]).toBe('Due 10/23X/2026 done');
+    await page.keyboard.press('Control+z');
+    expect((await paragraphs(page))[0]).toBe('Due 10/23/2026 done');
+
+    /* Backspace right after the field: the first press selects it (the
+       text is read from the accessibility mirror — `paragraphs` would
+       SELECT_ALL), the second deletes it. */
+    await caretAt(page, 0, fEnd);
+    await page.keyboard.press('Backspace');
+    s = await selection(page);
+    expect([s.start.offset, s.end.offset], 'the field selected').toEqual([fStart, fEnd]);
+    await expect(page.locator('.a11y-mirror > p').first()).toHaveText('Due 10/23/2026 done');
+    await page.keyboard.press('Backspace');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: fStart });
+    expect((await paragraphs(page))[0]).toBe('Due  done');
 });
 
 /* ------------------------------------------------------------------ */
