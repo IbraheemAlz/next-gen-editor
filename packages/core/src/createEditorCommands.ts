@@ -23,6 +23,7 @@
  */
 import { useEngine, useDocumentDefaults, type EngineHandle } from './EngineProvider';
 import { clearOpenWarnings, createEditorState, type EditorState } from './createEditorState';
+import { beginZoomAnchor } from './createZoomAnchor';
 import type {
     Command,
     Event,
@@ -294,7 +295,10 @@ export interface EditorCommands {
      *  address. Resolve the `Event` and read `images` when it is an
      *  `IMAGE_RECTS` reply. Issue #206 — pictures inside text-box stories
      *  are listed too: pass a rect's `story` back as the optional `story`
-     *  argument of `resizeImage` / `moveImage` / `setImageWrap`. */
+     *  argument of `resizeImage` / `moveImage` / `setImageWrap`. Issue
+     *  #573 — while a header / footer is edited its pictures are listed
+     *  as well (`story_area` `'Header'` / `'Footer'`, `story_rid` the
+     *  part): their `story` is empty, and so is the address they take. */
     getImageRects(): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
@@ -663,7 +667,13 @@ function build(
         requestPaint: (viewport, dirty) =>
             dispatch({ type: 'REQUEST_PAINT', viewport, dirty }),
 
-        setZoom: (scale) => dispatch({ type: 'SET_ZOOM', scale }),
+        /* Issue #312 - the ONE place a user zoom is requested: a host that
+           scrolls (`createZoomAnchor`) remembers what the user looks at
+           before the page cards resize, and puts it back after the repaint. */
+        setZoom: (scale) => {
+            beginZoomAnchor(engine, scale);
+            return dispatch({ type: 'SET_ZOOM', scale });
+        },
         setDeviceScale: (scale) => dispatch({ type: 'SET_DEVICE_SCALE', scale }),
         setViewport: (rect) => dispatch({ type: 'SET_VIEWPORT', rect }),
         expandLayout: (target_y) => dispatch({ type: 'EXPAND_LAYOUT', target_y }),
