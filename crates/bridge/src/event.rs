@@ -7,8 +7,8 @@ use crate::command::{
     BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
 };
 use crate::common::{
-    Alignment, Color, Direction, DocFormat, FontPriority, ImageRect, LogicalPos, LogicalRange,
-    Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, Color, Direction, DocFormat, FontPriority, ImageRect, LogicalPos,
+    LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -1191,11 +1191,36 @@ pub struct BridgeSectionGeometry {
 pub struct BridgeCellProperties {
     pub shading: Option<Color>,
     pub borders: BridgeCellBorders,
-    /// Issue #79 — `<w:bidiVisual>` of the top-level table the caret is
-    /// in (the table `Command::SetTableProperties` / the table context
-    /// menu address): `true` ⇒ right-to-left visual column order.
+    /// Issue #79 — `<w:bidiVisual>` of the table the caret is in (the
+    /// table `Command::SetTableProperties` / the table context menu
+    /// address): `true` ⇒ right-to-left visual column order. Issue #175 —
+    /// the INNERMOST table, like [`Self::address`].
     #[serde(default)]
     pub table_bidi_visual: bool,
+    /// Issues #484 / #175 — the active cell in table-command coordinates:
+    /// what a table command for "this cell" must carry. Always present
+    /// when the engine reports cell properties (optional on the wire only
+    /// so an older producer still decodes). Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub address: Option<TableCellAddress>,
+}
+
+/// Issues #484 / #175 — where a table cell sits, in the coordinates every
+/// table command takes: the table's own path (the INNERMOST table holding
+/// the cell, at any depth) and the cell's region on that table's logical
+/// GRID — never the per-row cell index a `PathStep::Cell` counts. A merged
+/// cell is one region: `col` is its first grid column and `col_span` its
+/// `gridSpan`; `row` is the first row of its `vMerge` run and `row_span`
+/// the run's length.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableCellAddress {
+    pub table_path: BlockPath,
+    pub row: u32,
+    /// First GRID column of the cell.
+    pub col: u32,
+    pub row_span: u32,
+    pub col_span: u32,
 }
 
 /// Per-flag "this attribute is mixed across the selection" bitmap that
@@ -1689,6 +1714,9 @@ pub struct A11yRow {
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct A11yCell {
     pub row: u32,
+    /// Issue #484 — the cell's first GRID column (the column table
+    /// commands address), not its index in the row: a row after a
+    /// `gridSpan` cell, or beside a `vMerge` run, skips columns.
     pub col: u32,
     pub row_span: u32,
     pub col_span: u32,

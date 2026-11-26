@@ -11,7 +11,10 @@
  * When the current selection spans multiple cells
  * (`selectionKind() === 'TABLE_CELLS'`) the borders + shading apply to
  * every cell in the rectangle (a client-side loop — the engine's
- * `SetCellBorders` is single-cell, one undo push per cell).
+ * `SetCellBorders` is single-cell, one undo push per cell). Issue #484 —
+ * `row` / `col` and the rectangle are GRID coordinates, which the
+ * commands take (a merged cell receives the same values once per grid
+ * position it covers).
  *
  * Driven by an externally-controlled `open` signal so the
  * TableContextMenu can pop it.

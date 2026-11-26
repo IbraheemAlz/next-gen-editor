@@ -80,6 +80,7 @@ export type {
     AnnouncementPriority,
     BridgeSectionGeometry,
     BridgeCellProperties,
+    TableCellAddress,
     BridgeParaPropertiesPatch,
     BridgeSpanStylePatch,
     BridgeStyleProperties,

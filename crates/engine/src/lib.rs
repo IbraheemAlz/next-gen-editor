@@ -5655,11 +5655,6 @@ pub enum TableError {
     NotATable {
         path: BlockPath,
     },
-    /// The path addresses a table nested inside a cell; mutation of
-    /// nested tables is not supported yet (PR 3b).
-    NestedUnsupported {
-        path: BlockPath,
-    },
     /// Issue #563 — an insert position (`InsertTable.at`) whose last step
     /// indexes no block list: it ends in a `Cell` step, or its earlier
     /// steps address no table cell.
@@ -5670,6 +5665,10 @@ pub enum TableError {
         row: u32,
         rows: usize,
     },
+    /// Issue #484 - `col` is a GRID column: past the table's grid width,
+    /// or (for a command that addresses one cell) past the end of a short
+    /// row that has no cell covering it. `cols` is how many grid columns
+    /// exist there.
     ColOutOfRange {
         col: u32,
         cols: usize,
@@ -5707,11 +5706,6 @@ impl std::fmt::Display for TableError {
             TableError::NotATable { path } => {
                 write!(f, "path {:?} does not address a table", path.steps)
             }
-            TableError::NestedUnsupported { path } => write!(
-                f,
-                "path {:?} addresses a nested table; nested-table editing is not supported yet",
-                path.steps
-            ),
             TableError::NoInsertPosition { path } => write!(
                 f,
                 "path {:?} is no block position in the body or in a table cell",
@@ -5721,7 +5715,10 @@ impl std::fmt::Display for TableError {
                 write!(f, "row {row} is out of range (table has {rows} rows)")
             }
             TableError::ColOutOfRange { col, cols } => {
-                write!(f, "column {col} is out of range (row has {cols} cells)")
+                write!(
+                    f,
+                    "grid column {col} is out of range (only {cols} grid columns there)"
+                )
             }
             TableError::ZeroDimension => write!(f, "a table needs at least one row and one column"),
             TableError::TooManyRows { requested, max } => {
@@ -6075,6 +6072,170 @@ impl Table {
         }
         Ok(())
     }
+
+    /* ---------------------------------------------------------------
+    Issue #484 - the ONE translation between a table command's GRID
+    column and the per-row CELL index a `PathStep::Cell` counts. Every
+    table command (`InsertColumn`, `DeleteColumn`, `MergeCells`,
+    `SplitCell`, `SetCellShading`, `SetCellBorders`) and the
+    `TABLE_CELLS` selection rectangle address grid columns; a `Cell`
+    path step (the address of a cell's CONTENT, the caret's path) keeps
+    the cell index. On a table with no `gridSpan` the two coincide.
+    --------------------------------------------------------------- */
+
+    /// Issue #484 - the index (in `rows[row].cells`) of the cell of row
+    /// `row` that covers GRID column `grid_col` - the cell a grid address
+    /// lands in, wherever inside its span. `None` for a row past the end,
+    /// or a short (ragged) row with no cell there.
+    pub fn cell_at_grid(&self, row: u32, grid_col: u32) -> Option<usize> {
+        let g = grid_col as usize;
+        row_extents(self.rows.get(row as usize)?)
+            .take_while(|&(_, start, _)| start <= g)
+            .find(|&(_, start, span)| g < start + span)
+            .map(|(i, ..)| i)
+    }
+
+    /// Issue #484 - the inverse of [`Self::cell_at_grid`]: the first grid
+    /// column of the cell at index `cell` (a `Cell` path step's `col`) of
+    /// row `row`.
+    pub fn grid_col_of(&self, row: u32, cell: u32) -> Option<u32> {
+        row_extents(self.rows.get(row as usize)?)
+            .nth(cell as usize)
+            .map(|(_, start, _)| start as u32)
+    }
+
+    /// Issue #484 - the rows `(top, bottom)` of the vertical merge the
+    /// cell starting at grid column `start` of row `r` belongs to: the
+    /// `vMerge` restart above a continuation, through every continuation
+    /// below; `(r, r)` for a cell that is not vertically merged. The same
+    /// run rule [`Self::check_merge_rect`] applies (a continuation whose
+    /// row above holds no run cell at that column starts its own run).
+    fn vmerge_run_rows(&self, r: usize, start: usize) -> (usize, usize) {
+        let role_at = |r: usize, start: usize| -> Option<VMergeRole> {
+            let row = self.rows.get(r)?;
+            cell_starting_at(row, start).map(|i| row.cells[i].props.v_merge)
+        };
+        let in_run = |role: Option<VMergeRole>| {
+            matches!(role, Some(VMergeRole::Restart | VMergeRole::Continue))
+        };
+        if !in_run(role_at(r, start)) {
+            return (r, r);
+        }
+        let mut top = r;
+        while top > 0
+            && role_at(top, start) == Some(VMergeRole::Continue)
+            && in_run(role_at(top - 1, start))
+        {
+            top -= 1;
+        }
+        let mut bottom = r;
+        while role_at(bottom + 1, start) == Some(VMergeRole::Continue) {
+            bottom += 1;
+        }
+        (top, bottom)
+    }
+
+    /// Issue #484 - the grid rectangle the cell at index `cell` of row
+    /// `row` visually covers: its `gridSpan` columns by its `vMerge` run's
+    /// rows. `None` when the cell does not exist.
+    pub fn cell_region(&self, row: u32, cell: u32) -> Option<GridRect> {
+        let (_, start, span) = row_extents(self.rows.get(row as usize)?).nth(cell as usize)?;
+        let (top, bottom) = self.vmerge_run_rows(row as usize, start);
+        Some(GridRect {
+            top: top as u32,
+            left: start as u32,
+            bottom: bottom as u32,
+            right: (start + span - 1) as u32,
+        })
+    }
+
+    /// Issue #484 - the cell that VISUALLY owns grid position `(row,
+    /// grid_col)`, as `(row, cell index)`: the cell covering it, or - when
+    /// that is a `vMerge` continuation (which holds no visible content) -
+    /// the restart cell at the top of its run. What `SplitCell`,
+    /// `SetCellShading` and `SetCellBorders` act on.
+    pub fn owner_at_grid(&self, row: u32, grid_col: u32) -> Option<(u32, usize)> {
+        let i = self.cell_at_grid(row, grid_col)?;
+        let start = self.grid_col_of(row, i as u32)? as usize;
+        let (top, _) = self.vmerge_run_rows(row as usize, start);
+        if top == row as usize {
+            return Some((row, i));
+        }
+        let owner = cell_starting_at(&self.rows[top], start)?;
+        Some((top as u32, owner))
+    }
+
+    /// Issue #484 - grow `rect` until it holds WHOLE every merged region
+    /// (`gridSpan` cell, `vMerge` run) it touches: the rectangle a cell
+    /// selection over merged cells covers (Word extends a cell selection
+    /// to whole merged cells), and so one that always passes
+    /// [`Self::check_merge_rect`]. Terminates: each round only grows the
+    /// rectangle, and every region lies inside the table. Rows past the
+    /// end are clipped from the scan, not from the result.
+    pub fn enclose_merged_regions(&self, rect: GridRect) -> GridRect {
+        let mut r = rect.normalized();
+        let Some(last_row) = self.rows.len().checked_sub(1) else {
+            return r;
+        };
+        loop {
+            let mut grown = r;
+            for row in (r.top as usize)..=(r.bottom as usize).min(last_row) {
+                for (_, start, span) in row_extents(&self.rows[row]) {
+                    let end = start + span - 1;
+                    if start > r.right as usize {
+                        break;
+                    }
+                    if end < r.left as usize {
+                        continue;
+                    }
+                    let (top, bottom) = self.vmerge_run_rows(row, start);
+                    grown = grown.union(GridRect {
+                        top: top as u32,
+                        left: start as u32,
+                        bottom: bottom as u32,
+                        right: end as u32,
+                    });
+                }
+            }
+            if grown == r {
+                return r;
+            }
+            r = grown;
+        }
+    }
+}
+
+/// Issue #484 - an inclusive rectangle of a table's logical grid: rows
+/// `top..=bottom` by grid columns `left..=right` (0-based).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridRect {
+    pub top: u32,
+    pub left: u32,
+    pub bottom: u32,
+    pub right: u32,
+}
+
+impl GridRect {
+    /// The same rectangle with its corners in order (either corner order
+    /// in, `top <= bottom` and `left <= right` out).
+    pub fn normalized(self) -> Self {
+        Self {
+            top: self.top.min(self.bottom),
+            left: self.left.min(self.right),
+            bottom: self.top.max(self.bottom),
+            right: self.left.max(self.right),
+        }
+    }
+
+    /// The smallest rectangle holding both.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            top: self.top.min(other.top),
+            left: self.left.min(other.left),
+            bottom: self.bottom.max(other.bottom),
+            right: self.right.max(other.right),
+        }
+    }
 }
 
 /// Issue #471 - how many grid columns `cell` spans (`gridSpan` 0 / unset
@@ -6102,6 +6263,63 @@ fn cell_starting_at(row: &TableRow, grid_col: usize) -> Option<usize> {
         .take_while(|&(_, start, _)| start <= grid_col)
         .find(|&(_, start, _)| start == grid_col)
         .map(|(i, ..)| i)
+}
+
+/// Issue #484 - what inserting a grid column at `boundary` does to one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnInsert {
+    /// A fresh cell lands at this cell index.
+    Insert(usize),
+    /// The cell at this index straddles the boundary: it widens by one.
+    Widen(usize),
+    /// A short row that does not reach the boundary: left alone.
+    Untouched,
+}
+
+/// Issue #484 - [`ColumnInsert`] for `row` and a new grid column at
+/// `boundary` (a cell starting there, or the row's end, takes the fresh
+/// cell; a cell spanning across it widens).
+fn column_insert_in_row(row: &TableRow, boundary: usize) -> ColumnInsert {
+    let mut end = 0usize;
+    for (i, start, span) in row_extents(row) {
+        if start == boundary {
+            return ColumnInsert::Insert(i);
+        }
+        if start < boundary && boundary < start + span {
+            return ColumnInsert::Widen(i);
+        }
+        end = start + span;
+    }
+    if end == boundary {
+        ColumnInsert::Insert(row.cells.len())
+    } else {
+        ColumnInsert::Untouched
+    }
+}
+
+/// Issue #484 - what deleting grid column `col` does to one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnDelete {
+    /// The one-column cell at this index is removed.
+    Remove(usize),
+    /// The cell at this index spans the column and others: it narrows.
+    Narrow(usize),
+    /// A short row with no cell at that column: left alone.
+    Untouched,
+}
+
+/// Issue #484 - [`ColumnDelete`] for `row` and grid column `col`.
+fn column_delete_in_row(row: &TableRow, col: usize) -> ColumnDelete {
+    for (i, start, span) in row_extents(row) {
+        if start <= col && col < start + span {
+            return if span > 1 {
+                ColumnDelete::Narrow(i)
+            } else {
+                ColumnDelete::Remove(i)
+            };
+        }
+    }
+    ColumnDelete::Untouched
 }
 
 /// Issue #471 - the cells a merge of rows `r0..=r1` by grid columns
@@ -7014,29 +7232,25 @@ impl DocumentTree {
         self.block_at(path)?.as_table()
     }
 
-    /// Issue #116 — resolve a wire `table_path` to the top-level table
-    /// every table mutation operates on. Typed errors, never a panic:
-    /// a path that addresses a paragraph, nothing, or a nested table.
+    /// Issue #116 — resolve a wire `table_path` to the table every table
+    /// mutation operates on. Issue #175 — at ANY depth: a table nested in
+    /// a cell (of a nested table, …) is addressed by its own path
+    /// (`[Block(t), Cell { r, c }, Block(n)]`, …) and edited in place
+    /// (`mutate_table`, #562). Typed errors, never a panic: a path that
+    /// addresses a paragraph or nothing is [`TableError::NotATable`].
     pub fn resolve_table(&self, path: &BlockPath) -> Result<&Table, TableError> {
-        match path.steps.as_slice() {
-            [PathStep::Block(n)] => match self.blocks.get(*n as usize) {
-                Some(Block::Table(t)) => Ok(t),
-                _ => Err(TableError::NotATable { path: path.clone() }),
-            },
-            [PathStep::Block(_), _, ..] if self.table_at_path(path).is_some() => {
-                Err(TableError::NestedUnsupported { path: path.clone() })
-            }
-            _ => Err(TableError::NotATable { path: path.clone() }),
-        }
+        self.table_at_path(path)
+            .ok_or_else(|| TableError::NotATable { path: path.clone() })
     }
 
     /// Issue #116 — the single validated boundary for every table
     /// command: `table_path` must resolve ([`Self::resolve_table`]),
     /// `row` (when given) must index an existing row, and `col` (when
-    /// given) must index an existing cell of that row — or, for a
-    /// column-only command, an existing logical column. Returns the
-    /// table so callers can run further shape checks without a second
-    /// lookup.
+    /// given) must be a GRID column of the table (issue #484 — every table
+    /// command addresses grid columns, never a row's cell index); with a
+    /// `row` too, that row must have a cell covering the column (a short
+    /// row may not). Returns the table so callers can run further shape
+    /// checks without a second lookup.
     pub fn resolve_table_target(
         &self,
         path: &BlockPath,
@@ -7044,30 +7258,30 @@ impl DocumentTree {
         col: Option<u32>,
     ) -> Result<&Table, TableError> {
         let t = self.resolve_table(path)?;
-        match (row, col) {
-            (Some(r), c) => {
-                let Some(row_box) = t.rows.get(r as usize) else {
-                    return Err(TableError::RowOutOfRange {
-                        row: r,
-                        rows: t.rows.len(),
-                    });
-                };
-                if let Some(c) = c
-                    && c as usize >= row_box.cells.len()
-                {
-                    return Err(TableError::ColOutOfRange {
-                        col: c,
-                        cols: row_box.cells.len(),
-                    });
-                }
+        if let Some(r) = row
+            && r as usize >= t.rows.len()
+        {
+            return Err(TableError::RowOutOfRange {
+                row: r,
+                rows: t.rows.len(),
+            });
+        }
+        if let Some(c) = col {
+            let width = t.grid_width();
+            if c as usize >= width {
+                return Err(TableError::ColOutOfRange {
+                    col: c,
+                    cols: width,
+                });
             }
-            (None, Some(c)) => {
-                let cols = t.column_count();
-                if c as usize >= cols {
-                    return Err(TableError::ColOutOfRange { col: c, cols });
-                }
+            if let Some(r) = row
+                && t.cell_at_grid(r, c).is_none()
+            {
+                return Err(TableError::ColOutOfRange {
+                    col: c,
+                    cols: t.rows[r as usize].cells.iter().map(cell_span).sum(),
+                });
             }
-            (None, None) => {}
         }
         Ok(t)
     }
@@ -10963,8 +11177,15 @@ impl DocumentTree {
         (content > 0).then_some(content)
     }
 
-    /// Delete the table at `at.steps[0]` (top-level only at PR 3).
+    /// Delete the table `at` addresses. Issue #175 — at any depth: a
+    /// table nested in a cell leaves that cell (an emptied cell gets one
+    /// empty paragraph back, the content every `<w:tc>` must hold) and
+    /// every table around it is dirtied. A path that addresses no table is
+    /// a no-op.
     pub fn delete_table(&self, at: BlockPath) -> Self {
+        if at.steps.len() > 1 {
+            return self.delete_nested_table(&at);
+        }
         let idx = match top_level_block_index(&at) {
             Some(i) => i as usize,
             None => return self.clone(),
@@ -11007,6 +11228,33 @@ impl DocumentTree {
         if removed {
             out.remap_block_indices(idx as u32, -1);
         }
+        out
+    }
+
+    /// Issue #175 — [`Self::delete_table`] for a table inside a cell.
+    fn delete_nested_table(&self, at: &BlockPath) -> Self {
+        let Some((PathStep::Block(idx), container)) = at.steps.split_last() else {
+            return self.clone();
+        };
+        if self.table_at_path(at).is_none() {
+            return self.clone();
+        }
+        let idx = *idx as usize;
+        let mut blocks = self.blocks.clone();
+        let refilled = mutate_cell_blocks_in_top(&mut blocks, container, |cell| {
+            cell.remove(idx);
+            let refill = cell.is_empty();
+            if refill {
+                cell.push(Block::Paragraph(Paragraph::default()));
+            }
+            refill
+        });
+        let Some(refilled) = refilled else {
+            return self.clone();
+        };
+        let mut out = self.with_blocks(blocks);
+        /* Issue #152 — later blocks of the cell slid up by one. */
+        out.remap_block_splice(container, idx as u32, 1, u32::from(refilled));
         out
     }
 
@@ -11109,26 +11357,39 @@ impl DocumentTree {
         Some((table_path.clone(), t))
     }
 
-    /// Insert a column at `at` (new column occupies that index; rows
-    /// to the right shift). When `at >= column_count` the column is
-    /// appended. Sprint 2 (UI Edition) hotfix — same rationale as
-    /// [`Self::insert_row`].
+    /// Insert a GRID column at `at` (the new column occupies grid index
+    /// `at`; columns to its right shift). When `at >= grid width` the
+    /// column is appended. Sprint 2 (UI Edition) hotfix — same rationale
+    /// as [`Self::insert_row`].
+    ///
+    /// Issue #484 — grid-aware, row by row ([`column_insert_in_row`]): a
+    /// cell whose `gridSpan` straddles the new boundary widens by one (Word
+    /// widens a merged cell a column is inserted through); otherwise a
+    /// fresh cell lands at the boundary. Every square row stays square. A
+    /// grid-less (reader-synthesised) table first gets a real grid as wide
+    /// as its widest row, so the result is never a one-column grid against
+    /// multi-cell rows.
     pub fn insert_column(&self, table_path: BlockPath, at: usize) -> Self {
-        /* Issue #253 — per row, cells at/after the row's insert index
-        (mirrors the clamp below) move right one. */
+        /* Issue #253 — per row, the cell index a fresh cell lands at
+        (computed on the PRE-mutation shape, like the mutation below):
+        anchors in cells at/after it move right one. A widened row moves
+        nothing. */
         let remap = self.mutated_table_shape(&table_path).map(|(tp, t)| {
-            let insert_at = at.min(t.grid.len());
-            let per_row: Vec<u32> = t
+            let boundary = at.min(t.grid_width());
+            let per_row: Vec<Option<u32>> = t
                 .rows
                 .iter()
-                .map(|r| insert_at.min(r.cells.len()) as u32)
+                .map(|r| match column_insert_in_row(r, boundary) {
+                    ColumnInsert::Insert(i) => Some(i as u32),
+                    ColumnInsert::Widen(_) | ColumnInsert::Untouched => None,
+                })
                 .collect();
             (tp, per_row)
         });
         let mut out = self.insert_column_unmapped(table_path, at);
         if let Some((tp, per_row)) = remap {
             out.remap_table_cells(&tp, |row, col| match per_row.get(row as usize) {
-                Some(&cell_at) if col >= cell_at => CellMove::To { row, col: col + 1 },
+                Some(&Some(cell_at)) if col >= cell_at => CellMove::To { row, col: col + 1 },
                 _ => CellMove::Keep,
             });
         }
@@ -11137,49 +11398,76 @@ impl DocumentTree {
 
     fn insert_column_unmapped(&self, table_path: BlockPath, at: usize) -> Self {
         self.mutate_table(table_path, |t| {
-            let insert_at = at.min(t.grid.len());
-            /* Re-divide the A4 content width across the new column
-            count so an inserted column shrinks the existing ones
-            instead of pushing the table past the right margin. */
-            let new_cols = t.grid.len() + 1;
-            let per_col = (DEFAULT_A4_CONTENT_TWIPS / new_cols.max(1) as i32).max(720);
-            t.grid.insert(insert_at, per_col);
-            for w in t.grid.iter_mut() {
-                *w = per_col;
-            }
+            let width = t.grid_width();
+            let boundary = at.min(width);
+            /* Re-divide the table's current width (the A4 content width
+            for a table with no usable grid) across the new column count,
+            so an inserted column shrinks the existing ones instead of
+            pushing the table past the right margin - or, issue #175, past
+            the cell a nested table sits in. */
+            let total: i32 = t.grid.iter().map(|w| (*w).max(0)).sum();
+            let total = if total > 0 {
+                total
+            } else {
+                DEFAULT_A4_CONTENT_TWIPS
+            };
+            let new_cols = width + 1;
+            let per_col = (total / new_cols as i32).max(1);
+            t.grid = vec![per_col; new_cols];
             for row in &mut t.rows {
-                let cell_at = insert_at.min(row.cells.len());
-                row.cells.insert(cell_at, default_table_cell());
+                match column_insert_in_row(row, boundary) {
+                    ColumnInsert::Insert(i) => row.cells.insert(i, default_table_cell()),
+                    ColumnInsert::Widen(i) => {
+                        let cell = &mut row.cells[i];
+                        cell.props.grid_span = cell.props.grid_span.max(1).saturating_add(1);
+                    }
+                    ColumnInsert::Untouched => {}
+                }
             }
         })
     }
 
+    /// Delete GRID column `col` of the table at `table_path`. Issue #484 —
+    /// grid-aware, row by row ([`column_delete_in_row`]): a cell whose
+    /// `gridSpan` covers the column narrows by one; a one-column cell
+    /// there is removed. Every square row stays square (a merged cell is
+    /// never deleted whole for one of its columns).
     pub fn delete_column(&self, table_path: BlockPath, col: u32) -> Self {
-        /* Issue #253 — per row: anchors in the deleted cell move to the
+        /* Issue #253 — per row: anchors in the removed cell move to the
         start of the cell that slides into its place (else the end of the
-        cell to its left); cells to the right shift left. */
+        cell to its left); cells to the right shift left. A narrowed cell
+        keeps its anchors. */
         let remap = self.mutated_table_shape(&table_path).map(|(tp, t)| {
-            let lens: Vec<u32> = t.rows.iter().map(|r| r.cells.len() as u32).collect();
-            (tp, lens)
+            let per_row: Vec<Option<(u32, u32)>> = t
+                .rows
+                .iter()
+                .map(|r| match column_delete_in_row(r, col as usize) {
+                    ColumnDelete::Remove(i) => Some((i as u32, r.cells.len() as u32)),
+                    ColumnDelete::Narrow(_) | ColumnDelete::Untouched => None,
+                })
+                .collect();
+            (tp, per_row)
         });
         let mut out = self.delete_column_unmapped(table_path, col);
-        if let Some((tp, lens)) = remap {
+        if let Some((tp, per_row)) = remap {
             out.remap_table_cells(&tp, |row, c| {
-                let len = lens.get(row as usize).copied().unwrap_or(0);
-                if col >= len || c < col {
+                let Some(&Some((gone, len))) = per_row.get(row as usize) else {
+                    return CellMove::Keep;
+                };
+                if c < gone {
                     CellMove::Keep
-                } else if c > col {
+                } else if c > gone {
                     CellMove::To { row, col: c - 1 }
-                } else if col + 1 < len {
+                } else if gone + 1 < len {
                     CellMove::Collapse {
                         row,
-                        col,
+                        col: gone,
                         at_end: false,
                     }
                 } else {
                     CellMove::Collapse {
                         row,
-                        col: col.saturating_sub(1),
+                        col: gone.saturating_sub(1),
                         at_end: true,
                     }
                 }
@@ -11195,8 +11483,15 @@ impl DocumentTree {
                 t.grid.remove(c);
             }
             for row in &mut t.rows {
-                if c < row.cells.len() {
-                    row.cells.remove(c);
+                match column_delete_in_row(row, c) {
+                    ColumnDelete::Remove(i) => {
+                        row.cells.remove(i);
+                    }
+                    ColumnDelete::Narrow(i) => {
+                        let cell = &mut row.cells[i];
+                        cell.props.grid_span = cell.props.grid_span.max(1) - 1;
+                    }
+                    ColumnDelete::Untouched => {}
                 }
             }
         })
@@ -11375,7 +11670,22 @@ impl DocumentTree {
     /// those rows the same way. Continuation cells are matched by their
     /// starting *grid column* (cursor walk over per-row `grid_span`s), not
     /// by cell index — preceding cells in a row may themselves span.
+    ///
+    /// Issue #484 — `(row, col)` is a GRID position: the merged cell that
+    /// visually owns it is split ([`Table::owner_at_grid`] — any column of
+    /// its span, any row of its `vMerge` run).
     pub fn split_cell(&self, table_path: BlockPath, row: u32, col: u32) -> Self {
+        let Some((row, cell)) = self
+            .table_at_path(&table_path)
+            .and_then(|t| t.owner_at_grid(row, col))
+        else {
+            return self.clone();
+        };
+        self.split_cell_at_index(table_path, row, cell as u32)
+    }
+
+    /// [`Self::split_cell`] for the cell at index `col` of row `row`.
+    fn split_cell_at_index(&self, table_path: BlockPath, row: u32, col: u32) -> Self {
         fn restore_row(row: &mut TableRow, idx: usize, span: usize) {
             row.cells[idx].props.grid_span = 1;
             row.cells[idx].props.v_merge = VMergeRole::None;
@@ -11461,6 +11771,8 @@ impl DocumentTree {
         out
     }
 
+    /// Set the shading of the cell that visually owns GRID position
+    /// `(row, col)` (issue #484, [`Table::owner_at_grid`]).
     pub fn set_cell_shading(
         &self,
         table_path: BlockPath,
@@ -11468,15 +11780,11 @@ impl DocumentTree {
         col: u32,
         color: Option<[u8; 4]>,
     ) -> Self {
-        self.mutate_table(table_path, |t| {
-            if let Some(r) = t.rows.get_mut(row as usize)
-                && let Some(cell) = r.cells.get_mut(col as usize)
-            {
-                cell.props.shading = color;
-            }
-        })
+        self.mutate_owner_cell(table_path, row, col, |cell| cell.props.shading = color)
     }
 
+    /// Set the per-edge borders of the cell that visually owns GRID
+    /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]).
     pub fn set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -11484,11 +11792,34 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Self {
+        self.mutate_owner_cell(table_path, row, col, |cell| {
+            cell.props.borders = Some(borders)
+        })
+    }
+
+    /// Issue #484 — run `f` on the cell that visually owns GRID position
+    /// `(row, col)` of the table at `table_path` (any depth). A position
+    /// no cell covers is a no-op (the document comes back unchanged).
+    fn mutate_owner_cell(
+        &self,
+        table_path: BlockPath,
+        row: u32,
+        col: u32,
+        f: impl FnOnce(&mut TableCell),
+    ) -> Self {
+        let Some((row, cell)) = self
+            .table_at_path(&table_path)
+            .and_then(|t| t.owner_at_grid(row, col))
+        else {
+            return self.clone();
+        };
         self.mutate_table(table_path, |t| {
-            if let Some(r) = t.rows.get_mut(row as usize)
-                && let Some(cell) = r.cells.get_mut(col as usize)
+            if let Some(c) = t
+                .rows
+                .get_mut(row as usize)
+                .and_then(|r| r.cells.get_mut(cell))
             {
-                cell.props.borders = Some(borders.clone());
+                f(c);
             }
         })
     }
@@ -12892,10 +13223,11 @@ impl DocumentTree {
 
     /// Issue #509 — the paragraphs of the cell rectangle
     /// `rows.0..=rows.1` x `cols.0..=cols.1` of the table at `table`
-    /// (cell indices, as `PathStep::Cell` counts them), WHOLE and with
-    /// their marks covered: a `TABLE_CELLS` selection formats every
-    /// paragraph of every selected cell, nested tables included. Empty
-    /// when `table` addresses no table.
+    /// (issue #484 — GRID columns, the `TABLE_CELLS` selection's
+    /// convention: every cell whose span reaches into the columns),
+    /// WHOLE and with their marks covered: a `TABLE_CELLS` selection
+    /// formats every paragraph of every selected cell, nested tables
+    /// included. Empty when `table` addresses no table.
     pub fn cell_rect_targets(
         &self,
         table: &BlockPath,
@@ -12912,11 +13244,10 @@ impl DocumentTree {
             if (ri as u32) < rows.0 || (ri as u32) > rows.1 {
                 continue;
             }
-            for (ci, cell) in row.cells.iter().enumerate() {
-                if (ci as u32) < cols.0
-                    || (ci as u32) > cols.1
-                    || cell.props.v_merge == VMergeRole::Continue
-                {
+            for (ci, start, span) in row_extents(row) {
+                let cell = &row.cells[ci];
+                let (first, last) = (start as u32, (start + span - 1) as u32);
+                if last < cols.0 || first > cols.1 || cell.props.v_merge == VMergeRole::Continue {
                     continue;
                 }
                 steps.push(PathStep::Cell {
@@ -18472,7 +18803,8 @@ mod wire_validation_tests {
             doc.resolve_table(&cell_para),
             Err(TableError::NotATable { .. })
         ));
-        /* … and a real nested table is recognised but not editable yet. */
+        /* … and (issue #175) a real nested table resolves to ITSELF, with
+        its own bounds. */
         let mut nested = doc.clone();
         let mut blocks = nested.blocks.clone();
         let mut b = blocks[0].clone();
@@ -18486,10 +18818,17 @@ mod wire_validation_tests {
         let nested_path = BlockPath::top(0)
             .push(PathStep::Cell { row: 0, col: 0 })
             .push(PathStep::Block(1));
-        assert!(matches!(
-            nested.resolve_table(&nested_path),
-            Err(TableError::NestedUnsupported { .. })
-        ));
+        assert!(
+            nested
+                .resolve_table(&nested_path)
+                .is_ok_and(|t| t.rows.is_empty())
+        );
+        assert_eq!(
+            nested
+                .resolve_table_target(&nested_path, Some(0), None)
+                .err(),
+            Some(TableError::RowOutOfRange { row: 0, rows: 0 })
+        );
         /* Every error renders as a human-readable message. */
         for e in [
             TableError::NotATable {

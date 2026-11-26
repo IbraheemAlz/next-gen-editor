@@ -219,6 +219,7 @@ export type {
     AnnouncementPriority,
     BridgeSectionGeometry,
     BridgeCellProperties,
+    TableCellAddress,
     BridgeTabStop,
     BridgeTabKind,
     BridgeTabLeader,

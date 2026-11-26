@@ -531,11 +531,9 @@ fn assert_no_forbidden_character(bytes: &[u8], after: &str) {
 }
 
 /// Issue #471 - the table commands that must keep every row's span sum
-/// equal to the grid width. `DeleteColumn` is NOT among them yet: it removes
-/// the cell at a physical index in every row, so on a table that already
-/// holds a `gridSpan` cell it deletes a whole merged cell (or the wrong
-/// one) and leaves the row short of the grid. That is a separate gap in the
-/// column commands, not in `MergeCells`; add it here when it is grid-aware.
+/// equal to the grid width. Issue #484 - every one of them, `DeleteColumn`
+/// included: the column commands address GRID columns and narrow / widen a
+/// merged cell instead of deleting or skipping it by its cell index.
 fn keeps_tables_square(cmd: &bridge::Command) -> bool {
     use bridge::Command as C;
     matches!(
@@ -545,6 +543,7 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
             | C::InsertRow { .. }
             | C::DeleteRow { .. }
             | C::InsertColumn { .. }
+            | C::DeleteColumn { .. }
             | C::InsertTable { .. }
             | C::DeleteTable { .. }
             | C::SetCellShading { .. }
