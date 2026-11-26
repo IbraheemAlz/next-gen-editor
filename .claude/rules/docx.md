@@ -294,6 +294,34 @@ paths:
   paragraph's FINAL direction (`oriented_borders`) before folding, so a
   style's `<w:start>` lands where the paragraph's (cascaded) `<w:bidi>`
   says. Never fold paragraph properties with a bare `merged_with` loop.
+  Issue #432 — `SetParagraphBorders` stores the borders it sets as the
+  paragraph's DIRECT `<w:pBdr>` (`direct_overrides.borders`,
+  `engine::StyleCascade::set_direct_borders`): an edge left as shown keeps
+  what the paragraph had (its stroke with `w:space` / `w:shadow` /
+  `w:frame`, or inheritance), an edge set to the style's inherits, a
+  cleared style edge is Word's explicit `w:val="none"`, `<w:between>`
+  stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
+  `ModifyStyle` keep them and the writer has them; the picker's read-back
+  reports painted edges only.
+- **List bindings (issues #630 / #451).** The list a paragraph is in is
+  ONE rule, `ParaProperties::list_binding` over the cascade: its own
+  `<w:numPr>` (`direct_overrides.list_item`, which the reader fills;
+  `numId` 0 = Word's removal), else its style chain's. `Paragraph::list_item`
+  mirrors it — the reader, `StyleCascade::recompute` (ApplyStyle, the
+  `w:next` split, ModifyStyle, every minted paragraph) and the list
+  commands (`StyleCascade::bind_list`: ToggleList / ChangeListLevel /
+  list off are DIRECT formatting; leaving a style's list writes `numId` 0)
+  — and the callers re-stamp the markers (`with_list_markers_refreshed`).
+  The writer spells only the paragraph's own binding
+  (`Paragraph::direct_list_binding`: an inherited list stays on
+  `styles.xml`; a hand-built `list_item` with no direct record still
+  writes), `SourcePPr::list_item` records the direct one, and a changed
+  `<w:numPr>` splices child by child (`ppr_splice`): `<w:ilvl>` /
+  `<w:numId>` re-written, `<w:numberingChange>` / the tracked `<w:ins>`
+  kept. A style's binding is its `<w:numPr>` on every style writer
+  (`styles_patch` splice, an appended style, `build_styles_xml`,
+  docDefaults). Harness: `tools/roundtrip` step 68
+  (`list_style_numbering.docx`).
 - **The default paragraph style (issue #556).** `<w:style w:type=
   "paragraph" w:default="1">` (`Normal`, `a`, `Standard`, … — the LAST
   claimant in the part, §17.7.4.17; a self-closing `<w:style/>` is a

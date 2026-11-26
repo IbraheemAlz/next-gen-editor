@@ -51,7 +51,7 @@ fn para(d: &DocumentTree, i: u32) -> &Paragraph {
 }
 
 fn markers(d: &DocumentTree) -> Vec<Option<String>> {
-    (0..d.paragraph_count() as u32)
+    (0..d.paragraph_count())
         .map(|i| para(d, i).resolved_marker.clone())
         .collect()
 }

@@ -33,6 +33,7 @@ mod comments;
 mod complex_script;
 mod default_style;
 mod inline_spans;
+mod list_style;
 mod malformed;
 mod note_containers;
 mod package_families;
@@ -400,6 +401,12 @@ fn run_default() -> Result<()> {
     /* Step 65 — issue #354: the settings toggles (trackRevisions,
     mirrorMargins) read, and written back only when they change. */
     settings_toggles::run_settings_toggles_roundtrip()?;
+    /* Step 68 — issues #630 / #451 / #432: a style's `<w:numPr>` binds
+    the list (on read and on ApplyStyle) and is written back to
+    `styles.xml`; a paragraph writes only its own `<w:numPr>`, keeping its
+    tracked numbering change; command borders survive a restyle (66 / 67
+    are #489's / #558's). */
+    list_style::run_list_style_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5379,6 +5386,21 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::default_style_rtl_docx(),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::DEFAULT_STYLE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
+        lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`
+        carries a tracked numbering change, `Boxed` draws a top border
+        (the e2e `list-style-borders.spec.ts` opens it; step 68 edits it).
+        Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "list_style_numbering.docx",
+            bytes: format_docx::test_fixtures::list_style_numbering_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::LIST_STYLE_TEXTS
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),
