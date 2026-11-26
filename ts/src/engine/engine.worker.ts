@@ -56,6 +56,8 @@ import LINE_NUMBERS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/li
 import DROP_CAP_DOCX_URL from '../../../crates/format-docx/tests/fixtures/drop_cap.docx?url';
 /* Issue #455 — the `cell-paragraph-decor` golden. */
 import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_paragraph_decor.docx?url';
+/* Issue #487 — the `border-styles` golden. */
+import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -1158,10 +1160,12 @@ async function handleInit(msg: InitMsg): Promise<void> {
         case 'page-borders':
         case 'line-numbers':
         case 'cell-paragraph-decor':
+        case 'border-styles':
         case 'drop-cap': {
             /* Issue #328 — `<w:pgBorders>` / `<w:lnNumType>` /
                `<w:framePr w:dropCap>` fixtures (`tools/roundtrip
-               --gen-seed`), A4 at 1:1. */
+               --gen-seed`), A4 at 1:1. Issue #487 — `border-styles`: a
+               double page border + one paragraph per line style. */
             await dispatch({
                 type: 'RENDER_PAGE',
                 text: '',
@@ -1180,7 +1184,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
                           ? LINE_NUMBERS_DOCX_URL
                           : testCase === 'cell-paragraph-decor'
                             ? CELL_DECOR_DOCX_URL
-                            : DROP_CAP_DOCX_URL,
+                            : testCase === 'border-styles'
+                              ? BORDER_STYLES_DOCX_URL
+                              : DROP_CAP_DOCX_URL,
                 ),
             } as Command);
             break;

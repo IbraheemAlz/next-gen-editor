@@ -5332,6 +5332,19 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #487 — a double page border and one paragraph per
+        `ST_Border` line style (the visual-diff `border-styles` golden
+        loads it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "border_styles.docx",
+            bytes: format_docx::test_fixtures::border_styles_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::BORDER_STYLE_PARAS
+                    .iter()
+                    .map(|(style, _)| format_docx::test_fixtures::border_style_text(style))
+                    .collect(),
+            ),
+        },
         PrebuiltFixture {
             name: "line_numbers.docx",
             bytes: format_docx::test_fixtures::line_numbers_docx(),
