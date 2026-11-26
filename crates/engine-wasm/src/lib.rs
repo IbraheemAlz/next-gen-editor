@@ -865,6 +865,10 @@ struct LayoutSnapshot {
     /// [`Engine::active_empty_part`]); entering or leaving it changes no
     /// undo revision.
     active_empty_part: Option<(String, bool)>,
+    /// Issue #569 — the band the #43 field reshape skips (the active
+    /// header / footer's anchor page, [`Engine::story_band_skip`]): moving
+    /// the story to another page instance changes no undo revision.
+    story_band: Option<(u32, bool)>,
     pages: Vec<PageBox>,
     page_paths: Vec<Vec<EngineBlockPath>>,
     info: LazyLayoutInfo,
@@ -11521,12 +11525,14 @@ impl Engine {
         viewport height only decide how deep the band goes. */
         let code_view = self.field_code_view;
         let active_empty_part = self.active_empty_part();
+        let story_band = self.story_band_skip();
         let same_layout_inputs = |s: &LayoutSnapshot| {
             s.doc_revision == doc_revision
                 && s.scale_bits == scale_bits
                 && s.composition_active == composition_active
                 && s.code_view == code_view
                 && s.active_empty_part == active_empty_part
+                && s.story_band == story_band
         };
         {
             let snap = self.layout_snapshot.borrow();
@@ -11588,6 +11594,7 @@ impl Engine {
             composition_active,
             code_view,
             active_empty_part,
+            story_band,
             pages,
             page_paths,
             info,
@@ -12740,11 +12747,7 @@ impl Engine {
         SKIPPED (design review B2): story_geometry's caret offsets are
         source-text offsets, and Word likewise shows the un-renumbered
         field while you edit it. */
-        let story_skip: Option<(u32, bool)> = match &self.active_story {
-            StoryTarget::Header { page, .. } => Some((*page, true)),
-            StoryTarget::Footer { page, .. } => Some((*page, false)),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
-        };
+        let story_skip = self.story_band_skip();
         /* Issue #77 — `Codes` has nothing resolved to splice; `Probe`
         must keep the `evaluated_text` markers the restamp reads back. */
         if mode == FieldMode::Resolved {
@@ -14381,6 +14384,19 @@ impl Engine {
             }
         }
         Ok(geom)
+    }
+
+    /// `(anchor page, is_header)` of the header / footer band being edited
+    /// — the band the #43 field reshape leaves as its source text (design
+    /// review B2: `story_geometry`'s caret offsets are source offsets).
+    /// Issue #569 — a layout input: re-anchoring the story on another page
+    /// instance must miss the layout memo.
+    fn story_band_skip(&self) -> Option<(u32, bool)> {
+        match &self.active_story {
+            StoryTarget::Header { page, .. } => Some((*page, true)),
+            StoryTarget::Footer { page, .. } => Some((*page, false)),
+            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
+        }
     }
 
     /// Issue #505 — `(rid, is_header)` of the active header / footer
@@ -17390,6 +17406,23 @@ impl Engine {
         })
     }
 
+    /// A top-level block of the section owning `page`: the first laid-out
+    /// block on (or after) that page. Blank section-lead pages fall
+    /// through to the next page's first block; a fully-empty tail falls
+    /// back to block 0. The layout snapshot must be populated.
+    fn page_section_block(&self, page: u32) -> u32 {
+        let snap_cell = self.layout_snapshot.borrow();
+        let snap = snap_cell
+            .as_ref()
+            .expect("ensure_layout_snapshot populated the memo");
+        snap.page_paths
+            .iter()
+            .skip(page as usize)
+            .find_map(|paths| paths.first())
+            .and_then(|p| p.last_block_index())
+            .unwrap_or(0)
+    }
+
     /// The role page `page` displays, from the layout snapshot's
     /// per-page stamp (falls back to `Default` past the laid tail).
     fn page_hf_role(&self, page: u32) -> engine::HeaderFooterRole {
@@ -17444,22 +17477,7 @@ impl Engine {
         if let Err(e) = self.ensure_layout_snapshot(self.scale(), false, target_y) {
             return *e;
         }
-        /* Resolve the section owning `page`: the first laid-out block
-        on (or after) that page. Blank section-lead pages fall through
-        to the next page's first block; a fully-empty tail falls back
-        to block 0. */
-        let section_block: u32 = {
-            let snap_cell = self.layout_snapshot.borrow();
-            let snap = snap_cell
-                .as_ref()
-                .expect("ensure_layout_snapshot populated the memo");
-            snap.page_paths
-                .iter()
-                .skip(page as usize)
-                .find_map(|paths| paths.first())
-                .and_then(|p| p.last_block_index())
-                .unwrap_or(0)
-        };
+        let section_block = self.page_section_block(page);
         let role = self.page_hf_role(page);
         let section_idx = self.section_index_of_block(section_block);
         let section = self.section_for_block_cached(section_block);
