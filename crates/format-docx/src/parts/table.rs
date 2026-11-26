@@ -940,19 +940,12 @@ fn record_tbl_pr_ex(
 /// this helper kept only the concatenated text — editing a cell collapsed
 /// the paragraph to one unstyled run and dropped `<w:drawing>` pictures.
 ///
-/// Body-only state is discarded: a cell paragraph can never end a
-/// document section (`section_end`). Issue #284 — its comment anchor
-/// pieces go to `sink` at `at` (the paragraph's `Cell` step and block
-/// index in the table being walked).
-fn parse_cell_paragraph(
-    xml: &[u8],
-    resolver: &crate::style_resolver::StyleResolver<'_>,
-    ns: &NamespaceScope,
-    sink: &mut CommentSink,
-    sink_base: usize,
-    at: [engine::PathStep; 2],
-) -> engine::Paragraph {
-    let mut wrapped: Vec<u8> = Vec::with_capacity(xml.len() + 256);
+/// `blocks` (a slice of a part whose root binds `ns`) as the body of a
+/// standalone `<w:document>` declaring the same bindings — what a nested
+/// parse through `parse_document_xml` reads (a cell paragraph here; the
+/// recorded `<w:pPr>` of a `<w:pPrChange>`, issue #382).
+pub(crate) fn reroot_in_body(blocks: &[u8], ns: &NamespaceScope) -> Vec<u8> {
+    let mut wrapped: Vec<u8> = Vec::with_capacity(blocks.len() + 256);
     wrapped.extend_from_slice(b"<w:document");
     if ns.uri("w").is_none() {
         wrapped.extend_from_slice(b" xmlns:w=\"");
@@ -975,9 +968,24 @@ fn parse_cell_paragraph(
         wrapped.push(b'"');
     }
     wrapped.extend_from_slice(b"><w:body>");
-    wrapped.extend_from_slice(xml);
+    wrapped.extend_from_slice(blocks);
     wrapped.extend_from_slice(b"</w:body></w:document>");
+    wrapped
+}
 
+/// Body-only state is discarded: a cell paragraph can never end a
+/// document section (`section_end`). Issue #284 — its comment anchor
+/// pieces go to `sink` at `at` (the paragraph's `Cell` step and block
+/// index in the table being walked).
+fn parse_cell_paragraph(
+    xml: &[u8],
+    resolver: &crate::style_resolver::StyleResolver<'_>,
+    ns: &NamespaceScope,
+    sink: &mut CommentSink,
+    sink_base: usize,
+    at: [engine::PathStep; 2],
+) -> engine::Paragraph {
+    let wrapped = reroot_in_body(xml, ns);
     let mut warnings = Vec::new();
     let parsed = crate::parts::document::parse_document_xml_with_events(
         &wrapped,

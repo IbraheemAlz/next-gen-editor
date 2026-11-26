@@ -53,6 +53,10 @@ mod ppr_splice;
 #[path = "writer_styles_patch.rs"]
 mod styles_patch;
 
+/// Issue #381 — engine-made tracked formatting changes as `<w:rPrChange>`.
+#[path = "writer_format_change.rs"]
+mod format_change;
+
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
 const DOC_XML_HEADER: &str = concat!(
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
@@ -238,6 +242,11 @@ impl PrChildren {
 
     fn push(&mut self, rank: u16, xml: String) {
         self.items.push((rank, xml));
+    }
+
+    /// `true` when no child was pushed.
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 
     /// Append every grab-bag fragment at its element's schema rank.
@@ -1871,12 +1880,17 @@ fn emit_styled_runs_with_objects(
         .map(|o| (o.at as usize, o))
         .collect();
 
+    /* Issue #381 — a segment an engine-made tracked formatting change
+    covers carries its `<w:rPrChange>` (`format_change`). The cut set
+    already splits at every revision boundary. */
     let style_at = |off: usize| -> SpanStyle {
-        para.spans
+        let style = para
+            .spans
             .iter()
             .find(|s| off >= s.start as usize && off < s.end as usize)
             .map(|s| s.style.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        format_change::with_format_change(style, para, off)
     };
 
     let mut rev_stack: Vec<&Revision> = Vec::new();
@@ -8856,6 +8870,7 @@ mod tests {
             widow_control: None,
             suppress_auto_hyphens: None,
             suppress_line_numbers: None,
+            change: None,
         };
         let para = Paragraph {
             text: "hello world".into(),
@@ -12034,3 +12049,13 @@ mod forbidden_chars_tests;
 #[cfg(test)]
 #[path = "writer_default_style_tests.rs"]
 mod default_style_tests;
+
+/// Issue #381 — engine-made tracked formatting changes as `<w:rPrChange>`.
+#[cfg(test)]
+#[path = "writer_format_change_tests.rs"]
+mod format_change_tests;
+
+/// Issue #382 — tracked paragraph-property changes (`<w:pPrChange>`).
+#[cfg(test)]
+#[path = "writer_ppr_change_tests.rs"]
+mod ppr_change_tests;

@@ -1529,3 +1529,13 @@ pub use cell_decor::*;
 #[path = "test_fixtures_default_style.rs"]
 mod default_style;
 pub use default_style::*;
+
+/// Issue #382 — a paragraph centred by a tracked change whose
+/// `<w:pPrChange>` (`w:id="7"`, by Ann) records it right-aligned, then a
+/// plain paragraph. No styles part.
+pub fn tracked_paragraph_change_docx() -> Vec<u8> {
+    docx_with_body(concat!(
+        r#"<w:p><w:pPr><w:jc w:val="center"/><w:pPrChange w:id="7" w:author="Ann" w:date="2026-03-01T00:00:00Z"><w:pPr><w:jc w:val="right"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>changed</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>plain</w:t></w:r></w:p>"#,
+    ))
+}

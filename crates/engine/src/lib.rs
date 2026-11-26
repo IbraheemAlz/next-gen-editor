@@ -97,6 +97,9 @@ mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 #[cfg(test)]
 mod para_border_cascade_tests;
+mod para_change;
+#[cfg(test)]
+mod para_change_tests;
 #[cfg(test)]
 mod paragraph_mark_tests;
 #[cfg(test)]
@@ -112,12 +115,16 @@ mod section_mark_tests;
 mod style_cascade_tests;
 mod text_remap;
 mod tracked;
+mod tracked_format;
+#[cfg(test)]
+mod tracked_format_tests;
 #[cfg(test)]
 mod tracked_paste_tests;
 #[cfg(test)]
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+pub use para_change::ParaPropsChange;
 pub use revisions::{MAX_REVISION_TABLE_DEPTH, for_each_paragraph_nested};
 use text_remap::join_at_seam;
 pub use text_remap::{
@@ -3884,6 +3891,16 @@ pub struct ParaProperties {
     /// [`page_decor::paragraph_suppresses_line_numbers`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppress_line_numbers: Option<bool>,
+    /// Issue #382 — the tracked change of these DIRECT properties
+    /// (`<w:pPrChange>`): what they were before a reviewer changed them
+    /// ([`ParaPropsChange`], `para_change`). Read from `.docx` on the
+    /// paragraph's direct `<w:pPr>`; the element itself still rides
+    /// [`Self::grab_bag`]. An attachment like the bag: the resolved
+    /// `props` carry the direct level's, style definitions never have
+    /// one. Layout-inert. Skipped when `None`, so an older snapshot
+    /// encodes unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<Box<ParaPropsChange>>,
 }
 
 impl ParaProperties {
@@ -3981,6 +3998,9 @@ impl ParaProperties {
             widow_control: patch.widow_control.or(self.widow_control),
             suppress_auto_hyphens: patch.suppress_auto_hyphens.or(self.suppress_auto_hyphens),
             suppress_line_numbers: patch.suppress_line_numbers.or(self.suppress_line_numbers),
+            /* Issue #382 — an attachment like the bag (only the direct
+            level has one). */
+            change: patch.change.or(self.change),
         }
     }
 
@@ -7878,10 +7898,16 @@ impl DocumentTree {
         }
         let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
+        let cascade = self.style_cascade();
         mutate_paragraphs_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
             if target.lo < target.hi {
                 *para = para.apply_style(target.lo, target.hi, patch.clone());
+                /* Issue #381 — bytes formatted back to what a tracked
+                change recorded for them are no longer changed. */
+                let inherited = cascade.run(&self.style_run_defaults, para.style_id.as_deref());
+                let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
+                para.drop_restored_format_changes(lo, hi, &inherited);
             }
             if target.mark && para.text.is_empty() {
                 let mark = para.mark_style.as_deref().cloned().unwrap_or_default();

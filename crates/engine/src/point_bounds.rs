@@ -280,6 +280,12 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
     if let Some(why) = scan_props(&para.direct_overrides) {
         return Some(format!("direct override: {why}"));
     }
+    /* Issue #382 — rejecting a property change makes these live. */
+    if let Some(c) = para.props_change()
+        && let Some(why) = scan_props(&c.props)
+    {
+        return Some(format!("tracked property change: {why}"));
+    }
     if let Some(section) = &para.section_end
         && let Some(why) = scan_section(section)
     {
