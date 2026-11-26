@@ -125,6 +125,14 @@ pub enum SnapshotError {
     /// (truncated header or value, reserved marker) at payload byte
     /// `offset`.
     Malformed { offset: usize, what: &'static str },
+    /// Issue #378 — the payload decoded, but a document it carries (the
+    /// current one or an undo step) nests tables or text boxes past the
+    /// model's bound ([`crate::DocumentTree::nesting_excess`]). Every door
+    /// that builds a document keeps that bound, so this engine never wrote
+    /// such a snapshot: it is refused like any other corrupt one (the
+    /// recovery scorer falls back to an older snapshot), never installed
+    /// for a recursive walker to run off the stack.
+    NestingTooDeep(crate::NestingExcess),
 }
 
 impl fmt::Display for SnapshotError {
@@ -161,6 +169,7 @@ impl fmt::Display for SnapshotError {
             SnapshotError::Malformed { offset, what } => {
                 write!(f, "snapshot: malformed payload at byte {offset}: {what}")
             }
+            SnapshotError::NestingTooDeep(excess) => write!(f, "snapshot: {excess}"),
         }
     }
 }

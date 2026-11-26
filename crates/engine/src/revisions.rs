@@ -18,6 +18,7 @@
 
 use std::collections::HashSet;
 
+use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
 use crate::revision_refs::RevisionPick;
 use crate::text_remap::TextEdit;
 use crate::{
@@ -25,63 +26,6 @@ use crate::{
     SpanStyle, StyleRun, delete_block_at_path, mutate_paragraph_in_top, parent_container_snapshot,
     replace_block_in_top,
 };
-
-/// Issues #440 / #378 — how many levels of table nesting the revision
-/// walkers ([`for_each_paragraph_nested`], the mark / row resolver, the
-/// review listing) descend: the `.docx` reader's own cap
-/// (`format_docx::parts::table::MAX_TABLE_NESTING_DEPTH`), so every table
-/// a file can carry is reached, while a command-built tower deeper than
-/// that cannot run the walkers off the stack. Depth 1 = a table in the
-/// body; its cells' tables are depth 2.
-pub const MAX_REVISION_TABLE_DEPTH: u32 = 64;
-
-/// Issue #440 — every paragraph of `blocks` with its full path: top-level
-/// paragraphs, then — in document order — the paragraphs of every table
-/// cell, recursing through nested tables down to
-/// [`MAX_REVISION_TABLE_DEPTH`] levels (`fields::for_each_paragraph_deep`
-/// stops after one). The single walk behind `has_revisions`, the text
-/// pass of the resolver, the move-range-marker sweep and the #283 range
-/// invariant.
-pub fn for_each_paragraph_nested<'a>(
-    blocks: impl IntoIterator<Item = &'a Block>,
-    f: &mut impl FnMut(BlockPath, &'a Paragraph),
-) {
-    let mut steps = Vec::new();
-    nested_paragraphs_in(blocks, &mut steps, 0, f);
-}
-
-fn nested_paragraphs_in<'a>(
-    blocks: impl IntoIterator<Item = &'a Block>,
-    steps: &mut Vec<PathStep>,
-    depth: u32,
-    f: &mut impl FnMut(BlockPath, &'a Paragraph),
-) {
-    for (bi, block) in blocks.into_iter().enumerate() {
-        steps.push(PathStep::Block(bi as u32));
-        match block {
-            Block::Paragraph(p) => f(
-                BlockPath {
-                    steps: steps.clone(),
-                },
-                p,
-            ),
-            Block::Table(t) if depth < MAX_REVISION_TABLE_DEPTH => {
-                for (ri, row) in t.rows.iter().enumerate() {
-                    for (ci, cell) in row.cells.iter().enumerate() {
-                        steps.push(PathStep::Cell {
-                            row: ri as u32,
-                            col: ci as u32,
-                        });
-                        nested_paragraphs_in(cell.blocks.iter(), steps, depth + 1, f);
-                        steps.pop();
-                    }
-                }
-            }
-            Block::Table(_) => {}
-        }
-        steps.pop();
-    }
-}
 
 impl DocumentTree {
     /// `true` when any body paragraph (table cells included) carries a
@@ -235,7 +179,7 @@ impl DocumentTree {
     /// never moves a block this walk has still to visit.
     ///
     /// Issue #440 — nested tables recurse like the body's, down to
-    /// [`MAX_REVISION_TABLE_DEPTH`] levels (the walkers' shared bound).
+    /// [`MAX_TABLE_NESTING`] levels (the walkers' shared bound).
     fn resolve_marks_in(&mut self, container: &[PathStep], accept: bool, pick: &RevisionPick) {
         let Some(blocks) = container_blocks(self, container) else {
             return;
@@ -244,7 +188,7 @@ impl DocumentTree {
         for i in (0..blocks.len() as u32).rev() {
             let path = child(container, i);
             match self.block_at(&path) {
-                Some(Block::Table(t)) if depth < MAX_REVISION_TABLE_DEPTH => {
+                Some(Block::Table(t)) if depth < MAX_TABLE_NESTING => {
                     let cells: Vec<(u32, u32)> = t
                         .rows
                         .iter()
@@ -559,12 +503,12 @@ impl DocumentTree {
     }
 }
 
-/// Issue #365 — `block` is (or holds, down to [`MAX_REVISION_TABLE_DEPTH`]
+/// Issue #365 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
 /// levels — issue #440) a table row carrying a tracked change.
 fn block_has_row_revisions(block: &Block) -> bool {
     fn at(block: &Block, depth: u32) -> bool {
         match block {
-            Block::Table(t) if depth < MAX_REVISION_TABLE_DEPTH => t.rows.iter().any(|r| {
+            Block::Table(t) if depth < MAX_TABLE_NESTING => t.rows.iter().any(|r| {
                 !r.props.revisions.is_empty()
                     || r.cells
                         .iter()

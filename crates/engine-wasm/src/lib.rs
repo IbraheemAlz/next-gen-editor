@@ -5199,9 +5199,10 @@ Phase 5 PR 2 — table layout
 /// far beyond any human-authored document (the deepest in the real-world
 /// corpus is four) yet keeps every box-tree walker downstream (paginator,
 /// renderer, PDF export, hit-testing) inside a bounded recursion; the
-/// reader keeps typed nesting up to `MAX_TABLE_NESTING_DEPTH` (64) and a
-/// command- or fuzz-built tree is not bounded at all.
+/// model holds typed nesting up to `engine::MAX_TABLE_NESTING` (64 cells,
+/// issue #378 — every door keeps it); `InsertTable` stops at this depth.
 const MAX_TABLE_LAYOUT_DEPTH: u32 = 32;
+const _: () = assert!(MAX_TABLE_LAYOUT_DEPTH <= engine::MAX_TABLE_NESTING);
 
 /// Issue #318 — ONE top-level table layout: the inputs every nested call
 /// shares, plus the memo that lays each inner table out once per width.
@@ -11120,6 +11121,14 @@ impl Engine {
     ) -> Result<(u8, RestoreReport), SnapshotError> {
         let decoded = engine::snapshot::decode::<EngineSnapshotV1>(bytes)?;
         let mut state = decoded.payload;
+        /* Issue #378 — the restore door of the nesting bound: a document
+        nested past it (current or any undo step) is refused before any
+        recursive walker sees it. The decode itself stays bounded by
+        `MAX_PAYLOAD_DEPTH` (about 146 table levels), so this check is what
+        holds the band in between. */
+        if let Some(excess) = state.doc_history.iter().find_map(|d| d.nesting_excess()) {
+            return Err(SnapshotError::NestingTooDeep(excess));
+        }
         state.apply_version_defaults(decoded.version);
         let report = self.restore_snapshot(state, package);
         Ok((decoded.version, report))
@@ -21020,6 +21029,12 @@ impl Engine {
         /* Issue #283 — every revision range inside its paragraph, on
         char boundaries. */
         engine::check_revision_ranges(self.undo.current())?;
+        /* Issue #378 — no door let a story nest tables / text boxes past
+        the model's bound (a missed door is a fuzz finding, not a stack
+        overflow in some later walker). */
+        if let Some(excess) = self.undo.current().nesting_excess() {
+            return Err(format!("the document breaks the nesting bound: {excess}"));
+        }
         Ok(())
     }
 
@@ -33307,3 +33322,8 @@ mod nav_cursor_tests;
 /// word-move classes, the empty IME commit).
 #[cfg(test)]
 mod text_cursor_tests;
+
+/// Issue #378 — the doors of the model nesting bound: restore, paste, and a
+/// document at the bound through every whole-document walker.
+#[cfg(test)]
+mod nesting_door_tests;
