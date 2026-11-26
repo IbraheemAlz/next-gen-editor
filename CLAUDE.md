@@ -533,6 +533,17 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   a numId counts in document order through cells; a marker stamp is derived state
   and never dirties a table. Stories: character formatting honours the rectangle,
   paragraph commands in a story stay linear (`story_mutate`).
+- **Paragraph commands write DIRECT formatting; the shown value is the cascade's
+  (issues #630 / #432).** The list a paragraph is in is ONE rule,
+  `ParaProperties::list_binding`: its own `<w:numPr>` (`direct_overrides.list_item`)
+  else its style chain's — derived by the reader and by `StyleCascade::recompute`
+  (ApplyStyle, ModifyStyle, the `w:next` split, every minted paragraph), so a
+  list style shows its marker at once; list commands go through
+  `StyleCascade::bind_list` (leaving a style's list = Word's `numId` 0), and the
+  writer spells only `Paragraph::direct_list_binding`. `SetParagraphBorders` stores
+  `direct_overrides.borders` (`StyleCascade::set_direct_borders`). Never set a
+  resolved `props` field alone from a command: the next re-cascade drops it.
+  Details: `.claude/rules/docx.md` "List bindings" / "Paragraph borders".
 
 ## `.docx` round-trip invariants
 
