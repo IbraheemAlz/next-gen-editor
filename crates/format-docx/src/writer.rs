@@ -4028,6 +4028,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.footer_refs.is_empty()
         || trailing.title_pg
         || trailing.columns.is_multi()
+        || trailing.bidi
         || trailing.page_num != engine::PageNumType::default()
         || trailing.section_type != engine::SectionType::default()
         || !trailing.footnote_props.is_empty()
@@ -4080,6 +4081,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         footer_refs,
         title_pg,
         columns,
+        bidi,
         page_num,
         section_type,
         footnote_props,
@@ -4112,13 +4114,29 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         ]
         .map(f32::to_bits)
     };
-    let engine::ColumnSpec { count, gutter_pt } = *columns;
+    let engine::ColumnSpec {
+        count,
+        gutter_pt,
+        equal_width,
+        cols,
+        separator,
+    } = columns;
     geometry_bits(ga) == geometry_bits(&b.geometry)
         && *header_refs == b.header_refs
         && *footer_refs == b.footer_refs
         && *title_pg == b.title_pg
-        && count == b.columns.count
-        && same(gutter_pt, b.columns.gutter_pt)
+        && *count == b.columns.count
+        && same(*gutter_pt, b.columns.gutter_pt)
+        /* Issue #460 — explicit widths, the separator and the section's
+        direction decide the layout too: a change regenerates. */
+        && *equal_width == b.columns.equal_width
+        && cols.len() == b.columns.cols.len()
+        && cols
+            .iter()
+            .zip(&b.columns.cols)
+            .all(|(x, y)| same(x.width_pt, y.width_pt) && same(x.space_pt, y.space_pt))
+        && *separator == b.columns.separator
+        && *bidi == b.bidi
         && *page_num == b.page_num
         && *section_type == b.section_type
         && *footnote_props == b.footnote_props
@@ -4357,13 +4375,33 @@ fn emit_sect_type(t: engine::SectionType, out: &mut String) {
 /// Audit gap A.H2 — emit `<w:cols w:num w:space/>`. Caller has already
 /// confirmed the section is multi-column. `w:space` is round-tripped in
 /// twips to avoid pt → twip rounding drift on a value Word stamps as an
-/// exact integer (720, 360, etc.).
-fn emit_cols(cols: engine::ColumnSpec, out: &mut String) {
-    let space_twips = (cols.gutter_pt * 20.0).round() as i32;
-    out.push_str(&format!(
-        "<w:cols w:num=\"{}\" w:space=\"{}\"/>",
-        cols.count, space_twips
-    ));
+/// exact integer (720, 360, etc.). Issue #460 — `w:sep="1"` for the line
+/// between, and `w:equalWidth="0"` with one `<w:col w:w w:space>` per
+/// column (Word's own spelling: the last column carries no space).
+fn emit_cols(cols: &engine::ColumnSpec, out: &mut String) {
+    let tw = |pt: f32| (pt * 20.0).round() as i64;
+    out.push_str(&format!("<w:cols w:num=\"{}\"", cols.column_count()));
+    if cols.separator {
+        out.push_str(" w:sep=\"1\"");
+    }
+    out.push_str(&format!(" w:space=\"{}\"", tw(cols.gutter_pt)));
+    if !cols.equal_width {
+        out.push_str(" w:equalWidth=\"0\"");
+    }
+    if !cols.has_explicit_widths() {
+        out.push_str("/>");
+        return;
+    }
+    out.push('>');
+    let last = cols.cols.len() - 1;
+    for (i, c) in cols.cols.iter().enumerate() {
+        out.push_str(&format!("<w:col w:w=\"{}\"", tw(c.width_pt)));
+        if i < last {
+            out.push_str(&format!(" w:space=\"{}\"", tw(c.space_pt)));
+        }
+        out.push_str("/>");
+    }
+    out.push_str("</w:cols>");
 }
 
 /// Phase 3 (#40) — one `<w:headerReference|w:footerReference w:type
@@ -4443,10 +4481,14 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     }
     emit_pg_num_type(props.page_num, out);
     if props.columns.is_multi() {
-        emit_cols(props.columns, out);
+        emit_cols(&props.columns, out);
     }
     if props.title_pg {
         out.push_str("<w:titlePg/>");
+    }
+    /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi. */
+    if props.bidi {
+        out.push_str("<w:bidi/>");
     }
     out.push_str("</w:sectPr>");
 }
@@ -7839,10 +7881,7 @@ mod tests {
         props.footer_refs.default = Some("rId2".into());
         props.section_type = engine::SectionType::Continuous;
         props.page_num.start = Some(5);
-        props.columns = engine::ColumnSpec {
-            count: 2,
-            gutter_pt: 36.0,
-        };
+        props.columns = engine::ColumnSpec::equal(2, 36.0);
         props.title_pg = true;
         let mut out = String::new();
         emit_sect_pr(&props, &mut out);
@@ -11998,6 +12037,11 @@ mod complex_script_tests;
 #[cfg(test)]
 #[path = "writer_theme_tests.rs"]
 mod theme_tests;
+
+/// Issue #460 — uneven `<w:cols>`, `w:sep` and the section's `<w:bidi/>`.
+#[cfg(test)]
+#[path = "writer_columns_tests.rs"]
+mod columns_tests;
 
 /// Issue #365 — tracked table-row revisions.
 #[cfg(test)]

@@ -1529,3 +1529,8 @@ pub use cell_decor::*;
 #[path = "test_fixtures_default_style.rs"]
 mod default_style;
 pub use default_style::*;
+
+/* Issue #460 — uneven text columns, LTR with the line between and RTL. */
+#[path = "test_fixtures_columns.rs"]
+mod columns;
+pub use columns::*;

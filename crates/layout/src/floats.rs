@@ -21,25 +21,6 @@ use crate::boxes::{
 };
 use engine::{FloatAlign, HRelativeFrom, VRelativeFrom};
 
-/// The column descriptor of the section the page belongs to — the
-/// `relativeFrom="column"` frame. Single-column sections use
-/// `count == 1`, which makes the column the whole content area.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ColumnLayout {
-    pub count: u8,
-    /// Gutter between adjacent columns, in layout px.
-    pub gutter: f32,
-}
-
-impl Default for ColumnLayout {
-    fn default() -> Self {
-        Self {
-            count: 1,
-            gutter: 0.0,
-        }
-    }
-}
-
 /// Where the anchor glyph of a float sits, in page-relative px, plus the
 /// frames derived from its paragraph / line.
 #[derive(Debug, Clone, Copy)]
@@ -62,31 +43,21 @@ struct AnchorSite {
 /// reads the page's blocks + bands, never mutates them. Output order is
 /// anchor order (blocks first, then header, then footer); the renderer
 /// sorts by `z_order` itself.
-pub fn resolve_page_floats(page: &PageBox, columns: ColumnLayout) -> Vec<FloatBox> {
+///
+/// Issue #460 — the `relativeFrom="column"` frame of a body paragraph is
+/// the column it flows in, from the page's own column regions
+/// ([`PageBox::column_band_of`]; a page without regions is one column).
+pub fn resolve_page_floats(page: &PageBox) -> Vec<FloatBox> {
     let mut out: Vec<FloatBox> = Vec::new();
     let content_x = page.margins.left;
     let content_y = page.margins.top;
     let content_w = page.size.width - page.margins.left - page.margins.right;
-    let (col_count, col_gutter) = (columns.count.max(1) as f32, columns.gutter.max(0.0));
-    let col_w = ((content_w - col_gutter * (col_count - 1.0)) / col_count).max(0.0);
-    let column_of = |block_x: f32| -> (f32, f32) {
-        /* The block's content-relative x tells which column it flows in
-        (the paginator stamps `column_x_offset(idx)` onto `origin.x`);
-        snap to the nearest column start so a paragraph indent never
-        selects the wrong column. */
-        let pitch = col_w + col_gutter;
-        let idx = if pitch > 0.0 {
-            (block_x / pitch).round().max(0.0).min(col_count - 1.0)
-        } else {
-            0.0
-        };
-        (content_x + idx * pitch, col_w)
-    };
 
     for (block_idx, block) in page.blocks.iter().enumerate() {
         match block {
             LayoutBlock::Paragraph(p) => {
-                let (column_x, column_w) = column_of(p.origin.x);
+                let band = page.column_band_of(block_idx);
+                let (column_x, column_w) = (content_x + band.x, band.width);
                 collect_paragraph_floats(
                     page,
                     p,
@@ -592,7 +563,7 @@ mod tests {
         );
         let p = para_with_float(Point { x: 0.0, y: 100.0 }, s);
         let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
-        let floats = resolve_page_floats(&pg, ColumnLayout::default());
+        let floats = resolve_page_floats(&pg);
         assert_eq!(floats.len(), 1);
         let f = &floats[0];
         /* column = content area: x0 = 80; paragraph top = 50 + 100. */
@@ -627,7 +598,7 @@ mod tests {
         );
         let p = para_with_float(Point { x: 0.0, y: 0.0 }, s);
         let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
-        let f = &resolve_page_floats(&pg, ColumnLayout::default())[0];
+        let f = &resolve_page_floats(&pg)[0];
         /* right of page: 600 - 100; bottom of margin box: 800 - 70 - 50. */
         assert_eq!(f.origin, Point { x: 500.0, y: 680.0 });
 
@@ -653,8 +624,8 @@ mod tests {
             ))],
             2,
         );
-        let fo = &resolve_page_floats(&odd, ColumnLayout::default())[0];
-        let fe = &resolve_page_floats(&even, ColumnLayout::default())[0];
+        let fo = &resolve_page_floats(&odd)[0];
+        let fe = &resolve_page_floats(&even)[0];
         assert_eq!(fo.origin.x, 80.0);
         assert_eq!(fe.origin.x, 600.0 - 60.0 - 100.0);
         assert_eq!(fo.origin.y, 400.0, "50 % of the page height");
@@ -670,7 +641,7 @@ mod tests {
         );
         let p = para_with_float(Point { x: 10.0, y: 20.0 }, s);
         let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
-        let f = &resolve_page_floats(&pg, ColumnLayout::default())[0];
+        let f = &resolve_page_floats(&pg)[0];
         /* glyph x = 80 + 10 + 10 (one 10-px glyph before the sentinel). */
         assert_eq!(f.origin.x, 102.0);
         /* line: top 50 + 20, height 16 → bottom-aligned 50-px object. */
@@ -688,30 +659,75 @@ mod tests {
         s.simple_pos = Some(Point { x: 12.0, y: 34.0 });
         let p = para_with_float(Point::default(), s);
         let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
-        let f = &resolve_page_floats(&pg, ColumnLayout::default())[0];
+        let f = &resolve_page_floats(&pg)[0];
         assert_eq!(f.origin, Point { x: 12.0, y: 34.0 });
         assert_eq!(f.frame_origin, Point::default());
     }
 
-    #[test]
-    fn second_column_frame_snaps_to_the_block_column() {
-        let cols = ColumnLayout {
-            count: 2,
-            gutter: 20.0,
-        };
-        /* content width 460 → columns of 220; second column starts at
-        content-relative 240 (= 80 + 240 absolute). */
+    /// The page's column regions (issue #460) — what the paginator stamps.
+    fn with_columns(mut pg: PageBox, layout: engine::ColumnLayout) -> PageBox {
+        pg.decor.columns = vec![crate::boxes::ColumnRegion {
+            first_block: 0,
+            layout,
+            top: 0.0,
+            bottom: 0.0,
+        }];
+        pg
+    }
+
+    fn column_frame_float(block_x: f32, layout: engine::ColumnLayout) -> FloatBox {
         let s = spec(
             HRelativeFrom::Column,
             FloatOffsetPx::Align(FloatAlign::Right),
             VRelativeFrom::Paragraph,
             FloatOffsetPx::Px(0.0),
         );
-        let p = para_with_float(Point { x: 240.0, y: 0.0 }, s);
-        let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
-        let f = &resolve_page_floats(&pg, cols)[0];
+        let p = para_with_float(Point { x: block_x, y: 0.0 }, s);
+        let pg = with_columns(page(vec![LayoutBlock::Paragraph(p)], 1), layout);
+        resolve_page_floats(&pg).remove(0)
+    }
+
+    #[test]
+    fn second_column_frame_snaps_to_the_block_column() {
+        /* content width 460 → columns of 220; second column starts at
+        content-relative 240 (= 80 + 240 absolute). */
+        let f = column_frame_float(240.0, engine::ColumnLayout::equal(2, 20.0, 460.0, false));
         assert_eq!(f.frame_origin.x, 320.0);
         assert_eq!(f.origin.x, 320.0 + 220.0 - 100.0);
+    }
+
+    /// Issue #460 — an uneven layout: the frame is the block's OWN column,
+    /// with its own width; a right-to-left section's first column is the
+    /// rightmost.
+    #[test]
+    fn column_frame_follows_uneven_and_rtl_columns() {
+        let spec = engine::ColumnSpec {
+            count: 2,
+            gutter_pt: 36.0,
+            equal_width: false,
+            cols: vec![
+                engine::ColumnDef {
+                    width_pt: 140.0,
+                    space_pt: 20.0,
+                },
+                engine::ColumnDef {
+                    width_pt: 300.0,
+                    space_pt: 0.0,
+                },
+            ],
+            separator: false,
+        };
+        let ltr = engine::ColumnLayout::resolve(&spec, 460.0, 1.0, false);
+        let f = column_frame_float(160.0, ltr.clone());
+        assert_eq!(f.frame_origin.x, 80.0 + 160.0);
+        assert_eq!(f.origin.x, 80.0 + 160.0 + 300.0 - 100.0);
+        let f0 = column_frame_float(0.0, ltr);
+        assert_eq!(f0.origin.x, 80.0 + 140.0 - 100.0);
+        let rtl = engine::ColumnLayout::resolve(&spec, 460.0, 1.0, true);
+        /* Column 0 (140 wide) is the rightmost: x = 460 - 140 = 320. */
+        let r0 = column_frame_float(320.0, rtl);
+        assert_eq!(r0.frame_origin.x, 80.0 + 320.0);
+        assert_eq!(r0.origin.x, 80.0 + 460.0 - 100.0);
     }
 
     #[test]
@@ -731,7 +747,7 @@ mod tests {
             }
         }
         let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
-        assert!(resolve_page_floats(&pg, ColumnLayout::default()).is_empty());
+        assert!(resolve_page_floats(&pg).is_empty());
     }
 
     /// Issue #141 — the keep-out of a 600 × 800 page (content x 80..540)
@@ -757,7 +773,7 @@ mod tests {
         );
         let p = para_with_float(Point::default(), s);
         let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
-        resolve_page_floats(&pg, ColumnLayout::default()).remove(0)
+        resolve_page_floats(&pg).remove(0)
     }
 
     #[test]

@@ -3177,7 +3177,7 @@ fn lay_text_box_frame(
                 }
             }
             let mut page = layout::story_frame_page(blocks, size, ctx.page_number);
-            let mut floats = layout::resolve_page_floats(&page, layout::ColumnLayout::default());
+            let mut floats = layout::resolve_page_floats(&page);
             /* Nested text boxes (under the cap) and — issue #197 —
             floating pictures: both are floats of the box story. A box
             past the cap keeps its place in the story unresolved. */
@@ -6362,6 +6362,43 @@ fn layout_paragraph_wrapped_uncached(
     sctx: StyleContext,
     cuts: &[layout::WrapCutout],
 ) -> ParagraphBox {
+    with_paragraph_config(para, fonts, cfg, scale, max_width, sctx, |para_cfg| {
+        lay_out_wrapped(para_cfg, cuts)
+    })
+}
+
+/// Issue #460 — bytes `range` of one engine paragraph (a fragment that
+/// moved into a column of another width) laid out at `max_width` with
+/// exactly the configuration the whole paragraph is laid out with
+/// ([`layout::layout_paragraph_fragment`]). Never cached: a fragment is
+/// a function of where the column broke the paragraph.
+fn layout_paragraph_fragment_uncached(
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    max_width: f32,
+    sctx: StyleContext,
+    range: std::ops::Range<usize>,
+) -> ParagraphBox {
+    with_paragraph_config(para, fonts, cfg, scale, max_width, sctx, |para_cfg| {
+        layout::layout_paragraph_fragment(para_cfg, range)
+    })
+}
+
+/// The ONE [`ParagraphConfig`] of an engine paragraph laid out as it
+/// stands (no IME preview) at `max_width`, handed to `lay_out` — the
+/// whole-paragraph composer and the #460 fragment composer share it, so a
+/// fragment can never be configured differently from its paragraph.
+fn with_paragraph_config<R>(
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    max_width: f32,
+    sctx: StyleContext,
+    lay_out: impl FnOnce(ParagraphConfig<'_>) -> R,
+) -> R {
     let base_direction = resolve_base_direction(para, cfg);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
     let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
@@ -6406,7 +6443,45 @@ fn layout_paragraph_wrapped_uncached(
         font_line,
         hyphenation: hyphenation.as_ref(),
     };
-    lay_out_wrapped(para_cfg, cuts)
+    lay_out(para_cfg)
+}
+
+/// Issue #460 — the body build's [`layout::ColumnReflow`]: re-lays a
+/// paragraph fragment the paginator moved into a column of another width
+/// (uneven `<w:cols>`). Only paragraphs laid out as they stand are
+/// registered — an IME preview, a paragraph cut by float wrap or a drop
+/// cap and its anchor keep their lines (the reflow declines).
+struct BodyColumnReflow<'a> {
+    doc: &'a DocumentTree,
+    fonts: &'a FontStack,
+    cfg: &'a RenderConfig,
+    scale: f32,
+    sctx: StyleContext<'a>,
+    /// `source_paragraph_id` → top-level block index.
+    blocks: std::cell::RefCell<HashMap<u32, u32>>,
+}
+
+impl BodyColumnReflow<'_> {
+    fn register(&self, source_paragraph_id: u32, block_idx: u32) {
+        self.blocks
+            .borrow_mut()
+            .insert(source_paragraph_id, block_idx);
+    }
+}
+
+impl layout::ColumnReflow for BodyColumnReflow<'_> {
+    fn relayout(
+        &self,
+        source_paragraph_id: u32,
+        range: std::ops::Range<usize>,
+        width: f32,
+    ) -> Option<ParagraphBox> {
+        let block_idx = *self.blocks.borrow().get(&source_paragraph_id)?;
+        let para = self.doc.blocks.get(block_idx as usize)?.as_paragraph()?;
+        Some(layout_paragraph_fragment_uncached(
+            para, self.fonts, self.cfg, self.scale, width, self.sctx, range,
+        ))
+    }
 }
 
 /// Issue #326 — the byte ranges of `para` automatic hyphenation may break
@@ -11895,6 +11970,16 @@ impl Engine {
         /* Each top-level block is covered by at most one effective section. The
         paginator runs once across the whole document; section boundaries
         trigger a hard page break + geometry swap. */
+        /* Issue #460 — re-lays a paragraph fragment the paginator moves
+        into a column of another width (uneven `<w:cols>`). */
+        let column_reflow = BodyColumnReflow {
+            doc: &doc,
+            fonts: &font_stack,
+            cfg: &cfg,
+            scale,
+            sctx,
+            blocks: std::cell::RefCell::new(HashMap::new()),
+        };
         let mut paginator: Option<Paginator> = None;
         let mut page_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
         /* Issue #95 — `source_paragraph_id` → engine path of every body
@@ -12137,11 +12222,10 @@ impl Engine {
                 `set_columns` already resets `cur_column_index = 0`
                 which is the right answer for a continuous swap —
                 the new column layout starts fresh below the prior
-                content. `cur_y` is preserved by `set_columns`. */
-                pag.set_columns(
-                    section.columns.count.max(1),
-                    section.columns.gutter_pt * scale,
-                );
+                content. `cur_y` is preserved by `set_columns`. Issue
+                #460 — explicit widths and the section's direction ride
+                the descriptor. */
+                pag.set_section_columns(&section.columns, scale, section.bidi);
                 let doc_offset = emitted_pages.len() as u32;
                 pag.set_page_numbering(section.page_num, doc_offset);
                 pag.set_footnote_position(
@@ -12204,9 +12288,12 @@ impl Engine {
                 resolve against the shell-injected environment; the
                 field-code view freezes every field at its code text. */
                 .with_field_env(self.field_env())
-                .with_fields_frozen(mode == FieldMode::Codes);
+                .with_fields_frozen(mode == FieldMode::Codes)
+                /* Issue #460 — a fragment entering a column of another
+                width is re-laid at that width. */
+                .with_reflow(&column_reflow);
                 if section.columns.is_multi() {
-                    pag.set_columns(section.columns.count, section.columns.gutter_pt * scale);
+                    pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
                 /* Audit gap A.M11 — install pgNumType + doc-offset so
                 PAGE fields in this section render as section-relative
@@ -12553,6 +12640,13 @@ impl Engine {
                             after_keep_next = true;
                             processed_blocks += 1;
                             continue;
+                        }
+                        /* Issue #460 — a paragraph laid out as it stands
+                        can be re-laid when a fragment of it lands in a
+                        column of another width; an IME preview, a float
+                        wrap or a drop cap keeps its lines. */
+                        if comp.is_none() && cuts.is_empty() && drop_probe.is_none() {
+                            column_reflow.register(para_box.source_paragraph_id, block_idx);
                         }
                         let prev_pages_in_pag = pag.page_count_emitted();
                         pag.push_block(LayoutBlock::Paragraph(para_box), before_px, after_px);
@@ -14314,7 +14408,6 @@ impl Engine {
         for (pi, page) in pages.iter().enumerate() {
             let content_x = page.margins.left;
             let content_y = page_top + page.margins.top;
-            let content_w = page.size.width - page.margins.left - page.margins.right;
             let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
             for (i, layout_block) in page.blocks.iter().enumerate() {
                 let Some(path) = paths.get(i) else {
@@ -14322,12 +14415,18 @@ impl Engine {
                 };
                 match layout_block {
                     LayoutBlock::Paragraph(para_box) => {
+                        /* Issue #460 — a paragraph's click band is the
+                        COLUMN it flows in (the page's column regions),
+                        not the whole text area: lines of two columns
+                        share a `y`, and only the x band routes a click to
+                        the column under the pointer. */
+                        let band = page.column_band_of(i);
                         collect_paragraph_line_geom(
                             para_box,
                             content_x,
                             content_y,
-                            content_x,
-                            content_w,
+                            content_x + band.x,
+                            band.width,
                             &engine_to_bridge_path(path.clone()),
                             &self.fonts,
                             &mut geom,
@@ -15535,7 +15634,7 @@ impl Engine {
             margin_bottom_pt: geo.margin_bottom,
             margin_left_pt: geo.margin_left,
             orientation,
-            columns: u32::from(section.columns.count.max(1)),
+            columns: section.columns.column_count() as u32,
             column_gutter_pt: section.columns.gutter_pt,
             section_index,
             section_count,
@@ -29450,10 +29549,7 @@ mod tests {
     fn two_column_then_continuous(n: usize, tail: usize) -> DocumentTree {
         let mut d = prose_doc(n);
         let mut sect = d.body_section.clone();
-        sect.columns = engine::ColumnSpec {
-            count: 2,
-            gutter_pt: 36.0,
-        };
+        sect.columns = engine::ColumnSpec::equal(2, 36.0);
         if let Some(engine::Block::Paragraph(p)) = d.blocks.get_mut(n - 1) {
             p.section_end = Some(Box::new(sect));
         }
@@ -32076,6 +32172,11 @@ mod pdf_validate_fixtures_tests;
 /// Issue #328 — page borders, line numbers and drop caps, end to end.
 #[cfg(test)]
 mod page_decor_tests;
+
+/// Issue #460 — uneven `<w:cols>`, the line between and RTL sections, end
+/// to end.
+#[cfg(test)]
+mod uneven_columns_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;

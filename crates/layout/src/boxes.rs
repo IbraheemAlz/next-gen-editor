@@ -990,11 +990,85 @@ pub struct PageDecor {
     /// One shaped number per numbered line, page-relative (`origin` is
     /// the number's left edge at the line's top; `baseline` below it).
     pub line_numbers: Vec<MarkerBox>,
+    /// Issue #460 — the page's multi-column regions, stamped by the
+    /// paginator at flush: which blocks flow in which column layout (a
+    /// continuous section break can put a one-column title above a
+    /// two-column body on one page). Empty for a page whose blocks all
+    /// flow in one column — every reader then takes the whole text area.
+    /// The column geometry is already in the blocks' origins, so this
+    /// joins the fingerprint only through a separator line
+    /// ([`ColumnRegion::separator_rules`]).
+    pub columns: Vec<ColumnRegion>,
 }
 
 impl PageDecor {
+    /// Borders and line numbers — what a page paints besides its flow
+    /// that is not part of the column structure (issue #328's set; the
+    /// #460 regions are hashed on their own).
     pub fn is_empty(&self) -> bool {
         self.borders.is_none() && self.line_numbers.is_empty()
+    }
+}
+
+/// Issue #460 — one run of a page's blocks that flows in one column
+/// layout: blocks `first_block ..` up to the next region's `first_block`
+/// (or the page's end). Geometry is content-relative (x from the text
+/// area's left edge, y from its top), in the page's units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnRegion {
+    pub first_block: usize,
+    pub layout: engine::ColumnLayout,
+    /// Top of the region's first line and bottom of its deepest column.
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// Issue #460 — stroke width of the `w:sep` line between columns (the
+/// footnote separator's weight), in layout units. Paint and PDF share it.
+pub const COLUMN_RULE_WIDTH: f32 = 0.75;
+
+impl ColumnRegion {
+    /// The `w:sep` lines of this region: `(x, top, bottom)` per gap,
+    /// content-relative, spanning the region's deepest column. Empty
+    /// without a separator.
+    pub fn separator_rules(&self) -> Vec<(f32, f32, f32)> {
+        if !self.layout.has_separator() || self.bottom <= self.top {
+            return Vec::new();
+        }
+        self.layout
+            .separator_xs()
+            .into_iter()
+            .map(|x| (x, self.top, self.bottom))
+            .collect()
+    }
+}
+
+impl PageBox {
+    /// Issue #460 — the column band block `block_idx` flows in: its
+    /// content-relative x and width. A block outside every multi-column
+    /// region flows across the whole text area. THE lookup the float
+    /// resolver and engine-wasm's hit-test click bands share.
+    pub fn column_band_of(&self, block_idx: usize) -> engine::ColumnBand {
+        let whole = engine::ColumnBand {
+            x: 0.0,
+            width: self.size.width - self.margins.left - self.margins.right,
+        };
+        let Some(region) = self
+            .decor
+            .columns
+            .iter()
+            .rev()
+            .find(|r| r.first_block <= block_idx)
+        else {
+            return whole;
+        };
+        let Some(block) = self.blocks.get(block_idx) else {
+            return whole;
+        };
+        let col_x = block.origin().x - block.placement_dx();
+        region
+            .layout
+            .column(region.layout.index_of_origin(col_x))
     }
 }
 
