@@ -57,6 +57,23 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   hyphenation and the caret / toolbar read-back all go through it — never
   `run_base.merged_with(span)` by hand. The paragraph cache key hashes the
   default character style.
+- **Line composition (issues #702 / #703 / #706).** `compose_width_lines`
+  / `fit_segment_line` are the greedy breakers; three rules hold for both.
+  (1) White space a line ends with HANGS (#702): a segment fits when its
+  INK does (`segment_fits`), the alignment offset and the justify target
+  use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,
+  `justify_line` drops trailing-space slots), a wrapped line hangs all of
+  it, the last line / a line before a soft break only what overflows; an
+  RTL line's hanging space is its visually LEFTMOST part (UAX #9 L1), so
+  its origin sits `hang` left of the aligned ink. The glyphs stay (caret,
+  hit-testing). (2) A forced in-word break lands only on
+  `forced_break_stops` (#703): a grapheme-cluster boundary that starts a
+  shaped glyph cluster and does not part lam from alef; and a line
+  committed while a segment is placed re-tests the rest of that segment
+  on the fresh line — never defer it into the next segment's measurement
+  (that cut the next word mid-word in every narrow cell). (3) Every line
+  is reordered from ONE `ParagraphBidi` per composition (#706) — never
+  call `analyze_bidi` on a line's text.
 - **Paragraph direction has ONE resolution (issues #195 / #552).**
   `paragraph_base_direction`: the paragraph's own `props.direction` (the
   reader folds style chain + `<w:docDefaults>` into it — for a paragraph
