@@ -1696,6 +1696,15 @@ pub enum MoveDirection {
     /// `PageUp`: one viewport height up; the first line when the document
     /// starts sooner.
     PageUp,
+    /// Issue #739 — `Ctrl/Cmd + ArrowUp` (Word for the web): the caret to
+    /// the START of its paragraph; already there, to the start of the
+    /// previous paragraph in document order (into / out of table cells,
+    /// inside the active story). Logical — the same in an RTL paragraph.
+    ParagraphUp,
+    /// Issue #739 — `Ctrl/Cmd + ArrowDown`: the caret to the start of the
+    /// NEXT paragraph in document order; in the story's last paragraph, to
+    /// its end. With `extend` both select paragraph-wise.
+    ParagraphDown,
 }
 
 #[cfg(test)]

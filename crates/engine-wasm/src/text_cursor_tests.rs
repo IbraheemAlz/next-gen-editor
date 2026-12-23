@@ -235,12 +235,13 @@ fn punctuation_is_its_own_word_stop() {
     assert_eq!(word_stop_backward("a   b", 3), 0);
 }
 
-/// UAX #29 keeps a contraction and a decimal number whole (the class
-/// model works on its segments), and an inline object is a word by itself.
+/// UAX #29 keeps a contraction whole (the class model works on its
+/// segments), a full stop ends a word even inside a number (issue #743:
+/// `3` `.` `14 `), and an inline object is a word by itself.
 #[test]
 fn contractions_numbers_and_objects() {
     assert_eq!(forward_stops("isn't done"), vec![6, 10]);
-    assert_eq!(forward_stops("3.14 pi"), vec![5, 7]);
+    assert_eq!(forward_stops("3.14 pi"), vec![1, 2, 5, 7]);
     let obj = "a\u{FFFC}\u{FFFC}b";
     assert_eq!(forward_stops(obj), vec![1, 4, 7, 8]);
     assert_eq!(backward_stops(obj), vec![7, 4, 1, 0]);

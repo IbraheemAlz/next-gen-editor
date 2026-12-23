@@ -1101,3 +1101,76 @@ fn a_multi_line_paste_over_a_header_word_keeps_its_trailing_space() {
         .collect();
     assert_eq!(texts, vec!["one a".to_string(), "b three".to_string()]);
 }
+
+/// Issue #743 (epic #733 row B5) — Word for the web and Google Docs end a
+/// word at a FULL STOP between letters / digits: a double-click on `12` of
+/// `123.45` selects `123`, on `b` of `a@b.com` selects `b`, on `example`
+/// of `www.example.org` selects `example`; the apostrophe of `don't` still
+/// joins. Every cell of the line, through `SelectWordAt` — and Ctrl+Right
+/// stops at the same edges (the one word model).
+#[test]
+fn a_full_stop_ends_the_double_clicked_word() {
+    let text = "123.45 don't a@b.com www.example.org";
+    let mut e = engine_for(text);
+    assert_word_under_every_cell(&mut e, text, |rest| {
+        let at = text.len() - rest.len();
+        let (s, e) = engine::words::word_at(text, at);
+        text[s..e].to_string()
+    });
+    let pick = |e: &mut Engine, word: &str, nth: usize| {
+        let at = text.find(word).expect("word") + nth;
+        let line = &lines(e)[0];
+        let x = cells(line)
+            .into_iter()
+            .find(|&(b, _)| b as usize == at)
+            .expect("a cell")
+            .1;
+        word_at(e, on(line, x))
+    };
+    assert_eq!(pick(&mut e, "123", 1), "123");
+    assert_eq!(pick(&mut e, "45", 0), "45 ");
+    assert_eq!(pick(&mut e, "don't", 3), "don't ");
+    assert_eq!(pick(&mut e, "b.com", 0), "b");
+    assert_eq!(pick(&mut e, "com", 1), "com ");
+    assert_eq!(pick(&mut e, "example", 2), "example");
+    assert_eq!(pick(&mut e, "org", 0), "org");
+
+    /* Ctrl+Right from the start: `123` | `.` | `45 ` | ... */
+    apply(
+        &mut e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: BridgeLogicalPos {
+                    path: BridgeBlockPath {
+                        steps: vec![BridgePathStep::Block { idx: 0 }],
+                    },
+                    offset: 0,
+                },
+                end: BridgeLogicalPos {
+                    path: BridgeBlockPath {
+                        steps: vec![BridgePathStep::Block { idx: 0 }],
+                    },
+                    offset: 0,
+                },
+            },
+            caret: BridgeLogicalPos {
+                path: BridgeBlockPath {
+                    steps: vec![BridgePathStep::Block { idx: 0 }],
+                },
+                offset: 0,
+            },
+        },
+    );
+    let mut stops = Vec::new();
+    for _ in 0..3 {
+        apply(
+            &mut e,
+            Command::MoveCaret {
+                direction: MoveDirection::WordRight,
+                extend: false,
+            },
+        );
+        stops.push(caret_offset(&e));
+    }
+    assert_eq!(stops, [3, 4, 7]);
+}

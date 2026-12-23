@@ -1490,6 +1490,8 @@ fn gen_selection_command(u: &mut Unstructured) -> Option<Command> {
                     MoveDirection::DocEnd,
                     MoveDirection::PageDown,
                     MoveDirection::PageUp,
+                    MoveDirection::ParagraphUp,
+                    MoveDirection::ParagraphDown,
                 ])
                 .ok()?,
             extend: u.ratio(1, 2).unwrap_or(false),

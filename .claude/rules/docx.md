@@ -368,6 +368,16 @@ paths:
   stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
   `ModifyStyle` keep them and the writer has them; the picker's read-back
   reports painted edges only.
+- **Paragraph spacing cascades per gap, zeros included (issue #623).**
+  `w:before` / `w:after` each come from the last level that NAMES them
+  (§17.3.1.33), and an explicit `"0"` names one: the reader records it
+  (`ParaProperties::set_space_before` / `set_space_after` →
+  `spacing_zero`, serialized only when set), `merged_with` folds each gap
+  on its own, the writer spells a named zero, `without_inherited` leaves
+  each inherited gap out on its own. "Table Grid", "No Spacing" and every
+  Word heading rely on it. Set a gap through the setters, never by
+  assigning `spacing.after_twips = 0`. `<w:ind>` is still folded whole
+  (#819).
 - **List bindings (issues #630 / #451).** The list a paragraph is in is
   ONE rule, `ParaProperties::list_binding` over the cascade: its own
   `<w:numPr>` (`direct_overrides.list_item`, which the reader fills;
