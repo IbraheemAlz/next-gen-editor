@@ -161,6 +161,7 @@ fn a_picture_copied_by_its_sentinel_carries_its_media_key_and_cut_then_paste_res
         plain,
         html,
         docx_fragment,
+        media,
         ..
     } = apply(
         &mut e,
@@ -171,14 +172,30 @@ fn a_picture_copied_by_its_sentinel_carries_its_media_key_and_cut_then_paste_res
     else {
         panic!("expected ClipboardPayload");
     };
-    assert_eq!(
-        plain, "\u{FFFC}",
-        "the copy is the picture, not the text above it"
-    );
+    /* Issue #579 — a picture has no plain-text form: no U+FFFC for a
+    plain-text app (or a paste back through a text door) to choke on. */
+    assert_eq!(plain, "", "the copy is the picture, not the text above it");
     /* An inserted picture's media key is its `rel_id` (`data-rel-id`). */
     assert!(
         html.contains("<img ") && html.contains(&format!("=\"{key}\"")),
         "the HTML carries the picture and names its media: {html}"
+    );
+    /* Issue #579 — and its bytes. */
+    let bytes = png(1, 1).bytes;
+    assert!(
+        html.contains(&format!(
+            "src=\"data:image/png;base64,{}\"",
+            engine::base64::encode(&bytes)
+        )),
+        "{html}"
+    );
+    assert_eq!(
+        media,
+        vec![bridge::ClipboardMedia {
+            key: key.clone(),
+            content_type: "image/png".into(),
+            data: bytes,
+        }]
     );
     assert!(!html.contains("above"), "{html}");
     assert!(!docx_fragment.is_empty());

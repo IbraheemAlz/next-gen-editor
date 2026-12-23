@@ -217,8 +217,11 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         await insertPng(page, RED);
         await waitForImages(page, 1);
         /* Issue #780: the key was resolved against the new picture, so `x`
-           went in BEHIND it - not at the parked caret (`xabove`). */
-        await expect.poll(() => documentText(page), { timeout: 15_000 }).toBe('above\n\u{FFFC}x');
+           went in BEHIND it - not at the parked caret (`xabove`). The text
+           the helper reads leaves pictures out (#579), so the picture's own
+           position is asserted next to it: at the start of its paragraph,
+           the `x` after it. */
+        await expect.poll(() => documentText(page), { timeout: 15_000 }).toBe('above\nx');
         expect((await images(page))[0]?.at).toBe(0);
     });
 });
@@ -267,7 +270,8 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
             .toContain('<img');
         const clip = await clipboard(page);
         expect(clip['text/html']).not.toContain('above');
-        expect(clip['text/plain']).toBe('\u{FFFC}');
+        /* Issue #579 — a picture has no plain-text form (no U+FFFC). */
+        expect(clip['text/plain'] ?? '').toBe('');
         /* Copy does not leave the object selection. */
         await expect(handles(page)).toHaveCount(1);
         expect(await caretBox(page)).toBeNull();

@@ -636,12 +636,28 @@ pub enum Event {
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
+    ///
+    /// Issue #579 — a picture travels by its BYTES: `html` writes each
+    /// picture's `<img src="data:…">` (plus the document-local
+    /// `data-rel-id` / `data-media-key` a same-document paste resolves),
+    /// and `plain` leaves the picture out (no U+FFFC). A selection that is
+    /// only pictures therefore has an empty `plain` and a non-empty `html`.
     ClipboardPayload {
         plain: String,
         html: String,
         #[serde(with = "serde_bytes")]
         #[tsify(type = "Uint8Array")]
         docx_fragment: Vec<u8>,
+        /// Issue #579 — the picture blobs `html` embeds, once per media
+        /// key in document order, for a clipboard flavour of their own
+        /// (the shell writes a lone PNG as `image/png`). Bounded with the
+        /// HTML's `data:` URIs by `engine::media::MAX_CLIPBOARD_MEDIA_BYTES`
+        /// in all; a picture past it travels by key only. Additive: skipped
+        /// on the wire when empty (every text-only copy keeps the pre-#579
+        /// shape), and a pre-#579 payload decodes with none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        media: Vec<ClipboardMedia>,
         /// Issue #650 — the range this payload was copied from, as an
         /// explicit [`crate::Command::DeleteRange`] addresses it: the
         /// ordered selection, present only for a non-empty LINEAR
@@ -996,6 +1012,18 @@ pub enum ReadWarningKind {
     /// too damaged to read — issue #575); the detail names the class, the
     /// count how many. A save writes a `.docx`.
     LegacyContentNotImported,
+}
+
+/// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:
+/// the source document's media key, the picture's MIME type and its
+/// encoded bytes (the same bytes its `<img src="data:…">` holds).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardMedia {
+    pub key: String,
+    pub content_type: String,
+    #[serde(with = "serde_bytes")]
+    #[tsify(type = "Uint8Array")]
+    pub data: Vec<u8>,
 }
 
 /// Issue #485 - one coalesced write decision on
@@ -1959,6 +1987,47 @@ mod a11y_note_wire_tests {
         assert_eq!(notes.len(), 3);
         assert_eq!(notes[0].kind(), SaveNoteKind::ForbiddenCharactersReplaced);
         assert_eq!(notes[1].count(), 1);
+    }
+
+    /// Issue #579 - `ClipboardPayload.media` is additive: a text-only copy
+    /// keeps the pre-#579 shape, an old payload decodes with no media.
+    #[test]
+    fn clipboard_media_is_additive_on_the_wire() {
+        let text = serde_json::to_value(Event::ClipboardPayload {
+            plain: "a".into(),
+            html: "<p>a</p>".into(),
+            docx_fragment: vec![],
+            media: vec![],
+            range: None,
+        })
+        .unwrap();
+        assert!(text.get("media").is_none(), "{text}");
+        let old: Event = serde_json::from_value(serde_json::json!({
+            "type": "CLIPBOARD_PAYLOAD",
+            "plain": "a",
+            "html": "<p>a</p>",
+            "docx_fragment": [],
+        }))
+        .unwrap();
+        assert!(matches!(old, Event::ClipboardPayload { media, .. } if media.is_empty()));
+        let picture = serde_json::to_value(Event::ClipboardPayload {
+            plain: String::new(),
+            html: "<p><img/></p>".into(),
+            docx_fragment: vec![],
+            media: vec![ClipboardMedia {
+                key: "nge_img_1".into(),
+                content_type: "image/png".into(),
+                data: vec![0x89, b'P'],
+            }],
+            range: None,
+        })
+        .unwrap();
+        assert_eq!(
+            picture["media"],
+            serde_json::json!([{ "key": "nge_img_1", "content_type": "image/png", "data": [137, 80] }])
+        );
+        let back: Event = serde_json::from_value(picture).unwrap();
+        assert!(matches!(back, Event::ClipboardPayload { media, .. } if media.len() == 1));
     }
 
     /// Issue #364 - the tracked-deletion refusal is a typed error kind.
