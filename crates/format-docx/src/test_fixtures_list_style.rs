@@ -91,7 +91,11 @@ pub const LIST_STYLE_BODY: &str = concat!(
 /// The package: [`LIST_STYLE_BODY`] under an A4 section, with
 /// [`LIST_STYLE_STYLES_XML`] and [`LIST_STYLE_NUMBERING_XML`].
 pub fn list_style_numbering_docx() -> Vec<u8> {
-    list_package(LIST_STYLE_BODY, LIST_STYLE_STYLES_XML)
+    list_package(
+        LIST_STYLE_BODY,
+        LIST_STYLE_STYLES_XML,
+        LIST_STYLE_NUMBERING_XML,
+    )
 }
 
 /// Issue #651 — the body of [`list_level_docx`]: `ListBullet`, `ListBullet`
@@ -121,10 +125,12 @@ pub const LIST_LEVEL_STYLE: &str = concat!(
 pub fn list_level_docx() -> Vec<u8> {
     let styles =
         LIST_STYLE_STYLES_XML.replacen("</w:styles>", &format!("{LIST_LEVEL_STYLE}</w:styles>"), 1);
-    list_package(LIST_LEVEL_BODY, &styles)
+    list_package(LIST_LEVEL_BODY, &styles, LIST_STYLE_NUMBERING_XML)
 }
 
-fn list_package(body: &str, styles: &str) -> Vec<u8> {
+/// A package of `body` (`<w:body>` blocks, an A4 section behind them) with
+/// these styles and numbering parts.
+pub(super) fn list_package(body: &str, styles: &str, numbering: &str) -> Vec<u8> {
     let document = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n\
          <w:document xmlns:w=\"{W_NS}\"><w:body>{body}\
@@ -163,6 +169,6 @@ fn list_package(body: &str, styles: &str) -> Vec<u8> {
         ("word/document.xml", document.as_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
         ("word/styles.xml", styles.as_bytes()),
-        ("word/numbering.xml", LIST_STYLE_NUMBERING_XML.as_bytes()),
+        ("word/numbering.xml", numbering.as_bytes()),
     ])
 }

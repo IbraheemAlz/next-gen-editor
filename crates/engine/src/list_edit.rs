@@ -20,8 +20,10 @@
 //! [`crate::StyleCascade::bind_list`] (issue #630) and the markers are
 //! re-stamped document-wide after it.
 
+use std::sync::Arc;
+
 use crate::{
-    BlockPath, DocumentTree, Indent, ListItem, mutate_changed_paragraphs_in_top,
+    BlockPath, DocumentTree, Indent, ListItem, mutate_changed_paragraphs_in_top, numbering,
     visit_rendered_paragraphs,
 };
 
@@ -48,17 +50,32 @@ impl DocumentTree {
         out
     }
 
-    /// Issue #768 — is the paragraph at `path` the first item of its list
-    /// (the first paragraph, in numbering order, bound to its numId)?
-    /// `false` for a paragraph in no list.
+    /// Issue #768 — is the paragraph at `path` the first item of its list?
+    /// The first one, in numbering order, bound to its numId — and, issue
+    /// #803, whose count does not go on from an earlier item's: a num over
+    /// an abstract definition other items used before it only starts a list
+    /// where it restarts level 0 (bullets count nothing: every num is a list
+    /// of its own). `false` for a paragraph in no list.
     pub fn is_first_list_item(&self, path: &BlockPath) -> bool {
-        let Some(item) = self.paragraph_at_path(path).and_then(|p| p.list_item) else {
+        let bindings = self.rendered_list_bindings();
+        let Some(at) = bindings.iter().position(|(p, _)| p == path) else {
             return false;
         };
-        self.rendered_list_bindings()
-            .into_iter()
-            .find(|(_, li)| li.is_some_and(|li| li.num_id == item.num_id))
-            .is_some_and(|(first, _)| &first == path)
+        let Some(ListItem { num_id, ilvl }) = bindings[at].1 else {
+            return false;
+        };
+        let defs = &self.numbering;
+        let restarts = ilvl == 0
+            && defs
+                .num_instances
+                .get(&num_id)
+                .is_some_and(|n| n.start_override(0).is_some());
+        let own_count =
+            restarts || defs.list_kind_of(num_id) == Some(numbering::ListSynthesisKind::Bullet);
+        !bindings[..at]
+            .iter()
+            .filter_map(|(_, li)| *li)
+            .any(|li| li.num_id == num_id || (!own_count && defs.count_together(li.num_id, num_id)))
     }
 
     /// Issue #752 — does a collapsed Backspace at offset 0 of the
@@ -124,37 +141,39 @@ impl DocumentTree {
     /// paragraph is in no list or nothing moves.
     pub fn shift_list_indent_at(&self, path: &BlockPath, delta: i8) -> Option<Self> {
         let item = self.paragraph_at_path(path)?.list_item?;
-        let mut numbering = self.numbering.clone();
-        if !numbering.shift_list_indent(item.num_id, item.ilvl, delta) {
+        let mut out = self.clone();
+        if !out
+            .numbering_mut()
+            .shift_list_indent(item.num_id, item.ilvl, delta)
+        {
             return None;
         }
-        let mut out = self.clone();
-        out.numbering = numbering;
         Some(out.with_list_markers_refreshed())
     }
 
     /// Issue #744 — "Restart at 1" on the item at `path`: it and every
     /// later paragraph of its list (numbering order, cells included) move
-    /// to a fresh `<w:num>` over the same definition that restarts every
-    /// level ([`crate::numbering::NumberingDefinitions::restart_list`]).
-    /// `None` when the paragraph is in no list or already starts it.
+    /// to a fresh `<w:num>` over the same definition that restarts the
+    /// item's level and the deeper ones
+    /// ([`crate::numbering::NumberingDefinitions::restart_list`]). `None`
+    /// when the paragraph is in no list, or no marker would change (the item
+    /// already starts its count; bullets).
     pub fn restart_numbering_at(&self, path: &BlockPath) -> Option<Self> {
         let item = self.paragraph_at_path(path)?.list_item?;
-        if self.is_first_list_item(path) {
-            return None;
-        }
         let mut numbering = self.numbering.clone();
-        let fresh = numbering.restart_list(item.num_id)?;
+        let fresh = Arc::make_mut(&mut numbering).restart_list(item.num_id, item.ilvl)?;
         let mut out = self.rebind_list_from(path, item.num_id, fresh)?;
         out.numbering = numbering;
-        Some(out.with_list_markers_refreshed())
+        self.renumbered_as(out)
     }
 
     /// Issue #744 — "Continue numbering" on the item at `path`: it and
     /// every later paragraph of its list join the list of the closest
     /// PREVIOUS item (numbering order) that is in another list of the same
     /// kind ([`crate::numbering::NumberingDefinitions::same_list_kind`]),
-    /// each keeping its level. `None` when there is no such list.
+    /// each keeping its level. `None` when there is no such list, or no
+    /// marker would change (the item's num shares that list's count already;
+    /// bullets).
     pub fn continue_numbering_at(&self, path: &BlockPath) -> Option<Self> {
         let item = self.paragraph_at_path(path)?.list_item?;
         let bindings = self.rendered_list_bindings();
@@ -165,10 +184,22 @@ impl DocumentTree {
             })
             .map(|li| li.num_id)
         })?;
-        Some(
-            self.rebind_list_from(path, item.num_id, target)?
-                .with_list_markers_refreshed(),
-        )
+        self.renumbered_as(self.rebind_list_from(path, item.num_id, target)?)
+    }
+
+    /// `next` with its markers re-stamped; `None` when every paragraph shows
+    /// the marker and the indent it shows in `self`: a renumbering nobody
+    /// can see is no edit.
+    fn renumbered_as(&self, next: Self) -> Option<Self> {
+        let next = next.with_list_markers_refreshed();
+        let shown = |doc: &Self| {
+            let mut out = Vec::new();
+            visit_rendered_paragraphs(doc.blocks.iter(), &mut Vec::new(), 0, &mut |_, p| {
+                out.push((p.resolved_marker.clone(), p.resolved_list_indent));
+            });
+            out
+        };
+        (shown(self) != shown(&next)).then_some(next)
     }
 
     /// The paragraph at `path` and every later one (numbering order) bound

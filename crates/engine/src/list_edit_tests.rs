@@ -3,8 +3,12 @@
 //! Docs), Tab on a list's first item (the whole list moves), Restart /
 //! Continue numbering.
 
-use crate::numbering::ListSynthesisKind;
-use crate::{BlockPath, DocumentTree, ListItem, LogicalPos};
+use std::sync::Arc;
+
+use crate::numbering::{ListSynthesisKind, NumInstance};
+use crate::{
+    Block, BlockPath, DocumentTree, ListItem, LogicalPos, NumPr, ParaProperties, ParagraphStyle,
+};
 
 fn top(idx: u32) -> LogicalPos {
     LogicalPos::new(BlockPath::top(idx), 0)
@@ -258,4 +262,209 @@ fn continue_numbering_joins_the_previous_list_of_the_same_kind() {
         d.continue_numbering_at(&BlockPath::top(0)).is_none(),
         "no list before the first one"
     );
+}
+
+/// `texts` as items of the nums `nums` (0 = a plain paragraph) at the given
+/// levels, every num over ONE stock numbered abstract and without a start
+/// override — how a `.docx` may define the lists of one outline.
+fn shared(items: &[(u32, u8)]) -> DocumentTree {
+    let mut d = doc(&vec!["x"; items.len()]);
+    let first = d.numbering_mut().start_new_list(ListSynthesisKind::Number);
+    assert_eq!(first, 1);
+    let abstract_num_id = d.numbering.num_instances[&first].abstract_num_id;
+    for &(num_id, _) in items.iter().filter(|(n, _)| *n != 0) {
+        d.numbering_mut().num_instances.insert(
+            num_id,
+            NumInstance {
+                num_id,
+                abstract_num_id,
+                overrides: Vec::new(),
+            },
+        );
+    }
+    for (i, &(num_id, ilvl)) in items.iter().enumerate() {
+        if let Some(Block::Paragraph(p)) = d.blocks.get_mut(i)
+            && num_id != 0
+        {
+            p.list_item = Some(ListItem { num_id, ilvl });
+            p.direct_overrides.list_item = p.list_item.map(NumPr::from);
+        }
+    }
+    Arc::make_mut(&mut d.numbering).dirty = false;
+    d.with_list_markers_refreshed()
+}
+
+/// Issue #803 — two nums over one abstract definition are one count, so
+/// the second num's first item reads `3.`: it is no list's first item (Tab
+/// demotes it), "Continue" has nothing to do, and "Restart at 1" — which
+/// the old "first paragraph of its num" refusal blocked — starts a list
+/// there; from then on it is one.
+#[test]
+fn a_num_that_goes_on_counting_can_restart_but_not_continue() {
+    let d = shared(&[(1, 0), (1, 0), (0, 0), (2, 0), (2, 0)]);
+    assert_eq!(markers(&d), ["1.", "2.", "", "3.", "4."]);
+    let at = BlockPath::top(3);
+    assert!(d.is_first_list_item(&BlockPath::top(0)));
+    assert!(!d.is_first_list_item(&at), "it goes on from the first num");
+    assert!(
+        d.continue_numbering_at(&at).is_none(),
+        "it continues already"
+    );
+    let r = d.restart_numbering_at(&at).expect("restarted");
+    assert_eq!(markers(&r), ["1.", "2.", "", "1.", "2."]);
+    assert!(r.is_first_list_item(&at));
+    assert!(r.restart_numbering_at(&at).is_none(), "it starts at 1");
+    let c = r.continue_numbering_at(&at).expect("continued");
+    assert_eq!(markers(&c), ["1.", "2.", "", "3.", "4."]);
+
+    /* The first num again: it goes on from the second one's count, and a
+    restart there takes its later items along. */
+    let back = shared(&[(1, 0), (2, 0), (1, 0), (1, 0)]);
+    assert_eq!(markers(&back), ["1.", "2.", "3.", "4."]);
+    let r = back
+        .restart_numbering_at(&BlockPath::top(2))
+        .expect("restarted");
+    assert_eq!(markers(&r), ["1.", "2.", "1.", "2."]);
+    assert_eq!(item(&r, 0).unwrap().num_id, 1, "earlier items stay");
+}
+
+/// Issues #744 x #803 — "Restart" on a nested item restarts that level;
+/// the outer list goes on. The restarted item starts no list of its own
+/// (Tab demotes it, the outer list does not move).
+#[test]
+fn restarting_a_nested_item_leaves_the_outer_list_alone() {
+    let d = shared(&[(1, 0), (1, 1), (1, 1), (1, 0), (1, 1)]);
+    assert_eq!(markers(&d), ["1.", "a.", "b.", "2.", "a."]);
+    let at = BlockPath::top(2);
+    let r = d.restart_numbering_at(&at).expect("restarted");
+    assert_eq!(markers(&r), ["1.", "a.", "a.", "2.", "a."]);
+    assert!(!r.is_first_list_item(&at));
+    assert!(
+        d.restart_numbering_at(&BlockPath::top(4)).is_none(),
+        "the first item under 2. already starts its level"
+    );
+}
+
+/// Bullets count nothing: neither command has anything to show, so neither
+/// is an edit; every bullet num still is a list of its own for Tab.
+#[test]
+fn bullets_neither_restart_nor_continue() {
+    let d = toggle(
+        &doc(&["a", "b", "plain", "c"]),
+        0,
+        1,
+        ListSynthesisKind::Bullet,
+    );
+    let d = toggle(&d, 3, 3, ListSynthesisKind::Bullet);
+    assert!(d.restart_numbering_at(&BlockPath::top(1)).is_none());
+    assert!(d.continue_numbering_at(&BlockPath::top(3)).is_none());
+    assert!(d.is_first_list_item(&BlockPath::top(3)));
+}
+
+/// Issue #746 — every place a document names a list: paragraphs of every
+/// story, cells and text boxes included, the binding a tracked change
+/// recorded, paragraph and table styles, the document defaults.
+#[test]
+fn every_named_list_is_found() {
+    use crate::{
+        InlineKind, InlineObject, NoteStory, ParaPropsChange, Paragraph, Revision, RevisionKind,
+        Table, TableCell, TableRegion, TableRow, TableStyle, TextBoxStory,
+    };
+    fn item_of(num_id: u32) -> Block {
+        Block::Paragraph(Paragraph {
+            list_item: Some(ListItem { num_id, ilvl: 0 }),
+            ..Default::default()
+        })
+    }
+    let props = |num_id: u32| ParaProperties {
+        list_item: Some(NumPr {
+            num_id: Some(num_id),
+            ilvl: None,
+        }),
+        ..Default::default()
+    };
+    let cell = |blocks: Vec<Block>| {
+        Block::Table(Table {
+            rows: vec![TableRow {
+                cells: vec![TableCell {
+                    blocks,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    };
+    let boxed = Block::Paragraph(Paragraph {
+        text: "\u{FFFC}".into(),
+        inline_objects: vec![InlineObject {
+            at: 0,
+            kind: InlineKind::TextBox {
+                width_emu: 1,
+                height_emu: 1,
+                story: Box::new(TextBoxStory {
+                    body: vec![cell(vec![item_of(3)])],
+                    ..Default::default()
+                }),
+            },
+            anchor: None,
+            source_xml: None,
+        }],
+        ..Default::default()
+    });
+    let mut changed = Paragraph {
+        direct_overrides: props(4),
+        ..Default::default()
+    };
+    changed.direct_overrides.change = Some(Box::new(ParaPropsChange {
+        revision: Revision {
+            start: 0,
+            end: 0,
+            kind: RevisionKind::FormatChange,
+            author: String::new(),
+            date: String::new(),
+            id: None,
+            prev_attrs: None,
+            move_name: None,
+        },
+        style_id: None,
+        props: props(5),
+        list_item: Some(ListItem { num_id: 6, ilvl: 0 }),
+    }));
+    let mut d = DocumentTree::from_blocks([
+        item_of(1),
+        cell(vec![cell(vec![item_of(2)]), boxed]),
+        Block::Paragraph(changed),
+        Block::Paragraph(Paragraph {
+            direct_overrides: ParaProperties {
+                list_item: Some(NumPr::NO_LIST),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    ]);
+    d.headers.insert("h".into(), vec![item_of(7)]);
+    d.footers.insert("f".into(), vec![item_of(8)]);
+    let note = |num_id| NoteStory {
+        body: vec![item_of(num_id)],
+        ..Default::default()
+    };
+    d.footnote_stories.insert(2, note(9));
+    d.endnote_stories.insert(2, note(10));
+    d.styles.insert(
+        "S".into(),
+        ParagraphStyle {
+            para: props(11),
+            ..Default::default()
+        },
+    );
+    let mut table_style = TableStyle::default();
+    table_style
+        .parts
+        .entry(TableRegion::FirstRow)
+        .or_default()
+        .para = props(12);
+    d.table_styles.insert("T".into(), table_style);
+    d.style_defaults = props(13);
+    assert_eq!(d.referenced_num_ids(), (1..=13).collect());
 }

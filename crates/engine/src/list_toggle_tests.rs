@@ -90,15 +90,14 @@ fn a_distant_toggle_never_joins_an_opened_documents_list() {
     let d = toggle(&d, 0, 0, ListSynthesisKind::Number);
     let mut d = d;
     let opened = num_of(&d, 0).expect("item");
-    d.numbering
+    d.numbering_mut()
         .num_instances
         .get_mut(&opened)
         .expect("num")
         .overrides
         .push(LvlOverride {
-            ilvl: 0,
             start_override: Some(5),
-            lvl: None,
+            ..LvlOverride::default()
         });
     let d = toggle(&d, 2, 2, ListSynthesisKind::Number);
     assert_eq!(markers(&d), ["5.", "", "1."]);
@@ -126,14 +125,14 @@ fn the_list_a_toggle_binds_to_does_not_depend_on_hash_order() {
             .levels
             .clone();
         for (abs, num) in [(4u32, 9u32), (2, 3)] {
-            d.numbering.abstract_nums.insert(
+            d.numbering_mut().abstract_nums.insert(
                 abs,
                 AbstractNum {
                     id: abs,
                     levels: levels.clone(),
                 },
             );
-            d.numbering.num_instances.insert(
+            d.numbering_mut().num_instances.insert(
                 num,
                 NumInstance {
                     num_id: num,
@@ -221,7 +220,7 @@ fn adjacency_runs_in_numbering_order_through_tables() {
 fn a_toggle_next_to_a_style_bound_list_continues_it() {
     use crate::{NumPr, ParaProperties, ParagraphStyle};
     let mut d = doc(&["one", "two"]);
-    let num = d.numbering.start_new_list(ListSynthesisKind::Number);
+    let num = d.numbering_mut().start_new_list(ListSynthesisKind::Number);
     d.styles.insert(
         "Normal".into(),
         ParagraphStyle {

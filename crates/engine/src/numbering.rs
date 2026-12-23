@@ -13,29 +13,31 @@
 //!                                  AbstractNum.levels[ilvl]
 //! ```
 //!
-//! Sprint 13 owns the **synthesis** path. Issue #689 — a list toggle
-//! (`DocumentTree::toggle_list_on_range`) continues the list of an
-//! adjacent paragraph of the same kind, and otherwise starts a NEW list:
-//! [`NumberingDefinitions::start_new_list`] mints a fresh `<w:num>` over
-//! the stock `<w:abstractNum>` (appended once, then reused — repeated
-//! toggles never inflate the abstract definitions). Every choice is made
-//! in sorted-id order, never `HashMap` order, so a replay picks the same
-//! ids.
+//! This module holds the model and the edits the list commands make to it
+//! (a new list, a restarted one, a moved one); `list_count` (re-exported
+//! here) counts the items and renders their markers. The `.docx` reader
+//! (`format-docx`'s `parts::numbering`) parses `word/numbering.xml` into
+//! these very types and stamps its markers through the same counter, so an
+//! opened document and an edited one can never number apart (issue #803).
 //!
-//! Reader-side parsing lives in `crates/format-docx/src/parts/numbering.rs`;
-//! that crate converts its `NumberingDefinitions` into this engine
-//! mirror at archive-open time. The format-docx counterpart is the
-//! source of truth for parse semantics; this module is the source of
-//! truth for editing + synthesis.
+//! Issue #689 — a list toggle (`DocumentTree::toggle_list_on_range`)
+//! continues the list of an adjacent paragraph of the same kind, and
+//! otherwise starts a NEW list ([`NumberingDefinitions::start_new_list`]).
+//! Every choice is made in sorted-id order, never `HashMap` order, so a
+//! replay picks the same ids.
 
-use crate::Indent;
+pub use crate::list_count::{
+    ListCounter, compute_markers, marker_in_font, render_marker, resolve_markers_in_place,
+    resolve_story_markers,
+};
+use crate::{DocumentTree, Indent, ParaProperties, counter_format};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use text_pipeline::SymbolFont;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
-/// `<w:numFmt w:val>` — number/marker format. Engine ships the common
-/// formats; `Other` preserves the source token so a round-trip stays
-/// lossless.
+/// `<w:numFmt w:val>` — a level's number / marker format. The ones the
+/// list commands decide by have a variant; `Other` holds the token of any
+/// other `ST_NumberFormat` value, so nothing is lost on a save.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum NumFmt {
     Decimal,
@@ -49,16 +51,64 @@ pub enum NumFmt {
     Other(String),
 }
 
+impl NumFmt {
+    /// The format a `w:val` names.
+    pub fn from_token(token: &str) -> Self {
+        match token.trim() {
+            "decimal" => Self::Decimal,
+            "decimalZero" => Self::DecimalZero,
+            "lowerLetter" => Self::LowerLetter,
+            "upperLetter" => Self::UpperLetter,
+            "lowerRoman" => Self::LowerRoman,
+            "upperRoman" => Self::UpperRoman,
+            "bullet" => Self::Bullet,
+            "none" => Self::None,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// Its `w:val` (document text when [`Self::Other`]: escape it).
+    pub fn token(&self) -> &str {
+        match self {
+            Self::Decimal => "decimal",
+            Self::DecimalZero => "decimalZero",
+            Self::LowerLetter => "lowerLetter",
+            Self::UpperLetter => "upperLetter",
+            Self::LowerRoman => "lowerRoman",
+            Self::UpperRoman => "upperRoman",
+            Self::Bullet => "bullet",
+            Self::None => "none",
+            Self::Other(token) => token,
+        }
+    }
+
+    /// `n` in this format, by the ONE speller of every counter (issue #825,
+    /// [`counter_format::spell`]). Empty for the two formats with no number
+    /// sequence.
+    pub fn spell(&self, n: i32) -> String {
+        counter_format::spell(self.token(), i64::from(n))
+    }
+}
+
 /// One `<w:lvl>` entry inside an `<w:abstractNum>`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct LvlDef {
     pub ilvl: u8,
+    /// `<w:start>`: the level's first number.
     pub start: i32,
     pub num_fmt: NumFmt,
     /// `<w:lvlText>` — marker template with `%1`..`%9` counter refs.
     pub lvl_text: String,
+    /// `<w:lvlRestart>`: 0 = the level never restarts, N = it restarts
+    /// after an item of level N (one-based) or a shallower one; `None` =
+    /// after any shallower one.
     pub lvl_restart: Option<u8>,
+    /// Issue #803 — `<w:isLgl>`: every number the marker quotes is decimal
+    /// (`II` + `2.1`), a `decimalZero` one excepted. Absent from snapshots
+    /// while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_legal: bool,
     pub indent: Indent,
     /// Issue #730 — the face the level's marker is set in
     /// (`<w:lvl><w:rPr><w:rFonts>`: `w:ascii`, else `w:hAnsi` / `w:cs` /
@@ -78,13 +128,27 @@ impl Default for LvlDef {
             num_fmt: NumFmt::Decimal,
             lvl_text: String::new(),
             lvl_restart: None,
+            is_legal: false,
             indent: Indent::default(),
             marker_font: None,
         }
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+impl LvlDef {
+    /// Issue #803 — does the level start anew after an item of the
+    /// shallower level `used`? Every one of them, unless `<w:lvlRestart>`
+    /// names a shallower limit (one-based; 0 = never). A value that is no
+    /// shallower level is ignored.
+    pub fn restarts_after(&self, used: u8) -> bool {
+        used < self
+            .lvl_restart
+            .filter(|&limit| limit <= self.ilvl)
+            .unwrap_or(self.ilvl)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct AbstractNum {
     pub id: u32,
@@ -97,16 +161,33 @@ impl AbstractNum {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+/// The deepest list level. A `<w:lvlOverride>` for another one is not
+/// written: Word refuses the part (MS-OI29500 §17.9.6).
+const MAX_LEVEL: u8 = 8;
+
+/// `<w:lvlOverride>` — what one num changes about one level of its
+/// abstract definition.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct LvlOverride {
     pub ilvl: u8,
+    /// `<w:startOverride>`: where the num's list starts the level.
     pub start_override: Option<i32>,
+    /// `<w:lvl>`: the level as the num's items show it (format, text,
+    /// indents, marker face). Its `start` and `lvl_restart` are Word's to
+    /// ignore, and [`ListCounter`] does.
     pub lvl: Option<LvlDef>,
+    /// Issue #765 — the num `lvl` was copied from, in a num the editor
+    /// minted ([`NumberingDefinitions::restart_list`]). A save writes what
+    /// the model does not hold (alignment, suffix, the marker's own
+    /// formatting) from that num's `<w:lvl>` in the source part; without
+    /// one, from the abstract definition's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lvl_from: Option<u32>,
 }
 
 /// `<w:num w:numId>` — paragraph-referenced instance binding a numId
 /// to an abstractNumId (plus optional per-level overrides).
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct NumInstance {
     pub num_id: u32,
     pub abstract_num_id: u32,
@@ -116,6 +197,33 @@ pub struct NumInstance {
 impl NumInstance {
     pub fn lvl_override(&self, ilvl: u8) -> Option<&LvlOverride> {
         self.overrides.iter().find(|o| o.ilvl == ilvl)
+    }
+
+    /// Its `<w:startOverride>` for level `ilvl`.
+    pub fn start_override(&self, ilvl: u8) -> Option<i32> {
+        self.lvl_override(ilvl)?.start_override
+    }
+
+    /// Its override of level `ilvl`; an empty one is added, in level
+    /// order, when it has none.
+    fn override_entry(&mut self, ilvl: u8) -> &mut LvlOverride {
+        let overrides = &mut self.overrides;
+        let at = overrides
+            .iter()
+            .position(|o| o.ilvl == ilvl)
+            .unwrap_or_else(|| {
+                let at = overrides
+                    .iter()
+                    .position(|o| o.ilvl > ilvl)
+                    .unwrap_or(overrides.len());
+                let empty = LvlOverride {
+                    ilvl,
+                    ..LvlOverride::default()
+                };
+                overrides.insert(at, empty);
+                at
+            });
+        &mut self.overrides[at]
     }
 }
 
@@ -129,19 +237,48 @@ pub enum ListSynthesisKind {
     Number,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct NumberingDefinitions {
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
     pub abstract_nums: HashMap<u32, AbstractNum>,
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
     pub num_instances: HashMap<u32, NumInstance>,
-    /// Sprint 13 (#12) — flips to `true` when the engine appends a
-    /// definition ([`Self::start_new_list`]: a fresh `Num`, and an
-    /// `AbstractNum` when no stock one exists). When `false` the writer
-    /// keeps the OPC passthrough byte-identical; a toggle that joins an
+    /// Issue #746 — the numIds the opened document's paragraphs or styles
+    /// name while no `<w:num>` defines them (a damaged package). They show
+    /// no marker, and must not start to because a new list was given their
+    /// id: [`Self::next_num_id`] skips them.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub undefined_nums: BTreeSet<u32>,
+    /// Sprint 13 (#12) — `true` once an edit added or changed a definition
+    /// ([`Self::start_new_list`], [`Self::restart_list`],
+    /// [`Self::shift_list_indent`]). While `false` the writer keeps the
+    /// source `numbering.xml` without looking at it; when `true` it writes
+    /// what differs from the source part (issue #765) — nothing, when no
+    /// paragraph uses what was added (issue #746). A toggle that joins an
     /// existing list leaves the store (and this flag) untouched.
     pub dirty: bool,
+}
+
+/// Serde for the store behind its `Arc` (the workspace builds serde without
+/// its `rc` feature): encoded as the store itself, so every snapshot format
+/// stays as it was.
+pub mod shared {
+    use super::{Arc, NumberingDefinitions};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        store: &Arc<NumberingDefinitions>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        store.as_ref().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<NumberingDefinitions>, D::Error> {
+        NumberingDefinitions::deserialize(deserializer).map(Arc::new)
+    }
 }
 
 impl NumberingDefinitions {
@@ -183,77 +320,104 @@ impl NumberingDefinitions {
         abs.level(ilvl)
     }
 
-    /// `<w:start>` for `(num_id, ilvl)`, with `<w:startOverride>`
-    /// taking priority.
-    pub fn start_for(&self, num_id: u32, ilvl: u8) -> Option<i32> {
+    /// Issue #803 — the definition level `ilvl` of `num_id` COUNTS by: the
+    /// abstract definition's. Word ignores the `<w:start>` and the
+    /// `<w:lvlRestart>` of an overriding `<w:lvl>` (MS-OI29500 §17.9.25 b,
+    /// §17.9.10 b), which only stands in for a level the abstract lacks.
+    fn counting_level(&self, num_id: u32, ilvl: u8) -> Option<&LvlDef> {
         let num = self.num_instances.get(&num_id)?;
-        if let Some(ovr) = num.lvl_override(ilvl)
-            && let Some(s) = ovr.start_override
-        {
-            return Some(s);
-        }
-        self.level_for(num_id, ilvl).map(|l| l.start)
+        self.abstract_nums
+            .get(&num.abstract_num_id)
+            .and_then(|abs| abs.level(ilvl))
+            .or_else(|| self.level_for(num_id, ilvl))
     }
 
-    /// Issue #689 — the list kind `num_id` renders as: its abstract
-    /// definition's level 0 is a bullet ([`ListSynthesisKind::Bullet`])
-    /// or a decimal counter ([`ListSynthesisKind::Number`]); `None` for
-    /// an unknown num or any other format (letters, roman, none, …).
-    /// This is what "the adjacent paragraph is in a list of the same
-    /// kind" means for a list toggle.
+    /// Issue #803 — where level `ilvl` of `num_id`'s list starts when no
+    /// start override says otherwise (1 for a level nothing defines).
+    pub fn level_start(&self, num_id: u32, ilvl: u8) -> i32 {
+        self.counting_level(num_id, ilvl).map_or(1, |l| l.start)
+    }
+
+    /// Issue #803 — does level `ilvl` of `num_id`'s list start anew after an
+    /// item of the shallower level `used` ([`LvlDef::restarts_after`])?
+    pub fn level_restarts_after(&self, num_id: u32, ilvl: u8, used: u8) -> bool {
+        self.counting_level(num_id, ilvl)
+            .map_or(used < ilvl, |l| l.restarts_after(used))
+    }
+
+    /// Issue #689 — the list kind `num_id` renders as: its level 0 is a
+    /// bullet ([`ListSynthesisKind::Bullet`]) or a decimal counter
+    /// ([`ListSynthesisKind::Number`]); `None` for an unknown num or any
+    /// other format (letters, roman, none, …). This is what "the adjacent
+    /// paragraph is in a list of the same kind" means for a list toggle.
     pub fn list_kind_of(&self, num_id: u32) -> Option<ListSynthesisKind> {
-        let num = self.num_instances.get(&num_id)?;
-        let abs = self.abstract_nums.get(&num.abstract_num_id)?;
-        [ListSynthesisKind::Bullet, ListSynthesisKind::Number]
-            .into_iter()
-            .find(|kind| abstract_matches_kind(abs, *kind))
+        match self.level_for(num_id, 0)?.num_fmt {
+            NumFmt::Bullet => Some(ListSynthesisKind::Bullet),
+            NumFmt::Decimal => Some(ListSynthesisKind::Number),
+            _ => None,
+        }
     }
 
     /// Issue #689 — mint a fresh `<w:num>` that starts a NEW list of
     /// `kind` (Word's rule: a list toggled on paragraphs that do not
-    /// continue an adjacent list of the same kind starts its own count —
-    /// numbering counters are kept per `numId`, so sharing one numId
-    /// would continue another list's count).
+    /// continue an adjacent list of the same kind starts its own count).
     ///
-    /// The num references the lowest-id `AbstractNum` whose levels ARE
-    /// the stock hierarchy for `kind` (exact equality — an opened
-    /// document's custom decimal list, with its own `lvlText`, indents or
-    /// start values, is never borrowed), so repeated toggles never
-    /// inflate the abstract definitions; only when none exists is a stock
-    /// `AbstractNum` appended. The new num carries no overrides. Ids are
-    /// chosen in sorted order (never by `HashMap` iteration), so the same
-    /// command picks the same ids in the live session and in a recovery
-    /// replay of it. Always sets `self.dirty`.
+    /// Issue #803 — a numbered list gets an `<w:abstractNum>` of its own
+    /// (the stock levels), as Word for the web writes one. Counts belong to
+    /// the abstract definition, so a second list over the first one's
+    /// continued it in Word (`4, 5` where the editor showed `1, 2`); a
+    /// start override on the new num would restart the count for it, but
+    /// then every LATER item of the first list would go on from the second
+    /// one. Two definitions are two counts, whatever is edited later. A
+    /// bullet has no number to share: bullet lists reference the lowest-id
+    /// abstract whose levels ARE the stock bullets (exact equality — an
+    /// opened document's own bullets are never borrowed), appended when
+    /// there is none. What no paragraph uses is not saved
+    /// ([`Self::for_save`]), so toggling a list on and off costs nothing.
+    ///
+    /// Ids are chosen in sorted order (never by `HashMap` iteration), so
+    /// the same command picks the same ids in the live session and in a
+    /// recovery replay of it. Always sets `self.dirty`.
     pub fn start_new_list(&mut self, kind: ListSynthesisKind) -> u32 {
         let stock = stock_levels_for(kind);
-        let abs_id = self
-            .abstract_nums
-            .iter()
-            .filter(|(_, a)| a.levels == stock)
-            .map(|(id, _)| *id)
-            .min()
-            .unwrap_or_else(|| {
-                let id = self.next_abstract_id();
-                self.abstract_nums.insert(
-                    id,
-                    AbstractNum {
-                        id,
-                        levels: stock.clone(),
-                    },
-                );
-                id
-            });
-        let new_num_id = self.next_num_id();
+        let borrowed = match kind {
+            ListSynthesisKind::Number => None,
+            ListSynthesisKind::Bullet => self
+                .abstract_nums
+                .iter()
+                .filter(|(_, a)| a.levels == stock)
+                .map(|(id, _)| *id)
+                .min(),
+        };
+        let abstract_num_id = borrowed.unwrap_or_else(|| {
+            let id = self.next_abstract_id();
+            self.abstract_nums
+                .insert(id, AbstractNum { id, levels: stock });
+            id
+        });
+        self.add_num(abstract_num_id, Vec::new())
+    }
+
+    /// A fresh `<w:num>` over `abstract_num_id`. Sets `self.dirty`.
+    fn add_num(&mut self, abstract_num_id: u32, overrides: Vec<LvlOverride>) -> u32 {
+        let num_id = self.next_num_id();
         self.num_instances.insert(
-            new_num_id,
+            num_id,
             NumInstance {
-                num_id: new_num_id,
-                abstract_num_id: abs_id,
-                overrides: Vec::new(),
+                num_id,
+                abstract_num_id,
+                overrides,
             },
         );
         self.dirty = true;
-        new_num_id
+        num_id
+    }
+
+    /// Issue #803 — do the nums `a` and `b` share one count (the same
+    /// abstract definition)?
+    pub fn count_together(&self, a: u32, b: u32) -> bool {
+        let abs = |n: u32| self.num_instances.get(&n).map(|i| i.abstract_num_id);
+        abs(a).is_some() && abs(a) == abs(b)
     }
 
     /// Issue #744 — do the lists `a` and `b` number the same way, so that
@@ -261,48 +425,50 @@ impl NumberingDefinitions {
     /// definition, or the same [`Self::list_kind_of`] (two decimal lists,
     /// two bullet lists).
     pub fn same_list_kind(&self, a: u32, b: u32) -> bool {
-        let abs = |n: u32| self.num_instances.get(&n).map(|i| i.abstract_num_id);
-        if abs(a).is_some() && abs(a) == abs(b) {
-            return true;
-        }
         let kind = self.list_kind_of(a);
-        kind.is_some() && kind == self.list_kind_of(b)
+        self.count_together(a, b) || (kind.is_some() && kind == self.list_kind_of(b))
     }
 
-    /// Issue #744 — Word's "Restart at 1": a fresh `<w:num>` over
-    /// `num_id`'s abstract definition (its own level overrides kept) with
-    /// a `<w:startOverride>` on every level, set to that level's start.
-    /// Counters are kept per numId here, so the new num alone restarts
-    /// the count; Word keeps them per abstract definition and restarts a
-    /// num's level only through its start override (ECMA-376 §17.9.26),
-    /// which is why every level carries one — the saved document numbers
-    /// as the editor does. `None` for an unknown num. Sets `self.dirty`.
-    pub fn restart_list(&mut self, num_id: u32) -> Option<u32> {
-        let source = self.num_instances.get(&num_id)?.clone();
+    /// Issue #744 — Word's "Restart at 1" on an item at level `ilvl` of
+    /// `num_id`: a fresh `<w:num>` over the same abstract definition, its
+    /// level overrides kept, with a `<w:startOverride>` — the only thing
+    /// that restarts a num's count (ECMA-376 §17.9.26, [`ListCounter`]) —
+    /// on that level and every deeper one, set to the level's own start.
+    /// The levels above keep counting: a nested item's restart leaves the
+    /// outer list alone, whichever way a reader spends an override.
+    ///
+    /// The abstract stays the list's: every later item of it moves to the
+    /// new num (`DocumentTree::restart_numbering_at`), so nothing goes on
+    /// from the new count by accident. `None` for an unknown num. Sets
+    /// `self.dirty`.
+    pub fn restart_list(&mut self, num_id: u32, ilvl: u8) -> Option<u32> {
+        let source = self.num_instances.get(&num_id)?;
         let abs = self.abstract_nums.get(&source.abstract_num_id)?;
-        let mut levels: Vec<u8> = abs.levels.iter().map(|l| l.ilvl).collect();
-        levels.extend(source.overrides.iter().map(|o| o.ilvl));
-        levels.sort_unstable();
-        levels.dedup();
+        let levels: BTreeSet<u8> = abs
+            .levels
+            .iter()
+            .map(|l| l.ilvl)
+            .chain(source.overrides.iter().map(|o| o.ilvl))
+            .filter(|&level| level <= MAX_LEVEL)
+            .collect();
         let overrides = levels
             .into_iter()
-            .map(|ilvl| LvlOverride {
-                ilvl,
-                start_override: Some(self.level_for(num_id, ilvl).map_or(1, |l| l.start)),
-                lvl: source.lvl_override(ilvl).and_then(|o| o.lvl.clone()),
+            .map(|level| {
+                let own = source.lvl_override(level).filter(|o| o.lvl.is_some());
+                LvlOverride {
+                    ilvl: level,
+                    start_override: if level < ilvl {
+                        source.start_override(level)
+                    } else {
+                        Some(self.level_start(num_id, level))
+                    },
+                    lvl: own.and_then(|o| o.lvl.clone()),
+                    lvl_from: own.map(|o| o.lvl_from.unwrap_or(num_id)),
+                }
             })
+            .filter(|o| o.start_override.is_some() || o.lvl.is_some())
             .collect();
-        let new_num_id = self.next_num_id();
-        self.num_instances.insert(
-            new_num_id,
-            NumInstance {
-                num_id: new_num_id,
-                abstract_num_id: source.abstract_num_id,
-                overrides,
-            },
-        );
-        self.dirty = true;
-        Some(new_num_id)
+        Some(self.add_num(source.abstract_num_id, overrides))
     }
 
     /// Issue #768 — the distance one indent step moves an item at `ilvl`
@@ -326,10 +492,12 @@ impl NumberingDefinitions {
     /// the item's level `ilvl`), so the whole list shifts and each item
     /// keeps its level. A step left stops where some level's first line
     /// would cross the margin; every indent stays inside Word's 22 in.
-    /// The list gets an abstract definition of its own first when another
-    /// num shares its abstract (the stock one every toggled list borrows),
-    /// so no other list moves. `false` when nothing moves. Sets
-    /// `self.dirty` when something does.
+    ///
+    /// Issue #803 — only that list moves, and it keeps counting where it
+    /// did: when another num shares its abstract definition the moved
+    /// levels become the num's own (`<w:lvlOverride><w:lvl>`); an abstract
+    /// definition of its own would take the num out of the shared count.
+    /// `false` when nothing moves. Sets `self.dirty` when something does.
     pub fn shift_list_indent(&mut self, num_id: u32, ilvl: u8, delta: i8) -> bool {
         let max = crate::point_bounds::MAX_POINT_FIELD_TWIPS;
         let Some(num) = self.num_instances.get(&num_id) else {
@@ -376,69 +544,107 @@ impl NumberingDefinitions {
             .num_instances
             .values()
             .any(|n| n.num_id != num_id && n.abstract_num_id == abs_id);
-        let target = if shared {
-            let id = self.next_abstract_id();
-            let mut copy = abs.clone();
-            copy.id = id;
-            self.abstract_nums.insert(id, copy);
-            if let Some(n) = self.num_instances.get_mut(&num_id) {
-                n.abstract_num_id = id;
-            }
-            id
-        } else {
-            abs_id
+        let (Some(abs), Some(num)) = (
+            self.abstract_nums.get_mut(&abs_id),
+            self.num_instances.get_mut(&num_id),
+        ) else {
+            return false;
         };
-        let moved = |indent: &mut Indent| {
-            indent.start_twips = (indent.start_twips + shift).clamp(-max, max);
-        };
-        if let Some(abs) = self.abstract_nums.get_mut(&target) {
-            for lvl in &mut abs.levels {
-                moved(&mut lvl.indent);
+        if shared {
+            for level in abs.levels.iter().filter(|l| l.ilvl <= MAX_LEVEL) {
+                num.override_entry(level.ilvl)
+                    .lvl
+                    .get_or_insert_with(|| level.clone());
             }
         }
-        if let Some(n) = self.num_instances.get_mut(&num_id) {
-            for lvl in n.overrides.iter_mut().filter_map(|o| o.lvl.as_mut()) {
-                moved(&mut lvl.indent);
-            }
+        let own = num.overrides.iter_mut().filter_map(|o| o.lvl.as_mut());
+        let of_the_abstract = abs.levels.iter_mut().filter(|_| !shared);
+        for level in own.chain(of_the_abstract) {
+            let start = &mut level.indent.start_twips;
+            *start = (*start + shift).clamp(-max, max);
         }
         self.dirty = true;
         true
     }
 
-    /// Smallest `u32` not present in `self.num_instances` (1-based —
-    /// Word never uses `numId 0`).
+    /// The smallest numId nothing defines ([`Self::num_instances`]) or
+    /// names ([`Self::undefined_nums`]). 1-based: `numId` 0 is "no list".
     fn next_num_id(&self) -> u32 {
-        let mut id = 1u32;
-        while self.num_instances.contains_key(&id) {
-            id = id.saturating_add(1);
-        }
-        id
+        (1..=u32::MAX)
+            .find(|id| !self.num_instances.contains_key(id) && !self.undefined_nums.contains(id))
+            .unwrap_or(u32::MAX)
     }
 
     /// Smallest `u32` not present in `self.abstract_nums` (0-based —
     /// Word's stock numbering.xml starts abstractNumId at 0).
     fn next_abstract_id(&self) -> u32 {
-        let mut id = 0u32;
-        while self.abstract_nums.contains_key(&id) {
-            id = id.saturating_add(1);
+        (0..=u32::MAX)
+            .find(|id| !self.abstract_nums.contains_key(id))
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Issue #746 — the definitions a save writes: every one of `source`
+    /// (what the package's own `numbering.xml` says; `None` without one)
+    /// and, of those the editor added, the nums in `referenced`
+    /// ([`crate::DocumentTree::referenced_num_ids`]) with the abstract
+    /// definitions they use. A definition the source already has is never
+    /// dropped, used or not.
+    pub fn for_save(&self, source: Option<&Self>, referenced: &BTreeSet<u32>) -> Self {
+        let in_source = |id: &u32| source.is_some_and(|s| s.num_instances.contains_key(id));
+        let num_instances: HashMap<u32, NumInstance> = self
+            .num_instances
+            .iter()
+            .filter(|(id, _)| in_source(id) || referenced.contains(id))
+            .map(|(id, num)| (*id, num.clone()))
+            .collect();
+        let used: BTreeSet<u32> = num_instances.values().map(|n| n.abstract_num_id).collect();
+        let abstract_nums = self
+            .abstract_nums
+            .iter()
+            .filter(|(id, _)| {
+                used.contains(id) || source.is_some_and(|s| s.abstract_nums.contains_key(id))
+            })
+            .map(|(id, abs)| (*id, abs.clone()))
+            .collect();
+        Self {
+            abstract_nums,
+            num_instances,
+            undefined_nums: self.undefined_nums.clone(),
+            dirty: self.dirty,
         }
-        id
     }
 }
 
-/// True when `abs` lists as `kind`: level 0 is a `Bullet` (bullet
-/// lists) or a `Decimal` counter (numbered lists). Issue #689 — this is
-/// only the list's KIND ([`NumberingDefinitions::list_kind_of`], "is the
-/// adjacent paragraph's list a numbered one?"); which abstract a NEW
-/// list borrows is decided by exact equality with the stock levels
-/// ([`NumberingDefinitions::start_new_list`]).
-fn abstract_matches_kind(abs: &AbstractNum, kind: ListSynthesisKind) -> bool {
-    let Some(lvl0) = abs.level(0) else {
-        return false;
-    };
-    match kind {
-        ListSynthesisKind::Bullet => matches!(lvl0.num_fmt, NumFmt::Bullet),
-        ListSynthesisKind::Number => matches!(lvl0.num_fmt, NumFmt::Decimal),
+impl DocumentTree {
+    /// The list definitions, to change (copied first when another tree —
+    /// an undo step — still shares them).
+    pub fn numbering_mut(&mut self) -> &mut NumberingDefinitions {
+        Arc::make_mut(&mut self.numbering)
+    }
+
+    /// Issue #746 — every numId the document names: by a paragraph anywhere
+    /// in it (the list it shows, its direct `<w:numPr>`, the one a tracked
+    /// property change recorded — rejecting it brings that list back), a
+    /// paragraph or table style, or the document defaults. `0`, "no list",
+    /// is not one.
+    pub fn referenced_num_ids(&self) -> BTreeSet<u32> {
+        let mut ids = BTreeSet::new();
+        let of_props = |p: &ParaProperties| p.list_item.and_then(|n| n.num_id);
+        self.for_each_paragraph_anywhere(&mut |p| {
+            ids.extend(p.list_item.map(|li| li.num_id));
+            ids.extend(of_props(&p.props));
+            ids.extend(of_props(&p.direct_overrides));
+            if let Some(change) = p.props_change() {
+                ids.extend(change.list_item.map(|li| li.num_id));
+                ids.extend(of_props(&change.props));
+            }
+        });
+        ids.extend(of_props(&self.style_defaults));
+        ids.extend(self.styles.values().filter_map(|s| of_props(&s.para)));
+        let parts = self.table_styles.values().flat_map(|s| s.parts.values());
+        ids.extend(parts.filter_map(|part| of_props(&part.para)));
+        ids.remove(&0);
+        ids
     }
 }
 
@@ -465,7 +671,6 @@ fn stock_bullet_levels() -> Vec<LvlDef> {
             start: 1,
             num_fmt: NumFmt::Bullet,
             lvl_text: GLYPHS[i as usize].to_string(),
-            lvl_restart: None,
             /* Each level deepens by 360 twips (0.25 inch). */
             indent: Indent {
                 start_twips: 720 + 360 * i32::from(i),
@@ -473,7 +678,7 @@ fn stock_bullet_levels() -> Vec<LvlDef> {
                 first_line_twips: 0,
                 hanging_twips: 360,
             },
-            marker_font: None,
+            ..LvlDef::default()
         })
         .collect()
 }
@@ -501,209 +706,13 @@ fn stock_number_levels() -> Vec<LvlDef> {
             start: 1,
             num_fmt: FORMATS[i as usize].clone(),
             lvl_text: format!("%{}.", i + 1),
-            lvl_restart: None,
             indent: Indent {
                 start_twips: 720 + 360 * i32::from(i),
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
             },
-            marker_font: None,
-        })
-        .collect()
-}
-
-/* ---------------------------------------------------------------- */
-/* Marker resolution                                                */
-/* ---------------------------------------------------------------- */
-
-/// Render the marker string for one list paragraph given its
-/// `(num_id, ilvl)` and the running counter state. Walks the level
-/// template (`%1`/`%2`/...) substituting each placeholder with the
-/// formatted counter at that ancestor level. Non-`%N` characters
-/// (bullet glyphs, separators) pass through verbatim.
-pub fn render_marker(
-    defs: &NumberingDefinitions,
-    num_id: u32,
-    ilvl: u8,
-    counters: &HashMap<(u32, u8), i32>,
-) -> Option<String> {
-    let lvl = defs.level_for(num_id, ilvl)?;
-    let mut out = String::with_capacity(lvl.lvl_text.len() + 4);
-    let mut chars = lvl.lvl_text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        let Some(&nxt) = chars.peek() else {
-            out.push('%');
-            continue;
-        };
-        let Some(n) = nxt.to_digit(10) else {
-            out.push('%');
-            continue;
-        };
-        if !(1..=9).contains(&n) {
-            out.push('%');
-            continue;
-        }
-        chars.next();
-        let target_ilvl = (n - 1) as u8;
-        let v = counters.get(&(num_id, target_ilvl)).copied().unwrap_or(0);
-        let fmt = defs
-            .level_for(num_id, target_ilvl)
-            .map(|l| l.num_fmt.clone())
-            .unwrap_or(NumFmt::Decimal);
-        out.push_str(&format_counter(v, &fmt));
-    }
-    Some(marker_in_font(lvl.marker_font.as_deref(), out))
-}
-
-/// Issue #730 — a rendered marker as the level's font draws it: when
-/// `font` is one of Word's symbol faces (Symbol, Wingdings, Wingdings 2 /
-/// 3) every code of its page reads as the Unicode character it stands for
-/// (`U+F0B7` in Symbol → `•`; `text_pipeline::symbol_fonts`, the ONE
-/// table), any other face leaves the marker alone. Both marker resolvers
-/// (this module's [`render_marker`] and `format-docx`'s
-/// `numbering_resolver`) call it, so a marker is stamped
-/// ([`crate::Paragraph::resolved_marker`]) already readable: layout, the
-/// PDF structure tree and the text a reader copies all see `•`, while the
-/// level's `lvlText` — the stored text — stays as the document wrote it.
-pub fn marker_in_font(font: Option<&str>, marker: String) -> String {
-    let Some(symbol_font) = font.and_then(SymbolFont::of_family) else {
-        return marker;
-    };
-    match symbol_font.map_text(&marker) {
-        std::borrow::Cow::Borrowed(_) => marker,
-        std::borrow::Cow::Owned(mapped) => mapped,
-    }
-}
-
-fn format_counter(n: i32, fmt: &NumFmt) -> String {
-    match fmt {
-        NumFmt::Decimal => n.to_string(),
-        NumFmt::DecimalZero => format!("{n:02}"),
-        NumFmt::LowerLetter => letter(n, false),
-        NumFmt::UpperLetter => letter(n, true),
-        NumFmt::LowerRoman => roman(n).to_lowercase(),
-        NumFmt::UpperRoman => roman(n),
-        NumFmt::Bullet => String::new(),
-        NumFmt::None => String::new(),
-        NumFmt::Other(_) => n.to_string(),
-    }
-}
-
-fn letter(n: i32, upper: bool) -> String {
-    if n <= 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut k = n;
-    let base = if upper { b'A' } else { b'a' };
-    while k > 0 {
-        let r = (k - 1) % 26;
-        out.insert(0, char::from(base + r as u8));
-        k = (k - 1) / 26;
-    }
-    out
-}
-
-fn roman(n: i32) -> String {
-    let n = n.clamp(1, 3999);
-    const TBL: [(i32, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut out = String::new();
-    let mut k = n;
-    for (val, sym) in TBL {
-        while k >= val {
-            out.push_str(sym);
-            k -= val;
-        }
-    }
-    out
-}
-
-/* ---------------------------------------------------------------- */
-/* Whole-document marker resolver                                   */
-/* ---------------------------------------------------------------- */
-
-/// Sprint 13 (#12) — render `Paragraph::resolved_marker` for every
-/// list paragraph in `paragraphs`, honouring outline-reset semantics
-/// (visiting level `N` drops all counters at level `> N` for the
-/// same `num_id`). Mirrors `format-docx::numbering_resolver` but
-/// runs on the in-memory engine model so post-ToggleList mutations
-/// refresh markers without re-traversing `other_entries`.
-pub fn resolve_markers_in_place(
-    paragraphs: &mut [&mut crate::Paragraph],
-    defs: &NumberingDefinitions,
-) {
-    let items: Vec<Option<crate::ListItem>> = paragraphs.iter().map(|p| p.list_item).collect();
-    let expected = compute_markers(&items, defs);
-    for (para, (marker, indent)) in paragraphs.iter_mut().zip(expected) {
-        para.resolved_marker = marker;
-        para.resolved_list_indent = indent;
-    }
-}
-
-/// Issue #50 — pure marker/indent computation for a document-ordered
-/// sequence of paragraph list bindings. Returns one `(marker, indent)`
-/// pair per input item (`(None, None)` for non-list items). Shared by
-/// [`resolve_markers_in_place`] (stamps unconditionally on an owned
-/// slice) and `DocumentTree::with_list_markers_refreshed` (diff-applies
-/// so untouched paragraphs keep their `im::Vector` structural sharing).
-///
-/// The level's `<w:ind>` (start + hanging gutter) rides along with the
-/// marker text: that geometry is what separates a visible, indented
-/// list from a bullet glyph painted under the first text glyph. Layout
-/// falls back to it when the paragraph carries no direct indent.
-pub fn compute_markers(
-    items: &[Option<crate::ListItem>],
-    defs: &NumberingDefinitions,
-) -> Vec<(Option<String>, Option<Indent>)> {
-    let mut counters: HashMap<(u32, u8), i32> = HashMap::new();
-    let mut max_seen_ilvl: HashMap<u32, u8> = HashMap::new();
-    items
-        .iter()
-        .map(|item| {
-            let Some(crate::ListItem { num_id, ilvl }) = *item else {
-                return (None, None);
-            };
-            if let Some(&max) = max_seen_ilvl.get(&num_id) {
-                for deeper in ilvl.saturating_add(1)..=max {
-                    counters.remove(&(num_id, deeper));
-                }
-            }
-            max_seen_ilvl
-                .entry(num_id)
-                .and_modify(|m| *m = (*m).max(ilvl))
-                .or_insert(ilvl);
-            match counters.get_mut(&(num_id, ilvl)) {
-                /* Issue #422 — `<w:start w:val="2147483647"/>` is untrusted:
-                saturate instead of overflowing on the next item. */
-                Some(c) => *c = c.saturating_add(1),
-                None => {
-                    let start = defs.start_for(num_id, ilvl).unwrap_or(1);
-                    counters.insert((num_id, ilvl), start);
-                }
-            }
-            (
-                render_marker(defs, num_id, ilvl, &counters),
-                defs.level_for(num_id, ilvl).map(|l| l.indent),
-            )
+            ..LvlDef::default()
         })
         .collect()
 }
@@ -712,99 +721,271 @@ pub fn compute_markers(
 mod tests {
     use super::*;
 
-    #[test]
-    fn start_new_list_mints_a_num_and_reuses_the_stock_abstract() {
-        let mut defs = NumberingDefinitions::default();
-        let n1 = defs.start_new_list(ListSynthesisKind::Bullet);
-        assert!(defs.dirty);
-        assert_eq!((defs.abstract_nums.len(), defs.num_instances.len()), (1, 1));
-        defs.dirty = false;
-        /* Issue #689 — a second list is a second count: a NEW num ... */
-        let n2 = defs.start_new_list(ListSynthesisKind::Bullet);
-        assert_ne!(n1, n2, "a new list must not share the first list's numId");
-        assert!(defs.dirty, "minting a num marks numbering dirty");
-        /* ... over the SAME stock abstract (no abstract inflation). */
-        assert_eq!(defs.abstract_nums.len(), 1);
-        assert_eq!(
-            defs.num_instances[&n1].abstract_num_id,
-            defs.num_instances[&n2].abstract_num_id
-        );
-        assert_eq!(defs.list_kind_of(n2), Some(ListSynthesisKind::Bullet));
+    /// The markers of `seq`, `(numId, ilvl)` in document order.
+    fn markers(defs: &NumberingDefinitions, seq: &[(u32, u8)]) -> String {
+        let items: Vec<_> = seq
+            .iter()
+            .map(|&(num_id, ilvl)| Some(crate::ListItem { num_id, ilvl }))
+            .collect();
+        compute_markers(&items, defs)
+            .into_iter()
+            .map(|(marker, _)| marker.unwrap_or_else(|| "-".into()))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
+    /// Issue #803 — a new numbered list is a count of its own whatever comes
+    /// after it: its num references an abstract definition no other num does.
     #[test]
-    fn bullet_and_number_lists_use_their_own_stock_abstracts() {
+    fn a_new_numbered_list_gets_an_abstract_of_its_own() {
         let mut defs = NumberingDefinitions::default();
-        let bullet_id = defs.start_new_list(ListSynthesisKind::Bullet);
-        let number_id = defs.start_new_list(ListSynthesisKind::Number);
-        assert_ne!(bullet_id, number_id);
-        assert_eq!(defs.abstract_nums.len(), 2);
-        assert_eq!(
-            defs.list_kind_of(bullet_id),
-            Some(ListSynthesisKind::Bullet)
+        let a = defs.start_new_list(ListSynthesisKind::Number);
+        assert!(defs.dirty);
+        defs.dirty = false;
+        let b = defs.start_new_list(ListSynthesisKind::Number);
+        assert!(defs.dirty, "minting a num marks numbering dirty");
+        assert_ne!(a, b, "a new list must not share the first list's numId");
+        assert_ne!(
+            defs.num_instances[&a].abstract_num_id, defs.num_instances[&b].abstract_num_id,
+            "Word counts per abstract definition"
         );
+        for id in [a, b] {
+            assert!(defs.num_instances[&id].overrides.is_empty());
+            assert_eq!(defs.list_kind_of(id), Some(ListSynthesisKind::Number));
+        }
+        /* The first list goes on counting after the second one. */
         assert_eq!(
-            defs.list_kind_of(number_id),
-            Some(ListSynthesisKind::Number)
+            markers(&defs, &[(a, 0), (a, 0), (b, 0), (b, 1), (a, 0), (b, 0)]),
+            "1. 2. 1. a. 3. 2."
         );
+    }
+
+    /// Bullets have no number to share: every bullet list references one
+    /// stock abstract, each by a num of its own (issue #689).
+    #[test]
+    fn new_bullet_lists_share_the_stock_abstract() {
+        let mut defs = NumberingDefinitions::default();
+        let nums: BTreeSet<u32> = (0..20)
+            .map(|_| defs.start_new_list(ListSynthesisKind::Bullet))
+            .collect();
+        assert_eq!((nums.len(), defs.abstract_nums.len()), (20, 1));
+        for id in &nums {
+            assert_eq!(defs.list_kind_of(*id), Some(ListSynthesisKind::Bullet));
+        }
         assert_eq!(defs.list_kind_of(99), None);
     }
 
+    /// Issue #689 — an opened document's own definitions are never borrowed
+    /// by a new list, and among several stock bullet abstracts the LOWEST id
+    /// wins, whatever order the `HashMap` iterates in.
     #[test]
-    fn repeated_new_lists_never_inflate_the_abstracts() {
+    fn a_new_list_never_borrows_a_documents_own_definition() {
         let mut defs = NumberingDefinitions::default();
-        for _ in 0..20 {
-            defs.start_new_list(ListSynthesisKind::Bullet);
-            defs.start_new_list(ListSynthesisKind::Number);
+        let mut custom = stock_bullet_levels();
+        custom[0].lvl_text = "-".into();
+        for (id, levels) in [
+            (0, stock_number_levels()),
+            (1, custom),
+            (9, stock_bullet_levels()),
+            (3, stock_bullet_levels()),
+            (7, stock_bullet_levels()),
+        ] {
+            defs.abstract_nums.insert(id, AbstractNum { id, levels });
         }
-        assert_eq!(defs.abstract_nums.len(), 2);
-        assert_eq!(defs.num_instances.len(), 40);
-    }
-
-    /// Issue #689 — an opened document's decimal list with its own
-    /// formatting (here `(1)` markers starting at 5) is never borrowed by a
-    /// new list, and among several stock abstracts the LOWEST id wins,
-    /// whatever order the `HashMap` iterates in.
-    #[test]
-    fn a_new_list_borrows_only_an_exact_stock_abstract_lowest_id_first() {
-        let mut defs = NumberingDefinitions::default();
-        let mut custom = stock_number_levels();
-        custom[0].lvl_text = "(%1)".into();
-        custom[0].start = 5;
-        defs.abstract_nums.insert(
-            0,
-            AbstractNum {
-                id: 0,
-                levels: custom,
-            },
-        );
-        defs.num_instances.insert(
-            1,
-            NumInstance {
-                num_id: 1,
-                abstract_num_id: 0,
-                overrides: Vec::new(),
-            },
-        );
-        let fresh = defs.start_new_list(ListSynthesisKind::Number);
-        assert_ne!(fresh, 1, "the custom list's numId must not be reused");
-        let abs = defs.num_instances[&fresh].abstract_num_id;
-        assert_ne!(abs, 0, "the custom abstract must not be borrowed");
+        let number = defs.start_new_list(ListSynthesisKind::Number);
+        let abs = defs.num_instances[&number].abstract_num_id;
+        assert_eq!(abs, 2, "the lowest free id, not the document's list");
         assert_eq!(defs.abstract_nums[&abs].levels, stock_number_levels());
-
-        for id in [9u32, 3, 7] {
-            defs.abstract_nums.insert(
-                id,
-                AbstractNum {
-                    id,
-                    levels: stock_bullet_levels(),
-                },
-            );
-        }
         for _ in 0..5 {
             let n = defs.start_new_list(ListSynthesisKind::Bullet);
             assert_eq!(defs.num_instances[&n].abstract_num_id, 3);
         }
+    }
+
+    /// Issue #746 — an id the document names without defining it is never
+    /// given to a new list: its dangling paragraphs would join that list.
+    #[test]
+    fn a_new_num_skips_the_ids_a_document_names_but_does_not_define() {
+        let mut defs = NumberingDefinitions {
+            undefined_nums: [1, 3].into(),
+            ..NumberingDefinitions::default()
+        };
+        let ids: Vec<u32> = (0..3)
+            .map(|_| defs.start_new_list(ListSynthesisKind::Number))
+            .collect();
+        assert_eq!(ids, [2, 4, 5]);
+    }
+
+    /// Issue #746 — a save writes every definition of the source part and,
+    /// of the editor's, the referenced nums with their abstracts.
+    #[test]
+    fn a_save_writes_the_source_and_what_the_document_uses() {
+        let mut source = NumberingDefinitions::default();
+        let unused = source.start_new_list(ListSynthesisKind::Number);
+        source.abstract_nums.insert(
+            40,
+            AbstractNum {
+                id: 40,
+                levels: Vec::new(),
+            },
+        );
+        let mut live = source.clone();
+        let kept = live.start_new_list(ListSynthesisKind::Number);
+        let dropped = live.start_new_list(ListSynthesisKind::Number);
+        let restarted = live.restart_list(unused, 0).expect("a known list");
+        let saved = live.for_save(Some(&source), &[kept, restarted, 77].into());
+        let ids = |m: &HashMap<u32, NumInstance>| m.keys().copied().collect::<BTreeSet<_>>();
+        assert_eq!(ids(&saved.num_instances), [unused, kept, restarted].into());
+        assert!(saved.abstract_nums.contains_key(&40), "a source row stays");
+        assert!(
+            !saved
+                .abstract_nums
+                .contains_key(&live.num_instances[&dropped].abstract_num_id),
+            "an abstract only a dropped num used goes with it"
+        );
+        assert_eq!(saved.abstract_nums.len(), source.abstract_nums.len() + 1);
+        /* A package without the part keeps nothing but what is used. */
+        let fresh = live.for_save(None, &BTreeSet::new());
+        assert!(fresh.num_instances.is_empty() && fresh.abstract_nums.is_empty());
+        /* Nothing the editor added is used: the source, exactly. */
+        let back = live.for_save(Some(&source), &BTreeSet::new());
+        assert_eq!(back.num_instances, source.num_instances);
+        assert_eq!(back.abstract_nums, source.abstract_nums);
+    }
+
+    /// Issue #803 — a restarted list starts every level at the level's own
+    /// start: the abstract's, not the one of an overriding `<w:lvl>`.
+    #[test]
+    fn a_restart_overrides_every_level_with_its_own_start() {
+        let mut defs = NumberingDefinitions::default();
+        let list = defs.start_new_list(ListSynthesisKind::Number);
+        let abs = defs.num_instances[&list].abstract_num_id;
+        defs.abstract_nums.get_mut(&abs).unwrap().levels[0].start = 5;
+        let shown = LvlDef {
+            start: 9,
+            lvl_text: "(%1)".into(),
+            ..stock_number_levels()[0].clone()
+        };
+        defs.num_instances
+            .get_mut(&list)
+            .unwrap()
+            .override_entry(0)
+            .lvl = Some(shown.clone());
+        let again = defs.restart_list(list, 0).expect("a known list");
+        let num = defs.num_instances[&again].clone();
+        assert_eq!(num.abstract_num_id, abs, "a restart stays in the list");
+        assert_eq!(
+            num.overrides
+                .iter()
+                .map(|o| (o.ilvl, o.start_override))
+                .collect::<Vec<_>>(),
+            (0..9)
+                .map(|l| (l, Some(if l == 0 { 5 } else { 1 })))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(num.overrides[0].lvl, Some(shown), "and keeps its look");
+        assert_eq!(num.overrides[0].lvl_from, Some(list));
+        assert!(num.overrides[1..].iter().all(|o| o.lvl_from.is_none()));
+        let third = defs.clone().restart_list(again, 0).expect("a known list");
+        let mut twice = defs.clone();
+        assert_eq!(twice.restart_list(again, 0), Some(third));
+        assert_eq!(
+            twice.num_instances[&third].overrides[0].lvl_from,
+            Some(list),
+            "a restart of a restart names the num the level is written in"
+        );
+        assert_eq!(
+            markers(&defs, &[(list, 0), (list, 0), (again, 0), (again, 1)]),
+            "(5) (6) (5) a."
+        );
+        assert_eq!(defs.restart_list(99, 0), None);
+    }
+
+    /// Issue #744 — "Restart" on a nested item restarts its level and the
+    /// deeper ones: the new num carries no start override for the levels
+    /// above (its source's own are kept), which go on counting.
+    #[test]
+    fn restarting_a_nested_item_leaves_the_outer_levels_alone() {
+        let mut defs = NumberingDefinitions::default();
+        let list = defs.start_new_list(ListSynthesisKind::Number);
+        let nested = defs.restart_list(list, 1).expect("a known list");
+        let starts = |d: &NumberingDefinitions, n: u32| -> Vec<(u8, Option<i32>)> {
+            d.num_instances[&n]
+                .overrides
+                .iter()
+                .map(|o| (o.ilvl, o.start_override))
+                .collect()
+        };
+        assert_eq!(
+            starts(&defs, nested),
+            (1..9).map(|l| (l, Some(1))).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            markers(
+                &defs,
+                &[
+                    (list, 0),
+                    (list, 1),
+                    (list, 1),
+                    (nested, 1),
+                    (nested, 1),
+                    (nested, 0),
+                    (nested, 1)
+                ]
+            ),
+            "1. a. b. a. b. 2. a."
+        );
+        let five = &mut defs.num_instances.get_mut(&list).unwrap().overrides;
+        five.push(LvlOverride {
+            start_override: Some(5),
+            ..LvlOverride::default()
+        });
+        let again = defs.restart_list(list, 1).expect("a known list");
+        assert_eq!(starts(&defs, again)[..2], [(0, Some(5)), (1, Some(1))]);
+        assert_eq!(
+            markers(&defs, &[(list, 0), (list, 1), (again, 1), (again, 0)]),
+            "5. a. a. 6."
+        );
+    }
+
+    /// Issue #803 — moving one of two lists over a shared definition moves
+    /// that list alone and leaves both counts where they were.
+    #[test]
+    fn shifting_a_list_over_a_shared_abstract_leaves_the_other_and_the_count() {
+        let mut defs = NumberingDefinitions::default();
+        let a = defs.start_new_list(ListSynthesisKind::Number);
+        let b = defs.restart_list(a, 0).expect("a known list");
+        let seq = [(a, 0), (a, 0), (b, 0), (b, 1), (a, 0)];
+        let before = markers(&defs, &seq);
+        let indents = |d: &NumberingDefinitions, n: u32| -> Vec<i32> {
+            (0..9)
+                .map(|l| d.level_for(n, l).unwrap().indent.start_twips)
+                .collect()
+        };
+        let (a_was, b_was) = (indents(&defs, a), indents(&defs, b));
+        assert!(defs.shift_list_indent(b, 0, 1));
+        assert_eq!(indents(&defs, a), a_was);
+        assert_eq!(
+            indents(&defs, b),
+            b_was.iter().map(|i| i + 360).collect::<Vec<_>>()
+        );
+        assert_eq!(markers(&defs, &seq), before);
+        assert_eq!(
+            defs.num_instances[&a].abstract_num_id, defs.num_instances[&b].abstract_num_id,
+            "an abstract of its own would take the list out of the count"
+        );
+        /* The num's start overrides stay beside the moved levels. */
+        assert!(
+            defs.num_instances[&b]
+                .overrides
+                .iter()
+                .all(|o| o.start_override == Some(1) && o.lvl.is_some())
+        );
+        /* A list alone on its abstract moves the abstract. */
+        let c = defs.start_new_list(ListSynthesisKind::Number);
+        assert!(defs.shift_list_indent(c, 0, 1));
+        assert!(defs.num_instances[&c].overrides.is_empty());
+        assert_eq!(indents(&defs, c)[0], 1080);
     }
 
     #[test]
@@ -815,22 +996,20 @@ mod tests {
         assert_eq!(levels[0].lvl_text, "•");
     }
 
+    /// Issue #803 — the additive `is_legal` costs a snapshot nothing while
+    /// off, and one written before it decodes.
     #[test]
-    fn render_marker_decimal_substitutes() {
+    fn the_new_fields_are_absent_from_a_snapshot_while_unset() {
         let mut defs = NumberingDefinitions::default();
         defs.start_new_list(ListSynthesisKind::Number);
-        let mut counters: HashMap<(u32, u8), i32> = HashMap::new();
-        counters.insert((1, 0), 7);
-        let m = render_marker(&defs, 1, 0, &counters).unwrap();
-        assert_eq!(m, "7.");
-    }
-
-    #[test]
-    fn render_marker_bullet_yields_glyph() {
-        let mut defs = NumberingDefinitions::default();
-        defs.start_new_list(ListSynthesisKind::Bullet);
-        let counters: HashMap<(u32, u8), i32> = HashMap::new();
-        let m = render_marker(&defs, 1, 0, &counters).unwrap();
-        assert_eq!(m, "•");
+        let bytes = rmp_serde::to_vec_named(&defs).expect("encode");
+        for field in ["is_legal", "undefined_nums"] {
+            assert!(
+                !bytes.windows(field.len()).any(|w| w == field.as_bytes()),
+                "{field}"
+            );
+        }
+        let back: NumberingDefinitions = rmp_serde::from_slice(&bytes).expect("decode");
+        assert_eq!(back, defs);
     }
 }
