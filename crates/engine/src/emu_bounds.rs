@@ -13,7 +13,9 @@
 //! cell, text box story at any depth - may carry an extent or a fixed
 //! offset past the bound.
 
-use crate::{Block, DocumentTree, FloatOffset, InlineKind, Paragraph, for_each_paragraph_nested};
+use crate::{
+    Block, DocumentTree, FloatAnchor, FloatOffset, InlineKind, Paragraph, for_each_paragraph_nested,
+};
 
 /// Word's largest shape extent / offset: 22 in = 22 x 914 400 EMU
 /// (20 116 800).
@@ -57,8 +59,39 @@ const MAX_SCAN_DEPTH: u32 = 32;
 /// or whose fixed (`FloatOffset::Emu`) offset leaves +-the bound, described
 /// for a failure message; `None` when every picture is inside it. Walks the
 /// body, table cells at every depth and text-box stories.
+///
+/// Issue #679 — every drawing measure of every object, not only a
+/// picture's: a text box's extent (`0..=`bound), insets (+-bound — a VML
+/// `inset` may be negative) and outline width (`0..=`bound), and on any
+/// floating object its fixed offsets, `simplePos` and wrap-polygon
+/// vertices (+-bound) and its wrap distances (`0..=`bound) — the
+/// `.docx` reader's `EMU_EXTENT` / `EMU_COORD` bounds, which
+/// `DocumentTree::repair_bounds` also restores. Header, footer and note
+/// stories are walked too.
 pub fn first_image_beyond_bound(doc: &DocumentTree) -> Option<String> {
-    scan_blocks(doc.blocks.iter(), 0)
+    if let Some(why) = scan_blocks(doc.blocks.iter(), 0) {
+        return Some(why);
+    }
+    let mut stories: Vec<(&String, &Vec<Block>)> =
+        doc.headers.iter().chain(doc.footers.iter()).collect();
+    stories.sort_by(|a, b| a.0.cmp(b.0));
+    for (id, blocks) in stories {
+        if let Some(why) = scan_blocks(blocks.iter(), 0) {
+            return Some(format!("story {id}: {why}"));
+        }
+    }
+    let mut notes: Vec<_> = doc
+        .footnote_stories
+        .iter()
+        .chain(doc.endnote_stories.iter())
+        .collect();
+    notes.sort_by_key(|(id, _)| **id);
+    for (id, note) in notes {
+        if let Some(why) = scan_blocks(note.body.iter(), 0) {
+            return Some(format!("note {id}: {why}"));
+        }
+    }
+    None
 }
 
 fn scan_blocks<'a>(blocks: impl IntoIterator<Item = &'a Block>, depth: u32) -> Option<String> {
@@ -71,8 +104,53 @@ fn scan_blocks<'a>(blocks: impl IntoIterator<Item = &'a Block>, depth: u32) -> O
     found
 }
 
+/// `v` within `lo..=hi`, else a message naming `what`.
+fn emu_in(what: &str, v: i64, lo: i64, hi: i64) -> Option<String> {
+    (!(lo..=hi).contains(&v)).then(|| format!("{what} {v} is outside {lo}..={hi}"))
+}
+
+/// Issue #679 — a floating object's placement measures.
+fn scan_anchor(kind: &str, a: &FloatAnchor) -> Option<String> {
+    let m = MAX_DRAWING_EMU;
+    for (name, offset) in [
+        ("position_h", a.position_h.offset),
+        ("position_v", a.position_v.offset),
+    ] {
+        if let FloatOffset::Emu(v) = offset
+            && v.unsigned_abs() > m as u64
+        {
+            return Some(format!("{kind} {name} offset {v} is outside +-{m}"));
+        }
+    }
+    [
+        ("simple_pos_x_emu", a.simple_pos_x_emu, -m),
+        ("simple_pos_y_emu", a.simple_pos_y_emu, -m),
+        ("dist_top_emu", a.dist_top_emu, 0),
+        ("dist_bottom_emu", a.dist_bottom_emu, 0),
+        ("dist_left_emu", a.dist_left_emu, 0),
+        ("dist_right_emu", a.dist_right_emu, 0),
+    ]
+    .into_iter()
+    .chain(
+        a.wrap_polygon
+            .iter()
+            .flatten()
+            .flat_map(|&(x, y)| [("wrap polygon x", x, -m), ("wrap polygon y", y, -m)]),
+    )
+    .find_map(|(name, v, lo)| emu_in(&format!("{kind} {name}"), v, lo, m))
+}
+
 fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
+    let m = MAX_DRAWING_EMU;
     for io in &para.inline_objects {
+        let kind = match &io.kind {
+            InlineKind::Image { .. } => "image",
+            InlineKind::TextBox { .. } => "text box",
+            _ => "object",
+        };
+        if let Some(why) = io.anchor.as_deref().and_then(|a| scan_anchor(kind, a)) {
+            return Some(why);
+        }
         match &io.kind {
             InlineKind::Image {
                 width_emu,
@@ -80,27 +158,38 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
                 ..
             } => {
                 for (name, v) in [("width_emu", *width_emu), ("height_emu", *height_emu)] {
-                    if !(0..=MAX_DRAWING_EMU).contains(&v) {
-                        return Some(format!("image {name} {v} is outside 0..={MAX_DRAWING_EMU}"));
-                    }
-                }
-                if let Some(anchor) = io.anchor.as_deref() {
-                    for (name, offset) in [
-                        ("position_h", anchor.position_h.offset),
-                        ("position_v", anchor.position_v.offset),
-                    ] {
-                        if let FloatOffset::Emu(v) = offset
-                            && v.unsigned_abs() > MAX_DRAWING_EMU as u64
-                        {
-                            return Some(format!(
-                                "image {name} offset {v} is outside +-{MAX_DRAWING_EMU}"
-                            ));
-                        }
+                    if !(0..=m).contains(&v) {
+                        return Some(format!("image {name} {v} is outside 0..={m}"));
                     }
                 }
             }
-            InlineKind::TextBox { story, .. } if depth < MAX_SCAN_DEPTH => {
-                if let Some(why) = scan_blocks(story.body.iter(), depth + 1) {
+            InlineKind::TextBox {
+                width_emu,
+                height_emu,
+                story,
+            } => {
+                let found = [
+                    ("width_emu", *width_emu, 0),
+                    ("height_emu", *height_emu, 0),
+                    ("inset_left_emu", story.inset_left_emu, -m),
+                    ("inset_top_emu", story.inset_top_emu, -m),
+                    ("inset_right_emu", story.inset_right_emu, -m),
+                    ("inset_bottom_emu", story.inset_bottom_emu, -m),
+                ]
+                .into_iter()
+                .chain(
+                    story
+                        .outline
+                        .iter()
+                        .map(|o| ("outline width_emu", o.width_emu, 0)),
+                )
+                .find_map(|(name, v, lo)| emu_in(&format!("text box {name}"), v, lo, m));
+                if found.is_some() {
+                    return found;
+                }
+                if depth < MAX_SCAN_DEPTH
+                    && let Some(why) = scan_blocks(story.body.iter(), depth + 1)
+                {
                     return Some(why);
                 }
             }

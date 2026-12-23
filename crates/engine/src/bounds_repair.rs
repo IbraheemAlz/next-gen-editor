@@ -11,11 +11,12 @@
 //! only by the paginator's cull clamp and the #499 progress bound.
 //!
 //! [`DocumentTree::repair_bounds`] is the restore door's clamp, the twin of
-//! `repair_revision_ranges` (#283): it walks the whole model - body, table
-//! cells at every depth, text-box stories, headers, footers, notes, the
-//! style table and the document defaults - and pulls every value into the
-//! SAME bounds the other doors enforce (`font_size_bounds`,
-//! `point_bounds`), counting what it moved. The count is reported on
+//! `repair_text_offsets` (#686, formerly #283's `repair_revision_ranges`):
+//! it walks the whole model - body, table cells at every depth, text-box
+//! stories, headers, footers, notes, the style table and the document
+//! defaults - and pulls every value into the SAME bounds the other doors
+//! enforce (`font_size_bounds`, `point_bounds`, `emu_bounds`), counting
+//! what it moved. The count is reported on
 //! `Event::Recovered.bounds_repaired` so the user is told (a repaired
 //! value is a changed document, however small).
 //!
@@ -26,16 +27,52 @@
 //! A value that is not a number (NaN survives a MessagePack float) is
 //! dropped (a size becomes unset and inherits) or reset to the A4 default,
 //! never clamped into a bound it has no ordering against.
+//!
+//! Issue #679 - the walk is an EXHAUSTIVE destructure of every struct it
+//! visits (`Paragraph`, `ParaProperties`, `SpanStyle`, `InlineObject` and
+//! its kinds, `FloatAnchor`, `TextBoxStory`, `Table` / `TableRow` /
+//! `TableCell` and their properties, `SectionProps`, `PageGeometry`,
+//! `LineNumbering`): a new numeric field does not compile until it is
+//! repaired here (and scanned by the matching `first_*_beyond_bound`) or
+//! classified with the reason it needs no bound. It now also holds every
+//! drawing measure (extents, insets, outline width, fixed offsets,
+//! `simplePos`, wrap distances and polygon vertices: the reader's
+//! `EMU_EXTENT` / `EMU_COORD` 22 in, `emu_bounds`), every table measure
+//! (grid columns, preferred widths, cell margins, row heights: `TWIPS`;
+//! the indent: `SIGNED_TWIPS`), the line-number distance and the list
+//! indents (numbering levels and the ones stamped on paragraphs). The
+//! byte offsets are `offset_repair`'s (#686).
 
 use crate::{
-    Block, DocumentTree, InlineKind, LineHeight, PageGeometry, ParaProperties, Paragraph,
-    SectionProps, SpanStyle, TabStop, border_bounds, font_size_bounds, point_bounds,
+    Block, CellMargins, CellProperties, CellWidth, ColumnDef, ColumnSpec, DocumentTree,
+    FloatAnchor, FloatOffset, HPosition, Indent, InlineKind, InlineObject, LineHeight,
+    PageGeometry, PageNumType, ParaProperties, Paragraph, RowHeight, RowProperties, SectionProps,
+    ShapeOutline, Spacing, SpanStyle, TabStop, Table, TableCell, TableProperties, TableRow,
+    TextBoxStory, VPosition, border_bounds, font_size_bounds, page_decor::LineNumbering,
+    point_bounds,
 };
+
+/// Word's largest drawing extent / offset (issue #459), in EMU.
+const MAX_EMU: i64 = crate::MAX_DRAWING_EMU;
+
+/// The point-field bound in twips (issue #503).
+const MAX_TWIPS: i32 = point_bounds::MAX_POINT_FIELD_TWIPS;
 
 /// Pull `v` into `lo..=hi`; `1` when it moved.
 fn clamp_i32(v: &mut i32, lo: i32, hi: i32) -> u32 {
     let c = (*v).clamp(lo, hi);
     u32::from(std::mem::replace(v, c) != c)
+}
+
+/// [`clamp_i32`] for an EMU measure.
+fn clamp_i64(v: &mut i64, lo: i64, hi: i64) -> u32 {
+    let c = (*v).clamp(lo, hi);
+    u32::from(std::mem::replace(v, c) != c)
+}
+
+/// [`clamp_i32`] for an optional measure (`None` stays unset).
+fn clamp_opt_i32(v: &mut Option<i32>, lo: i32, hi: i32) -> u32 {
+    v.as_mut().map_or(0, |v| clamp_i32(v, lo, hi))
 }
 
 /// Pull `v` into `lo..=hi` (a NaN becomes `nan_to`); `1` when it moved.
@@ -61,7 +98,33 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
 /// A run / mark / style size pair pulled into Word's `1..=1638` pt; the
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
-    repair_size(&mut style.font_size) + repair_size(&mut style.font_size_cs)
+    /* Issue #679 — exhaustive: a new run property does not compile until
+    it is classified here. Only the two sizes are measures. */
+    let SpanStyle {
+        font_size,
+        font_size_cs,
+        color: _,
+        bold: _,
+        bold_cs: _,
+        italic: _,
+        italic_cs: _,
+        underline: _,
+        strike: _,
+        bg_color: _,
+        font_family: _,
+        font_family_cs: _,
+        char_style: _,
+        caps: _,
+        small_caps: _,
+        vert_align: _,
+        raw_font_family: _,
+        font_theme: _,
+        grab_bag: _,
+        font_bindings: _,
+        color_theme: _,
+        lang: _,
+    } = style;
+    repair_size(font_size) + repair_size(font_size_cs)
 }
 
 fn repair_tab_stops(stops: &mut Vec<TabStop>) -> u32 {
@@ -72,34 +135,94 @@ fn repair_tab_stops(stops: &mut Vec<TabStop>) -> u32 {
     stops.truncate(point_bounds::MAX_TAB_STOPS);
     let moved: u32 = stops
         .iter_mut()
-        .map(|s| clamp_f32(&mut s.position_pt, -max, max, 0.0))
+        .map(
+            |TabStop {
+                 position_pt,
+                 kind: _,
+                 leader: _,
+             }| { clamp_f32(position_pt, -max, max, 0.0) },
+        )
         .sum();
     moved.saturating_add(u32::try_from(dropped).unwrap_or(u32::MAX))
 }
 
+/// An indent (a paragraph's, a list level's, a stamped list indent):
+/// start / end signed, first line / hanging unsigned, all within 22 in.
+fn repair_indent(i: &mut Indent) -> u32 {
+    let Indent {
+        start_twips,
+        end_twips,
+        first_line_twips,
+        hanging_twips,
+    } = i;
+    clamp_i32(start_twips, -MAX_TWIPS, MAX_TWIPS)
+        + clamp_i32(end_twips, -MAX_TWIPS, MAX_TWIPS)
+        + clamp_i32(first_line_twips, 0, MAX_TWIPS)
+        + clamp_i32(hanging_twips, 0, MAX_TWIPS)
+}
+
 fn repair_para_props(p: &mut ParaProperties) -> u32 {
-    let max = point_bounds::MAX_POINT_FIELD_TWIPS;
-    let mut n = 0;
-    n += clamp_i32(&mut p.indent.start_twips, -max, max);
-    n += clamp_i32(&mut p.indent.end_twips, -max, max);
-    n += clamp_i32(&mut p.indent.first_line_twips, 0, max);
-    n += clamp_i32(&mut p.indent.hanging_twips, 0, max);
-    n += clamp_i32(&mut p.spacing.before_twips, 0, max);
-    n += clamp_i32(&mut p.spacing.after_twips, 0, max);
+    /* Issue #679 — exhaustive (see `repair_span_style_sizes`). */
+    let ParaProperties {
+        alignment: _,
+        indent,
+        spacing: Spacing {
+            before_twips,
+            after_twips,
+        },
+        direction: _,
+        line_height,
+        keep_next: _,
+        keep_lines: _,
+        page_break_before: _,
+        borders,
+        border_spelling: _,
+        tab_stops,
+        /* Numbering ids, looked up with `get`: a dangling one paints no
+        marker. */
+        list_item: _,
+        shading: _,
+        shading_pattern: _,
+        grab_bag: _,
+        /* 0..=9 by meaning; read only by the TOC collector's comparisons. */
+        outline_level: _,
+        widow_control: _,
+        suppress_auto_hyphens: _,
+        suppress_line_numbers: _,
+        /* Issue #382 — the `<w:pPrChange>` record, repaired below. */
+        change,
+    } = p;
+    let mut n = repair_indent(indent);
+    n += clamp_i32(before_twips, 0, MAX_TWIPS);
+    n += clamp_i32(after_twips, 0, MAX_TWIPS);
     if let Some(
         LineHeight::Auto { twips } | LineHeight::Exact { twips } | LineHeight::AtLeast { twips },
-    ) = p.line_height.as_mut()
+    ) = line_height.as_mut()
     {
-        n += clamp_i32(twips, -max, max);
+        n += clamp_i32(twips, -MAX_TWIPS, MAX_TWIPS);
     }
-    n += border_bounds::repair_cell_borders(&mut p.borders);
-    n += repair_tab_stops(&mut p.tab_stops);
+    n += border_bounds::repair_cell_borders(borders);
+    n += repair_tab_stops(tab_stops);
     /* Issue #382 — a rejected property change makes its recorded
     properties live (one level: a recorded `<w:pPr>` holds no change). */
-    if let Some(c) = p.change.as_deref_mut() {
-        n += repair_recorded_props(&mut c.props);
+    if let Some(c) = change.as_deref_mut() {
+        n += repair_props_change(c);
     }
     n
+}
+
+/// A `<w:pPrChange>` record (issue #382): only its recorded properties
+/// hold measures.
+fn repair_props_change(c: &mut crate::ParaPropsChange) -> u32 {
+    let crate::ParaPropsChange {
+        /* A property change's revision: `start` / `end` unused (it is no
+        text range), no recorded run formatting. */
+        revision: _,
+        style_id: _,
+        list_item: _,
+        props,
+    } = c;
+    repair_recorded_props(props)
 }
 
 /// [`repair_para_props`] of a [`crate::ParaPropsChange`]'s recorded
@@ -115,22 +238,29 @@ fn repair_geometry(g: &mut PageGeometry) -> u32 {
     let max = point_bounds::MAX_POINT_FIELD_PT;
     let a4 = PageGeometry::a4();
     let mut n = 0;
-    n += clamp_f32(&mut g.width, point_bounds::MIN_PAGE_SIDE_PT, max, a4.width);
-    n += clamp_f32(
-        &mut g.height,
-        point_bounds::MIN_PAGE_SIDE_PT,
-        max,
-        a4.height,
-    );
-    for (v, default) in [
-        (&mut g.margin_top, a4.margin_top),
-        (&mut g.margin_right, a4.margin_right),
-        (&mut g.margin_bottom, a4.margin_bottom),
-        (&mut g.margin_left, a4.margin_left),
-        (&mut g.header_offset, a4.header_offset),
-        (&mut g.footer_offset, a4.footer_offset),
-    ] {
-        n += clamp_f32(v, -max, max, default);
+    {
+        let PageGeometry {
+            width,
+            height,
+            margin_top,
+            margin_right,
+            margin_bottom,
+            margin_left,
+            header_offset,
+            footer_offset,
+        } = g;
+        n += clamp_f32(width, point_bounds::MIN_PAGE_SIDE_PT, max, a4.width);
+        n += clamp_f32(height, point_bounds::MIN_PAGE_SIDE_PT, max, a4.height);
+        for (v, default) in [
+            (margin_top, a4.margin_top),
+            (margin_right, a4.margin_right),
+            (margin_bottom, a4.margin_bottom),
+            (margin_left, a4.margin_left),
+            (header_offset, a4.header_offset),
+            (footer_offset, a4.footer_offset),
+        ] {
+            n += clamp_f32(v, -max, max, default);
+        }
     }
     /* What no single field shows: margins that together swallow the page
     (the reader's own repair, `DocxWarning::MeasureClamped`). */
@@ -138,49 +268,386 @@ fn repair_geometry(g: &mut PageGeometry) -> u32 {
 }
 
 fn repair_section(s: &mut SectionProps) -> u32 {
-    let mut n = border_bounds::repair_page_borders(&mut s.page_borders)
-        + repair_geometry(&mut s.geometry)
-        + clamp_f32(
-            &mut s.columns.gutter_pt,
-            0.0,
-            point_bounds::MAX_POINT_FIELD_PT,
-            0.0,
-        );
+    /* Issue #679 — exhaustive (see `repair_span_style_sizes`). */
+    let SectionProps {
+        geometry,
+        header_refs: _,
+        footer_refs: _,
+        title_pg: _,
+        columns:
+            ColumnSpec {
+                count: _,
+                gutter_pt,
+                equal_width: _,
+                cols,
+                separator: _,
+            },
+        /* Issue #460 — a right-to-left section: a flag. */
+        bidi: _,
+        page_num: PageNumType {
+            start: _,
+            format: _,
+        },
+        section_type: _,
+        footnote_props: _,
+        endnote_props: _,
+        page_borders,
+        line_numbering,
+        source_xml: _,
+    } = s;
+    /* `columns.count` (the equal-width count): a `u8` every reader takes
+    through `.max(1)` and the paginator floors the column width at 0, so
+    any count lays out and terminates; the reader's `w:num` and
+    `SetColumns` accept 1..=255 too, so a restore-only cap would change a
+    document the other doors keep (issue #729 — #460 holds only the
+    EXPLICIT `<w:col>` list to `MAX_COLUMNS`, below). `page_num.start` is
+    a counter seed the reader takes as any `u32` too (issue #732). The
+    note properties' `num_start` is seeded through `.max(1)` and counted
+    with `saturating_add`. */
+    let mut n = border_bounds::repair_page_borders(page_borders)
+        + repair_geometry(geometry)
+        + clamp_f32(gutter_pt, 0.0, point_bounds::MAX_POINT_FIELD_PT, 0.0);
     /* Issue #460 — explicit `<w:col>` widths / spaces: the gutter's bound,
     and at most `MAX_COLUMNS` of them (Word's limit; the reader keeps no
     more). */
-    if s.columns.cols.len() > crate::MAX_COLUMNS {
-        s.columns.cols.truncate(crate::MAX_COLUMNS);
+    if cols.len() > crate::MAX_COLUMNS {
+        cols.truncate(crate::MAX_COLUMNS);
         n += 1;
     }
-    for c in &mut s.columns.cols {
-        for v in [&mut c.width_pt, &mut c.space_pt] {
+    for ColumnDef { width_pt, space_pt } in cols.iter_mut() {
+        for v in [width_pt, space_pt] {
             n += clamp_f32(v, 0.0, point_bounds::MAX_POINT_FIELD_PT, 0.0);
         }
+    }
+    if let Some(LineNumbering {
+        count_by: _,
+        start: _,
+        distance_pt,
+        restart: _,
+    }) = line_numbering.as_mut()
+    {
+        /* `count_by` is taken through `.max(1)` before the modulo and
+        `start` through `saturating_add`; the distance is a point measure
+        (the reader's `w:distance` is `TWIPS`). A NaN is "automatic". */
+        n += match distance_pt {
+            Some(d) if d.is_nan() => {
+                *distance_pt = None;
+                1
+            }
+            Some(d) => clamp_f32(d, 0.0, point_bounds::MAX_POINT_FIELD_PT, 0.0),
+            None => 0,
+        };
+    }
+    n
+}
+
+/// A fixed placement offset (`<wp:posOffset>`) within +-22 in; an
+/// alignment has no measure, and a percentage is a fraction of a bounded
+/// frame (finite for any `i32`).
+fn repair_offset(o: &mut FloatOffset) -> u32 {
+    match o {
+        FloatOffset::Emu(v) => clamp_i64(v, -MAX_EMU, MAX_EMU),
+        FloatOffset::Align(_) | FloatOffset::PercentMilli(_) => 0,
+    }
+}
+
+fn repair_anchor(a: &mut FloatAnchor) -> u32 {
+    /* Issue #679 — exhaustive (see `repair_span_style_sizes`); the bounds
+    are the reader's (`schema::measure::EMU_EXTENT` / `EMU_COORD`). */
+    let FloatAnchor {
+        position_h:
+            HPosition {
+                relative_from: _,
+                offset: offset_h,
+            },
+        position_v:
+            VPosition {
+                relative_from: _,
+                offset: offset_v,
+            },
+        simple_pos: _,
+        simple_pos_x_emu,
+        simple_pos_y_emu,
+        /* z-order key: compared, never measured. */
+        relative_height: _,
+        behind_doc: _,
+        locked: _,
+        layout_in_cell: _,
+        allow_overlap: _,
+        hidden: _,
+        dist_top_emu,
+        dist_bottom_emu,
+        dist_left_emu,
+        dist_right_emu,
+        wrap: _,
+        wrap_text: _,
+        wrap_polygon,
+        wrap_xml: _,
+        doc_pr_xml: _,
+    } = a;
+    let mut n = repair_offset(offset_h) + repair_offset(offset_v);
+    n += clamp_i64(simple_pos_x_emu, -MAX_EMU, MAX_EMU);
+    n += clamp_i64(simple_pos_y_emu, -MAX_EMU, MAX_EMU);
+    for d in [dist_top_emu, dist_bottom_emu, dist_left_emu, dist_right_emu] {
+        n += clamp_i64(d, 0, MAX_EMU);
+    }
+    for (x, y) in wrap_polygon.iter_mut().flatten() {
+        n += clamp_i64(x, -MAX_EMU, MAX_EMU) + clamp_i64(y, -MAX_EMU, MAX_EMU);
+    }
+    n
+}
+
+/// A text box's own measures; its `body` is walked by the caller.
+fn repair_text_box_story(story: &mut TextBoxStory) -> u32 {
+    let TextBoxStory {
+        body: _,
+        inset_left_emu,
+        inset_top_emu,
+        inset_right_emu,
+        inset_bottom_emu,
+        v_align: _,
+        fill: _,
+        outline,
+        auto_fit: _,
+        source_xml: _,
+        /* Byte ranges into `source_xml`, re-checked by the writer before
+        it splices (`parts::textbox::splice_story`, the host-range
+        check): a stale one regenerates, it never slices out of bounds. */
+        story_ranges: _,
+        host_range: _,
+        dirty: _,
+    } = story;
+    let mut n = 0;
+    /* `ST_Coordinate32` insets: a VML `inset` may be negative. */
+    for i in [
+        inset_left_emu,
+        inset_top_emu,
+        inset_right_emu,
+        inset_bottom_emu,
+    ] {
+        n += clamp_i64(i, -MAX_EMU, MAX_EMU);
+    }
+    if let Some(ShapeOutline {
+        color: _,
+        width_emu,
+    }) = outline.as_mut()
+    {
+        n += clamp_i64(width_emu, 0, MAX_EMU);
+    }
+    n
+}
+
+/// One inline object's measures; a text box's story blocks are queued on
+/// `children`.
+fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>) -> u32 {
+    let InlineObject {
+        /* A byte offset: `offset_repair`. */
+        at: _,
+        kind,
+        anchor,
+        source_xml: _,
+    } = io;
+    let mut n = anchor.as_deref_mut().map_or(0, repair_anchor);
+    match kind {
+        InlineKind::Image {
+            rel_id: _,
+            width_emu,
+            height_emu,
+            media_key: _,
+        } => {
+            n += clamp_i64(width_emu, 0, MAX_EMU) + clamp_i64(height_emu, 0, MAX_EMU);
+        }
+        InlineKind::TextBox {
+            width_emu,
+            height_emu,
+            story,
+        } => {
+            n += clamp_i64(width_emu, 0, MAX_EMU) + clamp_i64(height_emu, 0, MAX_EMU);
+            n += repair_text_box_story(story);
+            children.extend(story.body.iter_mut());
+        }
+        /* Note ids key the note stories (a dangling one paints no
+        number); a symbol / positional tab carries no measure. */
+        InlineKind::FootnoteRef {
+            id: _,
+            custom_mark_follows: _,
+        }
+        | InlineKind::EndnoteRef {
+            id: _,
+            custom_mark_follows: _,
+        }
+        | InlineKind::NoteSelfRef { kind: _ }
+        | InlineKind::Symbol { font: _, char: _ }
+        | InlineKind::PositionalTab {
+            alignment: _,
+            relative_to: _,
+            leader: _,
+        } => {}
     }
     n
 }
 
 fn repair_paragraph<'a>(para: &'a mut Paragraph, children: &mut Vec<&'a mut Block>) -> u32 {
-    let mut n = repair_para_props(&mut para.props) + repair_para_props(&mut para.direct_overrides);
-    for run in &mut para.spans {
+    /* Issue #679 — exhaustive: a new paragraph field does not compile
+    until it is classified here (repaired, or why it needs no bound). The
+    byte offsets (spans' ranges, objects' `at`, revisions, hyperlinks,
+    fields) are `offset_repair`'s. A drop cap is not stored: it is derived
+    from the pPr grab bag by `page_decor::drop_cap_from_bag`, which clamps
+    `w:lines` to 1..=10 and `w:hSpace` to a finite 0..=1584 pt itself. */
+    let Paragraph {
+        text: _,
+        spans,
+        props,
+        list_item: _,
+        resolved_marker: _,
+        resolved_list_indent,
+        dirty: _,
+        source_xml: _,
+        inline_objects,
+        hyperlinks: _,
+        revisions,
+        fields: _,
+        style_id: _,
+        direct_overrides,
+        section_end,
+        bookmarks: _,
+        body_xml: _,
+        /* Run / marker offsets the writer re-checks (char boundaries,
+        `offsets_valid`) before it cuts at them. */
+        source_markup: _,
+        /* Its `start` / `end` are unused on a mark (issue #262); a mark
+        formatting change's recorded `prev_attrs` (#372) is repaired below. */
+        mark_revisions,
+        mark_style,
+    } = para;
+    let mut n = repair_para_props(props) + repair_para_props(direct_overrides);
+    for run in spans.iter_mut() {
         n += repair_span_style_sizes(&mut run.style);
     }
-    if let Some(mark) = para.mark_style.as_deref_mut() {
+    if let Some(mark) = mark_style.as_deref_mut() {
         n += repair_span_style_sizes(mark);
     }
     /* Issue #372 — a mark formatting change's record too. */
-    for rev in para.revisions.iter_mut().chain(&mut para.mark_revisions) {
+    for rev in revisions.iter_mut().chain(mark_revisions.iter_mut()) {
         if let Some(prev) = rev.prev_attrs.as_mut() {
             n += repair_span_style_sizes(prev);
         }
     }
-    if let Some(section) = para.section_end.as_deref_mut() {
+    /* Issue #679 — the list indent the marker resolver stamps is laid out
+    when the paragraph has none of its own; a restored one is not
+    re-stamped before the first paint. */
+    if let Some(indent) = resolved_list_indent.as_mut() {
+        n += repair_indent(indent);
+    }
+    if let Some(section) = section_end.as_deref_mut() {
         n += repair_section(section);
     }
-    for io in &mut para.inline_objects {
-        if let InlineKind::TextBox { story, .. } = &mut io.kind {
-            children.extend(story.body.iter_mut());
+    for io in inline_objects.iter_mut() {
+        n += repair_object(io, children);
+    }
+    n
+}
+
+fn repair_cell_margins(m: &mut CellMargins) -> u32 {
+    let CellMargins {
+        top_twips,
+        left_twips,
+        bottom_twips,
+        right_twips,
+    } = m;
+    /* `ST_TwipsMeasure` (the reader's `cell_margin_twips`): unsigned. */
+    [top_twips, left_twips, bottom_twips, right_twips]
+        .into_iter()
+        .map(|v| clamp_opt_i32(v, 0, MAX_TWIPS))
+        .sum()
+}
+
+/// A preferred width: a `dxa` one is a twips measure (unsigned, like the
+/// reader's); a `pct` one a fraction of the available width, finite for
+/// any `u16`.
+fn repair_width(w: &mut Option<CellWidth>) -> u32 {
+    match w {
+        Some(CellWidth::Dxa(t)) => clamp_i32(t, 0, MAX_TWIPS),
+        Some(CellWidth::Pct(_) | CellWidth::Auto | CellWidth::Nil) | None => 0,
+    }
+}
+
+/// One table's own measures (borders, grid, indent, margins, widths,
+/// row heights); its cell blocks are queued on `children`.
+fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 {
+    /* Issue #679 — exhaustive (see `repair_paragraph`); the bounds are the
+    `.docx` reader's (`parts::table`: `TWIPS` widths / margins / heights,
+    a `SIGNED_TWIPS` indent). */
+    let Table {
+        grid,
+        props:
+            TableProperties {
+                width,
+                alignment: _,
+                indent_twips,
+                borders,
+                cell_margins,
+                table_style_id: _,
+                layout: _,
+                bidi_visual: _,
+                grab_bag: _,
+            },
+        rows,
+        dirty: _,
+        source_xml: _,
+        body_xml: _,
+        source_markup: _,
+    } = t;
+    let mut n = border_bounds::repair_cell_borders(borders);
+    n += grid
+        .iter_mut()
+        .map(|w| clamp_i32(w, 0, MAX_TWIPS))
+        .sum::<u32>();
+    n += repair_width(width);
+    n += clamp_i32(indent_twips, -MAX_TWIPS, MAX_TWIPS);
+    n += repair_cell_margins(cell_margins);
+    for TableRow {
+        props:
+            RowProperties {
+                height,
+                cant_split: _,
+                header: _,
+                grab_bag: _,
+                /* `start` / `end` unused on a row (issue #365). */
+                revisions: _,
+            },
+        cells,
+        source_markup: _,
+    } in rows.iter_mut()
+    {
+        if let Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) = height.as_mut() {
+            n += clamp_i32(twips, 0, MAX_TWIPS);
+        }
+        for TableCell {
+            props:
+                CellProperties {
+                    /* A `u8` every consumer reads through `.max(1)` (0 is
+                    the model's default and means 1); a span past the grid
+                    is a ragged row, which layout tolerates (#471). */
+                    grid_span: _,
+                    v_merge: _,
+                    width,
+                    borders,
+                    shading: _,
+                    v_align: _,
+                    cell_margins,
+                    grab_bag: _,
+                },
+            blocks,
+            source_markup: _,
+        } in cells.iter_mut()
+        {
+            n += repair_width(width);
+            n += border_bounds::repair_cell_borders(borders);
+            if let Some(m) = cell_margins.as_mut() {
+                n += repair_cell_margins(m);
+            }
+            children.extend(blocks.iter_mut());
         }
     }
     n
@@ -195,15 +662,7 @@ fn repair_blocks<'a>(roots: impl Iterator<Item = &'a mut Block>) -> u32 {
     while let Some(block) = stack.pop() {
         match block {
             Block::Paragraph(p) => n += repair_paragraph(p, &mut stack),
-            Block::Table(t) => {
-                n += border_bounds::repair_cell_borders(&mut t.props.borders);
-                for row in &mut t.rows {
-                    for cell in &mut row.cells {
-                        n += border_bounds::repair_cell_borders(&mut cell.props.borders);
-                        stack.extend(cell.blocks.iter_mut());
-                    }
-                }
-            }
+            Block::Table(t) => n += repair_table(t, &mut stack),
         }
     }
     n
@@ -213,6 +672,10 @@ impl DocumentTree {
     /// Issue #503 - hold every font size and every page / paragraph point
     /// field of this tree to Word's bounds, in place; the number of values
     /// moved (`0` for any tree the engine, the reader or a command built).
+    /// Issue #679 - and every drawing extent / offset / inset / wrap
+    /// distance (22 in, `MAX_DRAWING_EMU`), every table measure (grid,
+    /// indent, cell margins, widths, row heights) and the list indents
+    /// (the numbering levels' and the ones stamped on paragraphs).
     /// Run on a restored snapshot, whose bytes may come from anywhere (see
     /// the module doc). Idempotent: a repaired tree repairs to `0`.
     pub fn repair_bounds(&mut self) -> u32 {
@@ -240,6 +703,11 @@ impl DocumentTree {
         for style in self.styles.values_mut() {
             n += repair_para_props(&mut style.para);
             n += repair_span_style_sizes(&mut style.run);
+        }
+        /* Issue #679 — a list level's `<w:ind>` is what the marker
+        resolver stamps on its paragraphs (`resolved_list_indent`). */
+        for level in self.numbering.levels_mut() {
+            n += repair_indent(&mut level.indent);
         }
         n
     }
@@ -336,6 +804,204 @@ mod tests {
         assert_eq!(p.props.tab_stops.len(), 64);
         assert_eq!(p.props.tab_stops[63].position_pt, 63.0, "the first 64");
         assert_eq!(doc.repair_bounds(), 0, "idempotent");
+    }
+
+    /// Issue #679 - the drawing, table, line-numbering and list-indent
+    /// measures no restore used to touch.
+    #[test]
+    fn drawing_table_and_list_measures_are_repaired() {
+        use crate::{
+            CellMargins, CellProperties, CellWidth, FloatAnchor, FloatOffset, HPosition,
+            InlineObject, RowHeight, RowProperties, ShapeOutline, Table, TableCell,
+            TableProperties, TableRow, TextBoxStory,
+        };
+        let big = i64::MAX;
+        let anchor = FloatAnchor {
+            position_h: HPosition {
+                relative_from: Default::default(),
+                offset: FloatOffset::Emu(big),
+            },
+            simple_pos_x_emu: i64::MIN,
+            dist_top_emu: -1,
+            dist_right_emu: big,
+            wrap_polygon: Some(vec![(big, i64::MIN), (0, 0)]),
+            ..Default::default()
+        };
+        let mut host = Paragraph {
+            text: "\u{FFFC}\u{FFFC}".into(),
+            resolved_list_indent: Some(Indent {
+                start_twips: i32::MIN,
+                hanging_twips: -1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        host.inline_objects.push(InlineObject {
+            at: 0,
+            kind: InlineKind::Image {
+                rel_id: "r".into(),
+                width_emu: big,
+                height_emu: -7,
+                media_key: None,
+            },
+            anchor: Some(Box::new(anchor)),
+            source_xml: None,
+        });
+        host.inline_objects.push(InlineObject {
+            at: 3,
+            kind: InlineKind::TextBox {
+                width_emu: big,
+                height_emu: 10,
+                story: Box::new(TextBoxStory {
+                    inset_left_emu: i64::MIN,
+                    outline: Some(ShapeOutline {
+                        color: [0; 4],
+                        width_emu: -3,
+                    }),
+                    ..Default::default()
+                }),
+            },
+            anchor: None,
+            source_xml: None,
+        });
+        let cell = TableCell {
+            props: CellProperties {
+                width: Some(CellWidth::Dxa(-5)),
+                cell_margins: Some(CellMargins {
+                    left_twips: Some(i32::MAX),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            blocks: vec![Block::Paragraph(Paragraph::default())],
+            ..Default::default()
+        };
+        let table = Table {
+            grid: vec![i32::MAX, -1],
+            props: TableProperties {
+                width: Some(CellWidth::Dxa(i32::MAX)),
+                indent_twips: i32::MIN,
+                cell_margins: CellMargins {
+                    top_twips: Some(-9),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            rows: vec![TableRow {
+                props: RowProperties {
+                    height: Some(RowHeight::Exact { twips: i32::MAX }),
+                    ..Default::default()
+                },
+                cells: vec![cell],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut doc = DocumentTree::from_blocks([Block::Paragraph(host), Block::Table(table)]);
+        doc.body_section.line_numbering = Some(crate::page_decor::LineNumbering {
+            count_by: 1,
+            distance_pt: Some(f32::INFINITY),
+            ..Default::default()
+        });
+        let mut level = crate::numbering::LvlDef::default();
+        level.indent.end_twips = i32::MAX;
+        doc.numbering.abstract_nums.insert(
+            1,
+            crate::numbering::AbstractNum {
+                id: 1,
+                levels: vec![level],
+            },
+        );
+        assert!(crate::first_image_beyond_bound(&doc).is_some());
+        assert!(crate::first_point_field_beyond_bound(&doc).is_some());
+        let n = doc.repair_bounds();
+        /* Picture: width, height, offset, simplePos x, two distances, two
+        polygon coordinates (8); text box: width, inset, outline (3); list
+        indent: start, hanging (2); table: two grid columns, width, indent,
+        table margin, row height, cell width, cell margin (8); line-number
+        distance (1); list level (1). */
+        assert_eq!(n, 23);
+        assert_eq!(crate::first_image_beyond_bound(&doc), None);
+        assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
+        assert_eq!(doc.repair_bounds(), 0, "idempotent");
+        let p = doc.blocks[0].as_paragraph().expect("paragraph");
+        let InlineKind::Image {
+            width_emu,
+            height_emu,
+            ..
+        } = p.inline_objects[0].kind
+        else {
+            panic!("image");
+        };
+        assert_eq!((width_emu, height_emu), (crate::MAX_DRAWING_EMU, 0));
+        let Block::Table(t) = &doc.blocks[1] else {
+            panic!("table");
+        };
+        assert_eq!(t.grid, vec![MAX_TWIPS, 0]);
+        assert_eq!(t.props.indent_twips, -MAX_TWIPS);
+    }
+
+    /// Issue #679 - a table nested in a cell that spans wide columns gets
+    /// grid columns of at most 22 in (the command path holds the same
+    /// table-measure bound the reader and the restore do).
+    #[test]
+    fn a_table_nested_in_a_wide_cell_keeps_its_grid_within_22_inches() {
+        use crate::{BlockPath, CellProperties, PathStep, Table, TableCell, TableRow};
+        let wide = TableCell {
+            props: CellProperties {
+                grid_span: 3,
+                ..Default::default()
+            },
+            blocks: vec![Block::Paragraph(Paragraph::default())],
+            ..Default::default()
+        };
+        let table = Table {
+            grid: vec![30_000, 30_000, 30_000],
+            rows: vec![TableRow {
+                cells: vec![wide],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let doc = DocumentTree::from_blocks([Block::Table(table)]);
+        assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
+        let at = BlockPath {
+            steps: vec![
+                PathStep::Block(0),
+                PathStep::Cell { row: 0, col: 0 },
+                PathStep::Block(0),
+            ],
+        };
+        let doc = doc.insert_table(at, 1, 1);
+        let Block::Table(outer) = &doc.blocks[0] else {
+            panic!("table");
+        };
+        let Some(Block::Table(inner)) = outer.rows[0].cells[0].blocks.first() else {
+            panic!("a nested table");
+        };
+        assert_eq!(inner.grid, vec![MAX_TWIPS]);
+        assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
+    }
+
+    /// Issue #679 - a drop cap is derived from the pPr grab bag, never
+    /// stored, and the derivation clamps it: nothing for the restore to
+    /// repair, whatever bytes a hostile bag holds.
+    #[test]
+    fn a_hostile_drop_cap_derives_inside_its_bounds() {
+        let mut bag = None;
+        crate::GrabBag::push_into(
+            &mut bag,
+            br#"<w:framePr w:dropCap="drop" w:lines="99999" w:hSpace="NaN"/>"#.to_vec(),
+        );
+        let dc = crate::page_decor::drop_cap_from_bag(&bag).expect("drop cap");
+        assert_eq!((dc.lines, dc.h_space_pt), (10, 0.0));
+        let mut bag = None;
+        crate::GrabBag::push_into(
+            &mut bag,
+            br#"<w:framePr w:dropCap="margin" w:lines="0" w:hSpace="1e30"/>"#.to_vec(),
+        );
+        let dc = crate::page_decor::drop_cap_from_bag(&bag).expect("drop cap");
+        assert_eq!((dc.lines, dc.h_space_pt), (1, 1584.0));
     }
 
     #[test]

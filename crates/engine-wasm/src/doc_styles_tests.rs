@@ -74,7 +74,13 @@ fn normal_makes_the_unformatted_paragraphs_right_to_left() {
     let e = opened();
     let doc = e.undo.current();
     let dirs: Vec<ShapingDirection> = (0..4)
-        .map(|i| paragraph_base_direction(doc.nth_paragraph(i).unwrap(), ShapingDirection::Ltr))
+        .map(|i| {
+            paragraph_base_direction(
+                doc.nth_paragraph(i).unwrap(),
+                &doc.style_cascade(),
+                ShapingDirection::Ltr,
+            )
+        })
         .collect();
     assert_eq!(dirs, EXPECTED, "against the editor's LTR boot base");
     assert_eq!(

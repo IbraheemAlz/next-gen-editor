@@ -196,8 +196,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            Issue #554 — object selection REPLACES the caret, so the key is
            first resolved against the picture: Delete / Backspace remove it,
            arrows collapse the selection to a caret at its edge (Up / Down
-           then walk from the picture's own line), Escape / typing / Enter
-           put the caret before it (see `input/image-keys.ts`). The commands
+           then walk from the picture's own line), typing and Enter (#780)
+           put the caret AFTER it, Escape / Tab / Home / End before it (see
+           `input/image-keys.ts`). The commands
            are posted synchronously, ahead of any `beforeinput` this key
            causes, so the worker applies them in key order.
 

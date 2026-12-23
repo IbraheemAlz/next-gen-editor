@@ -54,8 +54,10 @@ fn engine_with(doc: DocumentTree) -> Engine {
     e
 }
 
+/// An engine over `text` as typed into a new document (issue #731: an
+/// Arabic-first paragraph typed so is explicitly RTL).
 fn engine_for(text: &str) -> Engine {
-    engine_with(DocumentTree::from_text(text))
+    engine_with(seeded_document(text))
 }
 
 /// One paragraph `text` with `bold` byte ranges styled bold (each one a
@@ -664,7 +666,7 @@ fn word_probe_offset_skips_trailing_whitespace_at_a_line_end() {
 #[cfg(feature = "fuzz-native")]
 #[test]
 fn headless_engine_selects_the_logical_last_word() {
-    let mut e = Engine::new_headless(DocumentTree::from_text(MIXED));
+    let mut e = Engine::new_headless(seeded_document(MIXED));
     let geom = lines(&e);
     let line = &geom[0];
     let at = below(line, right_of_ink(line));
