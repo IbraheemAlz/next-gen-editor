@@ -47,4 +47,4 @@ paths:
 - `web-sys 0.3.98+`: `set_fill_style_str(&str)` is the modern API; the `JsValue` variant is deprecated.
 - `init({ module_or_path: new URL(...) })` for wasm-pack `--target web`; the bare-URL form prints a deprecation warning.
 - `swash::GlyphMetrics` has **no** `.bounds()` method; pull bbox from raster `Image::placement` instead.
-- BiDi runs **per line**, not paragraph-wide (`crates/layout/src/paragraph.rs`). Don't reintroduce paragraph-wide visual-flatten.
+- BiDi levels are resolved per PARAGRAPH, the visual reorder runs per LINE (issue #706, `text_pipeline::ParagraphBidi`, used by `crates/layout/src/paragraph.rs`). Don't reintroduce paragraph-wide visual-flatten, and don't resolve a line's text on its own.
