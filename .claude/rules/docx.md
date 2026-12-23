@@ -925,8 +925,13 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   allowed with review mode on, body only), the #731 typed-RTL stamp
   (`with_typed_direction`), and the next-style switch of a tracked Enter
   (issue #677 — the right half keeps the original mark, so its Heading 1 →
-  Normal is recorded and Reject All restores the heading). Stories record
-  nothing (the resolver walks the body only). The writer
+  Normal is recorded and Reject All restores the heading). `ApplyStyle`'s
+  #747 run reset is the RUN half (`Paragraph::settle_run_changes`): the
+  `ApplyFormatting` recorders (`record_format_change` /
+  `record_mark_format_change` against the formatting the runs had, then the
+  `Look`-based drops under the new style), so only the runs the reset
+  really changed carry a `<w:rPrChange>` and Reject restores the size it
+  removed. Stories record nothing (the resolver walks the body only). The writer
   (`writer_format_change.rs` `with_props_change`) hands an engine-made
   record to the pPr as one more bag fragment — `<w:pPrChange w:id={FRESH}
   w:author w:date><w:pPr>…recorded…</w:pPr></w:pPrChange>` (`<w:pPr/>` when

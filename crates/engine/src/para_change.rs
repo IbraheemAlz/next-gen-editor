@@ -284,6 +284,58 @@ impl Paragraph {
     }
 }
 
+/// Issue #662 × #747 — did the edit change the character formatting of
+/// the paragraph's runs or of its mark (`ApplyStyle`'s reset)?
+fn runs_moved(now: &Paragraph, was: &Paragraph) -> bool {
+    now.spans != was.spans || now.mark_style != was.mark_style
+}
+
+impl Paragraph {
+    /// Issue #662 × #747 — the RUN half of a tracked paragraph command:
+    /// applying a style resets the direct character formatting of most of
+    /// the paragraph (`reset_direct_formatting_for_style`). With review
+    /// mode on that is a formatting change like `ApplyFormatting`'s and
+    /// goes through the same recorders (`tracked_format`): each stretch of
+    /// text the edit restyled records its formatting from `was` (one record
+    /// per run — a pending one is kept), the mark records its old
+    /// `mark_style`, and every record whose text / mark LOOKS as recorded
+    /// under the new paragraph style (`look`) is dropped again — so only
+    /// the runs that really changed carry a `<w:rPrChange>`, and rejecting
+    /// the style brings back the size the reset removed. `was` is the same
+    /// paragraph before the edit (same text). Returns whether the paragraph
+    /// changed.
+    pub(crate) fn settle_run_changes(
+        &mut self,
+        was: &Paragraph,
+        stamp: ReviewStamp<'_>,
+        look: &crate::tracked_format::Look<'_>,
+    ) -> bool {
+        if !runs_moved(self, was) || self.text != was.text {
+            return false;
+        }
+        let (revisions, mark_revisions) = (self.revisions.clone(), self.mark_revisions.clone());
+        let len = self.text.len() as u32;
+        if self.spans != was.spans {
+            /* Record against the formatting the runs HAD. */
+            let now = std::mem::replace(&mut self.spans, was.spans.clone());
+            self.record_format_change(0, len, stamp.author, stamp.date);
+            self.spans = now;
+            self.drop_restored_format_changes(0, len, look);
+        }
+        if self.mark_style != was.mark_style {
+            let now = std::mem::replace(&mut self.mark_style, was.mark_style.clone());
+            self.record_mark_format_change(stamp.author, stamp.date);
+            self.mark_style = now;
+            self.drop_restored_mark_change(look);
+        }
+        let changed = self.revisions != revisions || self.mark_revisions != mark_revisions;
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+}
+
 impl DocumentTree {
     /// Issue #662 — the ONE recorder of paragraph-property changes: `self`
     /// is what a paragraph-level command made of `before`, `paths` the
@@ -306,19 +358,31 @@ impl DocumentTree {
             .filter_map(|path| {
                 let now = self.paragraph_at_path(path)?;
                 let was = before.paragraph_at_path(path)?;
-                ((review.is_some() || now.props_change().is_some())
-                    && now.props_state() != was.props_state())
-                .then(|| (path.clone(), was))
+                let props_moved = (review.is_some() || now.props_change().is_some())
+                    && now.props_state() != was.props_state();
+                (props_moved || (review.is_some() && runs_moved(now, was)))
+                    .then(|| (path.clone(), was))
             })
             .collect();
         if work.is_empty() {
             return self.clone();
         }
         let work_paths: Vec<BlockPath> = work.iter().map(|(p, _)| p.clone()).collect();
+        let cascade = self.style_cascade();
         let mut blocks = self.blocks.clone();
         let changed =
             crate::mutate_changed_paragraphs_in_top(&mut blocks, &work_paths, |k, para| {
-                para.settle_props_change(work[k].1, review)
+                let was = work[k].1;
+                let props = para.settle_props_change(was, review);
+                let runs = review.is_some_and(|stamp| {
+                    let look = crate::tracked_format::Look::new(
+                        &cascade,
+                        &self.style_run_defaults,
+                        para.style_id.as_deref(),
+                    );
+                    para.settle_run_changes(was, stamp, &look)
+                });
+                props || runs
             });
         if changed {
             self.with_blocks(blocks)

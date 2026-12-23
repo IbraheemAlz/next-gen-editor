@@ -571,3 +571,118 @@ fn a_snapshot_never_decodes_a_change_inside_a_change() {
         Some(Some(Alignment::End))
     );
 }
+
+/// Issue #662 × #747 — the RUN half of a tracked style application:
+/// `ApplyStyle` resets the direct character formatting covering most of
+/// the paragraph (`Gal` typed at 28 pt, its mark too). With review mode on
+/// that reset records each changed run's / the mark's old formatting (the
+/// `ApplyFormatting` recorders: the bold word records its own bold 28 pt),
+/// so Reject restores the 28 pt with the style; text the reset left alone
+/// records nothing.
+#[test]
+fn a_tracked_style_application_records_the_formatting_it_resets() {
+    let size = |pt: f32| crate::SpanStyle {
+        font_size: Some(pt),
+        font_size_cs: Some(pt),
+        ..crate::SpanStyle::default()
+    };
+    let mut d = plain();
+    d.styles.insert(
+        "Heading1".into(),
+        ParagraphStyle {
+            id: "Heading1".into(),
+            name: "heading 1".into(),
+            run: size(20.0),
+            ..ParagraphStyle::default()
+        },
+    );
+    /* "Gal big xy": "Gal big" at 28 pt (the mark too — 8 of 11 counted
+    characters, so the reset takes it), "big" also bold, " xy" plain. */
+    let mut blocks = d.blocks.clone();
+    if let Some(crate::Block::Paragraph(p)) = blocks.get_mut(0) {
+        p.text = "Gal big xy".into();
+        let bold28 = crate::SpanStyle {
+            bold: Some(true),
+            bold_cs: Some(true),
+            ..size(28.0)
+        };
+        p.spans = vec![
+            crate::StyleRun {
+                start: 0,
+                end: 4,
+                style: size(28.0),
+            },
+            crate::StyleRun {
+                start: 4,
+                end: 7,
+                style: bold28,
+            },
+        ];
+        p.mark_style = Some(Box::new(size(28.0)));
+    }
+    d.blocks = blocks;
+    let t = command(&d, 0, stamp(), |d, s, e| {
+        Some(d.set_paragraph_style(s, e, Some("Heading1".into())))
+    });
+    let p = t.nth_paragraph(0).unwrap();
+    assert_eq!(p.style_at(0).font_size, None, "the reset took the 28 pt");
+    assert_eq!(
+        p.style_at(5).bold,
+        Some(true),
+        "the bold word keeps its bold"
+    );
+    assert!(p.props_change().is_some(), "the style change is recorded");
+    let runs: Vec<(u32, u32, Option<f32>)> = p
+        .revisions
+        .iter()
+        .filter(|r| r.kind == RevisionKind::FormatChange)
+        .map(|r| {
+            (
+                r.start,
+                r.end,
+                r.prev_attrs.as_ref().and_then(|s| s.font_size),
+            )
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        vec![(0, 4, Some(28.0)), (4, 7, Some(28.0))],
+        "the plain \" xy\" records nothing"
+    );
+    let mark: Vec<Option<f32>> = p
+        .mark_revisions
+        .iter()
+        .filter(|r| r.kind == RevisionKind::FormatChange)
+        .map(|r| r.prev_attrs.as_ref().and_then(|s| s.font_size))
+        .collect();
+    assert_eq!(mark, vec![Some(28.0)], "the mark records its 28 pt");
+    /* Reject all: the style AND the 28 pt come back. */
+    let rejected = t.resolve_all_revisions(false);
+    assert!(!rejected.has_revisions());
+    let r = rejected.nth_paragraph(0).unwrap();
+    let o = d.nth_paragraph(0).unwrap();
+    assert_eq!(r.style_id, None);
+    assert_eq!(
+        (
+            r.style_at(0).font_size,
+            r.style_at(5).font_size,
+            r.style_at(5).bold
+        ),
+        (Some(28.0), Some(28.0), Some(true))
+    );
+    assert_eq!(
+        r.mark_style.as_deref().and_then(|m| m.font_size),
+        o.mark_style.as_deref().and_then(|m| m.font_size)
+    );
+    /* Accept all: Heading 1 with the reset, nothing pending. */
+    let accepted = t.resolve_all_revisions(true);
+    assert!(!accepted.has_revisions());
+    let a = accepted.nth_paragraph(0).unwrap();
+    assert_eq!(a.style_id.as_deref(), Some("Heading1"));
+    assert_eq!(a.style_at(0).font_size, None);
+    /* Untracked, the reset records nothing. */
+    let plain_apply = command(&d, 0, None, |d, s, e| {
+        Some(d.set_paragraph_style(s, e, Some("Heading1".into())))
+    });
+    assert!(!plain_apply.has_revisions());
+}

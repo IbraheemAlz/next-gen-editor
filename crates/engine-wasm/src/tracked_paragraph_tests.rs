@@ -134,7 +134,7 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
         (
             "style",
             Command::ApplyStyle {
-                range: range(block),
+                range: Some(range(block)),
                 style_id: Some("Heading1".into()),
             },
         ),
@@ -408,7 +408,7 @@ fn reject_all_after_enter_in_an_empty_heading_restores_it() {
     apply(
         &mut e,
         Command::ApplyStyle {
-            range: range(2),
+            range: Some(range(2)),
             style_id: Some("Heading1".into()),
         },
     );
@@ -476,4 +476,62 @@ fn the_typed_rtl_stamp_is_recorded_in_review_mode() {
     let p = e.undo.current().nth_paragraph(2).unwrap();
     assert_eq!(p.text, "");
     assert_eq!(state(&e, 2), before, "the paragraph is as it was");
+}
+
+/// Issue #662 × #747 — through the editor: a paragraph typed at 28 pt,
+/// review mode on, `ApplyStyle` Heading 1 (which resets the 28 pt), then
+/// Reject All: the style AND the 28 pt come back; Accept All keeps the
+/// heading without the size.
+#[test]
+fn reject_all_after_a_tracked_style_application_restores_the_reset_size() {
+    let mut e = tests::test_engine_with_doc(two());
+    apply(
+        &mut e,
+        Command::ApplyFormatting {
+            range: Some(BridgeLogicalRange {
+                start: bpos_top(0, 0),
+                end: bpos_top(0, 3),
+            }),
+            attrs: TextAttrsPatch {
+                bold: None,
+                italic: None,
+                underline: None,
+                strike: None,
+                font_family: None,
+                font_size: Some(28.0),
+                color: None,
+                bg_color: None,
+                script: None,
+                language: None,
+                caps: None,
+                small_caps: None,
+                font_slot: None,
+            },
+        },
+    );
+    let size_at = |e: &Engine| {
+        e.undo
+            .current()
+            .nth_paragraph(0)
+            .map(|p| p.style_at(1).font_size)
+            .unwrap_or_default()
+    };
+    assert_eq!(size_at(&e), Some(28.0));
+    e.tracking_changes = true;
+    apply(
+        &mut e,
+        Command::ApplyStyle {
+            range: Some(range(0)),
+            style_id: Some("Heading1".into()),
+        },
+    );
+    assert_eq!(size_at(&e), None, "the style application reset the size");
+    let mut accepted = tracking(e.undo.current().clone());
+    apply(&mut accepted, Command::AcceptAllRevisions);
+    assert_eq!(size_at(&accepted), None);
+    assert_eq!(state(&accepted, 0).0.as_deref(), Some("Heading1"));
+    apply(&mut e, Command::RejectAllRevisions);
+    assert!(!e.undo.current().has_revisions());
+    assert_eq!(size_at(&e), Some(28.0), "reject gives the 28 pt back");
+    assert_eq!(state(&e, 0).0, None, "and the style");
 }
