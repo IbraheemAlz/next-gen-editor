@@ -179,6 +179,23 @@ pub(crate) struct ReplayStateKey {
     document_name: Option<String>,
 }
 
+/// Issue #708 / #745 — the inputs of a `Resolved` kind that read NO
+/// layout and are journalled as sent: a cell step
+/// (`MoveCaret { NextCell | PrevCell }`, what Tab means in a table) walks
+/// the table's cells in the document tree (`cell_tab_step`), and NextCell
+/// in the table's last cell APPENDS a row: a document edit that a
+/// selection session cannot carry. As sent, the replay steps (and
+/// appends) exactly as the live session did.
+fn replays_as_sent(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::MoveCaret {
+            direction: MoveDirection::NextCell | MoveDirection::PrevCell,
+            ..
+        }
+    )
+}
+
 impl Engine {
     /// Open a display scope (see [`LayoutAudit`]); closed when the
     /// returned guard drops.
@@ -220,7 +237,9 @@ impl Engine {
     /// The ONE place a command's journal form is decided, from
     /// `bridge::CommandMeta::journal`:
     ///
-    /// * `AsSent` — `cmd` itself;
+    /// * `AsSent` — `cmd` itself, and so is a `Resolved` kind's input that
+    ///   reads no layout ([`replays_as_sent`]: a cell step, which may
+    ///   append a row);
     /// * `Resolved` — what the command resolved against the layout: a
     ///   band entry that succeeded is journalled with the band it entered
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
@@ -229,7 +248,7 @@ impl Engine {
     ///   is unchanged — as the selection session it left
     ///   (`Command::RestoreSelection`).
     pub(crate) fn journal_entry_for(&self, cmd: &Command, ok: bool) -> Command {
-        if cmd.meta().journal == bridge::JournalForm::AsSent {
+        if cmd.meta().journal == bridge::JournalForm::AsSent || replays_as_sent(cmd) {
             return cmd.clone();
         }
         if ok

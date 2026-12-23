@@ -766,3 +766,72 @@ fn the_placed_ends_of_a_row_snapped_selection_ride_the_journal() {
         "the recovered engine equals the live one"
     );
 }
+
+/// Issues #708 / #745 — `MoveCaret { NextCell }` in a table's last cell
+/// APPENDS a row and lands in it. A cell step reads no layout, so it is
+/// journalled as sent (a `RestoreSelection` would lose the row): the
+/// replay appends the same row, and the text typed in it lands there.
+/// `PrevCell` back is journalled as sent too.
+#[test]
+fn a_cell_step_that_appends_a_row_is_journalled_as_sent() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("intro\noutro"));
+    s.run(Command::InsertTable {
+        at: top(1),
+        rows: 1,
+        cols: 1,
+    });
+    let cell = BridgeBlockPath {
+        steps: vec![
+            BridgePathStep::Block { idx: 1 },
+            BridgePathStep::Cell { row: 0, col: 0 },
+            BridgePathStep::Block { idx: 0 },
+        ],
+    };
+    let at = cell_point(&s.e, &cell);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(type_text("a"));
+    let rows = |e: &Engine| match &e.undo.current().blocks[1] {
+        engine::Block::Table(t) => t.rows.len(),
+        _ => panic!("block 1 is the table"),
+    };
+    let next = Command::MoveCaret {
+        direction: MoveDirection::NextCell,
+        extend: false,
+    };
+    s.run(next.clone());
+    assert_eq!(rows(&s.e), 2, "NextCell in the last cell appended a row");
+    assert!(
+        matches!(
+            s.journal.last(),
+            Some(Command::MoveCaret {
+                direction: MoveDirection::NextCell,
+                ..
+            })
+        ),
+        "journalled as sent: {:?}",
+        s.journal.last()
+    );
+    s.run(type_text("b"));
+    s.run(Command::MoveCaret {
+        direction: MoveDirection::PrevCell,
+        extend: false,
+    });
+    assert!(matches!(
+        s.journal.last(),
+        Some(Command::MoveCaret {
+            direction: MoveDirection::PrevCell,
+            ..
+        })
+    ));
+    s.run(type_text("c"));
+    let live = s.text();
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(rows(&b), 2, "the replay appended the same row");
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert_eq!(counts(&evt), (s.journal.len() as u32, 0, 0, 0), "{evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}

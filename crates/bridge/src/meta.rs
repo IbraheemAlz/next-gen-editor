@@ -483,6 +483,8 @@ command_meta! {
     SelectAll => M::SELECT.no_reveal() ; (),
     // Issue #708 - Up / Down / PageUp / PageDown / Home / End and the
     // spatial Left / Right walk the line geometry: journalled resolved.
+    // The engine journals a cell step (NextCell / PrevCell, which may
+    // append a row, #745) as sent: it reads no layout.
     MoveCaret { .. } => M::SELECT.journal_resolved() ; (),
     BeginComposition { .. } => M::SELECT ; (),
     UpdateComposition { .. } => M::SELECT ; (text: T::Body),
