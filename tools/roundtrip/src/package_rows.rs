@@ -170,10 +170,8 @@ pub(crate) fn run_package_rows_roundtrip() -> Result<()> {
                 let name = format!("word/{}", r.target);
                 part(&name)?;
                 reached += 1;
-                if !declared
-                    .lookup(&format!("/{name}"))
-                    .is_some_and(|t| t != "application/xml")
-                {
+                let content_type = declared.lookup(&format!("/{name}"));
+                if content_type.is_none_or(|t| t == "application/xml") {
                     bail!("step 72b: {what}: {name} has no content type of its own");
                 }
             }
