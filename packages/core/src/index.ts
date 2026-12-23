@@ -145,6 +145,14 @@ export type { RecoveryNotice, RecoveryNoticeKind, RecoveryNoticeOptions } from '
 /* Issue #485 - the writer's save report (`lastSaveNotes()`), worded. */
 export { describeSaveNote, saveNoteCount, saveNoteKind, saveNotices } from './saveNotes';
 
+/* Issue #616 - the pictures a paste left behind (`lastPasteNotes()`), worded. */
+export {
+    MAX_CLIPBOARD_MEDIA_BYTES,
+    describePictureNotPasted,
+    pasteNotices,
+    pictureNotPastedCount,
+} from './pasteNotes';
+
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {
     cacheHitRatio,
@@ -174,6 +182,8 @@ export type {
     ReadWarningKind,
     SaveNote,
     SaveNoteKind,
+    PictureNotPasted,
+    PictureSkipReason,
     ProtectionMode,
     PackageLimitsOverride,
     TextAttrsPatch,

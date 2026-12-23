@@ -56,6 +56,8 @@ export type {
     ReadWarningKind,
     SaveNote,
     SaveNoteKind,
+    PictureNotPasted,
+    PictureSkipReason,
     Script,
     SelectionKind,
     SelectionModifier,
