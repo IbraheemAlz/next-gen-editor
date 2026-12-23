@@ -1163,6 +1163,12 @@ fn serialize_paragraph_body(
     } else {
         std::borrow::Cow::Owned(with_mark_revisions(&props, &para.mark_revisions))
     };
+    /* Issue #662 — an engine-made paragraph-property change is the
+    `<w:pPrChange>` (its last child). */
+    let props = match format_change::with_props_change(&props, para) {
+        Some(p) => std::borrow::Cow::Owned(p),
+        None => props,
+    };
     /* Issue #419 — not current as a whole: the source element with only
     the changed children replaced. */
     let spliced = source_ppr

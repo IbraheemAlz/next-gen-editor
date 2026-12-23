@@ -80,7 +80,7 @@ fn pure_insertion(source: &[u8], saved: &[u8]) -> bool {
 /// Every annotation `w:id` (`ins` / `del` / `rPrChange`), document order.
 fn annotation_ids(xml: &str) -> Vec<u32> {
     let mut out: Vec<(usize, u32)> = Vec::new();
-    for tag in ["<w:ins ", "<w:del ", "<w:rPrChange "] {
+    for tag in ["<w:ins ", "<w:del ", "<w:rPrChange ", "<w:pPrChange "] {
         for (pos, _) in xml.match_indices(tag) {
             let rest = &xml[pos..];
             let open = &rest[..rest.find('>').unwrap_or(rest.len())];
@@ -326,6 +326,11 @@ fn ppr_document() -> String {
 ///    saved (both paths); the table's `<w:tblPrChange>` stays verbatim.
 /// d. Reject-all: the recorded style, alignment and frame come back, no
 ///    `<w:pPrChange>` is saved; the re-read holds no paragraph change.
+/// e. Issue #662 — a paragraph command made with review mode on (centre
+///    `after`) writes that paragraph's `<w:pPrChange>` (the recorded,
+///    empty `<w:pPr/>`) as a pure insertion with a fresh package-unique
+///    id (both save paths); the reopened file lists it beside Ann's, and
+///    resolving it alone accepts (centred) or rejects (start) it.
 pub(crate) fn run_paragraph_change_roundtrip() -> Result<()> {
     let xml = ppr_document();
     let archive = read_docx(&build_styled_docx(QUOTE_STYLES_XML, &xml)).context("read fixture")?;
@@ -393,6 +398,57 @@ pub(crate) fn run_paragraph_change_roundtrip() -> Result<()> {
     }
     println!(
         "[roundtrip] step 69d OK — reject-all restores the recorded style, alignment and frame, writes no <w:pPrChange>"
+    );
+
+    let review = Some(engine::ReviewStamp {
+        author: REVIEWER,
+        date: REVIEW_DATE,
+    });
+    let centred = doc
+        .paragraph_command(at(2, 0), at(2, 0), review, |d, s, e| {
+            Some(d.set_alignment(s, e, engine::Alignment::Center))
+        })
+        .context("step 69e: the command changed nothing")?;
+    let (saved, got) = save_both("step 69e", &archive, &centred)?;
+    let recorded =
+        format!(r#"" w:author="{REVIEWER}" w:date="{REVIEW_DATE}"><w:pPr/></w:pPrChange>"#);
+    if !pure_insertion(xml.as_bytes(), got.as_bytes())
+        || !got.contains(&recorded)
+        || !got.contains(r#"<w:jc w:val="center"/>"#)
+    {
+        bail!(
+            "step 69e: tracked centring
+{got}"
+        );
+    }
+    let reread = read_docx(&saved).context("step 69e: reopen")?.document;
+    let mine = reread
+        .revision_entries()
+        .into_iter()
+        .filter(|e| e.at.slot == engine::RevisionSlot::Props)
+        .find(|e| e.revision.author == REVIEWER)
+        .context("step 69e: the reviewer's change is listed after the reopen")?;
+    let decided = |accept: bool| -> Result<Option<engine::Alignment>> {
+        let d = reread
+            .resolve_revision(&mine.at, accept)
+            .context("step 69e: resolve")?;
+        let p = d
+            .paragraph_at_path(&BlockPath::top(2))
+            .context("step 69e: the paragraph after the table")?;
+        if p.props_change().is_some()
+            || d.nth_paragraph(0)
+                .and_then(engine::Paragraph::props_change)
+                .is_none()
+        {
+            bail!("step 69e: resolving the reviewer's change touched Ann's / kept its own");
+        }
+        Ok(p.props.alignment)
+    };
+    if decided(true)? != Some(engine::Alignment::Center) || decided(false)?.is_some() {
+        bail!("step 69e: accept / reject of the reopened change");
+    }
+    println!(
+        "[roundtrip] step 69e OK — a tracked paragraph command inserts its <w:pPrChange> (fresh id); reopened, it accepts / rejects alone"
     );
     Ok(())
 }
