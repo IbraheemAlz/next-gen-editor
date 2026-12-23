@@ -3,15 +3,20 @@
  * right-clicks (or invokes the "table actions" floater) inside a
  * `<w:tbl>`.
  *
- * Driven entirely by `createEditorState().selectionKind` +
- * `selection().end.path`:
+ * Driven entirely by engine-reported state, never by re-parsing the
+ * caret path (issues #484 / #175):
  *   - SelectionKind = `{ kind: "TABLE_CELLS", table_path, from_row,
  *     from_col, to_row, to_col }` → multi-cell selection. Merge is
- *     enabled, single-cell operations target the anchor cell.
- *   - SelectionKind = `{ kind: "LINEAR" }` with a `Cell` step in the
- *     caret path → single-cell caret. Single-cell operations enabled;
- *     Merge disabled.
+ *     enabled; the row / column actions act on the rectangle's edges.
+ *   - otherwise `cellProperties().address` — the caret's cell in the
+ *     INNERMOST table (any depth) → single-cell caret. Single-cell
+ *     operations enabled; Merge disabled.
  *   - Otherwise → not inside a table; the menu is suppressed.
+ *
+ * Every column is a GRID column (what the table commands take): a merged
+ * cell is a region, so "Insert column right" goes after its LAST grid
+ * column and "Insert row below" after the last row of its vertical merge.
+ * "Split cell" is enabled only on a merged cell (issue #642).
  *
  * The component owns no pointer wiring of its own beyond a `contextmenu`
  * listener installed on a `target` ref (defaults to `document`). Hosts
@@ -26,49 +31,21 @@ import {
     Show,
     type Component,
 } from 'solid-js';
-import {
-    createEditorCommands,
-    createEditorState,
-    type BlockPath,
-    type PathStep,
-} from '@nge/core';
+import { createEditorCommands, createEditorState, type BlockPath } from '@nge/core';
 import { CellPropertiesDialog } from './CellPropertiesDialog';
 import { protectionGate } from './protectionGate';
 import './TableContextMenu.css';
 
+/** What the menu acts on: a table (at any depth) and a rectangle of its
+ *  logical GRID — the caret cell's region or the selected cells. */
 interface TableContext {
     tablePath: BlockPath;
-    row: number;
-    col: number;
-    /* When the user has selected a rectangle of cells. */
-    selection?: {
-        fromRow: number;
-        fromCol: number;
-        toRow: number;
-        toCol: number;
-    };
-}
-
-/** Walk a BlockPath looking for a TABLE_CELLS-like prefix: a Block
- *  followed by a Cell. Returns the table path (everything up to and
- *  including the table's Block step) + the cell coordinates. */
-function resolveTableContext(steps: PathStep[]): {
-    tablePath: BlockPath;
-    row: number;
-    col: number;
-} | undefined {
-    for (let i = 0; i < steps.length - 1; i++) {
-        const here = steps[i];
-        const next = steps[i + 1];
-        if (here && next && here.kind === 'BLOCK' && next.kind === 'CELL') {
-            return {
-                tablePath: { steps: steps.slice(0, i + 1) },
-                row: next.row,
-                col: next.col,
-            };
-        }
-    }
-    return undefined;
+    top: number;
+    left: number;
+    bottom: number;
+    right: number;
+    /** A multi-cell (TABLE_CELLS) selection — Merge is enabled. */
+    multi: boolean;
 }
 
 export interface TableContextMenuProps {
@@ -91,24 +68,26 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
 
     const ctx = createMemo<TableContext | undefined>(() => {
         const kind = state.selectionKind();
-        const sel = state.selection();
         if (kind?.kind === 'TABLE_CELLS') {
             return {
                 tablePath: kind.table_path,
-                row: kind.from_row,
-                col: kind.from_col,
-                selection: {
-                    fromRow: kind.from_row,
-                    fromCol: kind.from_col,
-                    toRow: kind.to_row,
-                    toCol: kind.to_col,
-                },
+                top: kind.from_row,
+                left: kind.from_col,
+                bottom: kind.to_row,
+                right: kind.to_col,
+                multi: true,
             };
         }
-        if (sel) {
-            return resolveTableContext(sel.end.path.steps);
-        }
-        return undefined;
+        const at = state.cellProperties()?.address;
+        if (!at) return undefined;
+        return {
+            tablePath: at.table_path,
+            top: at.row,
+            left: at.col,
+            bottom: at.row + Math.max(1, at.row_span) - 1,
+            right: at.col + Math.max(1, at.col_span) - 1,
+            multi: false,
+        };
     });
 
     /* Issue #449 - every table edit is refused by every protection mode
@@ -130,7 +109,14 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
 
     const close = () => setOpen(false);
     const isInTable = () => ctx() !== undefined;
-    const isMultiCell = () => ctx()?.selection !== undefined;
+    const isMultiCell = () => ctx()?.multi === true;
+    /* Issue #642 — only a merged cell (a grid region wider or taller than
+     * one position) has anything to split; the engine answers any other
+     * split as a no-op, so the item says so instead of doing nothing. */
+    const canSplit = () => {
+        const c = ctx();
+        return c !== undefined && !c.multi && (c.bottom > c.top || c.right > c.left);
+    };
 
     /* Listen for contextmenu on the target; suppress browser menu only
      * when we're actually inside a table — otherwise the user keeps the
@@ -173,55 +159,49 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
     const insertAbove = async () => {
         const c = ctx();
         if (!c) return;
-        await cmd.insertRow(c.tablePath, c.row, 'Before');
+        await cmd.insertRow(c.tablePath, c.top, 'Before');
         close();
     };
     const insertBelow = async () => {
         const c = ctx();
         if (!c) return;
-        await cmd.insertRow(c.tablePath, c.row, 'After');
+        await cmd.insertRow(c.tablePath, c.bottom, 'After');
         close();
     };
     const insertLeft = async () => {
         const c = ctx();
         if (!c) return;
-        await cmd.insertColumn(c.tablePath, c.col, 'Before');
+        await cmd.insertColumn(c.tablePath, c.left, 'Before');
         close();
     };
     const insertRight = async () => {
         const c = ctx();
         if (!c) return;
-        await cmd.insertColumn(c.tablePath, c.col, 'After');
+        await cmd.insertColumn(c.tablePath, c.right, 'After');
         close();
     };
     const deleteRowFn = async () => {
         const c = ctx();
         if (!c) return;
-        await cmd.deleteRow(c.tablePath, c.row);
+        await cmd.deleteRow(c.tablePath, c.top);
         close();
     };
     const deleteColumnFn = async () => {
         const c = ctx();
         if (!c) return;
-        await cmd.deleteColumn(c.tablePath, c.col);
+        await cmd.deleteColumn(c.tablePath, c.left);
         close();
     };
     const mergeSelected = async () => {
         const c = ctx();
-        if (!c?.selection) return;
-        await cmd.mergeCells(
-            c.tablePath,
-            c.selection.fromRow,
-            c.selection.fromCol,
-            c.selection.toRow,
-            c.selection.toCol,
-        );
+        if (!c?.multi) return;
+        await cmd.mergeCells(c.tablePath, c.top, c.left, c.bottom, c.right);
         close();
     };
     const splitCellFn = async () => {
         const c = ctx();
         if (!c) return;
-        await cmd.splitCell(c.tablePath, c.row, c.col);
+        await cmd.splitCell(c.tablePath, c.top, c.left);
         close();
     };
     const openCellProperties = () => {
@@ -314,7 +294,17 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void splitCellFn()}>
+                    <button
+                        class="nge-tcm__item"
+                        type="button"
+                        role="menuitem"
+                        disabled={!canSplit() || gate.locked()}
+                        title={
+                            gate.refusal()?.title ??
+                            (canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')
+                        }
+                        onClick={() => void splitCellFn()}
+                    >
                         Split cell
                     </button>
                 </li>
@@ -357,8 +347,8 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
             open={propsOpen()}
             onClose={() => setPropsOpen(false)}
             tablePath={propsCtx()?.tablePath}
-            row={propsCtx()?.row ?? 0}
-            col={propsCtx()?.col ?? 0}
+            row={propsCtx()?.top ?? 0}
+            col={propsCtx()?.left ?? 0}
         />
         </>
     );
