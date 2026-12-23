@@ -64,7 +64,14 @@ fn caret(e: &Engine) -> BridgeLogicalPos {
 /// Put the caret in the story of `area` over the body `"body text"`.
 fn enter_story(e: &mut Engine, area: Area) {
     match area {
-        Area::Header | Area::Footer => ok(e, Command::EnterHeaderFooter { page: 0, area }),
+        Area::Header | Area::Footer => ok(
+            e,
+            Command::EnterHeaderFooter {
+                page: 0,
+                area,
+                slot: None,
+            },
+        ),
         Area::Footnote => ok(e, Command::InsertFootnote { at: bpos_top(0, 4) }),
         Area::Endnote => ok(e, Command::InsertEndnote { at: bpos_top(0, 4) }),
         Area::TextBox => ok(
@@ -347,6 +354,7 @@ fn one_change_resolves_by_id_from_any_story() {
         Command::EnterHeaderFooter {
             page: 0,
             area: Area::Footer,
+            slot: None,
         },
     );
     type_text(&mut e, "FOOT");
@@ -420,6 +428,7 @@ fn one_change_resolves_by_id_from_any_story() {
         Command::EnterHeaderFooter {
             page: 0,
             area: Area::Header,
+            slot: None,
         },
     );
     let id = id_of(&e, &StoryRef::body());
@@ -583,6 +592,7 @@ fn tracked_changes_protection_lets_a_story_record() {
             Command::EnterHeaderFooter {
                 page: 0,
                 area: Area::Header,
+                slot: None,
             },
         );
         let evt = apply(
@@ -684,7 +694,14 @@ fn a_decision_on_section_breaks_never_switches_headers() {
         for edited in 0..4 {
             let mut e = engine_with(four_sections(&gone));
             let (page, area) = (edited as u32, Area::Header);
-            ok(&mut e, Command::EnterHeaderFooter { page, area });
+            ok(
+                &mut e,
+                Command::EnterHeaderFooter {
+                    page,
+                    area,
+                    slot: None,
+                },
+            );
             let rid = format!("h{edited}");
             let header = StoryRef::of(StoryRoot::Header(rid.clone()));
             assert_eq!(active(&e), header);

@@ -282,6 +282,7 @@ fn a_picture_in_a_header_is_marked_by_the_keys() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     track(&mut e, true);
