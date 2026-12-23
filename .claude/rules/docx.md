@@ -311,7 +311,11 @@ paths:
   `w:next` split, ModifyStyle, every minted paragraph) and the list
   commands (`StyleCascade::bind_list`: ToggleList / ChangeListLevel /
   list off are DIRECT formatting; leaving a style's list writes `numId` 0)
-  — and the callers re-stamp the markers (`with_list_markers_refreshed`).
+  — and the callers re-stamp the markers (`with_list_markers_refreshed`;
+  a structural edit that mints a paragraph the cascade made a list item —
+  a default style carrying a `<w:numPr>` — through
+  `with_minted_list_markers`: table / row / column insert, split cell,
+  typing into an empty body).
   The writer spells only the paragraph's own binding
   (`Paragraph::direct_list_binding`: an inherited list stays on
   `styles.xml`; a hand-built `list_item` with no direct record still
@@ -350,7 +354,8 @@ paths:
   empty container — comes from `DocumentTree::new_paragraph` /
   `new_paragraph_in_style` / `new_table_cell`
   (`StyleCascade::new_paragraph`: `props` = the cascade, nothing
-  direct), exactly what the reader builds for a `<w:p>` with no
+  direct; issue #630: its style's list binding too, with its marker),
+  exactly what the reader builds for a `<w:p>` with no
   `<w:pPr>`, so it lays out now as it does after save + reopen. Never
   mint an engine paragraph from `Paragraph::default()` (the bare
   `default_table_cell()` is for trees without a style table); Enter keeps

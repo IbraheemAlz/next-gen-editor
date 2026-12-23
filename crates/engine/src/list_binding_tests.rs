@@ -166,16 +166,13 @@ fn modifying_a_style_list_rebinds_its_paragraphs() {
     }
 }
 
-/// A paragraph minted in a list style takes its list through the
-/// cascade (`StyleCascade::recompute`), like the reader's.
+/// A paragraph minted in a list style (#560's
+/// `DocumentTree::new_paragraph_in_style` -> `StyleCascade::new_paragraph`)
+/// takes its list through the cascade, like the reader's.
 #[test]
 fn a_minted_paragraph_in_a_list_style_is_a_list_item() {
     let (d, num_id) = doc();
-    let mut p = Paragraph {
-        style_id: Some("ListNumber".into()),
-        ..Default::default()
-    };
-    d.style_cascade().recompute(&mut p, &d.style_defaults);
+    let p = d.new_paragraph_in_style(Some("ListNumber".into()));
     assert_eq!(p.list_item, Some(ListItem { num_id, ilvl: 0 }));
     assert_eq!(p.direct_overrides.list_item, None);
     assert_eq!(p.direct_list_binding(), None, "nothing to write");
@@ -209,4 +206,79 @@ fn direct_list_binding_is_the_own_numpr() {
         ..Default::default()
     };
     assert_eq!(none.list_binding(), None);
+}
+
+/// Every rendered paragraph's marker, in the order list numbering runs
+/// (body + cells, `visit_rendered_paragraphs`).
+fn deep_markers(d: &DocumentTree) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    let mut steps = Vec::new();
+    visit_rendered_paragraphs(d.blocks.iter(), &mut steps, 0, &mut |_, p| {
+        out.push(p.resolved_marker.clone());
+    });
+    out
+}
+
+/// Issue #630 x #560 — when the DEFAULT paragraph style binds a list,
+/// every paragraph the engine mints (a table's cells and escape
+/// paragraph, a new row / column, the cells a split restores, the first
+/// paragraph of an empty body) is a list item AND shows its marker at
+/// once, numbered in document order — as after save + reopen. It used
+/// to get `list_item` from the cascade but no marker until some later
+/// edit re-stamped the document.
+#[test]
+fn minted_paragraphs_in_a_list_default_style_get_markers_at_once() {
+    let (mut d, num_id) = doc();
+    let normal = d.styles.get_mut("Normal").expect("Normal");
+    normal.para.list_item = Some(ListItem { num_id, ilvl: 0 });
+    /* The three body paragraphs re-cascade into the default style's list
+    (what the reader builds for them). */
+    let d = d.set_paragraph_style(at(0, 0), at(2, 0), None);
+    assert_eq!(
+        markers(&d),
+        [Some("1."), Some("2."), Some("3.")].map(|m| m.map(String::from))
+    );
+
+    /* A 1x2 table after the first paragraph: two cells + no escape (a
+    paragraph follows). Numbering runs body 1, cells 2-3, body 4-5. */
+    let t = d.insert_table(BlockPath::top(1), 1, 2);
+    let numbers = |d: &DocumentTree| -> Vec<String> {
+        deep_markers(d)
+            .into_iter()
+            .map(|m| m.unwrap_or_default())
+            .collect()
+    };
+    assert_eq!(numbers(&t), ["1.", "2.", "3.", "4.", "5."]);
+    let table = BlockPath::top(1);
+    let rows = t.insert_row(table.clone(), 1);
+    assert_eq!(numbers(&rows), ["1.", "2.", "3.", "4.", "5.", "6.", "7."]);
+    let cols = rows.insert_column(table.clone(), 0);
+    assert_eq!(numbers(&cols).len(), 9);
+    assert!(
+        numbers(&cols)
+            .iter()
+            .enumerate()
+            .all(|(i, m)| *m == format!("{}.", i + 1))
+    );
+    /* Merge two cells of a row, then split them: the restored cell holds
+    a minted paragraph again, numbered in place. */
+    let merged = cols.merge_cells(table.clone(), 0, 0, 0, 1);
+    let split = merged.split_cell(table, 0, 0);
+    let n = numbers(&split);
+    assert!(
+        n.iter()
+            .enumerate()
+            .all(|(i, m)| *m == format!("{}.", i + 1)),
+        "{n:?}"
+    );
+
+    /* Typing into an empty body mints its first paragraph. */
+    let mut empty = d.clone();
+    empty.blocks = im::Vector::new();
+    let typed = empty.insert_text(LogicalPos::new(BlockPath::top(0), 0), "x");
+    assert_eq!(
+        para(&typed, 0).list_item,
+        Some(ListItem { num_id, ilvl: 0 })
+    );
+    assert_eq!(para(&typed, 0).resolved_marker.as_deref(), Some("1."));
 }

@@ -7689,13 +7689,15 @@ impl DocumentTree {
         it or typing lands in a phantom trailing paragraph. */
         let count = self.paragraph_count();
         if count == 0 && self.path_to_first_paragraph_deep().is_none() {
-            /* Issue #560 — the minted paragraph takes the cascade. */
+            /* Issue #560 — the minted paragraph takes the cascade (#630:
+            its style's list too, stamped below). */
+            let minted = self.new_paragraph();
             blocks.push_back(Block::Paragraph(Paragraph {
                 text: text.to_owned(),
                 dirty: true,
-                ..self.new_paragraph()
+                ..minted.clone()
             }));
-            return Self {
+            let out = Self {
                 blocks,
                 body_section: self.body_section.clone(),
                 headers: self.headers.clone(),
@@ -7725,6 +7727,7 @@ impl DocumentTree {
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
             };
+            return out.with_minted_list_markers(Some(&minted));
         }
         let target = if self.paragraph_at_path(&at.path).is_some() {
             at.path.clone()
@@ -8862,6 +8865,25 @@ impl DocumentTree {
     /// one [`Self::new_paragraph`].
     pub fn new_table_cell(&self) -> TableCell {
         table_cell_holding(self.new_paragraph())
+    }
+
+    /// Issue #630 — `self` after a structural edit that minted `minted`
+    /// ([`Self::new_paragraph`]): when the cascade made it a list item
+    /// (a default paragraph style carrying a `<w:numPr>`), the markers are
+    /// re-stamped so it shows its marker at once, numbered in document
+    /// order with the rest — as it will after save + reopen. A minted
+    /// paragraph in no list moves no counter: nothing to do.
+    fn with_minted_list_markers(self, minted: Option<&Paragraph>) -> Self {
+        if minted.is_some_and(|p| p.list_item.is_some()) {
+            self.with_list_markers_refreshed()
+        } else {
+            self
+        }
+    }
+
+    /// The paragraph a [`Self::new_table_cell`] holds.
+    fn minted_in_cell(cell: &TableCell) -> Option<&Paragraph> {
+        cell.blocks.first().and_then(Block::as_paragraph)
     }
 
     /// Sprint 12 (#11) — apply `style_id` to every paragraph the range
@@ -11023,7 +11045,7 @@ impl DocumentTree {
             0,
             1 + u32::from(needs_trailing),
         );
-        out
+        out.with_minted_list_markers(Some(&escape))
     }
 
     /// Issue #563 — the cell `cell` addresses (a path ending in its `Cell`
@@ -11161,6 +11183,7 @@ impl DocumentTree {
             let insert_at = at.min(t.rows.len());
             t.rows.insert(insert_at, new_row);
         })
+        .with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
     }
 
     pub fn delete_row(&self, table_path: BlockPath, row: u32) -> Self {
@@ -11259,6 +11282,7 @@ impl DocumentTree {
                 row.cells.insert(cell_at, fresh_cell.clone());
             }
         })
+        .with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
     }
 
     pub fn delete_column(&self, table_path: BlockPath, col: u32) -> Self {
@@ -11570,7 +11594,9 @@ impl DocumentTree {
                 _ => CellMove::Keep,
             });
         }
-        out
+        /* A restored continuation cell shows its (minted) placeholder
+        paragraph again: the same cascade as `fresh_cell`'s. */
+        out.with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
     }
 
     pub fn set_cell_shading(
