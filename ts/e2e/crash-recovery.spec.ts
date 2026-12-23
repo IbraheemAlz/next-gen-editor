@@ -36,9 +36,11 @@ const SEED = 'Hello world مرحبا بالعالم';
    next logged command (`Engine.debug_force_trap` → `RuntimeError` → worker
    close → respawn → `RECOVER`), then prove on the recovered engine:
      - its `SNAPSHOT` is byte-identical to the pre-trap one (document,
-       styles, stories, undo window, selection, layout config);
+       styles, stories, undo window + its carets and open typing burst,
+       selection, layout config);
      - the caret is where it was (the next insert lands after the 200 chars);
-     - undo works past the replayed tail (two undos each drop one char);
+     - undo works past the replayed tail: the next keystroke continues the
+       open typing burst (issue #774), so one Undo takes all 201 chars;
      - `__renderer` reports the recovered engine's own backend (issue #66). */
 test('document, caret and undo survive a real wasm trap; renderer reported truthfully', async ({
     page,
@@ -102,11 +104,14 @@ test('document, caret and undo survive a real wasm trap; renderer reported truth
         /* Caret restored: an insert at the LIVE caret lands after the typed run. */
         await dispatch({ type: 'INSERT_TEXT', at: undefined, text: '!' });
         const afterInsert = await documentText();
-        /* Undo depth: the insert above, then one of the pre-trap keystrokes. */
+        /* Undo history survived (issue #774): the 200 pre-trap keystrokes
+           are ONE typing burst, the snapshot carried it OPEN, so the insert
+           above continues it exactly as it would have without the trap -
+           one Undo takes the whole burst, one Redo brings it all back. */
         await dispatch({ type: 'UNDO' });
-        const afterUndo1 = await documentText();
-        await dispatch({ type: 'UNDO' });
-        const afterUndo2 = await documentText();
+        const afterUndo = await documentText();
+        await dispatch({ type: 'REDO' });
+        const afterRedo = await documentText();
 
         return {
             pingType,
@@ -120,8 +125,8 @@ test('document, caret and undo survive a real wasm trap; renderer reported truth
             windowRenderer: (window as any).__renderer,
             clientRenderer: client.renderer,
             afterInsert,
-            afterUndo1,
-            afterUndo2,
+            afterUndo,
+            afterRedo,
         };
     }, typed);
 
@@ -141,8 +146,8 @@ test('document, caret and undo survive a real wasm trap; renderer reported truth
     expect(r.postHash).toBe(r.preHash);
     /* Caret + undo. */
     expect(r.afterInsert).toBe(`${typed}!${SEED}`);
-    expect(r.afterUndo1).toBe(`${typed}${SEED}`);
-    expect(r.afterUndo2).toBe(`${typed.slice(0, -1)}${SEED}`);
+    expect(r.afterUndo).toBe(SEED);
+    expect(r.afterRedo).toBe(`${typed}!${SEED}`);
     /* Issue #66 — `__renderer` matches what the recovered engine paints with. */
     expect(['vello', 'canvas2d']).toContain(r.recoveredEvt.renderer);
     expect(r.windowRenderer).toBe(r.recoveredEvt.renderer);
