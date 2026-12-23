@@ -517,7 +517,15 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   EMPTY child adopts its source twin when the twin only adds attributes
   other than `w:val` (`schema::source_markup::adopt_source_children`) —
   `<w:u w:color>` survives a bold toggle, a changed font never inherits a
-  stale `w:asciiTheme`.
+  stale `w:asciiTheme`. Issue #668 — AND the twin READS as the
+  regenerated child (the container's own reader on one child:
+  `ct_ppr::fold_ppr_child`, `parts::table::fold_property_child`): the
+  emitters leave a default out (`w:before` / `w:after` only when non-zero,
+  an indent only when set), so a value the user CLEARED is an extra
+  attribute of the twin — refused; `w:after="0"`, `w:afterLines`, a
+  `w:themeFill` still keep their spelling. This path runs when the #419
+  splice cannot split the source (a comment / PI inside `<w:pPr>`) and in
+  every `build_minimal_docx` write.
 - **Per-child `<w:pPr>` reuse (issue #419).** A recorded pPr that is not
   current as a whole is SPLICED, not regenerated (`writer::ppr_splice`):
   the children `ppr_children` writes for the recorded state
