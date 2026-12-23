@@ -17,7 +17,8 @@ import { readZipEntry } from './helpers/docx';
  *   takes no undo step: after Ctrl+Z, Shift+Tab on a top-level item, the
  *   toolbar's "Remove list" on plain text, or a second Delete of the same
  *   comment leave the history alone (Ctrl+Y still redoes; one Ctrl+Z
- *   brings the deleted comment back).
+ *   brings the deleted comment back), and the rail ignores the second
+ *   press of a double-clicked Delete (no error toast).
  * - Issue #689 — the toolbar's Numbered list continues the list of an
  *   adjacent paragraph and otherwise starts a NEW list counting from 1
  *   (the Word for the web case: `n1`, `n2`, a plain paragraph, then `n3`
@@ -223,6 +224,14 @@ test.describe('a list or comment command that changes nothing takes no undo step
         await expect.poll(comments).toBe(1);
         const del = page.locator('.nge-cm__card').first().getByRole('button', { name: 'Delete comment' });
         await expect(del).toBeVisible();
+        /* Every error the engine answers from here on. */
+        await page.evaluate(() => {
+            const w = window as any;
+            w.__deleteErrors = [];
+            w.__engineClient.subscribe((e: any) => {
+                if (e.type === 'ERROR') w.__deleteErrors.push(e.kind ?? e.message);
+            });
+        });
         /* A double click: both presses reach the rail before the first reply. */
         await del.evaluate((b: HTMLButtonElement) => {
             b.click();
@@ -230,6 +239,12 @@ test.describe('a list or comment command that changes nothing takes no undo step
         });
         await expect.poll(comments).toBe(0);
         await settle(page);
+        /* The rail ignored the second press (its Delete was in flight): no
+           delete of a vanished id reached the engine, so no "no longer
+           exists" toast. Read once, after the round-trip behind both
+           presses — a retrying assertion would wait the 4 s toast out. */
+        expect(await page.evaluate(() => (window as any).__deleteErrors)).toEqual([]);
+        expect(await page.getByText('no longer exists').count()).toBe(0);
         await park(page, top(0), 0);
         await page.locator(INPUT).focus();
         await page.keyboard.press('Control+z');
