@@ -98,3 +98,12 @@ no font file is copied.
 
 The ten Wingdings bullets Word's gallery offers (`WINGDINGS_BULLETS`) are
 this project's own choice of a widely drawn character with the same shape.
+
+## Symbols fonts
+
+`ts/public/fonts/NotoSansSymbols2-Regular.ttf` (version 2.003, copyright 2017
+Google Inc.) and `ts/public/fonts/NotoSansSymbols-Regular.ttf` (version 2.001,
+copyright 2016 Google LLC) are unmodified files of the Noto project,
+<https://github.com/notofonts/symbols>, under the SIL Open Font License 1.1.
+The license text ships beside them:
+`ts/public/fonts/licenses/NotoSansSymbols-OFL.txt`.
