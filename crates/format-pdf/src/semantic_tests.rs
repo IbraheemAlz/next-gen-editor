@@ -81,6 +81,7 @@ pub(crate) fn para(
         tab_stops_px: &[],
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     });
     p.source_paragraph_id = id;
     p
@@ -910,6 +911,7 @@ fn highlights_and_decorations_are_artifacts() {
         tab_stops_px: &[],
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     });
     p.source_paragraph_id = 0;
     let pages = vec![page(vec![LayoutBlock::Paragraph(p)])];

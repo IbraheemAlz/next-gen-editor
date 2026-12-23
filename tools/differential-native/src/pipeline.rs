@@ -401,6 +401,7 @@ fn build_paragraph_box(
         tab_stops_px: &[],
         font_line,
         hyphenation: None,
+        breaks: Default::default(),
     };
 
     let mut pbox = layout_paragraph(cfg);

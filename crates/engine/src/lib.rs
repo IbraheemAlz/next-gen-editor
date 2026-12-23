@@ -1331,6 +1331,12 @@ pub struct DocumentSettings {
     /// yet); absent from snapshots while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #603 — `<w:compat><w:doNotExpandShiftReturn/>` (§17.15.3.4): a
+    /// justified line that Shift+Enter ends keeps its natural width. Off,
+    /// Word stretches it like a line that wrapped. Read-only ingest; absent
+    /// from snapshots while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub do_not_expand_shift_return: bool,
 }
 
 impl DocumentSettings {
@@ -1358,6 +1364,7 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            do_not_expand_shift_return: false,
         }
     }
 }

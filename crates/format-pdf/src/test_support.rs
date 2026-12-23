@@ -592,6 +592,7 @@ mod tests {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         para.source_paragraph_id = 0;
         let page = PageBox {

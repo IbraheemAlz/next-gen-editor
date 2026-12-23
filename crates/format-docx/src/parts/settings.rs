@@ -25,6 +25,8 @@ pub struct SettingsPart {
     /// Issue #354 — `<w:mirrorMargins/>`: left / right margins are
     /// inside / outside, swapped on even-numbered pages.
     pub mirror_margins: bool,
+    /// Issue #603 — `<w:doNotExpandShiftReturn/>` (a `<w:compat>` child).
+    pub do_not_expand_shift_return: bool,
     /// Issue #80 — document-level `<w:footnotePr>` (position, number
     /// format / start / restart). The `<w:footnote w:id>` separator
     /// references inside it are not modelled (the stories carry their
@@ -153,6 +155,11 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
             }
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:mirrorMargins" => {
                 out.mirror_margins = toggle_attr(e.attributes());
+            }
+            Event::Empty(e) | Event::Start(e)
+                if e.name().as_ref() == b"w:doNotExpandShiftReturn" =>
+            {
+                out.do_not_expand_shift_return = toggle_attr(e.attributes());
             }
             /* Issue #326 — the hyphenation settings. */
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:autoHyphenation" => {
@@ -293,6 +300,25 @@ mod tests {
         assert_eq!(s.clr_scheme_mapping.entries["t1"], "dark1");
         assert_eq!(s.clr_scheme_mapping.entries["hyperlink"], "hyperlink");
         assert_eq!(s.clr_scheme_mapping.entries.len(), 6);
+    }
+
+    /// Issue #603 — a `<w:compat>` child, off unless the document names it.
+    #[test]
+    fn reads_the_shift_return_compat_switch() {
+        let read = |el: &str| {
+            parse_settings_xml(
+                format!(
+                    r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:compat>{el}</w:compat></w:settings>"#
+                )
+                .as_bytes(),
+            )
+            .expect("parse")
+            .do_not_expand_shift_return
+        };
+        assert!(read("<w:doNotExpandShiftReturn/>"));
+        assert!(read(r#"<w:doNotExpandShiftReturn w:val="1"/>"#));
+        assert!(!read(r#"<w:doNotExpandShiftReturn w:val="0"/>"#));
+        assert!(!read("<w:ulTrailSpace/>"));
     }
 
     /// Issue #354 — `<w:trackRevisions/>` / `<w:mirrorMargins/>`, every

@@ -192,6 +192,7 @@ fn pass(d: &Doc, fonts: &FontStack, plan: &WrapPlan) -> Vec<PageBox> {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         };
         let cuts: &[WrapCutout] = plan.get(&(id as u32)).map_or(&[], |v| v.as_slice());
         let wrapped = layout_paragraph_wrapped(cfg, cuts);
@@ -473,6 +474,7 @@ fn empty_cutouts_are_the_unwrapped_composer_byte_for_byte() {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         };
         let a = layout_paragraph(cfg());
         let b = layout_paragraph_wrapped(cfg(), &[]).paragraph;
@@ -535,6 +537,7 @@ fn the_band_cap_reports_float_wrap_capped_and_still_paints_all_text() {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         };
         /* A square object in the middle of the column, ~7 bands tall. */
         let cuts = [WrapCutout {

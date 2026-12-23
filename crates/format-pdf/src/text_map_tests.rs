@@ -123,6 +123,7 @@ fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         para.source_paragraph_id = i as u32;
         para.origin.y = y;

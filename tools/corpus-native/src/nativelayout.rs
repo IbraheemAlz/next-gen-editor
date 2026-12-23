@@ -253,6 +253,7 @@ fn build_paragraph_box(
         tab_stops_px: &[],
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     });
     para_box.set_borders(p.props.borders.as_ref().and_then(|b| {
         layout::ParagraphBorders::around_indents(

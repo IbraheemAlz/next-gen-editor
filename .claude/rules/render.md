@@ -89,7 +89,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   segment's ink takes the whole segment (the picture overflows alone, its
   space hangs). (6) Automatic hyphenation offers the WHOLE word's points
   (#761): the word starts where its letters do — before `seg_from` when an
-  earlier line hyphenated it — and only points past `seg_from` qualify.
+  earlier line hyphenated it — and only points past `seg_from` qualify. (7)
+  Justification stretches U+0020 and nothing else (#603,
+  `break_rules::is_justify_space`, the ONE predicate for the shares of a
+  Latin and of a mixed line): a no-break, em or ideographic space keeps its
+  width, and a Latin line without a U+0020 is not stretched. A soft break
+  (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
+  spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
+  (`DocumentSettings::do_not_expand_shift_return`); what a break character
+  does to the lines around it is `ParagraphConfig::breaks`
+  (`layout::BreakRules`), built by `StyleContext::break_rules` and part of
+  the paragraph key.
 - **Paragraph direction has ONE resolution (issues #195 / #552 / #731).**
   `paragraph_base_direction(p, styles, base)`: the paragraph's own
   `props.direction` (the reader folds style chain + `<w:docDefaults>`

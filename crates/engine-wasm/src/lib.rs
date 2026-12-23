@@ -3804,6 +3804,15 @@ impl<'a> StyleContext<'a> {
         )
     }
 
+    /// Issue #603 — how this document's break characters shape the lines
+    /// around them (`<w:compat>` switches; a layout outside a document
+    /// takes Word's defaults).
+    fn break_rules(&self) -> layout::BreakRules {
+        layout::BreakRules {
+            expand_soft_break: !self.settings.is_some_and(|s| s.do_not_expand_shift_return),
+        }
+    }
+
     /// The run baseline of a `style_id` paragraph (`docDefaults → pStyle
     /// chain <w:rPr>`), before any character style. Text formatting goes
     /// through [`Self::text_style`] over it.
@@ -4629,6 +4638,7 @@ fn layout_note_paragraph_with_composition(
         tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
         font_line,
         hyphenation: None,
+        breaks: sctx.break_rules(),
     })
 }
 
@@ -5308,6 +5318,7 @@ fn lay_out_header_footer_box(
                     tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
                     font_line,
                     hyphenation: None,
+                    breaks: sctx.break_rules(),
                 });
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
@@ -7192,6 +7203,7 @@ fn with_paragraph_config<R>(
         tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
+        breaks: sctx.break_rules(),
     };
     lay_out(para_cfg)
 }
@@ -14009,6 +14021,7 @@ impl Engine {
                                     tab_stops_px: &tab_stops_px,
                                     font_line,
                                     hyphenation: None,
+                                    breaks: sctx.break_rules(),
                                 },
                                 cuts,
                             )
@@ -26198,6 +26211,7 @@ mod tests {
                 tab_stops_px: &[],
                 font_line: None,
                 hyphenation: None,
+                breaks: Default::default(),
             })
             .size
             .height
@@ -26264,6 +26278,7 @@ mod tests {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
@@ -26310,6 +26325,7 @@ mod tests {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
@@ -26358,6 +26374,7 @@ mod tests {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
         let trailing_edge = marker.origin.x + marker.width;
@@ -26441,6 +26458,7 @@ mod tests {
                 tab_stops_px: &[],
                 font_line: None,
                 hyphenation: None,
+                breaks: Default::default(),
             });
             let marker = para.marker.as_ref().expect("marker box");
             assert!(
@@ -26504,6 +26522,7 @@ mod tests {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert_eq!(
@@ -35891,6 +35910,10 @@ mod settings_toggle_tests;
 /// layout time (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod typed_direction_tests;
+/// Issue #603 — layout facts measured in Word's page rendering, end to end
+/// from a `.docx`.
+#[cfg(test)]
+mod word_layout_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]

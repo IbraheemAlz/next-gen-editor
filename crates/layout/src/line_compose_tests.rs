@@ -86,6 +86,7 @@ fn lay(
         px_size_for_marker: PX,
         tab_stops_px: &[],
         hyphenation: None,
+        breaks: Default::default(),
         font_line: None,
     })
 }

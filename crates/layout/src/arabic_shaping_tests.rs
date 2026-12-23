@@ -111,6 +111,7 @@ fn config<'a>(
         tab_stops_px: &[],
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     }
 }
 
@@ -120,7 +121,7 @@ fn justified(fonts: &FontStack, text: &str, extra: f32) -> LineBox {
     let cfg = config(fonts, text, &spans, Alignment::Justify, 10_000.0);
     let mut line = build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len());
     let target = line.width + extra;
-    justify_line(&mut line, target, text, fonts);
+    justify_line(&mut line, target, text, Some(fonts));
     line
 }
 

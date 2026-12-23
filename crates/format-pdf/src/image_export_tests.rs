@@ -149,6 +149,7 @@ fn image_page(stack: &FontStack) -> PageBox {
         tab_stops_px: &[],
         font_line: None,
         hyphenation: None,
+        breaks: Default::default(),
     });
     para.source_paragraph_id = 0;
     PageBox {
@@ -616,6 +617,7 @@ fn image_free_documents_are_byte_identical() {
             tab_stops_px: &[],
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         p.blocks = vec![LayoutBlock::Paragraph(para)];
         p
