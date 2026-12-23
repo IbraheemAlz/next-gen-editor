@@ -25,6 +25,8 @@ export type RecoveryNoticeKind =
     | 'journal-gap'
     /* Issue #503 - restore / replay held to Word's size and point limits. */
     | 'commands-refused'
+    /* Issue #708 - replayed edits that needed the page layout. */
+    | 'layout-dependent'
     | 'bounds-repaired'
     | 'previous-session'
     /* Issue #646 - the previous unsaved session was reopened in place. */
@@ -139,6 +141,21 @@ export function recoveryNotices(
                 `${n === 1 ? 'was' : 'were'} skipped while recovering, so the recovered ` +
                 'document does not include them.',
             action: 'Review the document and redo any edit you expected to see.',
+        });
+    }
+    if (report.layoutDependentCommands !== undefined && report.layoutDependentCommands > 0) {
+        const n = report.layoutDependentCommands;
+        notices.push({
+            kind: 'layout-dependent',
+            title: 'Some edits may have been restored differently',
+            detail:
+                `${n} logged ${n === 1 ? 'edit depends' : 'edits depend'} on the page layout ` +
+                '(a click position, page numbers, a table of contents), which recovery ' +
+                'cannot rebuild, so the recovered document may differ where ' +
+                `${n === 1 ? 'it' : 'they'} applied.`,
+            action:
+                'Review the document around your latest edits and update fields (F9) ' +
+                'before saving.',
         });
     }
     if (report.boundsRepaired !== undefined && report.boundsRepaired > 0) {

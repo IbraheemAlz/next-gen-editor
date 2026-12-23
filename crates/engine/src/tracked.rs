@@ -231,6 +231,9 @@ impl DocumentTree {
             .map(|b| stamp_inserted(b, author, date))
             .collect();
         let target = self.rich_paste_target(&at);
+        let above = target
+            .as_ref()
+            .is_some_and(|(t, at)| self.paste_goes_above(t, *at, blocks_in));
         let (mut out, caret) = self.insert_rich_blocks(at, &stamped);
         let Some((PathStep::Block(idx), container)) =
             target.as_ref().and_then(|(t, _)| t.steps.split_last())
@@ -240,14 +243,16 @@ impl DocumentTree {
         /* The created marks, by their block index in the container (the
         layout `insert_rich_blocks` builds): the head at `idx`, the
         opening table (when the paste opens with one) after it, then the
-        middle blocks; the last pasted block ends at the original mark. */
+        middle blocks; the last pasted block ends at the original mark.
+        Issue #617 — a table that goes above the target takes the head's
+        place, so there is no head and no mark of one. */
         let n = blocks_in.len();
         let opens_with_paragraph = matches!(blocks_in.first(), Some(Block::Paragraph(_)));
         let mut created = Vec::new();
-        if n >= 2 || !opens_with_paragraph {
+        if !above && (n >= 2 || !opens_with_paragraph) {
             created.push(*idx);
         }
-        let first_middle = idx + 1 + u32::from(!opens_with_paragraph);
+        let first_middle = idx + 1 + u32::from(!opens_with_paragraph && !above);
         let middles = blocks_in.get(1..n.saturating_sub(1)).unwrap_or(&[]);
         created.extend(
             (first_middle..)
