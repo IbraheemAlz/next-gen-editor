@@ -91,9 +91,43 @@ pub const LIST_STYLE_BODY: &str = concat!(
 /// The package: [`LIST_STYLE_BODY`] under an A4 section, with
 /// [`LIST_STYLE_STYLES_XML`] and [`LIST_STYLE_NUMBERING_XML`].
 pub fn list_style_numbering_docx() -> Vec<u8> {
+    list_package(LIST_STYLE_BODY, LIST_STYLE_STYLES_XML)
+}
+
+/// Issue #651 — the body of [`list_level_docx`]: `ListBullet`, `ListBullet`
+/// moved to level 1 by a `<w:numPr>` that holds only `<w:ilvl>`, the same
+/// level through a style that holds only it (`ListBullet2`, based on
+/// `ListBullet`), that style moved back to level 0, and a level with no list
+/// anywhere below it.
+pub const LIST_LEVEL_BODY: &str = concat!(
+    "<w:p><w:pPr><w:pStyle w:val=\"ListBullet\"/></w:pPr><w:r><w:t xml:space=\"preserve\">Top</w:t></w:r></w:p>",
+    "<w:p><w:pPr><w:pStyle w:val=\"ListBullet\"/><w:numPr><w:ilvl w:val=\"1\"/></w:numPr></w:pPr>",
+    "<w:r><w:t xml:space=\"preserve\">Level by the paragraph</w:t></w:r></w:p>",
+    "<w:p><w:pPr><w:pStyle w:val=\"ListBullet2\"/></w:pPr><w:r><w:t xml:space=\"preserve\">Level by the style</w:t></w:r></w:p>",
+    "<w:p><w:pPr><w:pStyle w:val=\"ListBullet2\"/><w:numPr><w:ilvl w:val=\"0\"/></w:numPr></w:pPr>",
+    "<w:r><w:t xml:space=\"preserve\">Back to the top</w:t></w:r></w:p>",
+    "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t xml:space=\"preserve\">No list</w:t></w:r></w:p>",
+);
+
+/// The style [`list_level_docx`] adds to [`LIST_STYLE_STYLES_XML`].
+pub const LIST_LEVEL_STYLE: &str = concat!(
+    "<w:style w:type=\"paragraph\" w:styleId=\"ListBullet2\"><w:name w:val=\"List Bullet 2\"/>",
+    "<w:basedOn w:val=\"ListBullet\"/><w:uiPriority w:val=\"99\"/>",
+    "<w:pPr><w:numPr><w:ilvl w:val=\"1\"/></w:numPr></w:pPr></w:style>",
+);
+
+/// Issue #651 — [`LIST_LEVEL_BODY`] over the lists of
+/// [`list_style_numbering_docx`]: `<w:numPr>`s that spell a level alone.
+pub fn list_level_docx() -> Vec<u8> {
+    let styles =
+        LIST_STYLE_STYLES_XML.replacen("</w:styles>", &format!("{LIST_LEVEL_STYLE}</w:styles>"), 1);
+    list_package(LIST_LEVEL_BODY, &styles)
+}
+
+fn list_package(body: &str, styles: &str) -> Vec<u8> {
     let document = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n\
-         <w:document xmlns:w=\"{W_NS}\"><w:body>{LIST_STYLE_BODY}\
+         <w:document xmlns:w=\"{W_NS}\"><w:body>{body}\
          <w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
          <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
          w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
@@ -128,7 +162,7 @@ pub fn list_style_numbering_docx() -> Vec<u8> {
         ("_rels/.rels", dot_rels.as_bytes()),
         ("word/document.xml", document.as_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
-        ("word/styles.xml", LIST_STYLE_STYLES_XML.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
         ("word/numbering.xml", LIST_STYLE_NUMBERING_XML.as_bytes()),
     ])
 }

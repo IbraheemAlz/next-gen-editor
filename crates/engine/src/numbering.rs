@@ -683,7 +683,7 @@ pub fn compute_markers(
                 return (None, None);
             };
             if let Some(&max) = max_seen_ilvl.get(&num_id) {
-                for deeper in (ilvl + 1)..=max {
+                for deeper in ilvl.saturating_add(1)..=max {
                     counters.remove(&(num_id, deeper));
                 }
             }
