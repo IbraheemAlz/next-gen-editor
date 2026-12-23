@@ -354,18 +354,17 @@ fn every_story_is_edited_and_only_what_matched() {
                 )
                 .collect(),
         };
-        let body = |with: &str| match review {
+        let new = |with: &str| match review {
             Some(_) => format!("[+horse][-cat] {with}"),
             None => format!("horse {with}"),
         };
-        assert_eq!(marked(&text(in_cell(&[0]))), body("a"));
-        assert_eq!(marked(&text(in_cell(&[1, 0]))), body("b"));
+        assert_eq!(marked(&text(in_cell(&[0]))), new("a"));
+        assert_eq!(marked(&text(in_cell(&[1, 0]))), new("b"));
         assert_eq!(
             marked(&text(BlockPath::top(2))).replace('\u{FFFC}', "¤"),
-            format!("{}¤ and {}", body("c"), body("e"))
+            format!("{}¤ and {}", new("c"), new("e"))
         );
-        /* The box's anchor moved with the text before it, and its story
-        records no tracked change. */
+        /* The box's anchor moved with the text before it. */
         let host = text(BlockPath::top(2));
         let boxed = host
             .inline_objects
@@ -377,12 +376,12 @@ fn every_story_is_edited_and_only_what_matched() {
             .expect("the box");
         assert_eq!(&host.text[boxed.0 as usize..][..3], "\u{FFFC}");
         let first_of = |blocks: &[Block]| marked(blocks[0].as_paragraph().expect("a paragraph"));
-        assert_eq!(first_of(&boxed.1.body), "horse d");
+        assert_eq!(first_of(&boxed.1.body), new("d"));
         assert!(boxed.1.dirty);
-        assert_eq!(first_of(&out.headers["h1"]), "horse header");
+        assert_eq!(first_of(&out.headers["h1"]), new("header"));
         assert_eq!(
             first_of(&out.footnote_stories[&(id as i32)].body),
-            "horse note"
+            new("note")
         );
         assert!(out.footnote_stories[&(id as i32)].dirty);
         assert!(out.hf_dirty.headers.contains("h1"));

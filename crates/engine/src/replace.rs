@@ -9,19 +9,16 @@
 //! link whose whole text is replaced stays a link.
 //!
 //! With review mode on, the old text is marked deleted and the new text
-//! inserted before it, the marks typing over a selection leaves. A header,
-//! a footer, a note and a text box record no tracked changes (#368), as
-//! when they are typed in.
+//! inserted before it, in every story: the marks typing over a selection
+//! leaves.
 
 use std::collections::BTreeMap;
 
-use crate::find::{FindResults, FindRoot};
+use crate::find::FindResults;
 use crate::protection::FORM_TEXT_PLACEHOLDER;
 use crate::text_input::LINE_BREAK;
 use crate::text_remap::TextEdit;
-use crate::{
-    Block, BlockPath, DocumentTree, NoteKind, Paragraph, ReviewStamp, SourceMarkup, tracked,
-};
+use crate::{BlockPath, DocumentTree, Paragraph, ReviewStamp, SourceMarkup, tracked};
 
 /// A match of a [`FindResults`] and the text that takes its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,8 +62,11 @@ impl DocumentTree {
         its story first, the host after it. */
         let mut order: Vec<u32> = stories.keys().copied().collect();
         order.sort_by_key(|s| {
-            let hops = results.stories.get(*s as usize).map_or(0, |s| s.hops.len());
-            (std::cmp::Reverse(hops), *s)
+            let depth = results
+                .stories
+                .get(*s as usize)
+                .map_or(0, |s| s.boxes.len());
+            (std::cmp::Reverse(depth), *s)
         });
         let mut doc = self.clone();
         for s in order {
@@ -81,35 +81,13 @@ impl DocumentTree {
                     targets.push((p.path.clone(), edits));
                 }
             }
-            let review = review.filter(|_| story.is_body());
-            let edit = |tree: &DocumentTree| tree.with_edited_paragraphs(&targets, review);
-            let part = |blocks: &[Block]| {
-                DocumentTree::from_blocks(blocks.to_vec())
-                    .with_text_box_story_edit(&story.hops, edit)
-                    .map(|t| t.blocks.into_iter().collect::<Vec<Block>>())
-            };
-            let edited = match &story.root {
-                FindRoot::Body => doc.with_text_box_story_edit(&story.hops, edit),
-                FindRoot::Header(rid) => doc
-                    .headers
-                    .get(rid)
-                    .and_then(|b| part(b))
-                    .map(|b| doc.with_updated_header_part(rid, b)),
-                FindRoot::Footer(rid) => doc
-                    .footers
-                    .get(rid)
-                    .and_then(|b| part(b))
-                    .map(|b| doc.with_updated_footer_part(rid, b)),
-                FindRoot::Footnote(id) => doc
-                    .footnote_stories
-                    .get(id)
-                    .and_then(|n| part(&n.body))
-                    .map(|b| doc.with_updated_note_story(NoteKind::Footnote, *id, b)),
-                FindRoot::Endnote(id) => doc
-                    .endnote_stories
-                    .get(id)
-                    .and_then(|n| part(&n.body))
-                    .map(|b| doc.with_updated_note_story(NoteKind::Endnote, *id, b)),
+            let edited = if story.is_body() {
+                Some(doc.with_edited_paragraphs(&targets, review))
+            } else {
+                doc.story_tree(story).and_then(|tree| {
+                    let blocks = tree.with_edited_paragraphs(&targets, review).blocks;
+                    doc.with_story_blocks(story, blocks.into_iter().collect())
+                })
             };
             if let Some(next) = edited {
                 doc = next;
@@ -232,7 +210,14 @@ impl Paragraph {
         }
         let before = self.revisions.clone();
         let edit = self.insert_inheriting(start, text);
-        self.record_insertion(&before, edit.at, edit.inserted, review.author, review.date);
+        tracked::record_insertion(
+            self,
+            &before,
+            edit.at,
+            edit.inserted,
+            review.author,
+            review.date,
+        );
         *self = self.set_style(edit.at, edit.at + edit.inserted, style);
         /* Typing in front of a link stays outside it; text replacing the
         link's first character does not. */

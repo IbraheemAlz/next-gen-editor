@@ -2,9 +2,8 @@
 
 use super::*;
 use crate::fields::FieldEnv;
-use crate::find::{
-    FindPosition, FindQuery, FindResults, FindRoot, FindStory, FindView, find_seed, found_context,
-};
+use crate::find::{FindPosition, FindQuery, FindResults, FindView, find_seed, found_context};
+use crate::{StoryRef, StoryRoot};
 
 fn para(text: &str) -> Paragraph {
     Paragraph {
@@ -478,18 +477,7 @@ fn texts(doc: &DocumentTree, r: &FindResults) -> Vec<String> {
     (0..r.matches.len())
         .map(|i| {
             let (story, path, m) = r.place(i).expect("a match has a place");
-            let root = match &story.root {
-                FindRoot::Body => doc.clone(),
-                FindRoot::Header(rid) => DocumentTree::from_blocks(doc.headers[rid].clone()),
-                FindRoot::Footer(rid) => DocumentTree::from_blocks(doc.footers[rid].clone()),
-                FindRoot::Footnote(id) => {
-                    DocumentTree::from_blocks(doc.footnote_stories[id].body.clone())
-                }
-                FindRoot::Endnote(id) => {
-                    DocumentTree::from_blocks(doc.endnote_stories[id].body.clone())
-                }
-            };
-            let tree = root.text_box_story_tree(&story.hops).expect("the box");
+            let tree = doc.story_tree(story).expect("the story");
             let p = tree.paragraph_at_path(path).expect("the paragraph");
             p.text[m.start as usize..].replace('\u{FFFC}', "")
         })
@@ -532,7 +520,7 @@ fn two_boxes_of_one_paragraph_are_searched_where_they_stand() {
     let doc = boxed(&boxed(&doc, 12, "cat last"), 5, "cat middle");
     let r = find(&doc, &q("cat"));
     let stories: Vec<usize> = (0..r.matches.len())
-        .map(|i| r.place(i).expect("a place").0.hops.len())
+        .map(|i| r.place(i).expect("a place").0.boxes.len())
         .collect();
     assert_eq!(stories, [0, 1, 0, 1]);
     assert_eq!(texts(&doc, &r)[1], "cat middle");
@@ -596,7 +584,7 @@ fn a_header_shared_by_two_sections_is_searched_once() {
     assert_eq!(find(&doc, &q("cat")).matches.len(), 1);
 }
 
-fn at(story: FindStory, path: BlockPath, offset: u32) -> FindPosition {
+fn at(story: StoryRef, path: BlockPath, offset: u32) -> FindPosition {
     FindPosition {
         story,
         path,
@@ -609,11 +597,11 @@ fn the_first_match_from_a_position_counts_the_whole_document() {
     let doc = everywhere();
     let r = find(&doc, &q("cat"));
     let all = texts(&doc, &r);
-    let from = |story: FindStory, path: BlockPath, offset: u32| {
+    let from = |story: StoryRef, path: BlockPath, offset: u32| {
         all.get(r.first_from(&at(story, path, offset)))
             .map_or("none", String::as_str)
     };
-    let body = || FindStory::of(FindRoot::Body);
+    let body = StoryRef::body;
     assert_eq!(from(body(), BlockPath::top(0), 0), "cat one");
     assert_eq!(from(body(), BlockPath::top(0), 1), "cat two");
     assert_eq!(
@@ -623,17 +611,17 @@ fn the_first_match_from_a_position_counts_the_whole_document() {
     );
     assert_eq!(from(body(), BlockPath::top(2), 13), "cat seven");
     assert_eq!(from(body(), BlockPath::top(3), 5), "cat header");
-    let in_box = FindStory {
-        root: FindRoot::Body,
-        hops: vec![(BlockPath::top(2), 10)],
+    let in_box = StoryRef {
+        root: StoryRoot::Body,
+        boxes: vec![(BlockPath::top(2), 10)],
     };
     assert_eq!(from(in_box.clone(), BlockPath::top(0), 0), "cat six");
     assert_eq!(from(in_box, BlockPath::top(0), 1), "cat seven");
     let endnotes = r.roots.last().cloned().expect("the endnote");
-    assert_eq!(from(FindStory::of(endnotes), BlockPath::top(0), 1), "none");
+    assert_eq!(from(StoryRef::of(endnotes), BlockPath::top(0), 1), "none");
     assert_eq!(
         from(
-            FindStory::of(FindRoot::Header("h2".into())),
+            StoryRef::of(StoryRoot::Header("h2".into())),
             BlockPath::top(0),
             0
         ),

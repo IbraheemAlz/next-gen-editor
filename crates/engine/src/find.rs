@@ -51,6 +51,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use text_pipeline::normalize::{
     canonical_decomposition, combining_class, compatibility_decomposition,
@@ -59,10 +60,9 @@ use unicode_segmentation::GraphemeCursor;
 
 use crate::fields::{FieldEnv, TypedField};
 use crate::nesting::MAX_TEXT_BOX_NESTING;
+use crate::stories::{StoryRef, StoryRoot};
 use crate::words::{WordClass, word_units};
-use crate::{
-    Block, BlockPath, DocumentTree, InlineKind, NoteAnchor, NoteKind, Paragraph, PathStep,
-};
+use crate::{Block, BlockPath, DocumentTree, InlineKind, NoteKind, Paragraph, PathStep};
 
 /// What to look for, and how strictly (module docs).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -88,41 +88,6 @@ pub struct FindView {
     pub env: FieldEnv,
 }
 
-/// The story of the document a match lies in, down to the text box.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FindStory {
-    pub root: FindRoot,
-    /// The text boxes entered from the root: `(host paragraph, anchor
-    /// byte)`, each rooted in the story before it. Empty outside a box.
-    pub hops: Vec<(BlockPath, u32)>,
-}
-
-impl FindStory {
-    /// The story of `root` itself, in no text box.
-    pub fn of(root: FindRoot) -> Self {
-        Self {
-            root,
-            hops: Vec::new(),
-        }
-    }
-
-    /// The body, in no text box.
-    pub fn is_body(&self) -> bool {
-        self.root == FindRoot::Body && self.hops.is_empty()
-    }
-}
-
-/// A story with blocks of its own.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum FindRoot {
-    Body,
-    /// A header part, by its relationship id.
-    Header(String),
-    Footer(String),
-    Footnote(i32),
-    Endnote(i32),
-}
-
 /// A paragraph holding at least one match.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundParagraph {
@@ -144,7 +109,7 @@ pub struct FoundMatch {
 /// A place in the document, whatever story it is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindPosition {
-    pub story: FindStory,
+    pub story: StoryRef,
     pub path: BlockPath,
     pub offset: u32,
 }
@@ -156,17 +121,17 @@ pub struct FindPosition {
 /// not searched.
 #[derive(Clone, Debug, Default)]
 pub struct FindResults {
-    /// The stories searched, in search order.
-    pub roots: Vec<FindRoot>,
-    /// The stories holding a match (or a text box holding one).
-    pub stories: Vec<FindStory>,
+    /// The parts searched, in search order.
+    pub roots: Vec<StoryRoot>,
+    /// The stories holding a match.
+    pub stories: Vec<StoryRef>,
     pub paragraphs: Vec<FoundParagraph>,
     pub matches: Vec<FoundMatch>,
 }
 
 impl FindResults {
     /// The paragraph match `index` lies in, with its story.
-    pub fn place(&self, index: usize) -> Option<(&FindStory, &BlockPath, FoundMatch)> {
+    pub fn place(&self, index: usize) -> Option<(&StoryRef, &BlockPath, FoundMatch)> {
         let m = *self.matches.get(index)?;
         let p = self.paragraphs.get(m.paragraph as usize)?;
         Some((self.stories.get(p.story as usize)?, &p.path, m))
@@ -182,9 +147,9 @@ impl FindResults {
             self.root_order(&story.root)
                 .cmp(&root)
                 .then_with(|| {
-                    cmp_hops(
-                        (&story.hops, &p.path, m.start),
-                        (&pos.story.hops, &pos.path, pos.offset),
+                    cmp_places(
+                        (&story.boxes, &p.path, m.start),
+                        (&pos.story.boxes, &pos.path, pos.offset),
                     )
                 })
                 .is_lt()
@@ -195,7 +160,7 @@ impl FindResults {
     /// of `story`.
     pub fn index_of(
         &self,
-        story: &FindStory,
+        story: &StoryRef,
         path: &BlockPath,
         start: u32,
         end: u32,
@@ -211,7 +176,7 @@ impl FindResults {
 
     /// Where `root` comes in the search; past every searched one for a
     /// story no page shows.
-    fn root_order(&self, root: &FindRoot) -> usize {
+    fn root_order(&self, root: &StoryRoot) -> usize {
         self.roots
             .iter()
             .position(|r| r == root)
@@ -219,14 +184,14 @@ impl FindResults {
     }
 }
 
-/// Order two places of one root: the text boxes entered from the outside
+/// Order two places of one part: the text boxes entered from the outside
 /// in, each at its anchor, then the paragraph and the offset.
-fn cmp_hops(
+fn cmp_places(
     a: (&[(BlockPath, u32)], &BlockPath, u32),
     b: (&[(BlockPath, u32)], &BlockPath, u32),
 ) -> Ordering {
-    let steps = |(hops, path, at): (&'_ [(BlockPath, u32)], &'_ BlockPath, u32)| {
-        let mut v: Vec<(BlockPath, u32)> = hops.to_vec();
+    let steps = |(boxes, path, at): (&'_ [(BlockPath, u32)], &'_ BlockPath, u32)| {
+        let mut v: Vec<(BlockPath, u32)> = boxes.to_vec();
         v.push((path.clone(), at));
         v
     };
@@ -246,8 +211,9 @@ impl DocumentTree {
     /// Every match of `query` (module docs). Empty for a query with
     /// nothing to look for (no text, or only characters that never count).
     pub fn find_all(&self, query: &FindQuery, view: &FindView) -> FindResults {
+        let stories = self.searched_stories();
         let mut results = FindResults {
-            roots: self.find_roots(),
+            roots: stories.iter().map(|(at, _)| at.root.clone()).collect(),
             ..FindResults::default()
         };
         let Some(matcher) = Matcher::new(query) else {
@@ -258,58 +224,37 @@ impl DocumentTree {
             view,
             results: &mut results,
         };
-        let roots = search.results.roots.clone();
-        for root in roots {
-            let story = FindStory::of(root);
-            match &story.root {
-                FindRoot::Body => search.story(&story, &mut self.blocks.iter()),
-                FindRoot::Header(rid) => {
-                    search.story(&story, &mut self.headers.get(rid).into_iter().flatten());
-                }
-                FindRoot::Footer(rid) => {
-                    search.story(&story, &mut self.footers.get(rid).into_iter().flatten());
-                }
-                FindRoot::Footnote(id) => {
-                    let note = self.footnote_stories.get(id);
-                    search.story(&story, &mut note.into_iter().flat_map(|n| &n.body));
-                }
-                FindRoot::Endnote(id) => {
-                    let note = self.endnote_stories.get(id);
-                    search.story(&story, &mut note.into_iter().flat_map(|n| &n.body));
-                }
-            }
+        for (at, blocks) in &stories {
+            search.story(at, &mut blocks.iter().copied());
         }
         results
     }
 
-    /// The stories a search reads, in search order ([`FindResults`]).
-    fn find_roots(&self) -> Vec<FindRoot> {
-        let mut roots = vec![FindRoot::Body];
-        let parts = self.painted_hf_parts();
-        for header in [true, false] {
-            roots.extend(parts.iter().filter(|p| p.header == header).map(|p| {
-                if header {
-                    FindRoot::Header(p.rid.to_string())
-                } else {
-                    FindRoot::Footer(p.rid.to_string())
+    /// The stories a page shows, in search order ([`FindResults`]). The text
+    /// boxes are left out: each is searched from inside the paragraph it is
+    /// anchored in.
+    fn searched_stories(&self) -> Vec<(StoryRef, Vec<&Block>)> {
+        let parts: HashSet<(bool, &str)> = self
+            .painted_hf_parts()
+            .into_iter()
+            .map(|p| (p.header, p.rid))
+            .collect();
+        let notes: HashSet<(NoteKind, i32)> = self
+            .note_references()
+            .into_iter()
+            .filter_map(|r| Some((r.anchor.kind, i32::try_from(r.anchor.id).ok()?)))
+            .collect();
+        let mut stories = self.stories();
+        stories.retain(|(at, _)| {
+            at.boxes.is_empty()
+                && match &at.root {
+                    StoryRoot::Body => true,
+                    StoryRoot::Header(rid) => parts.contains(&(true, rid.as_str())),
+                    StoryRoot::Footer(rid) => parts.contains(&(false, rid.as_str())),
+                    StoryRoot::Note(kind, id) => notes.contains(&(*kind, *id)),
                 }
-            }));
-        }
-        let notes = self.note_references();
-        for kind in [NoteKind::Footnote, NoteKind::Endnote] {
-            for r in notes.iter().filter(|r| r.anchor.kind == kind) {
-                let NoteAnchor { id, .. } = r.anchor;
-                let Ok(id) = i32::try_from(id) else { continue };
-                let root = match kind {
-                    NoteKind::Footnote => FindRoot::Footnote(id),
-                    NoteKind::Endnote => FindRoot::Endnote(id),
-                };
-                if !roots.contains(&root) {
-                    roots.push(root);
-                }
-            }
-        }
-        roots
+        });
+        stories
     }
 }
 
@@ -322,7 +267,7 @@ struct Search<'a> {
 impl Search<'_> {
     /// Search the blocks of one story (`dyn`: a text box's story is searched
     /// from inside the walk of its host's).
-    fn story(&mut self, story: &FindStory, blocks: &mut dyn Iterator<Item = &Block>) {
+    fn story(&mut self, story: &StoryRef, blocks: &mut dyn Iterator<Item = &Block>) {
         let mut steps: Vec<PathStep> = Vec::new();
         let mut index = None;
         crate::visit_rendered_paragraphs(blocks, &mut steps, 0, &mut |path, p| {
@@ -334,14 +279,14 @@ impl Search<'_> {
     /// matches come where its anchor stands in the text.
     fn paragraph(
         &mut self,
-        story: &FindStory,
+        story: &StoryRef,
         index: &mut Option<u32>,
         path: &[PathStep],
         p: &Paragraph,
     ) {
         let found = self.matcher.search_paragraph(p, self.view);
         let mut boxes: Vec<(u32, &[Block])> = Vec::new();
-        if story.hops.len() < MAX_TEXT_BOX_NESTING as usize {
+        if story.boxes.len() < MAX_TEXT_BOX_NESTING as usize {
             for io in &p.inline_objects {
                 if let InlineKind::TextBox { story, .. } = &io.kind {
                     boxes.push((io.at, &story.body));
@@ -363,7 +308,7 @@ impl Search<'_> {
             self.record(story, index, &path, &mut slot, head);
             rest = tail;
             let mut inner = story.clone();
-            inner.hops.push((path.clone(), at));
+            inner.boxes.push((path.clone(), at));
             self.story(&inner, &mut body.iter());
         }
         self.record(story, index, &path, &mut slot, rest);
@@ -373,7 +318,7 @@ impl Search<'_> {
     /// the paragraph's rows with their first match.
     fn record(
         &mut self,
-        story: &FindStory,
+        story: &StoryRef,
         index: &mut Option<u32>,
         path: &BlockPath,
         slot: &mut Option<u32>,
