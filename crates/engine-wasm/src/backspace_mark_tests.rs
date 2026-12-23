@@ -59,7 +59,8 @@ fn here(e: &Engine) -> String {
 }
 
 /// Type `KATABA` at the caret, then: Backspace takes the fatha, then the
-/// bare beh; the caret stays at the end; two undo steps bring both back.
+/// bare beh; the caret stays at the end; one Undo brings both back (a
+/// Backspace burst is one step, #774).
 /// (A note's paragraph starts with its reference mark and a space.)
 fn takes_the_mark_then_the_letter(e: &mut Engine, door: &str) {
     let lead = here(e);
@@ -73,7 +74,6 @@ fn takes_the_mark_then_the_letter(e: &mut Engine, door: &str) {
     backspace(e);
     assert_eq!(here(e), format!("{lead}كَتَ"), "{door}: then the bare letter");
     assert_eq!(caret(e).offset, at + 8, "{door}");
-    ok(e, Command::Undo);
     ok(e, Command::Undo);
     assert_eq!(here(e), format!("{lead}{KATABA}"), "{door}: undone");
 }

@@ -685,7 +685,11 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
 /// Issue #81 — carry a top-level body position across a TOC
 /// regeneration (`old` → `new` differ only inside TOC regions, region
 /// for region): positions after a region shift by its size change, a
-/// position inside a region lands on the region's first paragraph.
+/// position inside a region's result lands on the region's first
+/// paragraph. Issue #696 — a position in a kept Tail paragraph's content
+/// (after the field `end`, [`engine::toc::TocRegion::tail_kept`]) stays
+/// on that content, which regeneration keeps as the region's last
+/// paragraph.
 fn shift_pos_across_tocs(
     old: &DocumentTree,
     new: &DocumentTree,
@@ -702,6 +706,13 @@ fn shift_pos_across_tocs(
     for (o, n) in ro.iter().zip(&rn) {
         if b > o.last {
             delta += (n.last - n.first) as i64 - (o.last - o.first) as i64;
+        } else if b == o.last && o.tail_kept && n.tail_kept && pos.offset >= o.tail_end {
+            let mut steps = pos.path.steps.clone();
+            steps[0] = bridge::PathStep::Block { idx: n.last };
+            return BridgeLogicalPos {
+                path: BridgeBlockPath { steps },
+                offset: pos.offset - o.tail_end + n.tail_end,
+            };
         } else if b >= o.first {
             return BridgeLogicalPos {
                 path: BridgeBlockPath::top((n.first as i64 + delta).max(0) as u32),
@@ -1369,9 +1380,10 @@ pub struct Engine {
     /// engine core never reads a wall clock.
     render_date: Option<(i32, u32, u32)>,
     /// Issue #77 — the shell-injected `(hour 0–23, minute)` TIME fields
-    /// resolve against (the optional clock half of `SetRenderDate`).
-    /// `None` keeps cached TIME text.
-    render_clock: Option<(u32, u32)>,
+    /// resolve against (the optional clock half of `SetRenderDate`), plus
+    /// (issue #695) its seconds when the shell sent them. `None` keeps
+    /// cached TIME text.
+    render_clock: Option<(u32, u32, Option<u32>)>,
     /// Issue #77 — the document's file name as opened
     /// (`OpenDocument.name`, directory components stripped); what a
     /// FILENAME field resolves to. `None` (a document never opened from
@@ -5060,7 +5072,7 @@ fn splice_resolved_fields_into(
     source: &engine::Paragraph,
     fields: &[layout::LayoutField],
 ) -> engine::Paragraph {
-    let mut subs: Vec<(u32, u32, &str)> = fields
+    let subs: Vec<(u32, u32, &str)> = fields
         .iter()
         .filter_map(|f| {
             f.evaluated_text
@@ -5068,7 +5080,10 @@ fn splice_resolved_fields_into(
                 .map(|t| (f.byte_range.start, f.byte_range.end, t))
         })
         .collect();
-    subs.sort_by_key(|(start, ..)| std::cmp::Reverse(*start));
+    /* Issue #697 — one splice-order rule with the F9 / save restamp:
+    disjoint ranges, highest start first (a nested result goes with the
+    outer one). */
+    let subs = engine::fields::field_splice_order(subs);
     let mut para = source.clone();
     for (fs, fe, txt) in subs {
         if para.text.get(fs as usize..fe as usize) == Some(txt) {
@@ -11398,7 +11413,8 @@ impl Engine {
                 day,
                 hour,
                 minute,
-            } => self.do_set_render_date(year, month, day, hour, minute),
+                second,
+            } => self.do_set_render_date(year, month, day, hour, minute, second),
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
             Command::SetFieldInstruction { at, instruction } => {
@@ -11744,19 +11760,23 @@ impl Engine {
         restores the recorded formatting drops the record. */
         let new_doc = if self.tracking_changes {
             let date = self.current_review_date();
-            self.undo.current().tracked_apply_style_targets(
+            self.undo.current().try_tracked_apply_style_targets(
                 &targets,
                 patch,
                 &self.review_author,
                 &date,
             )
         } else {
-            self.undo.current().apply_style_targets(&targets, patch)
+            self.undo.current().try_apply_style_targets(&targets, patch)
         };
-        self.undo.push(new_doc);
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
+        /* Issue #783 — formatting every covered character (and mark)
+        already has is no edit: no undo step (the redo branch survives),
+        no repaint, `mutation_seq` unchanged; the reply is the same. */
+        if self.undo.push_if_changed(new_doc) {
+            self.dirty.invalidate(full_page_rect(self.scale()));
+            if let Err(e) = self.maybe_repaint_result() {
+                return *e;
+            }
         }
         /* Interactive (a selection is set) → SelectionChanged so the toolbar
         sees the new attrs; the visual-diff harness has no selection and
@@ -14971,20 +14991,12 @@ impl Engine {
     /// [`Self::format_pieces`] piece, threading the result. The body
     /// path of every paragraph-formatting command goes through here, so
     /// a `TABLE_CELLS` selection formats exactly its rectangle.
-    fn fold_pieces(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-        mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> DocumentTree,
-    ) -> DocumentTree {
-        self.fold_changed_pieces(start, end, |d, s, e| Some(f(d, s, e)))
-            .unwrap_or_else(|| self.undo.current().clone())
-    }
-
-    /// Issues #690 / #672 — [`Self::fold_pieces`] for a command whose
-    /// engine mutation reports "nothing changed" (`None`, the `try_*`
-    /// variants): `None` when no piece changed anything, for
-    /// [`UndoStack::push_if_changed`].
+    ///
+    /// Issues #690 / #672 / #783 — `f` is the engine mutation's `try_*`
+    /// form, which reports "nothing changed" as `None`: the fold answers
+    /// `None` when no piece changed anything, for
+    /// [`UndoStack::push_if_changed`] (a command that sets what is already
+    /// there pushes no undo step and leaves `mutation_seq` alone).
     fn fold_changed_pieces(
         &self,
         start: &BridgeLogicalPos,
@@ -15013,7 +15025,8 @@ impl Engine {
         engine::FieldEnv {
             page: None,
             date: self.render_date,
-            clock: self.render_clock,
+            clock: self.render_clock.map(|(h, m, _)| (h, m)),
+            second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.undo.current().settings.author.clone(),
         }
@@ -15315,23 +15328,38 @@ impl Engine {
     /// (Word keeps the stale result until the next update); the
     /// selection is preserved. Body or story.
     fn do_set_field_instruction(&mut self, at: BridgeLogicalPos, instruction: String) -> Event {
-        let instruction = instruction.trim().to_string();
-        if instruction.is_empty() {
+        if instruction.trim().is_empty() {
             return Event::error_kind(
                 bridge::ErrorKind::EmptyInput,
                 "SetFieldInstruction: the field code is empty",
             );
         }
         let epath = bridge_to_engine_path(at.path.clone());
-        let index = self.with_selection_doc(|d| {
-            d.paragraph_at_path(&epath)
-                .and_then(|p| p.field_index_at(at.offset))
+        let field = self.with_selection_doc(|d| {
+            d.paragraph_at_path(&epath).and_then(|p| {
+                p.field_index_at(at.offset)
+                    .map(|i| (i, p.fields[i].clone()))
+            })
         });
-        let Some(index) = index else {
+        let Some((index, field)) = field else {
             return Event::error_kind(
                 bridge::ErrorKind::NoFieldAtCaret,
                 "SetFieldInstruction: no field at the caret",
             );
+        };
+        /* Issue #697 — `{ CODE }` (the code-view spelling) is unwrapped,
+        and a kind the field's structure cannot serve is refused: a local
+        field cannot become a TOC, a TOC cannot become another kind. */
+        let instruction = match field.normalized_code(&instruction) {
+            Ok(code) => code,
+            Err(refusal) => {
+                let kind = match refusal {
+                    engine::FieldCodeRefusal::Empty => bridge::ErrorKind::EmptyInput,
+                    engine::FieldCodeRefusal::TocNeedsItsOwnParagraphs
+                    | engine::FieldCodeRefusal::TocStaysToc => bridge::ErrorKind::UnsupportedHere,
+                };
+                return Event::error_kind(kind, format!("SetFieldInstruction: {refusal}"));
+            }
         };
         if self.story_active() {
             let Some(temp) = self.story_doc() else {
@@ -15456,7 +15484,10 @@ impl Engine {
         let page_values = self.page_field_values_of(doc);
         let mut changed = toc_changed;
         let new_doc = doc.restamp_fields(&mut |site| {
-            let value = match site.field.typed() {
+            /* Issue #697 — dispatch the keyword once (the evaluator takes
+            the typed field, no second tokenization). */
+            let typed = site.field.typed();
+            let value = match typed {
                 engine::TypedField::Page | engine::TypedField::NumPages => {
                     let story = story_key(&site.story);
                     page_values
@@ -15464,7 +15495,7 @@ impl Engine {
                         .find(|(s, p, i, _)| *s == story && p == site.path && *i == site.index)
                         .map(|(.., v)| v.clone())
                 }
-                _ => site.field.evaluate_in(&env),
+                _ => typed.evaluate_in(&env),
             };
             if let Some(v) = value.as_deref()
                 && site
@@ -15513,11 +15544,11 @@ impl Engine {
                 let Some(v) = lf.evaluated_text.as_deref() else {
                     continue;
                 };
-                let Some(index) = sp
-                    .fields
-                    .iter()
-                    .position(|f| f.is_local() && f.start == lf.byte_range.start)
-                else {
+                let Some(index) = sp.fields.iter().position(|f| {
+                    /* Issue #697 — by the whole range: two fields can
+                    start at one byte (a nested one, an empty one). */
+                    f.is_local() && f.start == lf.byte_range.start && f.end == lf.byte_range.end
+                }) else {
                     continue;
                 };
                 let seen = out
@@ -18234,17 +18265,21 @@ impl Engine {
         /* Issue #509 — the same targets as the body path: every paragraph
         the range reaches, a `TABLE_CELLS` rectangle's cells included. */
         let targets = self.format_targets_in(&temp, &start, &end);
-        let new_doc = temp.apply_style_targets(&targets, style);
-        /* Keep the selection (a formatting change should not collapse
-        it) — commit manually rather than through commit_story_edit. */
-        let target = self.active_story.part().expect("guarded by caller");
-        let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
-        if blocks.is_empty() {
-            blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
+        /* Issue #783 — `None`: every covered character already has the
+        patch; the part is left as it is and nothing is pushed. */
+        let changed = temp.try_apply_style_targets(&targets, style);
+        if let Some(new_doc) = &changed {
+            /* Keep the selection (a formatting change should not collapse
+            it) — commit manually rather than through commit_story_edit. */
+            let target = self.active_story.part().expect("guarded by caller");
+            let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
+            if blocks.is_empty() {
+                blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
+            }
+            let real = self.undo.current();
+            let new_real = target.write_blocks(real, blocks);
+            self.undo.push(new_real);
         }
-        let real = self.undo.current();
-        let new_real = target.write_blocks(real, blocks);
-        self.undo.push(new_real);
         let kind = self
             .selection
             .as_ref()
@@ -18256,9 +18291,11 @@ impl Engine {
             ideal_x: None,
             kind,
         });
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
+        if changed.is_some() {
+            self.dirty.invalidate(full_page_rect(self.scale()));
+            if let Err(e) = self.maybe_repaint_result() {
+                return *e;
+            }
         }
         self.selection_changed()
     }
@@ -19594,12 +19631,11 @@ impl Engine {
             evaluates fields. */
             bridge::FieldKind::Time => (
                 "TIME \\@ \"h:mm am/pm\"".to_string(),
-                match self.render_clock {
-                    Some(clock) => {
-                        engine::render_date_time_picture("h:mm am/pm", None, Some(clock))
-                    }
-                    None => "12:00 am".to_string(),
-                },
+                self.render_clock
+                    .and_then(|(h, m, _)| {
+                        engine::render_date_time_picture("h:mm am/pm", None, Some((h, m)), None)
+                    })
+                    .unwrap_or_else(|| "12:00 am".to_string()),
             ),
             bridge::FieldKind::FileName => (
                 "FILENAME".to_string(),
@@ -21261,9 +21297,9 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.set_alignment(
+                    d.try_set_alignment(
                         to_engine_pos(start),
                         to_engine_pos(end),
                         engine_align(align),
@@ -21274,10 +21310,14 @@ impl Engine {
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_alignment(s, e, engine_align(align))
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_alignment(s, e, engine_align(align))
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21312,15 +21352,21 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_direction(to_engine_pos(start), to_engine_pos(end), engine_dir),
+            return self.story_mutate_changed(
+                move |d| d.try_set_direction(to_engine_pos(start), to_engine_pos(end), engine_dir),
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| d.set_direction(s, e, engine_dir));
-        self.undo.push(new_doc);
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_direction(s, e, engine_dir)
+        });
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21596,9 +21642,9 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.set_paragraph_indent(
+                    d.try_set_paragraph_indent(
                         to_engine_pos(start),
                         to_engine_pos(end),
                         start_pt,
@@ -21611,10 +21657,14 @@ impl Engine {
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21663,17 +21713,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_tab_stops(to_engine_pos(start), to_engine_pos(end), engine_stops),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_tab_stops(to_engine_pos(start), to_engine_pos(end), engine_stops)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_tab_stops(s, e, engine_stops.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_tab_stops(s, e, engine_stops.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21718,17 +21774,21 @@ impl Engine {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
             let sid = style_id.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_style(to_engine_pos(start), to_engine_pos(end), sid),
+            return self.story_mutate_changed(
+                move |d| d.try_set_paragraph_style(to_engine_pos(start), to_engine_pos(end), sid),
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_style(s, e, style_id.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_style(s, e, style_id.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21845,16 +21905,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_line_spacing(to_engine_pos(start), to_engine_pos(end), multiplier),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_line_spacing(to_engine_pos(start), to_engine_pos(end), multiplier)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc =
-            self.fold_pieces(&start, &end, |d, s, e| d.set_line_spacing(s, e, multiplier));
-        self.undo.push(new_doc);
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_line_spacing(s, e, multiplier)
+        });
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21873,17 +21940,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_shading(to_engine_pos(start), to_engine_pos(end), target),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_paragraph_shading(to_engine_pos(start), to_engine_pos(end), target)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_shading(s, e, target)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_shading(s, e, target)
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -22534,15 +22607,16 @@ impl Engine {
         day: u32,
         hour: Option<u32>,
         minute: Option<u32>,
+        second: Option<u32>,
     ) -> Event {
-        if let Err(e) = engine::validate_render_date(year, month, day, hour, minute) {
+        if let Err(e) = engine::validate_render_date(year, month, day, hour, minute, second) {
             return Event::error_kind(bridge::ErrorKind::OutOfRange, format!("SetRenderDate: {e}"));
         }
         self.render_date = Some((year, month, day));
         /* Issue #77 — the clock half is optional; both parts or nothing
         (a half-clock keeps TIME cached). */
         self.render_clock = match (hour, minute) {
-            (Some(h), Some(m)) => Some((h, m)),
+            (Some(h), Some(m)) => Some((h, m, second)),
             _ => None,
         };
         self.invalidate_layout_snapshot();
@@ -23015,17 +23089,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_borders(to_engine_pos(start), to_engine_pos(end), target),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_paragraph_borders(to_engine_pos(start), to_engine_pos(end), target)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_borders(s, e, target.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_borders(s, e, target.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -30672,7 +30752,7 @@ mod tests {
     fn set_render_date_rejects_out_of_range_calendar_fields() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("x"));
         // The #187 repro itself: a fuzzer-sent `month: 960_639_140`.
-        let evt = engine.do_set_render_date(2026, 960_639_140, 5, None, None);
+        let evt = engine.do_set_render_date(2026, 960_639_140, 5, None, None, None);
         assert!(matches!(evt, Event::Error { .. }));
         assert_eq!(engine.render_date, None, "rejected date never cached");
 
@@ -30685,7 +30765,7 @@ mod tests {
             (2026, 7, 5, Some(24), Some(0)),
             (2026, 7, 5, Some(0), Some(60)),
         ] {
-            let evt = engine.do_set_render_date(y, m, d, h, min);
+            let evt = engine.do_set_render_date(y, m, d, h, min, None);
             assert!(
                 matches!(evt, Event::Error { .. }),
                 "{y}-{m}-{d} {h:?}:{min:?} should be rejected"
@@ -30695,10 +30775,14 @@ mod tests {
         }
 
         // A valid date (leap-year Feb 29 included) is accepted and cached.
-        let evt = engine.do_set_render_date(2024, 2, 29, Some(23), Some(59));
+        let evt = engine.do_set_render_date(2024, 2, 29, Some(23), Some(59), Some(30));
         assert!(matches!(evt, Event::Pong));
         assert_eq!(engine.render_date, Some((2024, 2, 29)));
-        assert_eq!(engine.render_clock, Some((23, 59)));
+        assert_eq!(engine.render_clock, Some((23, 59, Some(30))));
+        /* Issue #695 — an out-of-range second is refused too. */
+        let evt = engine.do_set_render_date(2024, 2, 29, Some(1), Some(2), Some(60));
+        assert!(matches!(evt, Event::Error { .. }));
+        assert_eq!(engine.render_clock, Some((23, 59, Some(30))));
     }
 
     /* ================================================================
@@ -31208,7 +31292,7 @@ mod tests {
     #[test]
     fn insert_field_new_kinds_and_environment() {
         let mut engine = two_field_engine();
-        engine.render_clock = Some((14, 5));
+        engine.render_clock = Some((14, 5, None));
         engine.document_name = Some("notes.docx".into());
         engine.do_set_selection(
             BridgeLogicalRange {
@@ -33320,6 +33404,81 @@ mod tests {
                 .any(|n| n.reason == LayoutDegradeReason::PageRefCap),
             "a stable document converges without the cap"
         );
+    }
+
+    /// Issue #696 — F9 through the real command on Word's shape after the
+    /// TOC's empty closing paragraph was deleted: the field `end` opens the
+    /// first heading's paragraph. The heading stays a heading of its own
+    /// (it used to be glued after the last entry's page number and
+    /// restyled `TOC N`), is listed with the page it lands on, and a caret
+    /// in it stays where it was.
+    #[test]
+    fn update_fields_keeps_the_heading_that_holds_the_toc_end_issue_696() {
+        let mut engine = test_engine_with_doc(five_heading_doc());
+        engine.do_insert_toc(bpos_top(0, 0), bridge::TocSwitches::default());
+        let mut doc = engine.undo.current().clone();
+        let r = doc.toc_regions()[0].clone();
+        assert_eq!((r.first, r.last), (0, 4));
+        /* Move the Tail from the last entry to the start of the heading
+        after it (what deleting Word's closing paragraph leaves). */
+        let mut last = doc
+            .paragraph_at_path(&EngineBlockPath::top(4))
+            .unwrap()
+            .clone();
+        last.fields
+            .retain(|f| f.span != Some(engine::FieldSpan::Tail));
+        let mut intro = doc
+            .paragraph_at_path(&EngineBlockPath::top(5))
+            .unwrap()
+            .clone();
+        assert_eq!(intro.text, "Introduction");
+        intro.fields.push(engine::Field {
+            start: 0,
+            end: 0,
+            instruction: String::new(),
+            span: Some(engine::FieldSpan::Tail),
+            source: None,
+        });
+        doc.blocks.set(4, engine::Block::Paragraph(last));
+        doc.blocks.set(5, engine::Block::Paragraph(intro));
+        /* A stale entry, so F9 has something to do. */
+        let doc = doc.insert_text(EnginePos::new(EngineBlockPath::top(1), 0), "Old ");
+        engine.undo.push(doc);
+        engine.do_set_selection(
+            BridgeLogicalRange {
+                start: bpos_top(5, 5),
+                end: bpos_top(5, 5),
+            },
+            bpos_top(5, 5),
+        );
+        let evt = engine.do_update_fields();
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        let doc = engine.undo.current();
+        let texts: Vec<String> = (0..doc.blocks.len() as u32)
+            .map(|b| {
+                doc.paragraph_at_path(&EngineBlockPath::top(b))
+                    .unwrap()
+                    .text
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            texts[..6].to_vec(),
+            vec![
+                "Introduction\t1",
+                "Background\t2",
+                "Details\t2",
+                "Method\t3",
+                "Results\t3",
+                "Introduction",
+            ]
+        );
+        let heading = doc.paragraph_at_path(&EngineBlockPath::top(5)).unwrap();
+        assert_eq!(heading.style_id.as_deref(), Some("Heading1"));
+        let r = &doc.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 5, true));
+        let sel = engine.selection.clone().unwrap();
+        assert_eq!(sel.caret, bpos_top(5, 5), "the caret stays in the heading");
     }
 
     #[test]
