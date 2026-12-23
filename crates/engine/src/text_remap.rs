@@ -126,7 +126,7 @@ pub fn hyperlinks_through_edit(hyperlinks: &[Hyperlink], edit: TextEdit) -> Vec<
 }
 
 /// Issue #283 — every revision range of `doc` (body, table cells at any
-/// nesting depth up to [`crate::MAX_REVISION_TABLE_DEPTH`], headers,
+/// nesting depth up to [`crate::MAX_TABLE_NESTING`], headers,
 /// footers, notes) lies inside its paragraph, is non-empty and starts and
 /// ends on a UTF-8 char boundary. `Err` names the first offender. Issue
 /// #687: the fuzz invariant (`Engine::check_invariants_for_fuzzing`) and
@@ -157,10 +157,10 @@ pub fn check_revision_ranges(doc: &DocumentTree) -> Result<(), String> {
             }
         }
     };
-    crate::revisions::for_each_paragraph_nested(&doc.blocks, &mut |path, p| check("body", path, p));
+    crate::for_each_paragraph_nested(&doc.blocks, &mut |path, p| check("body", path, p));
     for (story, parts) in [("header", &doc.headers), ("footer", &doc.footers)] {
         for part in parts.values() {
-            crate::revisions::for_each_paragraph_nested(part, &mut |path, p| check(story, path, p));
+            crate::for_each_paragraph_nested(part, &mut |path, p| check(story, path, p));
         }
     }
     for (story, notes) in [
@@ -168,9 +168,7 @@ pub fn check_revision_ranges(doc: &DocumentTree) -> Result<(), String> {
         ("endnote", &doc.endnote_stories),
     ] {
         for note in notes.values() {
-            crate::revisions::for_each_paragraph_nested(&note.body, &mut |path, p| {
-                check(story, path, p)
-            });
+            crate::for_each_paragraph_nested(&note.body, &mut |path, p| check(story, path, p));
         }
     }
     err.map_or(Ok(()), Err)

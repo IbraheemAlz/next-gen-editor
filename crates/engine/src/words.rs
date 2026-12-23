@@ -143,12 +143,16 @@ pub fn word_stop_backward(text: &str, off: usize) -> usize {
         .map_or(0, |w| w.0)
 }
 
-/// Issue #598 — the end of the part of `[start, end)` that text typed over
-/// it replaces. A selection that ends in separators after a word, right
-/// before the next word — what a double-click selects — keeps those
-/// separators, so typing over a double-clicked word does not glue the new
-/// text to the next word (`one two three`: a double-click on `two` selects
-/// `two `; typing `X` gives `one X three`, never `one Xthree`). `end`
+/// Issues #598 / #605 — the end of the part of `[start, end)` that text
+/// typed or pasted over it replaces. A selection that ends in separators
+/// after a word, right before the next word — what a double-click selects —
+/// keeps those separators, so typing (an IME commit, any paste: single- or
+/// multi-line plain text, HTML) over a double-clicked word does not glue
+/// the new text to the next word (`one two three`: a double-click on `two`
+/// selects `two `; typing `X` gives `one X three`, never `one Xthree` —
+/// Google Docs keeps the space too, the owner's call over Word for the web,
+/// 2026-12-23). `typed` is the inserted text, or for a multi-paragraph
+/// insert its LAST paragraph's text (what touches the next word). `end`
 /// itself when the selection is only separators, reaches the end of the
 /// text or is followed by more separators, or when `typed` is empty or
 /// ends in a separator of its own.

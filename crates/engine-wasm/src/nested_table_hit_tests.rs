@@ -322,9 +322,23 @@ fn click_type_select_word_and_drag_inside_a_nested_cell() {
         },
     ) {
         Event::SelectionChanged { range, rects, .. } => {
-            let paths = [range.start.path.clone(), range.end.path.clone()];
-            assert!(paths.contains(&inner_path()), "{range:?}");
-            assert!(paths.contains(&heading_path(0)), "{range:?}");
+            /* Issue #615 — the drag leaves the middle table for the outer
+            cell's heading: the selection snaps to the middle table's
+            whole row (the inner table inside it included), ending after
+            the row's last cell. */
+            assert_eq!(range.start.path, heading_path(0), "{range:?}");
+            let mut row_end = heading_path(1).steps;
+            row_end.truncate(3);
+            row_end.push(BridgePathStep::Cell { row: 0, col: 1 });
+            row_end.push(BridgePathStep::Block { idx: 0 });
+            assert_eq!(
+                range.end,
+                BridgeLogicalPos {
+                    path: BridgeBlockPath { steps: row_end },
+                    offset: "middle cell sibling prose".len() as u32,
+                },
+                "{range:?}"
+            );
             assert!(
                 rects.iter().any(|r| r.y == outer.y_top),
                 "a rect on the outer line"

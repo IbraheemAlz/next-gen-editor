@@ -159,3 +159,64 @@ fn bounds_repair_reaches_the_recorded_properties() {
     assert!(d.repair_bounds() > 0);
     assert_eq!(crate::first_point_field_beyond_bound(&d), None);
 }
+
+/// A change record whose recorded properties hold `levels - 1` more
+/// records, built inside out (no recursion).
+fn change_chain(levels: usize) -> ParaProperties {
+    let mut props = ParaProperties {
+        alignment: Some(Alignment::End),
+        ..ParaProperties::default()
+    };
+    for i in 0..levels {
+        props = ParaProperties {
+            alignment: Some(Alignment::Center),
+            change: Some(Box::new(ParaPropsChange {
+                revision: Revision {
+                    start: 0,
+                    end: 0,
+                    kind: RevisionKind::FormatChange,
+                    author: format!("level {i}"),
+                    date: String::new(),
+                    id: None,
+                    prev_attrs: None,
+                    move_name: None,
+                },
+                style_id: None,
+                props,
+                list_item: None,
+            })),
+            ..ParaProperties::default()
+        };
+    }
+    props
+}
+
+/// Issue #378 — the model's change record is one level deep (a recorded
+/// `<w:pPr>` holds no change). A snapshot carrying a chain (corrupt or
+/// hostile: no door writes one) decodes to that one level — the nested
+/// records are skipped untyped, so the decoder's typed recursion never
+/// follows the chain — and the outer record keeps what it recorded.
+#[test]
+fn a_snapshot_never_decodes_a_change_inside_a_change() {
+    let built = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| crate::snapshot::encode(&change_chain(60)).expect("encode"))
+        .expect("spawn")
+        .join()
+        .expect("join");
+    let decoded: ParaProperties = crate::snapshot::decode(&built).expect("decodes").payload;
+    let change = decoded.change.as_deref().expect("the outer record stays");
+    assert_eq!(change.revision.author, "level 59");
+    assert_eq!(change.props.alignment, Some(Alignment::Center));
+    assert!(change.props.change.is_none(), "no second typed level");
+    /* The guard is per decode: a sibling record decodes again. */
+    let again: ParaProperties = crate::snapshot::decode(&built).expect("decodes").payload;
+    assert!(again.change.is_some());
+    /* A single record round-trips whole. */
+    let one = crate::snapshot::encode(&change_chain(1)).expect("encode");
+    let back: ParaProperties = crate::snapshot::decode(&one).expect("decodes").payload;
+    assert_eq!(
+        back.change.as_deref().map(|c| c.props.alignment),
+        Some(Some(Alignment::End))
+    );
+}
