@@ -4,7 +4,7 @@
     width: var(--nge-sidebar-width);
     max-height: 100%;
     background: var(--nge-color-bg);
-    border-left: 1px solid var(--nge-color-border);
+    border-inline-start: 1px solid var(--nge-color-border);
     font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
     color: var(--nge-color-text);
 }
@@ -65,7 +65,7 @@
     padding: var(--nge-space-2) var(--nge-space-3);
     margin-bottom: var(--nge-space-1);
     border: 1px solid var(--nge-color-border);
-    border-left-width: 3px;
+    border-inline-start-width: 3px;
     border-radius: var(--nge-radius-sm);
     background: var(--nge-color-bg);
     cursor: pointer;
@@ -77,11 +77,11 @@
 }
 
 .nge-tc__row--insert {
-    border-left-color: var(--nge-color-accent-ins);
+    border-inline-start-color: var(--nge-color-accent-ins);
 }
 
 .nge-tc__row--delete {
-    border-left-color: var(--nge-color-accent-del);
+    border-inline-start-color: var(--nge-color-accent-del);
 }
 
 .nge-tc__row-head {
@@ -99,7 +99,7 @@
 }
 
 .nge-tc__kind--insert {
-    color: var(--nge-color-accent-ins);
+    color: var(--nge-color-success-text);
 }
 
 .nge-tc__kind--delete {
@@ -144,7 +144,7 @@
 
 .nge-tc__action--accept:hover {
     border-color: var(--nge-color-accent-ins);
-    color: var(--nge-color-accent-ins);
+    color: var(--nge-color-success-text);
     background: rgba(22, 163, 74, 0.06);
 }
 
