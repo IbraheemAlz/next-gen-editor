@@ -581,6 +581,11 @@ fn write_page_decor_exports() {
             format_docx::test_fixtures::line_numbers_docx(),
         ),
         ("drop_cap", format_docx::test_fixtures::drop_cap_docx()),
+        /* Issue #487 — every line style as pieces. */
+        (
+            "border_styles",
+            format_docx::test_fixtures::border_styles_docx(),
+        ),
     ];
     for (label, profile) in [
         ("1b", format_pdf::PdfProfile::A1b),
@@ -593,5 +598,268 @@ fn write_page_decor_exports() {
             std::fs::write(dir.join(format!("{name}.pdf")), pdf(&engine, profile))
                 .expect("write pdf");
         }
+    }
+}
+
+/* ===================================================================
+Issue #487 — border line styles, end to end: `border_styles.docx` (a
+double page border + one paragraph per `ST_Border` line style) →
+reader → layout → display list → PDF, all through the ONE border-stroke
+routine (`layout::border_pieces`).
+==================================================================== */
+
+/// `border_styles.docx`'s page-border colour, `8B0000`.
+const PAGE_BORDER_RGBA: [u8; 4] = [0x8B, 0, 0, 255];
+
+/// `(x0, y0, x1, y1)` of every filled rect in `rgba`.
+fn fill_rects(scene: &render::scene::DisplayList, rgba: [u8; 4]) -> Vec<[f64; 4]> {
+    scene
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            render::scene::DisplayCmd::FillRect { rect, paint }
+                if paint.solid_rgba8() == Some(rgba) =>
+            {
+                Some([rect.x0, rect.y0, rect.x1, rect.y1])
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn border_styles_read_canonically_and_classify() {
+    let doc = format_docx::read_docx(&format_docx::test_fixtures::border_styles_docx())
+        .expect("read")
+        .document;
+    let b = doc.body_section.page_borders.as_ref().expect("pgBorders");
+    assert_eq!(b.offset_from, engine::PageBorderOffset::Text);
+    assert!(!b.has_art);
+    assert_eq!(
+        b.top.as_ref().map(|s| s.style.line()),
+        Some(engine::BorderLine::Double)
+    );
+    let paras: Vec<&engine::Paragraph> = doc
+        .blocks
+        .iter()
+        .filter_map(engine::Block::as_paragraph)
+        .collect();
+    assert_eq!(
+        paras.len(),
+        format_docx::test_fixtures::BORDER_STYLE_PARAS.len()
+    );
+    for (para, (style, sz)) in paras
+        .iter()
+        .zip(format_docx::test_fixtures::BORDER_STYLE_PARAS)
+    {
+        let top = para
+            .props
+            .borders
+            .as_ref()
+            .and_then(|b| b.top.as_ref())
+            .expect("pBdr top");
+        assert_eq!(top.style.token(), style, "canonical spelling kept");
+        assert_eq!(top.size_eighth_pt, sz);
+        assert_ne!(top.style.line(), engine::BorderLine::Art, "{style}");
+    }
+}
+
+#[test]
+fn styled_borders_reach_the_display_list_as_their_pattern() {
+    let engine = decor_engine(&format_docx::test_fixtures::border_styles_docx());
+    let pages = pages_of(&engine);
+    let page = &pages[0];
+    let scene = render::scene::build_document_scene(&pages[..1], 0.0);
+
+    /* `w:offsetFrom="text"` + `w:space="24"`: the box is centred 24 pt
+    outside the 72 pt margins. */
+    let b = page.decor.borders.as_ref().expect("border box");
+    assert_eq!((b.origin.x, b.origin.y), (48.0, 48.0));
+    /* The double page border: two lines per edge, each as wide as the
+    gap between them (sz 12 in screen units), the outer one passing the
+    inner one at the corners — two concentric rectangles. */
+    let page_rects = fill_rects(&scene, PAGE_BORDER_RGBA);
+    assert_eq!(page_rects.len(), 8, "{page_rects:?}");
+    let ([ox0, oy0, ox1, oy1], [ix0, iy0, ix1, _]) = (page_rects[0], page_rects[1]);
+    let w = f64::from((12.0 / 8.0 * 1.333_f64) as f32);
+    assert!((oy1 - oy0 - w).abs() < 1e-4, "line width");
+    assert!((iy0 - oy1 - w).abs() < 1e-3, "gap = width");
+    assert!(ox0 < ix0 && ox1 > ix1, "the outer line passes the corners");
+
+    /* Every paragraph edge is lowered by the shared routine, piece for
+    piece, at the paragraph's rect. */
+    let rects = fill_rects(&scene, [0x1F, 0x38, 0x64, 255]);
+    let (content_x, content_y) = (page.margins.left, page.margins.top);
+    let mut expected = Vec::new();
+    let mut per_para = Vec::new();
+    for block in &page.blocks {
+        let layout::LayoutBlock::Paragraph(para) = block else {
+            continue;
+        };
+        let b = para.borders.as_ref().expect("pBdr");
+        let x0 = content_x + para.origin.x;
+        let y0 = content_y + para.origin.y;
+        let (x1, y1) = (x0 + para.size.width, y0 + para.size.height);
+        let before = expected.len();
+        for (edge, side, ax, ay, bx, by) in [
+            (&b.top, layout::BorderSide::Top, x0, y0, x1, y0),
+            (&b.left, layout::BorderSide::Left, x0, y0, x0, y1),
+            (&b.right, layout::BorderSide::Right, x1, y0, x1, y1),
+            (&b.bottom, layout::BorderSide::Bottom, x0, y1, x1, y1),
+        ] {
+            let stroke = edge.as_ref().expect("edge");
+            layout::border_pieces(
+                stroke,
+                side,
+                ax,
+                ay,
+                bx,
+                by,
+                layout::BorderUnits::SCREEN,
+                &mut |p| {
+                    let (l, t, r, b) = p.rect();
+                    expected.push([l as f64, t as f64, r as f64, b as f64]);
+                },
+            );
+        }
+        per_para.push(expected.len() - before);
+    }
+    assert_eq!(rects, expected, "the scene is the routine's output");
+    /* Per style: dashes and waves tile many pieces, a triple is three
+    lines per edge, a thin / thick pair two, a three-line compound
+    three. */
+    let n = |style: &str| {
+        let i = format_docx::test_fixtures::BORDER_STYLE_PARAS
+            .iter()
+            .position(|(s, _)| *s == style)
+            .expect("style in fixture");
+        per_para[i]
+    };
+    for patterned in [
+        "dashed",
+        "dotted",
+        "dashSmallGap",
+        "dotDash",
+        "dotDotDash",
+        "wave",
+        "doubleWave",
+    ] {
+        assert!(n(patterned) > 40, "{patterned}: {}", n(patterned));
+    }
+    assert!(n("dotted") > n("dashed"), "dots are denser than dashes");
+    assert_eq!(n("triple"), 12);
+    assert_eq!(n("thinThickSmallGap"), 8);
+    assert_eq!(n("thickThinLargeGap"), 8);
+    assert_eq!(n("thinThickThinMediumGap"), 12);
+    assert_eq!(n("doubleWave"), 2 * n("wave"));
+}
+
+#[test]
+fn styled_borders_stroke_their_pattern_in_the_pdf_as_artifacts() {
+    let engine = decor_engine(&format_docx::test_fixtures::border_styles_docx());
+    let plain = streams(&pdf(&engine, format_pdf::PdfProfile::Plain));
+    /* The double page border: per edge one colour, one width (1.5 pt in
+    PDF units), two segments, one stroke. */
+    let page_colour = "0.54509807 0 0 RG\n";
+    let edges: Vec<&str> = plain
+        .match_indices(page_colour)
+        .map(|(at, _)| {
+            let rest = &plain[at + page_colour.len()..];
+            &rest[..rest.find("\nS").expect("stroked") + 1]
+        })
+        .collect();
+    assert_eq!(edges.len(), 4, "four page-border edges");
+    for edge in &edges {
+        assert!(edge.starts_with("1.5 w\n"), "{edge}");
+        assert_eq!(edge.matches(" m\n").count(), 2, "two lines: {edge}");
+        assert_eq!(edge.matches(" l\n").count(), 2, "{edge}");
+    }
+    /* The first paragraph's top edge is dashed (sz 8 = 1 pt): one width,
+    many dashes, one stroke. */
+    let para_colour = "0.12156863 0.21960784 0.39215687 RG\n";
+    let at = plain.find(para_colour).expect("paragraph border");
+    let rest = &plain[at + para_colour.len()..];
+    let dashed_top = &rest[..rest.find("\nS").expect("stroked") + 1];
+    assert!(dashed_top.starts_with("1 w\n"), "{dashed_top}");
+    assert!(dashed_top.matches(" m\n").count() > 40, "{dashed_top}");
+    assert_eq!(dashed_top.matches(" w\n").count(), 1);
+
+    /* Tagged: every border stroke sits inside an artifact sequence. */
+    let tagged = streams(&pdf(&engine, format_pdf::PdfProfile::Ua1));
+    let mut seen = 0;
+    for colour in [page_colour, para_colour] {
+        for (at, _) in tagged.match_indices(colour) {
+            let open = tagged[..at].rfind("/Artifact").expect("artifact opened");
+            assert!(
+                !tagged[open..at].contains("EMC"),
+                "border stroke at {at} is outside an artifact"
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(
+        seen,
+        4 + 4 * format_docx::test_fixtures::BORDER_STYLE_PARAS.len()
+    );
+}
+
+/// Pinned geometry (page + border box) of `border_styles_docx`.
+const BORDER_STYLES_FINGERPRINT: &str = "0xea5695df63fb6b8c";
+
+#[test]
+fn border_styles_geometry_is_pinned() {
+    let engine = decor_engine(&format_docx::test_fixtures::border_styles_docx());
+    let pages = pages_of(&engine);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(
+        format!("{:#018x}", layout::geometry_fingerprint(&pages)),
+        BORDER_STYLES_FINGERPRINT
+    );
+}
+
+/// Table cell and table-outer edges share the routine: every edge of
+/// `table_borders_double.docx` (double table borders, double cell top /
+/// bottom) paints two lines on screen and two segments in the PDF.
+#[test]
+fn a_double_table_border_paints_two_lines_per_edge() {
+    let engine = decor_engine(include_bytes!(
+        "../../format-docx/tests/fixtures/table_borders_double.docx"
+    ));
+    let pages = pages_of(&engine);
+    let table = pages[0]
+        .blocks
+        .iter()
+        .find_map(layout::LayoutBlock::as_table)
+        .expect("a table");
+    let painted = |b: &engine::CellBorders| {
+        [&b.top, &b.left, &b.bottom, &b.right]
+            .into_iter()
+            .flatten()
+            .filter(|s| s.style.line() != engine::BorderLine::None)
+            .inspect(|s| assert_eq!(s.style.line(), engine::BorderLine::Double))
+            .count()
+    };
+    let edges = painted(&table.outer_borders)
+        + table
+            .rows
+            .iter()
+            .flat_map(|r| r.cells.iter())
+            .map(|c| painted(&c.borders))
+            .sum::<usize>();
+    assert!(edges >= 6, "outer box + the cell's top / bottom: {edges}");
+    let scene = render::scene::build_document_scene(&pages[..1], 0.0);
+    assert_eq!(fill_rects(&scene, [0, 0, 0, 255]).len(), 2 * edges);
+    let plain = streams(&pdf(&engine, format_pdf::PdfProfile::Plain));
+    /* sz 8: two 1 pt lines per edge, one stroke each. */
+    let strokes: Vec<&str> = plain
+        .match_indices("0 0 0 RG\n")
+        .map(|(at, _)| {
+            let rest = &plain[at..];
+            &rest[..rest.find("\nS").expect("stroked") + 1]
+        })
+        .collect();
+    assert_eq!(strokes.len(), edges);
+    for s in strokes {
+        assert_eq!(s.matches(" m\n").count(), 2, "{s}");
     }
 }
