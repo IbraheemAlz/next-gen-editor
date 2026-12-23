@@ -391,11 +391,13 @@ fn applying_the_deltas_rebuilds_the_tree() {
     apply_patches(&mut mirror, e.build_a11y_delta());
     let mut session: Vec<(u32, u32, Command)> = vec![
         (2, 6, Command::SplitParagraph { at: None }),
+        /* Delete at an item's end joins the next one; Backspace at an
+        item's start takes its bullet first (issue #752, below). */
         (
-            3,
-            0,
+            2,
+            6,
             Command::DeleteAtCaret {
-                forward: false,
+                forward: true,
                 by_word: false,
             },
         ),
@@ -422,6 +424,14 @@ fn applying_the_deltas_rebuilds_the_tree() {
             Command::ToggleList {
                 range: range(3, 7),
                 kind: bridge::ListKind::Number,
+            },
+        ),
+        (
+            4,
+            0,
+            Command::DeleteAtCaret {
+                forward: false,
+                by_word: false,
             },
         ),
     ];
