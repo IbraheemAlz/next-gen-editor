@@ -12,6 +12,8 @@ import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
  * Auto-direction is now a WRITE-time decision: Arabic typed into an EMPTY
  * paragraph with no direction of its own makes it explicitly RTL, so the
  * saved package carries `<w:bidi/>` (and Word shows the same paragraph).
+ * That typing half is the owner's decision (2026-12-23, Google Docs'
+ * behaviour for Arabic typists; Word for the web would keep it LTR).
  *
  * Everything the behaviour depends on goes through the REAL UI: the File
  * menu's file input opens the package; the hidden textarea takes Enter

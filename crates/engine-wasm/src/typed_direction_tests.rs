@@ -7,6 +7,12 @@
 //! and has no direction of its own makes it EXPLICITLY right to left when
 //! its first strong character is, in the same undo step, so the saved
 //! `.docx` carries `<w:bidi/>` and reopens (in Word too) identically.
+//! The typing half is the OWNER's decision (2026-12-23): Google Docs'
+//! behaviour for Arabic typists — Word for the web itself would leave the
+//! typed paragraph LTR — written as `<w:bidi/>` so Word shows the same
+//! thing. Both halves are pinned here: a Word-authored Arabic paragraph
+//! without `<w:bidi>` opens LTR; Arabic typed into an empty paragraph is
+//! RTL and saves `<w:bidi/>`.
 //!
 //! Driven through real `Command`s on `Engine::new_headless`, the shell's
 //! own boot config (`fuzz-native`).

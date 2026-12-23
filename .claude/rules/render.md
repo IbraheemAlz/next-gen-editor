@@ -53,7 +53,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   read `layout_cfg.base_direction` raw for a paragraph. Left / Right
   leaving a table cell follow the TABLE's direction (`cell_exit_step`,
   `<w:bidiVisual>`), not the cell paragraph's.
-- **Auto-direction is a WRITE-time decision (issue #731).** Text that
+- **Auto-direction is a WRITE-time decision (issue #731; owner decision
+  2026-12-23: Google Docs' behaviour for Arabic typists — Word for the
+  web leaves such a paragraph LTR — stored as `<w:bidi/>` so Word shows
+  the same paragraph).** Text that
   lands in a paragraph holding no text (only whitespace / inline objects —
   a note body's self-mark) with no direction of its own makes it
   EXPLICITLY RTL (a direct override, the toolbar's `set_direction`, same
