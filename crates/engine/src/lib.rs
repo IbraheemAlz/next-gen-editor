@@ -137,6 +137,9 @@ pub use tracked::{TrackedDeletion, TrackedEditError};
 /// and the tree's comment anchors.
 mod offset_repair;
 pub use offset_repair::check_text_offsets;
+/// Issue #487 — the `ST_Border` line styles, classified once.
+pub mod border_line;
+pub use border_line::{BorderGap, BorderLine};
 pub mod html;
 pub mod numbering;
 pub mod package;
