@@ -223,7 +223,15 @@ fn layout_reserves_the_turned_frame() {
         }
     }
     assert!(beside >= 3, "text runs beside the float: {beside}");
+    assert_eq!(
+        format!("{:#018x}", layout::geometry_fingerprint(&pages)),
+        FRAMED_PICTURES_FINGERPRINT
+    );
 }
+
+/// Pinned geometry of `framed_pictures_docx`: every line and float, and each
+/// framed picture's size, crop, rotation and mirror.
+const FRAMED_PICTURES_FINGERPRINT: &str = "0xafd78309ab9cc723";
 
 /// Issue #767 - a line is broken by the width a picture COVERS: in a 2.5 in
 /// column the 2 x 1 in frame lying on its side (1 in wide) stays beside its
