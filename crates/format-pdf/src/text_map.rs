@@ -44,9 +44,18 @@
 //!   screen reader then get exactly the source text: `تَ` after `بَ`, a
 //!   real U+2010, Kashida-justified Arabic without its tatweels.
 //!
+//! A SYMBOL run (issue #764: a `<w:sym>`, or one code of a run set in
+//! Symbol / Wingdings that no loaded face answers to) draws the Unicode
+//! character its code stands for while its source bytes are the private-use
+//! code (U+F0B7) or the U+FFFC anchor: `VisualRun::reads_as` carries that
+//! character, and the cluster's text is exactly it — the `/ToUnicode`
+//! decode of its glyph, and (when a shared glyph decodes otherwise, or a
+//! face drew the `□` stand-in) its `/ActualText` — so a copied Word bullet
+//! is `•`, never `U+F0B7`.
+//!
 //! Two kinds of cluster keep their glyphs' `/ToUnicode` decode instead of
-//! an `/ActualText`: an object placeholder (a U+FFFC segment — a `<w:sym>`
-//! glyph, issue #357; a note reference shows its own marker text instead),
+//! an `/ActualText`: an object placeholder (a U+FFFC segment no run reads
+//! otherwise; a note reference shows its own marker text instead),
 //! and anything at or past a paragraph's first field. A resolved PAGE /
 //! NUMPAGES / DATE result can be spliced into the box by the reshape pass
 //! (issue #43) with text the model paragraph does not hold, so from the
@@ -55,6 +64,7 @@
 //! its own cluster: it copies as the hyphen it draws, outside any span.
 
 use layout::{LineBox, MarkerBox, PageBox, ParagraphBox, PositionedGlyph, VisualRun};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use text_pipeline::{FontStack, ShapingDirection};
@@ -159,11 +169,11 @@ pub(crate) struct Cluster<'a> {
     /// The text a reader must extract for the cluster, when it is known
     /// exactly: its source segment, or a note reference's own marker.
     /// `None` keeps the glyphs' `/ToUnicode` decode (module docs).
-    pub(crate) text: Option<&'a str>,
+    pub(crate) text: Option<Cow<'a, str>>,
     /// The raw source segment — what the `/ToUnicode` harvest falls back
     /// to when `text` is `None` (a `<w:sym>` glyph's U+FFFC decode,
     /// issue #357).
-    segment: Option<&'a str>,
+    segment: Option<Cow<'a, str>>,
     /// A note reference (issue #80): its continuation glyphs are
     /// `synthetic` only for the caret, they are the marker's characters.
     note_marker: bool,
@@ -172,8 +182,8 @@ pub(crate) struct Cluster<'a> {
 impl<'a> Cluster<'a> {
     /// The text the cluster stands for, exact or not: [`Self::text`], else
     /// its raw source segment.
-    pub(crate) fn source_text(&self) -> Option<&'a str> {
-        self.text.or(self.segment)
+    pub(crate) fn source_text(&self) -> Option<&str> {
+        self.text.as_deref().or(self.segment.as_deref())
     }
 }
 
@@ -226,6 +236,19 @@ pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<C
             Some(marker) => Some(marker).filter(|m| !m.is_empty()),
             None => seg.filter(|s| start < src.trusted_end && !s.contains('\u{FFFC}')),
         };
+        /* Issue #764 — a symbol run (a `<w:sym>`, or one code of a run in a
+        symbol font no loaded face answers to) draws the Unicode character
+        its code stands for while its source bytes are the private-use code
+        / the U+FFFC anchor: the cluster's text IS that character, exactly
+        (a stand-in glyph drawn for a character no face has still extracts
+        as the character). */
+        let (seg, text) = match run.reads_as {
+            Some(reads_as) if !glyphs[i..j].iter().all(|g| g.synthetic) => {
+                let reads_as: Cow<'a, str> = Cow::Owned(reads_as.to_string());
+                (Some(reads_as.clone()), Some(reads_as))
+            }
+            _ => (seg.map(Cow::Borrowed), text.map(Cow::Borrowed)),
+        };
         /* The break hyphen sits at its cluster's run-order edge (after an
         LTR cluster, before an RTL one): split it off. */
         let mut body = i..j;
@@ -275,12 +298,12 @@ fn logical<'r>(
 /// cluster's shown glyphs decoded through `map` (logical order) do not
 /// spell it. `None` when they do, when nothing shows, or when the
 /// cluster's exact text is unknown.
-pub(crate) fn actual_text<'a>(
+pub(crate) fn actual_text<'c>(
     run: &VisualRun,
-    c: &Cluster<'a>,
+    c: &'c Cluster<'_>,
     map: Option<&UnicodeMap>,
-) -> Option<&'a str> {
-    let text = c.text?;
+) -> Option<&'c str> {
+    let text = c.text.as_deref()?;
     let mut decoded = String::new();
     let mut any = false;
     for g in logical(run, c.glyphs.clone()).filter(|g| shows(g)) {

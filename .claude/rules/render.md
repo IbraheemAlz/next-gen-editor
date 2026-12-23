@@ -233,6 +233,38 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   the Arabic default family. The line-fit probe (`layout::measure_text`)
   shares `shape_stretch` with `build_line` (#701), so it resolves with the
   span's weight / slant too — a real bold face has its own advances.
+- **Symbol-font code pages have ONE table (issue #730).** Word draws its
+  default bullet as `lvlText` U+F0B7 in `Symbol`, a tick as U+F0FC in
+  `Wingdings`: a private-use code (`U+F000 + code`) or a bare byte that means
+  something only through the symbol face's code page, and the editor ships no
+  such face. `text_pipeline::symbol_fonts` (`SymbolFont`: Symbol, Wingdings,
+  Wingdings 2, Wingdings 3; recognised through `family_key`) is the ONLY
+  place that says which Unicode character a code stands for — Adobe's
+  Symbol table and Unicode L2/12-368 (WG2 N4384) for the Wingdings pages,
+  plus `WINGDINGS_BULLETS`, the ten bullets Word's gallery offers as the
+  older, widely drawn character instead of the astral / recent one Unicode
+  encoded them as (an entry equal to the table is dead: a test pins it).
+  Never add a second table or a per-font special case. It is applied where a
+  glyph is RESOLVED or text is READ, and never to the stored text (the
+  `.docx` round trip stays byte-identical): the marker resolvers stamp
+  `Paragraph::resolved_marker` already mapped (`engine::numbering::
+  marker_in_font`, both `render_marker`s, from the level's
+  `LvlDef::marker_font` = `<w:lvl><w:rPr><w:rFonts>`; the regenerated
+  `numbering.xml` writes it back), `<w:sym>` goes through
+  `engine::run_content::symbol_char`, layout shapes a run in a symbol font
+  NO loaded face answers to (`Resolved::matched` is `None`) one code at a
+  time as a `shape_symbol` piece of its own (`unloaded_symbol_font` /
+  `symbol_piece`, in `build_line` AND the `measure_text` probe — keep them in
+  step; the stored bytes stay the run's `source_range`, so carets and hit
+  tests address the text), the a11y mirror / clipboard plain text read
+  through `Paragraph::displayed_slice` /
+  `run_content::displayed_run_text`, and PDF text extraction reads
+  `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
+  symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
+  exact text, issue #764). A mapped character no loaded face draws
+  paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
+  markers), never nothing — the shipped faces draw • ▪ ● ■ □ but no Dingbats
+  (#763). A symbol face that IS loaded shapes the text as stored.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's
@@ -301,6 +333,39 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - Every degradation is reported: the paginator's notes ride
   `Event::Painted.layout_degraded` (and the synthetic side-channel).
   A degraded paint is telemetry, never a blocking error.
+- **The flow is a loop and the remainder MOVES (issue #666).**
+  `Paginator::push_block_inner` loops over `place_step`: each round
+  places what fits and returns the rest (`Repush` — a paragraph tail, a
+  table continuation, a moved block), so a block spanning P pages costs
+  one stack frame, not P (the 1 MB wasm stack trapped near a thousand,
+  and recovery replayed the trap). Splits move lines / rows
+  (`split_paragraph_owned` is THE paragraph split, `emit_table_fragments`
+  takes the table by value); only the flow items up to the first that
+  cannot fit are built (`band_flow_items(lines, limit)`, the table's
+  units) — the fitter never reads past it; the watchdog's attempt table
+  is a hash map. The head cut off at a forced page break is a piece of
+  ONE block: its first round is not re-counted and its later rounds add
+  the waiting tail's lines to their fingerprint (`fingerprint_base`) —
+  equal heads used to read as churn and freeze the rest of the paragraph
+  on one page. Never add a recursive re-push.
+- **An oversize item clips ALONE (issue #665).** On a fresh page whose
+  room the first flow item (a line, or a wrap band) of a paragraph
+  exceeds, only that item is pinned (`OversizeLine`); the rest of the
+  paragraph continues on the next column / page (strictly shorter, so the
+  loop terminates). Pinning the whole remainder stacked every following
+  line past the bottom margin, never painted.
+- **The column balance stays on the page and keeps the spacing (issue
+  #669).** `balance_current_section_columns` re-stacks a continuous
+  section's blocks with the gaps the flow placed them with (`stored_gaps`:
+  `ParaFlow` before / after; no `before` at a column top) and bounds every
+  column by the page's room (body bottom above the footnote band and the
+  footer): when the greedy at the target would run past it,
+  `plan_balance` searches the least column height that keeps every
+  column, the last included, under it; when none fits (a block taller
+  than the room) the flow's placement stands with a
+  `ColumnBalanceFallback` note. Uniform and uneven columns share the plan;
+  `refit_for_column` is THE re-layout of a block for a column (the flow's
+  `fit_block_to_column` goes through it too).
 - **A cap inside a layout FUNCTION reports through its return value
   (issue #347).** `layout::layout_paragraph_wrapped`'s defensive band cap
   (past it the remainder is composed ignoring the float cutouts) used to

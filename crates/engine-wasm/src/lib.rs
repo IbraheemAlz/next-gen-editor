@@ -829,6 +829,7 @@ fn bridge_reason(reason: layout::DegradeReason) -> LayoutDegradeReason {
         R::NestingCapped => LayoutDegradeReason::NestingCapped,
         R::TableCacheMismatch => LayoutDegradeReason::TableCacheMismatch,
         R::FloatWrapCapped => LayoutDegradeReason::FloatWrapCapped,
+        R::ColumnBalanceFallback => LayoutDegradeReason::ColumnBalanceFallback,
     }
 }
 
@@ -9752,7 +9753,14 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
 fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyle) {
     if s < e {
         runs.push(A11yRun {
-            text: text[s as usize..e as usize].to_string(),
+            /* Issue #730 — a run in a symbol font reads as the characters
+            its codes stand for (U+F0B7 in Symbol: `•`); the stored text
+            is untouched. */
+            text: engine::run_content::displayed_run_text(
+                Some(&style),
+                &text[s as usize..e as usize],
+            )
+            .into_owned(),
             bold: style.bold.unwrap_or(false),
             italic: style.italic.unwrap_or(false),
             underline: style
@@ -24186,6 +24194,7 @@ mod tests {
             source_range: 0..2,
             attrs,
             metrics_font: None,
+            reads_as: None,
         };
         let line = LineBox {
             origin: Point { x: 0.0, y: 0.0 },
@@ -34490,6 +34499,11 @@ mod complex_script_tests;
 #[cfg(test)]
 mod run_content_tests;
 
+/// Issue #730 — Word's Symbol / Wingdings bullets, a Symbol run and a
+/// `<w:sym>`: painted, mirrored, copied; the stored text untouched.
+#[cfg(test)]
+mod symbol_font_tests;
+
 /// Issue #210 — the real `DocumentTree::regenerate_tocs` (#81) → layout →
 /// `format_pdf::export_pdf` path, end to end (not the #144 acceptance
 /// test's `layout_paragraph`-simulated TOC-entry-shaped paragraph).
@@ -34749,6 +34763,11 @@ mod font_substitution_tests;
 /// taller than its page.
 #[cfg(test)]
 mod oversize_line_tests;
+/// Issues #665 / #666 / #669 — the paginator end to end: blocks of a
+/// thousand pages, a page-tall line clipped alone, a balanced section that
+/// stays on its page.
+#[cfg(test)]
+mod paginator_audit_tests;
 /// Issue #467 — control characters / noncharacters at the input boundary.
 #[cfg(test)]
 mod text_input_tests;
