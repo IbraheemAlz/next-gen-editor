@@ -503,7 +503,33 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - Tests that inspect content-stream text decode codes through the font's
   own `/ToUnicode` (`format_pdf::test_support::{to_unicode_cmaps,
   decode_codes}`) — comparing them against `LoadedFont::glyph_id` is wrong
-  for a subset font.
+  for a subset font. A test of what a READER extracts uses
+  `test_support::extracted_pieces` / `extracted_text` (`/ActualText`
+  honoured; pieces are in visual order, so reverse an RTL line).
+- **The text layer has ONE cluster model (issue #680).**
+  `text_map::run_clusters` groups a run's glyphs into clusters (glyphs
+  sharing a source offset) with the text each stands for; the
+  `/ToUnicode` harvest (`text_map::harvest`, run BEFORE the contents are
+  built) and `show_run` both use it. One decode per glyph id per font,
+  from SHOWN glyphs only (a single-glyph cluster's text, first seen wins;
+  else the character the face's cmap draws with it; else the cluster's
+  leftover text); a cluster whose shown glyphs that map cannot spell
+  (letter + harakah, a glyph shared by different text, Kashida tatweels)
+  is wrapped in `/Span << /ActualText >>` — after `SemCtx::glyph`, so it
+  nests inside a tagged export's sequence. A U+FFFC segment keeps its
+  glyph decodes (a note reference uses its marker text), and nothing past
+  a paragraph's first field gets an `/ActualText` until the export knows
+  a reshaped paragraph's spliced text (#784). Never add a second glyph →
+  text path.
+- **Pictures are prepared, compressed and dropped one at a time (issue
+  #710).** `encode_image` deflates a decoded image as soon as it is
+  prepared (a JPEG is BORROWED from the media blob), and the export's
+  aggregate budgets (`MAX_EXPORT_IMAGE_PIXELS` decoded,
+  `MAX_EXPORT_IMAGE_BYTES` embedded) end in a typed
+  `ImageSkipReason::ExportBudgetExhausted` — never hold raw samples past
+  their image, never trap. Everything the export drops is a
+  `PdfWarning` (#681 text, #711 figures / unpacked file); surfacing them
+  in the UI is #190.
 - Position every glyph with an explicit text matrix, not the PDF font's
   advances: our `x_advance` carries justification + Kashida adjustments the
   font's intrinsic widths do not.
