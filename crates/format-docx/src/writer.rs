@@ -496,6 +496,17 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         let half_pts = half_points(pt);
         ch.push(rank(b"w:szCs"), format!("<w:szCs w:val=\"{half_pts}\"/>"));
     }
+    /* Issue #855 — an explicit 0 / 100 % is written: it overrides the
+    style's. */
+    let advanced = style.advanced.clamped();
+    let mut measure = |name: &str, value: Option<i64>| {
+        if let Some(v) = value {
+            ch.push(rank(name.as_bytes()), format!("<{name} w:val=\"{v}\"/>"));
+        }
+    };
+    measure("w:spacing", advanced.spacing_twips.map(i64::from));
+    measure("w:w", advanced.scale_pct.map(i64::from));
+    measure("w:position", advanced.position_half_pt.map(i64::from));
     /* `<w:u w:val="…"/>` — emit only when the variant is visible. The
     explicit `none` round-trips when the engine carries it (overrides an
     inherited underline); a sticky `Some(None)` is rare but legal. */

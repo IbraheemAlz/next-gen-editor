@@ -6,6 +6,7 @@
 
 pub mod border_paint;
 pub mod boxes;
+mod char_fx;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;

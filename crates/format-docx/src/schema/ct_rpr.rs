@@ -30,6 +30,9 @@ pub fn rpr_child_is_modeled(name: &[u8]) -> bool {
             | b"w:strike"
             | b"w:vanish"
             | b"w:color"
+            | b"w:spacing"
+            | b"w:w"
+            | b"w:position"
             | b"w:sz"
             | b"w:szCs"
             | b"w:highlight"
@@ -278,6 +281,34 @@ fn half_points(e: &BytesStart) -> Option<f32> {
     Some(clamped)
 }
 
+/// Issue #855 — the `w:val` of `<w:spacing>` / `<w:position>`: a signed
+/// count of the unit a point has `per_pt` of, or a length with its unit
+/// (`"1pt"`, ISO 29500 strict), inside what Word accepts.
+fn char_measure(e: &BytesStart, per_pt: f64) -> Option<i32> {
+    let raw = attr_val(e, b"w:val")?;
+    let raw = raw.trim();
+    let value = match raw.parse::<f64>() {
+        Ok(v) => v,
+        Err(_) => {
+            let at = raw.find(|c: char| c.is_ascii_alphabetic())?;
+            let (number, unit) = raw.split_at(at);
+            let pt = match unit {
+                "pt" => 1.0,
+                "in" => 72.0,
+                "cm" => 72.0 / 2.54,
+                "mm" => 72.0 / 25.4,
+                "pc" | "pi" => 12.0,
+                _ => return None,
+            };
+            number.trim().parse::<f64>().ok()? * pt * per_pt
+        }
+    };
+    let max = f64::from(engine::MAX_CHAR_OFFSET_PT) * per_pt;
+    value
+        .is_finite()
+        .then(|| value.round().clamp(-max, max) as i32)
+}
+
 /// An OOXML toggle property: bare `<w:b/>` is on; `<w:b w:val="false"/>` off.
 pub fn toggle_on(e: &BytesStart) -> bool {
     match attr_val(e, b"w:val") {
@@ -303,6 +334,29 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         `<w:specVanish/>` (a style separator's mark, always beside
         `<w:vanish/>`) hide nothing here and ride the grab bag. */
         b"w:vanish" => style.vanish = Some(toggle_on(e)),
+        /* Issue #855 — character spacing, scale, position. */
+        b"w:spacing" => {
+            if let Some(v) = char_measure(e, 20.0) {
+                style.advanced.spacing_twips = Some(v);
+            }
+        }
+        b"w:position" => {
+            if let Some(v) = char_measure(e, 2.0) {
+                style.advanced.position_half_pt = Some(v);
+            }
+        }
+        b"w:w" => {
+            /* A percentage, spelled `150` or `150%`. */
+            let raw = attr_val(e, b"w:val");
+            let pct = raw
+                .as_deref()
+                .and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok())
+                .filter(|v| v.is_finite());
+            if let Some(v) = pct {
+                let max = f64::from(engine::MAX_CHAR_SCALE_PCT);
+                style.advanced.scale_pct = Some(v.round().clamp(1.0, max) as u16);
+            }
+        }
         b"w:vertAlign" => {
             /* Audit gap A.M1 — `<w:vertAlign w:val="superscript|subscript|
             baseline"/>`. Unknown values collapse to `Baseline` (defensive). */

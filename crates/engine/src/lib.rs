@@ -240,6 +240,9 @@ pub mod base64;
 /// Issue #487 — the `ST_Border` line styles, classified once.
 pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
+/// Issue #855 — character spacing, scale and position.
+mod char_advanced;
+pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT};
 /// Issue #857 — which text is hidden, and the text a reader sees.
 mod hidden_text;
 pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
@@ -2610,6 +2613,10 @@ pub struct SpanStyle {
     /// snapshots while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vanish: Option<bool>,
+    /// Issue #855 — character spacing, scale and position. Absent from
+    /// snapshots while unset.
+    #[serde(skip_serializing_if = "CharAdvanced::is_unset")]
+    pub advanced: CharAdvanced,
     /// Audit gap A.M2 — verbatim font family name from `<w:rFonts w:ascii>`
     /// when the engine cannot resolve it to a loaded face. Round-tripped
     /// back into the writer so a save preserves the author's
@@ -2871,6 +2878,7 @@ impl SpanStyle {
             small_caps: patch.small_caps.or(self.small_caps),
             vert_align: patch.vert_align.or(self.vert_align),
             vanish: patch.vanish.or(self.vanish),
+            advanced: self.advanced.merged_with(patch.advanced),
             raw_font_family,
             font_theme,
             /* Issue #84 — same "set field wins" rule as every slot above:

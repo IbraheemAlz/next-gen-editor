@@ -114,6 +114,10 @@ pub struct TextAttrs {
     /// this from each glyph's pen Y when emitting paint commands.
     /// `0.0` for the baseline (the default — no per-glyph offset).
     pub baseline_shift_px: f32,
+    /// Issue #855 — the run's scale and position
+    /// ([`SpanFx::x_scale`], [`SpanFx::raise_px`]; the raise is part of
+    /// [`Self::baseline_shift_px`] already).
+    pub fx: SpanFx,
 }
 
 /// A resolved rich-text style span — a paragraph byte range `[start, end)` with
@@ -169,8 +173,8 @@ pub struct StyleSpan {
     pub fx: SpanFx,
 }
 
-/// Issue #857 — see [`StyleSpan::fx`].
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// Issues #857 / #855 — see [`StyleSpan::fx`].
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpanFx {
     /// `<w:vanish/>`: the span's bytes are hidden and never composed
     /// ([`crate::hidden`]).
@@ -178,6 +182,37 @@ pub struct SpanFx {
     /// Set by [`crate::hidden`] only: hidden bytes were taken out right in
     /// front of this span, so no glyph may stand for text on both sides.
     pub seam: bool,
+    /// `<w:spacing>`: the advance added after every character
+    /// ([`crate::char_fx`]).
+    pub spacing_px: f32,
+    /// `<w:w>`: the horizontal scale of the glyphs and their advances.
+    pub x_scale: f32,
+    /// `<w:position>`: how far the run stands above the baseline; its line
+    /// grows by it.
+    pub raise_px: f32,
+}
+
+impl SpanFx {
+    /// What of it reaches a picture, a note marker or a symbol: they move
+    /// with their run, but are neither spaced nor scaled.
+    pub(crate) fn only_raised(&self) -> Self {
+        Self {
+            raise_px: self.raise_px,
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for SpanFx {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            seam: false,
+            spacing_px: 0.0,
+            x_scale: 1.0,
+            raise_px: 0.0,
+        }
+    }
 }
 
 /// Issues #359 / #104 / #249 — a [`StyleSpan`]'s complex-script attribute

@@ -64,6 +64,9 @@ pub struct GlyphRun {
     /// (Backlog #1).
     pub faux_bold: bool,
     pub faux_italic: bool,
+    /// Issue #855 — `<w:w>`: the glyphs' horizontal scale about their pen
+    /// positions, 1 for their own width.
+    pub x_scale: f32,
     /// Highlight colour painted behind the run. The glyph blit composites
     /// over it, since `put_image_data` would otherwise punch holes through a
     /// background rect (Backlog #1).
@@ -752,6 +755,7 @@ fn paint_marker(marker: &layout::MarkerBox, base_x: f32, base_y: f32, cmds: &mut
             glyphs,
             faux_bold: marker.run.attrs.faux_bold,
             faux_italic: marker.run.attrs.faux_italic,
+            x_scale: marker.run.attrs.fx.x_scale,
             bg_color: marker.run.attrs.bg_color,
         }));
     }
@@ -892,6 +896,7 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                         glyphs,
                         faux_bold: run.attrs.faux_bold,
                         faux_italic: run.attrs.faux_italic,
+                        x_scale: run.attrs.fx.x_scale,
                         bg_color: run.attrs.bg_color,
                     }));
                 }

@@ -78,6 +78,9 @@ impl<'a> Look<'a> {
         ] {
             flag.get_or_insert(false);
         }
+        s.advanced.spacing_twips.get_or_insert(0);
+        s.advanced.scale_pct.get_or_insert(100);
+        s.advanced.position_half_pt.get_or_insert(0);
         s.underline.get_or_insert(UnderlineStyle::None);
         s.vert_align.get_or_insert(VertAlign::Baseline);
         s

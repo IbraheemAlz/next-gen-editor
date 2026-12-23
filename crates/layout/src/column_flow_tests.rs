@@ -86,6 +86,7 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
                     strike: false,
                     bg_color: None,
                     baseline_shift_px: 0.0,
+                    fx: Default::default(),
                 },
                 metrics_font: None,
                 reads_as: None,

@@ -1217,6 +1217,7 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
                 faux_bold: false,
                 faux_italic: false,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,
@@ -1768,6 +1769,7 @@ fn font_line_extents(
     let mut descent = 0.0_f32;
     let mut measured = false;
     let mut inline_image_h = 0.0_f32;
+    let mut raised: Vec<(f32, f32, f32)> = Vec::new();
     for run in &line.runs {
         let face = run
             .metrics_font
@@ -1781,6 +1783,9 @@ fn font_line_extents(
             ascent = ascent.max(a);
             descent = descent.max(d);
             measured = true;
+            if run.attrs.fx.raise_px != 0.0 {
+                raised.push((a, d, run.attrs.fx.raise_px));
+            }
         }
         for g in &run.glyphs {
             if g.inline_image_rel_id.is_some() {
@@ -1796,8 +1801,12 @@ fn font_line_extents(
     }
     let ascent = ascent.max(inline_image_h);
     let single = ascent + descent;
-    let total = (single * pitch.multiple).max(pitch.at_least).max(0.0);
-    let line_ascent = (total - descent).max(0.0);
+    /* Issue #855 — a raised or lowered run makes room on top of that. */
+    let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
+    let total = (single * pitch.multiple + above + below)
+        .max(pitch.at_least)
+        .max(0.0);
+    let line_ascent = (total - descent - below).max(0.0);
     (line_ascent, total - line_ascent)
 }
 
@@ -2525,12 +2534,15 @@ fn shape_stretch<'f, 'o>(
                 None => (piece.marker.is_some() || piece.symbol.is_some())
                     .then_some(ShapedPiece::Object { piece, resolved }),
                 Some((range, _)) if range.is_empty() => None,
-                Some((range, glyphs)) => Some(ShapedPiece::Text {
-                    piece,
-                    resolved,
-                    range,
-                    glyphs,
-                }),
+                Some((range, mut glyphs)) => {
+                    crate::char_fx::space_and_scale(&mut glyphs, &piece.span.fx, direction);
+                    Some(ShapedPiece::Text {
+                        piece,
+                        resolved,
+                        range,
+                        glyphs,
+                    })
+                }
             }
         })
         .collect()
@@ -2797,7 +2809,8 @@ fn build_line(
                         underline: span.underline,
                         strike: span.strike,
                         bg_color: span.bg_color,
-                        baseline_shift_px: sf.baseline_shift_px,
+                        baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+                        fx: span.fx.only_raised(),
                     },
                     metrics_font: metrics_font.clone(),
                     reads_as: None,
@@ -2900,7 +2913,8 @@ fn build_line(
                     underline: span.underline,
                     strike: span.strike,
                     bg_color: span.bg_color,
-                    baseline_shift_px: sf.baseline_shift_px,
+                    baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+                    fx: span.fx,
                 },
                 metrics_font: metrics_font.clone(),
                 reads_as: None,
@@ -3003,7 +3017,8 @@ fn shape_note_marker(
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px + raise,
+            baseline_shift_px: sf.baseline_shift_px + raise + span.fx.raise_px,
+            fx: span.fx.only_raised(),
         },
         metrics_font: None,
         reads_as: None,
@@ -3081,7 +3096,8 @@ fn shape_symbol(
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px,
+            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+            fx: span.fx.only_raised(),
         },
         metrics_font: None,
         reads_as: Some(reads_as),
@@ -3600,7 +3616,8 @@ fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack
         let adv = face
             .glyph_metrics('\u{0640}', run.attrs.px_size)
             .ok()?
-            .advance_width;
+            .advance_width
+            * run.attrs.fx.x_scale;
         (adv > 0.0).then_some((gid, adv))
     });
     let Some((tw_gid, tw_adv)) = tatweel else {
@@ -3797,6 +3814,7 @@ mod tests {
             strike: false,
             bg_color: None,
             baseline_shift_px: 0.0,
+            fx: Default::default(),
         }
     }
 

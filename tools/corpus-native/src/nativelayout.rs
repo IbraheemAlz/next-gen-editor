@@ -168,6 +168,7 @@ fn style_span(start: u32, end: u32, style: &engine::SpanStyle) -> StyleSpan {
         caps_transform: style.caps.unwrap_or(false) || style.small_caps.unwrap_or(false),
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
     /* Issues #359 / #104 / #249 — complex-script text takes the run's
     complex-script twins (the corpus page counts must move with them). */

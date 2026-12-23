@@ -123,6 +123,7 @@ pub fn shape_gutter_run(
                 faux_bold: synthesis.faux_bold,
                 faux_italic: synthesis.faux_italic,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,

@@ -3881,6 +3881,9 @@ fn materialize_span(
         cs: None,
         fx: layout::SpanFx {
             hidden: sctx.hidden.hides(style),
+            spacing_px: style.advanced.spacing_pt() * scale,
+            x_scale: style.advanced.scale(),
+            raise_px: style.advanced.raise_pt() * scale,
             ..Default::default()
         },
     };
@@ -10754,6 +10757,7 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         caps: attrs.caps,
         small_caps: attrs.small_caps,
         vanish: None,
+        advanced: Default::default(),
         /* Audit gap A.M1 — `<w:vertAlign>` toggles map from the
         existing `script: Option<VerticalScript>` patch field. The
         bridge enum's `Normal` variant ⇒ explicit `Baseline`
@@ -22400,6 +22404,7 @@ impl Engine {
                 caps: r.caps,
                 small_caps: r.small_caps,
                 vanish: None,
+                advanced: Default::default(),
                 vert_align: None,
                 raw_font_family: r.font_family,
                 font_theme: None,
@@ -25361,6 +25366,7 @@ mod tests {
             strike: false,
             bg_color: None,
             baseline_shift_px: 0.0,
+            fx: Default::default(),
         };
         let glyph = |cluster: u32, adv: f32, synthetic: bool| layout::PositionedGlyph {
             id: 1,
