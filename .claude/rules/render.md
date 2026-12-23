@@ -500,7 +500,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
 - **The gap between two paragraphs has ONE rule, in every flow (issues
-  #826 / #623 / #816 / #818).** Word leaves the LARGER of the space after
+  #826 / #623 / #816 / #818 / #842).** Word leaves the LARGER of the space after
   the first and the space before the second (measured in Word for the web):
   `layout::GapRule`, asked by the paginator (`Paginator::with_gap_rule`:
   body, column balance, keep chains, a cut note's slices) and by
@@ -508,15 +508,20 @@ hard failure so CI catches a new loop instead of a silent recovery.
   (table cells, note / text-box stories, header / footer bands). Never add
   `after + before` anywhere. `GapRule::Sum` is the compatibility setting
   `<w:doNotUseHTMLParagraphAutoSpacing/>`
-  (`DocumentSettings::no_html_auto_spacing`), taken from
-  `StyleContext::gap_rule`.
+  (`DocumentSettings::no_html_auto_spacing`; Word's page with it on: 10 + 16
+  = 26 pt), taken from `StyleContext::gap_rule`.
   What each paragraph asks for has ONE read too, engine-wasm
   `paragraph_gap::gaps_px`: its cascaded `<w:spacing>`, an automatic gap as
-  14 pt (5 before / 10 after under that setting; none at a table cell's top
-  and bottom), and `<w:contextualSpacing/>` dropping the paragraph's OWN gap
+  14 pt, and `<w:contextualSpacing/>` dropping the paragraph's OWN gap
   towards a neighbour of the same applied style (`StyleCascade::same_style`;
-  a drop-cap frame is stepped over). A cell passes the paragraph AS IT LAYS
-  OUT (`StyleContext::cell_paragraph`: "Table Grid"'s after = 0 decides).
+  a drop-cap frame is stepped over). An automatic gap stands between two
+  paragraphs only (measured on the page Word prints): none at the top and
+  bottom of a cell, note, text box or band, none between two items of one
+  list (same `numId`, any level), none where the paragraph opens a page or a
+  column (`ParaFlow::auto_before`, the paginator's part) - and under the
+  setting there are none at all, the numbers beside the switches count.
+  A cell passes the paragraph AS IT LAYS OUT
+  (`StyleContext::cell_paragraph`: "Table Grid"'s after = 0 decides).
   The boxes carry each paragraph's own gaps (`ParaFlow::space_before /
   space_after`), not the resolved distance: whoever re-stacks them asks the
   rule again, and the hit bands (`block_hit_claims`) give the upper one its

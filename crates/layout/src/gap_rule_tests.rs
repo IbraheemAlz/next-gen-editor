@@ -115,6 +115,69 @@ fn a_page_top_and_a_table_have_no_space_after_to_weigh() {
     );
 }
 
+/// Issue #842 — an automatic space-before (`ParaFlow::auto_before`) stands
+/// only under another block: none at the top of a page or a column, however
+/// it was opened, and whole under a table or a paragraph.
+#[test]
+fn an_automatic_space_before_never_opens_a_column() {
+    let auto = || {
+        let mut p = fake_paragraph(1, 16.0);
+        p.flow.auto_before = true;
+        LayoutBlock::Paragraph(p)
+    };
+    let plain = || LayoutBlock::Paragraph(fake_paragraph(1, 16.0));
+
+    let mut pag = paginator(GapRule::Larger);
+    pag.push_block(auto(), 14.0, 14.0);
+    pag.push_block(auto(), 14.0, 14.0);
+    pag.push_block(
+        LayoutBlock::Table(super::tests::fake_table(&[(40.0, false)])),
+        0.0,
+        0.0,
+    );
+    pag.push_block(auto(), 14.0, 0.0);
+    pag.force_page_break();
+    pag.push_block(auto(), 14.0, 0.0);
+    let pages = pag.finish();
+    assert_eq!(tops(&pages[0].blocks), vec![0.0, 30.0, 60.0, 114.0]);
+    assert_eq!(tops(&pages[1].blocks), vec![0.0]);
+
+    /* A page break before the paragraph; a plain gap stays there. */
+    for (flag, want) in [(true, 0.0), (false, 14.0)] {
+        let mut p = fake_paragraph(1, 16.0);
+        p.flow.auto_before = flag;
+        p.flow.page_break_before = true;
+        let mut pag = paginator(GapRule::Larger);
+        pag.push_block(plain(), 0.0, 0.0);
+        pag.push_block(LayoutBlock::Paragraph(p), 14.0, 0.0);
+        assert_eq!(tops(&pag.finish()[1].blocks), vec![want], "{flag}");
+    }
+
+    /* A section that starts further down the page is under something. */
+    let mut pag = paginator(GapRule::Larger);
+    pag.push_block(plain(), 0.0, 0.0);
+    pag.set_section_cursor(a4_geometry());
+    pag.push_block(auto(), 14.0, 0.0);
+    assert_eq!(tops(&pag.finish()[0].blocks), vec![0.0, 30.0]);
+}
+
+/// Issue #842 — a block that opened a column in the flow, so without its
+/// automatic gap, has it again where the column balance puts it under
+/// another one: 300 + 300 fill the first column and the third block opens the
+/// second; balanced, it follows the second block there.
+#[test]
+fn a_rebalanced_block_has_its_automatic_gap_again() {
+    let mut pag = paginator(GapRule::Larger);
+    pag.set_columns(2, 12.0);
+    for before in [0.0, 0.0, 14.0] {
+        let mut p = fake_paragraph(1, 300.0);
+        p.flow.auto_before = before > 0.0;
+        pag.push_block(LayoutBlock::Paragraph(p), before, 0.0);
+    }
+    pag.balance_current_section_columns();
+    assert_eq!(tops(&pag.finish()[0].blocks), vec![0.0, 0.0, 314.0]);
+}
+
 /// A section that starts below a balanced one weighs its first space-before
 /// against the column it lands under: columns end at 50 (+ 30 after) and at
 /// 70 (+ 0 after), so 20 pt before lands at `max(50 + 30, 70 + 20)`.

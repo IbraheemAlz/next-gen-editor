@@ -3695,7 +3695,7 @@ impl<'a> StyleContext<'a> {
     /// this document (every flow's [`layout::StackCursor`] and the body
     /// paginator take it from here).
     fn gap_rule(&self) -> layout::GapRule {
-        if self.fixed_auto_spacing() {
+        if self.no_html_auto_spacing() {
             layout::GapRule::Sum
         } else {
             layout::GapRule::Larger
@@ -3704,7 +3704,7 @@ impl<'a> StyleContext<'a> {
 
     /// `<w:doNotUseHTMLParagraphAutoSpacing/>`
     /// ([`engine::DocumentSettings::no_html_auto_spacing`]).
-    fn fixed_auto_spacing(&self) -> bool {
+    fn no_html_auto_spacing(&self) -> bool {
         self.settings.is_some_and(|s| s.no_html_auto_spacing)
     }
 
@@ -7310,7 +7310,7 @@ fn layout_cell_blocks(
     for (i, b) in blocks.iter().enumerate() {
         match b {
             engine::Block::Paragraph(p) => {
-                let (lb, spacing) = cell_paragraph(tl, p, Place::in_cell(&at, i), layer);
+                let (lb, spacing) = cell_paragraph(tl, p, Place::in_flow(&at, i), layer);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
@@ -13977,7 +13977,7 @@ impl Engine {
                         };
                         let (mut before_px, after_px) = paragraph_gap::gaps_px(
                             para,
-                            Place::in_story(&|i| doc.blocks.get(i), block_idx as usize),
+                            Place::in_flow(&|i| doc.blocks.get(i), block_idx as usize),
                             scale,
                             sctx,
                         );
@@ -13989,11 +13989,9 @@ impl Engine {
                             paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
                             let prev_pages_in_pag = pag.page_count_emitted();
                             let cap_path = c.path.clone();
-                            pag.push_block(
-                                LayoutBlock::Paragraph(c.into_frame(&probe)),
-                                before_px,
-                                0.0,
-                            );
+                            let mut frame = c.into_frame(&probe);
+                            frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
+                            pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
                             attach_block_paths(
                                 pag,
                                 prev_pages_in_pag,
@@ -14056,6 +14054,7 @@ impl Engine {
                         footer, note and text-box paragraphs are laid
                         out elsewhere and ignore it, as Word does. */
                         para_box.flow.page_break_before = para.props.page_break_before;
+                        para_box.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                         /* Issue #328 — a drop-cap frame (`<w:framePr
                         w:dropCap>`) followed by a paragraph of the same
                         section waits for it instead of taking flow. */

@@ -714,6 +714,11 @@ pub struct ParaFlow {
     /// Resolved `<w:spacing w:after>` in layout units. A split head
     /// carries `0.0` (its tail owns the gap below the paragraph).
     pub space_after: f32,
+    /// Issue #842 — the space-before is Word's automatic gap
+    /// (`w:beforeAutospacing`), which stands between two paragraphs only:
+    /// [`crate::paginate::Paginator::push_block`] gives a block that opens
+    /// a page or a column none (a plain space-before stays there).
+    pub auto_before: bool,
     /// `<w:keepLines/>` — do not split this paragraph across pages /
     /// columns when it can move to the next one whole.
     pub keep_lines: bool,

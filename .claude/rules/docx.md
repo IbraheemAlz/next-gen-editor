@@ -390,7 +390,8 @@ paths:
   assigning `spacing.after_twips = 0`. The automatic gaps
   (`w:beforeAutospacing` / `w:afterAutospacing`, `ParaProperties::
   auto_spacing`, tri-state each) cascade the same way and win over the
-  number beside them (`gaps_twips`); `<w:contextualSpacing>` is
+  number beside them (`gaps_twips`), except under
+  `<w:doNotUseHTMLParagraphAutoSpacing/>`; `<w:contextualSpacing>` is
   `contextual_spacing`, read-only like `widowControl` (the direct element
   rides the bag, a style emits it) — issue #818.
 - **Indents cascade per attribute, zeros included (issue #819).**

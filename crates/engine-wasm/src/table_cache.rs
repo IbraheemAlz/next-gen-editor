@@ -457,7 +457,7 @@ pub(crate) fn table_content_key(
                 for (i, b) in blocks.iter().enumerate() {
                     if let engine::Block::Paragraph(p) = b {
                         let laid = sctx.cell_paragraph(p);
-                        let place = Place::in_cell(&at, i);
+                        let place = Place::in_flow(&at, i);
                         layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid, place).hash(&mut h);
                     }
                 }
@@ -490,7 +490,7 @@ pub(crate) fn cell_blocks_key(
         match block {
             engine::Block::Paragraph(p) => {
                 0u8.hash(&mut h);
-                paragraph_content_key(tl, p, Place::in_cell(&at, i)).hash(&mut h);
+                paragraph_content_key(tl, p, Place::in_flow(&at, i)).hash(&mut h);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 capped = true;
@@ -775,7 +775,7 @@ fn cell_content_is_consistent(
     for (i, block) in blocks.iter().enumerate() {
         match block {
             engine::Block::Paragraph(p) => {
-                if !paragraph_ok(p, Place::in_cell(&at, i), layer, boxes.next()) {
+                if !paragraph_ok(p, Place::in_flow(&at, i), layer, boxes.next()) {
                     return false;
                 }
             }

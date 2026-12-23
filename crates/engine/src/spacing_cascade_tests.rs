@@ -113,7 +113,7 @@ fn the_flag_is_additive_on_the_wire() {
 
 /// Issue #818 — the automatic gaps cascade on their own, `"0"` switches an
 /// inherited one off, and while one is on the plain value beside it is
-/// ignored (14 pt; 5 / 10 pt under the compatibility setting).
+/// ignored (14 pt) - unless the compatibility setting ignores the switch.
 #[test]
 fn automatic_gaps_cascade_and_replace_the_plain_value() {
     let auto = |before, after| ParaProperties {
@@ -123,7 +123,7 @@ fn automatic_gaps_cascade_and_replace_the_plain_value() {
     let twips = |s: Spacing| (s.before_twips, s.after_twips);
     let web = auto(Some(true), Some(true));
     assert_eq!(twips(web.gaps_twips(false)), (280, 280));
-    assert_eq!(twips(web.gaps_twips(true)), (100, 200));
+    assert_eq!(twips(web.gaps_twips(true)), (40, 60));
     let out = ParaProperties::cascade([&web, &auto(None, Some(false))]);
     assert_eq!(twips(out.gaps_twips(false)), (280, 60));
     /* A level that names only the plain value leaves the switch on (Word

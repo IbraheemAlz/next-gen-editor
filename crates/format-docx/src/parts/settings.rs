@@ -26,7 +26,8 @@ pub struct SettingsPart {
     /// inside / outside, swapped on even-numbered pages.
     pub mirror_margins: bool,
     /// Issue #826 — `<w:doNotUseHTMLParagraphAutoSpacing/>` (a `<w:compat>`
-    /// child): neighbouring paragraphs' spacing adds up.
+    /// child): neighbouring paragraphs' spacing adds up and automatic gaps
+    /// are off.
     pub no_html_auto_spacing: bool,
     /// Issue #80 — document-level `<w:footnotePr>` (position, number
     /// format / start / restart). The `<w:footnote w:id>` separator

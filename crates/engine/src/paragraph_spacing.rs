@@ -74,7 +74,7 @@ impl DocumentTree {
 
     /// [`Self::paragraph_gaps_at`] for `para`, the paragraph at `path`.
     fn gaps_of(&self, path: &BlockPath, para: &Paragraph) -> Spacing {
-        let fixed = self.settings.no_html_auto_spacing;
+        let no_html_auto = self.settings.no_html_auto_spacing;
         let in_cell = path
             .steps
             .iter()
@@ -87,9 +87,9 @@ impl DocumentTree {
                 .in_table_cell(Some(&layer))
                 .cell_props(para, &self.style_defaults)
         {
-            return props.gaps_twips(fixed);
+            return props.gaps_twips(no_html_auto);
         }
-        para.props.gaps_twips(fixed)
+        para.props.gaps_twips(no_html_auto)
     }
 }
 

@@ -308,6 +308,10 @@ pub struct Paginator<'r> {
     /// block's space-before adds only what [`GapRule`] lets it. `0.0` at a
     /// column's top.
     cur_below: f32,
+    /// How many blocks stood in `cur_blocks` when the column being filled
+    /// was opened: none has been placed in it since while the two agree
+    /// ([`Self::at_column_top`]).
+    cur_column_start_idx: usize,
     /// Issue #826 — how neighbouring paragraphs' spacing combines.
     gap_rule: GapRule,
     /// Finished pages.
@@ -416,6 +420,7 @@ impl<'r> Paginator<'r> {
             cur_section_start_idx: 0,
             cur_y: 0.0,
             cur_below: 0.0,
+            cur_column_start_idx: 0,
             gap_rule: GapRule::default(),
             pages: Vec::new(),
             note_bodies: HashMap::new(),
@@ -1104,6 +1109,12 @@ impl<'r> Paginator<'r> {
     fn open_column(&mut self) {
         self.cur_y = self.opening_cur_y();
         self.cur_below = 0.0;
+        self.cur_column_start_idx = self.cur_blocks.len();
+    }
+
+    /// Nothing has been placed in the column being filled yet.
+    fn at_column_top(&self) -> bool {
+        self.cur_blocks.len() == self.cur_column_start_idx
     }
 
     /// Move the cursor past `height` of content and the `after` gap below
@@ -1348,6 +1359,14 @@ impl<'r> Paginator<'r> {
             p.flow.space_before = before;
             p.flow.space_after = after;
         }
+        /* Issue #842 — an automatic space-before stands under another
+        block: the first one of a page or a column opens it without. */
+        let automatic = matches!(&block, LayoutBlock::Paragraph(p) if p.flow.auto_before);
+        let before = if automatic && self.at_column_top() {
+            0.0
+        } else {
+            before
+        };
         self.push_block_inner(block, before, after, true);
     }
 
@@ -3936,6 +3955,7 @@ pub fn split_paragraph_owned(
         /* A continuation has no gap above it, and never re-breaks. */
         flow: ParaFlow {
             space_before: 0.0,
+            auto_before: false,
             page_break_before: false,
             ..para.flow
         },

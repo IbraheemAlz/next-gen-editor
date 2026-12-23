@@ -9,66 +9,43 @@
 //! 1. the paragraph's cascaded `<w:spacing>`, an automatic gap
 //!    (`w:beforeAutospacing` / `w:afterAutospacing`) read as Word's 14 pt
 //!    ([`engine::ParaProperties::gaps_twips`]);
-//! 2. an automatic gap at the top or the bottom of a table cell is none (an
-//!    HTML paragraph does not push the edge of its cell away);
+//! 2. an automatic gap stands between two paragraphs only (issue #842,
+//!    measured on Word's own page): none at the top and the bottom of its
+//!    flow - a table cell, a note, a text box, a header / footer; the top of
+//!    a page is the paginator's part ([`automatic_before`]) - and none
+//!    towards the next item of the SAME list (an HTML `<li>` has no margin).
+//!    `<w:doNotUseHTMLParagraphAutoSpacing/>` switches automatic gaps off:
+//!    the numbers beside the switches count, like any other;
 //! 3. `<w:contextualSpacing/>` (§17.3.1.9): the paragraph drops its OWN gap
 //!    towards a neighbour of the same style. The neighbour's gap stays
 //!    unless it asks for the same.
 
 use super::{StyleContext, twips_to_layout_px};
-use engine::Block;
+use engine::{Block, Paragraph};
 
 /// Where a block stands among the blocks of its flow.
 #[derive(Clone, Copy)]
 pub(crate) struct Place<'a> {
-    /// The flow's blocks by index.
-    at: &'a dyn Fn(usize) -> Option<&'a Block>,
+    /// The flow's blocks by index; `None` for a paragraph weighed as it
+    /// stands ([`Self::alone`]).
+    at: Option<&'a dyn Fn(usize) -> Option<&'a Block>>,
     index: usize,
-    /// The flow is a table cell's.
-    cell: bool,
 }
 
 impl<'a> Place<'a> {
-    /// Block `index` of the body or of a note / text-box / header / footer
-    /// story.
-    pub(crate) fn in_story(at: &'a dyn Fn(usize) -> Option<&'a Block>, index: usize) -> Self {
+    /// Block `index` of its flow: the body, a note, a text box, a header or
+    /// footer, a table cell.
+    pub(crate) fn in_flow(at: &'a dyn Fn(usize) -> Option<&'a Block>, index: usize) -> Self {
         Self {
-            at,
+            at: Some(at),
             index,
-            cell: false,
         }
     }
 
-    /// Block `index` of a table cell.
-    pub(crate) fn in_cell(at: &'a dyn Fn(usize) -> Option<&'a Block>, index: usize) -> Self {
-        Self {
-            at,
-            index,
-            cell: true,
-        }
-    }
-
-    /// A paragraph of a table past the nesting cap, laid out flattened: it
-    /// is weighed as it stands.
+    /// A paragraph of a table past the nesting cap, laid out flattened: its
+    /// own gaps, whatever is around it.
     pub(crate) fn alone() -> Self {
-        Self {
-            at: &|_| None,
-            index: 0,
-            cell: false,
-        }
-    }
-
-    fn above(&self) -> Option<&'a Block> {
-        (0..self.index)
-            .rev()
-            .map_while(|i| (self.at)(i))
-            .find(|b| in_flow(b))
-    }
-
-    fn below(&self) -> Option<&'a Block> {
-        (self.index + 1..)
-            .map_while(|i| (self.at)(i))
-            .find(|b| in_flow(b))
+        Self { at: None, index: 0 }
     }
 }
 
@@ -79,44 +56,70 @@ fn in_flow(b: &Block) -> bool {
         if engine::page_decor::drop_cap_from_bag(&p.props.grab_bag).is_some())
 }
 
+/// The block a gap points at: the nearest one in the flow on that side.
+fn neighbour<'a>(
+    at: &dyn Fn(usize) -> Option<&'a Block>,
+    mut indices: impl Iterator<Item = usize>,
+) -> Option<&'a Block> {
+    indices.by_ref().map_while(at).find(|b| in_flow(b))
+}
+
+/// Both are items of one list, at whatever levels.
+fn same_list(a: &Paragraph, b: &Paragraph) -> bool {
+    a.list_item
+        .zip(b.list_item)
+        .is_some_and(|(a, b)| a.num_id == b.num_id)
+}
+
+/// Which of `para`'s gaps are automatic, `[before, after]`.
+fn automatic(para: &Paragraph, sctx: StyleContext) -> [bool; 2] {
+    let auto = para.props.auto_spacing;
+    [auto.before_on(), auto.after_on()].map(|on| on && !sctx.no_html_auto_spacing())
+}
+
+/// Whether `para`'s space-before is automatic, so none where the paragraph
+/// opens a page or a column ([`layout::ParaFlow::auto_before`]).
+pub(crate) fn automatic_before(para: &Paragraph, sctx: StyleContext) -> bool {
+    automatic(para, sctx)[0]
+}
+
 /// `para`'s own gaps in layout px, `(before, after)`, at `place`. A cell
 /// passes the paragraph as it lays out ([`StyleContext::cell_paragraph`]):
 /// its table style's spacing (Word's "Table Grid": after = 0) decides, not
 /// the model's `props`.
 pub(crate) fn gaps_px(
-    para: &engine::Paragraph,
+    para: &Paragraph,
     place: Place<'_>,
     scale: f32,
     sctx: StyleContext,
 ) -> (f32, f32) {
-    let props = &para.props;
-    let engine::Spacing {
-        before_twips,
-        after_twips,
-    } = props.gaps_twips(sctx.fixed_auto_spacing());
-    let contextual = props.contextual_spacing == Some(true);
-    let (auto_before, auto_after) = (
-        place.cell && props.auto_spacing.before_on(),
-        place.cell && props.auto_spacing.after_on(),
-    );
-    let px = |twips| twips_to_layout_px(twips, scale);
-    if !(contextual || auto_before || auto_after) {
-        return (px(before_twips), px(after_twips));
+    let twips = para.props.gaps_twips(sctx.no_html_auto_spacing());
+    let own = [twips.before_twips, twips.after_twips].map(|t| twips_to_layout_px(t, scale));
+    let automatic = automatic(para, sctx);
+    let contextual = para.props.contextual_spacing == Some(true);
+    let Some(at) = place.at else {
+        return own.into();
+    };
+    if !contextual && automatic == [false; 2] {
+        return own.into();
     }
-    let dropped = |at_cell_edge: bool, neighbour: Option<&Block>| match neighbour {
-        None => at_cell_edge,
+    /* Whether the paragraph drops its own gap towards `neighbour`. */
+    let drops = |automatic: bool, neighbour: Option<&Block>| match neighbour {
+        None => automatic,
         Some(Block::Paragraph(q)) => {
-            contextual
-                && sctx
-                    .cascade
-                    .same_style(para.style_id.as_deref(), q.style_id.as_deref())
+            (automatic && same_list(para, q))
+                || (contextual
+                    && sctx
+                        .cascade
+                        .same_style(para.style_id.as_deref(), q.style_id.as_deref()))
         }
         Some(Block::Table(_)) => false,
     };
-    let own = |drop: bool, twips| if drop { 0.0 } else { px(twips) };
+    let above = drops(automatic[0], neighbour(at, (0..place.index).rev()));
+    let below = drops(automatic[1], neighbour(at, place.index + 1..));
     (
-        own(dropped(auto_before, place.above()), before_twips),
-        own(dropped(auto_after, place.below()), after_twips),
+        if above { 0.0 } else { own[0] },
+        if below { 0.0 } else { own[1] },
     )
 }
 
@@ -129,7 +132,7 @@ pub(crate) fn story_gaps_px(
     sctx: StyleContext,
 ) -> (f32, f32) {
     match &blocks[index] {
-        Block::Paragraph(p) => gaps_px(p, Place::in_story(&|i| blocks.get(i), index), scale, sctx),
+        Block::Paragraph(p) => gaps_px(p, Place::in_flow(&|i| blocks.get(i), index), scale, sctx),
         Block::Table(_) => (0.0, 0.0),
     }
 }

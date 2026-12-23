@@ -1302,9 +1302,9 @@ pub struct DocumentSettings {
     /// Issue #826 — `<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>`
     /// (§17.15.3.21; Word's "Don't use HTML paragraph auto spacing"): the
     /// space after a paragraph and the space before the next one ADD UP
-    /// instead of the larger winning, and an automatic gap is a fixed 5 pt
-    /// before / 10 pt after. Read-only ingest; absent from snapshots while
-    /// off.
+    /// instead of the larger winning, and an automatic gap is the number
+    /// written beside its switch (both measured on Word's own page).
+    /// Read-only ingest; absent from snapshots while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_html_auto_spacing: bool,
 }
@@ -4001,11 +4001,6 @@ pub struct AutoSpacing {
 impl AutoSpacing {
     /// Word's automatic gap: 14 pt.
     pub const TWIPS: i32 = 280;
-    /// The fixed automatic gaps under
-    /// [`DocumentSettings::no_html_auto_spacing`] (§17.15.3.21): 5 pt
-    /// before, 10 pt after.
-    pub const FIXED_BEFORE_TWIPS: i32 = 100;
-    pub const FIXED_AFTER_TWIPS: i32 = 200;
 
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -4309,28 +4304,21 @@ impl ParaProperties {
     }
 
     /// Issue #818 — the space above / below the paragraph, automatic gaps
-    /// resolved ([`AutoSpacing`]); `fixed_auto` is
-    /// [`DocumentSettings::no_html_auto_spacing`]. What a neighbour makes
-    /// of it (contextual spacing, the larger gap winning) is layout's.
-    pub fn gaps_twips(&self, fixed_auto: bool) -> Spacing {
-        let auto = |fixed| {
-            if fixed_auto {
-                fixed
-            } else {
+    /// resolved ([`AutoSpacing`]); under `no_html_auto`
+    /// ([`DocumentSettings::no_html_auto_spacing`]) there are none, the
+    /// numbers count. What a neighbour makes of it (contextual spacing, the
+    /// larger gap winning) is layout's.
+    pub fn gaps_twips(&self, no_html_auto: bool) -> Spacing {
+        let gap = |automatic: bool, twips: i32| {
+            if automatic && !no_html_auto {
                 AutoSpacing::TWIPS
+            } else {
+                twips
             }
         };
         Spacing {
-            before_twips: if self.auto_spacing.before_on() {
-                auto(AutoSpacing::FIXED_BEFORE_TWIPS)
-            } else {
-                self.spacing.before_twips
-            },
-            after_twips: if self.auto_spacing.after_on() {
-                auto(AutoSpacing::FIXED_AFTER_TWIPS)
-            } else {
-                self.spacing.after_twips
-            },
+            before_twips: gap(self.auto_spacing.before_on(), self.spacing.before_twips),
+            after_twips: gap(self.auto_spacing.after_on(), self.spacing.after_twips),
         }
     }
 

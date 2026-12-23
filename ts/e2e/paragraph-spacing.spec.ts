@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import { NS, REL, XML, docxPackage, sectPr } from './helpers/picture-docx';
 import { block, caretRectAt, client, drag, openDocx, selectionBoxes } from './helpers/tables';
 
 /* Paragraph spacing and indents by Word's rules, through the REAL UI.
@@ -11,6 +12,7 @@ import { block, caretRectAt, client, drag, openDocx, selectionBoxes } from './he
  * - #816: a header's paragraphs keep their spacing (they sat edge to edge).
  * - #818: "List Paragraph" items (`<w:contextualSpacing/>`) sit together;
  *   automatic gaps are 14 pt.
+ * - #842: automatic gaps as Word's own page has them.
  * - #819: `<w:ind w:left="0"/>` takes a style's indent back, the rest stays.
  * - #815: the Before / After boxes of the paragraph shelf, and the same two
  *   fields in the style dialog.
@@ -88,6 +90,85 @@ test('a document lays out with the larger gap, contextual and automatic spacing,
     await settle(page);
     expectAll(await gaps(page, 2, ptPx), [12], 'header gap');
 });
+
+/** Word's own page (its reading view: the layout it prints), 12 pt lines, a 0
+ *  beside every automatic switch: `[spacing, text, gap, off]`, `gap` the space
+ *  above the line in pt and `off` the same with "Don't use HTML paragraph auto
+ *  spacing" on. */
+const AUTO = 'w:before="0" w:beforeAutospacing="1" w:after="0" w:afterAutospacing="1"';
+const WORD_PAGE: Array<[spacing: string, text: string, gap: number, off: number]> = [
+    [AUTO, 'first of the page', 0, 0],
+    ['', 'plain', 14, 0],
+    [AUTO, 'auto 1', 14, 0],
+    [AUTO, 'auto 2', 14, 0],
+    ['', 'plain', 14, 0],
+    [AUTO, 'item 1', 14, 0],
+    [AUTO, 'item 2', 0, 0],
+    [AUTO, 'item 3', 0, 0],
+    ['w:after="600"', '30 after', 14, 0],
+    [AUTO, 'auto below 30', 30, 30],
+    ['w:after="200"', '10 after', 14, 0],
+    ['w:before="320"', '16 before', 16, 26],
+];
+
+function automaticDocx(off: boolean): Uint8Array {
+    const paragraph = (spacing: string, text: string, before = ''): string =>
+        `<w:p><w:pPr>${before}` +
+        (text.startsWith('item')
+            ? '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+            : '') +
+        `<w:spacing ${spacing} w:line="240" w:lineRule="exact"/></w:pPr>` +
+        `<w:r><w:t>${text}</w:t></w:r></w:p>`;
+    return docxPackage({
+        body:
+            WORD_PAGE.map(([spacing, text]) => paragraph(spacing, text)).join('') +
+            paragraph(AUTO, 'first of page two', '<w:pageBreakBefore/>') +
+            sectPr(1440),
+        docRels: [
+            ['rId1', `${REL}numbering`, 'numbering.xml'],
+            ['rId2', `${REL}settings`, 'settings.xml'],
+        ],
+        numbering:
+            `${XML}<w:numbering ${NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">` +
+            '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/>' +
+            '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>' +
+            '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>',
+        settings:
+            `${XML}<w:settings ${NS}><w:compat>` +
+            `${off ? '<w:doNotUseHTMLParagraphAutoSpacing/>' : ''}</w:compat></w:settings>`,
+    });
+}
+
+for (const off of [false, true]) {
+    test(`automatic gaps measure like Word's page${off ? ' with them switched off' : ''}`, async ({
+        page,
+    }) => {
+        test.setTimeout(60_000);
+        await boot(page);
+        await openDocx(page, 'automatic.docx', automaticDocx(off));
+        await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('page two');
+        const ptPx = await pxPerPt(page);
+        await page.keyboard.press('ControlOrMeta+a');
+        await settle(page);
+
+        const want = WORD_PAGE.map((row) => (off ? row[3] : row[2]));
+        expectAll(await gaps(page, want.length, ptPx), want.slice(1), 'gap');
+        /* Neither page's first line stands below its 1 in margin. */
+        const tops = await page.evaluate(() =>
+            ['0', '1'].map((i) => {
+                const sheet = document.querySelector(`.editor-page[data-page-index="${i}"]`)!;
+                const line = sheet.querySelector('.selection-rect')!;
+                const canvas = sheet.querySelector('canvas')!;
+                return line.getBoundingClientRect().top - canvas.getBoundingClientRect().top;
+            }),
+        );
+        expectAll(
+            tops.map((px) => px / ptPx),
+            [72, 72],
+            'page top',
+        );
+    });
+}
 
 test('the Before / After boxes read and set the selected paragraphs', async ({ page }) => {
     test.setTimeout(60_000);

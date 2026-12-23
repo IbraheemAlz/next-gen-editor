@@ -391,19 +391,215 @@ fn automatic(text: &str) -> engine::Paragraph {
 }
 
 /// `w:beforeAutospacing` / `w:afterAutospacing`: 14 pt, one gap between two
-/// neighbours, nothing at a cell's top and bottom; 5 + 10 pt under the
-/// compatibility setting.
+/// neighbours, and nothing at the top and the bottom of any flow (issue
+/// #842: Word's own page has none at the top of a page nor at a cell's
+/// edges).
 #[test]
-fn automatic_spacing_is_fourteen_points_and_none_at_a_cell_edge() {
+fn automatic_spacing_is_fourteen_points_and_none_at_a_flows_edges() {
     let pair = || vec![automatic("one"), automatic("two")];
     assert_gaps(gaps_of(&[], &pair), 14.0, "automatic");
-    let mut doc = everywhere(&pair);
-    let content = |doc: &DocumentTree| flows(&pages(doc.clone())[0])[1].1.clone();
-    let cell = content(&doc);
-    assert_eq!(cell[0].flow_spacing(), (0.0, 14.0));
-    assert_eq!(cell[1].flow_spacing(), (14.0, 0.0));
+    let page = &pages(everywhere(&pair))[0];
+    for (name, blocks) in flows(page) {
+        assert_eq!(blocks[0].flow_spacing(), (0.0, 14.0), "{name}: the first");
+        if name != "body" {
+            assert_eq!(blocks[1].flow_spacing(), (14.0, 0.0), "{name}: the last");
+        }
+    }
+    assert_eq!(page.blocks[1].flow_spacing(), (14.0, 14.0), "over a table");
+}
+
+/// `<w:doNotUseHTMLParagraphAutoSpacing/>` switches them off: the numbers
+/// written beside the switches count, add up, and stand at an edge and
+/// between list items like any other.
+#[test]
+fn under_the_setting_an_automatic_gap_is_the_number_beside_it() {
+    let mut doc = everywhere(&|| vec![item("one", 7, 0), item("two", 7, 0)]);
     doc.settings.no_html_auto_spacing = true;
-    assert!((gap(&content(&doc)) - 15.0).abs() < 0.01);
+    for (name, blocks) in flows(&pages(doc)[0]) {
+        assert!((gap(&blocks) - 10.0).abs() < 0.01, "{name}");
+        for b in &blocks {
+            assert_eq!(b.flow_spacing(), (5.0, 5.0), "{name}");
+        }
+    }
+    let mut doc = DocumentTree::new();
+    doc.settings.no_html_auto_spacing = true;
+    doc.blocks = blocks(vec![automatic("one")]).into();
+    let top = pages(doc)[0].blocks[0].origin().y;
+    assert_eq!(top, 5.0, "the top of a page");
+}
+
+/// An automatic item of list `num_id`.
+fn item(text: &str, num_id: u32, ilvl: u8) -> engine::Paragraph {
+    let mut p = automatic(text);
+    p.list_item = Some(engine::ListItem { num_id, ilvl });
+    p
+}
+
+/// Issue #842 — Word's own page: automatic gaps vanish between two items of
+/// ONE list (an HTML `<li>` has no margin), whatever their levels, and stand
+/// above the first and below the last. Two lists keep one between them, and a
+/// neighbour's own plain gap is not touched.
+#[test]
+fn automatic_spacing_vanishes_between_items_of_one_list() {
+    for (pair, want, what) in [
+        (vec![item("a", 7, 0), item("b", 7, 0)], 0.0, "one list"),
+        (
+            vec![item("a", 7, 0), item("b", 7, 1)],
+            0.0,
+            "a nested level",
+        ),
+        (vec![item("a", 7, 0), item("b", 8, 0)], 14.0, "two lists"),
+        (
+            vec![automatic("a"), item("b", 7, 0)],
+            14.0,
+            "above the list",
+        ),
+        (
+            vec![item("a", 7, 0), automatic("b")],
+            14.0,
+            "below the list",
+        ),
+        (
+            vec![item("a", 7, 0), {
+                let mut b = spaced("b", 6, 0);
+                b.list_item = item("b", 7, 0).list_item;
+                b
+            }],
+            6.0,
+            "the next item asks for 6 pt itself",
+        ),
+    ] {
+        let (first, second) = (pair[0].clone(), pair[1].clone());
+        assert_gaps(
+            gaps_of(&[], &move || vec![first.clone(), second.clone()]),
+            want,
+            what,
+        );
+    }
+}
+
+/// The table cache: a neighbour that leaves the list moves the gap without
+/// touching the paragraph itself.
+#[test]
+fn a_neighbour_leaving_the_list_relays_the_cached_table() {
+    let _strict = StrictLayoutNotes::on();
+    let doc =
+        |second: engine::Paragraph| everywhere(&move || vec![item("one", 7, 0), second.clone()]);
+    let mut e = tests::test_engine_with_doc(doc(item("two", 7, 0)));
+    let cell_gap = |e: &Engine| {
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        gap(&flows(&pages[0])[1].1)
+    };
+    assert!(cell_gap(&e).abs() < 0.01);
+    e.undo.push(doc(automatic("two")));
+    assert!((cell_gap(&e) - 14.0).abs() < 0.01);
+    assert!((cell_gap(&e) - 14.0).abs() < 0.01, "warm");
+}
+
+/// Issue #842 — nothing stands above the first paragraph of a page, so an
+/// automatic gap is none there however the page was opened; a plain
+/// space-before stays.
+#[test]
+fn an_automatic_gap_never_opens_a_page() {
+    let opened = |first: engine::Paragraph, second: engine::Paragraph| {
+        let mut d = DocumentTree::new();
+        d.blocks = blocks(vec![first, second]).into();
+        let pages = pages(d);
+        assert_eq!(pages.len(), 2);
+        pages[1].blocks.last().expect("a block").origin().y
+    };
+    let plain = || spaced("next", 9, 0);
+    /* The style's own "page break before". */
+    let fresh = |mut p: engine::Paragraph| {
+        p.props.page_break_before = true;
+        p
+    };
+    assert_eq!(opened(automatic("one"), fresh(automatic("next"))), 0.0);
+    assert_eq!(opened(automatic("one"), fresh(plain())), 9.0);
+    /* A section that starts on the next page. */
+    let ends_section = || {
+        let mut p = automatic("one");
+        p.section_end = Some(Box::new(engine::SectionProps::default()));
+        p
+    };
+    assert_eq!(opened(ends_section(), automatic("next")), 0.0);
+    assert_eq!(opened(ends_section(), plain()), 9.0);
+}
+
+/// A drop cap stands beside its paragraph and takes the space above it: none
+/// at the top of a page when it is automatic.
+#[test]
+fn an_automatic_gap_never_opens_a_page_over_a_drop_cap() {
+    let mut d = DocumentTree::new();
+    let mut cap = spaced("D", 0, 0);
+    cap.props.grab_bag = Some(Box::new(engine::GrabBag {
+        fragments: vec![
+            br#"<w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>"#
+                .to_vec(),
+        ],
+    }));
+    d.blocks = blocks(vec![cap, automatic("ropped, and the text goes on")]).into();
+    let page = &pages(d)[0];
+    assert_eq!(page.blocks[1].origin().y, 0.0);
+}
+
+/// Word's own rendering of a page (its reading view, the layout it prints)
+/// of these paragraphs, all with 12 pt lines and a 0 beside every automatic
+/// switch: the gap above each in pt, without and with the setting.
+#[test]
+fn a_page_of_automatic_gaps_measures_like_words() {
+    let zero_beside = |mut p: engine::Paragraph| {
+        p.props.spacing = engine::Spacing::default();
+        p
+    };
+    let grey = || spaced("grey", 0, 0);
+    let auto = |text| zero_beside(automatic(text));
+    let li = |text| zero_beside(item(text, 1, 0));
+    let contextual_one = || contextual(spaced("contextual", 10, 10), None);
+    let measured: Vec<(engine::Paragraph, [f32; 2])> = vec![
+        (auto("first of the page"), [0.0, 0.0]),
+        (grey(), [14.0, 0.0]),
+        (auto("auto"), [14.0, 0.0]),
+        (grey(), [14.0, 0.0]),
+        (auto("auto 1"), [14.0, 0.0]),
+        (auto("auto 2"), [14.0, 0.0]),
+        (grey(), [14.0, 0.0]),
+        (li("item 1"), [14.0, 0.0]),
+        (li("item 2"), [0.0, 0.0]),
+        (li("item 3"), [0.0, 0.0]),
+        (grey(), [14.0, 0.0]),
+        (spaced("30 pt after", 0, 30), [0.0, 0.0]),
+        (auto("auto after 30"), [30.0, 30.0]),
+        (grey(), [14.0, 0.0]),
+        (spaced("10 after", 0, 10), [0.0, 0.0]),
+        (spaced("16 before", 16, 0), [16.0, 26.0]),
+        (grey(), [0.0, 0.0]),
+        (contextual_one(), [0.0, 0.0]),
+        (contextual_one(), [0.0, 0.0]),
+        (grey(), [0.0, 0.0]),
+    ];
+    for (setting, no_html_auto) in [false, true].into_iter().enumerate() {
+        let mut d = DocumentTree::new();
+        d.settings.no_html_auto_spacing = no_html_auto;
+        d.blocks = measured
+            .iter()
+            .map(|(p, _)| {
+                let mut p = p.clone();
+                p.props.line_height = Some(engine::LineHeight::Exact { twips: 240 });
+                engine::Block::Paragraph(p)
+            })
+            .collect();
+        let page = &pages(d)[0];
+        assert_eq!(page.blocks.len(), measured.len());
+        let mut bottom = 0.0;
+        for (b, (p, want)) in page.blocks.iter().zip(&measured) {
+            let (got, want) = (b.origin().y - bottom, want[setting]);
+            let what = format!("{}, setting {no_html_auto}", p.text);
+            assert!((got - want).abs() < 0.01, "{what}: {got}, not {want}");
+            assert!((b.size().height - 12.0).abs() < 0.01, "{what}");
+            bottom = b.origin().y + b.size().height;
+        }
+    }
 }
 
 /// The table cache: a neighbour's STYLE is a layout input of a contextual
