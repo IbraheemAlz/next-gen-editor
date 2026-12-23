@@ -28,9 +28,7 @@ use layout::{
     PaginatePageGeometry as LayoutPageGeometry, Paginator, ParagraphBox, ParagraphConfig, Point,
     Size, StyleSpan, TableBox, TableCellBox, TableRowBox, layout_paragraph,
 };
-use text_pipeline::{
-    Alignment as TpAlignment, FontStack, Script, ShapingDirection, first_strong_direction,
-};
+use text_pipeline::{Alignment as TpAlignment, FontStack, Script, ShapingDirection};
 
 /// Fallback body font size (pt) when no style / span sets one. Matches the
 /// `<w:docDefaults>` value most `.docx` templates ship (10-12pt); 12pt is
@@ -148,11 +146,14 @@ fn map_alignment(a: EngineAlignment) -> TpAlignment {
     }
 }
 
-fn resolve_direction(text: &str, props: &ParaProperties) -> ShapingDirection {
+/// The paragraph's resolved direction (its cascade folds the document
+/// defaults in), else LTR — never its text: Word does not infer a
+/// paragraph's direction from its content (issue #731, engine-wasm
+/// `paragraph_base_direction`).
+fn resolve_direction(props: &ParaProperties) -> ShapingDirection {
     match props.direction {
         Some(TextDirection::Rtl) => ShapingDirection::Rtl,
-        Some(TextDirection::Ltr) => ShapingDirection::Ltr,
-        None => first_strong_direction(text).unwrap_or(ShapingDirection::Ltr),
+        Some(TextDirection::Ltr) | None => ShapingDirection::Ltr,
     }
 }
 
@@ -363,7 +364,7 @@ fn build_paragraph_box(
         .alignment
         .map(map_alignment)
         .unwrap_or(TpAlignment::Start);
-    let direction = resolve_direction(&p.text, &props);
+    let direction = resolve_direction(&props);
     let empty = mark_line_extents(p, doc, fonts, direction == ShapingDirection::Rtl);
     let (line_height, line_height_exact, font_line) = resolve_line_height(props.line_height, empty);
 
