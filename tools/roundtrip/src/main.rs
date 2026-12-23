@@ -38,6 +38,7 @@ mod list_style;
 mod malformed;
 mod note_containers;
 mod package_families;
+mod package_rows;
 mod paragraph_format;
 mod paragraph_spacing;
 mod ppr_splice;
@@ -430,6 +431,22 @@ fn run_default() -> Result<()> {
     regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
     #630's lists). */
     table_toggles::run_table_toggles_roundtrip()?;
+    /* Step 72 — issue #636: the rows a save adds to the rels and the
+    content types reach a self-closing / prefixed root. */
+    package_rows::run_package_rows_roundtrip()?;
+    /* Step 73 — issue #620: a cell in a cell / a row in a row is refused,
+    never read as the inner one alone. */
+    malformed::run_table_structure_roundtrip()?;
+    /* Step 74 — issues #786 / #441: a regenerated tblPr keeps an explicit
+    bidiVisual OFF (and a table style's ON is inherited unless overridden);
+    a regenerated trPr keeps a bare trHeight. */
+    table_toggles::run_table_overrides_roundtrip()?;
+    /* Step 75 — issue #651: a numPr that spells only a level moves within
+    the style's list and is written back as only a level. */
+    list_style::run_list_level_roundtrip()?;
+    /* Step 76 — issue #732: a page-number restart at the top of its range
+    survives every save. */
+    reader_hardening::run_page_number_range_roundtrip()?;
     /* Steps 90 - 92 — issues #818 / #819 / #815: contextual and automatic
     spacing survive an edit beside them byte for byte, indents are written
     part by part with their explicit zeros, the spacing command writes only

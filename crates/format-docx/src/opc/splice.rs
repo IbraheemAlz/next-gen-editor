@@ -19,19 +19,23 @@
 //! already produced the fragment's document part before this runs.
 
 use crate::error::DocxError;
+use crate::opc::part_names::PartNames;
+use crate::opc::relationships::parse_relationships;
+use crate::opc::rows::{
+    CONTENT_TYPES_PART, NewRel, NewType, RelIds, add_content_types, add_relationships,
+};
 use engine::SourcePackage;
-use std::collections::HashSet;
 use std::io::{Cursor, Write};
 use zip::ZipArchive;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
-const STYLES_CONTENT_TYPE: &str =
+pub(crate) const STYLES_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
-const STYLES_REL_TYPE: &str =
+pub(crate) const STYLES_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
-const NUMBERING_CONTENT_TYPE: &str =
+pub(crate) const NUMBERING_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
-const NUMBERING_REL_TYPE: &str =
+pub(crate) const NUMBERING_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
 const FONT_TABLE_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml";
@@ -102,7 +106,7 @@ fn extra_parts(package: &SourcePackage) -> Vec<ExtraPart<'_>> {
 /// package carrying none of the known part names is a no-op that returns
 /// `docx` unchanged.
 pub fn add_style_parts(docx: &[u8], package: &SourcePackage) -> Result<Vec<u8>, DocxError> {
-    let extras = extra_parts(package);
+    let mut extras = extra_parts(package);
     if extras.is_empty() {
         return Ok(docx.to_vec());
     }
@@ -119,69 +123,48 @@ pub fn add_style_parts(docx: &[u8], package: &SourcePackage) -> Result<Vec<u8>, 
         let buf = crate::opc::limits::read_entry_bounded(file, &name, &limits, &mut total)?;
         entries.push((name, buf));
     }
+    /* A part the fragment already wrote from the live model (a list the
+    user added, a restyled document) is newer than the source package's. */
+    extras.retain(|part| !entries.iter().any(|(n, _)| n == part.name));
 
-    /* Mint non-colliding relationship ids — the minimal package's own
-    rels only ever carries image relationships keyed by the engine's
-    media rel ids (or `nge_media_N`), so a distinct prefix is enough on
-    its own, but check anyway rather than assume the minimal builder's
-    id shapes never change. */
-    let mut existing_ids: HashSet<String> = HashSet::new();
-    if let Some((_, rels)) = entries
+    /* Issue #636 — the rows go through the ONE helper (`opc::rows`): ids
+    above whatever the minimal package's rels hold. */
+    let main_rels = PartNames::default().main_rels;
+    let mut ids = RelIds::new(
+        entries
+            .iter()
+            .filter(|(n, _)| *n == main_rels)
+            .filter_map(|(_, b)| parse_relationships(b).ok())
+            .flat_map(|r| r.items)
+            .map(|r| r.id),
+    );
+    let rel_rows: Vec<NewRel<'_>> = extras
         .iter()
-        .find(|(n, _)| n == "word/_rels/document.xml.rels")
-        && let Ok(text) = std::str::from_utf8(rels)
-        && let Ok(parsed) = crate::opc::relationships::parse_relationships(text.as_bytes())
-    {
-        existing_ids.extend(parsed.items.into_iter().map(|r| r.id));
-    }
-
-    let mut ct_overrides = String::new();
-    let mut rel_rows = String::new();
-    let mut next = 0u32;
-    for part in &extras {
-        ct_overrides.push_str(&format!(
-            "<Override PartName=\"/{}\" ContentType=\"{}\"/>",
-            part.name, part.content_type
-        ));
-        let target = part
-            .name
-            .strip_prefix("word/")
-            .expect("extra parts are always under word/");
-        let id = loop {
-            next += 1;
-            let candidate = format!("rIdSplice{next}");
-            if existing_ids.insert(candidate.clone()) {
-                break candidate;
-            }
-        };
-        rel_rows.push_str(&format!(
-            "<Relationship Id=\"{id}\" Type=\"{}\" Target=\"{target}\"/>",
-            part.rel_type
-        ));
-    }
-
-    if let Some((_, ct)) = entries.iter_mut().find(|(n, _)| n == "[Content_Types].xml") {
-        let text = std::str::from_utf8(ct)
-            .map_err(|_| DocxError::MalformedXml("[Content_Types].xml is not UTF-8".into()))?;
-        let Some(head) = text.strip_suffix("</Types>") else {
-            return Err(DocxError::MalformedXml(
-                "[Content_Types].xml missing closing </Types>".into(),
-            ));
-        };
-        *ct = format!("{head}{ct_overrides}</Types>").into_bytes();
-    }
-    if let Some((_, rels)) = entries
-        .iter_mut()
-        .find(|(n, _)| n == "word/_rels/document.xml.rels")
-    {
-        let text = std::str::from_utf8(rels)
-            .map_err(|_| DocxError::MalformedXml("document.xml.rels is not UTF-8".into()))?;
-        let Some(head) = text.strip_suffix("</Relationships>") else {
-            return Err(DocxError::MalformedXml(
-                "document.xml.rels missing closing </Relationships>".into(),
-            ));
-        };
-        *rels = format!("{head}{rel_rows}</Relationships>").into_bytes();
+        .map(|part| NewRel {
+            id: ids.mint().into(),
+            rel_type: part.rel_type.into(),
+            target: part
+                .name
+                .strip_prefix("word/")
+                .expect("extra parts are always under word/")
+                .into(),
+            external: false,
+            named: false,
+        })
+        .collect();
+    let type_rows: Vec<NewType<'_>> = extras
+        .iter()
+        .map(|part| NewType::Override {
+            part: part.name.into(),
+            content_type: part.content_type,
+        })
+        .collect();
+    for (name, data) in &mut entries {
+        if name == CONTENT_TYPES_PART {
+            *data = add_content_types(data, &type_rows)?.into_owned();
+        } else if *name == main_rels {
+            *data = add_relationships(name, data, &rel_rows)?.into_owned();
+        }
     }
 
     for part in &extras {
@@ -208,7 +191,6 @@ pub fn add_style_parts(docx: &[u8], package: &SourcePackage) -> Result<Vec<u8>, 
 mod tests {
     use super::*;
     use crate::opc::content_types::parse_content_types;
-    use crate::opc::relationships::parse_relationships;
     use crate::writer::build_minimal_docx;
     use engine::{DocumentTree, Paragraph};
     use std::io::Read;

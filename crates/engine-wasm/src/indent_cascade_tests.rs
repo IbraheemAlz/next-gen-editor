@@ -4,7 +4,7 @@
 
 use super::story_tab_tests::{apply, engine_with};
 use super::*;
-use engine::{Indent, ListItem};
+use engine::{Indent, ListItem, NumPr};
 
 fn indent(start: Option<i32>, first_line: Option<i32>, hanging: Option<i32>) -> Indent {
     let mut i = Indent::default();
@@ -33,7 +33,7 @@ fn item(style: Indent, direct: Indent, own_list: bool, level: i32) -> engine::Pa
     };
     p.props.indent = direct.over(style);
     p.direct_overrides.indent = direct;
-    p.direct_overrides.list_item = own_list.then_some(li);
+    p.direct_overrides.list_item = own_list.then_some(li.into());
     p
 }
 
@@ -57,6 +57,16 @@ fn style_level_and_direct_indents_rank() {
         effective(&item(list_paragraph, none, false, 1440)),
         (720, 0, 0, 360),
         "a list the style binds: the style's own indent"
+    );
+    let mut level_alone = item(list_paragraph, none, false, 1440);
+    level_alone.direct_overrides.list_item = Some(NumPr {
+        num_id: None,
+        ilvl: Some(1),
+    });
+    assert_eq!(
+        effective(&level_alone),
+        (1440, 0, 0, 360),
+        "a level of its own within the style's list (issue #651)"
     );
     assert_eq!(
         effective(&item(
@@ -86,8 +96,8 @@ fn style_level_and_direct_indents_rank() {
 
 /// A flush item (`<w:ind w:left="0" w:firstLine="0"/>`) has no room for its
 /// marker in front of the text: the marker stands at the margin and the
-/// first line clears it; the other lines start at the margin. Left to right
-/// and right to left.
+/// first line clears it, broken in the width that leaves (issue #760); the
+/// other lines start at the margin. Left to right and right to left.
 #[test]
 fn a_flush_list_item_keeps_its_marker_clear_of_the_text() {
     for direction in [engine::TextDirection::Ltr, engine::TextDirection::Rtl] {
@@ -113,14 +123,29 @@ fn a_flush_list_item_keeps_its_marker_clear_of_the_text() {
         let marker = b.marker.as_ref().expect("marker");
         let (first, second) = (&b.lines[0], &b.lines[1]);
         let (m0, m1) = (marker.origin.x, marker.origin.x + marker.width);
+        /* The space the line wraps at hangs past the far margin (#702). */
+        let space = {
+            let run = first.runs.iter().find(|r| {
+                let end = first.runs.iter().map(|r| r.source_range.end).max();
+                Some(r.source_range.end) == end
+            });
+            let glyphs = &run.expect("a run").glyphs;
+            glyphs
+                .iter()
+                .max_by_key(|g| g.cluster)
+                .map_or(0.0, |g| g.x_advance)
+        };
         if direction == engine::TextDirection::Ltr {
             assert_eq!(m0, 0.0);
             assert!(first.origin.x > m1, "{} vs {m1}", first.origin.x);
             assert!(second.origin.x.abs() < 0.01);
+            let ink_end = first.origin.x + first.width - space;
+            assert!(ink_end <= b.size.width + 0.01, "{ink_end}");
         } else {
             assert!((m1 - b.size.width).abs() < 0.01, "{m1}");
             let end = first.origin.x + first.width;
             assert!(end < m0, "{end} vs {m0}");
+            assert!(first.origin.x + space >= -0.01, "{}", first.origin.x);
         }
     }
 }

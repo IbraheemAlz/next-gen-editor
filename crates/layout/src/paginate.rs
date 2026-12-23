@@ -1065,11 +1065,7 @@ impl<'r> Paginator<'r> {
     /// they can never diverge.
     fn current_formatted_page_no(&self) -> u32 {
         let doc_page = self.doc_page_offset + self.pages.len() as u32 + 1;
-        let section_start_doc_page = self.doc_page_offset + 1;
-        match self.page_num.start {
-            Some(n) => n + doc_page.saturating_sub(section_start_doc_page),
-            None => doc_page,
-        }
+        self.page_num.number(doc_page, self.doc_page_offset + 1)
     }
 
     /// Issue #71 — how far the given role's HEADER band spills past
@@ -3011,15 +3007,9 @@ impl<'r> Paginator<'r> {
         section_start_doc_page: u32,
         env: &engine::FieldEnv,
     ) {
-        /* Audit gap A.M11 — section-relative page numbering.
-        `start: Some(n)` rebases: the section's first page is `n`,
-        every subsequent page is `n + (doc_page -
-        section_start_doc_page)`. `start: None` keeps the doc-wide
-        count. Format renders the integer. */
-        let section_page = match page_num.start {
-            Some(n) => n + doc_page.saturating_sub(section_start_doc_page),
-            None => doc_page,
-        };
+        /* Audit gap A.M11 — section-relative page numbering
+        (`PageNumType::number`); the format renders the integer. */
+        let section_page = page_num.number(doc_page, section_start_doc_page);
         let page_env = env.with_page(Some(page_num.format.render(section_page)), None);
         for f in para.fields.iter_mut() {
             /* Keyword dispatch lives on `engine::Field`; re-build a
@@ -5170,6 +5160,55 @@ mod tests {
         assert_eq!(header_tag(&pages[1]), 10, "displays 3 → default band");
         assert_eq!(pages[0].page_number, 2, "formatted number stamped");
         assert_eq!(pages[1].page_number, 3);
+    }
+
+    /// Issue #732 — a restart near the top of the counter's range: the second
+    /// page overflowed (a panic with overflow checks on, page 0 without).
+    /// Every page past the top shows the top, in the stamp and in its PAGE
+    /// field; letters fall back to decimal instead of 165 million of them.
+    #[test]
+    fn a_page_number_restart_at_the_top_of_the_range_saturates() {
+        for (format, last) in [
+            (engine::PageNumFormat::Decimal, "4294967295"),
+            (engine::PageNumFormat::UpperLetter, "4294967295"),
+            (engine::PageNumFormat::LowerRoman, "4294967295"),
+        ] {
+            let mut pag = Paginator::new(
+                a4_geometry(),
+                HeaderBands::default(),
+                HeaderBands::default(),
+                false,
+                true,
+            );
+            pag.set_page_numbering(
+                engine::PageNumType {
+                    start: Some(u32::MAX - 1),
+                    format,
+                },
+                7,
+            );
+            for i in 0..4 {
+                if i > 0 {
+                    pag.force_page_break();
+                }
+                let mut p = fake_paragraph(1, 16.0);
+                p.fields.push(crate::boxes::LayoutField {
+                    byte_range: 0..1,
+                    instruction: "PAGE".into(),
+                    evaluated_text: None,
+                });
+                pag.push_block(LayoutBlock::Paragraph(p), 0.0, 0.0);
+            }
+            let pages = pag.finish();
+            assert_eq!(
+                pages.iter().map(|p| p.page_number).collect::<Vec<_>>(),
+                [u32::MAX - 1, u32::MAX, u32::MAX, u32::MAX]
+            );
+            let LayoutBlock::Paragraph(p) = &pages[3].blocks[0] else {
+                panic!("a paragraph");
+            };
+            assert_eq!(p.fields[0].evaluated_text.as_deref(), Some(last));
+        }
     }
 
     /// Issue #354 — `<w:mirrorMargins/>`: a section's left / right margins

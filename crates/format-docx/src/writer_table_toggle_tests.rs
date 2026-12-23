@@ -153,7 +153,7 @@ fn turning_a_flag_on_writes_it_on_and_leaves_the_other_off() {
 }
 
 /// A row that never spelled the flags gets no explicit OFF; a source ON
-/// stays ON.
+/// stays ON, in its own spelling (issue #441).
 #[test]
 fn no_explicit_off_without_a_source_one() {
     let archive = open(&table(
@@ -178,7 +178,7 @@ fn no_explicit_off_without_a_source_one() {
     }));
     let out = first_tr_pr(&xml);
     assert!(
-        out.contains("<w:cantSplit/>") && out.contains("<w:tblHeader/>"),
+        out.contains("<w:cantSplit w:val=\"1\"/>") && out.contains("<w:tblHeader/>"),
         "{out}"
     );
 }
@@ -204,6 +204,173 @@ fn the_model_layout_reads_is_off() {
     let archive = open(&table(tr_pr, true));
     assert_eq!(row_flags(&archive.document, 0), (false, false));
     assert_eq!(row_flags(&archive.document, 1), (false, false));
+}
+
+// ---------------------------------------------------------------- #441 ----
+
+/// `<w:trHeight w:val="N"/>` means "at least": a regenerated `<w:trPr>` (here
+/// a tracked row deletion adds its `<w:del>`) keeps the source element, never
+/// `w:hRule="atLeast"` for it. A height the user set is written in full.
+#[test]
+fn a_bare_row_height_is_not_respelled_by_another_edit() {
+    for height in [
+        "<w:trHeight w:val=\"400\"/>",
+        "<w:trHeight w:hRule=\"atLeast\" w:val=\"400\"/>",
+        "<w:trHeight w:val=\"400.0\"/>",
+        "<w:trHeight w:val=\"400\" w:hRule=\"exact\"/>",
+    ] {
+        let source = table(&format!("<w:trPr>{height}</w:trPr>"), true);
+        let archive = open(&source);
+        let deleted = archive.document.tracked_delete_row(
+            BlockPath::top(0),
+            0,
+            "Reviewer",
+            "2026-12-24T00:00:00Z",
+        );
+        for bytes in [
+            write_docx(&archive, &deleted).expect("write"),
+            save_docx(&deleted).expect("save"),
+        ] {
+            let xml = document_xml_of(&bytes);
+            let out = first_tr_pr(&xml);
+            assert!(
+                out.starts_with(&format!("<w:trPr>{height}<w:del ")),
+                "{height}: {out}"
+            );
+        }
+        let xml = document_xml_of(&edit_row(&archive, |p| {
+            p.height = Some(RowHeight::AtLeast { twips: 600 });
+        }));
+        assert!(
+            first_tr_pr(&xml).contains("<w:trHeight w:val=\"600\" w:hRule=\"atLeast\"/>"),
+            "{xml}"
+        );
+    }
+}
+
+/// The same rule for the other table property elements: an edit of one child
+/// leaves the spelling of the others alone, what the model does not hold of
+/// them (a shading pattern) included.
+#[test]
+fn an_unchanged_table_property_keeps_its_source_spelling() {
+    let kept = "<w:shd w:val=\"pct25\" w:color=\"0000FF\" w:fill=\"FFFF00\"/>";
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblW w:type=\"pct\" w:w=\"50%\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"2400\"/></w:tblGrid><w:tr><w:tc>\
+         <w:tcPr><w:tcW w:w=\"2400\"/>{kept}</w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/>"
+    );
+    let archive = open(&body);
+    let mut doc = archive.document.clone();
+    let t = doc.blocks[0].as_table_mut().expect("table");
+    t.props.alignment = Some(Alignment::Center);
+    t.rows[0].cells[0].props.v_align = engine::VerticalAlign::Center;
+    t.dirty = true;
+    let xml = document_xml_of(&write_docx(&archive, &doc).expect("write"));
+    for want in [
+        "<w:tblPr><w:tblW w:type=\"pct\" w:w=\"50%\"/><w:jc w:val=\"center\"/></w:tblPr>"
+            .to_string(),
+        format!("<w:tcPr><w:tcW w:w=\"2400\"/>{kept}<w:vAlign w:val=\"center\"/></w:tcPr>"),
+    ] {
+        assert!(xml.contains(&want), "{want}\n{xml}");
+    }
+}
+
+// ---------------------------------------------------------------- #786 ----
+
+fn bidi_table(tbl_pr: &str) -> String {
+    format!(
+        "<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid><w:gridCol w:w=\"2400\"/></w:tblGrid>\
+         <w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"
+    )
+}
+
+/// The `<w:tblPr>` of a saved document.
+fn tbl_pr(xml: &str) -> &str {
+    let start = xml.find("<w:tblPr>").expect("a <w:tblPr>");
+    let end = xml[start..].find("</w:tblPr>").expect("its end") + "</w:tblPr>".len();
+    &xml[start..start + end]
+}
+
+/// An explicit `<w:bidiVisual w:val="0"/>` is the table's override of its
+/// style's ON: a regenerated `<w:tblPr>` keeps it, in the source's spelling,
+/// even when it is all the element holds; a table that never spoke of the
+/// flag gets nothing, and ON is written bare.
+#[test]
+fn a_regenerated_tblpr_keeps_an_explicit_bidi_visual_off() {
+    for off in ["0", "false", "off"] {
+        let spelled = format!("<w:bidiVisual w:val=\"{off}\"/>");
+        let archive = open(&bidi_table(&format!(
+            "{spelled}<w:tblW w:w=\"0\" w:type=\"auto\"/>"
+        )));
+        let xml = document_xml_of(&edit_table(&archive, |p| p.width = None));
+        assert_eq!(tbl_pr(&xml), format!("<w:tblPr>{spelled}</w:tblPr>"));
+        let on = archive
+            .document
+            .set_table_bidi_visual(BlockPath::top(0), true);
+        let xml = document_xml_of(&write_docx(&archive, &on).expect("write"));
+        assert!(tbl_pr(&xml).contains("<w:bidiVisual/>"), "{xml}");
+        assert!(!tbl_pr(&xml).contains("bidiVisual w:val"), "{xml}");
+    }
+    let archive = open(&bidi_table("<w:tblW w:w=\"0\" w:type=\"auto\"/>"));
+    let xml = document_xml_of(&edit_table(&archive, |p| {
+        p.alignment = Some(Alignment::Center);
+    }));
+    assert!(!tbl_pr(&xml).contains("bidiVisual"), "{xml}");
+}
+
+/// A table style that turns the flag on is read, a table's own OFF wins over
+/// it, and turning the flag off in the editor on a table that only inherits
+/// it writes that OFF — it survives the reopen.
+#[test]
+fn a_table_styles_bidi_visual_is_inherited_unless_overridden() {
+    let styles = "<w:style w:type=\"table\" w:styleId=\"Base\"><w:name w:val=\"Base\"/>\
+         <w:tblPr><w:bidiVisual/></w:tblPr></w:style>\
+         <w:style w:type=\"table\" w:styleId=\"Rtl\"><w:name w:val=\"Rtl\"/><w:basedOn w:val=\"Base\"/></w:style>\
+         <w:style w:type=\"table\" w:styleId=\"Ltr\"><w:name w:val=\"Ltr\"/><w:basedOn w:val=\"Base\"/>\
+         <w:tblPr><w:bidiVisual w:val=\"0\"/></w:tblPr></w:style>";
+    let open_styled = |tbl_pr: &str| {
+        read_docx(&crate::test_fixtures::package_with_styles(
+            &bidi_table(tbl_pr),
+            "",
+            styles,
+        ))
+        .expect("read")
+    };
+    let rtl = |doc: &DocumentTree| doc.table_is_bidi_visual(doc.blocks[0].as_table().unwrap());
+    let style = |id: &str| format!("<w:tblStyle w:val=\"{id}\"/>");
+    for (tbl_pr, want) in [
+        (style("Rtl"), true),
+        (style("Ltr"), false),
+        (
+            format!("{}<w:bidiVisual w:val=\"0\"/>", style("Rtl")),
+            false,
+        ),
+        (format!("{}<w:bidiVisual/>", style("Ltr")), true),
+    ] {
+        assert_eq!(rtl(&open_styled(&tbl_pr).document), want, "{tbl_pr}");
+    }
+
+    let archive = open_styled(&style("Rtl"));
+    let off = archive
+        .document
+        .set_table_bidi_visual(BlockPath::top(0), false);
+    assert!(!rtl(&off));
+    let bytes = write_docx(&archive, &off).expect("write");
+    assert_eq!(
+        tbl_pr(&document_xml_of(&bytes)),
+        format!(
+            "<w:tblPr>{}<w:bidiVisual w:val=\"0\"/></w:tblPr>",
+            style("Rtl")
+        )
+    );
+    let reread = read_docx(&bytes).expect("reread");
+    assert!(!rtl(&reread.document));
+    /* Back on: the inherited value already says so, but the table keeps its
+    own statement like every direct edit. */
+    let on = reread
+        .document
+        .set_table_bidi_visual(BlockPath::top(0), true);
+    assert!(rtl(&on));
 }
 
 // ---------------------------------------------------------------- #736 ----

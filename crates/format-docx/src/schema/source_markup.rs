@@ -37,7 +37,7 @@
 
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
 use engine::{
-    CommentAnchor, CommentAnchorKind, ListItem, MarkerRole, ParaProperties, RunPad, SourceAttr,
+    CommentAnchor, CommentAnchorKind, MarkerRole, NumPr, ParaProperties, RunPad, SourceAttr,
     SourceMarker, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
 };
 use quick_xml::events::{BytesStart, Event};
@@ -1171,7 +1171,7 @@ impl MarkupCapture {
         text_len: u32,
         props: &ParaProperties,
         style_id: &Option<String>,
-        list_item: Option<ListItem>,
+        list_item: Option<NumPr>,
     ) -> Option<Box<SourceMarkup>> {
         if !self.open {
             return None;
@@ -1297,7 +1297,15 @@ fn parse_empty_element(xml: &str) -> Option<(Vec<u8>, RawAttrs)> {
 /// twin's extra attribute is the very value the user removed. An extra
 /// the model owns refuses the adoption unless it only restates what the
 /// model holds (`w:start="0"`); one the model does not read never does.
-pub fn adopt_source_children<T: PartialEq>(
+///
+/// Issue #441 — a twin the reader takes something from, and takes exactly
+/// what it takes from the regenerated child, IS the unchanged child however
+/// either is spelled: `<w:trHeight w:val="400"/>` for the emitter's
+/// `w:hRule="atLeast"` (the default the source left out), `w:val="1"` for a
+/// bare toggle, a `pct25` cell pattern the model does not hold. Only a child
+/// `fold` reads nothing from (`T::default()`: a `<w:pStyle>`, an unmodeled
+/// element) needs the attribute comparison.
+pub fn adopt_source_children<T: PartialEq + Default>(
     children: &mut [(u16, String)],
     source: &[u8],
     fold: impl Fn(&[u8]) -> Option<T>,
@@ -1326,9 +1334,11 @@ pub fn adopt_source_children<T: PartialEq>(
             .iter()
             .filter(|(sk, _)| !attrs.iter().any(|(k, _)| k == sk))
             .all(|(sk, _)| sk.as_slice() != b"w:val");
-        if superset
-            && extras_ok
-            && fold(raw) == fold(xml.as_bytes())
+        let read = fold(raw);
+        let same_reading = read == fold(xml.as_bytes());
+        let read_something = read.is_some_and(|r| r != T::default());
+        if same_reading
+            && (read_something || (superset && extras_ok))
             && let Ok(s) = std::str::from_utf8(raw)
         {
             *xml = s.to_owned();

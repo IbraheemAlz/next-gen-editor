@@ -3,6 +3,7 @@ import { headingShortcut, styleShortcutLabel, type StyleKeyEvent } from './style
 
 const key = (code: string, mods: Partial<StyleKeyEvent> & { altGr?: boolean } = {}): StyleKeyEvent => ({
     code,
+    key: mods.key ?? code.replace(/^(Digit|Key)/, '').toLowerCase(),
     ctrlKey: mods.ctrlKey ?? true,
     metaKey: mods.metaKey ?? false,
     altKey: mods.altKey ?? true,
@@ -27,6 +28,10 @@ describe('headingShortcut (issue #748)', () => {
         expect(headingShortcut(key('Digit1', { shiftKey: true }))).toBeUndefined();
         expect(headingShortcut(key('Digit2', { altGr: true }))).toBeUndefined();
         expect(headingShortcut(key('KeyB'))).toBeUndefined();
+        /* Issue #678 - AltGr reported as Ctrl+Alt only: the character tells. */
+        expect(headingShortcut(key('Digit2', { key: '²' }))).toBeUndefined();
+        /* French AZERTY types `&` there without AltGr: still the shortcut. */
+        expect(headingShortcut(key('Digit1', { key: '&' }))).toBe('Heading1');
     });
     it('labels the style menu rows', () => {
         expect(styleShortcutLabel('Heading1', false)).toBe('Ctrl+Alt+1');

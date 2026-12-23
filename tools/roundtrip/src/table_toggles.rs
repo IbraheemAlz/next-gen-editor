@@ -236,3 +236,74 @@ pub(crate) fn run_table_toggles_roundtrip() -> Result<()> {
     );
     Ok(())
 }
+
+/// Step 74 — issues #786 / #441. A table whose style presents it right to
+/// left (`<w:tblPr><w:bidiVisual/>`) but which says `w:val="0"` itself, and a
+/// row whose `<w:trHeight>` leaves the default rule out.
+///
+/// a. The table reads left to right, one without the override right to left;
+///    a zero-edit save is byte-identical.
+/// b. A tracked deletion of the row regenerates its `<w:trPr>`: the save is
+///    the source plus the `<w:del>` (no `w:hRule="atLeast"`).
+/// c. A regenerated `<w:tblPr>` keeps the explicit OFF, and turning the flag
+///    off on the inheriting table writes one: both re-read left to right.
+pub(crate) fn run_table_overrides_roundtrip() -> Result<()> {
+    const STYLES: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        r#"<w:style w:type="table" w:styleId="Rtl"><w:name w:val="Rtl"/><w:tblPr><w:bidiVisual/></w:tblPr></w:style>"#,
+        "</w:styles>"
+    );
+    const OFF: &str = r#"<w:bidiVisual w:val="0"/>"#;
+    const HEIGHT: &str = r#"<w:trPr><w:trHeight w:val="400"/></w:trPr>"#;
+    let table = |own: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="Rtl"/>{own}<w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>{}</w:tbl><w:p/>"#,
+            row(HEIGHT, "a", "b")
+        )
+    };
+    let source = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{}{}<w:sectPr/></w:body></w:document>"#,
+        table(OFF),
+        table("")
+    );
+    let archive = read_docx(&build_styled_docx(STYLES, &source)).context("step 74: read")?;
+    let doc = &archive.document;
+    let rtl = |doc: &DocumentTree| -> Vec<bool> {
+        doc.blocks
+            .iter()
+            .filter_map(Block::as_table)
+            .map(|t| doc.table_is_bidi_visual(t))
+            .collect()
+    };
+    if rtl(doc) != [false, true] {
+        bail!("step 74a: read {:?}", rtl(doc));
+    }
+    for (xml, _) in save("step 74a", &archive, doc)? {
+        if xml != source {
+            bail!("step 74a: a zero-edit save changed the part\n{xml}");
+        }
+    }
+
+    let deleted = doc.tracked_delete_row(BlockPath::top(0), 0, REVIEWER, REVIEW_DATE);
+    for (xml, _) in save("step 74b", &archive, &deleted)? {
+        if !xml.contains(r#"<w:trPr><w:trHeight w:val="400"/><w:del "#) || xml.contains("hRule") {
+            bail!("step 74b: the row height was respelled\n{xml}");
+        }
+    }
+
+    let mut edited = doc.clone();
+    let first = edited.blocks[0].as_table_mut().context("table")?;
+    first.props.alignment = Some(engine::Alignment::Center);
+    first.dirty = true;
+    let edited = edited.set_table_bidi_visual(BlockPath::top(2), false);
+    for (xml, reread) in save("step 74c", &archive, &edited)? {
+        if xml.matches(OFF).count() != 2 || rtl(&reread) != [false, false] {
+            bail!("step 74c: saved {:?}\n{xml}", rtl(&reread));
+        }
+    }
+    println!(
+        "[roundtrip] step 74 OK — an explicit bidiVisual OFF overrides the table style and survives; a tracked row deletion keeps a bare trHeight"
+    );
+    Ok(())
+}
