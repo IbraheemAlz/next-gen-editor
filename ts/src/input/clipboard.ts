@@ -3,8 +3,11 @@
  * Rich clipboard round-trip over the async `navigator.clipboard` API. Copy
  * and cut push the selection as both `text/plain` and `text/html` in one
  * `ClipboardItem`; paste prefers `text/html` (parsed into styled paragraphs
- * by the engine) and falls back to `text/plain`. The engine owns the
- * document — these functions only move content across the boundary.
+ * by the engine) and falls back to `text/plain` — and, issue #613, pastes a
+ * picture-only clipboard as a picture (`planPaste`, `paste-plan.ts`), read
+ * from the `paste` event's own `clipboardData` when there is one. The
+ * engine owns the document — these functions only move content across the
+ * boundary.
  *
  * The engine also generates a `.docx` fragment (`ClipboardPayload.docx_fragment`),
  * but a ZIP blob under a custom MIME has poor cross-browser clipboard support,
