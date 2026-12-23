@@ -672,6 +672,14 @@ pub enum Event {
         images: Vec<ImageRect>,
     },
 
+    /// Issue #658 — reply to [`crate::Command::GetStyleGallery`]: the
+    /// paragraph styles a style menu lists, in display order (quick styles
+    /// first). `engine::DocumentTree::style_gallery` decides membership,
+    /// order and names; the UI only renders the list.
+    StyleGallery {
+        paragraph_styles: Vec<StyleGalleryEntry>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
@@ -816,6 +824,50 @@ macro_rules! error_kinds {
             }
         }
     };
+}
+
+/// Issue #658 — one row of [`Event::StyleGallery`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct StyleGalleryEntry {
+    /// The `w:styleId` `Command::ApplyStyle` takes.
+    pub id: String,
+    /// The name to show (`Heading 1` for Word's stored `heading 1`; any
+    /// other `<w:name>` as written; the id for an unnamed style).
+    pub name: String,
+    /// In the Quick Styles section (`w:qFormat`); `false` = "More styles".
+    pub quick: bool,
+    /// A Word built-in the document does not define (`Heading 1` in a
+    /// document without one); applying it sends its id like any other.
+    pub latent: bool,
+    /// The document's default paragraph style — what a paragraph naming no
+    /// style (`SelectionChanged.paragraph_style_id` absent) is in.
+    pub is_default: bool,
+    /// The style's resolved text formatting for a preview (for a latent
+    /// entry, the Word definition applying it materializes, #785).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub preview: Option<StylePreview>,
+}
+
+/// Issue #658 — what a style menu row previews: the style's text
+/// formatting through docDefaults → its `basedOn` chain → the default
+/// character style.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct StylePreview {
+    /// Font size in points; absent when no level of the cascade sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub font_size_pt: Option<f32>,
+    pub bold: bool,
+    pub italic: bool,
+    /// Any visible underline.
+    #[serde(default)]
+    pub underline: bool,
+    /// The explicit text colour; absent for automatic (and theme-only)
+    /// colours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub color: Option<Color>,
 }
 
 /// Issue #387 — one top-level comment's on-canvas highlight

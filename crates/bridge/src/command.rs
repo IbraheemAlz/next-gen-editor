@@ -1161,6 +1161,12 @@ pub enum Command {
         shift: bool,
     },
 
+    /// Issue #658 — query the paragraph styles a style menu lists, in
+    /// order: the document's own (quick styles first by `w:uiPriority`,
+    /// hidden ones left out, display names in Word's spelling) plus the
+    /// latent Word built-ins it does not define (`engine::style_gallery`).
+    /// A pure read; replies `Event::StyleGallery`.
+    GetStyleGallery,
     /// Issue #600 — Insert Table at the ENGINE's live caret (the toolbar's
     /// command; [`Command::InsertTable`] stays the explicit block-position
     /// form). The shell used to compute a block position from its mirror

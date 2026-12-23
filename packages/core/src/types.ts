@@ -99,6 +99,8 @@ export type {
     ReadWarningKind,
     SaveNote,
     SaveNoteKind,
+    StyleGalleryEntry,
+    StylePreview,
     PictureNotPasted,
     PictureSkipReason,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
