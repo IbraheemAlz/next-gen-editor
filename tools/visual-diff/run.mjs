@@ -6,7 +6,20 @@
  *   node run.mjs                — FARM: every golden case at Tier-A
  *   node run.mjs --tier B       — FARM at the given tier (A | B | C)
  *   node run.mjs <case> [tol]   — single case (back-compat)
+ *   node run.mjs --check-manifest — presence check, no browser: every case in
+ *                                 expected-cases.json (BOTH renderers, incl.
+ *                                 the Vello goldens, which CI has no GPU to
+ *                                 run) has a decodable golden of its viewport
+ *                                 size, and no golden is unlisted (issue #698)
  *   UPDATE=1 node run.mjs ...   — regenerate goldens instead of diffing
+ *
+ * Issue #698 — the farm no longer trusts "whatever .png is in golden/":
+ * `expected-cases.json` is the contract. A missing golden, an unlisted one
+ * and an empty run are hard failures at any tier; under `CI` a missing golden
+ * is never created (only `UPDATE=1` writes goldens); and under GitHub Actions
+ * the per-case table goes to the job summary and every failure is a red
+ * annotation, because `qa-harness` is `continue-on-error` and a red job there
+ * leaves the workflow green (`tools/lib/ci-report.mjs`).
  *
  * Issue #470 — needs the Vite dev server and finds it the way
  * `ts/playwright.config.ts` does (`tools/lib/port.mjs`): the `URL` env var,
@@ -30,6 +43,13 @@ import { PNG } from 'pngjs';
 import pixelmatch from 'pixelmatch';
 import { chromium } from 'playwright';
 import { ensureDevServerOrExit } from '../lib/dev-server.mjs';
+import { annotate, appendSummary, cell } from '../lib/ci-report.mjs';
+import {
+    compareCases,
+    listGoldens,
+    manifestProblems,
+    readManifest,
+} from '../lib/golden-manifest.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /* PR #19 cherry-pick — dual-tier goldens. Canvas2D goldens live at
@@ -39,6 +59,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT_GOLDEN_DIR = join(HERE, 'golden');
 const VELLO_GOLDEN_DIR = join(ROOT_GOLDEN_DIR, 'vello');
 const TMP_DIR = '/tmp/visual-diff';
+const MANIFEST_PATH = join(HERE, 'expected-cases.json');
+/* Annotations are workflow commands: only meaningful (and only printed) on a
+   GitHub runner. */
+const ON_ACTIONS = process.env.GITHUB_ACTIONS === 'true';
 mkdirSync(ROOT_GOLDEN_DIR, { recursive: true });
 mkdirSync(TMP_DIR, { recursive: true });
 
@@ -75,6 +99,7 @@ const VIEWPORTS = {
     'line-numbers': { width: 595, height: 842 },
     'drop-cap': { width: 595, height: 842 },
     'cell-paragraph-decor': { width: 595, height: 330 },
+    'border-styles': { width: 595, height: 842 },
     'theme-fonts': { width: 1190, height: 360 },
     'font-substitution': { width: 1190, height: 640 },
     'soft-hyphen': { width: 1190, height: 400 },
@@ -82,12 +107,16 @@ const VIEWPORTS = {
     hyphenation: { width: 1190, height: 1000 },
     'hyphenation-off': { width: 1190, height: 1000 },
 };
+/** The committed viewport of a case (what its golden was captured at). */
+function defaultViewport(name) {
+    return VIEWPORTS[name] ?? { width: 400, height: 400 };
+}
 function viewportFor(name) {
     if (process.env.VIEWPORT) {
         const [w, h] = process.env.VIEWPORT.split('x').map((n) => parseInt(n, 10));
         return { width: w, height: h };
     }
-    return VIEWPORTS[name] ?? { width: 400, height: 400 };
+    return defaultViewport(name);
 }
 
 /** Screenshot one `?test=<name>` case; returns the PNG buffer. Throws on a
@@ -135,8 +164,82 @@ function diffGolden(name, actualBuf, tol, goldenDir) {
         threshold: PIXELMATCH_THRESHOLD,
     });
     const pct = diffPx / (golden.width * golden.height);
-    if (pct > tol) writeFileSync(join(TMP_DIR, `${name}.diff.png`), PNG.sync.write(out));
+    if (pct > tol) {
+        writeFileSync(join(TMP_DIR, `${name}.diff.png`), PNG.sync.write(out));
+        /* The capture itself, so a CI artifact is enough to judge (and, if
+           the change is intended, to seed the new golden from). */
+        writeFileSync(join(TMP_DIR, `${name}.actual.png`), actualBuf);
+    }
     return { status: pct <= tol ? 'pass' : 'fail', pct };
+}
+
+/* ---- the expected-case contract (issue #698) ------------------------- */
+
+/** Read the manifest or end the run: a manifest that cannot be read must
+ *  stop the harness, never shrink it. */
+function loadManifestOrExit() {
+    try {
+        return readManifest(MANIFEST_PATH);
+    } catch (e) {
+        console.error(`[visual-diff] FAIL: ${e.message}`);
+        if (ON_ACTIONS) annotate('error', 'visual-diff manifest', e.message);
+        appendSummary(`## visual-diff — FAIL\n\nCannot read the expected-case manifest: ${e.message}\n`);
+        process.exit(1);
+    }
+}
+
+/** Per-golden structural problems that need no browser: the file decodes and
+ *  has the size of the case's committed viewport. */
+function goldenFileProblems(renderer, dir, names) {
+    const problems = [];
+    for (const name of names) {
+        const file = join(dir, `${name}.png`);
+        let png;
+        try {
+            png = PNG.sync.read(readFileSync(file));
+        } catch (e) {
+            problems.push(`${renderer}: golden ${name} does not decode as a PNG (${e.message})`);
+            continue;
+        }
+        const want = defaultViewport(name);
+        if (png.width !== want.width || png.height !== want.height) {
+            problems.push(
+                `${renderer}: golden ${name} is ${png.width}x${png.height}, its case captures ` +
+                    `${want.width}x${want.height} (VIEWPORTS in run.mjs)`,
+            );
+        }
+    }
+    return problems;
+}
+
+/** `--check-manifest`: presence + sanity of EVERY renderer's goldens, no
+ *  browser, no dev server. Returns the exit code. */
+function checkManifestMode() {
+    const manifest = loadManifestOrExit();
+    const problems = [];
+    const rows = [];
+    for (const [r, dir] of [
+        ['canvas2d', ROOT_GOLDEN_DIR],
+        ['vello', VELLO_GOLDEN_DIR],
+    ]) {
+        const cmp = compareCases(manifest[r], listGoldens(dir));
+        const mine = manifestProblems(r, `tools/visual-diff/golden${r === 'vello' ? '/vello' : ''}`, cmp);
+        mine.push(...goldenFileProblems(r, dir, cmp.present));
+        problems.push(...mine);
+        rows.push(`| ${r} | ${manifest[r].length} | ${cmp.present.length} | ${mine.length} |`);
+    }
+    for (const p of problems) console.error(`[visual-diff] FAIL: ${p}`);
+    if (ON_ACTIONS) for (const p of problems) annotate('error', 'visual-diff manifest', p);
+    appendSummary(
+        `## visual-diff golden presence — ${problems.length ? 'FAIL' : 'PASS'}\n\n` +
+            `| Renderer | Expected | Present | Problems |\n|---|---:|---:|---:|\n${rows.join('\n')}\n` +
+            (problems.length ? `\n${problems.map((p) => `- ${cell(p)}`).join('\n')}\n` : ''),
+    );
+    console.log(
+        `[visual-diff] manifest check: ${problems.length ? `${problems.length} problem(s)` : 'ok'} ` +
+            `(canvas2d ${manifest.canvas2d.length}, vello ${manifest.vello.length} expected)`,
+    );
+    return problems.length ? 1 : 0;
 }
 
 /* ---- mode dispatch --------------------------------------------------- */
@@ -171,6 +274,10 @@ if (!singleCase && !TIERS[tier]) {
     process.exit(2);
 }
 
+if (args.includes('--check-manifest')) {
+    process.exit(checkManifestMode());
+}
+
 const devServer = await ensureDevServerOrExit({ label: 'visual-diff' });
 ORIGIN = devServer.origin;
 console.log(`[visual-diff] origin=${devServer.describe()}`);
@@ -186,7 +293,14 @@ try {
                 `renderer=${renderer}`,
         );
         const buf = await capture(browser, name, renderer);
-        if (update || !existsSync(join(GOLDEN_DIR, `${name}.png`))) {
+        if (!update && !existsSync(join(GOLDEN_DIR, `${name}.png`)) && process.env.CI) {
+            /* Issue #698 - a missing golden is a failure on CI, never a
+               silently created (and so trivially passing) one. */
+            const why = `no golden for ${name} (${renderer}); CI never creates one - UPDATE=1 does`;
+            console.error(`[visual-diff] FAIL: ${why}`);
+            if (ON_ACTIONS) annotate('error', `visual-diff ${name}`, why);
+            exitCode = 1;
+        } else if (update || !existsSync(join(GOLDEN_DIR, `${name}.png`))) {
             writeFileSync(join(GOLDEN_DIR, `${name}.png`), buf);
             console.log(`[visual-diff] golden ${update ? 'updated' : 'created'}: ${name}`);
         } else {
@@ -196,20 +310,26 @@ try {
         }
     } else {
         const cfg = TIERS[tier];
-        const cases = readdirSync(GOLDEN_DIR, { withFileTypes: true })
-            .filter((d) => d.isFile() && d.name.endsWith('.png'))
-            .map((d) => basename(d.name, '.png'))
-            .sort();
+        const manifest = loadManifestOrExit();
+        const goldenRel = `tools/visual-diff/golden${renderer === 'vello' ? '/vello' : ''}`;
+        const found = listGoldens(GOLDEN_DIR);
+        const cmp = compareCases(manifest[renderer], found);
+        const problems = manifestProblems(renderer, goldenRel, cmp);
+        /* Diffing runs every golden that exists (a stray one is still
+           compared, and reported UNLISTED); UPDATE=1 also (re)creates the
+           listed cases whose golden is gone. */
+        const cases = update ? [...new Set([...found, ...manifest[renderer]])].sort() : found;
         if (!cases.length) {
-            console.warn(`[visual-diff] no goldens in ${GOLDEN_DIR} — nothing to run`);
-            process.exit(0);
+            problems.push(`${renderer}: nothing to run - an empty farm is not a pass`);
         }
+        for (const p of problems) console.error(`[visual-diff] ${update ? 'WARN' : 'FAIL'}: ${p}`);
         console.log(
             `[visual-diff] FARM tier=${tier} renderer=${renderer} ` +
                 `tol=${(cfg.tol * 100).toFixed(2)}% ` +
-                `cases=${cases.length}${update ? ' (UPDATE)' : ''}`,
+                `cases=${cases.length}/${manifest[renderer].length} expected${update ? ' (UPDATE)' : ''}`,
         );
         let passes = 0;
+        const results = [];
         for (const name of cases) {
             try {
                 const buf = await capture(browser, name, renderer);
@@ -221,12 +341,14 @@ try {
                 }
                 const r = diffGolden(name, buf, cfg.tol, GOLDEN_DIR);
                 if (r.status === 'pass') passes++;
+                results.push({ name, status: r.status, pct: r.pct });
                 console.log(`[visual-diff]   ${name}: ${r.status} (diff ${(r.pct * 100).toFixed(3)}%)`);
             } catch (e) {
+                results.push({ name, status: 'ERROR', pct: 1, note: e.message });
                 console.error(`[visual-diff]   ${name}: ERROR — ${e.message}`);
             }
         }
-        const rate = passes / cases.length;
+        const rate = cases.length ? passes / cases.length : 0;
         console.log(
             `[visual-diff] tier-${tier} renderer=${renderer} ` +
                 `pass rate ${(rate * 100).toFixed(1)}% ` +
@@ -234,8 +356,39 @@ try {
         );
         if (update) {
             console.log('[visual-diff] goldens regenerated — eyeball every change before commit');
-        } else if (rate < cfg.threshold) {
-            exitCode = 1;
+        } else {
+            const failing = results.filter((r) => r.status !== 'pass');
+            if (problems.length || rate < cfg.threshold) exitCode = 1;
+            /* Issue #698 - the job is non-blocking, so the verdict must be
+               impossible to miss: a red annotation per failure and the whole
+               table in the job summary. */
+            if (ON_ACTIONS) {
+                for (const p of problems) annotate('error', 'visual-diff manifest', p);
+                for (const r of failing) {
+                    annotate(
+                        'error',
+                        `visual-diff ${r.name}`,
+                        `${r.status}${r.status === 'ERROR' ? `: ${r.note}` : ` (diff ${(r.pct * 100).toFixed(3)}%, tolerance ${(cfg.tol * 100).toFixed(2)}%)`}`,
+                    );
+                }
+            }
+            appendSummary(
+                `## visual-diff ${renderer} tier ${tier} — ${exitCode ? 'FAIL' : 'PASS'}\n\n` +
+                    `${passes}/${cases.length} cases pass (threshold ${(cfg.threshold * 100).toFixed(0)}%, ` +
+                    `tolerance ${(cfg.tol * 100).toFixed(2)}%), ${manifest[renderer].length} expected.\n\n` +
+                    (problems.length
+                        ? `**Manifest problems**\n\n${problems.map((p) => `- ${cell(p)}`).join('\n')}\n\n`
+                        : '') +
+                    `| Case | Result | Diff |\n|---|---|---:|\n` +
+                    results
+                        .map(
+                            (r) =>
+                                `| ${r.name} | ${r.status === 'pass' ? 'pass' : `**${r.status}**`} | ` +
+                                `${(r.pct * 100).toFixed(3)}% |`,
+                        )
+                        .join('\n') +
+                    '\n',
+            );
         }
     }
 } finally {

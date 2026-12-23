@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { settle } from './helpers/editor';
 
 /* Issue #52 — the footer mounts TWO zoom widgets (the StatusBar's embedded
    `ZoomControls` and the standalone one). Both must mirror the ENGINE's
@@ -380,7 +381,18 @@ test('Fit width fills the viewport, follows resizes, and yields to any other zoo
     await page.locator('.nge-zoom__select').first().selectOption('1');
     await expect(fit).toHaveAttribute('aria-pressed', 'false');
     await page.setViewportSize({ width: 1300, height: 900 });
-    await page.waitForTimeout(300);
+    /* A re-fit would run in the ResizeObserver callback of the first frame
+       after the resize and dispatch SET_ZOOM (issue #699: this was a fixed
+       300 ms sleep, vacuous on a loaded runner). Wait for that frame, then
+       for a worker round trip queued behind any such dispatch, THEN assert
+       the zoom did not move. */
+    await page.evaluate(
+        () =>
+            new Promise<void>((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            ),
+    );
+    await settle(page);
     expect(await zoomValues(page)).toEqual(['1', '1']);
 });
 
