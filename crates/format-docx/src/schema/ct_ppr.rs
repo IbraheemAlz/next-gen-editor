@@ -11,7 +11,7 @@
 
 use crate::schema::ct_rpr::{attr_val, parse_hex_color, schema_rank, toggle_on};
 use crate::schema::measure::{SIGNED_TWIPS, TWIPS, attr_measure_twips};
-use engine::{Alignment, Indent, LineHeight, ParaProperties, Spacing, TextDirection};
+use engine::{Alignment, Indent, LineHeight, ParaProperties, TextDirection};
 use quick_xml::events::BytesStart;
 
 /// Issue #84 — `true` for every `<w:pPr>` child the reader consumes: the
@@ -138,16 +138,17 @@ pub(crate) fn apply_ind(e: &BytesStart, ind: &mut Indent) {
 }
 
 /// `<w:spacing w:before w:after w:line w:lineRule>` — fills both
-/// `Spacing` (vertical gap) and `LineHeight` (line rule).
-fn apply_spacing(e: &BytesStart, spacing: &mut Spacing, line_height: &mut Option<LineHeight>) {
+/// `Spacing` (vertical gap; issue #623: an explicit zero is recorded as
+/// one, so it wins over an inherited gap) and `LineHeight` (line rule).
+fn apply_spacing(e: &BytesStart, props: &mut ParaProperties) {
     if let Some(v) = attr_utwips(e, b"w:before") {
-        spacing.before_twips = v;
+        props.set_space_before(v);
     }
     if let Some(v) = attr_utwips(e, b"w:after") {
-        spacing.after_twips = v;
+        props.set_space_after(v);
     }
     if let Some(line) = attr_twips(e, b"w:line") {
-        *line_height = Some(match attr_val(e, b"w:lineRule").as_deref() {
+        props.line_height = Some(match attr_val(e, b"w:lineRule").as_deref() {
             Some("exact") => LineHeight::Exact { twips: line },
             Some("atLeast") => LineHeight::AtLeast { twips: line },
             /* default rule is `auto` — `w:line` is a 240-ths multiple. */
@@ -180,7 +181,7 @@ pub fn apply_ppr(name: &[u8], e: &BytesStart, props: &mut ParaProperties) {
             props.alignment = attr_val(e, b"w:val").and_then(|v| parse_jc(&v));
         }
         b"w:ind" => apply_ind(e, &mut props.indent),
-        b"w:spacing" => apply_spacing(e, &mut props.spacing, &mut props.line_height),
+        b"w:spacing" => apply_spacing(e, props),
         b"w:bidi" => {
             props.direction = Some(if toggle_on(e) {
                 TextDirection::Rtl

@@ -157,7 +157,7 @@ fn source() -> Engine {
     ok(
         &mut e,
         Command::ApplyStyle {
-            range: whole(2, 1),
+            range: Some(whole(2, 1)),
             style_id: Some("Heading2".into()),
         },
     );

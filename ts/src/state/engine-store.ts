@@ -525,6 +525,8 @@ export function createEngineStore(client: EngineClient) {
         italic: false,
         underline: false,
         strike: false,
+        font_size: false,
+        font_family: false,
     });
     const [undoState, setUndoState] = createSignal<UndoState>({
         canUndo: false,
