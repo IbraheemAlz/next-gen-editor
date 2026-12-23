@@ -158,3 +158,119 @@ fn the_priority_is_not_document_state() {
     let meta = bridge::CommandKind::SetFontPriority.meta();
     assert!(!meta.mutates_doc && !meta.moves_selection);
 }
+
+/* ====================================================================
+Issue #707 — a bold / italic run that names no family stays in the
+script's declared default FAMILY: a loaded bold face of another family
+(a JIT Cairo Bold) is never taken for being bold, and the family's own
+bold file is. Only Regular files ship, so the variants are synthesized
+(`text_pipeline::test_fonts::restyled`).
+==================================================================== */
+
+/// The editor engine declared like the shell, plus a Cairo Bold (another
+/// family, Arabic + Latin) and — with `family_bold` — Liberation Sans Bold.
+fn engine_with_bold_faces(text: &str, family_bold: bool) -> Engine {
+    use text_pipeline::test_fonts::restyled;
+    let mut e = editor_engine(text);
+    let mut add = |id: &str, bytes: Vec<u8>| {
+        let face = LoadedFont::parse(id.to_string(), bytes).expect("parse face");
+        e.fonts.insert(id.to_string(), Arc::new(face));
+    };
+    add(
+        "cairo-bold",
+        restyled(
+            include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf"),
+            700,
+            false,
+        ),
+    );
+    if family_bold {
+        add(
+            "liberation-bold",
+            restyled(
+                include_bytes!("../../../ts/public/fonts/LiberationSans-Regular.ttf"),
+                700,
+                false,
+            ),
+        );
+    }
+    set_priority(
+        &mut e,
+        &[
+            (bridge::Script::Latin, &["liberation"]),
+            (bridge::Script::Arabic, &["amiri", "noto-naskh"]),
+            (bridge::Script::Common, &["liberation"]),
+        ],
+    );
+    e
+}
+
+/// Select the whole document and toggle `attr` on it.
+fn toggle_all(e: &mut Engine, attr: bridge::FormattingToggle) {
+    for cmd in [
+        Command::SelectAll,
+        Command::ToggleFormatting {
+            attr,
+            underline_style: None,
+        },
+    ] {
+        let evt = block_on(e.apply(cmd));
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    }
+}
+
+/// `(font id, faux bold, faux italic)` of every laid-out run of page 1's
+/// first paragraph.
+fn laid_out_runs(e: &Engine) -> Vec<(String, bool, bool)> {
+    let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+    let para = pages[0].blocks[0].as_paragraph().expect("paragraph");
+    para.lines
+        .iter()
+        .flat_map(|l| &l.runs)
+        .map(|r| (r.font.clone(), r.attrs.faux_bold, r.attrs.faux_italic))
+        .collect()
+}
+
+#[test]
+fn bold_arabic_with_no_family_keeps_the_arabic_default_face() {
+    let mut e = engine_with_bold_faces("\u{645}\u{631}\u{62d}\u{628}\u{627}", true);
+    toggle_all(&mut e, bridge::FormattingToggle::Bold);
+    let runs = laid_out_runs(&e);
+    assert!(!runs.is_empty());
+    for run in &runs {
+        assert_eq!(run, &("amiri".to_string(), true, false), "{runs:?}");
+    }
+    /* The toolbar / Font dialog read-back resolves the same face. */
+    let stack = std::cell::OnceCell::new();
+    assert_eq!(
+        e.default_face_for(&stack, text_pipeline::Script::Arabic, true, false),
+        "amiri"
+    );
+}
+
+#[test]
+fn bold_and_italic_latin_with_no_family_stay_in_liberation_sans() {
+    /* No Liberation Sans Bold loaded: the declared face, synthesized. */
+    let mut e = engine_with_bold_faces("Hello world", false);
+    toggle_all(&mut e, bridge::FormattingToggle::Bold);
+    toggle_all(&mut e, bridge::FormattingToggle::Italic);
+    for run in laid_out_runs(&e) {
+        assert_eq!(run, ("liberation".to_string(), true, true));
+    }
+    /* With the family's own bold file loaded, bold text takes it (and
+    only the slant is synthesized). */
+    let mut e = engine_with_bold_faces("Hello world", true);
+    toggle_all(&mut e, bridge::FormattingToggle::Bold);
+    for run in laid_out_runs(&e) {
+        assert_eq!(run, ("liberation-bold".to_string(), false, false));
+    }
+    toggle_all(&mut e, bridge::FormattingToggle::Italic);
+    for run in laid_out_runs(&e) {
+        assert_eq!(run, ("liberation-bold".to_string(), false, true));
+    }
+    let stack = std::cell::OnceCell::new();
+    assert_eq!(
+        e.default_face_for(&stack, text_pipeline::Script::Latin, true, false),
+        "liberation-bold"
+    );
+}

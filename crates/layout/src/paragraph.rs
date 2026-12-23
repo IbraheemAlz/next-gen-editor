@@ -2486,9 +2486,12 @@ pub(crate) fn measure_text(
             the span's Latin or complex-script set, exactly as in
             `build_line`. */
             let sf = span.face_for(complex);
-            /* Resolve per span: an explicit font family changes shaping (and
-            width); faux bold/italic do not, so weight/slant stay `false`. */
-            let Some((face_id, face, _)) = fonts.resolve(script, sf.font_family, false, false)
+            /* Resolve per span exactly as `build_line` does: the family
+            and — issue #707 — the weight / slant, which pick a REAL bold
+            or italic face of the family when one is loaded (its own,
+            usually wider, advances). Faux synthesis changes no advance. */
+            let Some((face_id, face, _)) =
+                fonts.resolve(script, sf.font_family, sf.bold, sf.italic)
             else {
                 break;
             };
@@ -3413,6 +3416,79 @@ mod tests {
             whole_span: true,
         };
         assert!(span.with_cs(same).cs.is_none());
+    }
+
+    /// Issue #707 — the greedy width probe resolves a span's face with
+    /// its weight / slant, as `build_line` does: a family's REAL bold file
+    /// (here 30 % wider than its regular face) is what the line fit
+    /// measures, so no bold line overflows its width. It used to measure
+    /// the regular face and shape the bold one.
+    #[test]
+    fn a_real_bold_face_is_measured_by_the_line_fit() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use text_pipeline::test_fonts::{restyled, widened};
+        let regular: &[u8] = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
+        let face = |id: &str, bytes: Vec<u8>| {
+            Arc::new(text_pipeline::LoadedFont::parse(id.into(), bytes).expect("font"))
+        };
+        let mut faces = HashMap::new();
+        faces.insert("latin".to_string(), face("latin", regular.to_vec()));
+        faces.insert(
+            "latin-bold".to_string(),
+            face("latin-bold", restyled(&widened(regular, 1300), 700, false)),
+        );
+        let fonts = FontStack::from_faces(faces, "latin")
+            .with_priority(text_pipeline::Script::Latin, &["latin"]);
+        let text = "the quick brown fox jumps over the lazy dog ".repeat(6);
+        let span = StyleSpan {
+            start: 0,
+            end: text.len() as u32,
+            px_size: 16.0,
+            color: [0, 0, 0, 255],
+            bold: true,
+            italic: false,
+            underline: engine::UnderlineStyle::None,
+            strike: false,
+            bg_color: None,
+            font_family: None,
+            caps_transform: false,
+            baseline_shift_px: 0.0,
+            cs: None,
+        };
+        let max_width = 300.0;
+        let para = layout_paragraph(ParagraphConfig {
+            text: &text,
+            fonts: &fonts,
+            inline_objects: &[],
+            spans: std::slice::from_ref(&span),
+            base_direction: ShapingDirection::Ltr,
+            max_width,
+            line_height: 30.0,
+            line_height_exact: false,
+            alignment: Alignment::Start,
+            indent_start_px: 0.0,
+            indent_end_px: 0.0,
+            first_line_indent_px: 0.0,
+            hanging_indent_px: 0.0,
+            marker_text: None,
+            px_size_for_marker: 10.0,
+            tab_stops_px: &[],
+            font_line: None,
+            hyphenation: None,
+        });
+        assert!(para.lines.len() > 2, "{} lines", para.lines.len());
+        for line in &para.lines {
+            assert!(
+                line.width <= max_width,
+                "a {} px line in a {max_width} px column",
+                line.width
+            );
+            for run in &line.runs {
+                assert_eq!(run.font, "latin-bold");
+                assert!(!run.attrs.faux_bold);
+            }
+        }
     }
 
     /* ================================================================
