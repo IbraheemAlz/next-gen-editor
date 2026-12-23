@@ -2045,15 +2045,15 @@ fn is_zero_u32(v: &u32) -> bool {
 
 /// The `revisions_snapshot()` rows: every tracked change the resolver
 /// reaches — the body's, then every other story's (issue #368), each row
-/// naming its `story` — in document order — per paragraph its text revisions, then
-/// its mark's changes (issue #262: the empty range at the paragraph end;
-/// issue #303: one row per change, in order) — and, issue #365, every
-/// row change of a table — each with its issue #304 `revision_id` (the
-/// range alone addresses only a mark's FIRST change, and no row change;
-/// the id addresses each). Issue #440 — table cells at every nesting
-/// depth included (they used to be dropped: only top-level paragraphs
-/// and rows were listed), each with its full `path` and `depth`; `block`
-/// is the top-level block the change sits in.
+/// naming its `story`. Within a story, in document order: per paragraph its
+/// text revisions, then its mark's changes (issue #262: the empty range at
+/// the paragraph end; issue #303: one row per change, in order) — and, issue
+/// #365, every row change of a table — each with its issue #304
+/// `revision_id` (the range alone addresses only a mark's FIRST change, and
+/// no row change; the id addresses each). Issue #440 — table cells at every
+/// nesting depth included (they used to be dropped: only top-level
+/// paragraphs and rows were listed), each with its full `path` and `depth`;
+/// `block` is the top-level block the change sits in.
 fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
     let entries = doc.revision_entries();
     let in_note =
@@ -18175,8 +18175,7 @@ impl Engine {
 
     /// Story `InsertText` — with review mode on, a tracked insertion (issue
     /// #368), and a replaced selection a tracked deletion. Issue #296 — any
-    /// armed
-    /// sticky (pending) style is overlaid onto the typed run, the same
+    /// armed sticky (pending) style is overlaid onto the typed run, the same
     /// rule as the body path (`do_insert_text_interactive`).
     fn story_insert_text(&mut self, at: BridgeLogicalPos, text: String) -> Event {
         let sel = self.selection.clone().unwrap_or(SelectionState {
