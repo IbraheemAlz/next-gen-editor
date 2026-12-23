@@ -125,6 +125,7 @@ pub fn shape_gutter_run(
                 baseline_shift_px: 0.0,
             },
             metrics_font: None,
+            reads_as: None,
         },
         width,
     ))

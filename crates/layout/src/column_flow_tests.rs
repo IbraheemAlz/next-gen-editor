@@ -88,6 +88,7 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
                     baseline_shift_px: 0.0,
                 },
                 metrics_font: None,
+                reads_as: None,
             }],
             alignment: text_pipeline::Alignment::Start,
             source_start: at as u32,
