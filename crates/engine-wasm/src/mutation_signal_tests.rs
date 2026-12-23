@@ -796,7 +796,10 @@ fn accepted_commands_that_change_nothing_leave_the_revision_alone() {
         },
     );
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
-    assert!(e.pending_format.is_some(), "the toggle armed a pending style");
+    assert!(
+        e.pending_format.is_some(),
+        "the toggle armed a pending style"
+    );
     assert_eq!(e.mutation_seq, before, "bold on a collapsed caret");
 
     /* The same through an explicit `ApplyFormatting` of a collapsed range. */
@@ -820,15 +823,27 @@ fn accepted_commands_that_change_nothing_leave_the_revision_alone() {
         let evt = apply(&mut e, cmd);
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     }
-    assert_eq!(e.mutation_seq, before, "undo / redo with nothing to step to");
+    assert_eq!(
+        e.mutation_seq, before,
+        "undo / redo with nothing to step to"
+    );
 
     /* Backspace / Delete at the very start / end of the document remove
     nothing (`collapsed_delete_plan` -> `Nothing`). */
     let mut e = engine_with(text_doc());
     let before = e.mutation_seq;
-    let evt = apply(&mut e, Command::DeleteAtCaret { forward: false, by_word: false });
+    let evt = apply(
+        &mut e,
+        Command::DeleteAtCaret {
+            forward: false,
+            by_word: false,
+        },
+    );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
-    assert_eq!(e.mutation_seq, before, "Backspace at the start of the document");
+    assert_eq!(
+        e.mutation_seq, before,
+        "Backspace at the start of the document"
+    );
 }
 
 /// The counterpart: the SAME commands do move it once they have something
