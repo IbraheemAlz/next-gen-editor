@@ -151,7 +151,8 @@ export async function settle(page: Page): Promise<void> {
  *  - `{ pointerup }`: releases it
  *  - `{ key }`: a keydown of `key` (a `KeyboardEvent.key`, e.g.
  *    `'ArrowDown'`, `'End'`, `'PageDown'`) on the hidden textarea, with
- *    optional Shift / Ctrl(Cmd on macOS) — the shell's real key handler
+ *    optional Shift / Ctrl(Cmd on macOS) / Alt and the physical `code`
+ *    (`'Digit1'` — issue #748's Ctrl+Alt+1) — the shell's real key handler
  *  - `{ wheel }`: a user wheel flick over `.editor-viewport` (issue #486):
  *    the real `wheel` event, then the scroll it would have performed
  *    (`scrollTop += dy`) - a synthetic wheel event has no default action
@@ -161,7 +162,7 @@ export type BurstStep =
     | string
     | { pointerdown: { x: number; y: number; page?: number; shift?: boolean; clicks?: number } }
     | { pointerup: true; page?: number }
-    | { key: string; shift?: boolean; ctrl?: boolean }
+    | { key: string; code?: string; shift?: boolean; ctrl?: boolean; alt?: boolean }
     | { wheel: { dy: number } };
 
 /** Fire `steps` as ONE synchronous burst on the main thread (see the file
@@ -238,9 +239,11 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
                     ta.dispatchEvent(
                         new KeyboardEvent('keydown', {
                             key: s.key,
+                            ...(s.code !== undefined ? { code: s.code } : {}),
                             shiftKey: s.shift === true,
                             ctrlKey: ctrl && !mac,
                             metaKey: ctrl && mac,
+                            altKey: s.alt === true,
                             bubbles: true,
                             cancelable: true,
                         }),
