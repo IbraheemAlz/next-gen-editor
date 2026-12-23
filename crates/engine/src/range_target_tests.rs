@@ -351,14 +351,13 @@ fn formatting_a_selection_reaches_every_mark_it_covers() {
 
 #[test]
 fn tracked_formatting_resolves_the_same_targets() {
-    /* Review mode formats through `apply_style_targets` + this recorder
-    over ONE target list: the text change is recorded over the covered
-    bytes, the mark takes the patch (its `<w:rPrChange>` is #372). */
+    /* Review mode formats through `tracked_apply_style_targets` over the
+    SAME target list: the text change is recorded over the covered bytes,
+    and the covered mark takes the patch AND records its own change (the
+    mark `<w:rPrChange>`, issue #372) with its previous formatting. */
     let d = three();
     let targets = d.range_targets(&at(BlockPath::top(0), 0), &at(BlockPath::top(1), 0));
-    let out = d
-        .apply_style_targets(&targets, sized(8.0))
-        .tracked_format_change_targets(&targets, SpanStyle::default(), "A".into(), "t".into());
+    let out = d.tracked_apply_style_targets(&targets, sized(8.0), "A", "t");
     let p0 = out.paragraph_at_path(&BlockPath::top(0)).unwrap();
     assert_eq!(mark_size(&out, 0), Some(8.0));
     let revs: Vec<(u32, u32, crate::RevisionKind)> = p0
@@ -367,7 +366,28 @@ fn tracked_formatting_resolves_the_same_targets() {
         .map(|r| (r.start, r.end, r.kind))
         .collect();
     assert_eq!(revs, vec![(0, 5, crate::RevisionKind::FormatChange)]);
-    assert!(p0.mark_revisions.is_empty());
+    let marks: Vec<(crate::RevisionKind, Option<SpanStyle>)> = p0
+        .mark_revisions
+        .iter()
+        .map(|r| (r.kind, r.prev_attrs.clone()))
+        .collect();
+    let before = d
+        .paragraph_at_path(&BlockPath::top(0))
+        .unwrap()
+        .mark_style
+        .as_deref()
+        .cloned();
+    assert_eq!(marks, vec![(crate::RevisionKind::FormatChange, before)]);
     let p1 = out.paragraph_at_path(&BlockPath::top(1)).unwrap();
     assert!(p1.revisions.is_empty(), "nothing of the second paragraph");
+    assert!(p1.mark_revisions.is_empty(), "its mark is not covered");
+    /* Reject restores the mark; accept keeps the patch, no record. */
+    let rejected = out.resolve_all_revisions(false);
+    assert_eq!(mark_size(&rejected, 0), mark_size(&d, 0));
+    let accepted = out.resolve_all_revisions(true);
+    assert_eq!(mark_size(&accepted, 0), Some(8.0));
+    for doc in [&rejected, &accepted] {
+        let p = doc.paragraph_at_path(&BlockPath::top(0)).unwrap();
+        assert!(p.mark_revisions.is_empty(), "{:?}", p.mark_revisions);
+    }
 }

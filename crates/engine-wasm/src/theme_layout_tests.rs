@@ -210,9 +210,17 @@ fn word_default_theme_names_reach_layout_and_substitute() {
 /// Recorded on this change via `--nocapture` (issue #355). Issue #329 —
 /// all three moved by Word's font-derived line pitch for a document read
 /// from a Word package: `0x6d2d0b138e4dc1a5` / `0x076c0f0f592c8182` before.
+/// Issue #701 moved the theme-less one (from `0xce6c9bd79840f4ff`): with
+/// no theme every run of `Accent two and soft text.` resolves to Amiri at
+/// one size, so the separately formatted full stop now shapes in the same
+/// buffer as the Latin words before it and takes Amiri's Latin full stop
+/// (the face's contextual form) instead of the script-less one.
 const PINNED_THEME_LOADED_FACES: u64 = 0xc6b3f6319baf5995;
-const PINNED_THEME_LOADED_FACES_NO_THEME: u64 = 0xce6c9bd79840f4ff;
+const PINNED_THEME_LOADED_FACES_NO_THEME: u64 = 0x81ce1e038b783783;
 /// Issue #329 — `0x076c0f0f592c8182` (the theme-less geometry) before the
 /// Arabic substitution rows, `0x4df3a5a67d4aaeba` with them under the
 /// configured pitch; Word's font-derived pitch moves it again.
-const PINNED_THEME_WORD_DEFAULT: u64 = 0x877c438e4a983cfe;
+/// Issue #701 moved it (from `0x877c438e4a983cfe`) for the reason the
+/// theme-less pin moved: the full stop after `Accent two and soft text`
+/// shapes with the words before it.
+const PINNED_THEME_WORD_DEFAULT: u64 = 0x1a992d67907d00c9;

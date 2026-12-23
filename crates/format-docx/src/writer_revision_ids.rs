@@ -34,13 +34,28 @@
 //!
 //! Range markers (`<w:moveFromRangeStart/End>`, …) are never tokenized:
 //! an end shares its start's id, and both are positioned verbatim bytes.
+//!
+//! Issue #656 — a token cannot be forged by document content, on two
+//! counts. It is spelled with two C0 controls XML 1.0 cannot carry, raw
+//! or referenced: every text / attribute writer replaces such a character
+//! with U+FFFD (`push_escaped` / `push_escaped_attr`, issue #467) and the
+//! reader's well-formedness repair does the same to source bytes (issue
+//! #439), so the only place one appears is where [`token`] wrote it. And
+//! a token is only ever read where [`token`] writes it — as the WHOLE
+//! `w:id` value of an annotation start tag ([`start_tags`] skips
+//! character data, comments, processing instructions and CDATA, and
+//! reads attributes as attributes). The old Private Use delimiters
+//! (U+E000 / U+E001) were ordinary text — icon fonts start their glyphs
+//! there — and every scan took them for a token wherever they stood.
 
 use std::collections::HashSet;
 
-/// The token delimiters: Private Use Area characters, legal in an XML
-/// attribute value and never written by the writer otherwise.
-const OPEN: char = '\u{E000}';
-const CLOSE: char = '\u{E001}';
+/// The token delimiters (issue #656): C0 controls, which no XML 1.0
+/// document can carry — never document text, never source bytes.
+const OPEN_BYTE: u8 = 0x01;
+const CLOSE_BYTE: u8 = 0x02;
+const OPEN: char = OPEN_BYTE as char;
+const CLOSE: char = CLOSE_BYTE as char;
 
 /// The elements whose `w:id` is a tracked-change annotation id (one id
 /// space in WordprocessingML). Range starts / ends are listed separately:
@@ -85,25 +100,25 @@ pub(super) fn token(id: Option<u32>) -> String {
 
 /// Issue #282 — `xml` with every token written as the number it stands
 /// for (a KEEP `n` as `n`, a FRESH one as `0`): what a re-read of
-/// not-yet-finalized content sees, for verification only.
+/// not-yet-finalized content sees, for verification only. Issue #656 —
+/// the same tokens [`finalize`] resolves ([`token_spans`]), nothing else.
 pub(super) fn detokenize(xml: &str) -> String {
-    let mut out = String::with_capacity(xml.len());
-    let mut in_token = false;
-    let mut digits = String::new();
-    for c in xml.chars() {
-        match c {
-            OPEN => {
-                in_token = true;
-                digits.clear();
-            }
-            CLOSE if in_token => {
-                in_token = false;
-                out.push_str(if digits.is_empty() { "0" } else { &digits });
-            }
-            c if in_token => digits.push(c),
-            c => out.push(c),
-        }
+    let spans = token_spans(xml.as_bytes());
+    if spans.is_empty() {
+        return xml.to_owned();
     }
+    let mut out = String::with_capacity(xml.len());
+    let mut cursor = 0;
+    for (s, e, keep) in spans {
+        /* Token bounds sit right inside an attribute's ASCII quotes. */
+        out.push_str(&xml[cursor..s]);
+        match keep {
+            Some(n) => out.push_str(&n.to_string()),
+            None => out.push('0'),
+        }
+        cursor = e;
+    }
+    out.push_str(&xml[cursor..]);
     out
 }
 
@@ -135,7 +150,7 @@ pub(super) fn tokenize_annotations(xml: &mut String, from: usize) {
 /// first: only duplicates the save would create are resolved). A no-op —
 /// not a byte changed — when no part carries a token.
 pub(super) fn finalize(parts: &mut [&mut Vec<u8>], reserved: &HashSet<u32>) {
-    if !parts.iter().any(|p| has_tokens(p)) {
+    if !parts.iter().any(|p| may_hold_tokens(p)) {
         return;
     }
     let mut max = reserved.iter().copied().max().unwrap_or(0);
@@ -143,13 +158,14 @@ pub(super) fn finalize(parts: &mut [&mut Vec<u8>], reserved: &HashSet<u32>) {
     for p in parts.iter() {
         let mut own = HashSet::new();
         for tag in start_tags(p) {
-            let known = ANNOTATIONS.contains(&tag.name) || RANGE_MARKERS.contains(&tag.name);
+            let annotation = ANNOTATIONS.contains(&tag.name);
+            let known = annotation || RANGE_MARKERS.contains(&tag.name);
             match tag.id {
                 Some((_, _, IdValue::Literal(n))) if known => {
                     own.insert(n);
                     max = max.max(n);
                 }
-                Some((_, _, IdValue::Keep(n))) => max = max.max(n),
+                Some((_, _, IdValue::Keep(n))) if annotation => max = max.max(n),
                 _ => {}
             }
         }
@@ -158,23 +174,14 @@ pub(super) fn finalize(parts: &mut [&mut Vec<u8>], reserved: &HashSet<u32>) {
     let mut next = max.saturating_add(1);
     let mut assigned: HashSet<u32> = HashSet::new();
     for (p, own) in parts.iter_mut().zip(&literals) {
-        if !has_tokens(p) {
+        let spans = token_spans(p);
+        if spans.is_empty() {
             continue;
         }
         let mut out = Vec::with_capacity(p.len());
-        let mut rest: &[u8] = p;
-        while let Some(at) = find(rest, OPEN_UTF8) {
-            out.extend_from_slice(&rest[..at]);
-            let body = &rest[at + OPEN_UTF8.len()..];
-            let Some(close) = find(body, CLOSE_UTF8) else {
-                /* Unbalanced (never written so): keep the bytes. */
-                out.extend_from_slice(&rest[at..]);
-                rest = &[];
-                break;
-            };
-            let keep = std::str::from_utf8(&body[..close])
-                .ok()
-                .and_then(|d| d.parse::<u32>().ok());
+        let mut cursor = 0;
+        for (s, e, keep) in spans {
+            out.extend_from_slice(&p[cursor..s]);
             let id = match keep {
                 Some(n) if !own.contains(&n) && assigned.insert(n) => n,
                 /* Above every id of the package: collides with nothing. */
@@ -186,9 +193,9 @@ pub(super) fn finalize(parts: &mut [&mut Vec<u8>], reserved: &HashSet<u32>) {
                 }
             };
             out.extend_from_slice(id.to_string().as_bytes());
-            rest = &body[close + CLOSE_UTF8.len()..];
+            cursor = e;
         }
-        out.extend_from_slice(rest);
+        out.extend_from_slice(&p[cursor..]);
         **p = out;
     }
 }
@@ -214,11 +221,27 @@ pub(super) fn literal_ids(xml: &[u8], into: &mut HashSet<u32>) {
     }
 }
 
-const OPEN_UTF8: &[u8] = "\u{E000}".as_bytes();
-const CLOSE_UTF8: &[u8] = "\u{E001}".as_bytes();
+/// Cheap pre-check: no token without its opening byte.
+fn may_hold_tokens(xml: &[u8]) -> bool {
+    xml.contains(&OPEN_BYTE)
+}
 
-fn has_tokens(xml: &[u8]) -> bool {
-    find(xml, OPEN_UTF8).is_some()
+/// Issue #656 — `(value start, value end, KEEP id)` of every token in
+/// `xml`, in document order: the `w:id` value of an annotation start tag
+/// that is exactly [`token`]'s spelling (`None` = FRESH). The ONE reading
+/// [`finalize`] and [`detokenize`] share.
+fn token_spans(xml: &[u8]) -> Vec<(usize, usize, Option<u32>)> {
+    if !may_hold_tokens(xml) {
+        return Vec::new();
+    }
+    start_tags(xml)
+        .filter(|tag| ANNOTATIONS.contains(&tag.name))
+        .filter_map(|tag| match tag.id? {
+            (s, e, IdValue::Keep(n)) => Some((s, e, Some(n))),
+            (s, e, IdValue::Fresh) => Some((s, e, None)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -239,72 +262,127 @@ struct StartTag<'a> {
     id: Option<(usize, usize, IdValue)>,
 }
 
-/// Every `<w:…` start tag of `xml` (comments / PIs / CDATA do not occur
-/// in what the writer splices; an end tag is skipped).
+/// Every `<w:…` start tag of `xml`, in document order. Issue #656 — read
+/// as markup, never as a byte pattern: character data, end tags,
+/// comments, processing instructions, CDATA sections and declarations
+/// are skipped whole, and a tag ends at the first `>` outside a quoted
+/// attribute value — so neither text nor a commented-out element is ever
+/// taken for a tag.
 fn start_tags(xml: &[u8]) -> impl Iterator<Item = StartTag<'_>> {
     let mut i = 0;
     std::iter::from_fn(move || {
-        let at = i + find(&xml[i..], b"<w:")?;
-        let name_start = at + 1;
-        let name_len = xml[name_start..]
-            .iter()
-            .position(|&b| b.is_ascii_whitespace() || b == b'/' || b == b'>')
-            .unwrap_or(xml.len() - name_start);
-        let name = &xml[name_start..name_start + name_len];
-        let tag_end = xml[name_start..]
-            .iter()
-            .position(|&b| b == b'>')
-            .map_or(xml.len(), |p| name_start + p);
-        i = tag_end.max(at + 1);
-        Some(StartTag {
-            name,
-            id: id_attr(xml, name_start + name_len, tag_end),
-        })
+        loop {
+            let at = i + xml.get(i..)?.iter().position(|&b| b == b'<')?;
+            let rest = &xml[at..];
+            for (open, close) in [
+                (&b"<!--"[..], &b"-->"[..]),
+                (b"<![CDATA[", b"]]>"),
+                (b"<?", b"?>"),
+            ] {
+                if rest.starts_with(open) {
+                    let from = at + open.len();
+                    i = from + find(&xml[from..], close)? + close.len();
+                    break;
+                }
+            }
+            if i > at {
+                continue;
+            }
+            let tag_end = tag_end(xml, at + 1);
+            i = tag_end.max(at + 1);
+            if !rest.starts_with(b"<w:") {
+                /* An end tag, a declaration or another prefix's tag. */
+                continue;
+            }
+            let name_start = at + 1;
+            let name_len = xml[name_start..tag_end]
+                .iter()
+                .position(|&b| b.is_ascii_whitespace() || b == b'/')
+                .unwrap_or(tag_end - name_start);
+            return Some(StartTag {
+                name: &xml[name_start..name_start + name_len],
+                id: id_attr(xml, name_start + name_len, tag_end),
+            });
+        }
     })
 }
 
+/// The `>` that ends the tag whose name starts at `from`: the first one
+/// outside a quoted attribute value (`xml.len()` when the tag never ends).
+fn tag_end(xml: &[u8], from: usize) -> usize {
+    let mut quote: Option<u8> = None;
+    for (k, &b) in xml[from..].iter().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return from + k,
+            None => {}
+        }
+    }
+    xml.len()
+}
+
 /// The `w:id` attribute value within `xml[from..to)` (one start tag's
-/// attribute list).
+/// attribute list). Issue #656 — the list is read attribute by attribute
+/// (`name = "value"`), so a ` w:id='7'` spelled INSIDE another value (an
+/// author's name) is never taken for the tag's id; a malformed list ends
+/// the read.
 fn id_attr(xml: &[u8], from: usize, to: usize) -> Option<(usize, usize, IdValue)> {
-    let attrs = &xml[from..to];
-    let mut j = 0;
-    while let Some(p) = find(&attrs[j..], b"w:id") {
-        let k = j + p;
-        j = k + 4;
-        if !attrs[..k].last().is_some_and(u8::is_ascii_whitespace) {
-            continue;
+    let skip_ws = |mut j: usize| {
+        while j < to && xml[j].is_ascii_whitespace() {
+            j += 1;
         }
-        let rest = &attrs[j..];
-        let eq = rest.iter().position(|&b| !b.is_ascii_whitespace())?;
-        if rest[eq] != b'=' {
-            continue;
+        j
+    };
+    let mut j = from;
+    loop {
+        j = skip_ws(j);
+        if j >= to || xml[j] == b'/' {
+            return None;
         }
-        let after = &rest[eq + 1..];
-        let q = after.iter().position(|&b| !b.is_ascii_whitespace())?;
-        let quote = after[q];
+        let name_start = j;
+        while j < to && !xml[j].is_ascii_whitespace() && xml[j] != b'=' && xml[j] != b'/' {
+            j += 1;
+        }
+        let name = &xml[name_start..j];
+        j = skip_ws(j);
+        if j >= to || xml[j] != b'=' {
+            return None;
+        }
+        j = skip_ws(j + 1);
+        let quote = *xml.get(j).filter(|_| j < to)?;
         if quote != b'"' && quote != b'\'' {
             return None;
         }
-        let vs = from + j + eq + 1 + q + 1;
-        let len = xml[vs..to].iter().position(|&b| b == quote)?;
-        let value = &xml[vs..vs + len];
-        let parsed = if let Some(inner) = value
-            .strip_prefix(OPEN_UTF8)
-            .and_then(|v| v.strip_suffix(CLOSE_UTF8))
-        {
-            match std::str::from_utf8(inner).ok().filter(|d| !d.is_empty()) {
-                Some(d) => d.parse().map_or(IdValue::Other, IdValue::Keep),
-                None => IdValue::Fresh,
-            }
-        } else if !value.is_empty() && value.iter().all(u8::is_ascii_digit) {
-            std::str::from_utf8(value)
-                .ok()
-                .and_then(|d| d.parse().ok())
-                .map_or(IdValue::Other, IdValue::Literal)
-        } else {
-            IdValue::Other
-        };
-        return Some((vs, vs + len, parsed));
+        let vs = j + 1;
+        let ve = vs + xml[vs..to].iter().position(|&b| b == quote)?;
+        if name == b"w:id" {
+            return Some((vs, ve, id_value(&xml[vs..ve])));
+        }
+        j = ve + 1;
     }
-    None
+}
+
+/// What one `w:id` value says: [`token`]'s KEEP / FRESH spelling, a
+/// literal number, or anything else.
+fn id_value(value: &[u8]) -> IdValue {
+    if let Some(inner) = value
+        .strip_prefix(&[OPEN_BYTE][..])
+        .and_then(|v| v.strip_suffix(&[CLOSE_BYTE][..]))
+    {
+        if inner.is_empty() {
+            return IdValue::Fresh;
+        }
+        return digits(inner).map_or(IdValue::Other, IdValue::Keep);
+    }
+    digits(value).map_or(IdValue::Other, IdValue::Literal)
+}
+
+/// A non-empty all-ASCII-digit value that fits a `u32`.
+fn digits(value: &[u8]) -> Option<u32> {
+    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(value).ok()?.parse().ok()
 }

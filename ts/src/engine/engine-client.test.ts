@@ -132,6 +132,38 @@ describe('lastSelectionMoveSentAt (#486)', () => {
     });
 });
 
+describe('sentWrites (#650)', () => {
+    const setSel = { type: 'SET_SELECTION' } as unknown as Command;
+    const getClip = { type: 'GET_SELECTION_AS_CLIPBOARD' } as unknown as Command;
+
+    it('counts a command when it is POSTED: selection movers, document edits, never read-backs', () => {
+        const at0 = client.sentWrites;
+        expect(at0).toMatchObject({ selection: 0, document: 0, generation: 1 });
+        void client.dispatch(getClip);
+        void client.dispatch(select);
+        expect(client.sentWrites).toEqual(at0);
+        void client.dispatch(setSel);
+        expect(client.sentWrites).toMatchObject({ selection: 1, document: 0 });
+        void client.dispatch(insert);
+        /* Unanswered: counted at send time, not at reply time. */
+        expect(client.sentWrites).toMatchObject({ selection: 2, document: 1 });
+        expect(worker().sent).toHaveLength(4);
+    });
+
+    it('a respawned worker is a new generation', async () => {
+        const before = client.sentWrites.generation;
+        worker().trap();
+        const r = client.recover({} as OffscreenCanvas);
+        await vi.waitFor(() => expect(client.sentWrites.generation).toBe(before + 1));
+        worker().reply(
+            worker().last.id,
+            ev({ type: 'RECOVERED', applied_commands: 0, snapshot_restored: false, renderer: 'canvas2d' }),
+            { restored: false },
+        );
+        await r;
+    });
+});
+
 describe('command-reply observers (#506)', () => {
     it('hand every answered dispatch over as its (command, reply) pair, BEFORE subscribers see the reply', async () => {
         const order: string[] = [];
