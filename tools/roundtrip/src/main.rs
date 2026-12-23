@@ -54,6 +54,7 @@ mod table_merge;
 mod table_toggles;
 mod theme;
 mod tracked_coverage;
+mod tracked_format;
 mod tracked_nesting;
 mod tracked_structure;
 
@@ -410,6 +411,13 @@ fn run_default() -> Result<()> {
     naming none; the writer never spells it as direct formatting (66 is
     #489's). */
     default_char_style::run_default_char_style_roundtrip()?;
+    /* Step 68 — issue #381: a formatting change made in review mode is
+    written as the run's `<w:rPrChange>` and reopens as the same revision
+    (68e, issue #372: the paragraph mark's too). */
+    tracked_format::run_tracked_format_roundtrip()?;
+    /* Step 69 — issue #382: a paragraph's tracked property change
+    (`<w:pPrChange>`) is listed, accepted and rejected. */
+    tracked_format::run_paragraph_change_roundtrip()?;
     /* Step 70 — issues #630 / #451 / #432: a style's `<w:numPr>` binds
     the list (on read and on ApplyStyle) and is written back to
     `styles.xml`; a paragraph writes only its own `<w:numPr>`, keeping its
@@ -5431,6 +5439,16 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .map(|t| t.to_string())
                     .collect(),
             ),
+        },
+        /* Issue #460 — uneven `<w:cols w:equalWidth="0">` (three LTR
+        columns with `w:sep`, then a right-to-left section of Word's
+        "Right" preset; the e2e `uneven-columns.spec.ts` opens it).
+        Zero-edit drift 0: both `<w:sectPr>`s re-parse to the same typed
+        columns, so their bytes replay verbatim. */
+        PrebuiltFixture {
+            name: "uneven_columns.docx",
+            bytes: format_docx::test_fixtures::uneven_columns_docx(),
+            entry: page_decor_fixture_entry(format_docx::test_fixtures::uneven_columns_texts()),
         },
         /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
         lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`

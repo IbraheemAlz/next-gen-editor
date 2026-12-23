@@ -4,7 +4,7 @@
     width: var(--nge-sidebar-width);
     max-height: 100%;
     background: var(--nge-color-surface);
-    border-left: 1px solid var(--nge-color-border);
+    border-inline-start: 1px solid var(--nge-color-border);
     font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
     color: var(--nge-color-text);
 }
@@ -112,7 +112,7 @@
 .nge-cm__loc {
     font: 500 var(--nge-font-size-xs)/1 var(--nge-font-mono);
     color: var(--nge-color-text-muted);
-    text-align: right;
+    text-align: end;
 }
 
 /* Issue #254 — the location doubles as "go to the commented text". */
@@ -175,9 +175,10 @@
 /* Issue #27 — threaded replies nested inside the parent card. */
 .nge-cm__replies {
     margin: var(--nge-space-2) 0 0;
-    padding: 0 0 0 var(--nge-space-3);
+    padding: 0;
+    padding-inline-start: var(--nge-space-3);
     list-style: none;
-    border-left: 2px solid rgba(202, 138, 4, 0.25);
+    border-inline-start: 2px solid rgba(202, 138, 4, 0.25);
 }
 
 .nge-cm__reply {

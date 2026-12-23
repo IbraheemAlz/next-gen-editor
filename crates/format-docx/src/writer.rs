@@ -54,6 +54,10 @@ mod ppr_splice;
 #[path = "writer_styles_patch.rs"]
 mod styles_patch;
 
+/// Issue #381 — engine-made tracked formatting changes as `<w:rPrChange>`.
+#[path = "writer_format_change.rs"]
+mod format_change;
+
 /// Issue #354 — the settings toggles patched into the source part.
 #[path = "writer_settings_patch.rs"]
 mod settings_patch;
@@ -243,6 +247,11 @@ impl PrChildren {
 
     fn push(&mut self, rank: u16, xml: String) {
         self.items.push((rank, xml));
+    }
+
+    /// `true` when no child was pushed.
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 
     /// Append every grab-bag fragment at its element's schema rank.
@@ -1436,6 +1445,9 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             list_item: _,
             // Direct only: style definitions carry no bag (issue #84).
             grab_bag: _,
+            // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
+            // element itself rides `grab_bag`.
+            change: _,
             // Read-only, cleared by `serialize_paragraph_body`.
             outline_level: _,
             widow_control: _,
@@ -1594,6 +1606,11 @@ fn with_mark_style(props: &ParaProperties, mark: Option<&SpanStyle>) -> Option<P
 /// the mark had none. Emitted in schema order (`EG_ParaRPrTrackChanges`:
 /// `ins`, `del`, `moveFrom`, `moveTo`) — a model order that differs (an
 /// engine-recorded deletion of a moved-in mark) is stably re-ranked.
+///
+/// Issue #372 — the mark's formatting change (a `FormatChange`, read from
+/// or recorded as the mark `<w:rPrChange>`) goes LAST: CT_ParaRPr closes
+/// with it. A fragment that still spells one (a snapshot from before the
+/// reader lifted it) keeps its own.
 fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaProperties {
     let rank = |k: RevisionKind| match k {
         RevisionKind::Insert | RevisionKind::FormatChange => 0,
@@ -1601,9 +1618,12 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         RevisionKind::MoveFrom => 2,
         RevisionKind::MoveTo => 3,
     };
-    let mut ordered: Vec<&Revision> = revs.iter().collect();
+    let mut ordered: Vec<&Revision> = revs
+        .iter()
+        .filter(|r| r.kind != RevisionKind::FormatChange)
+        .collect();
     ordered.sort_by_key(|r| rank(r.kind));
-    let mut el = String::new();
+    let mut head = String::new();
     for rev in ordered {
         let mut one = String::new();
         /* Issue #295 — a mark revision without a source id gets a fresh,
@@ -1612,7 +1632,7 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         /* `<w:ins …>` → `<w:ins …/>`: the mark element is empty. */
         one.pop();
         one.push_str("/>");
-        el.push_str(&one);
+        head.push_str(&one);
     }
     let mut p = props.clone();
     let bag = p.grab_bag.get_or_insert_with(Default::default);
@@ -1620,6 +1640,34 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         .fragments
         .iter_mut()
         .find(|f| fragment_qname(f) == b"w:rPr");
+    let spells_change = rpr
+        .as_deref()
+        .is_some_and(|f| f.windows(12).any(|w| w == b"<w:rPrChange"));
+    let tail = match revs.iter().find(|r| r.kind == RevisionKind::FormatChange) {
+        Some(rev) if !spells_change => {
+            /* An engine-made record (no source `w:id`) holds the mark's
+            MODELED formatting; the editor never changes the unmodeled
+            children (`<w:rtl>`, `<w:lang>`, `<w:rStyle>` …), so the mark
+            had the ones it has now — the record spells them too, or a
+            reject in Word would strip them. A record read from the file
+            already holds its own. */
+            let mut rev = rev.clone();
+            if rev.id.is_none()
+                && let Some(frag) = rpr.as_deref()
+            {
+                let kept = unmodeled_rpr_children(frag);
+                if !kept.is_empty() {
+                    let prev = rev.prev_attrs.get_or_insert_with(SpanStyle::default);
+                    prev.grab_bag = Some(Box::new(engine::GrabBag { fragments: kept }));
+                }
+            }
+            format_change::rpr_change_xml(&rev)
+        }
+        _ => String::new(),
+    };
+    if head.is_empty() && tail.is_empty() {
+        return props.clone();
+    }
     match rpr {
         Some(frag) => {
             let Some(gt) = frag.iter().position(|&b| b == b'>') else {
@@ -1629,16 +1677,23 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
                 /* `<w:rPr …/>` → `<w:rPr …>REV</w:rPr>`. */
                 let mut out = frag[..gt - 1].to_vec();
                 out.push(b'>');
-                out.extend_from_slice(el.as_bytes());
+                out.extend_from_slice(head.as_bytes());
+                out.extend_from_slice(tail.as_bytes());
                 out.extend_from_slice(b"</w:rPr>");
                 *frag = out;
             } else {
-                frag.splice(gt + 1..gt + 1, el.bytes());
+                if !tail.is_empty() {
+                    let Some(close) = frag.windows(8).rposition(|w| w == b"</w:rPr>") else {
+                        return props.clone();
+                    };
+                    frag.splice(close..close, tail.bytes());
+                }
+                frag.splice(gt + 1..gt + 1, head.bytes());
             }
         }
         None => bag
             .fragments
-            .push(format!("<w:rPr>{el}</w:rPr>").into_bytes()),
+            .push(format!("<w:rPr>{head}{tail}</w:rPr>").into_bytes()),
     }
     p
 }
@@ -1897,12 +1952,17 @@ fn emit_styled_runs_with_objects(
         .map(|o| (o.at as usize, o))
         .collect();
 
+    /* Issue #381 — a segment an engine-made tracked formatting change
+    covers carries its `<w:rPrChange>` (`format_change`). The cut set
+    already splits at every revision boundary. */
     let style_at = |off: usize| -> SpanStyle {
-        para.spans
+        let style = para
+            .spans
             .iter()
             .find(|s| off >= s.start as usize && off < s.end as usize)
             .map(|s| s.style.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        format_change::with_format_change(style, para, off)
     };
 
     let mut rev_stack: Vec<&Revision> = Vec::new();
@@ -4079,6 +4139,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.footer_refs.is_empty()
         || trailing.title_pg
         || trailing.columns.is_multi()
+        || trailing.bidi
         || trailing.page_num != engine::PageNumType::default()
         || trailing.section_type != engine::SectionType::default()
         || !trailing.footnote_props.is_empty()
@@ -4131,6 +4192,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         footer_refs,
         title_pg,
         columns,
+        bidi,
         page_num,
         section_type,
         footnote_props,
@@ -4163,13 +4225,29 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         ]
         .map(f32::to_bits)
     };
-    let engine::ColumnSpec { count, gutter_pt } = *columns;
+    let engine::ColumnSpec {
+        count,
+        gutter_pt,
+        equal_width,
+        cols,
+        separator,
+    } = columns;
     geometry_bits(ga) == geometry_bits(&b.geometry)
         && *header_refs == b.header_refs
         && *footer_refs == b.footer_refs
         && *title_pg == b.title_pg
-        && count == b.columns.count
-        && same(gutter_pt, b.columns.gutter_pt)
+        && *count == b.columns.count
+        && same(*gutter_pt, b.columns.gutter_pt)
+        /* Issue #460 — explicit widths, the separator and the section's
+        direction decide the layout too: a change regenerates. */
+        && *equal_width == b.columns.equal_width
+        && cols.len() == b.columns.cols.len()
+        && cols
+            .iter()
+            .zip(&b.columns.cols)
+            .all(|(x, y)| same(x.width_pt, y.width_pt) && same(x.space_pt, y.space_pt))
+        && *separator == b.columns.separator
+        && *bidi == b.bidi
         && *page_num == b.page_num
         && *section_type == b.section_type
         && *footnote_props == b.footnote_props
@@ -4408,13 +4486,33 @@ fn emit_sect_type(t: engine::SectionType, out: &mut String) {
 /// Audit gap A.H2 — emit `<w:cols w:num w:space/>`. Caller has already
 /// confirmed the section is multi-column. `w:space` is round-tripped in
 /// twips to avoid pt → twip rounding drift on a value Word stamps as an
-/// exact integer (720, 360, etc.).
-fn emit_cols(cols: engine::ColumnSpec, out: &mut String) {
-    let space_twips = (cols.gutter_pt * 20.0).round() as i32;
-    out.push_str(&format!(
-        "<w:cols w:num=\"{}\" w:space=\"{}\"/>",
-        cols.count, space_twips
-    ));
+/// exact integer (720, 360, etc.). Issue #460 — `w:sep="1"` for the line
+/// between, and `w:equalWidth="0"` with one `<w:col w:w w:space>` per
+/// column (Word's own spelling: the last column carries no space).
+fn emit_cols(cols: &engine::ColumnSpec, out: &mut String) {
+    let tw = |pt: f32| (pt * 20.0).round() as i64;
+    out.push_str(&format!("<w:cols w:num=\"{}\"", cols.column_count()));
+    if cols.separator {
+        out.push_str(" w:sep=\"1\"");
+    }
+    out.push_str(&format!(" w:space=\"{}\"", tw(cols.gutter_pt)));
+    if !cols.equal_width {
+        out.push_str(" w:equalWidth=\"0\"");
+    }
+    if !cols.has_explicit_widths() {
+        out.push_str("/>");
+        return;
+    }
+    out.push('>');
+    let last = cols.cols.len() - 1;
+    for (i, c) in cols.cols.iter().enumerate() {
+        out.push_str(&format!("<w:col w:w=\"{}\"", tw(c.width_pt)));
+        if i < last {
+            out.push_str(&format!(" w:space=\"{}\"", tw(c.space_pt)));
+        }
+        out.push_str("/>");
+    }
+    out.push_str("</w:cols>");
 }
 
 /// Phase 3 (#40) — one `<w:headerReference|w:footerReference w:type
@@ -4494,10 +4592,14 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     }
     emit_pg_num_type(props.page_num, out);
     if props.columns.is_multi() {
-        emit_cols(props.columns, out);
+        emit_cols(&props.columns, out);
     }
     if props.title_pg {
         out.push_str("<w:titlePg/>");
+    }
+    /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi. */
+    if props.bidi {
+        out.push_str("<w:bidi/>");
     }
     out.push_str("</w:sectPr>");
 }
@@ -7808,10 +7910,7 @@ mod tests {
         props.footer_refs.default = Some("rId2".into());
         props.section_type = engine::SectionType::Continuous;
         props.page_num.start = Some(5);
-        props.columns = engine::ColumnSpec {
-            count: 2,
-            gutter_pt: 36.0,
-        };
+        props.columns = engine::ColumnSpec::equal(2, 36.0);
         props.title_pg = true;
         let mut out = String::new();
         emit_sect_pr(&props, &mut out);
@@ -8825,6 +8924,7 @@ mod tests {
             widow_control: None,
             suppress_auto_hyphens: None,
             suppress_line_numbers: None,
+            change: None,
         };
         let para = Paragraph {
             text: "hello world".into(),
@@ -11987,6 +12087,11 @@ mod complex_script_tests;
 #[path = "writer_theme_tests.rs"]
 mod theme_tests;
 
+/// Issue #460 — uneven `<w:cols>`, `w:sep` and the section's `<w:bidi/>`.
+#[cfg(test)]
+#[path = "writer_columns_tests.rs"]
+mod columns_tests;
+
 /// Issue #365 — tracked table-row revisions.
 #[cfg(test)]
 #[path = "writer_row_revision_tests.rs"]
@@ -12045,6 +12150,16 @@ mod default_char_style_tests;
 #[cfg(test)]
 #[path = "writer_minted_paragraph_tests.rs"]
 mod minted_paragraph_tests;
+
+/// Issue #381 — engine-made tracked formatting changes as `<w:rPrChange>`.
+#[cfg(test)]
+#[path = "writer_format_change_tests.rs"]
+mod format_change_tests;
+
+/// Issue #382 — tracked paragraph-property changes (`<w:pPrChange>`).
+#[cfg(test)]
+#[path = "writer_ppr_change_tests.rs"]
+mod ppr_change_tests;
 
 /// Issues #630 / #451 / #432 — lists a style binds, a style's and a
 /// paragraph's `<w:numPr>`, borders set by the border command.

@@ -270,6 +270,24 @@ fn scan_section(s: &SectionProps) -> Option<String> {
             s.columns.gutter_pt
         ));
     }
+    /* Issue #460 — every explicit `<w:col>` width and space is a column
+    measure like the gutter (Word: 0 ..= 22 in). */
+    for (i, c) in s.columns.cols.iter().enumerate() {
+        for (name, v) in [("width", c.width_pt), ("space", c.space_pt)] {
+            if !column_gutter_in_bound(v) {
+                return Some(format!(
+                    "column {i} {name} {v} is outside 0..={MAX_POINT_FIELD_PT}"
+                ));
+            }
+        }
+    }
+    if s.columns.cols.len() > crate::MAX_COLUMNS {
+        return Some(format!(
+            "{} explicit columns exceed {}",
+            s.columns.cols.len(),
+            crate::MAX_COLUMNS
+        ));
+    }
     None
 }
 
@@ -279,6 +297,12 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
     }
     if let Some(why) = scan_props(&para.direct_overrides) {
         return Some(format!("direct override: {why}"));
+    }
+    /* Issue #382 — rejecting a property change makes these live. */
+    if let Some(c) = para.props_change()
+        && let Some(why) = scan_props(&c.props)
+    {
+        return Some(format!("tracked property change: {why}"));
     }
     if let Some(section) = &para.section_end
         && let Some(why) = scan_section(section)
