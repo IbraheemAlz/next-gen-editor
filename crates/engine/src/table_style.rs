@@ -148,7 +148,8 @@ impl RegionSet {
 /// style apply. Read from either form — the `w:val` hex bitmask and the
 /// ISO 29500 attributes (an attribute wins over the mask). Read-only: the
 /// element rides the table's grab bag verbatim (the `<w:widowControl>` /
-/// `<w:outlineLvl>` pattern), so the writer never spells it from here.
+/// `<w:outlineLvl>` pattern), so the writer never spells it from here; a
+/// pasted table mints that bag element itself ([`Self::to_ooxml`]).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[serde(default)]
 pub struct TableLook {
@@ -179,6 +180,40 @@ impl TableLook {
             no_h_band: bits & Self::NO_H_BAND != 0,
             no_v_band: bits & Self::NO_V_BAND != 0,
         }
+    }
+
+    /// The `w:val` mask of these flags ([`Self::from_bits`]'s inverse).
+    pub fn to_bits(self) -> u16 {
+        [
+            (self.first_row, Self::FIRST_ROW),
+            (self.last_row, Self::LAST_ROW),
+            (self.first_column, Self::FIRST_COLUMN),
+            (self.last_column, Self::LAST_COLUMN),
+            (self.no_h_band, Self::NO_H_BAND),
+            (self.no_v_band, Self::NO_V_BAND),
+        ]
+        .into_iter()
+        .filter_map(|(on, bit)| on.then_some(bit))
+        .sum()
+    }
+
+    /// Issue #617 — the `<w:tblLook>` element of these flags, for the grab
+    /// bag of a table that has no source bytes for it (a paste): both
+    /// spellings, as Word writes it.
+    pub fn to_ooxml(self) -> Vec<u8> {
+        let flag = u8::from;
+        format!(
+            "<w:tblLook w:val=\"{:04X}\" w:firstRow=\"{}\" w:lastRow=\"{}\" \
+             w:firstColumn=\"{}\" w:lastColumn=\"{}\" w:noHBand=\"{}\" w:noVBand=\"{}\"/>",
+            self.to_bits(),
+            flag(self.first_row),
+            flag(self.last_row),
+            flag(self.first_column),
+            flag(self.last_column),
+            flag(self.no_h_band),
+            flag(self.no_v_band),
+        )
+        .into_bytes()
     }
 }
 

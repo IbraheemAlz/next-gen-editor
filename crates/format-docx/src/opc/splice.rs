@@ -98,16 +98,19 @@ fn extra_parts(package: &SourcePackage) -> Vec<ExtraPart<'_>> {
 /// already-built minimal `.docx` (`docx`), additively: new `[Content_
 /// Types].xml` overrides, new `word/_rels/document.xml.rels` rows, and
 /// the whole part bytes appended verbatim. Every existing entry —
-/// `word/document.xml` included — is copied through byte-identical. A
-/// package carrying none of the known part names is a no-op that returns
-/// `docx` unchanged.
+/// `word/document.xml` included — is copied through byte-identical, and a
+/// part `docx` already has keeps its own bytes. A package carrying none of
+/// the known part names is a no-op that returns `docx` unchanged.
 pub fn add_style_parts(docx: &[u8], package: &SourcePackage) -> Result<Vec<u8>, DocxError> {
-    let extras = extra_parts(package);
+    let mut archive = ZipArchive::new(Cursor::new(docx))?;
+    /* Issue #617 — a part the fragment already carries (the document's
+    live list definitions, once the editor changed them) wins over the
+    source package's. */
+    let mut extras = extra_parts(package);
+    extras.retain(|part| archive.index_for_name(part.name).is_none());
     if extras.is_empty() {
         return Ok(docx.to_vec());
     }
-
-    let mut archive = ZipArchive::new(Cursor::new(docx))?;
     let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(archive.len() + extras.len());
     /* Issue #348 — read through the bounded reader, never allocating
     from the declared entry size. */
