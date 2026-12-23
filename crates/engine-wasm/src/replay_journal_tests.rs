@@ -711,3 +711,58 @@ fn a_story_switching_click_during_a_composition_replays_the_flush() {
         "the recovered engine equals the live one"
     );
 }
+
+/// Issues #708 / #615 — a Shift+click that leaves a table snaps the
+/// selection to whole rows and keeps the ends the user PLACED; the next
+/// extension moves from them. That extension may be replayed as sent
+/// (`ExtendSelection`), so the journalled session of the Shift+click
+/// carries the placed ends: back inside the anchor's cell, the replayed
+/// extension selects from the placed anchor, as the live one did, not
+/// from the row edge the selection snapped to.
+#[test]
+fn the_placed_ends_of_a_row_snapped_selection_ride_the_journal() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("intro\noutro"));
+    s.run(Command::InsertTable {
+        at: top(1),
+        rows: 1,
+        cols: 2,
+    });
+    let cell = BridgeBlockPath {
+        steps: vec![
+            BridgePathStep::Block { idx: 1 },
+            BridgePathStep::Cell { row: 0, col: 0 },
+            BridgePathStep::Block { idx: 0 },
+        ],
+    };
+    let at = cell_point(&s.e, &cell);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(type_text("abcdef"));
+    let at = point_at(&s.e, &cell, 2);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    let outro = point_at(&s.e, &top(2), 3);
+    s.run(Command::ExtendSelectionToPoint { page: 0, at: outro });
+    let sel = s.e.selection.clone().unwrap();
+    assert!(
+        sel.anchor.offset != 2 || sel.anchor.path != cell,
+        "the anchor snapped to the row's edge"
+    );
+    assert!(s.e.live_placed_ends().is_some(), "the placed ends are kept");
+    s.run(Command::ExtendSelection {
+        to: BridgeLogicalPos {
+            path: cell.clone(),
+            offset: 4,
+        },
+        modifier: bridge::SelectionModifier::Shift,
+    });
+    s.run(type_text("Z"));
+    let live = s.text();
+    assert!(live.contains("abZef"), "{live:?}");
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert_eq!(counts(&evt).2, 0, "nothing layout-dependent: {evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}

@@ -31,7 +31,8 @@ use std::rc::Rc;
 /// itself, the active story (a click into a text box or a note band
 /// enters it, a click outside leaves it) with the body selection stashed
 /// behind it, the armed sticky style (a move drops it), the #489 mark
-/// selection, the BiDi caret affinity and the #555 line hint. Encoded in
+/// selection, the #615 placed ends of a selection snapped to whole table
+/// rows, the BiDi caret affinity and the #555 line hint. Encoded in
 /// the engine's own versioned envelope (`engine::snapshot`, every field
 /// `#[serde(default)]`), so an entry written by an older engine still
 /// reads.
@@ -45,6 +46,22 @@ pub(crate) struct SelectionSession {
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     caret_affinity: CaretAffinity,
     caret_line_hint: LineHint,
+    /// Issue #615 — [`Engine::placed_ends`] while they are live: the next
+    /// extension replayed AS SENT (`ExtendSelection`, `SetSelection`'s
+    /// echo rule) moves from them, exactly as the live one did. The
+    /// revision and story they were placed in are not journalled: the
+    /// replayed engine's undo revision counts differently, so a restore
+    /// re-stamps them with its own.
+    placed_ends: Option<JournalPlacedEnds>,
+}
+
+/// Issue #615 — the journalled part of a live [`PlacedEnds`]: the snapped
+/// selection they produced and the ends as placed.
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+pub(crate) struct JournalPlacedEnds {
+    shown: (BridgeLogicalPos, BridgeLogicalPos),
+    anchor: BridgeLogicalPos,
+    caret: BridgeLogicalPos,
 }
 
 /// Issue #708 — layout requests that could not be served (no layout
@@ -190,6 +207,11 @@ impl Engine {
             mark_selection: self.mark_selection.clone(),
             caret_affinity: self.caret_affinity,
             caret_line_hint: self.caret_line_hint,
+            placed_ends: self.live_placed_ends().map(|p| JournalPlacedEnds {
+                shown: p.shown.clone(),
+                anchor: p.anchor.clone(),
+                caret: p.caret.clone(),
+            }),
         }
     }
 
@@ -307,6 +329,23 @@ impl Engine {
         self.caret_affinity = session.caret_affinity;
         self.caret_line_hint = session.caret_line_hint;
         self.revalidate_selection_session();
+        /* Issue #615 — re-stamped in this engine's revision and story,
+        clamped like every journalled position, and kept only while the
+        validated selection is still the snapped form they produced. */
+        self.placed_ends = session.placed_ends.map(|p| {
+            let (anchor, caret) =
+                self.with_selection_doc(|d| (clamp_pos(d, p.anchor), clamp_pos(d, p.caret)));
+            PlacedEnds {
+                shown: p.shown,
+                revision: self.undo.revision(),
+                story: self.active_story.clone(),
+                anchor,
+                caret,
+            }
+        });
+        if self.live_placed_ends().is_none() {
+            self.placed_ends = None;
+        }
         self.selection_changed()
     }
 }
