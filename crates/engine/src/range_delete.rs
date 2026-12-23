@@ -34,7 +34,7 @@
 //! `block_remap` — so comment anchors follow the text.
 
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, LogicalPos, Paragraph, PathStep, RangeTarget, Table,
+    Block, BlockPath, CellMove, DocumentTree, LogicalPos, Paragraph, PathStep, RangeTarget,
     VMergeRole, order_positions, replace_block_in_top, same_parent,
 };
 
@@ -433,7 +433,7 @@ impl DocumentTree {
                 table.rows.remove(r as usize);
             }
         }
-        heal_vertical_merges(&mut table);
+        table.heal_orphan_continuations();
         table.dirty = true;
         table.source_xml = None;
         let left = table.rows.len() as u32;
@@ -550,7 +550,20 @@ impl DocumentTree {
     /// tabs become spaces so one row stays one line — the rule
     /// [`Self::to_plain_text`] applies to a whole table. `targets` is what
     /// [`Self::range_targets`] / [`Self::cell_rect_targets`] resolved.
+    ///
+    /// Issue #579 — a picture has no plain-text form (Word writes no
+    /// character for one either): its U+FFFC sentinel is left out. A raw
+    /// object replacement character handed to another application — or
+    /// pasted back through a text door — is an object with no object
+    /// (#580); the picture itself travels in the HTML flavour.
     pub fn targets_plain_text(&self, targets: &[RangeTarget]) -> String {
+        self.targets_text(targets, false)
+    }
+
+    /// The walk behind [`Self::targets_plain_text`] and
+    /// [`Self::text_range`]: `keep_pictures` keeps every picture's
+    /// U+FFFC sentinel (the model's text as it is).
+    pub(crate) fn targets_text(&self, targets: &[RangeTarget], keep_pictures: bool) -> String {
         let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
             return String::new();
         };
@@ -592,8 +605,9 @@ impl DocumentTree {
                 continue;
             }
             /* Issue #730 — a symbol-font run and a `<w:sym>` read as the
-            character they stand for. */
-            let text = p.displayed_slice_with_symbols(lo, hi);
+            character they stand for; issue #579 — a picture's sentinel is
+            left out unless `keep_pictures`. */
+            let text = p.displayed_slice_with_symbols(lo, hi, keep_pictures);
             if crossed(steps) {
                 out.extend(text.chars().map(|ch| match ch {
                     '\n' | '\r' | '\t' => ' ',
@@ -616,37 +630,6 @@ fn rebase_first(mut path: BlockPath, block: &BlockPath) -> BlockPath {
         *step = *own;
     }
     path
-}
-
-/// A cell becomes visible content again when the row that started its
-/// vertical merge is gone: a `Continue` cell with no merged cell starting
-/// at the same grid column in the row above restarts the merge.
-fn heal_vertical_merges(t: &mut Table) {
-    let starts = |cells: &[crate::TableCell]| -> Vec<(u32, VMergeRole)> {
-        let mut g = 0u32;
-        cells
-            .iter()
-            .map(|c| {
-                let at = g;
-                g += u32::from(c.props.grid_span.max(1));
-                (at, c.props.v_merge)
-            })
-            .collect()
-    };
-    let mut above: Vec<(u32, VMergeRole)> = Vec::new();
-    for row in &mut t.rows {
-        let cols = starts(&row.cells);
-        for (cell, (g, role)) in row.cells.iter_mut().zip(&cols) {
-            if *role == VMergeRole::Continue
-                && !above
-                    .iter()
-                    .any(|(ga, ra)| ga == g && *ra != VMergeRole::None)
-            {
-                cell.props.v_merge = VMergeRole::Restart;
-            }
-        }
-        above = starts(&row.cells);
-    }
 }
 
 /// The paragraph a removed table leaves for the caret.
