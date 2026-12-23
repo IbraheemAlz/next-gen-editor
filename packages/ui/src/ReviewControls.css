@@ -14,28 +14,28 @@
 }
 
 .nge-review__btn--track[data-active="true"] {
-    background: var(--nge-color-warning);
-    border-color: var(--nge-color-warning);
+    background: var(--nge-color-warning-solid);
+    border-color: var(--nge-color-warning-solid);
     color: #ffffff;
 }
 
 .nge-review__badge {
     padding: 2px 6px;
-    background: rgba(217, 119, 6, 0.12);
+    background: var(--nge-color-warning-tint);
     border: 1px solid var(--nge-color-warning);
-    color: var(--nge-color-warning);
+    color: var(--nge-color-warning-text);
     border-radius: 999px;
     font-size: 10px;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    margin-left: var(--nge-space-1);
+    margin-inline-start: var(--nge-space-1);
 }
 
 .nge-review__draft {
     position: absolute;
     top: calc(100% + var(--nge-space-1));
-    left: 0;
+    inset-inline-start: 0;
     z-index: var(--nge-z-popover);
     width: 320px;
     display: flex;
@@ -76,12 +76,11 @@
 .nge-review__error {
     position: absolute;
     top: calc(100% + var(--nge-space-1));
-    left: 0;
-    right: 0;
+    inset-inline: 0;
     padding: var(--nge-space-2) var(--nge-space-3);
     background: var(--nge-color-bg);
     border: 1px solid var(--nge-color-danger);
-    border-left: 4px solid var(--nge-color-danger);
+    border-inline-start: 4px solid var(--nge-color-danger);
     border-radius: var(--nge-radius-md);
     box-shadow: var(--nge-shadow-sm);
     color: var(--nge-color-danger);
