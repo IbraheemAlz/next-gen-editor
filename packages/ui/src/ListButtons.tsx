@@ -8,9 +8,15 @@
  * toggle that changes nothing takes no undo step (#690). Markers are
  * recomputed document-wide after every toggle so visible bullets /
  * numbers refresh immediately.
+ *
+ * Issue #744 — the ▾ beside Number opens "Numbering options" (the shared
+ * menu primitive, #682): Word's "Restart at 1" and "Continue numbering"
+ * on the caret's list item (`Command::SetListNumbering`), enabled only
+ * while the caret is in a list.
  */
-import { type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { Show, type Component } from 'solid-js';
+import { createEditorCommands, createEditorState, type ListNumbering } from '@nge/core';
+import { createMenu } from './createMenu';
 import { protectionGate } from './protectionGate';
 import './ListButtons.css';
 
@@ -32,6 +38,15 @@ export const ListButtons: Component = () => {
 
     const numberOn = async () => {
         await cmd.toggleList('Number');
+    };
+
+    /* Issue #744 - Restart at 1 / Continue numbering. */
+    const menu = createMenu();
+    const numberingGate = protectionGate(state, 'setListNumbering');
+    const inList = () => state.listIlvl() !== undefined;
+    const numbering = async (mode: ListNumbering) => {
+        menu.close();
+        await cmd.setListNumbering(mode);
     };
 
     return (
@@ -58,6 +73,50 @@ export const ListButtons: Component = () => {
                 <span class="nge-lists__icon" aria-hidden="true">1≡</span>
                 <span>Number</span>
             </button>
+            <div class="nge-lists__numbering">
+                <button
+                    class="nge-btn nge-lists__chevron"
+                    type="button"
+                    aria-label="Numbering options"
+                    title={numberingGate.title('Numbering options')}
+                    disabled={!ready() || numberingGate.locked()}
+                    {...menu.trigger}
+                >
+                    ▾
+                </button>
+                <Show when={menu.open()}>
+                    <ul class="nge-lists__menu" {...menu.list}>
+                        <li role="none">
+                            <button
+                                role="menuitem"
+                                class="nge-lists__item"
+                                type="button"
+                                disabled={!inList()}
+                                title={inList() ? 'Start this list again at 1' : 'Place the caret in a list item'}
+                                onClick={() => void numbering('Restart')}
+                            >
+                                Restart at 1
+                            </button>
+                        </li>
+                        <li role="none">
+                            <button
+                                role="menuitem"
+                                class="nge-lists__item"
+                                type="button"
+                                disabled={!inList()}
+                                title={
+                                    inList()
+                                        ? 'Continue the numbering of the previous list'
+                                        : 'Place the caret in a list item'
+                                }
+                                onClick={() => void numbering('Continue')}
+                            >
+                                Continue numbering
+                            </button>
+                        </li>
+                    </ul>
+                </Show>
+            </div>
             <button
                 class="nge-btn nge-lists__btn"
                 type="button"

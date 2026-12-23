@@ -22,6 +22,8 @@ unicode-segmentation = { workspace = true }
 # uses for `LineSegmenter`, so the compiled-in data tables are shared
 # (no incremental wasm bloat beyond the workspace's existing icu surface).
 icu_segmenter = { workspace = true }
+# Issue #776 — general categories for the Backspace step (`backspace`).
+icu_properties = { workspace = true }
 # Issue #730 — the ONE symbol-font code-page table (`symbol_fonts`:
 # Symbol / Wingdings -> Unicode) lives beside the font substitution table;
 # the model reads it for `<w:sym>`, list markers and displayed run text.

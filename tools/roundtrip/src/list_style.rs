@@ -13,7 +13,8 @@ use engine::{
     ParaProperties,
 };
 use format_docx::test_fixtures::{
-    LIST_STYLE_NUMBERING_XML, LIST_STYLE_STYLES_XML, LIST_STYLE_TEXTS, list_style_numbering_docx,
+    LIST_LEVEL_BODY, LIST_STYLE_NUMBERING_XML, LIST_STYLE_STYLES_XML, LIST_STYLE_TEXTS,
+    list_level_docx, list_style_numbering_docx,
 };
 use format_docx::write_docx;
 
@@ -128,7 +129,7 @@ pub(super) fn run_list_style_roundtrip() -> Result<()> {
     let rebound = doc.modify_style(
         "ListBullet",
         Some(ParaProperties {
-            list_item: item(1, 0),
+            list_item: item(1, 0).map(Into::into),
             ..Default::default()
         }),
         None,
@@ -154,7 +155,7 @@ pub(super) fn run_list_style_roundtrip() -> Result<()> {
         "[roundtrip] step 70d OK — a style's changed list binding rewrites only its <w:numId>"
     );
 
-    let rule = CellBorders {
+    let mut rule = CellBorders {
         bottom: Some(BorderStroke {
             style: BorderStyle::Single,
             size_eighth_pt: 8,
@@ -168,9 +169,13 @@ pub(super) fn run_list_style_roundtrip() -> Result<()> {
         .set_paragraph_style(at(4), at(4), Some("Heading1".into()));
     let bytes = write_docx(&archive, &bordered).context("write borders")?;
     assert_document_xml_well_formed(&bytes).context("borders .docx")?;
-    if !doc_xml(&bytes)?
-        .contains("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:color=\"000000\"/></w:pBdr>")
-    {
+    /* Issue #648 — a new edge takes the distance Word's dialog writes. */
+    if let Some(bottom) = rule.bottom.as_mut() {
+        bottom.space_pt = Some(1);
+    }
+    if !doc_xml(&bytes)?.contains(
+        "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"1\" w:color=\"000000\"/></w:pBdr>",
+    ) {
         bail!(
             "the command's border was not written:\n{}",
             doc_xml(&bytes)?
@@ -181,5 +186,71 @@ pub(super) fn run_list_style_roundtrip() -> Result<()> {
         bail!("the border did not re-read");
     }
     println!("[roundtrip] step 70e OK — a command border survives ApplyStyle and re-reads");
+    Ok(())
+}
+
+/// Step 75 — issue #651 on `format_docx::test_fixtures::list_level_docx`: a
+/// `<w:numPr>` that holds only `<w:ilvl>` (a paragraph's, a style's) moves
+/// within the list its style chain names.
+///
+/// a. The markers are the level's; a zero-edit save is byte-identical.
+/// b. Typing in every item and a level change keep each `<w:numPr>` a level
+///    alone, and the re-read is in the same lists.
+pub(super) fn run_list_level_roundtrip() -> Result<()> {
+    let fixture = list_level_docx();
+    let archive = read_docx(&fixture).context("step 75: read")?;
+    let doc = &archive.document;
+    let markers = |doc: &DocumentTree| -> Vec<(Option<ListItem>, Option<String>)> {
+        (0..5)
+            .filter_map(|i| doc.nth_paragraph(i))
+            .map(|p| (p.list_item, p.resolved_marker.clone()))
+            .collect()
+    };
+    let at_level = |ilvl, marker: &str| (Some(ListItem { num_id: 2, ilvl }), Some(marker.into()));
+    let want = vec![
+        at_level(0, "\u{2022}"),
+        at_level(1, "o"),
+        at_level(1, "o"),
+        at_level(0, "\u{2022}"),
+        (None, None),
+    ];
+    if markers(doc) != want {
+        bail!("step 75a: read {:?}", markers(doc));
+    }
+    if doc_xml(&write_docx(&archive, doc)?)? != doc_xml(&fixture)? {
+        bail!("step 75a: a zero-edit save changed the part");
+    }
+    let mut typed = doc.clone();
+    for i in 0..5 {
+        typed = typed.insert_text(at(i), "+");
+    }
+    let promoted = typed.change_list_level_on_range(at(1), at(1), -1);
+    let mut promoted_want = want.clone();
+    promoted_want[1] = at_level(0, "\u{2022}");
+    for (doc, want, body) in [
+        (&typed, &want, LIST_LEVEL_BODY.to_string()),
+        (
+            &promoted,
+            &promoted_want,
+            LIST_LEVEL_BODY.replacen(r#"<w:ilvl w:val="1"/>"#, r#"<w:ilvl w:val="0"/>"#, 1),
+        ),
+    ] {
+        let bytes = write_docx(&archive, doc)?;
+        assert_document_xml_well_formed(&bytes)?;
+        let want_body = body.replace(r#"xml:space="preserve">"#, r#"xml:space="preserve">+"#);
+        let xml = doc_xml(&bytes)?;
+        if !xml.contains(&want_body) {
+            bail!("step 75b: a numPr was respelled\n{xml}");
+        }
+        if markers(&read_docx(&bytes)?.document) != *want {
+            bail!(
+                "step 75b: re-read {:?}",
+                markers(&read_docx(&bytes)?.document)
+            );
+        }
+    }
+    println!(
+        "[roundtrip] step 75 OK — a numPr with only a level moves within its style's list and stays a level alone"
+    );
     Ok(())
 }

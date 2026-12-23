@@ -76,7 +76,7 @@ fn resolve_markers_inner(paragraphs: &mut [&mut Paragraph], defs: &NumberingDefi
         /* Drop counters at every level deeper than `ilvl` — they restart
         on next visit. */
         if let Some(&max) = max_seen_ilvl.get(&num_id) {
-            for deeper in (ilvl + 1)..=max {
+            for deeper in ilvl.saturating_add(1)..=max {
                 counters.remove(&(num_id, deeper));
             }
         }
@@ -195,8 +195,9 @@ fn letter(n: i32, upper: bool) -> String {
 }
 
 /// Issue #422 — the largest counter [`letter`] spells as repeated letters
-/// (Word's own largest "start at" value); above it the marker is decimal.
-pub const MAX_LETTER_COUNTER: i32 = 32_767;
+/// (the engine's one bound, page numbers included); above it the marker is
+/// decimal.
+pub const MAX_LETTER_COUNTER: i32 = engine::MAX_LETTER_COUNTER;
 
 /// Roman numeral 1..=3999. Out-of-range falls back to decimal.
 fn roman(mut n: i32, upper: bool) -> String {

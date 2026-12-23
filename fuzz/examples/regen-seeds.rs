@@ -88,6 +88,20 @@ fn main() {
         "regen-seeds: done — {} cell-placement docx_roundtrip seed(s) rewritten",
         placement.len()
     );
+    /* Issue #636 — the raw-package `docx_roundtrip` seeds for the rels /
+    content-types roots a save adds rows to, pinned by
+    `tests::package_row_seeds_are_committed`. */
+    let rows = engine_fuzz::package_row_docx_seeds();
+    for (name, bytes, _) in &rows {
+        let path = rt_dir.join(name);
+        std::fs::write(&path, bytes)
+            .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
+        println!("wrote {} ({} bytes)", path.display(), bytes.len());
+    }
+    println!(
+        "regen-seeds: done — {} package-row docx_roundtrip seed(s) rewritten",
+        rows.len()
+    );
     /* Issue #341 — the `snapshot_decode` seeds: engine snapshots in the
     v1 (`pkg-<len>-<fnv>`) and v2 (`sha256-`) package-key formats plus the
     hostile envelopes, pinned by `tests::snapshot_seeds_are_committed`. */

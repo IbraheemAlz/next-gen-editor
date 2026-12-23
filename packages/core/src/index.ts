@@ -67,6 +67,10 @@ export {
 } from './caretReveal';
 export type { ScrollView, ViewBox } from './caretReveal';
 
+/* Issue #678 - a shortcut chord, or AltGr typing a character? */
+export { shortcutChord, typesAltGrCharacter } from './keyChord';
+export type { ChordKeyEvent, ShortcutChord } from './keyChord';
+
 /* Issue #737 - page 0's width at 100 % zoom, from the engine's page size. */
 export { pageWidthAt100Css } from './pageWidth';
 
@@ -202,6 +206,7 @@ export type {
     FieldKind,
     TocSwitches,
     ListKind,
+    ListNumbering,
     LogicalPos,
     LogicalRange,
     BlockPath,

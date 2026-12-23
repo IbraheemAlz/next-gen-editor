@@ -17,10 +17,10 @@
 use super::*;
 use crate::opc::archive::read_docx;
 use crate::test_fixtures::{
-    LIST_STYLE_BODY, LIST_STYLE_NUMBERING_XML, LIST_STYLE_STYLES_XML, LIST_STYLE_TEXTS,
-    list_style_numbering_docx,
+    LIST_LEVEL_BODY, LIST_STYLE_BODY, LIST_STYLE_NUMBERING_XML, LIST_STYLE_STYLES_XML,
+    LIST_STYLE_TEXTS, list_level_docx, list_style_numbering_docx,
 };
-use engine::{BlockPath, BorderStroke, BorderStyle, CellBorders, ListItem, LogicalPos};
+use engine::{BlockPath, BorderStroke, BorderStyle, CellBorders, ListItem, LogicalPos, NumPr};
 
 fn entry(bytes: &[u8], name: &str) -> String {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
@@ -44,6 +44,11 @@ fn para(doc: &DocumentTree, i: u32) -> &Paragraph {
 
 const fn item(num_id: u32, ilvl: u8) -> Option<ListItem> {
     Some(ListItem { num_id, ilvl })
+}
+
+/// The `<w:numPr>` a level spells with both halves.
+fn num_pr(num_id: u32, ilvl: u8) -> Option<NumPr> {
+    item(num_id, ilvl).map(NumPr::from)
 }
 
 /// `(list_item, resolved_marker)` of every paragraph.
@@ -99,12 +104,19 @@ fn a_style_numpr_binds_the_list_on_read() {
         ]
     );
     /* Only paragraph 2 binds itself; 1 and 3 inherit from their style. */
-    let own: Vec<Option<ListItem>> = (0..6)
+    let own: Vec<Option<NumPr>> = (0..6)
         .map(|i| para(doc, i).direct_overrides.list_item)
         .collect();
-    assert_eq!(own, vec![None, None, item(2, 0), None, None, None]);
-    assert_eq!(doc.styles["Heading1"].para.list_item, item(1, 0));
-    assert_eq!(doc.styles["ListBullet"].para.list_item, item(2, 0));
+    assert_eq!(own, vec![None, None, num_pr(2, 0), None, None, None]);
+    /* `Heading1` spells no level (issue #651: neither does the model). */
+    assert_eq!(
+        doc.styles["Heading1"].para.list_item,
+        Some(NumPr {
+            num_id: Some(1),
+            ilvl: None
+        })
+    );
+    assert_eq!(doc.styles["ListBullet"].para.list_item, num_pr(2, 0));
 }
 
 #[test]
@@ -178,7 +190,7 @@ fn leaving_a_style_list_writes_the_removal() {
     let p = para(&doc, 3);
     assert_eq!(p.list_item, None);
     assert_eq!(p.resolved_marker, None);
-    assert_eq!(p.direct_overrides.list_item, item(0, 0));
+    assert_eq!(p.direct_overrides.list_item, num_pr(0, 0));
     let restyled = doc.set_paragraph_style(at(3), at(3), Some("ListBullet".into()));
     assert_eq!(para(&restyled, 3).list_item, None, "a restyle keeps it off");
     let (bytes, back) = save_and_reread(&archive, &doc);
@@ -225,7 +237,7 @@ fn modify_style_writes_the_style_numpr_back() {
     let rebound = archive.document.modify_style(
         "ListBullet",
         Some(ParaProperties {
-            list_item: item(1, 0),
+            list_item: num_pr(1, 0),
             ..Default::default()
         }),
         None,
@@ -245,7 +257,7 @@ fn modify_style_writes_the_style_numpr_back() {
     );
     assert_eq!(
         back.document.styles["ListBullet"].para.list_item,
-        item(1, 0)
+        num_pr(1, 0)
     );
     assert_eq!(lists(&back.document), lists(&rebound));
 
@@ -279,7 +291,7 @@ fn a_new_or_regenerated_style_writes_its_numpr() {
     let mut fresh = doc.styles["ListBullet"].clone();
     fresh.id = "ListNumber".into();
     fresh.name = "List Number".into();
-    fresh.para.list_item = item(1, 0);
+    fresh.para.list_item = num_pr(1, 0);
     doc.styles.insert("ListNumber".into(), fresh);
     /* What an engine-authored style (a regenerated TOC's levels) sets. */
     doc.styles_dirty = true;
@@ -296,7 +308,7 @@ fn a_new_or_regenerated_style_writes_its_numpr() {
     );
     assert_eq!(
         back.document.styles["ListNumber"].para.list_item,
-        item(1, 0)
+        num_pr(1, 0)
     );
     assert_eq!(lists(&back.document), lists(&doc));
 
@@ -306,15 +318,124 @@ fn a_new_or_regenerated_style_writes_its_numpr() {
             .find(&format!(r#"w:styleId="{id}""#))
             .unwrap_or_else(|| panic!("{id}"));
         let style = &rebuilt[at..at + rebuilt[at..].find("</w:style>").expect("end")];
-        let want = doc.styles[id].para.list_item.expect("bound");
-        assert!(
-            style.contains(&format!(
-                r#"<w:numPr><w:ilvl w:val="{}"/><w:numId w:val="{}"/></w:numPr>"#,
-                want.ilvl, want.num_id
-            )),
-            "{style}"
-        );
+        let want = match id {
+            "Heading1" => r#"<w:numPr><w:numId w:val="1"/></w:numPr>"#,
+            "ListBullet" => r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>"#,
+            _ => r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
+        };
+        assert!(style.contains(want), "{style}");
     }
+}
+
+/// `(list, marker, marker indent)` of the first five paragraphs.
+fn levels(doc: &DocumentTree) -> Vec<(Option<ListItem>, Option<String>, Option<i32>)> {
+    (0..5)
+        .map(|i| {
+            let p = para(doc, i);
+            let left = p.resolved_list_indent.map(|ind| ind.start_twips);
+            (p.list_item, p.resolved_marker.clone(), left)
+        })
+        .collect()
+}
+
+/// #651 — a `<w:numPr>` holding only `<w:ilvl>` moves the paragraph within
+/// the list its style names, and a style holding only it moves within its
+/// parent's (it used to read as `numId` 0 and take the paragraph out of the
+/// list). Every save keeps spelling the level alone.
+#[test]
+fn a_numpr_with_only_a_level_moves_within_the_styles_list() {
+    let archive = read_docx(&list_level_docx()).expect("read");
+    let doc = &archive.document;
+    let (top, second) = (
+        (item(2, 0), Some("\u{2022}".to_string()), Some(720)),
+        (item(2, 1), Some("o".to_string()), Some(1440)),
+    );
+    let want = vec![top.clone(), second.clone(), second, top, (None, None, None)];
+    assert_eq!(levels(doc), want);
+
+    let bytes = write_docx(&archive, doc).expect("write");
+    assert!(entry(&bytes, "word/document.xml").contains(LIST_LEVEL_BODY));
+
+    /* Every paragraph dirty: each `<w:pPr>` is written again, in the source's
+    words, on the save against the package and on the one without. */
+    let mut typed = doc.clone();
+    for i in 0..5 {
+        typed = typed.insert_text(at(i), "x");
+    }
+    for bytes in [
+        write_docx(&archive, &typed).expect("write"),
+        save_docx(&typed).expect("save"),
+    ] {
+        let xml = entry(&bytes, "word/document.xml");
+        let mut body = LIST_LEVEL_BODY.to_string();
+        for text in ["Top", "Level by the p", "Level by the s", "Back", "No list"] {
+            body = body.replace(&format!(">{text}"), &format!(">x{text}"));
+        }
+        assert!(xml.contains(&body), "{xml}");
+        assert_eq!(levels(&read_docx(&bytes).expect("re-read").document), want);
+    }
+
+    /* Tab on the paragraph that spells a level: the level alone changes. */
+    let up = doc.change_list_level_on_range(at(1), at(1), -1);
+    assert_eq!(para(&up, 1).list_item, item(2, 0));
+    let (bytes, back) = save_and_reread(&archive, &up);
+    assert!(
+        entry(&bytes, "word/document.xml")
+            .contains(r#"<w:pStyle w:val="ListBullet"/><w:numPr><w:ilvl w:val="0"/></w:numPr>"#)
+    );
+    assert_eq!(levels(&back.document), levels(&up));
+}
+
+/// #651 — editing a style that holds only a level, and rebuilding the part
+/// from the model, keep it a level alone.
+#[test]
+fn a_style_with_only_a_level_is_written_with_only_a_level() {
+    let archive = read_docx(&list_level_docx()).expect("read");
+    let centred = archive.document.modify_style(
+        "ListBullet2",
+        Some(ParaProperties {
+            alignment: Some(engine::Alignment::Center),
+            ..Default::default()
+        }),
+        None,
+        None,
+        None,
+    );
+    let level_only = r#"<w:numPr><w:ilvl w:val="1"/></w:numPr>"#;
+    let (bytes, back) = save_and_reread(&archive, &centred);
+    let styles = entry(&bytes, "word/styles.xml");
+    assert_eq!(styles.matches(level_only).count(), 1, "{styles}");
+    assert_eq!(levels(&back.document), levels(&archive.document));
+    let rebuilt = String::from_utf8(build_styles_xml(&centred)).expect("utf8");
+    assert_eq!(rebuilt.matches(level_only).count(), 1, "{rebuilt}");
+    assert!(!rebuilt.contains(r#"<w:numId w:val="0"/>"#), "{rebuilt}");
+}
+
+/// #651 — a level is any `u8` the source spells: 255 (no such level exists)
+/// overflowed the "deeper levels" walk of both marker resolvers.
+#[test]
+fn a_level_past_the_last_one_reads_and_restamps() {
+    let mut package = Vec::new();
+    {
+        let source = list_level_docx();
+        let mut zip = zip::ZipArchive::new(Cursor::new(source.as_slice())).expect("zip");
+        let mut out = ZipWriter::new(Cursor::new(&mut package));
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).expect("entry");
+            let mut b = String::new();
+            std::io::Read::read_to_string(&mut f, &mut b).expect("utf8");
+            let b = b.replace(r#"<w:ilvl w:val="1"/>"#, r#"<w:ilvl w:val="255"/>"#);
+            out.start_file(f.name(), SimpleFileOptions::default())
+                .expect("start");
+            out.write_all(b.as_bytes()).expect("write");
+        }
+        out.finish().expect("finish");
+    }
+    let doc = read_docx(&package).expect("read").document;
+    assert_eq!(para(&doc, 1).list_item, item(2, 255));
+    assert_eq!(para(&doc, 2).list_item, item(2, 255));
+    let doc = doc.toggle_list_on_range(at(4), at(4), engine::numbering::ListSynthesisKind::Bullet);
+    assert_eq!(para(&doc, 0).resolved_marker.as_deref(), Some("\u{2022}"));
 }
 
 fn bottom_rule() -> CellBorders {
@@ -338,14 +459,17 @@ fn command_borders_survive_a_restyle_and_a_save() {
         .document
         .set_paragraph_borders(at(4), at(4), Some(bottom_rule()))
         .set_paragraph_style(at(4), at(4), Some("Heading1".into()));
+    /* The command carries no `w:space`; a new edge takes Word's 1 pt
+    (issue #648). */
+    let mut placed = bottom_rule();
+    placed.bottom.as_mut().expect("bottom").space_pt = Some(1);
     let p = para(&doc, 4);
-    assert_eq!(p.direct_overrides.borders, Some(bottom_rule()));
-    assert_eq!(p.props.borders, Some(bottom_rule()), "kept by the restyle");
+    assert_eq!(p.direct_overrides.borders, Some(placed.clone()));
+    assert_eq!(p.props.borders, Some(placed), "kept by the restyle");
     let (bytes, back) = save_and_reread(&archive, &doc);
-    assert!(
-        nth_p(&entry(&bytes, "word/document.xml"), 4)
-            .contains(r#"<w:pBdr><w:bottom w:val="double" w:sz="12" w:color="1F4E79"/></w:pBdr>"#)
-    );
+    assert!(nth_p(&entry(&bytes, "word/document.xml"), 4).contains(
+        r#"<w:pBdr><w:bottom w:val="double" w:sz="12" w:space="1" w:color="1F4E79"/></w:pBdr>"#
+    ));
     assert_eq!(para(&back.document, 4).props.borders, p.props.borders);
     assert_eq!(
         para(&back.document, 4).direct_overrides.borders,

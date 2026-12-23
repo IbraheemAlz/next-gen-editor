@@ -135,6 +135,7 @@ fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
             height: 842.0,
         },
         margins: Margins::uniform(72.0),
+        scale: 1.0,
         blocks,
         header: None,
         footer: None,

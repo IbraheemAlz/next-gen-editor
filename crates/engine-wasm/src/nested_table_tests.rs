@@ -394,6 +394,7 @@ fn page_with(table: TableBox) -> PageBox {
             bottom: 0.0,
             left: 0.0,
         },
+        scale: 1.0,
         blocks: vec![LayoutBlock::Table(table)],
         header: None,
         footer: None,
