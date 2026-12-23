@@ -722,6 +722,29 @@ export function createEngineStore(client: EngineClient) {
             setListIlvl(ev.list_ilvl);
             setEditingStorySig(ev.editing_story);
             setFieldCodeViewSig(ev.field_code_view);
+        } else if (ev.type === 'COMPOSITION_UPDATED') {
+            /* Issue #571 (clean-room cursor memo §10) — a composition over
+               a selection REPLACES it: the engine's preview no longer shows
+               the selected text, so its highlight goes and the caret sits
+               where the composition starts. The logical range stays (an
+               empty or cancelled commit restores the selection); the
+               SELECTION_CHANGED that ends the composition redraws both. */
+            if (ev.replaces && ev.caret) {
+                const css = toCssRect(ev.caret, deviceRatio());
+                latestSelectionView = { rects: [], kind: latestSelectionView.kind };
+                setCaret(css);
+                /* Issue #559 — the overlays draw through the ONE frame
+                   scheduler, like every other caret move. */
+                caretFrame.push(
+                    css,
+                    applyCaretAtOnce({
+                        vertical: false,
+                        overlayHidden: caretHeldSig() || selectedImageSig() !== null,
+                        storyChanged: false,
+                    }),
+                );
+                setSelection({ range: selection().range, rects: [] });
+            }
         } else if (ev.type === 'ZOOM_PENDING') {
             /* Issue #239/#280 — a zoom queued before the first paint: the
                boot paint will already be at this zoom. */
