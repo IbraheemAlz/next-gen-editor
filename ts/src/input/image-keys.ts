@@ -48,6 +48,7 @@
  * sentinel at byte offset `at` of its paragraph; "before" is `at`, "after"
  * is `at + 3`. In an RTL paragraph the byte order is the reverse of the
  * visual one, so "visual left" is `after` there (`ImageRect.rtl`). */
+import { shortcutChord } from '@nge/core';
 import type {
     BlockPath,
     Command,
@@ -64,12 +65,13 @@ export const SENTINEL_LEN = 3;
 /** The slice of a key event the planner reads. */
 export interface KeyInfo {
     key: string;
-    /** `KeyboardEvent.code` (the physical key); only Ctrl/Cmd+V reads it. */
+    /** `KeyboardEvent.code` (the physical key): the Ctrl/Cmd chords. */
     code?: string;
     shiftKey: boolean;
     ctrlKey: boolean;
     metaKey: boolean;
     altKey: boolean;
+    getModifierState?(key: string): boolean;
 }
 
 /** The selected picture, as `GET_IMAGE_RECTS` addresses it. */
@@ -161,8 +163,8 @@ export const isTextKey = (key: string): boolean =>
 /** What a key does while `img` is object-selected. */
 export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKeyPlan {
     if (isModifierOnly(k.key)) return { kind: 'ignore' };
-    /* AltGr is Ctrl+Alt on Windows and types a character. */
-    const chord = (k.ctrlKey || k.metaKey) && !k.altKey;
+    /* AltGr is Ctrl+Alt on Windows and types a character (issue #678). */
+    const chord = shortcutChord(k) === 'ctrl';
     const alt = k.altKey && !k.ctrlKey;
 
     if (k.key === 'Delete' || k.key === 'Backspace') {

@@ -989,6 +989,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   writer emits them through the existing `<w:trPr>` / mark-revision
   paths; untouched source rows re-emit byte for byte. Harness:
   `tools/roundtrip` step 63.
+  Tab in a table's last cell appends its row through the same insertion
+  (`row_inserted`, issue #601): recorded in review mode, and - though it
+  travels as `MoveCaret { NextCell }`, a selection move - held to
+  `InsertRow`'s protection class (`Engine::protection_class`, issue #745).
 - **Nested tables (issue #440).** Every revision walker reaches every
   nesting depth down to `engine::MAX_TABLE_NESTING` (64, the
   reader's `MAX_TABLE_NESTING_DEPTH`; the #378 bound): the resolver's

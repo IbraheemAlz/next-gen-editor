@@ -171,11 +171,16 @@ describe('planImageKey (#554)', () => {
     });
 
     it('AltGr (Ctrl+Alt) types a character, so it is typing: after the picture', () => {
-        expect(planImageKey(key('@', { ctrlKey: true, altKey: true }), LTR)).toEqual({
-            kind: 'caret',
-            edge: 'after',
-            consume: false,
-        });
+        const typing = { kind: 'caret', edge: 'after', consume: false };
+        expect(planImageKey(key('@', { ctrlKey: true, altKey: true }), LTR)).toEqual(typing);
+        /* Issue #678 - by the browser's AltGraph state too, whichever of
+           Ctrl / Alt it reports beside it: AltGr+V (`@` on a Czech layout)
+           pastes nothing, AltGr+C (`&`) copies nothing. */
+        const altGraph = { getModifierState: (k: string) => k === 'AltGraph' };
+        for (const mods of [{}, { ctrlKey: true }, { ctrlKey: true, altKey: true }]) {
+            expect(planImageKey(key('@', { code: 'KeyV', ...mods, ...altGraph }), LTR)).toEqual(typing);
+            expect(planImageKey(key('&', { code: 'KeyC', ...mods, ...altGraph }), LTR)).toEqual(typing);
+        }
     });
 
     it('Ctrl+V pastes at the caret, so the caret goes before the picture first', () => {
