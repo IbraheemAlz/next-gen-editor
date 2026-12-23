@@ -79,6 +79,12 @@ pub struct FontMetrics {
 ///   spacing for 12 pt Times New Roman 13.8 pt rather than 13.3 pt;
 /// - no usable `OS/2` → the `hhea` values.
 ///
+/// Issue #709 — a hostile or broken face cannot make a line (or the caret,
+/// [`Self::caret_extents`]) zero or negative: every ascent / descent is
+/// clamped at 0, a `USE_TYPO_METRICS` face whose typographic extent is not
+/// positive takes the win rule instead, and a face whose every source is
+/// degenerate gets the em square with its baseline at 80 % of the em.
+///
 /// A single line is `ascent + descent + line_gap` tall; the gap sits above
 /// the ascent (GDI's external leading is leading *above* the text). Mac
 /// Word uses the `hhea` values instead — see [`LoadedFont::line_metrics`].
@@ -118,27 +124,39 @@ impl LineMetrics {
     }
 }
 
+/// Issue #709 — the ascent, in thousandths of the em, of the em-square
+/// stand-in [`word_line_metrics`] gives a face whose every vertical-metrics
+/// source is degenerate (the rest of the em is the descent).
+const DEGENERATE_ASCENT_PERMILLE: i32 = 800;
+
 /// Issue #329 — [`LineMetrics`] for `face` (Word's rule; see there).
 fn word_line_metrics(face: &rustybuzz::Face<'_>) -> LineMetrics {
     let tables = face.tables();
     let hhea = tables.hhea;
     let upem = tables.head.units_per_em;
-    let hhea_metrics = LineMetrics {
+    /* Issue #709 — clamped: a face with `hhea.ascender <= 0` or a positive
+    `hhea.descender` must not hand out a negative extent. */
+    let hhea_metrics = non_degenerate(LineMetrics {
         units_per_em: upem,
-        ascent: i32::from(hhea.ascender),
-        descent: -i32::from(hhea.descender),
+        ascent: i32::from(hhea.ascender).max(0),
+        descent: (-i32::from(hhea.descender)).max(0),
         line_gap: i32::from(hhea.line_gap).max(0),
-    };
+    });
     let Some(os2) = tables.os2 else {
         return hhea_metrics;
     };
     if os2.use_typographic_metrics() {
-        return LineMetrics {
+        let typo = LineMetrics {
             units_per_em: upem,
-            ascent: i32::from(os2.typographic_ascender()),
-            descent: -i32::from(os2.typographic_descender()),
+            ascent: i32::from(os2.typographic_ascender()).max(0),
+            descent: (-i32::from(os2.typographic_descender())).max(0),
             line_gap: i32::from(os2.typographic_line_gap()).max(0),
         };
+        /* Issue #709 — a typographic extent that is not positive is no
+        line at all: the win rule below answers instead. */
+        if typo.ascent + typo.descent > 0 {
+            return typo;
+        }
     }
     /* `usWinAscent` / `usWinDescent` (OS/2 bytes 74..78) are unsigned;
     ttf-parser reads them as `i16` and negates the descent, which
@@ -164,6 +182,22 @@ fn word_line_metrics(face: &rustybuzz::Face<'_>) -> LineMetrics {
         ascent: win_ascent,
         descent: win_descent,
         line_gap: external_leading,
+    }
+}
+
+/// Issue #709 — `m`, or the em square ([`DEGENERATE_ASCENT_PERMILLE`]) when
+/// its ascent and descent are both zero (the last source
+/// [`word_line_metrics`] has; the earlier ones fall through to it).
+fn non_degenerate(m: LineMetrics) -> LineMetrics {
+    if m.ascent + m.descent > 0 {
+        return m;
+    }
+    let em = i32::from(m.units_per_em.max(1));
+    let ascent = em * DEGENERATE_ASCENT_PERMILLE / 1000;
+    LineMetrics {
+        ascent,
+        descent: em - ascent,
+        ..m
     }
 }
 
@@ -206,6 +240,11 @@ pub struct LoadedFont {
     family_names: Vec<String>,
     /// Issue #329 — Word's line metrics for the face ([`LineMetrics`]).
     line_metrics: LineMetrics,
+    /// Issue #707 — the face's own weight class and italic / oblique flag
+    /// (`OS/2`), read once: [`FontStack`] ranks a family's faces by them on
+    /// every shaped piece.
+    weight: u16,
+    italic: bool,
 }
 
 /// Issue #329 — identifies the face (id, units per em, family names);
@@ -239,6 +278,7 @@ impl LoadedFont {
         let rb_face = rustybuzz::Face::from_slice(data, 0).ok_or(FontError::Parse)?;
         let family_names = name_table_families(&rb_face);
         let line_metrics = word_line_metrics(&rb_face);
+        let attributes = face.attributes();
         Ok(Self {
             id,
             data,
@@ -246,6 +286,8 @@ impl LoadedFont {
             units_per_em: upem,
             family_names,
             line_metrics,
+            weight: attributes.weight().0,
+            italic: !matches!(attributes.style(), swash::Style::Normal),
         })
     }
 
@@ -320,13 +362,22 @@ impl LoadedFont {
     }
 
     /// Whether the font's own OS/2 metadata marks it a bold weight (>= 600).
+    /// The renderer synthesizes bold only on a face below that; which face
+    /// of a family a bold run takes is the closest [`Self::weight`]
+    /// (issue #707, [`FontStack::resolve_detailed`]).
     pub fn is_bold(&self) -> bool {
-        self.face().attributes().weight().0 >= 600
+        self.weight() >= 600
+    }
+
+    /// Issue #707 — the face's own weight class (`OS/2.usWeightClass`, 400
+    /// regular, 700 bold).
+    pub fn weight(&self) -> u16 {
+        self.weight
     }
 
     /// Whether the font's own metadata marks it italic or oblique.
     pub fn is_italic(&self) -> bool {
-        !matches!(self.face().attributes().style(), swash::Style::Normal)
+        self.italic
     }
 
     pub fn metrics(&self, px_size: f32) -> FontMetrics {
@@ -524,6 +575,11 @@ pub struct FontStack {
     /// happen to be named. Only ids that are loaded (and, for Latin /
     /// Arabic, cover the script) are kept.
     priority: HashMap<Script, Vec<FontId>>,
+    /// Issue #707 — every face's FAMILY: the ids of the loaded faces that
+    /// share one of its `name`-table family names (its own id key when it
+    /// has none), itself included, sorted. A bold or italic run takes the
+    /// closest weight / slant among these, never a face of another family.
+    families: HashMap<FontId, Vec<FontId>>,
 }
 
 impl FontStack {
@@ -574,12 +630,36 @@ impl FontStack {
         for ids in by_family.values_mut() {
             ids.sort();
         }
+        /* Issue #707 — the family index. */
+        let mut families: HashMap<FontId, Vec<FontId>> = HashMap::new();
+        for (id, face) in &faces {
+            let mut keys: Vec<String> = face
+                .family_names()
+                .iter()
+                .map(|n| family_key(n))
+                .filter(|k| !k.is_empty())
+                .collect();
+            if keys.is_empty() {
+                keys.push(family_key(id));
+            }
+            let mut members: Vec<FontId> = keys
+                .iter()
+                .filter_map(|k| by_family.get(k))
+                .flatten()
+                .cloned()
+                .chain(std::iter::once(id.clone()))
+                .collect();
+            members.sort();
+            members.dedup();
+            families.insert(id.clone(), members);
+        }
         Self {
             faces,
             by_script,
             fallback_chain,
             by_family,
             priority: HashMap::new(),
+            families,
         }
     }
 
@@ -607,11 +687,7 @@ impl FontStack {
     /// Issue #472 — [`Self::with_priority`] in place. An empty (or fully
     /// filtered-out) list clears the script's priority.
     pub fn set_priority<S: AsRef<str>>(&mut self, script: Script, ids: &[S]) {
-        let probe = match script {
-            Script::Arabic => Some('\u{0628}'),
-            Script::Latin => Some('A'),
-            Script::Common | Script::Other => None,
-        };
+        let probe = script_probe(script);
         let mut ordered: Vec<FontId> = Vec::new();
         for id in ids {
             let id = id.as_ref();
@@ -639,8 +715,11 @@ impl FontStack {
     /// Issue #329 — the loaded face a document's `family` name stands for
     /// when `script` text is shaped in it, before any per-script fallback:
     ///
-    /// 1. **Exact** — `family` is a loaded font id (Backlog #9; wins
-    ///    regardless of weight, slant or coverage, as it always has).
+    /// 1. **Exact** — `family` is a loaded font id (Backlog #9). Issue
+    ///    #707: the id names its face's FAMILY — a bold run in `liberation`
+    ///    takes a loaded Liberation Sans Bold file — but never drops a
+    ///    weight or slant the named face has (an id registered for a bold
+    ///    file stays bold on a regular run).
     /// 2. **Name** — `family`'s [`family_key`] is a loaded face's id key or
     ///    one of its `name`-table families.
     /// 3. **Substituted** — the [`crate::SUBSTITUTIONS`] row for
@@ -648,9 +727,15 @@ impl FontStack {
     ///    covers the class (Carlito for Calibri, Noto Naskh Arabic for
     ///    Arabic text in Simplified Arabic or Arial, …).
     ///
-    /// Among several faces answering to one name, the one whose own
-    /// weight / slant matches `bold` / `italic` wins. `None` when nothing
-    /// matches: the caller falls back to the per-script default.
+    /// Issue #709 — every branch only matches faces that cover `script`
+    /// (its probe character; Latin and Arabic have one): Arabic text in a
+    /// run named "Liberation Sans" (the ribbon's picker sets both slots) is
+    /// not shaped to `.notdef` with it — like Word's font fallback, it
+    /// takes the script's default family, keeping its weight / slant.
+    ///
+    /// Among several faces answering to one name, the one closest to
+    /// `bold` / `italic` wins (issue #707, [`closest_style`]). `None` when
+    /// nothing matches: the caller falls back to the per-script default.
     pub fn resolve_family(
         &self,
         family: &str,
@@ -658,16 +743,24 @@ impl FontStack {
         bold: bool,
         italic: bool,
     ) -> Option<FamilyResolution<'_>> {
-        if let Some((id, face)) = self.faces.get_key_value(family) {
+        let probe = script_probe(script);
+        if let Some((id, face)) = self.faces.get_key_value(family)
+            && probe.is_none_or(|c| face.covers(c))
+        {
+            let (id, face) = closest_style(
+                self.family_members(id, script),
+                bold || face.is_bold(),
+                italic || face.is_italic(),
+            )?;
             return Some(FamilyResolution {
                 id,
-                face: face.as_ref(),
+                face,
                 matched: FamilyMatch::Exact,
                 metrics_id: None,
             });
         }
         if let Some((id, face)) =
-            self.pick_family(&family_key(family), None, bold, italic, Some(script))
+            self.pick_family(&family_key(family), probe, bold, italic, Some(script))
         {
             return Some(FamilyResolution {
                 id,
@@ -687,9 +780,13 @@ impl FontStack {
                 Some(script),
             )
         })?;
+        /* Issue #709 — the original family's line metrics are its Latin
+        metric clone's at the RUN's weight / slant, the clone's files
+        ranked by the Latin declared order (it stands in for a Latin face
+        such as Arial whatever script the run is). */
         let metrics_id = row
             .metrics_from
-            .and_then(|m| self.pick_family(&family_key(m), None, false, false, None))
+            .and_then(|m| self.pick_family(&family_key(m), None, bold, italic, Some(Script::Latin)))
             .map(|(id, _)| id);
         Some(FamilyResolution {
             id,
@@ -700,15 +797,16 @@ impl FontStack {
     }
 
     /// The face answering to family `key` (see [`Self::resolve_family`]):
-    /// one covering `probe` when given, the weight / slant match first.
+    /// one covering `probe` when given, the closest to `bold` / `italic`
+    /// ([`closest_style`], issue #707).
     ///
     /// Issue #472 — when several loaded faces answer to one name (the same
     /// family registered under two ids, a regular and a bold file, …) the
     /// ones in `script`'s explicit [priority](Self::with_priority) come
-    /// first, in declared order; the rest keep their id order. The
-    /// substitution row's own family order is untouched: it is the
-    /// document's mapping, the priority only orders faces that answer to
-    /// the same name.
+    /// first, in declared order; the rest keep their id order — the order
+    /// [`closest_style`] breaks ties in. The substitution row's own family
+    /// order is untouched: it is the document's mapping, the priority only
+    /// orders faces that answer to the same name.
     fn pick_family(
         &self,
         key: &str,
@@ -730,11 +828,70 @@ impl FontStack {
             candidates
                 .sort_by_key(|(id, _)| ranked.iter().position(|r| r == *id).unwrap_or(usize::MAX));
         }
-        candidates
-            .iter()
-            .find(|(_, face)| face.is_bold() == bold && face.is_italic() == italic)
-            .or_else(|| candidates.first())
-            .copied()
+        closest_style(candidates, bold, italic)
+    }
+
+    /// Issue #707 — `anchor` and the other loaded faces of its family
+    /// (the `families` index), `anchor` first, the rest in `script`'s
+    /// declared order then by id. When `anchor` covers `script` (its probe
+    /// character; Latin and Arabic have one) a sibling must too, so a
+    /// family's bold file can never bring `.notdef` into text its regular
+    /// face shapes.
+    fn family_members(&self, anchor: &str, script: Script) -> Vec<(&FontId, &LoadedFont)> {
+        let Some((anchor_id, anchor_face)) = self.faces.get_key_value(anchor) else {
+            return Vec::new();
+        };
+        let probe = script_probe(script).filter(|&c| anchor_face.covers(c));
+        let mut siblings: Vec<(&FontId, &LoadedFont)> = self
+            .families
+            .get(anchor)
+            .into_iter()
+            .flatten()
+            .filter(|id| id.as_str() != anchor)
+            .filter_map(|id| self.faces.get_key_value(id))
+            .map(|(id, face)| (id, face.as_ref()))
+            .filter(|(_, face)| probe.is_none_or(|c| face.covers(c)))
+            .collect();
+        if let Some(ranked) = self.priority.get(&script) {
+            siblings
+                .sort_by_key(|(id, _)| ranked.iter().position(|r| r == *id).unwrap_or(usize::MAX));
+        }
+        let mut members = vec![(anchor_id, anchor_face.as_ref())];
+        members.extend(siblings);
+        members
+    }
+
+    /// Issue #707 — the face a run that names no family (or one nothing
+    /// resolves) takes: the script's default FAMILY first, then the face of
+    /// that family closest to `bold` / `italic`. The default family is the
+    /// family of the first face of [`Self::walk_order`] whose family has an
+    /// upright, regular-weight face (a family represented only by a bold or
+    /// italic file is skipped — regular text cannot use it, and bold text
+    /// must not switch families to get it); when no family has one, the
+    /// first face's. A loaded bold face of ANOTHER family is never taken
+    /// just for being bold: the caller synthesizes the missing weight /
+    /// slant on the family's own face instead.
+    fn default_face(
+        &self,
+        script: Script,
+        bold: bool,
+        italic: bool,
+    ) -> Option<(&FontId, &LoadedFont)> {
+        let mut first: Option<&FontId> = None;
+        for id in self.walk_order(script) {
+            let Some((id, _)) = self.faces.get_key_value(id) else {
+                continue;
+            };
+            let members = self.family_members(id, script);
+            if members
+                .iter()
+                .any(|(_, face)| !face.is_bold() && !face.is_italic())
+            {
+                return closest_style(members, bold, italic);
+            }
+            first.get_or_insert(id);
+        }
+        closest_style(self.family_members(first?, script), bold, italic)
     }
 
     /// Resolve `script` plus an optional explicit font `family` and the
@@ -742,10 +899,10 @@ impl FontStack {
     /// [`Synthesis`] the renderer must apply. An explicit `family` wins
     /// when it resolves ([`Self::resolve_family`]: a loaded id, a face's
     /// name, or — issue #329 — a metric-compatible / closest-style
-    /// substitute); otherwise a real face whose own metadata matches
-    /// `bold`/`italic` is used verbatim, falling back to the best covering
-    /// face with the missing weight/slant flagged for synthesis (Backlog
-    /// #1). `None` only when the stack holds no faces.
+    /// substitute); otherwise the script's default family answers
+    /// (issue #707, see [`Self::resolve_detailed`]). The weight / slant the
+    /// chosen face lacks is flagged for synthesis (Backlog #1). `None`
+    /// only when the stack holds no faces.
     pub fn resolve(
         &self,
         script: Script,
@@ -759,6 +916,15 @@ impl FontStack {
 
     /// Issue #329 — [`Self::resolve`], also reporting how `family`
     /// matched and which face's line metrics stand in for it.
+    ///
+    /// Issue #707 — Word's order: the FAMILY first (the run's `family`
+    /// when it resolves, else the script's default family — the first
+    /// family of [`Self::walk_order`] with a regular face), then the face
+    /// of that family closest to the requested weight / slant, then faux
+    /// synthesis of what that face lacks. A bold or italic face of another
+    /// family is never taken because it is bold or italic: it would change
+    /// the text's family (widths, line breaks) and, when it lacks the
+    /// script, shape `.notdef`.
     pub fn resolve_detailed(
         &self,
         script: Script,
@@ -766,60 +932,24 @@ impl FontStack {
         bold: bool,
         italic: bool,
     ) -> Option<Resolved<'_>> {
-        /* An explicit font-family request wins when it resolves; faux
-        styling still fills any weight/slant gap. */
-        if let Some(fam) = family
-            && let Some(r) = self.resolve_family(fam, script, bold, italic)
-        {
-            return Some(Resolved {
-                id: r.id,
-                face: r.face,
-                synthesis: Synthesis {
-                    faux_bold: bold && !r.face.is_bold(),
-                    faux_italic: italic && !r.face.is_italic(),
-                },
-                matched: Some(r.matched),
-                metrics_id: r.metrics_id,
-            });
-        }
-        fn fallback<'a>(
-            id: &'a FontId,
-            face: &'a LoadedFont,
-            synthesis: Synthesis,
-        ) -> Resolved<'a> {
-            Resolved {
-                id,
-                face,
-                synthesis,
-                matched: None,
-                metrics_id: None,
-            }
-        }
-        let chain: Vec<&FontId> = self.walk_order(script).collect();
-        /* A real variant whose own metadata matches the request — no faux. */
-        for id in &chain {
-            if let Some((key, face)) = self.faces.get_key_value(*id)
-                && face.is_bold() == bold
-                && face.is_italic() == italic
-            {
-                return Some(fallback(key, face.as_ref(), Synthesis::default()));
-            }
-        }
-        /* No matching variant — fall back to the first covering face and
-        synthesize the missing weight / slant. */
-        for id in &chain {
-            if let Some((key, face)) = self.faces.get_key_value(*id) {
-                return Some(fallback(
-                    key,
-                    face.as_ref(),
-                    Synthesis {
-                        faux_bold: bold,
-                        faux_italic: italic,
-                    },
-                ));
-            }
-        }
-        None
+        let (id, face, matched, metrics_id) =
+            match family.and_then(|fam| self.resolve_family(fam, script, bold, italic)) {
+                Some(r) => (r.id, r.face, Some(r.matched), r.metrics_id),
+                None => {
+                    let (id, face) = self.default_face(script, bold, italic)?;
+                    (id, face, None, None)
+                }
+            };
+        Some(Resolved {
+            id,
+            face,
+            synthesis: Synthesis {
+                faux_bold: bold && !face.is_bold(),
+                faux_italic: italic && !face.is_italic(),
+            },
+            matched,
+            metrics_id,
+        })
     }
 
     /// The loaded face for an exact font id, if the stack holds it.
@@ -831,8 +961,9 @@ impl FontStack {
     /// faces for `script`: the script's explicit **priority** (declared
     /// via [`Self::with_priority`]), then the faces covering the script
     /// sorted by id, then the fallback chain (the primary face, then every
-    /// face by id). [`Self::resolve_detailed`] picks the first face of this
-    /// walk that matches the requested weight / slant;
+    /// face by id). [`Self::resolve_detailed`] takes the FAMILY of the
+    /// first face of this walk whose family has a regular face, then that
+    /// family's closest weight / slant (issue #707);
     /// [`Self::resolve_covering`] the first one whose cmap has the glyph.
     /// Both go through here, so no consumer can answer "which face?" from
     /// the id-sorted chain while another honours the declared default.
@@ -866,6 +997,49 @@ impl FontStack {
             .find(|(_, face)| face.covers(ch))
             .map(|(key, face)| (key, face.as_ref()))
     }
+}
+
+/// The character a face must map to count as covering `script` — the
+/// probes [`FontStack::from_faces`] classifies faces with: BEH for Arabic,
+/// `A` for Latin; the script-neutral `Common` and the unspecialised
+/// `Other` have none.
+fn script_probe(script: Script) -> Option<char> {
+    match script {
+        Script::Arabic => Some('\u{0628}'),
+        Script::Latin => Some('A'),
+        Script::Common | Script::Other => None,
+    }
+}
+
+/// Issue #707 — the face of ONE family's `members` (in preference order)
+/// closest to the requested weight / slant, the earliest on a tie:
+///
+/// 1. fewest styles the face has but the run does not ask for (a bold
+///    face for regular text — the renderer can add weight or slant, never
+///    take it away);
+/// 2. then the requested weight before the requested slant (a bold face
+///    with faux italic beats an italic face with faux bold, as GDI
+///    prefers the weight match);
+/// 3. then the closest `usWeightClass` to 700 (bold) / 400 (regular), so
+///    a family's Bold beats its SemiBold for a bold run and its Regular
+///    beats its Medium for a regular one.
+///
+/// The caller synthesizes whatever the chosen face still lacks.
+fn closest_style<'a>(
+    members: impl IntoIterator<Item = (&'a FontId, &'a LoadedFont)>,
+    bold: bool,
+    italic: bool,
+) -> Option<(&'a FontId, &'a LoadedFont)> {
+    let target: u16 = if bold { 700 } else { 400 };
+    members.into_iter().min_by_key(|(_, face)| {
+        let (face_bold, face_italic) = (face.is_bold(), face.is_italic());
+        (
+            u8::from(face_bold && !bold) + u8::from(face_italic && !italic),
+            bold && !face_bold,
+            italic && !face_italic,
+            face.weight().abs_diff(target),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -1049,7 +1223,11 @@ mod tests {
             Some(("liberation", FamilyMatch::Exact, None))
         );
         assert_eq!(
-            r("Liberation Sans", Script::Arabic),
+            r("Liberation Sans", Script::Latin),
+            Some(("liberation", FamilyMatch::Name, None))
+        );
+        assert_eq!(
+            r("LIBERATION-sans", Script::Common),
             Some(("liberation", FamilyMatch::Name, None))
         );
         assert_eq!(
@@ -1429,5 +1607,361 @@ mod tests {
         gap: shorter than the line wherever the face has one. */
         assert_eq!(liberation.caret_extents(2048.0), (1854.0, 434.0));
         assert_eq!(amiri.caret_extents(2048.0), amiri.scaled(2048.0));
+    }
+
+    /* ================================================================
+    Issue #707 — a bold / italic run takes its FAMILY's closest face,
+    never a bold / italic face of another family. Only Regular files ship,
+    so the variants are synthesized (`crate::test_fonts::restyled`: the
+    source's outlines and family name, another weight / slant).
+    ================================================================ */
+
+    const LIBERATION: &[u8] = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
+    const AMIRI: &[u8] = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf");
+    const CAIRO: &[u8] = include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf");
+    const LIBERATION_SERIF: &[u8] =
+        include_bytes!("../../../ts/public/fonts/LiberationSerif-Regular.ttf");
+
+    /// The shipped boot faces plus `extra`, declared like the shell
+    /// (`fonts.json` `defaults_by_script`).
+    fn declared_stack(extra: &[(&str, Vec<u8>)]) -> FontStack {
+        let mut faces = shipped_stack(true).faces.clone();
+        for (id, bytes) in extra {
+            faces.insert(
+                (*id).to_string(),
+                Arc::new(LoadedFont::parse((*id).to_string(), bytes.clone()).expect("parse")),
+            );
+        }
+        FontStack::from_faces(faces, "liberation")
+            .with_priority(Script::Latin, &["liberation"])
+            .with_priority(Script::Arabic, &["amiri", "noto-naskh"])
+            .with_priority(Script::Common, &["liberation"])
+    }
+
+    fn bold(bytes: &[u8]) -> Vec<u8> {
+        crate::test_fonts::restyled(bytes, 700, false)
+    }
+
+    fn italic(bytes: &[u8]) -> Vec<u8> {
+        crate::test_fonts::restyled(bytes, 400, true)
+    }
+
+    /// `(id, faux bold, faux italic)` for a run that names `family`.
+    fn styled(
+        stack: &FontStack,
+        script: Script,
+        family: Option<&str>,
+        b: bool,
+        i: bool,
+    ) -> (String, bool, bool) {
+        let (id, _, synth) = stack.resolve(script, family, b, i).expect("a face");
+        (id.clone(), synth.faux_bold, synth.faux_italic)
+    }
+
+    #[test]
+    fn arabic_bold_with_no_family_stays_in_the_arabic_default_family() {
+        /* A loaded bold face of ANOTHER family that covers Arabic (a JIT
+        Cairo Bold): it used to win every bold Arabic run. */
+        let stack = declared_stack(&[("cairo-bold", bold(CAIRO))]);
+        assert_eq!(
+            styled(&stack, Script::Arabic, None, true, false),
+            ("amiri".to_string(), true, false)
+        );
+        /* A Latin-only bold face (Liberation Serif Bold) used to win it
+        too, shaping Arabic to `.notdef`. */
+        let stack = declared_stack(&[("serif-bold", bold(LIBERATION_SERIF))]);
+        let (id, face, synth) = stack
+            .resolve(Script::Arabic, None, true, false)
+            .expect("a face");
+        assert_eq!(id, "amiri");
+        assert!(face.covers('\u{0628}'));
+        assert!(synth.faux_bold && !synth.faux_italic);
+        /* Unknown family = no family. */
+        assert_eq!(
+            styled(&stack, Script::Arabic, Some("not-loaded"), true, false),
+            ("amiri".to_string(), true, false)
+        );
+    }
+
+    #[test]
+    fn latin_italic_and_bold_with_no_family_stay_liberation() {
+        let stack = declared_stack(&[("cairo-italic", italic(CAIRO)), ("cairo-bold", bold(CAIRO))]);
+        assert_eq!(
+            styled(&stack, Script::Latin, None, false, true),
+            ("liberation".to_string(), false, true)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, None, true, false),
+            ("liberation".to_string(), true, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, None, true, true),
+            ("liberation".to_string(), true, true)
+        );
+        /* Script-neutral text (digits, spaces) follows the Common default. */
+        assert_eq!(
+            styled(&stack, Script::Common, None, true, false),
+            ("liberation".to_string(), true, false)
+        );
+        /* Regular text is untouched. */
+        assert_eq!(
+            styled(&stack, Script::Latin, None, false, false),
+            ("liberation".to_string(), false, false)
+        );
+    }
+
+    #[test]
+    fn a_default_family_s_own_bold_file_serves_bold_text() {
+        let stack = declared_stack(&[
+            ("cairo-bold", bold(CAIRO)),
+            ("liberation-bold", bold(LIBERATION)),
+            ("amiri-bold", bold(AMIRI)),
+            ("liberation-italic", italic(LIBERATION)),
+        ]);
+        assert_eq!(
+            styled(&stack, Script::Latin, None, true, false),
+            ("liberation-bold".to_string(), false, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, None, false, true),
+            ("liberation-italic".to_string(), false, false)
+        );
+        /* Bold italic: the weight match first, the slant synthesized. */
+        assert_eq!(
+            styled(&stack, Script::Latin, None, true, true),
+            ("liberation-bold".to_string(), false, true)
+        );
+        assert_eq!(
+            styled(&stack, Script::Arabic, None, true, false),
+            ("amiri-bold".to_string(), false, false)
+        );
+        /* Regular text keeps the declared regular face. */
+        assert_eq!(
+            styled(&stack, Script::Latin, None, false, false),
+            ("liberation".to_string(), false, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Arabic, None, false, false),
+            ("amiri".to_string(), false, false)
+        );
+    }
+
+    #[test]
+    fn the_closest_weight_of_the_family_wins() {
+        let semi = crate::test_fonts::restyled(LIBERATION, 600, false);
+        let medium = crate::test_fonts::restyled(LIBERATION, 500, false);
+        let stack = declared_stack(&[
+            ("liberation-semibold", semi.clone()),
+            ("liberation-bold", bold(LIBERATION)),
+            ("liberation-medium", medium),
+        ]);
+        assert_eq!(
+            styled(&stack, Script::Latin, None, true, false),
+            ("liberation-bold".to_string(), false, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, None, false, false),
+            ("liberation".to_string(), false, false)
+        );
+        /* A SemiBold file is the family's bold when it has no Bold: a real
+        heavy face, no faux stroke on top. */
+        let stack = declared_stack(&[("liberation-semibold", semi)]);
+        assert_eq!(
+            styled(&stack, Script::Latin, None, true, false),
+            ("liberation-semibold".to_string(), false, false)
+        );
+    }
+
+    #[test]
+    fn a_family_known_only_by_a_bold_file_is_not_the_default() {
+        /* No declared priority: the id-sorted walk reaches Cairo Bold
+        first. Regular text cannot use it, and bold text must not switch
+        to it - both take Liberation Sans. */
+        let mut faces = liberation_copies(&["liberation"]);
+        faces.insert(
+            "cairo-bold".to_string(),
+            Arc::new(LoadedFont::parse("cairo-bold".into(), bold(CAIRO)).expect("parse")),
+        );
+        let stack = FontStack::from_faces(faces, "liberation");
+        assert_eq!(
+            styled(&stack, Script::Latin, None, false, false),
+            ("liberation".to_string(), false, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, None, true, false),
+            ("liberation".to_string(), true, false)
+        );
+        /* A stack of styled faces only still answers (its first face). */
+        let mut faces = HashMap::new();
+        faces.insert(
+            "cairo-bold".to_string(),
+            Arc::new(LoadedFont::parse("cairo-bold".into(), bold(CAIRO)).expect("parse")),
+        );
+        let stack = FontStack::from_faces(faces, "cairo-bold");
+        assert_eq!(
+            styled(&stack, Script::Latin, None, false, false),
+            ("cairo-bold".to_string(), false, false)
+        );
+    }
+
+    #[test]
+    fn a_named_family_takes_its_own_closest_face() {
+        let stack = declared_stack(&[
+            ("cairo-bold", bold(CAIRO)),
+            ("liberation-bold", bold(LIBERATION)),
+            (
+                "liberation-bold-italic",
+                crate::test_fonts::restyled(LIBERATION, 700, true),
+            ),
+        ]);
+        /* The id of the family's regular face (the toolbar / a `.docx`
+        "Liberation Sans" resolve to `liberation`), and its name. */
+        assert_eq!(
+            styled(&stack, Script::Latin, Some("liberation"), true, false),
+            ("liberation-bold".to_string(), false, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, Some("Liberation Sans"), true, false),
+            ("liberation-bold".to_string(), false, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, Some("liberation"), true, true),
+            ("liberation-bold-italic".to_string(), false, false)
+        );
+        /* Through a substitution row: Arial -> Liberation Sans. */
+        assert_eq!(
+            styled(&stack, Script::Latin, Some("Arial"), true, false),
+            ("liberation-bold".to_string(), false, false)
+        );
+        /* An id registered for a bold file stays bold on a regular run:
+        an explicit id never loses a style its face has. */
+        assert_eq!(
+            styled(&stack, Script::Latin, Some("liberation-bold"), false, false),
+            ("liberation-bold".to_string(), false, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, Some("liberation-bold"), false, true),
+            ("liberation-bold-italic".to_string(), false, false)
+        );
+        /* A family with no bold file synthesizes on its own face. */
+        assert_eq!(
+            styled(&stack, Script::Arabic, Some("amiri"), true, false),
+            ("amiri".to_string(), true, false)
+        );
+    }
+
+    /* Issue #709 (3) — the `metrics_from` face of a substitution row is
+    picked at the run's weight / slant, the Latin declared order ranking
+    the metric clone's files. */
+    #[test]
+    fn substitution_metrics_face_follows_the_run_style_and_the_latin_order() {
+        let stack = declared_stack(&[("liberation-bold", bold(LIBERATION))]);
+        let metrics = |b: bool| {
+            stack
+                .resolve_detailed(Script::Arabic, Some("Arial"), b, false)
+                .expect("a face")
+                .metrics_id
+                .cloned()
+        };
+        assert_eq!(metrics(true).as_deref(), Some("liberation-bold"));
+        assert_eq!(metrics(false).as_deref(), Some("liberation"));
+        /* Two registrations of Liberation Sans: the declared Latin one
+        measures (id order alone took `a-lib`). */
+        let mut faces = liberation_copies(&["a-lib", "b-lib"]);
+        faces.insert(
+            "noto-naskh".to_string(),
+            Arc::new(
+                LoadedFont::parse(
+                    "noto-naskh".into(),
+                    include_bytes!("../../../ts/fonts/NotoNaskhArabic-Regular.ttf").to_vec(),
+                )
+                .expect("parse"),
+            ),
+        );
+        let stack = FontStack::from_faces(faces, "b-lib").with_priority(Script::Latin, &["b-lib"]);
+        let r = stack
+            .resolve_detailed(Script::Arabic, Some("Arial"), false, false)
+            .expect("a face");
+        assert_eq!(r.id, "noto-naskh");
+        assert_eq!(r.metrics_id.map(String::as_str), Some("b-lib"));
+    }
+
+    /* Issue #709 (1) — a named family that does not cover the run's
+    script does not shape it (`.notdef`): the script's default family
+    answers, with the run's weight / slant. Script-neutral text has no
+    probe and keeps the named face. */
+    #[test]
+    fn a_named_family_without_the_script_falls_back_to_the_default_family() {
+        let stack = declared_stack(&[("amiri-bold", bold(AMIRI))]);
+        for named in ["liberation", "Liberation Sans"] {
+            assert!(
+                stack
+                    .resolve_family(named, Script::Arabic, false, false)
+                    .is_none(),
+                "{named}"
+            );
+            assert_eq!(
+                styled(&stack, Script::Arabic, Some(named), false, false),
+                ("amiri".to_string(), false, false),
+                "{named}"
+            );
+            assert_eq!(
+                styled(&stack, Script::Arabic, Some(named), true, true),
+                ("amiri-bold".to_string(), false, true),
+                "{named}"
+            );
+            assert_eq!(
+                styled(&stack, Script::Common, Some(named), false, false),
+                ("liberation".to_string(), false, false),
+                "{named}"
+            );
+        }
+        /* A covering named family is untouched. */
+        assert_eq!(
+            styled(&stack, Script::Arabic, Some("noto-naskh"), false, false),
+            ("noto-naskh".to_string(), false, false)
+        );
+        assert_eq!(
+            styled(&stack, Script::Latin, Some("amiri"), false, false),
+            ("amiri".to_string(), false, false)
+        );
+    }
+
+    /* Issue #709 (2) — degenerate vertical metrics never give a zero or
+    negative line / caret. */
+    #[test]
+    fn degenerate_line_metrics_are_clamped() {
+        use crate::test_fonts::patched;
+        let lm = |bytes: Vec<u8>| {
+            LoadedFont::parse("f".into(), bytes)
+                .expect("parse")
+                .line_metrics()
+        };
+        /* No usable win extent (both zero) -> hhea, whose descender is
+        positive (below-baseline extent negative): clamped at 0. */
+        let no_win = patched(LIBERATION, b"OS/2", 74, &[0; 4]);
+        let m = lm(patched(&no_win, b"hhea", 6, &50i16.to_be_bytes()));
+        assert_eq!((m.ascent, m.descent), (1854, 0));
+        /* hhea wholly degenerate too: the em square, baseline at 80 %. */
+        let m = lm(patched(
+            &no_win,
+            b"hhea",
+            4,
+            &[(-100i16).to_be_bytes(), 50i16.to_be_bytes()].concat(),
+        ));
+        assert_eq!((m.ascent, m.descent), (1638, 410));
+        let (a, d) = m.caret_extents(20.0);
+        assert!(a > 0.0 && d > 0.0);
+        /* USE_TYPO_METRICS with an empty typographic extent (Amiri sets
+        the bit) takes the win rule, as if the bit were clear. */
+        let os2 = crate::test_fonts::sfnt_table(AMIRI, b"OS/2")
+            .expect("OS/2")
+            .0;
+        let fs = u16::from_be_bytes([AMIRI[os2 + 62], AMIRI[os2 + 63]]);
+        assert_ne!(fs & 0x80, 0, "Amiri sets USE_TYPO_METRICS");
+        let win = lm(patched(AMIRI, b"OS/2", 62, &(fs & !0x80).to_be_bytes()));
+        let empty_typo = lm(patched(AMIRI, b"OS/2", 68, &[0; 4]));
+        assert_eq!(empty_typo, win);
+        assert!(win.ascent > 0 && win.descent > 0);
     }
 }

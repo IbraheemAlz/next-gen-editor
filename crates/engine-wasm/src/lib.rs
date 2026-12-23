@@ -35533,3 +35533,8 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issue #735 — `<w:tblHeader w:val="0"/>` / `<w:cantSplit w:val="0"/>`
+/// read as OFF and lay out as ordinary rows.
+#[cfg(test)]
+mod table_row_toggle_tests;
