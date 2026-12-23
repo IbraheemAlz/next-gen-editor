@@ -1117,6 +1117,7 @@ fn a_formatting_no_op_in_a_header_is_not_an_edit() {
             Command::EnterHeaderFooter {
                 page: 0,
                 area: HeaderFooterArea::Header,
+                slot: None,
             },
         );
         apply(&mut e, insert("head"));
