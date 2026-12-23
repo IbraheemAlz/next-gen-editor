@@ -785,6 +785,10 @@ pub enum Command {
     /// and byte-stable exports). Month/day are 1-based. Issue #77 —
     /// the optional clock component (`hour` 0–23 + `minute`) is what
     /// TIME fields resolve against; both absent keeps TIME cached.
+    /// Issue #695 — `second` (0–59, additive) feeds the `s` / `ss`
+    /// picture items; it rides the clock (ignored without `hour` +
+    /// `minute`), and a picture that needs it keeps its cached result
+    /// when it is absent.
     SetRenderDate {
         year: i32,
         month: u32,
@@ -795,6 +799,9 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         minute: Option<u32>,
+        #[serde(default)]
+        #[tsify(optional)]
+        second: Option<u32>,
     },
     /// Issue #77 — F9: re-resolve every field in the document (body +
     /// every header/footer part) and stamp the live values into the
@@ -1004,9 +1011,15 @@ pub enum Command {
     /// `Paragraph.style_id` and recomputes the resolved `props` view
     /// (`style_cascade(style_id) ∪ direct_overrides`); pre-existing
     /// `direct_overrides` are preserved verbatim. Character styles
-    /// (`<w:rStyle>`) are out of scope.
+    /// (`<w:rStyle>`) are out of scope. Issue #748 — `range: None`
+    /// binds to the engine-owned live selection (a keyboard shortcut
+    /// never reads the shell's lagging mirror), like `ApplyFormatting`.
+    /// Issue #747 — the paragraphs' text takes the style: direct
+    /// character formatting covering most of a paragraph is removed.
+    /// Issue #785 — a Word built-in style the document lacks (`Heading1`,
+    /// `Title`, …) is materialized from Word's definition.
     ApplyStyle {
-        range: LogicalRange,
+        range: Option<LogicalRange>,
         style_id: Option<String>,
     },
     /// Sprint 7 (UI Edition) — toggle the `resolved` flag on a
@@ -1087,6 +1100,29 @@ pub enum Command {
     /// Replies what the resolved command replies.
     TabKey {
         shift: bool,
+    },
+
+    /// Issue #600 — Insert Table at the ENGINE's live caret (the toolbar's
+    /// command; [`Command::InsertTable`] stays the explicit block-position
+    /// form). The shell used to compute a block position from its mirror
+    /// of the last `SelectionChanged`, which lags the queue (a click then
+    /// the toolbar inserted at the previous caret), and could not express
+    /// Word's placement, which depends on the caret OFFSET:
+    /// - inside a paragraph's text: the paragraph is split and the table
+    ///   goes between the halves;
+    /// - at the start of a paragraph with text: above it;
+    /// - at its end (an empty paragraph included): below it.
+    ///
+    /// In a table cell the table nests there (#563). The new table spans
+    /// the text area at the caret (#754), its cells type in the insertion
+    /// point's character formatting (#771), and a right-to-left insertion
+    /// paragraph gives a right-to-left table (`<w:bidiVisual/>`, #779).
+    /// The caret moves to the start of the first cell. Replies
+    /// `SelectionChanged`; no caret, or dimensions past Word's caps, is a
+    /// typed `Event::Error`.
+    InsertTableAtCaret {
+        rows: u32,
+        cols: u32,
     },
 }
 

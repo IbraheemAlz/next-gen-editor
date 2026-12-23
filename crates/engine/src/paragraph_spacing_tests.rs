@@ -162,3 +162,21 @@ fn a_cell_compares_with_what_its_table_style_leaves() {
         .expect("0 -> 8 pt");
     assert_eq!((after(&d, 0), after(&d, 1)), (160, 0));
 }
+
+/// Word's built-in Heading 6 - 9 say `w:after="0"`: over the template's
+/// 8 pt that zero has to be named (#623), or the materialized style (#785)
+/// keeps the 8 pt.
+#[test]
+fn a_built_in_headings_zero_holds_the_templates_gap_off() {
+    for (id, want) in [
+        ("Heading1", (360, 80)),
+        ("Heading6", (40, 0)),
+        ("Heading8", (0, 0)),
+        ("Title", (0, 80)),
+    ] {
+        let (mut d, style) = doc(&[]).with_style_for(id);
+        let p = para(&d, Some(&style));
+        d.blocks.push_back(Block::Paragraph(p));
+        assert_eq!(shown(&d, 0), want, "{id}");
+    }
+}

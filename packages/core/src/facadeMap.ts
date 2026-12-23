@@ -104,6 +104,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     PASTE_HTML: 'pasteHtml',
     /* ---- Tables / layout / stories -------------------------------------- */
     INSERT_TABLE: 'insertTable',
+    INSERT_TABLE_AT_CARET: 'insertTableAtCaret',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
     DELETE_ROW: 'deleteRow',
@@ -211,7 +212,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setImageWrap: ['SET_IMAGE_WRAP'],
         getImageRects: ['GET_IMAGE_RECTS'],
         insertTable: ['INSERT_TABLE'],
-        insertTableAtCaret: ['INSERT_TABLE'],
+        insertTableAtCaret: ['INSERT_TABLE_AT_CARET'],
         deleteTable: ['DELETE_TABLE'],
         insertRow: ['INSERT_ROW'],
         deleteRow: ['DELETE_ROW'],

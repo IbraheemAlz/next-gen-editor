@@ -12,17 +12,17 @@ use super::{W_NS, rels, zip_entries};
 
 /// The body paragraphs, in order (the last one sits in a one-cell table):
 ///
-/// 0. `Normal`, 8 pt after (the template's);
-/// 1. `Heading1`, 18 pt before, 4 pt after;
-/// 2. - 4. `ListParagraph` bullets of the paragraph's own `<w:numPr>`, the
-///    third at the second level (text at 1 in);
-/// 5. `ListParagraph` with `<w:contextualSpacing w:val="0"/>`;
-/// 6. / 7. `NormalWeb`, automatic gaps;
-/// 8. `NormalWeb` with the automatic gap below switched off (6 pt);
-/// 9. `Indented`, 0.5 in + a 0.25 in first line;
-/// 10. `Indented` with `<w:ind w:left="0"/>`;
-/// 11. `Indented` with `<w:ind w:firstLine="0"/>`;
-/// 12. `NormalWeb` in a cell: no gap at the cell's edges.
+/// - 0: `Normal`, 8 pt after (the template's);
+/// - 1: `Heading1`, 18 pt before, 4 pt after;
+/// - 2, 3, 4: `ListParagraph` bullets of the paragraph's own `<w:numPr>`,
+///   the third at the second level (text at 1 in);
+/// - 5: `ListParagraph` with `<w:contextualSpacing w:val="0"/>`;
+/// - 6, 7: `NormalWeb`, automatic gaps;
+/// - 8: `NormalWeb` with the automatic gap below switched off (6 pt);
+/// - 9: `Indented`, 0.5 in + a 0.25 in first line;
+/// - 10: `Indented` with `<w:ind w:left="0"/>`;
+/// - 11: `Indented` with `<w:ind w:firstLine="0"/>`;
+/// - 12: `NormalWeb` in a cell: no gap at the cell's edges.
 pub const PARAGRAPH_SPACING_TEXTS: [&str; 13] = [
     "Body text",
     "Heading",

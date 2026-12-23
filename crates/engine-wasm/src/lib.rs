@@ -687,7 +687,11 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
 /// Issue #81 — carry a top-level body position across a TOC
 /// regeneration (`old` → `new` differ only inside TOC regions, region
 /// for region): positions after a region shift by its size change, a
-/// position inside a region lands on the region's first paragraph.
+/// position inside a region's result lands on the region's first
+/// paragraph. Issue #696 — a position in a kept Tail paragraph's content
+/// (after the field `end`, [`engine::toc::TocRegion::tail_kept`]) stays
+/// on that content, which regeneration keeps as the region's last
+/// paragraph.
 fn shift_pos_across_tocs(
     old: &DocumentTree,
     new: &DocumentTree,
@@ -704,6 +708,13 @@ fn shift_pos_across_tocs(
     for (o, n) in ro.iter().zip(&rn) {
         if b > o.last {
             delta += (n.last - n.first) as i64 - (o.last - o.first) as i64;
+        } else if b == o.last && o.tail_kept && n.tail_kept && pos.offset >= o.tail_end {
+            let mut steps = pos.path.steps.clone();
+            steps[0] = bridge::PathStep::Block { idx: n.last };
+            return BridgeLogicalPos {
+                path: BridgeBlockPath { steps },
+                offset: pos.offset - o.tail_end + n.tail_end,
+            };
         } else if b >= o.first {
             return BridgeLogicalPos {
                 path: BridgeBlockPath::top((n.first as i64 + delta).max(0) as u32),
@@ -1371,9 +1382,10 @@ pub struct Engine {
     /// engine core never reads a wall clock.
     render_date: Option<(i32, u32, u32)>,
     /// Issue #77 — the shell-injected `(hour 0–23, minute)` TIME fields
-    /// resolve against (the optional clock half of `SetRenderDate`).
-    /// `None` keeps cached TIME text.
-    render_clock: Option<(u32, u32)>,
+    /// resolve against (the optional clock half of `SetRenderDate`), plus
+    /// (issue #695) its seconds when the shell sent them. `None` keeps
+    /// cached TIME text.
+    render_clock: Option<(u32, u32, Option<u32>)>,
     /// Issue #77 — the document's file name as opened
     /// (`OpenDocument.name`, directory components stripped); what a
     /// FILENAME field resolves to. `None` (a document never opened from
@@ -5076,7 +5088,7 @@ fn splice_resolved_fields_into(
     source: &engine::Paragraph,
     fields: &[layout::LayoutField],
 ) -> engine::Paragraph {
-    let mut subs: Vec<(u32, u32, &str)> = fields
+    let subs: Vec<(u32, u32, &str)> = fields
         .iter()
         .filter_map(|f| {
             f.evaluated_text
@@ -5084,7 +5096,10 @@ fn splice_resolved_fields_into(
                 .map(|t| (f.byte_range.start, f.byte_range.end, t))
         })
         .collect();
-    subs.sort_by_key(|(start, ..)| std::cmp::Reverse(*start));
+    /* Issue #697 — one splice-order rule with the F9 / save restamp:
+    disjoint ranges, highest start first (a nested result goes with the
+    outer one). */
+    let subs = engine::fields::field_splice_order(subs);
     let mut para = source.clone();
     for (fs, fe, txt) in subs {
         if para.text.get(fs as usize..fe as usize) == Some(txt) {
@@ -9092,30 +9107,14 @@ fn reads_complex_script(para: &engine::Paragraph, offset: u32, collapsed: bool) 
 /// PoC and the small-table common case; cache when editing lands.
 /// Sample every distinct `SpanStyle` covered by `[lo, hi)` in `para` —
 /// the maximal segments coming out of the same per-byte walk
-/// `serialize_paragraph` uses. A default-styled gap between explicit
+/// `serialize_paragraph` uses — with the RAW span style and the script
+/// slot it is read in (`true` = the complex-script twins), so a caller
+/// can fold the paragraph's style-chain cascade UNDER the direct style
+/// before choosing the slot (issue #509: `ToggleFormatting` over a range
+/// reads the cascaded value, as the toolbar and the renderer do; issue
+/// #773: `attrs_mixed_over` too). A default-styled gap between explicit
 /// spans counts as `SpanStyle::default()`; the empty range yields
-/// nothing. Used by `attrs_mixed_over` to detect non-uniform flags
-/// across a selection.
-fn sample_paragraph_styles(
-    para: &engine::Paragraph,
-    lo: u32,
-    hi: u32,
-    record: &mut dyn FnMut(SpanStyle),
-) {
-    sample_paragraph_segments(para, lo, hi, &mut |style, complex| {
-        record(if complex {
-            style.complex_script_view()
-        } else {
-            style
-        });
-    });
-}
-
-/// [`sample_paragraph_styles`]' walk with the RAW span style and the
-/// script slot it is read in (`true` = the complex-script twins), so a
-/// caller can fold the paragraph's style-chain cascade UNDER the direct
-/// style before choosing the slot (issue #509: `ToggleFormatting` over a
-/// range reads the cascaded value, as the toolbar and the renderer do).
+/// nothing.
 fn sample_paragraph_segments(
     para: &engine::Paragraph,
     lo: u32,
@@ -9674,6 +9673,20 @@ fn replaced_text_style(
 fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
     doc.paragraph_at_path(&bridge_to_engine_path(at.path.clone()))
         .is_some_and(|p| p.text.is_empty())
+}
+
+/// Issue #777 — Enter resets superscript / subscript only (Word for the
+/// web): it drops them from the formatting armed for typing, as
+/// `Paragraph::split_at` does from the new paragraph's mark, and the rest
+/// of the armed formatting keeps riding into the new paragraph (as before
+/// #777). `None` when nothing else stays armed.
+fn pending_after_enter(pending: Option<SpanStyle>) -> Option<SpanStyle> {
+    pending
+        .map(|p| SpanStyle {
+            vert_align: None,
+            ..p
+        })
+        .filter(|p| *p != SpanStyle::default())
 }
 
 /// Issue #276 — apply [`replaced_text_style`]'s result to the `len` bytes
@@ -11357,6 +11370,7 @@ impl Engine {
             // straight through to the engine; every command flips
             // `Table.dirty = true` so the writer regenerates on save.
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
+            Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
                 table_path,
@@ -11426,7 +11440,8 @@ impl Engine {
                 day,
                 hour,
                 minute,
-            } => self.do_set_render_date(year, month, day, hour, minute),
+                second,
+            } => self.do_set_render_date(year, month, day, hour, minute, second),
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
             Command::SetFieldInstruction { at, instruction } => {
@@ -11777,19 +11792,23 @@ impl Engine {
         restores the recorded formatting drops the record. */
         let new_doc = if self.tracking_changes {
             let date = self.current_review_date();
-            self.undo.current().tracked_apply_style_targets(
+            self.undo.current().try_tracked_apply_style_targets(
                 &targets,
                 patch,
                 &self.review_author,
                 &date,
             )
         } else {
-            self.undo.current().apply_style_targets(&targets, patch)
+            self.undo.current().try_apply_style_targets(&targets, patch)
         };
-        self.undo.push(new_doc);
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
+        /* Issue #783 — formatting every covered character (and mark)
+        already has is no edit: no undo step (the redo branch survives),
+        no repaint, `mutation_seq` unchanged; the reply is the same. */
+        if self.undo.push_if_changed(new_doc) {
+            self.dirty.invalidate(full_page_rect(self.scale()));
+            if let Err(e) = self.maybe_repaint_result() {
+                return *e;
+            }
         }
         /* Interactive (a selection is set) → SelectionChanged so the toolbar
         sees the new attrs; the visual-diff harness has no selection and
@@ -15010,20 +15029,12 @@ impl Engine {
     /// [`Self::format_pieces`] piece, threading the result. The body
     /// path of every paragraph-formatting command goes through here, so
     /// a `TABLE_CELLS` selection formats exactly its rectangle.
-    fn fold_pieces(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-        mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> DocumentTree,
-    ) -> DocumentTree {
-        self.fold_changed_pieces(start, end, |d, s, e| Some(f(d, s, e)))
-            .unwrap_or_else(|| self.undo.current().clone())
-    }
-
-    /// Issues #690 / #672 — [`Self::fold_pieces`] for a command whose
-    /// engine mutation reports "nothing changed" (`None`, the `try_*`
-    /// variants): `None` when no piece changed anything, for
-    /// [`UndoStack::push_if_changed`].
+    ///
+    /// Issues #690 / #672 / #783 — `f` is the engine mutation's `try_*`
+    /// form, which reports "nothing changed" as `None`: the fold answers
+    /// `None` when no piece changed anything, for
+    /// [`UndoStack::push_if_changed`] (a command that sets what is already
+    /// there pushes no undo step and leaves `mutation_seq` alone).
     fn fold_changed_pieces(
         &self,
         start: &BridgeLogicalPos,
@@ -15052,7 +15063,8 @@ impl Engine {
         engine::FieldEnv {
             page: None,
             date: self.render_date,
-            clock: self.render_clock,
+            clock: self.render_clock.map(|(h, m, _)| (h, m)),
+            second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.undo.current().settings.author.clone(),
         }
@@ -15354,23 +15366,38 @@ impl Engine {
     /// (Word keeps the stale result until the next update); the
     /// selection is preserved. Body or story.
     fn do_set_field_instruction(&mut self, at: BridgeLogicalPos, instruction: String) -> Event {
-        let instruction = instruction.trim().to_string();
-        if instruction.is_empty() {
+        if instruction.trim().is_empty() {
             return Event::error_kind(
                 bridge::ErrorKind::EmptyInput,
                 "SetFieldInstruction: the field code is empty",
             );
         }
         let epath = bridge_to_engine_path(at.path.clone());
-        let index = self.with_selection_doc(|d| {
-            d.paragraph_at_path(&epath)
-                .and_then(|p| p.field_index_at(at.offset))
+        let field = self.with_selection_doc(|d| {
+            d.paragraph_at_path(&epath).and_then(|p| {
+                p.field_index_at(at.offset)
+                    .map(|i| (i, p.fields[i].clone()))
+            })
         });
-        let Some(index) = index else {
+        let Some((index, field)) = field else {
             return Event::error_kind(
                 bridge::ErrorKind::NoFieldAtCaret,
                 "SetFieldInstruction: no field at the caret",
             );
+        };
+        /* Issue #697 — `{ CODE }` (the code-view spelling) is unwrapped,
+        and a kind the field's structure cannot serve is refused: a local
+        field cannot become a TOC, a TOC cannot become another kind. */
+        let instruction = match field.normalized_code(&instruction) {
+            Ok(code) => code,
+            Err(refusal) => {
+                let kind = match refusal {
+                    engine::FieldCodeRefusal::Empty => bridge::ErrorKind::EmptyInput,
+                    engine::FieldCodeRefusal::TocNeedsItsOwnParagraphs
+                    | engine::FieldCodeRefusal::TocStaysToc => bridge::ErrorKind::UnsupportedHere,
+                };
+                return Event::error_kind(kind, format!("SetFieldInstruction: {refusal}"));
+            }
         };
         if self.story_active() {
             let Some(temp) = self.story_doc() else {
@@ -15495,7 +15522,10 @@ impl Engine {
         let page_values = self.page_field_values_of(doc);
         let mut changed = toc_changed;
         let new_doc = doc.restamp_fields(&mut |site| {
-            let value = match site.field.typed() {
+            /* Issue #697 — dispatch the keyword once (the evaluator takes
+            the typed field, no second tokenization). */
+            let typed = site.field.typed();
+            let value = match typed {
                 engine::TypedField::Page | engine::TypedField::NumPages => {
                     let story = story_key(&site.story);
                     page_values
@@ -15503,7 +15533,7 @@ impl Engine {
                         .find(|(s, p, i, _)| *s == story && p == site.path && *i == site.index)
                         .map(|(.., v)| v.clone())
                 }
-                _ => site.field.evaluate_in(&env),
+                _ => typed.evaluate_in(&env),
             };
             if let Some(v) = value.as_deref()
                 && site
@@ -15552,11 +15582,11 @@ impl Engine {
                 let Some(v) = lf.evaluated_text.as_deref() else {
                     continue;
                 };
-                let Some(index) = sp
-                    .fields
-                    .iter()
-                    .position(|f| f.is_local() && f.start == lf.byte_range.start)
-                else {
+                let Some(index) = sp.fields.iter().position(|f| {
+                    /* Issue #697 — by the whole range: two fields can
+                    start at one byte (a nested one, an empty one). */
+                    f.is_local() && f.start == lf.byte_range.start && f.end == lf.byte_range.end
+                }) else {
                     continue;
                 };
                 let seen = out
@@ -17436,15 +17466,19 @@ impl Engine {
         })
     }
 
-    /// Compute the per-flag "mixed across the selection" bitmap. A
+    /// Compute the per-attribute "mixed across the selection" bitmap. A
     /// collapsed caret has nothing to disagree over — all `false`. For
     /// a real range we walk every paragraph the selection reaches (issue
     /// #509: across cells, rows, a body -> table boundary, nested tables
     /// and, for a `TABLE_CELLS` selection, exactly its rectangle —
-    /// [`Self::format_targets_in`]) and compare each contributing
-    /// `SpanStyle`'s flags against the first observed value; any
-    /// disagreement flips the flag to mixed. An empty paragraph whose
-    /// mark the range covers contributes its mark style.
+    /// [`Self::format_targets_in`]) and compare each character's
+    /// formatting against the first observed value; any disagreement
+    /// flips the attribute to mixed. An empty paragraph whose mark the
+    /// range covers contributes its mark style. Issue #773 — every
+    /// sample goes through the ONE text-style fold (#558, as
+    /// [`Self::range_flags`] and the caret read-back do), in the script
+    /// slot the text is laid out with, so the size / family compared are
+    /// the ones the toolbar would show for each character.
     fn attrs_mixed_over(
         &self,
         start: &BridgeLogicalPos,
@@ -17456,47 +17490,63 @@ impl Engine {
         /* Phase 3 (#39) — story-aware: paths resolve against the story
         tree while a header/footer is being edited. */
         let doc = &self.selection_doc();
-        /* Track each flag's first observation; flip to `Some(true)` for
-        mixed when a later sample disagrees. `None` until the first
-        sample is recorded. */
-        let mut bold_seen: Option<bool> = None;
-        let mut italic_seen: Option<bool> = None;
-        let mut underline_seen: Option<engine::UnderlineStyle> = None;
-        let mut strike_seen: Option<bool> = None;
+        let styles = doc.style_cascade();
+        let theme = self.undo.current().theme.as_deref();
+        let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
+        /* The toggles compare across scripts (each read in its own slot);
+        the size and the family compare within ONE script slot: Arabic
+        text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
+        mixed size, each script is uniform (the box shows the first
+        character's slot, as for a caret). */
+        type Flags = (bool, bool, engine::UnderlineStyle, bool);
+        type Face = (f32, Option<engine::FontFamily>);
+        let mut first: Option<Flags> = None;
+        let mut first_face: [Option<Face>; 2] = [None, None];
         let mut mixed = bridge::AttrsMixed::default();
-        let mut record = |s: SpanStyle| {
-            let b = s.bold.unwrap_or(false);
-            let i = s.italic.unwrap_or(false);
-            let u = s.underline.unwrap_or(engine::UnderlineStyle::None);
-            let st = s.strike.unwrap_or(false);
-            match bold_seen {
-                None => bold_seen = Some(b),
-                Some(prev) if prev != b => mixed.bold = true,
-                _ => {}
+        let mut record = |s: SpanStyle, complex: bool| {
+            let flags: Flags = (
+                s.bold.unwrap_or(false),
+                s.italic.unwrap_or(false),
+                s.underline.unwrap_or(engine::UnderlineStyle::None),
+                s.strike.unwrap_or(false),
+            );
+            let face: Face = (
+                s.font_size.unwrap_or(default_size),
+                s.resolve_font(theme, engine::FontClass::Latin, None)
+                    .map(|r| r.family),
+            );
+            match &first {
+                None => first = Some(flags),
+                Some(f) => {
+                    mixed.bold |= f.0 != flags.0;
+                    mixed.italic |= f.1 != flags.1;
+                    mixed.underline |= f.2 != flags.2;
+                    mixed.strike |= f.3 != flags.3;
+                }
             }
-            match italic_seen {
-                None => italic_seen = Some(i),
-                Some(prev) if prev != i => mixed.italic = true,
-                _ => {}
-            }
-            match underline_seen {
-                None => underline_seen = Some(u),
-                Some(prev) if prev != u => mixed.underline = true,
-                _ => {}
-            }
-            match strike_seen {
-                None => strike_seen = Some(st),
-                Some(prev) if prev != st => mixed.strike = true,
-                _ => {}
+            match &first_face[usize::from(complex)] {
+                None => first_face[usize::from(complex)] = Some(face),
+                Some(f) => {
+                    mixed.font_size |= f.0 != face.0;
+                    mixed.font_family |= f.1 != face.1;
+                }
             }
         };
         for t in self.format_targets_in(doc, start, end) {
             let Some(p) = doc.paragraph_at_path(&t.path) else {
                 continue;
             };
-            sample_paragraph_styles(p, t.lo, t.hi, &mut record);
+            let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
+            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw, complex| {
+                let full = styles.text_style(&base, Some(&raw));
+                if complex {
+                    record(full.complex_script_view(), true);
+                } else {
+                    record(full, false);
+                }
+            });
             if t.mark && p.text.is_empty() {
-                record(p.mark_style.as_deref().cloned().unwrap_or_default());
+                record(styles.text_style(&base, p.mark_style.as_deref()), false);
             }
         }
         mixed
@@ -18196,6 +18246,8 @@ impl Engine {
             path: engine_to_bridge_path(next_path),
             offset: 0,
         };
+        /* Issue #777 — as in the body. */
+        self.pending_format = pending_after_enter(self.pending_format.take());
         self.commit_story_edit(&new_doc, caret)
     }
 
@@ -18221,9 +18273,8 @@ impl Engine {
         if start != end {
             /* Issue #561 — the one range deletion (and its caret); issue
             #615 — Delete clears the whole rows a selection entered,
-            Backspace removes them. */
-            let rows = self.row_delete_for_key(&temp, &start, &end, forward);
-            let (new_doc, caret) = self.delete_range_in(&temp, &start, &end, rows);
+            Backspace removes them, and (#757) a table selected whole. */
+            let (new_doc, caret) = self.delete_selection_in(&temp, &start, &end, forward);
             return self.commit_story_edit(&new_doc, caret);
         }
         let plan = Self::collapsed_delete_plan(
@@ -18289,17 +18340,21 @@ impl Engine {
         /* Issue #509 — the same targets as the body path: every paragraph
         the range reaches, a `TABLE_CELLS` rectangle's cells included. */
         let targets = self.format_targets_in(&temp, &start, &end);
-        let new_doc = temp.apply_style_targets(&targets, style);
-        /* Keep the selection (a formatting change should not collapse
-        it) — commit manually rather than through commit_story_edit. */
-        let target = self.active_story.part().expect("guarded by caller");
-        let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
-        if blocks.is_empty() {
-            blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
+        /* Issue #783 — `None`: every covered character already has the
+        patch; the part is left as it is and nothing is pushed. */
+        let changed = temp.try_apply_style_targets(&targets, style);
+        if let Some(new_doc) = &changed {
+            /* Keep the selection (a formatting change should not collapse
+            it) — commit manually rather than through commit_story_edit. */
+            let target = self.active_story.part().expect("guarded by caller");
+            let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
+            if blocks.is_empty() {
+                blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
+            }
+            let real = self.undo.current();
+            let new_real = target.write_blocks(real, blocks);
+            self.undo.push(new_real);
         }
-        let real = self.undo.current();
-        let new_real = target.write_blocks(real, blocks);
-        self.undo.push(new_real);
         let kind = self
             .selection
             .as_ref()
@@ -18311,9 +18366,11 @@ impl Engine {
             ideal_x: None,
             kind,
         });
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
+        if changed.is_some() {
+            self.dirty.invalidate(full_page_rect(self.scale()));
+            if let Err(e) = self.maybe_repaint_result() {
+                return *e;
+            }
         }
         self.selection_changed()
     }
@@ -19649,12 +19706,11 @@ impl Engine {
             evaluates fields. */
             bridge::FieldKind::Time => (
                 "TIME \\@ \"h:mm am/pm\"".to_string(),
-                match self.render_clock {
-                    Some(clock) => {
-                        engine::render_date_time_picture("h:mm am/pm", None, Some(clock))
-                    }
-                    None => "12:00 am".to_string(),
-                },
+                self.render_clock
+                    .and_then(|(h, m, _)| {
+                        engine::render_date_time_picture("h:mm am/pm", None, Some((h, m)), None)
+                    })
+                    .unwrap_or_else(|| "12:00 am".to_string()),
             ),
             bridge::FieldKind::FileName => (
                 "FILENAME".to_string(),
@@ -20025,6 +20081,27 @@ impl Engine {
             }
             return self.commit_edit(exited, at);
         }
+        /* Issue #759 (oracle D4) — Enter at the very start of the first
+        cell of a table with no paragraph in front of it (the document /
+        story / cell start, or right after another table) puts an empty
+        paragraph ABOVE the table instead of splitting the cell. */
+        if collapsed {
+            /* A story's Enter is never tracked (#368), the body's is. */
+            let review = (self.tracking_changes && !self.story_active())
+                .then(|| (self.review_author.clone(), self.current_review_date()));
+            let at_pos = to_engine_pos(at.clone());
+            if let Some((above, caret)) = self.with_selection_doc(|d| {
+                d.paragraph_above_leading_table(
+                    &at_pos,
+                    review.as_ref().map(|(a, d)| (a.as_str(), d.as_str())),
+                )
+            }) {
+                if self.story_active() {
+                    return self.commit_story_edit(&above, to_bridge_pos(caret));
+                }
+                return self.commit_edit(above, to_bridge_pos(caret));
+            }
+        }
         if self.story_active() {
             return self.story_split_paragraph(at);
         }
@@ -20064,6 +20141,9 @@ impl Engine {
             path: engine_to_bridge_path(next_path),
             offset: 0,
         };
+        /* Issue #777 — armed superscript / subscript does not ride the
+        Enter; the rest of the armed formatting does. */
+        self.pending_format = pending_after_enter(self.pending_format.take());
         self.commit_edit(new_doc, caret)
     }
 
@@ -20082,9 +20162,9 @@ impl Engine {
         let (start, end) = ordered(sel.anchor, sel.caret.clone());
         if start != end {
             /* Issue #615 — Delete clears the whole rows a selection
-            entered, Backspace (and Cut, which dispatches it) removes them. */
-            let rows = self.row_delete_for_key(self.undo.current(), &start, &end, forward);
-            return match self.delete_or_mark(start, end, false, rows) {
+            entered, Backspace (and Cut, which dispatches it) removes them;
+            issue #757 — a table selected whole goes with Backspace. */
+            return match self.delete_selection_or_mark(&start, &end, forward) {
                 Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                 Err(e) => *e,
             };
@@ -20188,6 +20268,83 @@ impl Engine {
             rows,
         );
         (out, to_bridge_pos(caret))
+    }
+
+    /// Issue #757 — the table a Backspace over `[start, end]` deletes: the
+    /// one whose EVERY cell the live `TABLE_CELLS` rectangle covers
+    /// ([`engine::Table::is_covered_by`]), at whatever depth. `None` for any
+    /// smaller rectangle — a whole row included (Google Docs clears it, as
+    /// we do) — and any linear range. `doc` is the tree the selection's
+    /// paths address.
+    fn whole_table_selected(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<EngineBlockPath> {
+        let CellRect { table, rows, cols } = self.cell_rect_for(start, end)?;
+        let table = bridge_to_engine_path(table);
+        doc.table_at_path(&table)?
+            .is_covered_by(engine::GridRect {
+                top: rows.0,
+                left: cols.0,
+                bottom: rows.1,
+                right: cols.1,
+            })
+            .then_some(table)
+    }
+
+    /// The untracked Delete (`forward`) or Backspace KEY over the selection
+    /// `[start, end]` (ordered) of `doc`, the body or the active story:
+    /// Backspace over a table selected whole deletes the table (issue #757,
+    /// [`DocumentTree::delete_whole_table`]), anything else is the one range
+    /// deletion ([`Self::delete_range_in`]). Cut is sent as a Backspace. A
+    /// REPLACE of the selection (typing, a paste, Enter, an IME commit)
+    /// never comes here: over a whole table it clears the cells and fills
+    /// the first one.
+    fn delete_selection_in(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        forward: bool,
+    ) -> (DocumentTree, BridgeLogicalPos) {
+        if !forward
+            && let Some(table) = self.whole_table_selected(doc, start, end)
+            && let Some((out, caret)) = doc.delete_whole_table(&table)
+        {
+            return (out, to_bridge_pos(caret));
+        }
+        let rows = self.row_delete_for_key(doc, start, end, forward);
+        self.delete_range_in(doc, start, end, rows)
+    }
+
+    /// [`Self::delete_selection_in`] on the body, recorded when review mode
+    /// is on: a table selected whole has every row marked deleted (issue
+    /// #757, [`DocumentTree::tracked_delete_whole_table`]), any other range
+    /// goes through [`Self::delete_or_mark`].
+    fn delete_selection_or_mark(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        forward: bool,
+    ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
+        let doc = self.undo.current();
+        if !self.tracking_changes {
+            return Ok(self.delete_selection_in(doc, start, end, forward));
+        }
+        if !forward
+            && let Some(table) = self.whole_table_selected(doc, start, end)
+            && let Some(t) = doc.tracked_delete_whole_table(
+                &table,
+                &self.review_author,
+                &self.current_review_date(),
+            )
+        {
+            return Ok((t.doc, to_bridge_pos(t.end)));
+        }
+        let rows = self.row_delete_for_key(doc, start, end, forward);
+        self.delete_or_mark(start.clone(), end.clone(), false, rows)
     }
 
     /// Sprint 14 (#14) — shared dispatch for "delete a logical range":
@@ -20321,7 +20478,10 @@ impl Engine {
     /// too. Issue #570 — around fields the step goes through
     /// [`Self::field_delete_step_in`] (`code_view`: the field-code view is
     /// on): inside a result it edits the result, and a step that reaches
-    /// into a field from outside selects it first (`SelectField`).
+    /// into a field from outside selects it first (`SelectField`). Issue
+    /// #776 — inside a paragraph Delete takes one grapheme cluster,
+    /// Backspace the last combining mark of the one before the caret, else
+    /// the cluster ([`engine::Paragraph::backspace_offset`]).
     fn collapsed_delete_plan(
         doc: &DocumentTree,
         caret: BridgeLogicalPos,
@@ -20410,7 +20570,10 @@ impl Engine {
                 #555 row 20: the same word classes). */
                 word_stop_backward(&para.text, caret.offset as usize) as u32
             } else {
-                para.prev_offset(caret.offset)
+                /* Issue #776 — a combining mark goes alone, its letter
+                stays (Word and Google Docs; the arrows and Delete step
+                over the whole cluster). */
+                para.backspace_offset(caret.offset)
             };
             let start = BridgeLogicalPos {
                 path: caret.path.clone(),
@@ -21213,9 +21376,9 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.set_alignment(
+                    d.try_set_alignment(
                         to_engine_pos(start),
                         to_engine_pos(end),
                         engine_align(align),
@@ -21226,10 +21389,14 @@ impl Engine {
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_alignment(s, e, engine_align(align))
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_alignment(s, e, engine_align(align))
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21264,15 +21431,21 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_direction(to_engine_pos(start), to_engine_pos(end), engine_dir),
+            return self.story_mutate_changed(
+                move |d| d.try_set_direction(to_engine_pos(start), to_engine_pos(end), engine_dir),
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| d.set_direction(s, e, engine_dir));
-        self.undo.push(new_doc);
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_direction(s, e, engine_dir)
+        });
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21548,9 +21721,9 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.set_paragraph_indent(
+                    d.try_set_paragraph_indent(
                         to_engine_pos(start),
                         to_engine_pos(end),
                         start_pt,
@@ -21563,10 +21736,14 @@ impl Engine {
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21615,17 +21792,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_tab_stops(to_engine_pos(start), to_engine_pos(end), engine_stops),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_tab_stops(to_engine_pos(start), to_engine_pos(end), engine_stops)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_tab_stops(s, e, engine_stops.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_tab_stops(s, e, engine_stops.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21640,22 +21823,51 @@ impl Engine {
     /// every paragraph the range spans, then recomputes the resolved
     /// `props` view from `style_cascade(style_id) ∪ direct_overrides`.
     /// Pre-existing direct edits survive.
-    fn do_apply_style(&mut self, range: BridgeLogicalRange, style_id: Option<String>) -> Event {
+    fn do_apply_style(
+        &mut self,
+        range: Option<BridgeLogicalRange>,
+        style_id: Option<String>,
+    ) -> Event {
+        /* Issue #748 — `None` binds to the engine-owned live selection
+        (the heading shortcuts), never the shell's mirror. */
+        let range = match range {
+            Some(r) => r,
+            None => match self.selection.as_ref() {
+                Some(sel) => {
+                    let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+                    BridgeLogicalRange { start, end }
+                }
+                None => {
+                    return Event::error_kind(
+                        bridge::ErrorKind::NoSelection,
+                        "ApplyStyle: no range given and no active selection",
+                    );
+                }
+            },
+        };
+        /* Issue #747 — the paragraph's text takes the style, so formatting
+        armed for typing (a size picked before the text was typed) goes too:
+        the next keystroke types with the style. */
+        self.pending_format = None;
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
             let sid = style_id.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_style(to_engine_pos(start), to_engine_pos(end), sid),
+            return self.story_mutate_changed(
+                move |d| d.try_set_paragraph_style(to_engine_pos(start), to_engine_pos(end), sid),
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_style(s, e, style_id.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_style(s, e, style_id.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21788,16 +22000,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_line_spacing(to_engine_pos(start), to_engine_pos(end), multiplier),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_line_spacing(to_engine_pos(start), to_engine_pos(end), multiplier)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc =
-            self.fold_pieces(&start, &end, |d, s, e| d.set_line_spacing(s, e, multiplier));
-        self.undo.push(new_doc);
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_line_spacing(s, e, multiplier)
+        });
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21850,17 +22069,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_shading(to_engine_pos(start), to_engine_pos(end), target),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_paragraph_shading(to_engine_pos(start), to_engine_pos(end), target)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_shading(s, e, target)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_shading(s, e, target)
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -22511,15 +22736,16 @@ impl Engine {
         day: u32,
         hour: Option<u32>,
         minute: Option<u32>,
+        second: Option<u32>,
     ) -> Event {
-        if let Err(e) = engine::validate_render_date(year, month, day, hour, minute) {
+        if let Err(e) = engine::validate_render_date(year, month, day, hour, minute, second) {
             return Event::error_kind(bridge::ErrorKind::OutOfRange, format!("SetRenderDate: {e}"));
         }
         self.render_date = Some((year, month, day));
         /* Issue #77 — the clock half is optional; both parts or nothing
         (a half-clock keeps TIME cached). */
         self.render_clock = match (hour, minute) {
-            (Some(h), Some(m)) => Some((h, m)),
+            (Some(h), Some(m)) => Some((h, m, second)),
             _ => None,
         };
         self.invalidate_layout_snapshot();
@@ -22992,17 +23218,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_borders(to_engine_pos(start), to_engine_pos(end), target),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_paragraph_borders(to_engine_pos(start), to_engine_pos(end), target)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_borders(s, e, target.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_borders(s, e, target.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -23127,6 +23359,69 @@ impl Engine {
         );
         self.push_table_edit(new_doc, Some(caret))
     }
+    /// Issue #600 — `Command::InsertTableAtCaret`: Insert Table at the
+    /// live caret, Word's placement ([`DocumentTree::insert_table_at_caret`]:
+    /// a mid-text caret splits its paragraph, a caret at a paragraph's start
+    /// puts the table above it, at its end below it), in the body or the
+    /// active story, nested in the caret's cell (#563). The table takes the
+    /// insertion point's formatting and, from a right-to-left paragraph
+    /// (the layout's resolved direction), is right-to-left (#771 / #779).
+    /// Review mode records the split and the rows. One undo step; the caret
+    /// moves to the first cell.
+    fn do_insert_table_at_caret(&mut self, rows: u32, cols: u32) -> Event {
+        if let Err(e) = engine::check_table_dims(rows, cols) {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!("InsertTableAtCaret: {e}"),
+            );
+        }
+        let Some(caret) = self.selection.as_ref().map(|s| s.caret.clone()) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSelection,
+                "InsertTableAtCaret: no caret (set a selection first)",
+            );
+        };
+        /* Issues #563 / #378 — the nesting bound `InsertTable` keeps. */
+        let level = caret
+            .path
+            .steps
+            .iter()
+            .filter(|s| matches!(s, BridgePathStep::Cell { .. }))
+            .count() as u32
+            + 1;
+        if level > MAX_TABLE_LAYOUT_DEPTH {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!(
+                    "InsertTableAtCaret: a table nested {level} levels deep exceeds the \
+                     {MAX_TABLE_LAYOUT_DEPTH}-level limit"
+                ),
+            );
+        }
+        let rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
+        let tracked = self
+            .tracking_changes
+            .then(|| (self.review_author.clone(), self.current_review_date()));
+        let review = tracked.as_ref().map(|(a, d)| (a.as_str(), d.as_str()));
+        let ecaret = to_engine_pos(caret);
+        let built =
+            self.with_selection_doc(|d| d.insert_table_at_caret(&ecaret, rows, cols, rtl, review));
+        let (new_doc, first_cell) = match built {
+            Ok(done) => done,
+            Err(e) => {
+                return Event::error_kind(table_error_kind(&e), format!("InsertTableAtCaret: {e}"));
+            }
+        };
+        self.announce(
+            AnnouncementPriority::Polite,
+            format!("Table inserted, {rows} rows by {cols} columns"),
+        );
+        if self.story_active() {
+            return self.commit_story_edit(&new_doc, to_bridge_pos(first_cell));
+        }
+        self.push_table_edit(new_doc, Some(to_bridge_pos(first_cell)))
+    }
+
     fn do_delete_table(&mut self, path: bridge::BlockPath) -> Event {
         if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
             return *e;
@@ -30589,7 +30884,7 @@ mod tests {
     fn set_render_date_rejects_out_of_range_calendar_fields() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("x"));
         // The #187 repro itself: a fuzzer-sent `month: 960_639_140`.
-        let evt = engine.do_set_render_date(2026, 960_639_140, 5, None, None);
+        let evt = engine.do_set_render_date(2026, 960_639_140, 5, None, None, None);
         assert!(matches!(evt, Event::Error { .. }));
         assert_eq!(engine.render_date, None, "rejected date never cached");
 
@@ -30602,7 +30897,7 @@ mod tests {
             (2026, 7, 5, Some(24), Some(0)),
             (2026, 7, 5, Some(0), Some(60)),
         ] {
-            let evt = engine.do_set_render_date(y, m, d, h, min);
+            let evt = engine.do_set_render_date(y, m, d, h, min, None);
             assert!(
                 matches!(evt, Event::Error { .. }),
                 "{y}-{m}-{d} {h:?}:{min:?} should be rejected"
@@ -30612,10 +30907,14 @@ mod tests {
         }
 
         // A valid date (leap-year Feb 29 included) is accepted and cached.
-        let evt = engine.do_set_render_date(2024, 2, 29, Some(23), Some(59));
+        let evt = engine.do_set_render_date(2024, 2, 29, Some(23), Some(59), Some(30));
         assert!(matches!(evt, Event::Pong));
         assert_eq!(engine.render_date, Some((2024, 2, 29)));
-        assert_eq!(engine.render_clock, Some((23, 59)));
+        assert_eq!(engine.render_clock, Some((23, 59, Some(30))));
+        /* Issue #695 — an out-of-range second is refused too. */
+        let evt = engine.do_set_render_date(2024, 2, 29, Some(1), Some(2), Some(60));
+        assert!(matches!(evt, Event::Error { .. }));
+        assert_eq!(engine.render_clock, Some((23, 59, Some(30))));
     }
 
     /* ================================================================
@@ -31125,7 +31424,7 @@ mod tests {
     #[test]
     fn insert_field_new_kinds_and_environment() {
         let mut engine = two_field_engine();
-        engine.render_clock = Some((14, 5));
+        engine.render_clock = Some((14, 5, None));
         engine.document_name = Some("notes.docx".into());
         engine.do_set_selection(
             BridgeLogicalRange {
@@ -33239,6 +33538,81 @@ mod tests {
         );
     }
 
+    /// Issue #696 — F9 through the real command on Word's shape after the
+    /// TOC's empty closing paragraph was deleted: the field `end` opens the
+    /// first heading's paragraph. The heading stays a heading of its own
+    /// (it used to be glued after the last entry's page number and
+    /// restyled `TOC N`), is listed with the page it lands on, and a caret
+    /// in it stays where it was.
+    #[test]
+    fn update_fields_keeps_the_heading_that_holds_the_toc_end_issue_696() {
+        let mut engine = test_engine_with_doc(five_heading_doc());
+        engine.do_insert_toc(bpos_top(0, 0), bridge::TocSwitches::default());
+        let mut doc = engine.undo.current().clone();
+        let r = doc.toc_regions()[0].clone();
+        assert_eq!((r.first, r.last), (0, 4));
+        /* Move the Tail from the last entry to the start of the heading
+        after it (what deleting Word's closing paragraph leaves). */
+        let mut last = doc
+            .paragraph_at_path(&EngineBlockPath::top(4))
+            .unwrap()
+            .clone();
+        last.fields
+            .retain(|f| f.span != Some(engine::FieldSpan::Tail));
+        let mut intro = doc
+            .paragraph_at_path(&EngineBlockPath::top(5))
+            .unwrap()
+            .clone();
+        assert_eq!(intro.text, "Introduction");
+        intro.fields.push(engine::Field {
+            start: 0,
+            end: 0,
+            instruction: String::new(),
+            span: Some(engine::FieldSpan::Tail),
+            source: None,
+        });
+        doc.blocks.set(4, engine::Block::Paragraph(last));
+        doc.blocks.set(5, engine::Block::Paragraph(intro));
+        /* A stale entry, so F9 has something to do. */
+        let doc = doc.insert_text(EnginePos::new(EngineBlockPath::top(1), 0), "Old ");
+        engine.undo.push(doc);
+        engine.do_set_selection(
+            BridgeLogicalRange {
+                start: bpos_top(5, 5),
+                end: bpos_top(5, 5),
+            },
+            bpos_top(5, 5),
+        );
+        let evt = engine.do_update_fields();
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        let doc = engine.undo.current();
+        let texts: Vec<String> = (0..doc.blocks.len() as u32)
+            .map(|b| {
+                doc.paragraph_at_path(&EngineBlockPath::top(b))
+                    .unwrap()
+                    .text
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            texts[..6].to_vec(),
+            vec![
+                "Introduction\t1",
+                "Background\t2",
+                "Details\t2",
+                "Method\t3",
+                "Results\t3",
+                "Introduction",
+            ]
+        );
+        let heading = doc.paragraph_at_path(&EngineBlockPath::top(5)).unwrap();
+        assert_eq!(heading.style_id.as_deref(), Some("Heading1"));
+        let r = &doc.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 5, true));
+        let sel = engine.selection.clone().unwrap();
+        assert_eq!(sel.caret, bpos_top(5, 5), "the caret stays in the heading");
+    }
+
     #[test]
     fn save_restamp_never_regenerates_a_toc() {
         let mut engine = test_engine_with_doc(five_heading_doc());
@@ -34928,6 +35302,10 @@ mod para_style_edit_tests;
 #[cfg(test)]
 mod toggle_formatting_tests;
 
+/// Oracle epic #733 — issues #777 / #747 / #748 / #785 / #773.
+#[cfg(test)]
+mod oracle_format_tests;
+
 #[cfg(test)]
 mod complex_script_tests;
 
@@ -34996,6 +35374,10 @@ mod nested_table_tests;
 #[cfg(test)]
 mod nested_table_hit_tests;
 
+/// Issue #776 — Backspace takes one combining mark at a time, in every
+/// story and in review mode.
+#[cfg(test)]
+mod backspace_mark_tests;
 /// Issue #551 — cell selection (`SelectCellAt`, Tab / Shift+Tab) over a
 /// cell that starts with, ends with, or only holds a nested table.
 #[cfg(test)]
@@ -35007,12 +35389,20 @@ mod cell_select_nested_tests;
 mod cross_range_delete_tests;
 #[cfg(test)]
 mod cut_range_tests;
+/// Issue #757 — Backspace over every cell of a table deletes the table.
+#[cfg(test)]
+mod whole_table_backspace_tests;
 
 /// Issues #563 / #562 / #566 — InsertTable in a cell nests the table there;
 /// Tab in a nested table's last cell grows THAT table; Tab between nested
 /// cells selects the nested cell.
 #[cfg(test)]
 mod nested_table_flow_tests;
+
+/// Issues #600 / #754 / #759 / #771 / #779 — the toolbar's Insert Table at
+/// the live caret, and Enter above a table that starts its container.
+#[cfg(test)]
+mod insert_table_at_caret_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]

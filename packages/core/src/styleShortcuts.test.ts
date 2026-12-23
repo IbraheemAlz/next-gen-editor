@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest';
+import { headingShortcut, styleShortcutLabel, type StyleKeyEvent } from './styleShortcuts';
+
+const key = (code: string, mods: Partial<StyleKeyEvent> & { altGr?: boolean } = {}): StyleKeyEvent => ({
+    code,
+    ctrlKey: mods.ctrlKey ?? true,
+    metaKey: mods.metaKey ?? false,
+    altKey: mods.altKey ?? true,
+    shiftKey: mods.shiftKey ?? false,
+    getModifierState: (k: string) => k === 'AltGraph' && mods.altGr === true,
+});
+
+describe('headingShortcut (issue #748)', () => {
+    it('maps Ctrl+Alt+1 / 2 / 3 to Heading 1 / 2 / 3', () => {
+        expect(headingShortcut(key('Digit1'))).toBe('Heading1');
+        expect(headingShortcut(key('Digit2'))).toBe('Heading2');
+        expect(headingShortcut(key('Digit3'))).toBe('Heading3');
+    });
+    it('accepts Cmd+Option on a Mac', () => {
+        expect(headingShortcut(key('Digit2', { ctrlKey: false, metaKey: true }))).toBe('Heading2');
+    });
+    it('ignores other digits, missing modifiers, Shift and AltGr', () => {
+        expect(headingShortcut(key('Digit4'))).toBeUndefined();
+        expect(headingShortcut(key('Digit0'))).toBeUndefined();
+        expect(headingShortcut(key('Digit1', { altKey: false }))).toBeUndefined();
+        expect(headingShortcut(key('Digit1', { ctrlKey: false }))).toBeUndefined();
+        expect(headingShortcut(key('Digit1', { shiftKey: true }))).toBeUndefined();
+        expect(headingShortcut(key('Digit2', { altGr: true }))).toBeUndefined();
+        expect(headingShortcut(key('KeyB'))).toBeUndefined();
+    });
+    it('labels the style menu rows', () => {
+        expect(styleShortcutLabel('Heading1', false)).toBe('Ctrl+Alt+1');
+        expect(styleShortcutLabel('Heading3', true)).toBe('⌘⌥3');
+        expect(styleShortcutLabel('Normal', false)).toBeUndefined();
+    });
+});

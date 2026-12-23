@@ -5253,6 +5253,7 @@ mod tests {
             page: None,
             date: Some((2026, 9, 3)),
             clock: Some((14, 7)),
+            second: None,
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
         };
@@ -5306,6 +5307,7 @@ mod tests {
             page: None,
             date: Some((2026, 9, 3)),
             clock: Some((14, 7)),
+            second: None,
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
         };
@@ -5364,6 +5366,7 @@ mod tests {
             page: None,
             date: Some((2026, 9, 3)),
             clock: Some((14, 7)),
+            second: None,
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
         };

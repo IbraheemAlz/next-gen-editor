@@ -179,7 +179,7 @@ fn a_style_edit_sets_the_gaps() {
     let evt = apply(
         &mut e,
         Command::ApplyStyle {
-            range: blocks(0, 0),
+            range: Some(blocks(0, 0)),
             style_id: Some("Web".into()),
         },
     );

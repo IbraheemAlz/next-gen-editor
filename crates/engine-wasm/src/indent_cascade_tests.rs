@@ -150,7 +150,7 @@ fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
     apply(
         &mut e,
         Command::ApplyStyle {
-            range: at(0),
+            range: Some(at(0)),
             style_id: Some("Indented".into()),
         },
     );

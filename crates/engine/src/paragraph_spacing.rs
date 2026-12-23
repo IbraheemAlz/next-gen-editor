@@ -8,7 +8,7 @@
 
 use crate::{
     BlockPath, DocumentTree, LogicalPos, ParaProperties, Paragraph, PathStep, Spacing,
-    mutate_changed_paragraphs_in_top, order_positions,
+    mutate_format_in_top, order_positions,
 };
 
 /// Points to twips.
@@ -32,12 +32,12 @@ impl DocumentTree {
         let mut blocks = self.blocks.clone();
         let paths = self.range_paragraph_paths(&start, &end);
         let cascade = self.style_cascade();
-        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |i, para| {
+        let changed = mutate_format_in_top(&mut blocks, &paths, |i, para| {
             let shown = self.gaps_of(&paths[i], para);
             if before.is_none_or(|v| v == shown.before_twips)
                 && after.is_none_or(|v| v == shown.after_twips)
             {
-                return false;
+                return;
             }
             let inherited = cascade.para(&self.style_defaults, para.style_id.as_deref());
             let direct = &mut para.direct_overrides;
@@ -59,12 +59,8 @@ impl DocumentTree {
             para.props.spacing = resolved.spacing;
             para.props.spacing_zero = resolved.spacing_zero;
             para.props.auto_spacing = resolved.auto_spacing;
-            true
         });
-        changed.then(|| Self {
-            blocks,
-            ..self.clone()
-        })
+        changed.then(|| self.with_blocks(blocks))
     }
 
     /// The space before / after the paragraph at `path` as it lays out, in
