@@ -1,0 +1,550 @@
+//! Issue #680 — the text a PDF reader extracts for every glyph the export
+//! shows: the per-font `/ToUnicode` map and, where one map cannot say it,
+//! a cluster's `/ActualText`.
+//!
+//! A `/ToUnicode` CMap maps a content-stream CODE to text, once per font,
+//! and the exporter shows one code per glyph. Three document shapes defeat
+//! a per-glyph map on its own:
+//!
+//! 1. **A cluster shaped to several glyphs** — a vocalised Arabic letter
+//!    (a base glyph + a mark glyph), a decomposition. Giving every glyph
+//!    the cluster's whole text (the pre-#680 harvest) extracted `بَ` as
+//!    `بَبَ`.
+//! 2. **One glyph standing for different text** — the fatha mark glyph
+//!    after any letter, a face drawing U+002D and U+2010 (or U+0020 and
+//!    U+00A0) with one glyph, an `fi` ligature glyph that is also U+FB01's.
+//!    A font-wide map holds ONE decode per glyph.
+//! 3. **A glyph standing for no source character** — the Kashida tatweels
+//!    layout inserts to justify Arabic (issue #258 maps them to U+0640,
+//!    because PDF/A requires every shown glyph to map to Unicode).
+//!
+//! The model:
+//!
+//! - [`run_clusters`] groups a run's glyphs into CLUSTERS — consecutive
+//!   glyphs sharing a source offset — with the text each stands for. It is
+//!   the ONE grouping the `/ToUnicode` harvest and the content emitter
+//!   (`show_run`) share.
+//! - [`harvest`] picks one decode per glyph id per font, in tiers, from
+//!   the glyphs that are SHOWN (a leadered tab is not, and its glyph is
+//!   the space glyph in most faces: its `\t` used to become the decode of
+//!   every real space). A glyph that is its cluster's only glyph takes the
+//!   cluster's text (the first one seen in document order wins; an
+//!   invisible-formatting decode yields to a visible one, issue #335) —
+//!   the pre-#680 rule, so most documents keep their CMap byte for byte.
+//!   A glyph seen only inside multi-glyph clusters then takes the cluster
+//!   character the face's own `cmap` draws with it (the fatha mark glyph is
+//!   U+064E's), else whatever of the cluster's text its other glyphs'
+//!   decodes leave over.
+//! - [`actual_text`] is the emitter's check: when a cluster's shown glyphs,
+//!   decoded through that map in LOGICAL order, do not spell the cluster's
+//!   text, `show_run` wraps them in a `/Span << /ActualText (text) >> BDC
+//!   … EMC` marked-content sequence (ISO 32000-1 §14.9.4), which replaces
+//!   the decoded glyphs in a reader's extraction (poppler's `pdftotext`,
+//!   which `tools/pdf-validate` runs, honours it). Copy, search and a
+//!   screen reader then get exactly the source text: `تَ` after `بَ`, a
+//!   real U+2010, Kashida-justified Arabic without its tatweels.
+//!
+//! Two kinds of cluster keep their glyphs' `/ToUnicode` decode instead of
+//! an `/ActualText`: an object placeholder (a U+FFFC segment — a `<w:sym>`
+//! glyph, issue #357; a note reference shows its own marker text instead),
+//! and anything at or past a paragraph's first field. A resolved PAGE /
+//! NUMPAGES / DATE result can be spliced into the box by the reshape pass
+//! (issue #43) with text the model paragraph does not hold, so from the
+//! first field on the source text is not known to be what was laid out
+//! (issue #784). A layout-inserted break hyphen (issues #326 / #335) is
+//! its own cluster: it copies as the hyphen it draws, outside any span.
+
+use layout::{LineBox, MarkerBox, PageBox, ParagraphBox, PositionedGlyph, VisualRun};
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+use text_pipeline::{FontStack, ShapingDirection};
+
+/// One font's glyph id → Unicode decode (the `/ToUnicode` CMap before it
+/// is re-keyed by subset code).
+pub(crate) type UnicodeMap = BTreeMap<u16, Vec<char>>;
+
+/// Where a run's glyph clusters point: the text they index and the bounds
+/// the run covers in it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunSource<'a> {
+    text: &'a str,
+    /// Byte offset of cluster 0 in `text`.
+    base: usize,
+    /// End of the run's bytes in `text` (clamped to it).
+    end: usize,
+    /// Clusters at or past this byte get no `/ActualText` (module docs:
+    /// a paragraph's first field).
+    trusted_end: usize,
+    /// The synthetic break hyphen of a hyphenated line's last run.
+    hyphen: Option<u16>,
+}
+
+impl<'a> RunSource<'a> {
+    /// A line run of `para`, whose source text is `text`.
+    pub(crate) fn body(
+        para: &ParagraphBox,
+        text: &'a str,
+        line: &LineBox,
+        run: &VisualRun,
+        fonts: &FontStack,
+    ) -> Self {
+        Self {
+            text,
+            base: run.source_range.start as usize,
+            end: (run.source_range.end as usize).min(text.len()),
+            trusted_end: para
+                .fields
+                .iter()
+                .map(|f| f.byte_range.start as usize)
+                .min()
+                .unwrap_or(usize::MAX),
+            hyphen: break_hyphen(line, run, fonts),
+        }
+    }
+
+    /// A list marker or a line number: its run is shaped from its own
+    /// text (`run.source_range` is empty).
+    pub(crate) fn marker(marker: &'a MarkerBox) -> Self {
+        Self {
+            text: &marker.text,
+            base: 0,
+            end: marker.text.len(),
+            trusted_end: usize::MAX,
+            hyphen: None,
+        }
+    }
+}
+
+/// The source text a laid-out paragraph's clusters index: its
+/// `source_paragraph_id` entry of `para_texts` (`""` when unset).
+pub(crate) fn paragraph_text<'a>(para: &ParagraphBox, para_texts: &[&'a str]) -> &'a str {
+    if para.source_paragraph_id == ParagraphBox::NO_SOURCE_ID {
+        return "";
+    }
+    para_texts
+        .get(para.source_paragraph_id as usize)
+        .copied()
+        .unwrap_or("")
+}
+
+/// Issues #335 / #326 — the glyph id of the synthetic break hyphen a
+/// hyphenated line appended to `run` (`layout::hyphen::append_break_hyphen`),
+/// if this run carries it.
+fn break_hyphen(line: &LineBox, run: &VisualRun, fonts: &FontStack) -> Option<u16> {
+    if line.hyphen.is_none() {
+        return None;
+    }
+    let face = fonts.face(&run.font)?;
+    let (gid, _, _) = layout::hyphen::hyphen_glyph(face, run.attrs.px_size)?;
+    run.glyphs
+        .iter()
+        .any(|g| g.synthetic && g.leader.is_none() && g.id == gid)
+        .then_some(gid)
+}
+
+/// `true` for a glyph `show_run` puts in a `Tj`: not `.notdef` (PDF/A
+/// forbids it in any text-showing operator), not a floating or inline
+/// object's sentinel (the object paints as an XObject), not a leadered
+/// tab (its fill is painted in a separate pass).
+pub(crate) fn shows(g: &PositionedGlyph) -> bool {
+    g.id != 0 && g.float.is_none() && g.inline_image_rel_id.is_none() && g.leader.is_none()
+}
+
+/// One cluster of a run: glyphs that share a source offset.
+#[derive(Debug, Clone)]
+pub(crate) struct Cluster<'a> {
+    /// The cluster's glyphs, as indices into `run.glyphs` (run order —
+    /// visual, so an RTL cluster's glyphs come logical-last first).
+    pub(crate) glyphs: Range<usize>,
+    /// The text a reader must extract for the cluster, when it is known
+    /// exactly: its source segment, or a note reference's own marker.
+    /// `None` keeps the glyphs' `/ToUnicode` decode (module docs).
+    pub(crate) text: Option<&'a str>,
+    /// The raw source segment — what the `/ToUnicode` harvest falls back
+    /// to when `text` is `None` (a `<w:sym>` glyph's U+FFFC decode,
+    /// issue #357).
+    segment: Option<&'a str>,
+    /// A note reference (issue #80): its continuation glyphs are
+    /// `synthetic` only for the caret, they are the marker's characters.
+    note_marker: bool,
+}
+
+impl<'a> Cluster<'a> {
+    /// The text the cluster stands for, exact or not: [`Self::text`], else
+    /// its raw source segment.
+    pub(crate) fn source_text(&self) -> Option<&'a str> {
+        self.text.or(self.segment)
+    }
+}
+
+/// Split `run`'s glyphs into clusters, in run order (the ranges partition
+/// `0..run.glyphs.len()`). A cluster's segment runs from its offset to the
+/// next larger offset of a non-synthetic glyph (or the run's end), so a
+/// ligature's segment holds every character it consumed.
+pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<Cluster<'a>> {
+    let glyphs = &run.glyphs;
+    let mut bounds: Vec<usize> = glyphs
+        .iter()
+        .filter(|g| !g.synthetic)
+        .map(|g| src.base + g.cluster as usize)
+        .collect();
+    bounds.sort_unstable();
+    bounds.dedup();
+    let segment = |start: usize| -> Option<&'a str> {
+        let end = bounds
+            .iter()
+            .copied()
+            .find(|&b| b > start)
+            .unwrap_or(src.end)
+            .min(src.end);
+        if start >= end {
+            return None;
+        }
+        src.text.get(start..end)
+    };
+    let is_hyphen = |g: &PositionedGlyph| {
+        src.hyphen
+            .is_some_and(|h| g.synthetic && g.leader.is_none() && g.id == h)
+    };
+
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < glyphs.len() {
+        let cluster = glyphs[i].cluster;
+        let mut j = i + 1;
+        while j < glyphs.len() && glyphs[j].cluster == cluster {
+            j += 1;
+        }
+        let start = src.base + cluster as usize;
+        let note_marker = glyphs[i].inline_footnote_marker.is_some();
+        let seg = if glyphs[i..j].iter().all(|g| g.synthetic) {
+            None
+        } else {
+            segment(start)
+        };
+        let text = match glyphs[i].inline_footnote_marker.as_deref() {
+            Some(marker) => Some(marker).filter(|m| !m.is_empty()),
+            None => seg.filter(|s| start < src.trusted_end && !s.contains('\u{FFFC}')),
+        };
+        /* The break hyphen sits at its cluster's run-order edge (after an
+        LTR cluster, before an RTL one): split it off. */
+        let mut body = i..j;
+        let mut hyphen_at = None;
+        if body.len() > 1 && is_hyphen(&glyphs[body.start]) {
+            hyphen_at = Some(body.start);
+            body.start += 1;
+        } else if body.len() > 1 && is_hyphen(&glyphs[body.end - 1]) {
+            hyphen_at = Some(body.end - 1);
+            body.end -= 1;
+        }
+        let hyphen = hyphen_at.map(|h| Cluster {
+            glyphs: h..h + 1,
+            text: None,
+            segment: None,
+            note_marker: false,
+        });
+        let rest = Cluster {
+            glyphs: body.clone(),
+            text,
+            segment: seg,
+            note_marker,
+        };
+        match hyphen {
+            Some(h) if h.glyphs.start < body.start => out.extend([h, rest]),
+            Some(h) => out.extend([rest, h]),
+            None => out.push(rest),
+        }
+        i = j;
+    }
+    out
+}
+
+/// `run.glyphs[range]` in logical order (an RTL run stores them visually).
+fn logical<'r>(
+    run: &'r VisualRun,
+    range: Range<usize>,
+) -> Box<dyn Iterator<Item = &'r PositionedGlyph> + 'r> {
+    let glyphs = &run.glyphs[range];
+    match run.direction {
+        ShapingDirection::Ltr => Box::new(glyphs.iter()),
+        ShapingDirection::Rtl => Box::new(glyphs.iter().rev()),
+    }
+}
+
+/// The `/ActualText` cluster `c` of `run` needs: its text, when the
+/// cluster's shown glyphs decoded through `map` (logical order) do not
+/// spell it. `None` when they do, when nothing shows, or when the
+/// cluster's exact text is unknown.
+pub(crate) fn actual_text<'a>(
+    run: &VisualRun,
+    c: &Cluster<'a>,
+    map: Option<&UnicodeMap>,
+) -> Option<&'a str> {
+    let text = c.text?;
+    let mut decoded = String::new();
+    let mut any = false;
+    for g in logical(run, c.glyphs.clone()).filter(|g| shows(g)) {
+        any = true;
+        match map.and_then(|m| m.get(&g.id)) {
+            Some(chars) => decoded.extend(chars),
+            None => return Some(text),
+        }
+    }
+    (any && decoded != text).then_some(text)
+}
+
+/// `true` when every character of a glyph's decode is invisible
+/// formatting — issue #335: soft hyphen, bidi controls, zero-width
+/// joiners / spaces, word joiner, BOM — or (issue #357) the U+FFFC object
+/// placeholder a `<w:sym>` glyph's cluster points at. Such a decode
+/// yields to any real one for the same glyph id.
+pub(crate) fn is_weak_decode(chars: &[char]) -> bool {
+    chars.iter().all(|&c| {
+        matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{FFFC}'
+        )
+    })
+}
+
+/// Issue #681 — `true` when `text` holds a character a reader would miss
+/// if it vanished: not a control, not whitespace, not invisible
+/// formatting. A cluster that shapes to `.notdef` only counts as a
+/// missing glyph then (a FORM FEED page break never does).
+pub(crate) fn has_visible_char(text: &str) -> bool {
+    text.chars()
+        .any(|c| !c.is_control() && !c.is_whitespace() && !is_weak_decode(&[c]))
+}
+
+/// The pre-#680 rule for a glyph that is its cluster's only glyph: the
+/// first decode seen wins, an invisible-formatting one yields to a
+/// visible one.
+fn insert_first_seen(map: &mut UnicodeMap, gid: u16, chars: Vec<char>) {
+    if chars.is_empty() {
+        return;
+    }
+    match map.entry(gid) {
+        std::collections::btree_map::Entry::Vacant(v) => {
+            v.insert(chars);
+        }
+        std::collections::btree_map::Entry::Occupied(mut o) => {
+            if is_weak_decode(o.get()) && !is_weak_decode(&chars) {
+                o.insert(chars);
+            }
+        }
+    }
+}
+
+/// The document-wide harvest: per-font maps plus the multi-glyph clusters
+/// resolved once every single-glyph decode is known.
+#[derive(Default)]
+struct Harvest {
+    maps: HashMap<String, UnicodeMap>,
+    /// (font, the cluster's glyph ids in logical order, its text).
+    deferred: Vec<(String, Vec<u16>, Vec<char>)>,
+}
+
+impl Harvest {
+    fn run(&mut self, run: &VisualRun, src: &RunSource<'_>) {
+        let map = self.maps.entry(run.font.clone()).or_default();
+        for c in run_clusters(run, src) {
+            let Some(text) = c.source_text() else {
+                continue;
+            };
+            /* Only a glyph that reaches a `Tj` has a decode worth
+            keeping: a leadered tab's glyph (often the space glyph) must
+            not decide what every real space extracts as. */
+            let real: Vec<u16> = logical(run, c.glyphs.clone())
+                .filter(|g| shows(g) && (c.note_marker || !g.synthetic))
+                .map(|g| g.id)
+                .collect();
+            match real.as_slice() {
+                [] => {}
+                [gid] => insert_first_seen(map, *gid, text.chars().collect()),
+                _ => self
+                    .deferred
+                    .push((run.font.clone(), real, text.chars().collect())),
+            }
+        }
+    }
+
+    fn finish(mut self, fonts: &FontStack) -> HashMap<String, UnicodeMap> {
+        for (font, ids, text) in std::mem::take(&mut self.deferred) {
+            let face = fonts.face(&font);
+            let map = self.maps.entry(font).or_default();
+            /* Tier 2 — the character the face's own cmap draws with the
+            glyph (a mark glyph is its combining character's). */
+            for &gid in &ids {
+                if map.get(&gid).is_some_and(|d| !is_weak_decode(d)) {
+                    continue;
+                }
+                if let Some(face) = face
+                    && let Some(&c) = text.iter().find(|&&c| face.glyph_id(c) == Some(gid))
+                {
+                    map.insert(gid, vec![c]);
+                }
+            }
+            /* Tier 3 — what of the cluster's text its decoded glyphs do
+            not account for goes to the first glyph still without one;
+            any further one takes the whole text (its clusters carry an
+            `/ActualText` anyway). */
+            let mut rest = text.clone();
+            for gid in &ids {
+                for ch in map.get(gid).into_iter().flatten() {
+                    if let Some(p) = rest.iter().position(|r| r == ch) {
+                        rest.remove(p);
+                    }
+                }
+            }
+            for &gid in &ids {
+                if map.contains_key(&gid) {
+                    continue;
+                }
+                let decode = if rest.is_empty() {
+                    text.clone()
+                } else {
+                    std::mem::take(&mut rest)
+                };
+                map.insert(gid, decode);
+            }
+        }
+        self.maps
+    }
+}
+
+/// Harvest a glyph-id → Unicode map, per font, from every laid-out page
+/// (body, header / footer bands, note bands, text-box stories, line
+/// numbers). Paragraphs look up their source text by
+/// `ParagraphBox::source_paragraph_id` — split paragraphs share an id, so
+/// both halves resolve against the same text.
+pub(crate) fn harvest(
+    pages: &[PageBox],
+    para_texts: &[&str],
+    fonts: &FontStack,
+) -> HashMap<String, UnicodeMap> {
+    let mut h = Harvest::default();
+    for page in pages {
+        let mut collect = |para: &ParagraphBox| {
+            let text = paragraph_text(para, para_texts);
+            for line in &para.lines {
+                for run in &line.runs {
+                    h.run(run, &RunSource::body(para, text, line, run, fonts));
+                    let map = h.maps.entry(run.font.clone()).or_default();
+                    add_leader_mappings(run, fonts, map);
+                    add_kashida_mappings(run, fonts, map);
+                    add_hyphen_mappings(line, run, fonts, map);
+                }
+            }
+            /* Issue #360 (found by veraPDF on a tagged list) — the list
+            marker's glyphs map through the marker's own text, after the
+            line runs, so a glyph the body already mapped keeps its
+            entry. Without it a marker glyph that shows nowhere else ("2."
+            in a list whose body never types a 2) had no `/ToUnicode`
+            entry — a PDF/A-2u §6.2.11.7.2 / PDF/UA-1 §7.21.7 failure. */
+            if let Some(marker) = &para.marker {
+                h.run(&marker.run, &RunSource::marker(marker));
+            }
+        };
+        crate::for_each_paragraph(&page.blocks, &mut collect);
+        /* Issue #71 — band + footnote glyphs need `/ToUnicode` coverage
+        too (a header-only character otherwise copies as nothing).
+        `source_paragraph_id` for band paragraphs indexes the SAME
+        `para_texts` table — engine-wasm appends part texts after the
+        body walk. */
+        if let Some(hf) = &page.header {
+            crate::for_each_paragraph(&hf.blocks, &mut collect);
+        }
+        if let Some(hf) = &page.footer {
+            crate::for_each_paragraph(&hf.blocks, &mut collect);
+        }
+        page.footnotes.for_each_paragraph(&mut collect);
+        page.endnotes.for_each_paragraph(&mut collect);
+        for f in &page.floats {
+            if let Some(tb) = f.text_box.as_deref() {
+                /* Issue #165 — nested stories too. */
+                tb.for_each_story_blocks(&mut |blocks| {
+                    crate::for_each_paragraph(blocks, &mut collect);
+                });
+            }
+        }
+        /* Issue #328 — a line number maps through its own text. */
+        for n in &page.decor.line_numbers {
+            h.run(&n.run, &RunSource::marker(n));
+        }
+    }
+    h.finish(fonts)
+}
+
+/// Issues #335 / #326 — a hyphenated line ends with a synthetic break
+/// hyphen (`layout::hyphen::append_break_hyphen`): no source cluster.
+/// Map its glyph id to the character it draws (U+002D, or U+2010 when the
+/// face has no hyphen-minus) so PDF/A text extraction holds and copying
+/// the line yields the hyphen Word's own export shows.
+fn add_hyphen_mappings(line: &LineBox, run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap) {
+    if break_hyphen(line, run, fonts).is_none() {
+        return;
+    }
+    let Some(face) = fonts.face(&run.font) else {
+        return;
+    };
+    if let Some((gid, _, ch)) = layout::hyphen::hyphen_glyph(face, run.attrs.px_size) {
+        map.entry(gid).or_insert_with(|| vec![ch]);
+    }
+}
+
+/// Issue #144 — a leadered tab glyph shows a REPEATED FILL CHARACTER (see
+/// `emit_tab_leader_glyphs`), synthesized on the fly rather than shaped by
+/// the layout pass, so it carries no source cluster. Map its glyph id
+/// straight to the fill character so text extraction returns the
+/// dots / hyphens / underscores, matching what a viewer copies out of a
+/// real Word TOC. A no-op for `Heavy` / `MiddleDot` (`leader_fill_char`
+/// returns `None`) or a font that can't shape the fill character —
+/// `emit_tab_leader_rule` paints those as plain ink instead.
+fn add_leader_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap) {
+    for glyph in &run.glyphs {
+        let Some(kind) = glyph.leader else {
+            continue;
+        };
+        let Some(ch) = crate::leader_fill_char(kind) else {
+            continue;
+        };
+        let Some(face) = fonts.face(&run.font) else {
+            continue;
+        };
+        let Some(gid) = face.glyph_id(ch) else {
+            continue;
+        };
+        map.entry(gid).or_insert_with(|| vec![ch]);
+    }
+}
+
+/// Issue #258 (found via the `tools/pdf-validate` tier-a Arabic-Kashida
+/// corpus fixture — veraPDF flagged it under PDF/A-2u, ISO 19005-2
+/// §6.2.11.7.2, "glyph can not be mapped to Unicode") — `inject_kashida`
+/// (`crates/layout/src/paragraph.rs`) synthesizes a real Tatweel glyph
+/// (U+0640) to elongate a justified Arabic line; it is `synthetic` (no
+/// source cluster of its own), so the cluster harvest skips it. Map every
+/// synthetic occurrence of the face's Tatweel glyph to `'\u{0640}'` — the
+/// character the glyph draws, which PDF/A's every-glyph-maps rule needs.
+/// Issue #680: the elongated cluster's `/ActualText` keeps it out of the
+/// extracted text, which is the source text without tatweels.
+fn add_kashida_mappings(run: &VisualRun, fonts: &FontStack, map: &mut UnicodeMap) {
+    let Some(face) = fonts.face(&run.font) else {
+        return;
+    };
+    let Some(tatweel_gid) = face.glyph_id('\u{0640}') else {
+        return;
+    };
+    for glyph in &run.glyphs {
+        if glyph.synthetic && glyph.leader.is_none() && glyph.id == tatweel_gid {
+            map.entry(glyph.id).or_insert_with(|| vec!['\u{0640}']);
+        }
+    }
+}

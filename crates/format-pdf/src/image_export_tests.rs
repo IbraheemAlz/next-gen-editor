@@ -1023,3 +1023,197 @@ fn tiff_embeds_as_a_flate_xobject() {
     alpha; the TIFF itself is opaque and gets none). */
     assert_eq!(images(&objs).len(), 4);
 }
+
+/* ================================================================
+Issue #710 — pictures are prepared, compressed and dropped one at a
+time, and the export's aggregate budgets end in a typed skip.
+================================================================ */
+
+/// [`image_page`] with every picture a DISTINCT `w`×`h` PNG (no dedup).
+fn distinct_png_media(w: u32, h: u32) -> HashMap<String, ImageBlob> {
+    let mut m = HashMap::new();
+    for (i, rel) in ["rIdPng", "rIdJpg", "rIdFloat"].into_iter().enumerate() {
+        let px: Vec<u8> = (0..w * h)
+            .flat_map(|p| [(p % 251) as u8, i as u8 * 60, 7, 255])
+            .collect();
+        m.insert(
+            rel.to_string(),
+            ImageBlob {
+                content_type: "image/png".into(),
+                data: make_png(w, h, png::ColorType::Rgba, &px),
+            },
+        );
+    }
+    m
+}
+
+fn export_with_budgets(
+    budgets: Option<(u64, u64)>,
+    media: &HashMap<String, ImageBlob>,
+) -> (Vec<u8>, PdfExportReport) {
+    let stack = liberation_stack();
+    let page = image_page(&stack);
+    image::BUDGET_OVERRIDE.with(|b| b.set(budgets));
+    let mut out = Vec::new();
+    let report = export_pdf_with_media(
+        std::slice::from_ref(&page),
+        &stack,
+        &[TEXT],
+        media,
+        PdfProfile::Plain,
+        &mut out,
+    );
+    image::BUDGET_OVERRIDE.with(|b| b.set(None));
+    (out, report.expect("export"))
+}
+
+fn budget_skips(report: &PdfExportReport) -> Vec<(String, ExportImageBudget)> {
+    report
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            PdfWarning::ImageSkipped {
+                rel_id,
+                reason: ImageSkipReason::ExportBudgetExhausted { budget },
+            } => Some((rel_id.clone(), *budget)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_decoded_pixel_budget_skips_the_pictures_past_it() {
+    let media = distinct_png_media(10, 10);
+    let (full, report) = export_with_budgets(None, &media);
+    assert_eq!(report.images_embedded, 3);
+    assert!(budget_skips(&report).is_empty());
+    /* Room for two 100-pixel pictures: the third decoded one is skipped,
+    typed, and the export still succeeds. */
+    let (pdf, report) = export_with_budgets(Some((250, u64::MAX)), &media);
+    assert_eq!(report.images_embedded, 2);
+    let skips = budget_skips(&report);
+    assert_eq!(skips.len(), 1, "{:?}", report.warnings);
+    assert_eq!(skips[0].1, ExportImageBudget::DecodedPixels);
+    assert!(pdf.starts_with(b"%PDF-") && pdf.len() < full.len());
+}
+
+#[test]
+fn the_embedded_byte_budget_skips_a_picture_that_would_cross_it() {
+    let media = distinct_png_media(32, 32);
+    let (_, report) = export_with_budgets(None, &media);
+    assert_eq!(report.images_embedded, 3);
+    let (_, report) = export_with_budgets(Some((u64::MAX, 1)), &media);
+    assert_eq!(report.images_embedded, 0);
+    let skips = budget_skips(&report);
+    assert_eq!(skips.len(), 3, "{:?}", report.warnings);
+    assert!(
+        skips
+            .iter()
+            .all(|(_, b)| *b == ExportImageBudget::EmbeddedBytes)
+    );
+}
+
+/// The budgets never refuse a JPEG for its pixels: `/DCTDecode` decodes
+/// nothing, and the stream is the source file itself (no copy).
+#[test]
+fn a_jpeg_costs_no_decoded_pixels_and_embeds_its_own_bytes() {
+    let (pdf, report) = export_with_budgets(Some((1, u64::MAX)), &media());
+    /* The PNG (inline and as a float — one XObject) decodes: skipped.
+    Both JPEGs pass through. */
+    assert_eq!(report.images_embedded, 2, "{:?}", report.warnings);
+    let skips = budget_skips(&report);
+    assert_eq!(
+        skips,
+        vec![("rIdPng".to_string(), ExportImageBudget::DecodedPixels)]
+    );
+    let jpeg = &media()["rIdJpg"].data;
+    assert!(
+        pdf.windows(jpeg.len()).any(|w| w == jpeg.as_slice()),
+        "the JPEG stream is the source file"
+    );
+}
+
+/// The shipped budgets sit above what any openable package can need:
+/// every picture of a 128 MiB package fits when it compresses like its
+/// source (issue #710).
+#[test]
+fn the_shipped_budgets_fit_any_openable_package() {
+    let package = 128 * 1024 * 1024;
+    assert!(MAX_EXPORT_IMAGE_BYTES >= 2 * package);
+    assert_eq!(MAX_EXPORT_IMAGE_PIXELS, 10 * MAX_IMAGE_PIXELS);
+    assert_eq!(
+        image::export_image_budgets(),
+        (MAX_EXPORT_IMAGE_PIXELS, MAX_EXPORT_IMAGE_BYTES)
+    );
+}
+
+/* ================================================================
+Issue #711 — a tagged export reports its alt-less figures, and an
+object-stream refusal falls back to the classic file.
+================================================================ */
+
+fn export_tagged() -> (Vec<u8>, PdfExportReport) {
+    let stack = liberation_stack();
+    let page = image_page(&stack);
+    let mut out = Vec::new();
+    let report = export_pdf_document(
+        std::slice::from_ref(&page),
+        &stack,
+        &[TEXT],
+        &media(),
+        &PdfSemantics::default(),
+        PdfExportOptions::new(PdfProfile::Ua1),
+        &mut out,
+    )
+    .expect("export");
+    (out, report)
+}
+
+#[test]
+fn a_tagged_export_reports_every_figure_without_alt_text() {
+    let (_, report) = export_tagged();
+    let mut missing: Vec<&str> = report
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            PdfWarning::FigureWithoutAlt { rel_id } => Some(rel_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    missing.sort_unstable();
+    assert_eq!(missing, ["rIdFloat", "rIdJpg", "rIdPng"]);
+    /* Untagged: no figures, nothing to report. */
+    let (_, report) = export(PdfProfile::A2u);
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, PdfWarning::FigureWithoutAlt { .. }))
+    );
+}
+
+#[test]
+fn a_refused_object_stream_pack_keeps_the_classic_file() {
+    let (packed, report) = export_tagged();
+    assert!(find(&packed, b"/Type /ObjStm", 0).is_some());
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, PdfWarning::ObjectStreamsSkipped { .. }))
+    );
+    objstm::REFUSE_PACK.with(|r| r.set(true));
+    let (classic, report) = export_tagged();
+    objstm::REFUSE_PACK.with(|r| r.set(false));
+    assert!(find(&classic, b"/Type /ObjStm", 0).is_none());
+    assert!(find(&classic, b"\nxref\n0 ", 0).is_some(), "classic table");
+    assert!(classic.ends_with(b"%%EOF") || classic.ends_with(b"%%EOF\n"));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, PdfWarning::ObjectStreamsSkipped { .. })),
+        "{:?}",
+        report.warnings
+    );
+}
