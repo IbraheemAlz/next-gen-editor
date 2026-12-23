@@ -420,7 +420,12 @@ Engine backlog" references a real issue.
 - `cargo run -p parity --release -- --verify-issues` (issue #342) — the
   Command parity matrix (`bridge::meta` × facade map × UI badges × e2e ×
   fuzz) into the `rust-native` job summary; its floor also runs as
-  `parity`'s unit tests in `cargo test --workspace`.
+  `parity`'s unit tests in `cargo test --workspace`. Issue #693: the e2e
+  column is two — `e2e-any` (a wire-name literal anywhere in `ts/e2e`, floor
+  45) and `e2e-non-raw` (a literal that is neither a `dispatch(...)` argument
+  nor a `type:` command-object value, `scan_e2e_literals`). Neither measures
+  the user-facing path (a key / pointer / `burst` driven command has no
+  literal); that needs the shell-origin command trace of issue #724.
 - `cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings`
   (issue #437) — the fuzz crate is its own workspace, so the workspace clippy
   run never lints it; `ci.yml`'s `rust-native` job runs this as its own step.
