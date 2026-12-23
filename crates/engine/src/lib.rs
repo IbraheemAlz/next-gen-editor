@@ -137,6 +137,9 @@ pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
 };
 pub use tracked::{TrackedDeletion, TrackedEditError};
+/// Issue #487 — the `ST_Border` line styles, classified once.
+pub mod border_line;
+pub use border_line::{BorderGap, BorderLine};
 pub mod html;
 pub mod numbering;
 pub mod package;

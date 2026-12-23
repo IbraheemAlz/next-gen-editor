@@ -1494,14 +1494,8 @@ fn parse_pct_width(raw: &str) -> Option<u16> {
 }
 
 fn parse_border_stroke(e: &BytesStart) -> BorderStroke {
-    let style = match attr_val(e, b"w:val").as_deref().unwrap_or("single") {
-        "single" => BorderStyle::Single,
-        "double" => BorderStyle::Double,
-        "dotted" => BorderStyle::Dotted,
-        "dashed" => BorderStyle::Dashed,
-        "none" | "nil" => BorderStyle::None,
-        other => BorderStyle::Other(other.to_owned()),
-    };
+    /* Issue #487 — the shared `ST_Border` token table. */
+    let style = BorderStyle::from_token(attr_val(e, b"w:val").as_deref().unwrap_or("single"));
     let size_eighth_pt = crate::schema::ct_pbdr::border_size_eighth_pt(e, &style, 4);
     let color = attr_val(e, b"w:color").and_then(|v| parse_hex_color(&v));
     BorderStroke {
