@@ -162,14 +162,24 @@ fn the_styles_lay_the_document_out() {
         line(1),
         line(0)
     );
+    let gap = |i: usize| boxes[i + 1].origin.y - (boxes[i].origin.y + boxes[i].size.height);
+    assert!(
+        (gap(0) - 20.0).abs() < 0.01,
+        "8 after + 12 before: {}",
+        gap(0)
+    );
+    assert!((gap(1) - 8.0).abs() < 0.01, "Normal's 8 after: {}", gap(1));
     assert_eq!(
         format!("{:#018x}", layout::geometry_fingerprint(&pages)),
         PINNED_FINGERPRINT,
     );
 }
 
-/// The styled sample under its styles (issue #575).
-const PINNED_FINGERPRINT: &str = "0xf5ed85d24d40ec56";
+/// The styled sample under its styles (issue #575). Issue #623 — Heading 1
+/// names only its space-before, so it keeps Normal's 8 pt after (each gap
+/// cascades on its own): the paragraph under it moved down by 8 pt; was
+/// `0xf5ed85d24d40ec56`.
+const PINNED_FINGERPRINT: &str = "0x1b02ba57a5e432a4";
 
 /// The caret in a Normal paragraph reads back Normal's Arial — served by
 /// its metric clone (the test engine's Liberation Sans), exactly as a

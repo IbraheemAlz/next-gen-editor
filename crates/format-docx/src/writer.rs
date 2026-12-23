@@ -960,14 +960,15 @@ fn ppr_children(
         ch.push(rank(b"w:bidi"), s.into());
     }
     /* `<w:spacing>` carries both before/after gaps and the line rule. We
-    omit the element entirely when none of its attributes are set. */
-    let has_gap = props.spacing.before_twips != 0 || props.spacing.after_twips != 0;
-    if has_gap || props.line_height.is_some() {
+    omit the element entirely when none of its attributes are set. Issue
+    #623 — an explicit zero IS set: it holds an inherited gap off. */
+    let (before, after) = (props.names_space_before(), props.names_space_after());
+    if before || after || props.line_height.is_some() {
         let mut s = String::from("<w:spacing");
-        if props.spacing.before_twips != 0 {
+        if before {
             s.push_str(&format!(" w:before=\"{}\"", props.spacing.before_twips));
         }
-        if props.spacing.after_twips != 0 {
+        if after {
             s.push_str(&format!(" w:after=\"{}\"", props.spacing.after_twips));
         }
         if let Some(lh) = props.line_height {
@@ -1429,6 +1430,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             alignment: _,
             indent: _,
             spacing: _,
+            spacing_zero: _,
             line_height: _,
             keep_next: _,
             keep_lines: _,
@@ -1455,7 +1457,18 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         } = props;
         omit!(alignment; direct.alignment.is_none());
         omit!(indent; direct.indent == engine::Indent::default());
-        omit!(spacing; direct.spacing == engine::Spacing::default());
+        /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
+        is left out on its own. */
+        if !direct.names_space_before()
+            && p.spacing.before_twips == inherited.spacing.before_twips
+        {
+            p.spacing.before_twips = 0;
+            p.spacing_zero.before = false;
+        }
+        if !direct.names_space_after() && p.spacing.after_twips == inherited.spacing.after_twips {
+            p.spacing.after_twips = 0;
+            p.spacing_zero.after = false;
+        }
         omit!(line_height; direct.line_height.is_none());
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
@@ -8883,6 +8896,7 @@ mod tests {
                 before_twips: 120,
                 after_twips: 240,
             },
+            spacing_zero: Default::default(),
             line_height: Some(LineHeight::Auto { twips: 360 }),
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
@@ -12138,3 +12152,8 @@ mod ppr_change_tests;
 #[cfg(test)]
 #[path = "writer_list_style_tests.rs"]
 mod list_style_tests;
+
+/// Issue #623 — an explicit zero paragraph spacing is read and written.
+#[cfg(test)]
+#[path = "writer_spacing_zero_tests.rs"]
+mod spacing_zero_tests;

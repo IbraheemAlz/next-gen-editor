@@ -4355,21 +4355,15 @@ fn layout_story_blocks_cut(
                 cache,
             )),
         };
-        let before = match block {
-            engine::Block::Paragraph(p) => twips_to_layout_px(p.props.spacing.before_twips, scale),
-            engine::Block::Table(_) => 0.0,
+        let (before, after) = match block {
+            engine::Block::Paragraph(p) => paragraph_spacing_px(p, scale),
+            engine::Block::Table(_) => (0.0, 0.0),
         };
-        let after = match block {
-            engine::Block::Paragraph(p) => twips_to_layout_px(p.props.spacing.after_twips, scale),
-            engine::Block::Table(_) => 0.0,
-        };
-        y += before;
-        let mut o = lb.origin();
         /* Issue #173 — a table keeps its jc / tblInd offset. */
+        let mut o = lb.origin();
         o.x = lb.placement_dx();
-        o.y = y;
         lb.set_origin(o);
-        y += lb.size().height + after;
+        lb.stack_at(&mut y, before, after);
         out.push(lb);
     }
     out
@@ -6001,7 +5995,7 @@ fn layout_table_box_uncached(
                 depth + 1,
                 format.layer(ri, ci),
             );
-            let content_height: f32 = inner_blocks.iter().map(|b| b.size().height).sum();
+            let content_height = layout::stacked_height(&inner_blocks);
             /* `VMergeRole::Continue` cells contribute zero — the matching
             `Restart` cell visually owns the merged region. */
             let measured = if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
@@ -6070,7 +6064,7 @@ fn layout_table_box_uncached(
                 engine::VerticalAlign::Bottom => 1.0_f32,
             };
             let inner_height = (row_height - c.padding_top - c.padding_bottom).max(0.0);
-            let content_h: f32 = c.content.iter().map(|b| b.size().height).sum();
+            let content_h = layout::stacked_height(&c.content);
             let slack = (inner_height - content_h).max(0.0);
             if slack <= 0.0 {
                 continue;
@@ -7167,6 +7161,18 @@ fn cached_paragraph_is_consistent(
             .all(|l| l.source_start <= len && l.runs.iter().all(|r| r.source_range.end <= len))
 }
 
+/// Issue #623 — `para`'s resolved `<w:spacing>` in layout px, `(before,
+/// after)`: the ONE read of it for the body loop, the note / text-box
+/// story loop and the table cells. A cell passes the paragraph as it lays
+/// out ([`StyleContext::cell_paragraph`]), so its table style's spacing
+/// (Word's "Table Grid": after = 0) decides, not the model's `props`.
+fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
+    (
+        twips_to_layout_px(para.props.spacing.before_twips, scale),
+        twips_to_layout_px(para.props.spacing.after_twips, scale),
+    )
+}
+
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7176,6 +7182,11 @@ fn cached_paragraph_is_consistent(
 /// paragraphs lay out with it (`StyleContext::in_cell`); a nested table
 /// resolves its own style, so the layer does not reach into it (nor into
 /// the paragraphs a table past the cap flattens to).
+///
+/// Issue #623 — the paragraphs keep their space-before / space-after like
+/// the body's ([`LayoutBlock::stack_at`]), the first one's before and the
+/// last one's after included: the content is `layout::stacked_height`
+/// tall, which is what the row and `<w:vAlign>` measure.
 fn layout_cell_blocks(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
@@ -7185,11 +7196,8 @@ fn layout_cell_blocks(
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
-    let mut stack = |mut lb: LayoutBlock, out: &mut Vec<LayoutBlock>| {
-        let mut o = lb.origin();
-        o.y = y;
-        lb.set_origin(o);
-        y += lb.size().height;
+    let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
+        lb.stack_at(&mut y, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -7211,23 +7219,27 @@ fn layout_cell_blocks(
             tl.cache,
         );
         paragraph_decor::stamp_paragraph_decor(&mut pb, &p);
-        LayoutBlock::Paragraph(pb)
+        (
+            LayoutBlock::Paragraph(pb),
+            paragraph_spacing_px(&p, tl.scale),
+        )
     };
     for b in blocks {
         match b {
             engine::Block::Paragraph(p) => {
-                let lb = cell_paragraph(tl, p, layer);
-                stack(lb, &mut out);
+                let (lb, spacing) = cell_paragraph(tl, p, layer);
+                stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let lb = cell_paragraph(tl, p, None);
-                    stack(lb, &mut out);
+                    let (lb, spacing) = cell_paragraph(tl, p, None);
+                    stack(lb, spacing, &mut out);
                 }
             }
             engine::Block::Table(t) => stack(
                 LayoutBlock::Table(layout_table_box_at(tl, t, content_width_px, depth)),
+                (0.0, 0.0),
                 &mut out,
             ),
         }
@@ -13593,9 +13605,7 @@ impl Engine {
                                 &mut cache,
                             )
                         };
-                        let mut before_px =
-                            twips_to_layout_px(para.props.spacing.before_twips, scale);
-                        let after_px = twips_to_layout_px(para.props.spacing.after_twips, scale);
+                        let (mut before_px, after_px) = paragraph_spacing_px(para, scale);
                         let mut para_box = para_box;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
@@ -35544,6 +35554,11 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issue #623 — paragraph spacing inside table cells: one stacking rule,
+/// read from the layered cell paragraph.
+#[cfg(test)]
+mod cell_spacing_tests;
 
 /// Issue #607 — a nested table stays inside its host cell at every level.
 #[cfg(test)]
