@@ -4099,9 +4099,12 @@ mod tests {
         });
         assert!(para.lines.len() > 2, "{} lines", para.lines.len());
         for line in &para.lines {
+            /* Issue #702 — a wrapped line's trailing space hangs past the
+            margin (it is in `width`); the INK must fit the column. */
+            let (_, hanging) = trailing_white_space(line, &text);
             assert!(
-                line.width <= max_width,
-                "a {} px line in a {max_width} px column",
+                line.width - hanging <= max_width,
+                "a {} px line ({hanging} px of it hanging white space) in a {max_width} px column",
                 line.width
             );
             for run in &line.runs {
