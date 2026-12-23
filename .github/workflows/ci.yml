@@ -74,7 +74,8 @@ jobs:
           # gate going dark).
           for t in fuzz_native_surface_drives_engine_end_to_end \
                    open_document_bridge_defaults_page_size_letter_reaches_the_parser \
-                   open_document_bridge_widow_control_false_reproduces_pinned_pre_95_fingerprints; do
+                   open_document_bridge_widow_control_false_reproduces_pinned_pre_95_fingerprints \
+                   fuzz_native_replay_rebuilds_the_same_undo_steps; do
             if ! grep -q "tests::$t ... ok" fuzz-native-test.log; then
               echo "::error::feature-gated test $t did not run / pass"
               exit 1

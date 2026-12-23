@@ -4772,31 +4772,98 @@ impl Paragraph {
         snap_offset(&self.text, offset)
     }
 
-    /// Issue #579 — append the text of `[lo, hi)` (char-boundary byte
-    /// offsets) to `out`, leaving out the U+FFFC sentinel of every picture
-    /// anchored inside the range. Other inline objects' sentinels stay.
-    pub fn push_text_without_pictures(&self, lo: usize, hi: usize, out: &mut String) {
-        const SENTINEL: char = '\u{FFFC}';
-        let hi = hi.min(self.text.len());
-        let mut pictures: Vec<usize> = self
-            .inline_objects
-            .iter()
-            .filter(|o| matches!(o.kind, InlineKind::Image { .. }))
-            .map(|o| o.at as usize)
-            .filter(|&at| {
-                at >= lo && at < hi && self.text.get(at..).is_some_and(|t| t.starts_with(SENTINEL))
-            })
-            .collect();
-        pictures.sort_unstable();
-        let mut from = lo.min(hi);
-        for at in pictures {
-            if at < from {
+    /// Issue #730 — the bytes `[lo, hi)` of the text as a reader sees them:
+    /// a run set in a symbol font (Symbol, Wingdings, …) shows the Unicode
+    /// character each of its codes stands for (`U+F0B7` in Symbol reads
+    /// `•`, [`run_content::displayed_run_text`] — the ONE table), every
+    /// other byte as stored. The stored text is untouched; this is what the
+    /// a11y mirror and the clipboard's plain text carry. Borrowed when no
+    /// span in the range is a symbol font. `lo` / `hi` must be char
+    /// boundaries ([`Self::snap_offset`]).
+    pub fn displayed_slice(&self, lo: usize, hi: usize) -> std::borrow::Cow<'_, str> {
+        let Some(plain) = self.text.get(lo..hi) else {
+            return std::borrow::Cow::Borrowed("");
+        };
+        let mut shown: Option<String> = None;
+        let mut done = lo;
+        for run in &self.spans {
+            let (s, e) = ((run.start as usize).max(lo), (run.end as usize).min(hi));
+            if s < done || s >= e {
                 continue;
             }
-            out.push_str(&self.text[from..at]);
-            from = (at + SENTINEL.len_utf8()).min(hi);
+            let Some(seg) = self.text.get(s..e) else {
+                continue;
+            };
+            if let std::borrow::Cow::Owned(mapped) =
+                run_content::displayed_run_text(Some(&run.style), seg)
+            {
+                let buf = shown.get_or_insert_with(|| String::with_capacity(hi - lo));
+                buf.push_str(&self.text[done..s]);
+                buf.push_str(&mapped);
+                done = e;
+            }
         }
-        out.push_str(&self.text[from..hi]);
+        match shown {
+            Some(mut buf) => {
+                buf.push_str(&self.text[done..hi]);
+                std::borrow::Cow::Owned(buf)
+            }
+            None => std::borrow::Cow::Borrowed(plain),
+        }
+    }
+
+    /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
+    /// in the range read as its Unicode character too (a clipboard's plain
+    /// text). Issue #579 — a picture's U+FFFC sentinel is left out unless
+    /// `keep_pictures` (the other objects' sentinels stay as stored). ONE
+    /// pass: both edits move bytes, so they cannot be applied one after
+    /// the other over stored offsets.
+    pub fn displayed_slice_with_symbols(
+        &self,
+        lo: usize,
+        hi: usize,
+        keep_pictures: bool,
+    ) -> std::borrow::Cow<'_, str> {
+        const SENTINEL: char = '\u{FFFC}';
+        let mut edits: Vec<(usize, Option<char>)> = self
+            .inline_objects
+            .iter()
+            .filter_map(|o| {
+                let at = snap_offset(&self.text, o.at) as usize;
+                match &o.kind {
+                    InlineKind::Symbol { font, char } => {
+                        Some((at, Some(run_content::symbol_char(font, char))))
+                    }
+                    InlineKind::Image { .. } if !keep_pictures => Some((at, None)),
+                    _ => None,
+                }
+            })
+            .filter(|(at, _)| {
+                (lo..hi.min(self.text.len())).contains(at)
+                    && self
+                        .text
+                        .get(*at..)
+                        .is_some_and(|t| t.starts_with(SENTINEL))
+            })
+            .collect();
+        if edits.is_empty() {
+            return self.displayed_slice(lo, hi);
+        }
+        edits.sort_by_key(|(at, _)| *at);
+        let mut out = String::with_capacity(hi.saturating_sub(lo));
+        let mut cursor = lo;
+        for (at, replacement) in edits {
+            if at < cursor {
+                continue;
+            }
+            out.push_str(&self.displayed_slice(cursor, at));
+            out.extend(replacement);
+            cursor = at + SENTINEL.len_utf8();
+        }
+        if cursor < hi {
+            out.push_str(&self.displayed_slice(cursor, hi));
+        }
+        std::borrow::Cow::Owned(out)
     }
 
     /// Byte range `[start, end)` of the word holding caret position
@@ -12911,7 +12978,7 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
     for obj in &p.inline_objects {
         let at = snap_offset(&p.text, obj.at) as usize;
         if at > cursor {
-            out.push_str(&p.text[cursor..at]);
+            out.push_str(&p.displayed_slice(cursor, at));
         }
         match &obj.kind {
             InlineKind::Image { .. } => out.push_str("[image]"),
@@ -12944,7 +13011,7 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
         cursor = cursor.max(snap_offset(&p.text, (at as u32).saturating_add(3)) as usize);
     }
     if cursor < p.text.len() {
-        out.push_str(&p.text[cursor..]);
+        out.push_str(&p.displayed_slice(cursor, p.text.len()));
     }
 }
 
@@ -14714,6 +14781,13 @@ fn delete_block_in_vec(blocks: &mut Vec<Block>, steps: &[PathStep]) -> Option<()
 
 /// Bounded undo/redo snapshot stack. Pushing a new snapshot truncates the
 /// redo branch (standard editor semantics).
+///
+/// Issue #774 — one entry is one undo STEP, not one command: a typing (or
+/// deleting) burst collects into the step its first keystroke pushed. The
+/// engine decides what continues a burst (`engine-wasm` `apply`) and asks
+/// for it with [`UndoStack::coalesce_next_push`]; the stack only amends
+/// the current step in place, so `cap` bounds steps, and a burst can never
+/// push older edits out of the history one character at a time.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UndoStack {
     /// Each element is a complete document snapshot. `im::Vector` clones in O(1)
@@ -14742,6 +14816,12 @@ pub struct UndoStack {
     /// rebuilt stack gets fresh ids.
     #[serde(skip)]
     step_ids: Vec<u64>,
+    /// Issue #774 — the next [`UndoStack::push`] amends the current step
+    /// instead of adding one ([`UndoStack::coalesce_next_push`]). Armed
+    /// for exactly one command: that push or [`UndoStack::end_coalesce`]
+    /// disarms it. Transient, never persisted.
+    #[serde(skip)]
+    coalesce: bool,
 }
 
 /// Epic #555 row 35 — a process-wide fresh [`UndoStack`] step id.
@@ -14759,6 +14839,7 @@ impl UndoStack {
             cap,
             revision: 0,
             step_ids: vec![next_undo_step_id()],
+            coalesce: false,
         }
     }
 
@@ -14791,6 +14872,21 @@ impl UndoStack {
         self.revision += 1;
     }
 
+    /// Issue #774 — make the next [`Self::push`] (within the same
+    /// command) amend the current step instead of adding a new one: the
+    /// keystroke continues the burst that step is. The stack's bottom
+    /// entry is the state before any step, so it is never amended (a
+    /// push at the bottom stays a push).
+    pub fn coalesce_next_push(&mut self) {
+        self.coalesce = true;
+    }
+
+    /// Issue #774 — disarm [`Self::coalesce_next_push`] when the command
+    /// that armed it did not push (refused, or a no-op).
+    pub fn end_coalesce(&mut self) {
+        self.coalesce = false;
+    }
+
     /// Issues #690 / #672 — the ONE commit for a mutation that may
     /// change nothing: `Some(doc)` is pushed like [`Self::push`] (one undo
     /// step, the redo branch dropped); `None` — the command left the
@@ -14811,6 +14907,16 @@ impl UndoStack {
         /* Issue #250 — test builds: no committed mutation may leave a
         paragraph's source markup out of step with its text. */
         text_remap::debug_assert_tree_in_step(&doc);
+        /* Issue #774 — a continued burst amends its step: the id (and the
+        engine's caret-before keyed on it) stays, the redo branch goes. */
+        if std::mem::take(&mut self.coalesce) && self.cursor > 0 {
+            self.snapshots.truncate(self.cursor + 1);
+            self.step_ids
+                .resize_with(self.snapshots.len(), next_undo_step_id);
+            self.snapshots[self.cursor] = doc;
+            self.revision += 1;
+            return;
+        }
         /* Truncate any redo branch. */
         if self.cursor + 1 < self.snapshots.len() {
             self.snapshots.truncate(self.cursor + 1);
@@ -14872,10 +14978,32 @@ impl UndoStack {
     /// even when a long redo branch would otherwise push it out; entries
     /// older than the window are the ones recovery forgets.
     pub fn history_window(&self, max_entries: usize) -> (Vec<DocumentTree>, usize) {
-        let max_entries = max_entries.max(1);
-        let len = self.snapshots.len();
-        let lo = len.saturating_sub(max_entries).min(self.cursor);
+        let lo = self.window_start(max_entries);
         (self.snapshots[lo..].to_vec(), self.cursor - lo)
+    }
+
+    /// Issue #774 — the step ids of [`Self::history_window`]'s entries
+    /// (same length, same order), so a caller can persist side data keyed
+    /// on them beside the window. `None` only for a stack deserialized
+    /// without ids.
+    pub fn history_window_steps(&self, max_entries: usize) -> Vec<Option<u64>> {
+        let lo = self.window_start(max_entries);
+        (lo..self.snapshots.len())
+            .map(|i| self.step_ids.get(i).copied())
+            .collect()
+    }
+
+    /// Issue #774 — the id of the step at `index` (oldest first), for
+    /// re-keying persisted side data onto a stack [`Self::from_history`]
+    /// rebuilt with fresh ids.
+    pub fn step_at(&self, index: usize) -> Option<u64> {
+        self.step_ids.get(index).copied()
+    }
+
+    /// The first entry [`Self::history_window`] keeps.
+    fn window_start(&self, max_entries: usize) -> usize {
+        let len = self.snapshots.len();
+        len.saturating_sub(max_entries.max(1)).min(self.cursor)
     }
 
     /// Issue #687 — the index, in a persisted window of `len` entries
@@ -14912,6 +15040,7 @@ impl UndoStack {
             cap,
             revision: 0,
             step_ids,
+            coalesce: false,
         }
     }
 }
@@ -19664,6 +19793,52 @@ mod undo_history_tests {
             s.current_step(),
             "ids are process-unique"
         );
+    }
+
+    /// Issue #774 — an armed push amends the current step: same id, same
+    /// depth, the redo branch dropped, the revision bumped; the cap counts
+    /// steps; the bottom entry is never amended; disarming without a push
+    /// leaves the next push a plain one.
+    #[test]
+    fn a_coalesced_push_amends_the_current_step() {
+        let mut s = stack_with(1, 3); /* "0" "1" */
+        let one = s.current_step().unwrap();
+        let rev = s.revision();
+        s.coalesce_next_push();
+        s.push(DocumentTree::from_text("1b"));
+        assert_eq!(s.current_step(), Some(one), "the burst keeps its step");
+        assert_eq!(s.depth(), 2);
+        assert_eq!(text(s.current()), "1b");
+        assert_eq!(s.revision(), rev + 1);
+        assert!(s.undo());
+        assert_eq!(text(s.current()), "0", "one undo takes the whole burst");
+        assert!(s.redo());
+        assert_eq!(text(s.current()), "1b");
+        /* Armed for one push only. */
+        s.coalesce_next_push();
+        s.push(DocumentTree::from_text("1c"));
+        s.push(DocumentTree::from_text("2"));
+        assert_eq!(s.depth(), 3);
+        assert_ne!(s.current_step(), Some(one));
+        /* Disarmed by `end_coalesce`. */
+        s.coalesce_next_push();
+        s.end_coalesce();
+        s.push(DocumentTree::from_text("3")); /* cap 3: "0" falls out */
+        assert_eq!(s.depth(), 3);
+        assert_eq!(text(s.current()), "3");
+        /* Never the bottom entry. */
+        let mut b = UndoStack::new(DocumentTree::from_text("base"), 3);
+        b.coalesce_next_push();
+        b.push(DocumentTree::from_text("x"));
+        assert_eq!(b.depth(), 2, "the base state stays undoable-to");
+        assert!(b.undo());
+        assert_eq!(text(b.current()), "base");
+        /* A window's step ids are aligned with its entries. */
+        let (win, _) = s.history_window(2);
+        let ids = s.history_window_steps(2);
+        assert_eq!(win.len(), ids.len());
+        assert_eq!(ids.last().copied().flatten(), s.current_step());
+        assert_eq!(s.step_at(s.depth() as usize - 1), s.current_step());
     }
 
     #[test]

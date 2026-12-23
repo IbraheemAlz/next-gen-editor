@@ -224,6 +224,38 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   the Arabic default family. The line-fit probe (`layout::measure_text`)
   shares `shape_stretch` with `build_line` (#701), so it resolves with the
   span's weight / slant too — a real bold face has its own advances.
+- **Symbol-font code pages have ONE table (issue #730).** Word draws its
+  default bullet as `lvlText` U+F0B7 in `Symbol`, a tick as U+F0FC in
+  `Wingdings`: a private-use code (`U+F000 + code`) or a bare byte that means
+  something only through the symbol face's code page, and the editor ships no
+  such face. `text_pipeline::symbol_fonts` (`SymbolFont`: Symbol, Wingdings,
+  Wingdings 2, Wingdings 3; recognised through `family_key`) is the ONLY
+  place that says which Unicode character a code stands for — Adobe's
+  Symbol table and Unicode L2/12-368 (WG2 N4384) for the Wingdings pages,
+  plus `WINGDINGS_BULLETS`, the ten bullets Word's gallery offers as the
+  older, widely drawn character instead of the astral / recent one Unicode
+  encoded them as (an entry equal to the table is dead: a test pins it).
+  Never add a second table or a per-font special case. It is applied where a
+  glyph is RESOLVED or text is READ, and never to the stored text (the
+  `.docx` round trip stays byte-identical): the marker resolvers stamp
+  `Paragraph::resolved_marker` already mapped (`engine::numbering::
+  marker_in_font`, both `render_marker`s, from the level's
+  `LvlDef::marker_font` = `<w:lvl><w:rPr><w:rFonts>`; the regenerated
+  `numbering.xml` writes it back), `<w:sym>` goes through
+  `engine::run_content::symbol_char`, layout shapes a run in a symbol font
+  NO loaded face answers to (`Resolved::matched` is `None`) one code at a
+  time as a `shape_symbol` piece of its own (`unloaded_symbol_font` /
+  `symbol_piece`, in `build_line` AND the `measure_text` probe — keep them in
+  step; the stored bytes stay the run's `source_range`, so carets and hit
+  tests address the text), the a11y mirror / clipboard plain text read
+  through `Paragraph::displayed_slice` /
+  `run_content::displayed_run_text`, and PDF text extraction reads
+  `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
+  symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
+  exact text, issue #764). A mapped character no loaded face draws
+  paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
+  markers), never nothing — the shipped faces draw • ▪ ● ■ □ but no Dingbats
+  (#763). A symbol face that IS loaded shapes the text as stored.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's

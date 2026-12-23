@@ -522,6 +522,25 @@
         "document_xml_drift_bytes": 141
       }
     },
+    "symbol_bullets.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 5,
+      "asserts": {
+        "paragraph_count": 7,
+        "paragraph_texts": [
+          "Symbol bullet item",
+          "Courier New o item",
+          "Wingdings square item",
+          "Wingdings check item",
+          "Wingdings arrowhead item",
+          " after the symbol run",
+          "￼ after the sym"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "table_2x2_opaque.docx": {
       "generator": "handcrafted",
       "phase_introduced": 5,
