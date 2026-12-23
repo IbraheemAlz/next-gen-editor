@@ -566,6 +566,23 @@ pub enum Event {
         at: LogicalPos,
         text: String,
         target_range: Option<LogicalRange>,
+        /// Issue #571 (clean-room cursor memo §10) — the selection this
+        /// composition REPLACES: composing over a selection inside one
+        /// paragraph anchors at its start (`at`) and the preview no longer
+        /// shows the selected text (review mode strikes it, as the commit
+        /// will). The engine's selection itself is unchanged until the
+        /// commit, so an empty or cancelled commit restores it. `None` for
+        /// a composition at a collapsed caret.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        replaces: Option<LogicalRange>,
+        /// Issue #571 — while `replaces` is set, the caret rect (device px,
+        /// the `SelectionChanged.caret` contract) at the composition anchor,
+        /// where the preview starts; the shell draws its caret there and
+        /// hides the selection highlight until the next `SelectionChanged`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        caret: Option<Rect>,
     },
 
     /* Editing feedback */

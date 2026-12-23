@@ -51,6 +51,10 @@ const MAX_EXPAND_BUILDS: u32 = MAX_EXPAND_ROUNDS + 2;
 /// target-less fallback of [`Engine::lazy_nav_expand_until`] does.
 const MAX_BAND_TARGET_PT: f32 = 1.0e30;
 
+/// Where a `PageDown` / `PageUp` lands: the caret, the column it carries
+/// (`SelectionState::ideal_x`) and the line it is drawn on.
+type PageStep = (BridgeLogicalPos, Option<f32>, LineHint);
+
 /// What one expansion round lays out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum NavBuild {
@@ -419,7 +423,12 @@ impl Engine {
         &mut self,
         sel: &SelectionState,
         down: bool,
-    ) -> Result<(BridgeLogicalPos, Option<f32>, LineHint), Box<Event>> {
+    ) -> Result<PageStep, Box<Event>> {
+        /* Issue #569 — in a header / footer they walk the part's page
+        instances instead (clean-room cursor memo §5). */
+        if let Some(step) = self.band_page_step(sel, down)? {
+            return Ok(step);
+        }
         let scale = self.scale().max(f32::MIN_POSITIVE);
         let gap = render::scene::PAGE_GAP_PT * scale;
         let caret = &sel.caret;
@@ -496,6 +505,136 @@ impl Engine {
             }
             None => (caret.clone(), Some(ideal), hint),
         })
+    }
+
+    /// Issue #569 (clean-room cursor memo §5: "In header editing they walk
+    /// the part instances page by page") — `PageDown` / `PageUp` while a
+    /// header or footer is edited. The story's geometry is ONE page's band
+    /// (`story_geometry`), so the viewport step never found a line and the
+    /// caret stayed. The story re-anchors on the nearest page below / above
+    /// that shows the SAME part (its next / previous instance — a page
+    /// showing another part, a different first page or the other parity of
+    /// an even / odd pair, is passed over), as the band click re-anchors,
+    /// without its entry caret: the caret keeps its line of the part, and
+    /// the sticky x (kept, like every vertical move) picks the stop on that
+    /// line of the new instance — a page field may lay it out differently
+    /// there. With no further instance the caret stays. `PageDown` grows
+    /// the lazy band page by page until the next instance is laid (or the
+    /// document ends). `None` outside a header / footer: notes and text
+    /// boxes keep the viewport step.
+    fn band_page_step(
+        &mut self,
+        sel: &SelectionState,
+        down: bool,
+    ) -> Result<Option<PageStep>, Box<Event>> {
+        let (rid, from, is_header) = match &self.active_story {
+            StoryTarget::Header { rid, page, .. } => (rid.clone(), *page, true),
+            StoryTarget::Footer { rid, page, .. } => (rid.clone(), *page, false),
+            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
+                return Ok(None);
+            }
+        };
+        let caret = &sel.caret;
+        let hint = self.caret_line_hint;
+        /* The caret's line (index into the band's lines) and the column. */
+        let (line_idx, ideal) = {
+            let geom = self.document_geometry()?;
+            match caret_line(&geom, caret, hint) {
+                Some(cur) => (
+                    geom.iter().position(|l| core::ptr::eq(l, cur)),
+                    sel.ideal_x
+                        .unwrap_or_else(|| slot_x_for_byte(cur, caret.offset)),
+                ),
+                None => (None, sel.ideal_x.unwrap_or(0.0)),
+            }
+        };
+        let Some(target) = self.page_showing_part(from, &rid, is_header, down)? else {
+            return Ok(Some((caret.clone(), Some(ideal), hint)));
+        };
+        let section_block = self.page_section_block(target);
+        let role = self.page_hf_role(target);
+        match &mut self.active_story {
+            StoryTarget::Header {
+                page,
+                section_block: block,
+                role: slot,
+                ..
+            }
+            | StoryTarget::Footer {
+                page,
+                section_block: block,
+                role: slot,
+                ..
+            } => {
+                *page = target;
+                *block = section_block;
+                *slot = role;
+            }
+            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {}
+        }
+        /* The anchor page is a layout input (the #43 reshape leaves the
+        edited band as source text): repaint at the new instance. */
+        self.maybe_repaint_result()?;
+        let geom = self.document_geometry()?;
+        let line = line_idx
+            .and_then(|i| geom.get(i))
+            .filter(|l| l.path == caret.path)
+            .or_else(|| caret_line(&geom, caret, hint));
+        Ok(Some(match line {
+            Some(line) => {
+                let offset =
+                    nearest_slot_by_x(&line.slots, ideal).map_or(line.start_byte, |s| s.byte);
+                (
+                    BridgeLogicalPos {
+                        path: line.path.clone(),
+                        offset,
+                    },
+                    Some(ideal),
+                    LineHint::for_line(line, offset),
+                )
+            }
+            None => (caret.clone(), Some(ideal), hint),
+        }))
+    }
+
+    /// Issue #569 — the nearest page after (`down`) / before `from` whose
+    /// header (`is_header`) / footer band was laid from part `rid`, growing
+    /// the lazy band one page at a time on the way down. `None` past the
+    /// document's first / last page.
+    fn page_showing_part(
+        &mut self,
+        from: u32,
+        rid: &str,
+        is_header: bool,
+        down: bool,
+    ) -> Result<Option<u32>, Box<Event>> {
+        let mut k = from;
+        loop {
+            let next = if down {
+                k.checked_add(1)
+            } else {
+                k.checked_sub(1)
+            };
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            k = next;
+            if down {
+                self.lazy_nav_reach_page(k)?;
+            }
+            let snap = self.layout_snapshot.borrow();
+            let Some(page) = snap.as_ref().and_then(|s| s.pages.get(k as usize)) else {
+                return Ok(None);
+            };
+            let band = if is_header {
+                &page.header
+            } else {
+                &page.footer
+            };
+            if band.as_ref().and_then(|b| b.source_rid.as_deref()) == Some(rid) {
+                return Ok(Some(k));
+            }
+        }
     }
 }
 
