@@ -1156,6 +1156,7 @@ fn build_marker(
                 baseline_shift_px: 0.0,
             },
             metrics_font: None,
+            reads_as: None,
         },
         width,
         text: text.to_string(),
@@ -2582,8 +2583,9 @@ fn build_line(
                 that is not loaded: the Unicode character it stands for,
                 from the face covering it (else the visible stand-in),
                 exactly as a `<w:sym>`. */
+                let reads_as = mapped.to_string();
                 let (sym_id, sym_face, sym_text) =
-                    symbol_face(cfg.fonts, &mapped.to_string(), (font_id, face));
+                    symbol_face(cfg.fonts, &reads_as, (font_id, face));
                 runs.push(shape_symbol(
                     sym_face,
                     sym_id.clone(),
@@ -2594,6 +2596,7 @@ fn build_line(
                     synth.faux_bold,
                     synth.faux_italic,
                     piece_range,
+                    mapped,
                 ));
                 continue;
             }
@@ -2628,6 +2631,9 @@ fn build_line(
                     synth.faux_bold,
                     synth.faux_italic,
                     piece_range,
+                    text.chars()
+                        .next()
+                        .unwrap_or(engine::run_content::UNKNOWN_SYMBOL),
                 ));
                 continue;
             }
@@ -2667,6 +2673,7 @@ fn build_line(
                         baseline_shift_px: sf.baseline_shift_px,
                     },
                     metrics_font: metrics_font.clone(),
+                    reads_as: None,
                 });
                 continue;
             }
@@ -2783,6 +2790,7 @@ fn build_line(
                     baseline_shift_px: sf.baseline_shift_px,
                 },
                 metrics_font: metrics_font.clone(),
+                reads_as: None,
             });
         }
     }
@@ -2885,6 +2893,7 @@ fn shape_note_marker(
             baseline_shift_px: sf.baseline_shift_px + raise,
         },
         metrics_font: None,
+        reads_as: None,
     }
 }
 
@@ -2892,7 +2901,9 @@ fn shape_note_marker(
 /// [`VisualRun`] standing in for its U+FFFC anchor, at the run's own size
 /// and baseline. Like a note marker: every glyph maps to cluster 0, the
 /// first is the caret stop and the rest are `synthetic`; an empty shape
-/// yields one zero-advance carrier glyph.
+/// yields one zero-advance carrier glyph. `reads_as` is the character the
+/// symbol stands for (the stand-in a face may draw in its place is not it):
+/// [`VisualRun::reads_as`], what PDF text extraction returns.
 #[allow(clippy::too_many_arguments)]
 fn shape_symbol(
     face: &text_pipeline::LoadedFont,
@@ -2904,6 +2915,7 @@ fn shape_symbol(
     faux_bold: bool,
     faux_italic: bool,
     source_range: std::ops::Range<u32>,
+    reads_as: char,
 ) -> VisualRun {
     let shaped = shape_text(face, text, ShapingDirection::Ltr, sf.px_size);
     let mut glyphs: Vec<PositionedGlyph> = shaped
@@ -2959,6 +2971,7 @@ fn shape_symbol(
             baseline_shift_px: sf.baseline_shift_px,
         },
         metrics_font: None,
+        reads_as: Some(reads_as),
     }
 }
 
@@ -3678,6 +3691,7 @@ mod tests {
             source_range: 0..text.len() as u32,
             attrs: test_attrs(),
             metrics_font: None,
+            reads_as: None,
         }];
         LineBox {
             origin: Point::default(),

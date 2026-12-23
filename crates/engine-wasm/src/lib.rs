@@ -23859,6 +23859,7 @@ mod tests {
             source_range: 0..2,
             attrs,
             metrics_font: None,
+            reads_as: None,
         };
         let line = LineBox {
             origin: Point { x: 0.0, y: 0.0 },

@@ -206,3 +206,43 @@ fn editing_next_to_a_symbol_run_keeps_the_code_whole() {
     let (pages, _, _, _) = engine.build_pages(1.0, false, None).expect("layout");
     assert_eq!(paragraph_boxes(&pages).len(), 7);
 }
+
+/// Issue #764 — PDF text extraction: the glyph a Symbol run draws is the
+/// bullet and extracts as `•` (never the stored U+F0B7), a Wingdings
+/// `<w:sym>` extracts as `▪` (never the U+FFFC anchor), and the list
+/// markers extract as what they read as — through the glyphs' `/ToUnicode`
+/// and, where a glyph is shared or a stand-in, an `/ActualText`.
+#[test]
+fn pdf_text_extraction_reads_the_mapped_characters() {
+    let engine = engine();
+    for profile in [format_pdf::PdfProfile::Plain, format_pdf::PdfProfile::A2u] {
+        let Event::PdfExported { bytes, .. } = engine.do_export_pdf(profile) else {
+            panic!("ExportPdf must succeed for {profile:?}");
+        };
+        let pages = format_pdf::test_support::extracted_text(&bytes);
+        let text = pages.concat();
+        assert!(
+            text.contains("\u{2022} after the symbol run"),
+            "{profile:?}: the Symbol run extracts as the bullet: {text:?}"
+        );
+        assert!(
+            text.contains("\u{25AA} after the sym"),
+            "{profile:?}: the Wingdings <w:sym> extracts as the square: {text:?}"
+        );
+        for stored in ['\u{F0B7}', '\u{F0A7}', '\u{FFFC}'] {
+            assert!(
+                !text.contains(stored),
+                "{profile:?}: the stored code {stored:?} leaks into the text layer: {text:?}"
+            );
+        }
+        /* The list markers: the Symbol bullet reads as the bullet, the
+        Wingdings check mark (drawn as the stand-in square — no face has
+        it) still extracts as the check mark. */
+        assert!(text.contains("\u{2022}"), "{profile:?}: {text:?}");
+        assert!(
+            text.contains('\u{2714}'),
+            "{profile:?}: the stand-in square extracts as the check mark: {text:?}"
+        );
+        assert!(text.contains("Symbol bullet item"), "{profile:?}: {text:?}");
+    }
+}

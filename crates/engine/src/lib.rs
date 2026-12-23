@@ -4747,33 +4747,6 @@ impl Paragraph {
         std::borrow::Cow::Owned(out)
     }
 
-    /// Issue #579 — append the text of `[lo, hi)` (char-boundary byte
-    /// offsets) to `out`, leaving out the U+FFFC sentinel of every picture
-    /// anchored inside the range. Other inline objects' sentinels stay.
-    pub fn push_text_without_pictures(&self, lo: usize, hi: usize, out: &mut String) {
-        const SENTINEL: char = '\u{FFFC}';
-        let hi = hi.min(self.text.len());
-        let mut pictures: Vec<usize> = self
-            .inline_objects
-            .iter()
-            .filter(|o| matches!(o.kind, InlineKind::Image { .. }))
-            .map(|o| o.at as usize)
-            .filter(|&at| {
-                at >= lo && at < hi && self.text.get(at..).is_some_and(|t| t.starts_with(SENTINEL))
-            })
-            .collect();
-        pictures.sort_unstable();
-        let mut from = lo.min(hi);
-        for at in pictures {
-            if at < from {
-                continue;
-            }
-            out.push_str(&self.text[from..at]);
-            from = (at + SENTINEL.len_utf8()).min(hi);
-        }
-        out.push_str(&self.text[from..hi]);
-    }
-
     /// Byte range `[start, end)` of the word holding caret position
     /// `offset` — issue #598, the ONE word model ([`words`]): a text,
     /// punctuation or object unit plus the separators after it, so a
