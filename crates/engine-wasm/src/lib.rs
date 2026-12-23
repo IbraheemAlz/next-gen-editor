@@ -10216,12 +10216,65 @@ impl Engine {
         }
     }
 
+    /// Issue #664 — the ONE resolution of the Tab key
+    /// ([`Command::TabKey`]), against the engine's own selection (the
+    /// shell's mirror lags the queue): a caret in a table cell moves to
+    /// the next / previous cell, a caret in a list item changes the level
+    /// of every list paragraph the selection covers, any other Tab inserts
+    /// a tab character at the caret. Shift+Tab outside cells and lists —
+    /// and any Tab with no selection — stays a `TabKey`, which
+    /// `apply_command` answers as a no-op. Every other command is returned
+    /// unchanged.
+    fn resolve_tab_key(&self, cmd: Command) -> Command {
+        let Command::TabKey { shift } = cmd else {
+            return cmd;
+        };
+        let Some(sel) = self.selection.as_ref() else {
+            return cmd;
+        };
+        if sel
+            .caret
+            .path
+            .steps
+            .iter()
+            .any(|s| matches!(s, BridgePathStep::Cell { .. }))
+        {
+            return Command::MoveCaret {
+                direction: if shift {
+                    MoveDirection::PrevCell
+                } else {
+                    MoveDirection::NextCell
+                },
+                extend: false,
+            };
+        }
+        if self.list_ilvl_for_caret(&sel.caret.path).is_some() {
+            let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            return Command::ChangeListLevel {
+                range: BridgeLogicalRange { start, end },
+                delta: if shift { -1 } else { 1 },
+            };
+        }
+        if shift {
+            return cmd;
+        }
+        Command::InsertText {
+            at: None,
+            text: "\t".into(),
+        }
+    }
+
     /// The production dispatcher: [`Engine::apply_command`] plus the
     /// issue-#194 mutation signal. The document changed iff the undo
     /// stack's revision moved (every document edit goes through
     /// `push` / `undo` / `redo` / `replace_current`) or a new stack was
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
+        /* Issue #664 — the Tab key becomes the command it means HERE,
+        against the live selection, before anything reads its metadata:
+        the gates, the line-hint reset, the caret reveal and the error
+        attribution all see the resolved command. */
+        let cmd = self.resolve_tab_key(cmd);
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
@@ -10397,6 +10450,12 @@ impl Engine {
         if let Err(refused) = border_guard::check_command(&cmd) {
             return *refused;
         }
+        /* Issue #664 — a Tab key `apply` could not resolve (Shift+Tab in
+        body text) does nothing: answered before the gates, so no
+        protection mode refuses a key that changes nothing. */
+        if matches!(cmd, Command::TabKey { .. }) {
+            return self.selection_changed();
+        }
         if let Some(rejected) = self.story_gate(&cmd) {
             return rejected;
         }
@@ -10408,6 +10467,8 @@ impl Engine {
         }
         match cmd {
             Command::Ping => Event::Pong,
+            /* Issue #664 — answered above, before the gates. */
+            Command::TabKey { .. } => self.selection_changed(),
 
             Command::LoadFont { id, bytes } => match LoadedFont::parse(id.clone(), bytes) {
                 Ok(font) => {
@@ -11892,13 +11953,22 @@ impl Engine {
         detached: Option<&[u8]>,
     ) -> RestoreReport {
         let named_package = s.source_package.is_some() || s.package_hash.is_some();
+        /* Issue #687 (items 4-5) — the entry the rebuilt stack installs as
+        CURRENT, asked of the stack's own rule (`UndoStack::
+        history_current`: the cursor clamped to the window, past the
+        entries the cap drops). The package rehydrates against it and the
+        repairs are counted on it; a raw `doc_history[undo_cursor]` lost
+        the package of a snapshot whose cursor ran past its window, and
+        counted the repairs of an entry the cap then dropped. */
+        let current =
+            UndoStack::history_current(s.doc_history.len(), s.undo_cursor as usize, UNDO_CAP);
         /* Issue #134 — re-attach the once-persisted source package to every
         history entry (see `EngineSnapshotV1::source_package`). */
         /* Media entries were persisted by reference to the current
         entry's `media`; an unresolvable reference drops the package (the
         session then saves through the minimal-package writer). */
         let inline = s.source_package.take().and_then(|p| {
-            let media = &s.doc_history.get(s.undo_cursor as usize)?.media;
+            let media = &s.doc_history.get(current?)?.media;
             p.rehydrated_from(media).map(Arc::new)
         });
         /* Issue #212 — a detached snapshot names its package by key; the
@@ -11909,23 +11979,20 @@ impl Engine {
             (None, None) => None,
         };
         let package_lost = named_package && package.is_none();
-        /* Issue #283 — snapshot bytes may come from anywhere: hold every
-        revision range to the in-paragraph / char-boundary invariant. */
-        for d in &mut s.doc_history {
-            d.repair_revision_ranges();
-        }
-        /* Issue #503 - the same for sizes and points: a font size, margin,
-        indent, spacing, tab stop or gutter outside Word's limits (the
-        bounds every command / reader door already enforces) is clamped
-        before layout can see it. Every history entry is repaired (an
-        undo must not bring a hostile value back); only the CURRENT
-        document's values are counted, so the user is told what their
-        document lost, not how many undo steps shared it. */
-        let current = (s.undo_cursor as usize).min(s.doc_history.len().saturating_sub(1));
+        /* Snapshot bytes may come from anywhere. Issues #283 / #686 /
+        #687 — every byte offset (style spans, inline objects on their
+        U+FFFC, revisions, hyperlinks, fields, comment anchors) is held to
+        its paragraph, in every story; issue #503 / #679 — every font
+        size, point measure, drawing extent / offset and table measure is
+        clamped into the bounds every command / reader door enforces.
+        Every history entry is repaired (an undo must not bring a hostile
+        value back); only the CURRENT document's repairs are counted, so
+        the user is told what their document lost, not how many undo steps
+        shared it. */
         let mut bounds_repaired = 0u32;
         for (i, d) in s.doc_history.iter_mut().enumerate() {
-            let n = d.repair_bounds();
-            if i == current {
+            let n = d.repair_text_offsets().saturating_add(d.repair_bounds());
+            if Some(i) == current {
                 bounds_repaired = bounds_repaired.saturating_add(n);
             }
         }
@@ -14313,9 +14380,25 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> DocumentTree,
     ) -> DocumentTree {
-        let mut doc = self.undo.current().clone();
+        self.fold_changed_pieces(start, end, |d, s, e| Some(f(d, s, e)))
+            .unwrap_or_else(|| self.undo.current().clone())
+    }
+
+    /// Issues #690 / #672 — [`Self::fold_pieces`] for a command whose
+    /// engine mutation reports "nothing changed" (`None`, the `try_*`
+    /// variants): `None` when no piece changed anything, for
+    /// [`UndoStack::push_if_changed`].
+    fn fold_changed_pieces(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
+    ) -> Option<DocumentTree> {
+        let mut doc: Option<DocumentTree> = None;
         for (s, e) in self.format_pieces(start, end) {
-            doc = f(&doc, s, e);
+            if let Some(next) = f(doc.as_ref().unwrap_or(self.undo.current()), s, e) {
+                doc = Some(next);
+            }
         }
         doc
     }
@@ -16433,9 +16516,9 @@ impl Engine {
     }
 
     /// Issue #42 — the paragraph-under-caret's `<w:numPr><w:ilvl>`, or
-    /// `None` when it is not a list item / not addressable. Drives the
-    /// shell's Tab-key handler so it can dispatch `ChangeListLevel`
-    /// instead of falling back to tab-char insertion.
+    /// `None` when it is not a list item / not addressable. Read back on
+    /// `SelectionChanged.list_ilvl`, and the list test of the Tab key's
+    /// resolution ([`Self::resolve_tab_key`], issue #664).
     fn list_ilvl_for_caret(&self, path: &BridgeBlockPath) -> Option<u8> {
         let engine_path = bridge_path_to_engine(path);
         /* Phase 3 (#39) — `with_selection_doc` re-roots the lookup into
@@ -18847,13 +18930,28 @@ impl Engine {
         caret: BridgeLogicalPos,
         preserve_selection: bool,
     ) -> Event {
+        self.story_mutate_changed(move |d| Some(f(d)), caret, preserve_selection)
+    }
+
+    /// Issues #690 / #672 — [`Self::story_mutate`] for a mutation that
+    /// reports "nothing changed" (`None`): the story's part is left as it
+    /// is and no undo step is pushed ([`UndoStack::push_if_changed`]); the
+    /// reply is the unchanged selection.
+    fn story_mutate_changed(
+        &mut self,
+        f: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
+        caret: BridgeLogicalPos,
+        preserve_selection: bool,
+    ) -> Event {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(bridge::ErrorKind::Internal, "story_mutate outside a story");
         };
         let Some(temp) = self.story_doc() else {
             return self.story_vanished();
         };
-        let mutated = f(&temp);
+        let Some(mutated) = f(&temp) else {
+            return self.selection_changed();
+        };
         let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
         if blocks.is_empty() {
             blocks.push(engine::Block::Paragraph(mutated.new_paragraph()));
@@ -20373,6 +20471,16 @@ impl Engine {
 
     /// `Command::DeleteComment` (Sprint 7 UI Edition).
     fn do_delete_comment(&mut self, id: u32) -> Event {
+        /* Issue #690 — an id that names no comment (already deleted: a
+        double click, a stale sidebar row after an undo) changes nothing:
+        a typed error, no undo step (it used to push an identical
+        document, dropping the redo branch, and announce a deletion). */
+        if !self.undo.current().has_comment(id) {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("DeleteComment: unknown comment id {id}"),
+            );
+        }
         let new_doc = self.undo.current().delete_comment(id);
         self.undo.push(new_doc);
         self.layout_cache.get_mut().clear();
@@ -20387,8 +20495,21 @@ impl Engine {
     /// `Command::ResolveComment` (Sprint 9 — resolved round-trips
     /// through `word/commentsExtended.xml`).
     fn do_resolve_comment(&mut self, id: u32, resolved: bool) -> Event {
-        let new_doc = self.undo.current().set_comment_resolved(id, resolved);
-        self.undo.push(new_doc);
+        /* Issue #690 — an unknown id is a typed error; a comment already
+        in the requested state changes nothing: no undo step, no
+        announcement. */
+        let current = self.undo.current();
+        let Some(def) = current.comment_defs.get(&id) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("ResolveComment: unknown comment id {id}"),
+            );
+        };
+        let new_doc =
+            (def.resolved != resolved).then(|| current.set_comment_resolved(id, resolved));
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.announce(
             AnnouncementPriority::Polite,
             if resolved {
@@ -20711,66 +20832,66 @@ impl Engine {
 
     /// `Command::ToggleList` — Sprint 13 (#12).
     /// - `Off` clears the paragraph's `list_item`.
-    /// - `Bullet` / `Number` run the idempotent numbering synthesis
-    ///   (`DocumentTree::toggle_list_on_range`) so repeated toggles
-    ///   reuse existing AbstractNum / Num templates and never bloat
-    ///   `numbering.xml`.
+    /// - `Bullet` / `Number` bind the range to a list
+    ///   (`DocumentTree::toggle_list_on_range_joining`, issue #689: the
+    ///   adjacent list of the same kind, else a new one over the stock
+    ///   abstract definition).
     fn do_toggle_list(&mut self, range: BridgeLogicalRange, kind: bridge::ListKind) -> Event {
+        let synth = match kind {
+            bridge::ListKind::Off => None,
+            bridge::ListKind::Bullet => Some(engine::numbering::ListSynthesisKind::Bullet),
+            bridge::ListKind::Number => Some(engine::numbering::ListSynthesisKind::Number),
+        };
+        /* Issue #690 — every arm answers `None` when the toggle changes
+        nothing (Off on plain text, Bullet on items already in that list):
+        no undo step, no repaint, no announcement. */
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            /* Tuple return `(DocumentTree, &str)` doesn't fit
-            `story_mutate`'s `FnOnce(&DocumentTree) -> DocumentTree`
-            closure signature — match on `kind` and return just the
-            tree, dropping the announce-only label (story branches
-            skip `announce`). Each arm below is the identical pure-fn
-            call the body path makes. */
-            return self.story_mutate(
-                move |d| match kind {
-                    bridge::ListKind::Off => {
-                        d.clear_list_item_on_range(to_engine_pos(start), to_engine_pos(end))
+            /* Story branches skip `announce`. */
+            return self.story_mutate_changed(
+                move |d| {
+                    let (s, e) = (to_engine_pos(start), to_engine_pos(end));
+                    match synth {
+                        None => d.try_clear_list_item_on_range(s, e),
+                        Some(k) => d.toggle_list_on_range_joining(s, e, k, None).0,
                     }
-                    bridge::ListKind::Bullet => d.toggle_list_on_range(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        engine::numbering::ListSynthesisKind::Bullet,
-                    ),
-                    bridge::ListKind::Number => d.toggle_list_on_range(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        engine::numbering::ListSynthesisKind::Number,
-                    ),
                 },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let (new_doc, label) = match kind {
-            bridge::ListKind::Off => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| d.clear_list_item_on_range(s, e));
-                (d, "List cleared")
-            }
-            bridge::ListKind::Bullet => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| {
-                    d.toggle_list_on_range(s, e, engine::numbering::ListSynthesisKind::Bullet)
-                });
-                (d, "Bullet list")
-            }
-            bridge::ListKind::Number => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| {
-                    d.toggle_list_on_range(s, e, engine::numbering::ListSynthesisKind::Number)
-                });
-                (d, "Numbered list")
+        let new_doc = match synth {
+            None => self
+                .fold_changed_pieces(&start, &end, |d, s, e| d.try_clear_list_item_on_range(s, e)),
+            Some(k) => {
+                /* Issue #689 — a cell rectangle is ONE list: every piece
+                after the first joins the list the first one chose. */
+                let mut list = None;
+                self.fold_changed_pieces(&start, &end, |d, s, e| {
+                    let (doc, num) = d.toggle_list_on_range_joining(s, e, k, list);
+                    list = list.or(num);
+                    doc
+                })
             }
         };
-        self.undo.push(new_doc);
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
-        self.announce(AnnouncementPriority::Polite, label);
+        self.announce(
+            AnnouncementPriority::Polite,
+            match kind {
+                bridge::ListKind::Off => "List cleared",
+                bridge::ListKind::Bullet => "Bullet list",
+                bridge::ListKind::Number => "Numbered list",
+            },
+        );
         self.selection_changed()
     }
 
@@ -20778,22 +20899,31 @@ impl Engine {
     /// promotes (`delta < 0`) the outline level of every list paragraph
     /// the range spans; a no-op on non-list paragraphs.
     fn do_change_list_level(&mut self, range: BridgeLogicalRange, delta: i8) -> Event {
+        /* Issue #672 — a level change that moves no paragraph (Shift+Tab
+        on a top-level item, Tab at level 8, no list item in the range)
+        answers the selection without an undo step. */
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.change_list_level_on_range(to_engine_pos(start), to_engine_pos(end), delta)
+                    d.try_change_list_level_on_range(
+                        to_engine_pos(start),
+                        to_engine_pos(end),
+                        delta,
+                    )
                 },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.change_list_level_on_range(s, e, delta)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_change_list_level_on_range(s, e, delta)
         });
-        self.undo.push(new_doc);
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -22454,10 +22584,11 @@ impl Engine {
     /// Issue #341 — the engine's cheap structural invariants, checked after
     /// a restore + one `apply` round: the undo stack respects its cap, the
     /// live and the stashed selection resolve inside the document they
-    /// address, an active note / text-box story still exists and — issue
-    /// #283 — every tracked-change range lies inside its paragraph on char
-    /// boundaries (`engine::check_revision_ranges`). `Err` names the first
-    /// violation.
+    /// address, an active note / text-box story still exists and — issues
+    /// #283 / #686 / #687 — every byte offset (style spans, inline objects,
+    /// revisions, hyperlinks, fields, comment anchors) lies inside its
+    /// paragraph on char boundaries (`engine::check_text_offsets`). `Err`
+    /// names the first violation.
     pub fn check_invariants_for_fuzzing(&self) -> Result<(), String> {
         if self.undo.depth() as usize > self.undo.cap() {
             return Err(format!(
@@ -22484,9 +22615,34 @@ impl Engine {
         {
             return Err("the active note / text-box story no longer exists".to_string());
         }
-        /* Issue #283 — every revision range inside its paragraph, on
-        char boundaries. */
-        engine::check_revision_ranges(self.undo.current())?;
+        /* Issues #283 / #686 / #687 — every byte offset the document
+        addresses its text with (style spans, inline objects on their
+        U+FFFC, revisions, hyperlinks, fields — every story, any depth —
+        and the comment anchors) inside its paragraph, on char
+        boundaries. */
+        engine::check_text_offsets(self.undo.current())?;
+        Ok(())
+    }
+
+    /// Issue #687 (item 3) — the restore guarantees of EVERY undo-window
+    /// entry, not only the current document's: an Undo after a restore
+    /// installs an entry only the restore repair touched. Each entry holds
+    /// [`engine::check_text_offsets`], the font-size, point-field and
+    /// picture bounds. Kept apart from [`Self::check_invariants_for_fuzzing`]
+    /// (it walks the whole window): `snapshot_decode` asserts it right
+    /// after a restore. `Err` names the entry and the first violation.
+    pub fn check_history_for_fuzzing(&self) -> Result<(), String> {
+        let (entries, _) = self.undo.history_window(usize::MAX);
+        for (i, doc) in entries.iter().enumerate() {
+            let why = engine::check_text_offsets(doc)
+                .err()
+                .or_else(|| engine::first_font_size_beyond_bound(doc))
+                .or_else(|| engine::first_point_field_beyond_bound(doc))
+                .or_else(|| engine::first_image_beyond_bound(doc));
+            if let Some(why) = why {
+                return Err(format!("undo entry {i}: {why}"));
+            }
+        }
         Ok(())
     }
 
@@ -22495,11 +22651,15 @@ impl Engine {
     /// extent outside `0..=MAX_DRAWING_EMU` and no fixed offset outside
     /// +-`MAX_DRAWING_EMU` ([`engine::first_image_beyond_bound`]), and no
     /// image rect in the laid-out document (inline, floating, in a box) is
-    /// wider or taller than that bound at the current scale. Kept apart
-    /// from [`Self::check_invariants_for_fuzzing`]: a hostile snapshot may
-    /// legitimately restore to anything (`snapshot_decode`), the COMMAND
-    /// path must not produce it (`rpc_command`). `Err` names the first
-    /// violation; a document that has no layout yet checks the model only.
+    /// wider or taller than that bound at the current scale. Issue #679:
+    /// the model scan covers every drawing measure (text-box extents and
+    /// insets, outline widths, wrap distances, `simplePos`, polygon
+    /// vertices) and a restored snapshot is held to it too
+    /// (`DocumentTree::repair_bounds`), so `snapshot_decode` asserts it
+    /// after a restore and after `Command::Recover`. Kept apart from
+    /// [`Self::check_invariants_for_fuzzing`] (it may lay out). `Err` names
+    /// the first violation; a document that has no layout yet checks the
+    /// model only.
     pub fn check_image_bounds_for_fuzzing(&self) -> Result<(), String> {
         if let Some(why) = engine::first_image_beyond_bound(self.undo.current()) {
             return Err(format!(
@@ -33875,6 +34035,11 @@ mod tracked_command_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod revision_range_tests;
 
+/// Issues #686 / #687 / #679 — the restore door of the byte-offset tables
+/// and the drawing / table measures (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod offset_repair_tests;
+
 /// Issue #440 — revisions inside nested tables (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod nested_revision_tests;
@@ -33890,11 +34055,15 @@ mod tracked_format_save_tests;
 #[cfg(test)]
 mod revision_address_tests;
 
+#[cfg(test)]
+mod list_comment_noop_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;
 #[cfg(test)]
 mod story_tab_tests;
+#[cfg(test)]
+mod tab_key_tests;
 
 /// Epic #555 — the table rows of the cursor matrix (Shift past the
 /// document edge, Delete / Backspace at a table's and a cell's edges).

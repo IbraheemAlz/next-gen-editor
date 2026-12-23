@@ -163,7 +163,9 @@ export function recoveryNotices(
             detail:
                 `${n} ${n === 1 ? 'value' : 'values'} outside Word’s limits ` +
                 `${n === 1 ? 'was' : 'were'} clamped (font sizes to 1–1638 pt; margins, ` +
-                'indents, spacing and tab stops to 22 in).',
+                'indents, spacing, tab stops, picture and table sizes to 22 in). ' +
+                'Formatting, pictures and comments that pointed outside their text ' +
+                'count too: they were trimmed, or removed when nothing was left.',
             action: 'Check sizes and spacing in the recovered document.',
         });
     }

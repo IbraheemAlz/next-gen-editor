@@ -1837,6 +1837,7 @@ classify_variants! {
     // blind `Command::arbitrary()` draw reaches it (an opaque envelope,
     // almost always refused as unreadable).
     RestoreSelection { .. } => false,
+    TabKey { .. } => false,
 }
 
 thread_local! {
@@ -2596,7 +2597,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 110;
+        const EXPECTED_VARIANT_COUNT: usize = 111;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

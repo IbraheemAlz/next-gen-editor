@@ -214,7 +214,12 @@ pub enum Event {
         /// command guards and the readers refuse or clamp those on their
         /// doors, and a snapshot is a door they never see. Counted for the
         /// current document (not once per undo step that shares the
-        /// value). `0` for a snapshot the engine wrote itself.
+        /// value). `0` for a snapshot the engine wrote itself. Issues #686
+        /// / #679 — it also counts the byte offsets the restore repaired
+        /// (a style span past its text or inside a character, an inline
+        /// object off its U+FFFC — dropped —, a revision / link / field /
+        /// comment anchor outside its paragraph) and the drawing / table /
+        /// list measures it clamped.
         #[serde(default)]
         bounds_repaired: u32,
         /// Issue #503 - replayed log-tail commands the argument guards
@@ -456,10 +461,9 @@ pub enum Event {
         /// refetch-on-every-caret-move.
         undo_depth: u32,
         /// Issue #42 — `<w:numPr><w:ilvl>` of the paragraph under the
-        /// caret. `None` when the paragraph is not a list item. Lets the
-        /// shell's Tab-key handler decide, without a round-trip, whether
-        /// to demote/promote a list level or fall back to its existing
-        /// tab-char/cell-navigation behavior.
+        /// caret. `None` when the paragraph is not a list item. A
+        /// read-back for the UI only: the Tab key is decided by the engine
+        /// itself (`Command::TabKey`, issue #664), never from this mirror.
         list_ilvl: Option<u8>,
         /// Issue #41 — the caret paragraph's `<w:pPr><w:pBdr>` per-edge
         /// borders, or `None` when the paragraph has no border set. Lets

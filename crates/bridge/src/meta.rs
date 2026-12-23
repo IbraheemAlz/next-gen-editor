@@ -590,6 +590,11 @@ command_meta! {
     // back the selection session the engine encoded. Layout-free (it IS
     // the resolved form), never on the facade.
     RestoreSelection { .. } => M::SELECT.no_reveal() ; (),
+    // Issue #664 - resolved into MoveCaret / ChangeListLevel / InsertText
+    // before any gate (the resolved command meets the story / protection
+    // gates); the class applies only to the unresolved form, the no-op
+    // Shift+Tab in body text, which the engine answers before the gates.
+    TabKey { .. } => M::EDIT.protection(P::Text) ; (),
 }
 
 impl CommandKind {
@@ -848,7 +853,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 110;
+    const EXPECTED_VARIANT_COUNT: usize = 111;
 
     #[test]
     fn command_meta_is_exhaustive() {
