@@ -1,9 +1,10 @@
 //! Oracle epic #733 — paragraph-style and character-formatting rules read
 //! off Word for the web, driven end to end through `Engine::apply`:
 //!
-//! - #777: Enter at the end of a paragraph types with the paragraph
-//!   MARK's formatting, never the last run's, and armed (pending)
-//!   formatting does not ride the Enter;
+//! - #777: Enter at the end of a paragraph carries the formatting at the
+//!   insertion point (bold, italic, size…) into the new paragraph, mark
+//!   and armed (pending) formatting alike — except superscript /
+//!   subscript, which Enter resets;
 //! - #747: `ApplyStyle` resets the paragraph's text to the style (direct
 //!   character formatting covering most of it goes) and drops the armed
 //!   formatting;
@@ -181,29 +182,90 @@ fn enter_after_superscript_text_types_plain() {
     assert_eq!(style_at(&e, 2, 0), SpanStyle::default());
 }
 
-/// #777 — the same WITHOUT End: the superscript armed for typing is
-/// still pending at the Enter; it does not ride it either.
+/// #777 — the same WITHOUT End: superscript AND bold armed for typing
+/// are still pending at the Enter; the superscript does not ride it, the
+/// bold does (Word for the web resets only `vertAlign`).
 #[test]
-fn armed_formatting_does_not_ride_the_enter() {
+fn armed_superscript_does_not_ride_the_enter_but_bold_does() {
     let mut e = engine_with(DocumentTree::from_text("small mc"));
     select(&mut e, 0, 8, 8);
-    apply(
-        &mut e,
-        Command::ToggleFormatting {
-            attr: FormattingToggle::Superscript,
-            underline_style: None,
-        },
-    );
+    for attr in [FormattingToggle::Superscript, FormattingToggle::Bold] {
+        apply(
+            &mut e,
+            Command::ToggleFormatting {
+                attr,
+                underline_style: None,
+            },
+        );
+    }
     type_text(&mut e, "2z");
     enter(&mut e);
+    let (attrs, _, _) = selection_event(&e);
+    assert!(matches!(attrs.script, VerticalScript::Normal), "X² is off");
+    assert!(attrs.bold, "B stays on");
     type_text(&mut e, "q");
-    assert_eq!(style_at(&e, 1, 0), SpanStyle::default(), "q is plain");
+    let q = style_at(&e, 1, 0);
+    assert_eq!(q.vert_align, None, "q is not superscript");
+    assert_eq!(q.bold, Some(true), "q is bold");
 }
 
-/// #777 — bold armed in an EMPTY paragraph is its mark's formatting
-/// (Word): Enter there keeps both paragraphs bold.
+/// #777 — Word for the web, checked live: `abc ` + Ctrl+B + `def` + Enter
+/// + `ghi` → `ghi` is BOLD; `p ` + Ctrl+I + `q` + Enter + `r` → `r` is
+/// ITALIC (oracle rows D5 / M1). The new paragraph's mark carries it too,
+/// so the toolbar previews it before the first keystroke.
 #[test]
-fn armed_formatting_in_an_empty_paragraph_lands_on_its_mark() {
+fn enter_after_bold_or_italic_text_carries_it() {
+    for (attr, lead, run, next) in [
+        (FormattingToggle::Bold, "abc ", "def", "ghi"),
+        (FormattingToggle::Italic, "p ", "q", "r"),
+    ] {
+        let bold = matches!(attr, FormattingToggle::Bold);
+        let mut e = engine_with(DocumentTree::from_text(lead));
+        let n = lead.len() as u32;
+        select(&mut e, 0, n, n);
+        apply(
+            &mut e,
+            Command::ToggleFormatting {
+                attr,
+                underline_style: None,
+            },
+        );
+        type_text(&mut e, run);
+        enter(&mut e);
+        let (attrs, _, _) = selection_event(&e);
+        assert!(
+            if bold { attrs.bold } else { attrs.italic },
+            "{next}: preview"
+        );
+        let mark = e
+            .undo
+            .current()
+            .nth_paragraph(1)
+            .unwrap()
+            .mark_style
+            .as_deref()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            if bold { mark.bold } else { mark.italic },
+            Some(true),
+            "{next}: mark"
+        );
+        type_text(&mut e, next);
+        let s = style_at(&e, 1, 0);
+        assert_eq!(if bold { s.bold } else { s.italic }, Some(true), "{next}");
+        assert_eq!(
+            style_at(&e, 0, 0),
+            SpanStyle::default(),
+            "{lead:?} stays plain"
+        );
+    }
+}
+
+/// #777 — bold armed in an EMPTY paragraph still rides Enter (only
+/// superscript / subscript is dropped from the armed formatting).
+#[test]
+fn armed_bold_in_an_empty_paragraph_rides_the_enter() {
     let mut e = engine_with(DocumentTree::from_paragraphs([
         "first".to_string(),
         String::new(),
@@ -221,8 +283,6 @@ fn armed_formatting_in_an_empty_paragraph_lands_on_its_mark() {
     assert!(attrs.bold, "the new paragraph types bold");
     type_text(&mut e, "b");
     assert_eq!(style_at(&e, 2, 0).bold, Some(true));
-    let above = e.undo.current().nth_paragraph(1).unwrap();
-    assert_eq!(above.mark_style.as_deref().and_then(|m| m.bold), Some(true));
 }
 
 /// #747 — the issue's steps: a new paragraph typed at 28 pt (size set on

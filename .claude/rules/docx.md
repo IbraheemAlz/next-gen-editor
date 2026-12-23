@@ -436,13 +436,14 @@ The `tools/roundtrip/` harness asserts:
   folded into the paragraph's runs (a bold mark over plain runs reads
   plain runs). Issue #293 — its modeled children are `Paragraph::mark_style`
   (`schema::ct_rpr::mark_rpr_style`; `None` = not modeled, the bag is the
-  truth): typing into an empty paragraph inherits it, `split_at` ends the
-  right half with the ORIGINAL mark (issue #777: Enter at the end of a
-  superscript / bold run types with the mark's formatting, Word for the
-  web) and gives an EMPTY left half the insertion formatting at the split
-  point, `concat` keeps the surviving paragraph's. Enter drops formatting
-  armed for typing (in an empty paragraph it lands on the mark first).
-  Applying a paragraph style — `ApplyStyle`, or Enter's `<w:next>` switch —
+  truth): typing into an empty paragraph inherits it, `split_at` gives an
+  EMPTY half the insertion formatting at the split point (Enter at the end
+  of a bold / italic run types bold / italic in the new paragraph — Word
+  for the web, checked live), `concat` keeps the surviving paragraph's.
+  Issue #777 — Enter resets ONLY `vertAlign`: the new paragraph's mark
+  after Enter at a paragraph's end (`Paragraph::enter_mark`) and the
+  formatting armed for typing (engine-wasm `pending_after_enter`) drop
+  superscript / subscript and keep everything else. Applying a paragraph style — `ApplyStyle`, or Enter's `<w:next>` switch —
   resets the text to it (issue #747, `Paragraph::reset_direct_formatting_for_style`:
   a direct property more than half the characters carry, the mark counted
   as one, goes from every run and the mark; highlight, language, the grab

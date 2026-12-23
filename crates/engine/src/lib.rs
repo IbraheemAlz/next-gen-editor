@@ -4370,12 +4370,13 @@ pub struct Paragraph {
     /// paragraph is engine-synthesized, or the tree predates #293 — and
     /// the bag is the truth.
     ///
-    /// Travel rules: `split_at` ends the right half with the ORIGINAL
-    /// mark (issue #777: Enter at the end of a superscript / bold run →
-    /// the new empty paragraph types with the mark's formatting, not the
-    /// run's), and gives an EMPTY left half the insertion formatting at
-    /// the split point (Enter at a paragraph start → the empty paragraph
-    /// above takes the first character's format); `concat` keeps the surviving
+    /// Travel rules: `split_at` gives an EMPTY half the insertion
+    /// formatting at the split point (Enter at the end of a bold run →
+    /// the new empty paragraph types bold; Enter at a paragraph start →
+    /// the empty paragraph above takes the first character's format) —
+    /// except superscript / subscript, which Enter at a paragraph's end
+    /// drops (issue #777, Word for the web) — a non-empty half keeps the
+    /// original; `concat` keeps the surviving
     /// paragraph's (the head's, the tail's when the head is empty);
     /// typing into an empty paragraph inherits it. Skipped when `None`,
     /// so a pre-#293 snapshot encodes unchanged. Boxed: `Paragraph`
@@ -4515,10 +4516,29 @@ impl Paragraph {
     /// Equal formatting keeps the current mark as is (`None` stays `None`
     /// for unformatted text), so an unformatted split adds no `<w:rPr>`.
     fn insertion_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
-        let style = SpanStyle {
+        self.mark_from(SpanStyle {
             grab_bag: None,
             ..self.typing_style_at(at)
-        };
+        })
+    }
+
+    /// Issue #777 — the mark of the NEW paragraph Enter at the end of this
+    /// one creates: [`Self::insertion_mark`] without superscript /
+    /// subscript. Word for the web carries bold, italic, size, colour… of
+    /// the last character into the new paragraph, but resets `vertAlign`
+    /// (`small mc` + superscript `2z`, Enter, `q` → `q` is plain).
+    fn enter_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+        self.mark_from(SpanStyle {
+            grab_bag: None,
+            vert_align: None,
+            ..self.typing_style_at(at)
+        })
+    }
+
+    /// `style` as a mark: the current mark as is when equal (`None` stays
+    /// `None` for unformatted text, so an unformatted split adds no
+    /// `<w:rPr>`), else a new one.
+    fn mark_from(&self, style: SpanStyle) -> Option<Box<SpanStyle>> {
         if style == self.mark_style.as_deref().cloned().unwrap_or_default() {
             self.mark_style.clone()
         } else {
@@ -4918,17 +4938,13 @@ impl Paragraph {
                 });
             }
         }
-        /* Issues #293 / #777 — Enter inserts a NEW paragraph mark at the
-        split point, and the ORIGINAL mark — its formatting, like its
-        section marker and its tracked changes below — ends the RIGHT
-        half. So Enter at the end of a paragraph types, in the new
-        paragraph, with the paragraph MARK's formatting, never the last
-        character's (Word for the web: `small mc` + superscript `2z`,
-        End, Enter, `q` → `q` is plain; a mark made bold by typing into
-        the empty paragraph keeps the next one bold). The new mark ends the
-        left half: an EMPTY left half (Enter at a paragraph start) takes
-        the insertion formatting there, the first character's; a left half
-        with text keeps the original mark's formatting. */
+        /* Issue #293 — an EMPTY half is where the caret lands to type: its
+        mark takes the insertion formatting at the split point (Word: Enter
+        at the end of a bold run types bold in the new paragraph; Enter at
+        a paragraph start gives the empty paragraph above the first
+        character's format). A non-empty half keeps the original mark.
+        Issue #777 — the new paragraph after Enter at the END drops
+        superscript / subscript ([`Self::enter_mark`]). */
         let len = self.text.len() as u32;
         let (left_mark, right_mark) = (
             if at == 0 && len > 0 {
@@ -4936,7 +4952,11 @@ impl Paragraph {
             } else {
                 self.mark_style.clone()
             },
-            self.mark_style.clone(),
+            if at == len {
+                self.enter_mark(at)
+            } else {
+                self.mark_style.clone()
+            },
         );
         let mut halves = (
             Paragraph {

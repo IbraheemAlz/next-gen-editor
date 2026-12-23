@@ -275,41 +275,30 @@ fn the_layout_cache_sees_a_mark_change() {
     assert!((height - NOMINAL / 4.0).abs() < 0.01, "{height}");
 }
 
-/// End to end: Enter at the end of a paragraph whose MARK is 4 pt (the
-/// whole paragraph was set to 4 pt, mark included — oracle G4) gives the
-/// new, empty paragraph that mark (#293 / #777), and its line the mark's
-/// size (#370). A 4 pt RUN under a normal mark does not: the new
-/// paragraph takes the mark's formatting, not the last run's (#777).
+/// End to end: Enter at the end of a 4 pt run gives the new, empty
+/// paragraph the run's formatting as its mark (#293), and its line the
+/// mark's size (#370).
 #[test]
-fn enter_after_a_small_paragraph_makes_a_thin_empty_line() {
-    let enter_at_end = |mark: Option<SpanStyle>| {
-        let mut first = para("tiny");
-        first.spans = vec![engine::StyleRun {
-            start: 0,
-            end: 4,
-            style: sized(4.0),
-        }];
-        first.mark_style = mark.map(Box::new);
-        let mut engine = crate::tests::test_engine_with_doc(doc_of(vec![first]));
-        let at = bpos_top(0, 4);
-        apply(
-            &mut engine,
-            Command::SetSelection {
-                range: BridgeLogicalRange {
-                    start: at.clone(),
-                    end: at.clone(),
-                },
-                caret: at.clone(),
+fn enter_after_a_small_run_makes_a_thin_empty_line() {
+    let mut first = para("tiny");
+    first.spans = vec![engine::StyleRun {
+        start: 0,
+        end: 4,
+        style: sized(4.0),
+    }];
+    let mut engine = crate::tests::test_engine_with_doc(doc_of(vec![first]));
+    let at = bpos_top(0, 4);
+    apply(
+        &mut engine,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: at.clone(),
+                end: at.clone(),
             },
-        );
-        apply(&mut engine, Command::SplitParagraph { at: Some(at) });
-        line(&nth_box(&engine, 1)).1
-    };
-    let height = enter_at_end(Some(sized(4.0)));
-    assert!((height - NOMINAL / 4.0).abs() < 0.01, "{height}");
-    let height = enter_at_end(None);
-    assert!(
-        (height - NOMINAL).abs() < 0.01,
-        "a run's size stays on the run: {height}"
+            caret: at.clone(),
+        },
     );
+    apply(&mut engine, Command::SplitParagraph { at: Some(at) });
+    let (_, height) = line(&nth_box(&engine, 1));
+    assert!((height - NOMINAL / 4.0).abs() < 0.01, "{height}");
 }

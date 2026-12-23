@@ -8,7 +8,7 @@
 //! that carry it directly are MORE than half of the paragraph's characters,
 //! the mark counted as one (so an empty paragraph's mark decides alone, and
 //! `Gal` typed at 28 pt into a new paragraph, mark included, loses its
-//! 28 pt; Enter after it then types at the style's size, issue #777).
+//! 28 pt; Enter after it then types at the style's size, issue #747's steps).
 //!
 //! The properties are the visible character formatting a paragraph style
 //! sets: size, bold, italic (each with its complex-script twin, one

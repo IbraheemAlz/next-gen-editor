@@ -199,37 +199,12 @@ fn a_changed_mark_regenerates_the_mark_rpr_keeping_its_unmodeled_children() {
     );
 }
 
-/// Issues #293 / #777 end to end: Enter at the end of a paragraph gives the
-/// new paragraph the ORIGINAL paragraph mark. A bold MARK (the source's
-/// `<w:pPr><w:rPr><w:b/>`) is spelled on both paragraphs of the save and
-/// types bold after a re-read; a bold RUN under an unformatted mark does
-/// not ride the Enter (Word for the web: the new paragraph is plain), so
-/// no mark `<w:rPr>` appears — and the original paragraph keeps its bytes.
+/// Issue #293's headline case end to end: Enter at the end of a bold run in
+/// a paragraph WITHOUT a mark rPr gives the new paragraph a bold mark;
+/// the save spells it (`<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>`) while the
+/// original paragraph keeps its bytes; the re-read types bold there.
 #[test]
-fn enter_at_the_end_saves_the_original_mark_on_the_new_paragraph() {
-    let body = r#"<w:p w14:paraId="55555555"><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r></w:p>"#;
-    let parsed = read_docx(&package(STYLES_XML, &document(body))).expect("read");
-    assert_eq!(
-        mark_of(&parsed.document, 0).and_then(|m| m.bold),
-        Some(true)
-    );
-    let split = parsed.document.split_paragraph(at(0, 11));
-    let bytes = write_docx(&parsed, &split).expect("write");
-    let out = document_xml_of(&bytes);
-    assert!(
-        out.contains(body),
-        "the original paragraph is untouched: {out}"
-    );
-    assert_eq!(
-        out.matches("<w:rPr><w:b/></w:rPr></w:pPr>").count(),
-        2,
-        "both marks bold: {out}"
-    );
-    let back = read_docx(&bytes).expect("re-read");
-    assert_eq!(mark_of(&back.document, 1).and_then(|m| m.bold), Some(true));
-    let typed = back.document.insert_text(at(1, 0), "next");
-    assert_eq!(typed.nth_paragraph(1).unwrap().style_at(0).bold, Some(true));
-
+fn enter_after_a_bold_run_saves_a_bold_mark_on_the_new_paragraph() {
     let body = r#"<w:p w14:paraId="55555555"><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r></w:p>"#;
     let parsed = read_docx(&package(STYLES_XML, &document(body))).expect("read");
     assert_eq!(
@@ -240,11 +215,18 @@ fn enter_at_the_end_saves_the_original_mark_on_the_new_paragraph() {
     let split = parsed.document.split_paragraph(at(0, 11));
     let bytes = write_docx(&parsed, &split).expect("write");
     let out = document_xml_of(&bytes);
-    assert!(out.contains(body), "{out}");
-    assert!(!out.contains("<w:pPr><w:rPr>"), "no mark rPr minted: {out}");
+    assert!(
+        out.contains(body),
+        "the original paragraph is untouched: {out}"
+    );
+    assert!(
+        out.contains("<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"),
+        "{out}"
+    );
     let back = read_docx(&bytes).expect("re-read");
+    assert_eq!(mark_of(&back.document, 1).and_then(|m| m.bold), Some(true));
     let typed = back.document.insert_text(at(1, 0), "next");
-    assert_ne!(typed.nth_paragraph(1).unwrap().style_at(0).bold, Some(true));
+    assert_eq!(typed.nth_paragraph(1).unwrap().style_at(0).bold, Some(true));
 }
 
 /// Issue #295 × #293 — a REGENERATED mark `<w:rPr>` keeps its
@@ -328,13 +310,9 @@ fn minimal_package_writes_the_mark_and_an_empty_mark_rpr_round_trips() {
         bold: Some(true),
         ..Default::default()
     };
-    /* A bold MARK travels to the new paragraph (#777). */
-    let d = with_mark(
-        &DocumentTree::from_text("Hello world").apply_style(at(0, 6), at(0, 11), bold.clone()),
-        0,
-        bold,
-    )
-    .split_paragraph(at(0, 11));
+    let d = DocumentTree::from_text("Hello world")
+        .apply_style(at(0, 6), at(0, 11), bold)
+        .split_paragraph(at(0, 11));
     let bytes = build_minimal_docx(&d).expect("minimal");
     let back = read_docx(&bytes).expect("re-read");
     assert_eq!(mark_of(&back.document, 1).and_then(|m| m.bold), Some(true));

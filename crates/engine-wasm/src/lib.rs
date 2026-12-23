@@ -9163,30 +9163,18 @@ fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
         .is_some_and(|p| p.text.is_empty())
 }
 
-/// Issue #777 — Enter takes the caret into another paragraph, which types
-/// with its own formatting (its MARK's, or the text after the split), so
-/// formatting armed for typing is dropped by the split. In an EMPTY
-/// paragraph the armed formatting is the mark's (Word formats an empty
-/// paragraph's mark; typing there makes the mark follow,
-/// `DocumentTree::mark_follows_text`): it lands on the mark before the
-/// split, so both paragraphs carry it.
-fn pending_onto_empty_mark(
-    doc: DocumentTree,
-    at: &BridgeLogicalPos,
-    pending: Option<SpanStyle>,
-) -> DocumentTree {
-    match pending {
-        Some(style) if paragraph_is_empty(&doc, at) => {
-            let target = engine::RangeTarget {
-                path: bridge_to_engine_path(at.path.clone()),
-                lo: 0,
-                hi: 0,
-                mark: true,
-            };
-            doc.apply_style_targets(&[target], style)
-        }
-        _ => doc,
-    }
+/// Issue #777 — formatting armed for typing rides Enter into the new
+/// paragraph (Word for the web: Ctrl+B, Enter, typing is bold) EXCEPT
+/// superscript / subscript, which Enter resets — as it does for the new
+/// paragraph's mark (`Paragraph::split_at`). `None` when nothing else
+/// stays armed.
+fn pending_after_enter(pending: Option<SpanStyle>) -> Option<SpanStyle> {
+    pending
+        .map(|p| SpanStyle {
+            vert_align: None,
+            ..p
+        })
+        .filter(|p| *p != SpanStyle::default())
 }
 
 /// Issue #276 — apply [`replaced_text_style`]'s result to the `len` bytes
@@ -17411,9 +17399,7 @@ impl Engine {
             Some(s) => {
                 let (start, end) = ordered(s.anchor, s.caret);
                 if start == end {
-                    /* Issue #777 — as in the body. */
-                    let pending = self.pending_format.clone();
-                    (pending_onto_empty_mark(temp, &start, pending), start)
+                    (temp, start)
                 } else {
                     /* Issue #561 — split where the range's start landed. */
                     self.delete_range_in(&temp, &start, &end)
@@ -17427,7 +17413,8 @@ impl Engine {
             path: engine_to_bridge_path(next_path),
             offset: 0,
         };
-        self.pending_format = None;
+        /* Issue #777 — as in the body. */
+        self.pending_format = pending_after_enter(self.pending_format.take());
         self.commit_story_edit(&new_doc, caret)
     }
 
@@ -19177,10 +19164,7 @@ impl Engine {
             Some(s) => {
                 let (start, end) = ordered(s.anchor, s.caret);
                 if start == end {
-                    let pending = self.pending_format.clone();
-                    let base =
-                        pending_onto_empty_mark(self.undo.current().clone(), &start, pending);
-                    (base, start)
+                    (self.undo.current().clone(), start)
                 } else if tracking {
                     /* Issue #301 — replacing a selection with a break
                     while tracking = mark the selection deleted, then
@@ -19209,9 +19193,9 @@ impl Engine {
             path: engine_to_bridge_path(next_path),
             offset: 0,
         };
-        /* Issue #777 — armed formatting does not ride the Enter
-        ([`pending_onto_empty_mark`]). */
-        self.pending_format = None;
+        /* Issue #777 — armed superscript / subscript does not ride the
+        Enter; the rest of the armed formatting does. */
+        self.pending_format = pending_after_enter(self.pending_format.take());
         self.commit_edit(new_doc, caret)
     }
 

@@ -6,9 +6,10 @@ import { boot, burst, settle } from './helpers/editor';
  * textarea (`HiddenInput`), the toolbar's X² button, the font size box, the
  * style menu, and (race) a canvas click + Ctrl+Alt+1 in one burst.
  *
- *  - #777: Enter at the end of a paragraph that ends in superscript text
- *    types PLAIN in the new paragraph (it takes the paragraph mark's
- *    formatting, not the last run's) — and the leak stops there.
+ *  - #777: Enter at the end of a paragraph carries the formatting at the
+ *    insertion point into the new paragraph — bold and italic ride it
+ *    (Word for the web, checked live) — EXCEPT superscript / subscript:
+ *    text after superscript `2z` + Enter types PLAIN, and the leak stops.
  *  - #747: Heading 1 resets the paragraph's text to the style: a 28 pt
  *    size typed over the whole paragraph goes (the size box reads the
  *    style's 20), and Enter after it types Normal at the Normal size.
@@ -55,6 +56,8 @@ async function read(page: Page, idx: number, a: number, b = a) {
             return {
                 style: evt.paragraph_style_id as string | undefined,
                 script: evt.attrs_at_caret.script as string,
+                bold: evt.attrs_at_caret.bold as boolean,
+                italic: evt.attrs_at_caret.italic as boolean,
                 size: evt.attrs_at_caret.font_size as number,
                 mixedSize: evt.attrs_mixed.font_size as boolean,
             };
@@ -104,6 +107,35 @@ test('#777 — without End: the armed superscript does not ride the Enter', asyn
     await settle(page);
     expect((await read(page, 1, 0, 1)).script).toBe('Normal');
 });
+
+/* Word for the web, live: `abc ` + Ctrl+B + `def` + Enter + `ghi` → `ghi`
+ * is BOLD; `p ` + Ctrl+I + `q` + Enter + `r` → `r` is ITALIC. The toolbar
+ * previews it in the empty paragraph, before the first keystroke. */
+for (const { name, key, label, lead, run, next } of [
+    { name: 'bold', key: 'KeyB', label: 'Bold', lead: 'abc ', run: 'def', next: 'ghi' },
+    { name: 'italic', key: 'KeyI', label: 'Italic', lead: 'p ', run: 'q', next: 'r' },
+] as const) {
+    test(`#777 — Enter at the end of ${name} text keeps typing ${name}`, async ({ page }) => {
+        await boot(page);
+        await seed(page, [lead]);
+        const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+        const btn = page.locator(`.nge-tfmt__btn[aria-label="${label}"]`);
+        await page.keyboard.press(`${mod}+${key}`);
+        await page.keyboard.type(run);
+        await page.keyboard.press('Enter');
+        await settle(page);
+        await expect(btn, `${label} stays on in the new paragraph`).toHaveAttribute(
+            'aria-pressed',
+            'true',
+        );
+        await page.keyboard.type(next);
+        await settle(page);
+        const typed = await read(page, 1, 0, next.length);
+        expect(typed[name], `\`${next}\` is ${name}`).toBe(true);
+        const before = await read(page, 0, 0, 1);
+        expect(before[name], `\`${lead.trim()}\` stays plain`).toBe(false);
+    });
+}
 
 test('#747 — Heading 1 resets a typed 28 pt; Enter after it types Normal size', async ({
     page,
