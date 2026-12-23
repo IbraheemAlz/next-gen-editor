@@ -38,7 +38,10 @@ pub(crate) fn document_font_substitutions(
 ) -> Vec<bridge::FontSubstitution> {
     let sctx = StyleContext::of(doc);
     let mut found: BTreeMap<(u8, String), bridge::FontSubstitution> = BTreeMap::new();
-    let mut visit = |para: &engine::Paragraph| {
+    /* Issue #356 — a table cell's paragraphs resolve their fonts under
+    the cell's table-style layer, as layout shapes them. */
+    let mut visit = |para: &engine::Paragraph, layer: Option<&engine::TableCellLayer>| {
+        let sctx = sctx.in_cell(layer);
         for span in build_style_spans(para, sctx, 11.0, [0, 0, 0, 255], 1.0) {
             let text = para
                 .text
@@ -62,19 +65,20 @@ pub(crate) fn document_font_substitutions(
             }
         }
     };
-    visit_blocks(doc.blocks.iter(), 0, &mut visit);
+    let styles = &doc.table_styles;
+    visit_blocks(doc.blocks.iter(), 0, styles, None, &mut visit);
     let mut stories: Vec<(&String, &Vec<engine::Block>)> =
         doc.headers.iter().chain(doc.footers.iter()).collect();
     stories.sort_by(|a, b| a.0.cmp(b.0));
     for (_, blocks) in stories {
-        visit_blocks(blocks.iter(), 0, &mut visit);
+        visit_blocks(blocks.iter(), 0, styles, None, &mut visit);
     }
     for story in doc
         .footnote_stories
         .values()
         .chain(doc.endnote_stories.values())
     {
-        visit_blocks(story.body.iter(), 0, &mut visit);
+        visit_blocks(story.body.iter(), 0, styles, None, &mut visit);
     }
     found.into_values().collect()
 }
@@ -107,19 +111,30 @@ fn substitution_entry(row: &Substitution, id: &str, face: &LoadedFont) -> bridge
 }
 
 /// Depth-first visit of every paragraph in `blocks`, descending into table
-/// cells (bounded like table layout, issue #318).
+/// cells (bounded like table layout, issue #318). Issue #356 — each
+/// paragraph comes with the table-style layer of its innermost cell
+/// (`layer` for `blocks` themselves; a nested table resolves its own).
 fn visit_blocks<'a>(
     blocks: impl Iterator<Item = &'a engine::Block>,
     depth: u32,
-    f: &mut impl FnMut(&engine::Paragraph),
+    styles: &HashMap<String, engine::TableStyle>,
+    layer: Option<&engine::TableCellLayer>,
+    f: &mut impl FnMut(&engine::Paragraph, Option<&engine::TableCellLayer>),
 ) {
     for block in blocks {
         match block {
-            engine::Block::Paragraph(p) => f(p),
+            engine::Block::Paragraph(p) => f(p, layer),
             engine::Block::Table(t) if depth < MAX_TABLE_LAYOUT_DEPTH => {
-                for row in &t.rows {
-                    for cell in &row.cells {
-                        visit_blocks(cell.blocks.iter(), depth + 1, f);
+                let format = engine::resolve_table_layers(t, styles);
+                for (ri, row) in t.rows.iter().enumerate() {
+                    for (ci, cell) in row.cells.iter().enumerate() {
+                        visit_blocks(
+                            cell.blocks.iter(),
+                            depth + 1,
+                            styles,
+                            format.layer(ri, ci),
+                            f,
+                        );
                     }
                 }
             }

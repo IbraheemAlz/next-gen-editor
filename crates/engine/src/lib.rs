@@ -145,6 +145,15 @@ mod row_snap_tests;
 mod section_mark_tests;
 #[cfg(test)]
 mod style_cascade_tests;
+/// Issue #356 — table styles and their conditional formatting.
+mod table_style;
+#[cfg(test)]
+mod table_style_tests;
+pub use table_style::{
+    CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
+    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_layer,
+    resolve_table_format, resolve_table_layers,
+};
 mod text_remap;
 mod tracked;
 mod tracked_format;
@@ -396,6 +405,17 @@ pub struct DocumentTree {
     /// chain through `based_on` into a flat `ParaProperties`.
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
     pub styles: std::collections::HashMap<String, ParagraphStyle>,
+    /// Issue #356 — the `<w:style w:type="table">` entries keyed by
+    /// `w:styleId`, mirrored by the reader for the table-style resolver
+    /// ([`resolve_table_format`]: conditional formatting, the paragraph /
+    /// run layer of [`StyleCascade::in_table_cell`]). Read-only: never
+    /// written (`styles.xml` rides the source package verbatim). Skipped
+    /// when empty, so a pre-#356 snapshot encodes unchanged.
+    #[serde(
+        serialize_with = "crate::snapshot::ser_sorted_map",
+        skip_serializing_if = "std::collections::HashMap::is_empty"
+    )]
+    pub table_styles: std::collections::HashMap<String, TableStyle>,
     /// Sprint 12 (#11) — document-wide `<w:docDefaults>`. Sits at
     /// the bottom of every paragraph's resolved cascade. The
     /// resolver merges `defaults → style chain → direct_overrides`
@@ -4151,11 +4171,93 @@ impl ParaProperties {
         out.border_spelling = spelling;
         out
     }
+
+    /// Issue #356 — `self` (a paragraph's resolved `props`) with what a
+    /// table-style layer changes: every field where `layered` (its
+    /// cascade WITH the layer) differs from `plain` (the same cascade
+    /// without it) takes the layered value, every other field keeps
+    /// `self`'s — so a value an engine command set on `props` alone
+    /// stays wherever the layer does not reach. Exhaustive (no `..`): a
+    /// new field must be classified here. Pairs that travel together
+    /// (borders + their spelling, shading + its pattern) move together.
+    pub fn with_layer_delta(
+        self,
+        plain: &ParaProperties,
+        layered: ParaProperties,
+    ) -> ParaProperties {
+        let ParaProperties {
+            alignment,
+            indent,
+            spacing,
+            direction,
+            line_height,
+            keep_next,
+            keep_lines,
+            page_break_before,
+            borders,
+            border_spelling,
+            tab_stops,
+            list_item,
+            shading,
+            shading_pattern,
+            // Style levels carry no grab bag and no tracked change (#382,
+            // an attachment of the direct level): always the paragraph's own.
+            grab_bag: _,
+            outline_level,
+            widow_control,
+            suppress_auto_hyphens,
+            suppress_line_numbers,
+            change: _,
+        } = layered;
+        let own = self;
+        macro_rules! pick {
+            ($f:ident) => {
+                if $f != plain.$f { $f } else { own.$f }
+            };
+        }
+        let (borders, border_spelling) =
+            if borders != plain.borders || border_spelling != plain.border_spelling {
+                (borders, border_spelling)
+            } else {
+                (own.borders, own.border_spelling)
+            };
+        let (shading, shading_pattern) =
+            if shading != plain.shading || shading_pattern != plain.shading_pattern {
+                (shading, shading_pattern)
+            } else {
+                (own.shading, own.shading_pattern)
+            };
+        ParaProperties {
+            alignment: pick!(alignment),
+            indent: pick!(indent),
+            spacing: pick!(spacing),
+            direction: pick!(direction),
+            line_height: pick!(line_height),
+            keep_next: pick!(keep_next),
+            keep_lines: pick!(keep_lines),
+            page_break_before: pick!(page_break_before),
+            borders,
+            border_spelling,
+            tab_stops: pick!(tab_stops),
+            list_item: pick!(list_item),
+            shading,
+            shading_pattern,
+            grab_bag: own.grab_bag,
+            change: own.change,
+            outline_level: pick!(outline_level),
+            widow_control: pick!(widow_control),
+            suppress_auto_hyphens: pick!(suppress_auto_hyphens),
+            suppress_line_numbers: pick!(suppress_line_numbers),
+        }
+    }
 }
 
 /// Issue #395 — per-edge overlay of `patch` onto `base` (see
 /// [`ParaProperties::merged_with`]).
-fn merged_borders(base: Option<CellBorders>, patch: Option<CellBorders>) -> Option<CellBorders> {
+pub(crate) fn merged_borders(
+    base: Option<CellBorders>,
+    patch: Option<CellBorders>,
+) -> Option<CellBorders> {
     match (base, patch) {
         (Some(b), Some(p)) => Some(CellBorders {
             top: p.top.or(b.top),
@@ -5594,6 +5696,22 @@ pub struct TableProperties {
     /// Issue #84 — unmodeled `<w:tblPr>` children (`<w:tblLook>`,
     /// `<w:tblpPr>`, …), verbatim. See [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
+    /// Issue #356 — `<w:tblLook>`: which conditional parts of the table
+    /// style apply (`None`: no element, every flag off). READ-ONLY like
+    /// `ParaProperties::widow_control`: the element rides [`Self::grab_bag`]
+    /// verbatim and the writer never spells it from here, so the field is
+    /// a typed view of those bytes for the table-style resolver
+    /// ([`resolve_table_format`]). Skipped when `None`, so a pre-#356
+    /// snapshot encodes unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<TableLook>,
+    /// Issue #356 — the table's own `<w:tblStyleRowBandSize>` /
+    /// `<w:tblStyleColBandSize>` (over the style's). Read-only like
+    /// [`Self::look`] (grab-bag bytes); skipped when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_band_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub col_band_size: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -6315,6 +6433,13 @@ impl Table {
     ) -> Vec<TableCell> {
         let width = self.grid_width().max(1);
         let below = at.checked_sub(1).and_then(|_| self.rows.get(at));
+        /* Issue #725 — the row the new cells are formatted like: the one
+        above the insert point (the row Insert Below was issued from), the
+        first row for an insert at the top. */
+        let donor_row = at
+            .checked_sub(1)
+            .and_then(|r| self.rows.get(r))
+            .or_else(|| self.rows.get(at));
         let mut cells = Vec::with_capacity(width);
         let mut g = 0usize;
         while g < width {
@@ -6333,7 +6458,10 @@ impl Table {
                     g += cell_span(cont);
                 }
                 None => {
-                    cells.push(fresh.clone());
+                    cells.push(cell_formatted_like(
+                        fresh,
+                        donor_row.and_then(|row| cell_covering(row, g)),
+                    ));
                     g += 1;
                 }
             }
@@ -6547,6 +6675,45 @@ fn cell_starting_at(row: &TableRow, grid_col: usize) -> Option<usize> {
         .take_while(|&(_, start, _)| start <= grid_col)
         .find(|&(_, start, _)| start == grid_col)
         .map(|(i, ..)| i)
+}
+
+/// Issue #725 — the cell of `row` covering grid column `grid_col`.
+fn cell_covering(row: &TableRow, grid_col: usize) -> Option<&TableCell> {
+    row_extents(row)
+        .find(|&(_, start, span)| start <= grid_col && grid_col < start + span)
+        .map(|(i, ..)| &row.cells[i])
+}
+
+/// Issue #725 — a cell minted into an EXISTING table (a new row or
+/// column, the cells a split restores) is formatted like `donor`, the
+/// cell beside it, as Word copies the neighbour's cell formatting: its
+/// borders, shading, vertical alignment and margins are the donor's —
+/// none where the donor has none, so a table STYLE keeps formatting the
+/// new cell (#356) instead of the black `default_word_borders` a fresh
+/// table's cells get. Its span, merge role, width and content stay
+/// `fresh`'s (the document's cascade, #560). Without a donor: `fresh`.
+fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCell {
+    let mut cell = fresh.clone();
+    if let Some(donor) = donor {
+        let CellProperties {
+            // The new cell's own geometry, never the neighbour's.
+            grid_span: _,
+            v_merge: _,
+            width: _,
+            borders,
+            shading,
+            v_align,
+            cell_margins,
+            // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:noWrap>`,
+            // …) stay with the cell they were read on.
+            grab_bag: _,
+        } = &donor.props;
+        cell.props.borders = borders.clone();
+        cell.props.shading = *shading;
+        cell.props.v_align = *v_align;
+        cell.props.cell_margins = *cell_margins;
+    }
+    cell
 }
 
 /// Issue #484 - what inserting a grid column at `boundary` does to one row.
@@ -6765,6 +6932,7 @@ impl DocumentTree {
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
             styles: std::collections::HashMap::new(),
+            table_styles: std::collections::HashMap::new(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
@@ -6822,6 +6990,7 @@ impl DocumentTree {
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
             styles: std::collections::HashMap::new(),
+            table_styles: std::collections::HashMap::new(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
@@ -6881,6 +7050,7 @@ impl DocumentTree {
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
             styles: std::collections::HashMap::new(),
+            table_styles: std::collections::HashMap::new(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
@@ -6920,6 +7090,7 @@ impl DocumentTree {
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
             styles: std::collections::HashMap::new(),
+            table_styles: std::collections::HashMap::new(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
@@ -6959,6 +7130,7 @@ impl DocumentTree {
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
             styles: std::collections::HashMap::new(),
+            table_styles: std::collections::HashMap::new(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
@@ -7051,6 +7223,7 @@ impl DocumentTree {
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
             styles: std::collections::HashMap::new(),
+            table_styles: std::collections::HashMap::new(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
@@ -8154,6 +8327,7 @@ impl DocumentTree {
                 deleted_comments: self.deleted_comments.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
+                table_styles: self.table_styles.clone(),
                 style_defaults: self.style_defaults.clone(),
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
@@ -8306,6 +8480,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -8457,6 +8632,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -8510,6 +8686,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -8604,6 +8781,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -8748,6 +8926,7 @@ impl DocumentTree {
             deleted_comments: split.deleted_comments.clone(),
             settings: split.settings.clone(),
             styles: split.styles.clone(),
+            table_styles: split.table_styles.clone(),
             style_defaults: split.style_defaults.clone(),
             style_run_defaults: split.style_run_defaults.clone(),
             line_number_style: split.line_number_style.clone(),
@@ -8863,6 +9042,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -8961,6 +9141,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9040,6 +9221,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9126,6 +9308,7 @@ impl DocumentTree {
             deleted_comments,
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9166,6 +9349,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9246,6 +9430,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9391,6 +9576,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9507,6 +9693,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles,
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9586,6 +9773,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9638,6 +9826,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9693,6 +9882,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9869,6 +10059,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -9959,6 +10150,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -10024,6 +10216,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -10184,6 +10377,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -10250,6 +10444,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -10579,6 +10774,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -10641,6 +10837,7 @@ impl DocumentTree {
                 deleted_comments: self.deleted_comments.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
+                table_styles: self.table_styles.clone(),
                 style_defaults: self.style_defaults.clone(),
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
@@ -10780,6 +10977,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -10892,6 +11090,7 @@ impl DocumentTree {
                 deleted_comments: self.deleted_comments.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
+                table_styles: self.table_styles.clone(),
                 style_defaults: self.style_defaults.clone(),
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
@@ -10947,6 +11146,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -11155,6 +11355,7 @@ impl DocumentTree {
                     deleted_comments: self.deleted_comments.clone(),
                     settings: self.settings.clone(),
                     styles: self.styles.clone(),
+                    table_styles: self.table_styles.clone(),
                     style_defaults: self.style_defaults.clone(),
                     style_run_defaults: self.style_run_defaults.clone(),
                     line_number_style: self.line_number_style.clone(),
@@ -11211,6 +11412,7 @@ impl DocumentTree {
                 deleted_comments: self.deleted_comments.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
+                table_styles: self.table_styles.clone(),
                 style_defaults: self.style_defaults.clone(),
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
@@ -11454,6 +11656,7 @@ impl DocumentTree {
                 deleted_comments: self.deleted_comments.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
+                table_styles: self.table_styles.clone(),
                 style_defaults: self.style_defaults.clone(),
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
@@ -11727,6 +11930,7 @@ impl DocumentTree {
             deleted_comments: self.deleted_comments.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
+            table_styles: self.table_styles.clone(),
             style_defaults: self.style_defaults.clone(),
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
@@ -12017,10 +12221,19 @@ impl DocumentTree {
             t.grid.insert(boundary.min(t.grid.len()), share);
             /* The donor column's NEW grid index. */
             let donor_at = if donor < boundary { donor } else { donor + 1 };
+            /* Issue #725 — and its grid column in the rows as they are
+            before the fresh cell lands (`None`: an empty table). */
+            let donor_col = width.checked_sub(1).map(|last| donor.min(last));
             for row in &mut t.rows {
                 match column_insert_in_row(row, boundary) {
                     ColumnInsert::Insert(i) => {
-                        row.cells.insert(i, fresh_cell.clone());
+                        /* Issue #725 — formatted like the cell of the
+                        column it was inserted beside. */
+                        let cell = cell_formatted_like(
+                            &fresh_cell,
+                            donor_col.and_then(|d| cell_covering(row, d)),
+                        );
+                        row.cells.insert(i, cell);
                         give_column_share(row, i, donor_at, share);
                     }
                     /* A cell straddling the boundary spans the donor column
@@ -12381,8 +12594,11 @@ impl DocumentTree {
         fn restore_row(row: &mut TableRow, idx: usize, span: usize, fresh: &TableCell) {
             row.cells[idx].props.grid_span = 1;
             row.cells[idx].props.v_merge = VMergeRole::None;
+            /* Issue #725 — the restored cells are formatted like the cell
+            they were split from. */
+            let restored = cell_formatted_like(fresh, Some(&row.cells[idx]));
             for k in 0..span.saturating_sub(1) {
-                row.cells.insert(idx + 1 + k, fresh.clone());
+                row.cells.insert(idx + 1 + k, restored.clone());
             }
         }
         /* Issue #560 — the restored cells take the document's cascade. */
@@ -12766,6 +12982,13 @@ pub const MAX_STYLE_CHAIN: usize = 10;
 /// reader's `format_docx::StyleResolver` applies the same rule
 /// (`StyleTable::applied_paragraph_style`). The default style is looked
 /// up once per value (build one per sweep, not per paragraph).
+///
+/// Issue #356 — inside a table cell the cascade carries the cell's
+/// table-style layer ([`Self::in_table_cell`], [`TableCellLayer`] from
+/// [`resolve_table_format`]): `defaults → table style → paragraph style
+/// chain → direct`, ECMA-376 §17.7.2's order, in [`Self::para`],
+/// [`Self::run`] and [`Self::cell_props`]. [`Self::recompute`] never
+/// includes it: the model holds no inherited conditional formatting.
 #[derive(Clone, Copy)]
 pub struct StyleCascade<'a> {
     styles: &'a std::collections::HashMap<String, ParagraphStyle>,
@@ -12774,6 +12997,9 @@ pub struct StyleCascade<'a> {
     /// ([`DocumentTree::default_char_style`]); `None` from [`Self::new`],
     /// set by [`DocumentTree::style_cascade`].
     default_char: Option<&'a SpanStyle>,
+    /// Issue #356 — the table-style layer of the cell the paragraph sits
+    /// in ([`Self::in_table_cell`]); `None` outside a styled cell.
+    table_layer: Option<&'a TableCellLayer>,
     /// Issue #731 — the document's `<w:pPrDefault>`
     /// ([`DocumentTree::style_defaults`]) for [`Self::direction`]; `None`
     /// from [`Self::new`], set by [`DocumentTree::style_cascade`].
@@ -12792,6 +13018,7 @@ impl<'a> StyleCascade<'a> {
             styles,
             default_style,
             default_char: None,
+            table_layer: None,
             para_defaults: None,
         }
     }
@@ -12806,7 +13033,9 @@ impl<'a> StyleCascade<'a> {
     /// Issue #731 — the paragraph direction (`<w:bidi>`) the cascade gives
     /// a `style_id` paragraph: the nearest level of its APPLIED style's
     /// chain that declares one (leaf first — the [`ParaProperties::cascade`]
-    /// fold's answer), else the paragraph defaults'. `None` when nothing
+    /// fold's answer), else — issue #356 — the table-style layer's this
+    /// cascade carries ([`Self::in_table_cell`]), else the paragraph
+    /// defaults'. `None` when nothing
     /// declares one: Word's LTR. A paragraph naming no style (or an
     /// undefined one) takes `Normal`'s chain; one in a style outside
     /// `Normal`'s family never sees `Normal`. Allocation-free (no fold):
@@ -12824,7 +13053,11 @@ impl<'a> StyleCascade<'a> {
             }
             current = def.based_on.as_deref().and_then(|id| self.styles.get(id));
         }
-        self.para_defaults.and_then(|d| d.direction)
+        /* Issue #356 — a table cell's style layer sits between the chain
+        and the paragraph defaults (§17.7.2, [`Self::in_table_cell`]). */
+        self.table_layer
+            .and_then(|l| l.para.direction)
+            .or_else(|| self.para_defaults.and_then(|d| d.direction))
     }
 
     /// Issue #558 — this cascade with the document's default character
@@ -12832,6 +13065,20 @@ impl<'a> StyleCascade<'a> {
     pub fn with_default_character(mut self, style: Option<&'a SpanStyle>) -> Self {
         self.default_char = style;
         self
+    }
+
+    /// Issue #356 — this cascade for a paragraph in a table cell whose
+    /// table style gives its paragraphs `layer` (`None` / an empty layer:
+    /// no table level). The layer sits between the document defaults and
+    /// the paragraph style chain (§17.7.2).
+    pub fn in_table_cell(mut self, layer: Option<&'a TableCellLayer>) -> Self {
+        self.table_layer = layer.filter(|l| !l.is_empty());
+        self
+    }
+
+    /// Issue #356 — the table-style layer this cascade carries.
+    pub fn table_layer(&self) -> Option<&'a TableCellLayer> {
+        self.table_layer
     }
 
     /// The document's default paragraph style (`w:default="1"`), if any.
@@ -12874,20 +13121,25 @@ impl<'a> StyleCascade<'a> {
         chain
     }
 
-    /// `style_defaults → applied style chain (root → leaf)`, folded
-    /// through the direction-aware cascade (issue #395).
+    /// `style_defaults → [table-style layer] → applied style chain (root
+    /// → leaf)`, folded through the direction-aware cascade (issue #395).
     pub fn para(&self, style_defaults: &ParaProperties, style_id: Option<&str>) -> ParaProperties {
         let chain = self.chain(style_id);
         ParaProperties::cascade(
-            std::iter::once(style_defaults).chain(chain.iter().rev().map(|d| &d.para)),
+            std::iter::once(style_defaults)
+                .chain(self.table_layer.map(|l| &l.para))
+                .chain(chain.iter().rev().map(|d| &d.para)),
         )
     }
 
-    /// `run_defaults → applied style chain <w:rPr> (root → leaf)`: the
-    /// `SpanStyle` a run of a `style_id` paragraph inherits before its
-    /// own formatting (issue #29).
+    /// `run_defaults → [table-style layer <w:rPr>] → applied style chain
+    /// <w:rPr> (root → leaf)`: the `SpanStyle` a run of a `style_id`
+    /// paragraph inherits before its own formatting (issues #29 / #356).
     pub fn run(&self, run_defaults: &SpanStyle, style_id: Option<&str>) -> SpanStyle {
         let mut out = run_defaults.clone();
+        if let Some(layer) = self.table_layer {
+            out = out.merged_with(layer.run.clone());
+        }
         for def in self.chain(style_id).iter().rev() {
             out = out.merged_with(def.run.clone());
         }
@@ -12919,7 +13171,9 @@ impl<'a> StyleCascade<'a> {
     /// `style_defaults → applied style chain → direct` (`direct`: a
     /// paragraph's `direct_overrides`) in ONE direction-aware cascade
     /// (issue #395 — the logical border edges of every level land on the
-    /// side the paragraph's final direction names).
+    /// side the paragraph's final direction names). Issue #356 — the
+    /// MODEL's cascade: never the table-style layer this cascade may
+    /// carry (a layout view, [`Self::cell_props`]).
     pub fn resolve(
         &self,
         style_defaults: &ParaProperties,
@@ -13006,6 +13260,35 @@ impl<'a> StyleCascade<'a> {
         };
         self.recompute(&mut para, style_defaults);
         para
+    }
+
+    /// Issue #356 — the properties `para` lays out with in the table cell
+    /// this cascade carries the layer of: its `props` with every field
+    /// the layer changes in the cascade (`defaults → layer → chain →
+    /// direct` against `defaults → chain → direct`,
+    /// [`ParaProperties::with_layer_delta`]). `None` when the layer
+    /// changes nothing (or there is none): lay out `para.props` as is.
+    pub fn cell_props(
+        &self,
+        para: &Paragraph,
+        style_defaults: &ParaProperties,
+    ) -> Option<ParaProperties> {
+        let layer = self
+            .table_layer
+            .filter(|l| l.para != ParaProperties::default())?;
+        let plain = self.resolve(
+            style_defaults,
+            para.style_id.as_deref(),
+            &para.direct_overrides,
+        );
+        let chain = self.chain(para.style_id.as_deref());
+        let layered = ParaProperties::cascade(
+            std::iter::once(style_defaults)
+                .chain(std::iter::once(&layer.para))
+                .chain(chain.iter().rev().map(|d| &d.para))
+                .chain(std::iter::once(&para.direct_overrides)),
+        );
+        (plain != layered).then(|| para.props.clone().with_layer_delta(&plain, layered))
     }
 }
 
@@ -18458,6 +18741,7 @@ mod tests {
             deleted_comments: Vec::new(),
             settings: DocumentSettings::default(),
             styles: std::collections::HashMap::new(),
+            table_styles: std::collections::HashMap::new(),
             style_defaults: ParaProperties::default(),
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
