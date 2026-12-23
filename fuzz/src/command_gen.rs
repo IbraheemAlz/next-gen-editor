@@ -1949,6 +1949,7 @@ classify_variants! {
     SetFontPriority { .. } => false,
     SelectUnitsInPage { .. } => false,
     TabKey { .. } => false,
+    GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
 }
 
@@ -2750,7 +2751,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 113;
+        const EXPECTED_VARIANT_COUNT: usize = 114;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

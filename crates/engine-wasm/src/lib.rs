@@ -11368,6 +11368,7 @@ impl Engine {
                 self.do_extend_selection_to_point(page, at)
             }
             Command::GetImageRects => self.do_get_image_rects(),
+            Command::GetStyleGallery => self.do_get_style_gallery(),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -25923,6 +25924,7 @@ mod tests {
                     ..Default::default()
                 },
                 is_default: false,
+                gallery: engine::StyleGallery::default(),
             },
         );
         let run_defaults = engine::SpanStyle::default();
@@ -35914,6 +35916,12 @@ mod font_substitution;
 /// Issue #472 — the shell-declared per-script default faces
 /// (`Command::SetFontPriority`) and `Engine::font_stack`.
 mod font_priority;
+
+/// Issue #658 — `Command::GetStyleGallery` (the style menu's list).
+mod style_gallery;
+/// Issue #658 — the gallery reply through `Engine::apply`.
+#[cfg(test)]
+mod style_gallery_tests;
 
 /// Issue #407 — the command-boundary finiteness guard (`InvalidArgument`).
 #[cfg(test)]
