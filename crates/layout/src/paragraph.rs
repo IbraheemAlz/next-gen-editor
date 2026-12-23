@@ -292,12 +292,48 @@ pub const DEFAULT_TAB_GRID_PT: f32 = 36.0;
 /// The returned box has `origin == (0, 0)`; the page assembler sets the
 /// paragraph's position when stacking it onto a `PageBox`.
 pub fn layout_paragraph(cfg: ParagraphConfig<'_>) -> ParagraphBox {
+    layout_paragraph_in(cfg, None)
+}
+
+/// Issue #460 — lay out only the FRAGMENT `range` of `cfg.text` (a
+/// paragraph's lines that moved to a column of another width), exactly as
+/// those bytes would sit inside the whole paragraph: a fragment that does
+/// not start the paragraph has no first-line indent and no list marker; one
+/// that does not end it justifies its last line like any line broken in
+/// mid-paragraph. Runs keep their paragraph-absolute source ranges.
+///
+/// `range` is a run of whole lines of some earlier layout of the paragraph:
+/// `range.start` is the first line's first byte and `range.end` the last
+/// line's end. A soft-break line that holds nothing (two separators in a
+/// row) belongs to the fragment when its byte lies in `start ..= end`.
+pub fn layout_paragraph_fragment(
+    cfg: ParagraphConfig<'_>,
+    range: std::ops::Range<usize>,
+) -> ParagraphBox {
+    let end = range.end.min(cfg.text.len());
+    let start = range.start.min(end);
+    layout_paragraph_in(cfg, Some(start..end))
+}
+
+fn layout_paragraph_in(
+    cfg: ParagraphConfig<'_>,
+    fragment: Option<std::ops::Range<usize>>,
+) -> ParagraphBox {
     /* `<w:ind w:start|end>` shrinks the available content width. First-line
     indent is applied per-line below. The remaining alignment math operates
     in the shrunken content space — alignment_origin_x positions inside it
     — and the leading-edge shift drops onto the line origin. */
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
-    let mut composed = compose_lines_with_width(&cfg, content_width);
+    let mut composed = match &fragment {
+        None => compose_lines_with_width(&cfg, content_width),
+        Some(range) => compose_fragment_with_width(&cfg, content_width, range.clone()),
+    };
+    /* Issue #460 — where the fragment sits in its paragraph (a whole
+    paragraph is both). */
+    let starts_paragraph = fragment.as_ref().is_none_or(|r| r.start == 0);
+    let ends_paragraph = fragment.as_ref().is_none_or(|r| r.end >= cfg.text.len());
+    let first_line_index = usize::from(!starts_paragraph);
+    let fragment_start = fragment.as_ref().map_or(0, |r| r.start as u32);
 
     /* Audit gap A.M3 / L2.1 (#6) — geometric tab stops. Pass runs
     BEFORE justify so post-fix advances are baked into `line.width`
@@ -342,7 +378,9 @@ pub fn layout_paragraph(cfg: ParagraphConfig<'_>) -> ParagraphBox {
     if cfg.alignment == Alignment::Justify {
         let last = composed.len().saturating_sub(1);
         for (i, (line, broke)) in composed.iter_mut().enumerate() {
-            if i == last || !*broke {
+            /* Issue #460 — a fragment's last line is the paragraph's last
+            only when the fragment ends the paragraph. */
+            if (i == last && ends_paragraph) || !*broke {
                 continue;
             }
             justify_line(line, content_width, cfg.text, cfg.fonts);
@@ -389,14 +427,19 @@ pub fn layout_paragraph(cfg: ParagraphConfig<'_>) -> ParagraphBox {
             cfg.line_height,
             cfg.line_height_exact,
             cfg.font_line.as_ref(),
-            i == last_line,
+            i == last_line && ends_paragraph,
         );
         /* First-line indent / hanging: hanging shifts the first line *back*
         toward the leading edge; firstLine shifts it *forward* into the body.
         Both already in layout px. Subsequent lines — soft-wrapped OR forced
         by a soft break (Shift+Enter) — hug `leading_off` (the Golden Rule;
-        see `first_line_offset_px`). */
-        let first_line_extra = first_line_offset_px(i, cfg.first_line_indent_px, hanging_for_lines);
+        see `first_line_offset_px`). Issue #460 — a fragment that does not
+        start the paragraph has no first line. */
+        let first_line_extra = first_line_offset_px(
+            i + first_line_index,
+            cfg.first_line_indent_px,
+            hanging_for_lines,
+        );
         let inner_origin = alignment_origin_x(
             line.width,
             (content_width - first_line_extra).max(0.0),
@@ -455,8 +498,9 @@ pub fn layout_paragraph(cfg: ParagraphConfig<'_>) -> ParagraphBox {
             width: 0.0,
             runs: Vec::new(),
             alignment: cfg.alignment,
-            /* Empty paragraph → caret at offset 0. */
-            source_start: 0,
+            /* Empty paragraph → caret at offset 0 (issue #460: an empty
+            fragment's caret sits at the fragment's start). */
+            source_start: fragment_start,
             segments: Vec::new(),
             segment: 0,
             hyphen: crate::boxes::LineHyphen::None,
@@ -478,8 +522,13 @@ pub fn layout_paragraph(cfg: ParagraphConfig<'_>) -> ParagraphBox {
     base-direction script's preferred face at `px_size_for_marker`, then
     park it in the leading-edge gutter aligned to the first line's
     baseline. Positioned but not justified, not selectable, not part of
-    line layout — purely a side-car run. */
-    let marker = build_marker(&cfg, leading_off, lines.first());
+    line layout — purely a side-car run. Issue #460 — only the fragment
+    that starts the paragraph carries it. */
+    let marker = if starts_paragraph {
+        build_marker(&cfg, leading_off, lines.first())
+    } else {
+        None
+    };
     let _ = trailing_off;
     ParagraphBox {
         origin: Point::default(),
@@ -1070,6 +1119,63 @@ fn compose_lines_with_width<'a>(
         hyphenation: cfg.hyphenation,
     };
     compose_lines(&scoped)
+}
+
+/// Issue #460 — [`compose_lines_with_width`] over the fragment `range`
+/// only (see [`layout_paragraph_fragment`]): every soft-break segment is
+/// clipped to the fragment; an empty segment (a blank soft-break line)
+/// belongs to it when its byte lies in `range.start ..= range.end`, a
+/// non-empty one only by a non-empty overlap. A fragment that ends inside
+/// a segment ended at a width break there, so its last line counts as
+/// broken (justified like any mid-paragraph line).
+fn compose_fragment_with_width(
+    cfg: &ParagraphConfig<'_>,
+    content_width: f32,
+    range: std::ops::Range<usize>,
+) -> Vec<(LineBox, bool)> {
+    let scoped = ParagraphConfig {
+        max_width: content_width,
+        indent_start_px: 0.0,
+        indent_end_px: 0.0,
+        first_line_indent_px: 0.0,
+        hanging_indent_px: 0.0,
+        marker_text: None,
+        ..*cfg
+    };
+    if scoped.text.is_empty() {
+        return vec![];
+    }
+    let breaks = break_opportunities(scoped.text);
+    let segments = soft_break_segments(scoped.text);
+    let last_seg = segments.len() - 1;
+    let mut lines: Vec<(LineBox, bool)> = vec![];
+    for (si, &(lo, hi)) in segments.iter().enumerate() {
+        let (clo, chi) = if lo == hi {
+            if lo < range.start || lo > range.end {
+                continue;
+            }
+            (lo, hi)
+        } else {
+            let (clo, chi) = (lo.max(range.start), hi.min(range.end));
+            if clo >= chi {
+                continue;
+            }
+            (clo, chi)
+        };
+        let mut seg_lines = compose_width_lines(&scoped, &breaks, clo, chi);
+        if seg_lines.is_empty() {
+            seg_lines.push((build_line(&scoped, clo, chi), false));
+        }
+        if let Some(last_line) = seg_lines.last_mut() {
+            if chi < hi {
+                last_line.1 = true;
+            } else if si != last_seg {
+                last_line.1 = false;
+            }
+        }
+        lines.extend(seg_lines);
+    }
+    lines
 }
 
 /// L2.1 (#6) — minimum advance assigned to a tab glyph after a

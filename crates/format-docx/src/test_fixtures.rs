@@ -1569,6 +1569,11 @@ pub use settings::*;
 mod table_style;
 pub use table_style::*;
 
+/* Issue #460 — uneven text columns, LTR with the line between and RTL. */
+#[path = "test_fixtures_columns.rs"]
+mod columns;
+pub use columns::*;
+
 /* Issues #630 / #451 / #432 — styles that bind lists and draw borders. */
 #[path = "test_fixtures_list_style.rs"]
 mod list_style;

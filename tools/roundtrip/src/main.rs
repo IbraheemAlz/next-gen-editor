@@ -5457,6 +5457,16 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #460 — uneven `<w:cols w:equalWidth="0">` (three LTR
+        columns with `w:sep`, then a right-to-left section of Word's
+        "Right" preset; the e2e `uneven-columns.spec.ts` opens it).
+        Zero-edit drift 0: both `<w:sectPr>`s re-parse to the same typed
+        columns, so their bytes replay verbatim. */
+        PrebuiltFixture {
+            name: "uneven_columns.docx",
+            bytes: format_docx::test_fixtures::uneven_columns_docx(),
+            entry: page_decor_fixture_entry(format_docx::test_fixtures::uneven_columns_texts()),
+        },
         /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
         lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`
         carries a tracked numbering change, `Boxed` draws a top border
