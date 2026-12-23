@@ -23,6 +23,7 @@ fn image(at: u32, anchor: Option<engine::FloatAnchor>) -> engine::InlineObject {
             width_emu: 914_400,
             height_emu: 457_200,
             media_key: None,
+            framing: Default::default(),
         },
         anchor: anchor.map(Box::new),
         source_xml: None,

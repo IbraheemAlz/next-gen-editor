@@ -801,19 +801,20 @@ fn forged_story(u: &mut Unstructured) -> Mp {
 /* ------------------------------------------------------------------ */
 
 /// A session worth snapshotting: a seeded document, optionally opened from
-/// a generated `.docx` (so a source package, media and comments exist),
-/// then a short generated command sequence.
+/// a generated `.docx` (so a source package, media, comments and — issue
+/// #191 — cropped / turned pictures exist), then a short generated command
+/// sequence.
 pub fn base_engine(u: &mut Unstructured) -> engine_wasm::Engine {
     let seed_text = command_gen::gen_seed_text(u);
     let mut engine = engine_wasm::Engine::new_headless(engine::DocumentTree::from_text(&seed_text));
     if u.ratio(1, 2).unwrap_or(false) {
-        let docx = if u.ratio(1, 2).unwrap_or(false) {
-            Some(format_docx::test_fixtures::part_scoped_media_docx(
+        let docx = match u.int_in_range(0u8..=5).unwrap_or(0) {
+            0..=2 => Some(format_docx::test_fixtures::part_scoped_media_docx(
                 b"\x89PNG not really",
                 b"\xff\xd8 not really",
-            ))
-        } else {
-            crate::docx_gen::build_docx(u)
+            )),
+            3 => crate::docx_gen::build_picture_docx(u),
+            _ => crate::docx_gen::build_docx(u),
         };
         if let Some(bytes) = docx {
             let _ = engine.apply_sync(bridge::Command::OpenDocument {
@@ -1000,6 +1001,7 @@ pub fn hostile_offsets_document() -> engine::DocumentTree {
             width_emu: 914_400,
             height_emu: 914_400,
             media_key: None,
+            framing: Default::default(),
         },
         anchor: None,
         source_xml: None,
@@ -1127,6 +1129,74 @@ mod tests {
             let got = engine.restore_for_fuzzing(&lied, None);
             assert!(got.is_err(), "header at {}: {got:?}", h.0);
         }
+    }
+
+    /// Issue #191 — a session that opened framed pictures stores their crop
+    /// and rotation, and every integer of a stored picture rewritten to a
+    /// hostile one is back inside the bounds after the restore.
+    #[test]
+    fn a_stored_framing_is_held_to_its_bounds() {
+        fn framings<'a>(node: &'a mut Mp, out: &mut Vec<&'a mut Mp>) {
+            match node {
+                Mp::Arr(items) => items.iter_mut().for_each(|n| framings(n, out)),
+                Mp::Map(entries) => {
+                    for (k, v) in entries {
+                        if matches!(k, Mp::Str(s) if s == b"framing") {
+                            out.push(v);
+                        } else {
+                            framings(v, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut state = 0xA076_1D64_78BD_642Fu64;
+        let (mut stored, mut hostile) = (0, 0);
+        for _ in 0..40 {
+            let mut noise = Vec::new();
+            for _ in 0..256 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                noise.push(state as u8);
+            }
+            let mut u = Unstructured::new(&noise);
+            let Some(bytes) = crate::docx_gen::build_picture_docx(&mut u) else {
+                continue;
+            };
+            let mut session = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
+            let _ = session.apply_sync(bridge::Command::OpenDocument {
+                bytes,
+                format: bridge::DocFormat::Docx,
+                name: None,
+                defaults: None,
+                limits: None,
+                password: None,
+            });
+            let (snap, _, package) = capture(&mut session, false).expect("snapshot");
+            let (head, payload) = snap.split_at(engine::snapshot::HEADER_LEN);
+            let mut tree = Mp::parse(payload).expect("MessagePack");
+            let mut found = Vec::new();
+            framings(&mut tree, &mut found);
+            stored += found.len();
+            for node in found {
+                saturate_ints(&mut u, node, 5);
+            }
+            let mut body = head.to_vec();
+            tree.encode(&mut body);
+            let mut restored = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
+            if restored
+                .restore_for_fuzzing(&body, package.as_deref())
+                .is_ok()
+            {
+                hostile += 1;
+                restored.check_image_bounds_for_fuzzing().expect("repaired");
+                restored.check_history_for_fuzzing().expect("repaired");
+            }
+        }
+        assert!(stored > 40, "{stored} framings stored");
+        assert!(hostile > 10, "{hostile} hostile snapshots restored");
     }
 
     /// Issue #422 — a mutated envelope never exceeds the budget.

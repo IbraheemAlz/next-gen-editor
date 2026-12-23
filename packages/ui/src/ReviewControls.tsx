@@ -56,14 +56,11 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
      * insert-latency regression). A boolean memo only notifies its
      * readers when the VALUE flips (false → true, once per boot). */
     const ready = createMemo(() => state.selection() !== undefined);
-    /* Phase 3 (#39) — `Command::ToggleTrackChanges`, `AcceptRevision`,
-     * and `RejectRevision` are all engine-gated while a header/footer
-     * story is active (track-changes toggles are on the story
-     * blocklist). Disable rather than let the engine's silent
-     * `Event::Error` be the only signal. */
+    /* Comments anchor in the body only (`InsertComment` is refused while a
+     * header, footer, note or text box is edited): disabled there, with the
+     * reason. Issue #368 — review mode and Accept / Reject cover every
+     * story, so those buttons work wherever the caret is. */
     const inStory = () => state.editingStory() !== undefined;
-    const gatedTitle = (label: string) =>
-        inStory() ? 'Not available while editing a header or footer' : label;
     /* Issue #345 — the open document's enforced protection: Track
      * Changes is locked by every mode (`trackedChanges` forces it on),
      * accepting / rejecting is refused by every mode, comments only by
@@ -82,10 +79,11 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
         const refusal = trackGate.refusal();
         if (refusal !== undefined) return refusal.title;
         if (trackLocked()) return 'Track Changes is required by this document’s protection (tracked changes only)';
-        return gatedTitle(label);
+        return label;
     };
-    const protectedTitle = (label: string, gate: { refusal: () => { title: string } | undefined }) =>
-        gate.refusal()?.title ?? gatedTitle(label);
+    const commentTitle = (label: string) =>
+        commentGate.refusal()?.title ??
+        (inStory() ? 'Not available while editing a header, footer, note or text box' : label);
     const commentLocked = commentGate.locked;
     const revisionsLocked = revisionsGate.locked;
 
@@ -115,7 +113,6 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
      * `tracking()` reads `state.isTrackingChanges()` so the toggle
      * lights up only when the engine confirms recording is on. */
     const onToggleTracking = async () => {
-        if (inStory()) return;
         const next = !tracking();
         try {
             if (next) {
@@ -180,12 +177,10 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
      * used to loop over per-row accepts: neither atomic nor able to
      * resolve a tracked paragraph merge.) */
     const acceptAll = async () => {
-        if (inStory()) return;
         await cmd.acceptAllRevisions();
     };
 
     const rejectAll = async () => {
-        if (inStory()) return;
         await cmd.rejectAllRevisions();
     };
 
@@ -200,7 +195,7 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
                 title={trackTitle(
                     tracking() ? 'Track Changes — recording' : 'Track Changes — off',
                 )}
-                disabled={inStory() || trackLocked()}
+                disabled={trackLocked()}
                 onClick={() => void onToggleTracking()}
             >
                 <span aria-hidden="true">⌖</span>
@@ -211,7 +206,7 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
                 class="nge-btn nge-review__btn"
                 type="button"
                 aria-label="New comment"
-                title={protectedTitle('New comment on selected range', commentGate)}
+                title={commentTitle('New comment on selected range')}
                 disabled={!ready() || inStory() || commentLocked()}
                 onClick={() => setCommentDraftOpen((v) => !v)}
             >
@@ -223,8 +218,8 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
                 class="nge-btn nge-review__btn"
                 type="button"
                 aria-label="Accept all revisions"
-                title={protectedTitle('Accept all tracked changes', revisionsGate)}
-                disabled={inStory() || revisionsLocked()}
+                title={revisionsGate.title('Accept all tracked changes')}
+                disabled={revisionsLocked()}
                 onClick={() => void acceptAll()}
             >
                 <span aria-hidden="true">✓✓</span>
@@ -235,8 +230,8 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
                 class="nge-btn nge-review__btn"
                 type="button"
                 aria-label="Reject all revisions"
-                title={protectedTitle('Reject all tracked changes', revisionsGate)}
-                disabled={inStory() || revisionsLocked()}
+                title={revisionsGate.title('Reject all tracked changes')}
+                disabled={revisionsLocked()}
                 onClick={() => void rejectAll()}
             >
                 <span aria-hidden="true">✗✗</span>
