@@ -78,6 +78,14 @@ fn ltr_text() -> String {
     format!("\u{FFFC}{}", body.repeat(5))
 }
 
+/// The float paragraph's text in `dir`.
+fn doc_text(dir: ShapingDirection) -> String {
+    match dir {
+        ShapingDirection::Ltr => ltr_text(),
+        ShapingDirection::Rtl => rtl_text(),
+    }
+}
+
 fn rtl_text() -> String {
     let body = "\u{0627}\u{0644}\u{0646}\u{0635} \u{064A}\u{0644}\u{062A}\u{0641} \
                 \u{062D}\u{0648}\u{0644} \u{0627}\u{0644}\u{0635}\u{0648}\u{0631}\u{0629} \
@@ -241,19 +249,50 @@ fn float_rect(pages: &[PageBox], w: &FloatWrap) -> (f32, f32, f32, f32) {
     )
 }
 
-/// No line's ink span may enter the (distance-expanded) object rect.
-fn assert_no_line_enters(pages: &[PageBox], rect: (f32, f32, f32, f32)) {
+/// No line's ink span may enter the (distance-expanded) object rect. The
+/// white space a line ends with is not ink: it hangs past the segment's
+/// edge (issue #702), into the gap or the object's margin.
+fn assert_no_line_enters(pages: &[PageBox], rect: (f32, f32, f32, f32), text: &str) {
     let (x0, x1, y0, y1) = rect;
     for l in &wrapped_para(pages).lines {
         let (ly0, ly1) = (l.origin.y, l.origin.y + l.height);
         if ly1 <= y0 + 0.01 || ly0 >= y1 - 0.01 {
             continue;
         }
-        let (lx0, lx1) = (l.origin.x, l.origin.x + l.width);
+        let (lx0, lx1) = ink_span(l, text);
         assert!(
             lx1 <= x0 + 0.5 || lx0 >= x1 - 0.5,
             "line [{lx0}, {lx1}] × [{ly0}, {ly1}] enters the object [{x0}, {x1}] × [{y0}, {y1}]"
         );
+    }
+}
+
+/// Physical `[left, right]` of a line's glyphs, its trailing spaces left
+/// out. A line with no ink spans nothing at its origin.
+fn ink_span(l: &crate::LineBox, text: &str) -> (f32, f32) {
+    let start = l.source_start as usize;
+    let end = l
+        .runs
+        .iter()
+        .map(|r| r.source_range.end as usize)
+        .max()
+        .unwrap_or(start);
+    let ink_end = start + text[start..end].trim_end_matches(' ').len();
+    let mut pen = l.origin.x;
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for run in &l.runs {
+        for g in &run.glyphs {
+            if ((run.source_range.start + g.cluster) as usize) < ink_end {
+                lo = lo.min(pen);
+                hi = hi.max(pen + g.x_advance);
+            }
+            pen += g.x_advance;
+        }
+    }
+    if lo > hi {
+        (l.origin.x, l.origin.x)
+    } else {
+        (lo, hi)
     }
 }
 
@@ -280,7 +319,7 @@ fn square_wrap_splits_bands_around_the_object_ltr_and_rtl() {
         assert!(notes.is_empty(), "{notes:?}");
         assert!((2..=3).contains(&passes), "{dir:?}: {passes} passes");
         let w = wrap(WrapKind::Square);
-        assert_no_line_enters(&pages, float_rect(&pages, &w));
+        assert_no_line_enters(&pages, float_rect(&pages, &w), &doc_text(dir));
         let p = wrapped_para(&pages);
         /* Some band is cut in two, and its two lines share one baseline. */
         let cut: Vec<_> = p.lines.iter().filter(|l| l.segments.len() == 2).collect();
@@ -377,7 +416,11 @@ fn tight_without_polygon_falls_back_to_square_and_reports() {
         "{notes:?}"
     );
     assert_eq!(notes.len(), 1, "one report, not one per pass: {notes:?}");
-    assert_no_line_enters(&pages, float_rect(&pages, &wrap(WrapKind::Tight)));
+    assert_no_line_enters(
+        &pages,
+        float_rect(&pages, &wrap(WrapKind::Tight)),
+        &d.paras[1].0,
+    );
 }
 
 #[test]
@@ -677,16 +720,20 @@ fn wrap_fixtures_are_pinned_by_geometry_fingerprint() {
 
 /// Tight and through agree: interior (concave) polygon regions are not
 /// opened to text — the cutout per band is the polygon's horizontal
-/// extent (a documented simplification of `wrapThrough`).
+/// extent (a documented simplification of `wrapThrough`). Re-pinned for
+/// issue #702: a justified line's trailing space hangs past its segment
+/// (the ink is flush, `width` = segment + one space; an RTL line starts one
+/// space left of its segment) and a word that fits only without its
+/// trailing space stays on its line.
 const PINNED: &[(&str, u64)] = &[
-    ("Ltr/None", 18105673287643388339),
-    ("Ltr/Square", 13899711935861691388),
-    ("Ltr/TopAndBottom", 1022183598207855315),
-    ("Ltr/Tight", 6914234635741952144),
-    ("Ltr/Through", 6914234635741952144),
-    ("Rtl/None", 11106573741201510221),
-    ("Rtl/Square", 15148194970088276630),
-    ("Rtl/TopAndBottom", 1622021226766814731),
-    ("Rtl/Tight", 6020911245480317949),
-    ("Rtl/Through", 6020911245480317949),
+    ("Ltr/None", 5280054008363808751),
+    ("Ltr/Square", 5078290680320167718),
+    ("Ltr/TopAndBottom", 7456247194598618380),
+    ("Ltr/Tight", 11905508354945762726),
+    ("Ltr/Through", 11905508354945762726),
+    ("Rtl/None", 14621382918808522397),
+    ("Rtl/Square", 10165032359638197164),
+    ("Rtl/TopAndBottom", 15296498563202378848),
+    ("Rtl/Tight", 7322866431125611966),
+    ("Rtl/Through", 7322866431125611966),
 ];

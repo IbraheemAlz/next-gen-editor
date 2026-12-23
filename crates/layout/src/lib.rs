@@ -8,6 +8,8 @@ pub mod boxes;
 pub mod decor;
 pub mod floats;
 pub mod hyphen;
+#[cfg(test)]
+mod line_compose_tests;
 pub mod mark;
 #[cfg(test)]
 mod nbsp_tests;

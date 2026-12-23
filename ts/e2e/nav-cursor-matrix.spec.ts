@@ -391,11 +391,18 @@ test('row 19: Home / End go to the logical line-segment edges (RTL Home = right 
     const end = await sel(page);
     expect(end.caret.y, 'End is drawn at the end of the SAME line').toBeCloseTo(mid.caret.y, 0);
     expect(end.caret.x).toBeGreaterThan(mid.caret.x);
-    /* End set the column: Down keeps the line-end x. */
+    /* End set the column: Down keeps the line-end x — it lands on the next
+       line's stop nearest that x, so at most one `wordNN ` (7 characters)
+       short of it: the lines are ragged right by up to a word, and End
+       puts the caret after the trailing space, which hangs past the
+       margin (#702). The column the caret had before End is ~30
+       characters to the left. */
     await page.keyboard.press('ArrowDown');
     const down = await sel(page);
     expect(down.caret.y).toBeGreaterThan(end.caret.y);
-    expect(Math.abs(down.caret.x - end.caret.x)).toBeLessThan(40);
+    const perChar =
+        (end.caret.x - home.caret.x) / (end.range.end.offset - home.range.end.offset);
+    expect(Math.abs(down.caret.x - end.caret.x)).toBeLessThan(7 * perChar);
 
     /* RTL paragraph: Home = logical start = the visual RIGHT edge. */
     await park(page, top(1), 10);
