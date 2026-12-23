@@ -282,6 +282,10 @@ fn layered_paragraph_key(
     let mut h = std::collections::hash_map::DefaultHasher::new();
     paragraph_layout_key(para, cfg, scale, 0.0, sctx).hash(&mut h);
     paragraph_decor::decor_key(para).hash(&mut h);
+    /* Issue #126 — it carries the field overlays the paginator evaluates
+    per page as well: another field code over the same cached text is
+    another box. */
+    field_layout::fields_key(para, sctx).hash(&mut h);
     h.finish()
 }
 
@@ -740,7 +744,7 @@ fn cell_content_is_consistent(
                         layer: Option<&engine::TableCellLayer>,
                         b: Option<&LayoutBlock>| {
         let p = sctx.in_cell(layer).cell_paragraph(p);
-        matches!(b, Some(LayoutBlock::Paragraph(pb)) if cached_paragraph_is_consistent(pb, &p, paragraph_width) && paragraph_decor::decor_matches(pb, &p))
+        matches!(b, Some(LayoutBlock::Paragraph(pb)) if cached_paragraph_is_consistent(pb, &p, paragraph_width) && paragraph_decor::decor_matches(pb, &p) && field_layout::fields_match(pb, &p))
     };
     for block in blocks {
         match block {

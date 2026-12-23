@@ -33,6 +33,7 @@ mod comments;
 mod complex_script;
 mod default_char_style;
 mod default_style;
+mod field_updates;
 mod inline_spans;
 mod list_style;
 mod malformed;
@@ -429,6 +430,12 @@ fn run_default() -> Result<()> {
     regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
     #630's lists). */
     table_toggles::run_table_toggles_roundtrip()?;
+    /* Step 80 — issue #782: DATE / TIME results saved in the language of
+    their run (72 .. 79 belong to other branches). */
+    field_updates::run_field_language_roundtrip()?;
+    /* Step 81 — issue #126: PAGE / NUMPAGES in header and nested table
+    cells update; a field inserted in a cell is written as one. */
+    field_updates::run_cell_fields_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

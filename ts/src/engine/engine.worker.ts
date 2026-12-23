@@ -29,6 +29,7 @@ import {
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { journalSafe } from './journal-safe';
+import { journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
 import type { LoggedCommand, RecoveryCandidate } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
@@ -120,7 +121,13 @@ type ClientRecoverMsg = {
      *  `Event::Recovered.renderer_downgrade`. */
     rendererDowngrade?: RendererDowngrade;
 };
-type ClientCommandMsg = { id: number; cmd: Command };
+type ClientCommandMsg = {
+    id: number;
+    cmd: Command;
+    /** Issues #793 / #751 - the time the command was issued, for one that
+     *  evaluates DATE / TIME fields (`render-clock.ts`). */
+    clock?: RenderClock;
+};
 /* Phase 8a — side-channel snapshot request. The reply carries the array
    the engine's `comments_snapshot()` wasm method returns; the TS shell
    feeds it into the comments sidebar signal. */
@@ -1314,21 +1321,12 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         /* Issue #268 — the session's first snapshot is its pinned base. */
         snap.pinNextSnapshot = true;
         /* Issue #43 — inject today's date so DATE fields resolve at
-           layout time (Word updates DATE on open/print). Single
-           injection site: the engine core never reads a wall clock, so
-           native tests and byte-stable exports stay deterministic. */
-        const now = new Date();
-        await dispatch({
-            type: 'SET_RENDER_DATE',
-            year: now.getFullYear(),
-            month: now.getMonth() + 1,
-            day: now.getDate(),
-            /* Issue #77 — the clock half TIME fields resolve against
-               (issue #695 — with its seconds, the `s` / `ss` items). */
-            hour: now.getHours(),
-            minute: now.getMinutes(),
-            second: now.getSeconds(),
-        } as Command);
+           layout time (Word updates DATE on open/print). The engine core
+           never reads a wall clock, so native tests and byte-stable
+           exports stay deterministic. Issue #793 — this is only the first
+           reading: every command that evaluates fields brings its own
+           (`handleClientCommand`). */
+        await dispatch(renderClock(new Date()));
         /* Report worker-context cross-origin isolation (D2.3) + the chosen
            renderer (Backlog #4) in the reply. */
         self.postMessage({
@@ -1447,16 +1445,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         /* Issue #43 — a recovered engine needs the render date again.
            Dispatched AFTER `RECOVER`: its session reset wipes the clock
            half (TIME fields), so an injection ahead of it was lost. */
-        const now = new Date();
-        await dispatch({
-            type: 'SET_RENDER_DATE',
-            year: now.getFullYear(),
-            month: now.getMonth() + 1,
-            day: now.getDate(),
-            hour: now.getHours(),
-            minute: now.getMinutes(),
-            second: now.getSeconds(),
-        });
+        await dispatch(renderClock(new Date()));
         const recovered = evt.type === 'RECOVERED' ? evt : undefined;
         /* DEV mock (issue #99): the engine truthfully says `canvas2d`;
            the mocked generation must keep reporting the backend it
@@ -1567,6 +1556,16 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            U+FFFD the live session refused). The engine owns the rest of
            the text table (control characters, U+FFFE / U+FFFF). */
         const refusedText = refuseIllFormedText(msg.cmd);
+        /* Issues #793 / #751 - a command that evaluates DATE / TIME fields
+           brings the time it was issued: install it first (not a document
+           change, so ahead of the revision read). A clock the engine
+           refuses (a year past 9999) leaves the previous one in force. */
+        const clock =
+            refusedText === undefined &&
+            msg.clock !== undefined &&
+            (await dispatch(msg.clock)).type !== 'ERROR'
+                ? msg.clock
+                : undefined;
         /* Issue #742 - did THIS command move the engine's document
            revision? Read around the dispatch on the very engine that ran
            it (commands are serialized, so nothing else moves it in
@@ -1586,7 +1585,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            the event log OFF the critical path. The RPC response is already
            sent, so event-log latency never throttles command throughput. */
         if (refusedText === undefined && shouldLogCommand(msg.cmd)) {
-            const seq = logCommand(msg.cmd);
+            /* Issue #751 - the clock it read goes in front of it. */
+            let seq = logSequence;
+            for (const row of journalRows(msg.cmd, clock)) seq = logCommand(row);
             /* Issue #268 — a new document: its first snapshot is pinned. */
             if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
                 snap.pinNextSnapshot = true;

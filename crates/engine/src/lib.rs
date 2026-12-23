@@ -192,6 +192,9 @@ pub mod base64;
 /// Issue #487 — the `ST_Border` line styles, classified once.
 pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
+/// Issue #782 — the language of DATE / TIME names (tables + resolution).
+pub mod date_language;
+pub use date_language::{ArabicMonths, DateLanguage};
 pub mod html;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
@@ -3607,15 +3610,6 @@ impl Field {
             (!tok.starts_with('\\')).then(|| tok.to_string())
         }
     }
-}
-
-/// Issue #43 — render `(year, month, day)` through Word's date-picture
-/// language (`fields::render_date_time_picture`, issue #695: month /
-/// weekday names, quoted literals). A picture that also needs the clock
-/// (no clock here) comes back verbatim.
-pub fn render_date_picture(picture: &str, year: i32, month: u32, day: u32) -> String {
-    render_date_time_picture(picture, Some((year, month, day)), None, None)
-        .unwrap_or_else(|| picture.to_string())
 }
 
 /// Phase 8b — kind of tracked-change revision.
@@ -8929,6 +8923,30 @@ impl DocumentTree {
         let mut next = doc;
         next.blocks = blocks;
         next
+    }
+
+    /// Issue #782 — the value a field with `instruction` inserted at `at`
+    /// ([`Self::insert_field_at`]) shows under `env`, its names in the
+    /// language of the run it lands in. `None` when `env` does not resolve
+    /// the kind (a page number) or `at` addresses no paragraph.
+    pub fn inserted_field_value(
+        &self,
+        at: &LogicalPos,
+        instruction: &str,
+        env: &FieldEnv,
+    ) -> Option<String> {
+        /* A digit says nothing about the script, so the text beside the
+        insertion point decides it ([`StyleCascade::field_language`]). */
+        let probe = self.insert_field_at(at.clone(), instruction, "0");
+        let start = self.paragraph_at_path(&at.path)?.snap_offset(at.offset);
+        let para = probe.paragraph_at_path(&at.path)?;
+        let field = para
+            .fields
+            .iter()
+            .find(|f| f.start == start && f.end == start + 1)?;
+        field
+            .evaluate_in(&env.with_language(probe.field_language(para, field)))
+            .filter(|v| !v.is_empty())
     }
 
     /// Phase 3 (#40) — insert a section break at `at`, Word-exact:
@@ -19498,11 +19516,18 @@ mod tests {
 
     #[test]
     fn date_picture_render_and_switch_parse() {
-        assert_eq!(render_date_picture("M/d/yyyy", 2026, 7, 5), "7/5/2026");
-        assert_eq!(render_date_picture("dd MM yy", 2026, 7, 5), "05 07 26");
+        let on = |picture: &str, date| {
+            let env = FieldEnv {
+                date: Some(date),
+                ..Default::default()
+            };
+            render_date_time_picture(picture, &env)
+        };
+        assert_eq!(on("M/d/yyyy", (2026, 7, 5)).as_deref(), Some("7/5/2026"));
+        assert_eq!(on("dd MM yy", (2026, 7, 5)).as_deref(), Some("05 07 26"));
         assert_eq!(
-            render_date_picture("yyyy-MM-dd", 2026, 12, 31),
-            "2026-12-31"
+            on("yyyy-MM-dd", (2026, 12, 31)).as_deref(),
+            Some("2026-12-31")
         );
         let f = Field {
             start: 0,

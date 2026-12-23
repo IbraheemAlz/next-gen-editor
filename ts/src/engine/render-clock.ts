@@ -1,0 +1,47 @@
+/* The clock DATE / TIME fields resolve against (issues #43, #77, #793, #751).
+ *
+ * The engine core never reads a wall clock: the shell injects one with
+ * `SET_RENDER_DATE`. It used to do so at boot and after a recovery only, so
+ * F9, a save or a PDF export an hour later still wrote the boot time (#793),
+ * and a replayed F9 had no clock at all: the injection is the worker's own
+ * dispatch, never journalled (#751).
+ *
+ * Now a command that evaluates fields (`CommandMeta.reads_clock`, ONE
+ * classification in `bridge::meta`) carries the time it was ISSUED on its
+ * request envelope (`{ id, cmd, clock }`, stamped by `EngineClient`). The
+ * worker installs it right before the command, inside the same queue task,
+ * and journals it right before the command's own row (`journalRows`). One
+ * task means that no snapshot can fall between the two rows, so a replay
+ * always evaluates the command against the clock the live one saw.
+ *
+ * A pure module (no wasm, no DOM), covered by vitest. */
+import { commandMeta } from '@nge/core/command-meta';
+import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
+
+export type RenderClock = Extract<Command, { type: 'SET_RENDER_DATE' }>;
+
+/** `now` as the engine takes it: local calendar date + clock, with seconds. */
+export function renderClock(now: Date): RenderClock {
+    return {
+        type: 'SET_RENDER_DATE',
+        year: now.getFullYear(),
+        month: now.getMonth() + 1,
+        day: now.getDate(),
+        hour: now.getHours(),
+        minute: now.getMinutes(),
+        second: now.getSeconds(),
+    };
+}
+
+/** The clock `cmd` must be posted with, or `undefined` when it evaluates no
+ *  fields. `now` is only read for a command that needs it. */
+export function clockFor(cmd: Command, now: () => Date = () => new Date()): RenderClock | undefined {
+    return commandMeta(cmd.type).reads_clock ? renderClock(now()) : undefined;
+}
+
+/** The event-log rows of `cmd`, in replay order: the clock the engine
+ *  accepted for it first (`undefined`: it carried none, or an unusable one),
+ *  then the command. */
+export function journalRows(cmd: Command, clock: Command | undefined): Command[] {
+    return clock === undefined ? [cmd] : [clock, cmd];
+}

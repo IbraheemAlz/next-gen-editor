@@ -25,6 +25,20 @@ export async function boot(page: Page): Promise<void> {
     });
 }
 
+/** Issue #793 - fix the clock DATE / TIME fields resolve against: every
+ *  command that evaluates fields is stamped with the page's `Date` when it is
+ *  issued (`ts/src/engine/render-clock.ts`), so a `SET_RENDER_DATE` dispatched
+ *  by hand no longer survives an F9, an `INSERT_FIELD` or a save. Only `Date`
+ *  is faked - timers, frames and `performance.now()` keep running - and the
+ *  time can be moved by calling it again. `month` is 1-based. */
+export async function setClock(
+    page: Page,
+    [year, month, day]: [number, number, number],
+    [hour, minute, second]: [number, number, number] = [9, 0, 0],
+): Promise<void> {
+    await page.clock.setFixedTime(new Date(year, month - 1, day, hour, minute, second));
+}
+
 /** The editor viewport's scroll metrics (CSS px). */
 export interface ViewportScroll {
     scrollTop: number;

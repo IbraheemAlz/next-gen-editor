@@ -1,0 +1,227 @@
+import { test, expect, type Page } from '@playwright/test';
+import { boot, documentText, setClock, settle } from './helpers/editor';
+import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+
+/* Field updates through the REAL UI (the Field menu, the field chip's "Edit
+ * code" editor, F9 on the hidden textarea, a pointer click into a cell):
+ *
+ *  - #782: a DATE picture in an Arabic paragraph writes Arabic month and
+ *    weekday names (they were always English);
+ *  - #793: F9 and a save resolve against the clock at that moment (they kept
+ *    the time the editor booted);
+ *  - #751: an F9 replayed after a crash stamps the time the live F9 did (the
+ *    replay had no clock and kept the old cached text);
+ *  - #126: a page number can be inserted in a table cell, and F9 / a save
+ *    give it the cell's page.
+ *
+ * The page's `Date` is faked (`setClock`), which is where the clock comes
+ * from. `__dispatch` only sets up (documents, caret) and reads back. */
+
+const dispatch = (page: Page, cmd: unknown): Promise<any> =>
+    page.evaluate((c) => (window as any).__dispatch(c), cmd);
+
+const top = (block: number, offset: number) => ({
+    path: { steps: [{ kind: 'BLOCK', idx: block }] },
+    offset,
+});
+
+async function caretAt(page: Page, at: unknown): Promise<void> {
+    await dispatch(page, { type: 'SET_SELECTION', range: { start: at, end: at }, caret: at });
+    await settle(page);
+}
+
+async function openText(page: Page, text: string): Promise<void> {
+    const evt = await dispatch(page, {
+        type: 'OPEN_DOCUMENT',
+        bytes: new TextEncoder().encode(text),
+        format: 'plain_text',
+        name: 'fields.txt',
+    });
+    expect(evt.type).toBe('DOCUMENT_LOADED');
+}
+
+async function openDocx(page: Page, body: string): Promise<void> {
+    const type = await page.evaluate(
+        async (arr: number[]) => {
+            const evt = await (window as any).__dispatch({
+                type: 'OPEN_DOCUMENT',
+                bytes: new Uint8Array(arr),
+                format: 'docx',
+                name: 'fields.docx',
+            });
+            return evt.type as string;
+        },
+        Array.from(storedDocx(documentXml(body))),
+    );
+    expect(type).toBe('DOCUMENT_LOADED');
+    await settle(page);
+}
+
+/** The text runs of `word/document.xml` in the package a save writes. */
+async function savedXml(page: Page): Promise<string> {
+    const saved = await page.evaluate(async () => {
+        const evt = await (window as any).__dispatch({ type: 'SAVE_DOCX' });
+        return evt.type === 'DOCUMENT_SAVED' ? Array.from(evt.bytes as Uint8Array) : null;
+    });
+    expect(saved, 'SAVE_DOCX succeeds').not.toBeNull();
+    return readZipEntry(new Uint8Array(saved!), 'word/document.xml');
+}
+
+const textOf = (xml: string): string =>
+    [...xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('');
+
+/** Insert a field of the Field menu at the caret. */
+async function insertField(page: Page, name: string): Promise<void> {
+    await page.getByRole('button', { name: /^Field$/ }).click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+    await settle(page);
+}
+
+/** Replace the code of the field at the caret through the chip's editor. */
+async function editCode(page: Page, code: string): Promise<void> {
+    await page
+        .locator('.nge-fields__chip')
+        .getByRole('button', { name: 'Edit code' })
+        .click();
+    await page.getByRole('dialog', { name: 'Field code' }).getByRole('textbox').fill(code);
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    await settle(page);
+}
+
+async function pressF9(page: Page): Promise<void> {
+    await page.locator('textarea').first().focus();
+    await page.keyboard.press('F9');
+    await settle(page);
+}
+
+test('a DATE picture in an Arabic paragraph writes Arabic names (#782)', async ({ page }) => {
+    await boot(page);
+    await setClock(page, [2026, 12, 23], [21, 5, 7]);
+    const label = 'التاريخ: ';
+    await openText(page, label);
+    await caretAt(page, top(0, new TextEncoder().encode(label).length));
+
+    await insertField(page, 'Date');
+    await editCode(page, 'DATE \\@ "dddd d MMMM yyyy h:mm am/pm"');
+    await pressF9(page);
+    const want = `${label}الأربعاء 23 ديسمبر 2026 9:05 م`;
+    await expect.poll(() => documentText(page)).toBe(want);
+
+    const xml = await savedXml(page);
+    expect(textOf(xml)).toBe(want);
+    expect(xml).toContain('dddd d MMMM yyyy');
+});
+
+test('F9 and a save resolve a TIME field against the clock at that moment (#793)', async ({
+    page,
+}) => {
+    await boot(page);
+    await setClock(page, [2026, 12, 23], [9, 5, 0]);
+    await openText(page, 'At ');
+    await caretAt(page, top(0, 3));
+    await insertField(page, 'Time');
+    await expect.poll(() => documentText(page)).toBe('At 9:05 am');
+    /* The chip follows the caret, which `documentText` moved. */
+    await caretAt(page, top(0, 3 + '9:05 am'.length));
+    await editCode(page, 'TIME \\@ "h:mm:ss am/pm"');
+    await pressF9(page);
+    await expect.poll(() => documentText(page)).toBe('At 9:05:00 am');
+
+    /* The clock moves on; F9 shows it, past midnight too. */
+    await setClock(page, [2026, 12, 23], [10, 30, 12]);
+    await pressF9(page);
+    await expect.poll(() => documentText(page)).toBe('At 10:30:12 am');
+
+    /* A save reads the clock again; the document itself is F9's to change. */
+    await setClock(page, [2026, 12, 24], [0, 0, 3]);
+    expect(textOf(await savedXml(page))).toBe('At 12:00:03 am');
+    expect(await documentText(page)).toBe('At 10:30:12 am');
+});
+
+test('an F9 replayed after a crash stamps the time the live F9 did (#751)', async ({ page }) => {
+    test.setTimeout(60_000);
+    await boot(page);
+    await setClock(page, [2026, 12, 23], [9, 5, 0]);
+    await openDocx(
+        page,
+        [
+            '<w:p><w:r><w:t xml:space="preserve">At </w:t></w:r>',
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>',
+            '<w:r><w:instrText xml:space="preserve"> TIME \\@ "h:mm:ss am/pm" </w:instrText></w:r>',
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1:11:11 am</w:t></w:r>',
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
+        ].join(''),
+    );
+    expect(await documentText(page)).toBe('At 1:11:11 am');
+    await caretAt(page, top(0, 0));
+
+    /* The worker traps right after acknowledging + logging the next command:
+       the F9 itself, which no snapshot then covers. */
+    await page.evaluate(() => (window as any).__engineClient.armTrap(1));
+    await page.locator('textarea').first().focus();
+    await page.keyboard.press('F9');
+    await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
+        timeout: 30_000,
+    });
+    /* The recovery ran later than the F9 did. */
+    await setClock(page, [2026, 12, 23], [14, 0, 0]);
+    expect(await documentText(page)).toBe('At 9:05:00 am');
+    /* And the recovered engine has a live clock again. */
+    await pressF9(page);
+    await expect.poll(() => documentText(page)).toBe('At 2:00:00 pm');
+});
+
+/** Page 1: a paragraph. Page 2: a one-row table, `Page ` in its first cell. */
+const TABLE_ON_PAGE_2 = [
+    '<w:p><w:r><w:t>First page</w:t></w:r></w:p>',
+    '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Second page</w:t></w:r></w:p>',
+    '<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>',
+    '<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>',
+    '<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>',
+    '<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r></w:p></w:tc>',
+    '<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>',
+    '<w:p><w:r><w:t>other</w:t></w:r></w:p></w:tc></w:tr></w:tbl>',
+    '<w:p><w:r><w:t>After</w:t></w:r></w:p>',
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>',
+    '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>',
+].join('');
+
+test('a page number inserted in a table cell takes the page of the cell (#126)', async ({
+    page,
+}) => {
+    await boot(page);
+    await openDocx(page, TABLE_ON_PAGE_2);
+    const cell = {
+        path: {
+            steps: [
+                { kind: 'BLOCK', idx: 2 },
+                { kind: 'CELL', row: 0, col: 0 },
+                { kind: 'BLOCK', idx: 0 },
+            ],
+        },
+        offset: 5,
+    };
+    await caretAt(page, cell);
+    const cellText = page.locator('.a11y-mirror td').first();
+    await expect(cellText).toHaveText('Page ');
+
+    await insertField(page, 'Page Number');
+    await expect(page.locator('.nge-fields__chip')).toHaveAttribute('title', 'PAGE');
+    await expect(cellText).toHaveText('Page 1');
+
+    /* The caret is behind the field: typing continues the cell's text. */
+    await page.keyboard.type(' ok');
+    await expect(cellText).toHaveText('Page 1 ok');
+
+    await pressF9(page);
+    await expect(cellText).toHaveText('Page 2 ok');
+    /* End reaches the end of the cell's line, not a shifted offset. */
+    await page.keyboard.press('Home');
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await expect(cellText).toHaveText('Page 2 ok!');
+
+    const xml = await savedXml(page);
+    expect(textOf(xml)).toContain('Page 2 ok!');
+    expect(xml).toMatch(/<w:tc>.*<w:instrText[^>]*>\s*PAGE\s*<\/w:instrText>.*<\/w:tc>/s);
+});
