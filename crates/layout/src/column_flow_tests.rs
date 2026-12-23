@@ -88,6 +88,7 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
                     baseline_shift_px: 0.0,
                 },
                 metrics_font: None,
+                reads_as: None,
             }],
             alignment: text_pipeline::Alignment::Start,
             source_start: at as u32,
@@ -390,4 +391,68 @@ fn column_regions_follow_the_section_layouts_on_a_page() {
 
 fn approx(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
+}
+
+/// Issue #669 — the balance over uneven columns re-stacks each column with
+/// the spacing the flow placed its paragraphs with (12 pt after + 6 pt
+/// before between two paragraphs of one column, nothing above a column's
+/// first), and keeps every column on the page.
+#[test]
+fn uneven_balance_keeps_paragraph_spacing_and_stays_on_the_page() {
+    let spec = left_preset();
+    let words = [140, 140, 140, 140, 140, 140];
+    let reflow = WordReflow {
+        words: words
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| (i as u32, n))
+            .collect(),
+    };
+    let geom = a4();
+    let mut pag = Paginator::with_default_bands(geom, None, None)
+        .with_strict_watchdog(true)
+        .with_reflow(&reflow);
+    pag.set_section_columns(&spec, 1.0, false);
+    for (i, &n) in words.iter().enumerate() {
+        let para = word_paragraph(i as u32, 0..n, pag.column_width());
+        pag.push_block(LayoutBlock::Paragraph(para), 6.0, 12.0);
+    }
+    pag.balance_current_section_columns();
+    let pages = pag.finish();
+    assert_eq!(pages.len(), 1);
+    let page = &pages[0];
+    assert_fragments_fit_their_columns(page);
+    let layout = &page.decor.columns[0].layout;
+    /* Per column: the bottom and paragraph id of its last fragment. Two
+    fragments of ONE paragraph (the flow split it across the columns)
+    stacked in one column continue without a gap. */
+    let mut last: [Option<(f32, u32)>; 2] = [None, None];
+    let top = paragraphs(page)[0].origin.y;
+    for p in paragraphs(page) {
+        let col = layout.index_of_origin(p.origin.x);
+        match last[col] {
+            Some((bottom, id)) => {
+                let gap = if id == p.source_paragraph_id {
+                    0.0
+                } else {
+                    18.0
+                };
+                assert!(
+                    approx(p.origin.y, bottom + gap),
+                    "column {col}: a gap of {gap} is kept ({} after {bottom})",
+                    p.origin.y
+                );
+            }
+            None => assert!(approx(p.origin.y, top), "column {col} opens at the top"),
+        }
+        last[col] = Some((p.origin.y + p.size.height, p.source_paragraph_id));
+        assert!(
+            p.origin.y + p.size.height <= geom.content_height(),
+            "column {col} stays on the page"
+        );
+    }
+    assert!(last.iter().all(Option::is_some), "both columns hold text");
+    for (id, &n) in words.iter().enumerate() {
+        assert_paragraph_tiles(&pages, id as u32, n);
+    }
 }
