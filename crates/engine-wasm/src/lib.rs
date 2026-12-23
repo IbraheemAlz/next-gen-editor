@@ -14463,7 +14463,7 @@ impl Engine {
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.caret_line_hint = LineHint::Following;
-        let kind = derive_selection_kind(&anchor, &caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
         self.selection = Some(SelectionState {
             anchor,
             caret,
@@ -14545,7 +14545,7 @@ impl Engine {
                 self.widen_selection_over_fields(sel.anchor.clone(), sel.caret.clone(), None)
             };
             if anchor != sel.anchor || caret != sel.caret {
-                let kind = derive_selection_kind(&anchor, &caret);
+                let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
                 self.selection = Some(SelectionState {
                     anchor,
                     caret,
@@ -19461,7 +19461,7 @@ impl Engine {
         };
         let (anchor, caret) =
             self.with_selection_doc(|d| (clamp_pos(d, anchor), clamp_pos(d, caret)));
-        let kind = derive_selection_kind(&anchor, &caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
         Some(SelectionState {
             anchor,
             caret,
@@ -19592,7 +19592,7 @@ impl Engine {
                 clamp_pos(d, shift(live.caret)),
             )
         });
-        let kind = derive_selection_kind(&anchor, &caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
         self.selection = Some(SelectionState {
             anchor,
             caret,
