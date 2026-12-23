@@ -368,6 +368,16 @@ paths:
   stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
   `ModifyStyle` keep them and the writer has them; the picker's read-back
   reports painted edges only.
+- **Paragraph spacing cascades per gap, zeros included (issue #623).**
+  `w:before` / `w:after` each come from the last level that NAMES them
+  (§17.3.1.33), and an explicit `"0"` names one: the reader records it
+  (`ParaProperties::set_space_before` / `set_space_after` →
+  `spacing_zero`, serialized only when set), `merged_with` folds each gap
+  on its own, the writer spells a named zero, `without_inherited` leaves
+  each inherited gap out on its own. "Table Grid", "No Spacing" and every
+  Word heading rely on it. Set a gap through the setters, never by
+  assigning `spacing.after_twips = 0`. `<w:ind>` is still folded whole
+  (#819).
 - **List bindings (issues #630 / #451).** The list a paragraph is in is
   ONE rule, `ParaProperties::list_binding` over the cascade: its own
   `<w:numPr>` (`direct_overrides.list_item`, which the reader fills;
@@ -964,8 +974,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   nesting depth down to `engine::MAX_TABLE_NESTING` (64, the
   reader's `MAX_TABLE_NESTING_DEPTH`; the #378 bound): the resolver's
   text pass / `has_revisions` / the move-marker sweep walk
-  `engine::for_each_paragraph_nested` (NOT `fields::for_each_paragraph_deep`,
-  which stops after one level), the mark / row walk (`resolve_marks_in`)
+  `engine::for_each_paragraph_nested` (`fields::for_each_paragraph_deep` is
+  the same walk since issue #697), the mark / row walk (`resolve_marks_in`)
   recurses with the same bound, `revision_entries` lists rows and cell
   paragraphs of nested tables (so `AcceptRevision` / `RejectRevision`
   by `revision_id` reach them), and a tracked row deletion records the
@@ -987,6 +997,25 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   equals `FieldSource::instruction` and outside a `<w:del>`; a
   `<w:fldSimple>` only while its element nests with every regenerated
   wrapper (`simple_field_nests`), else the complex form.
+- **Field results are replaced, never their neighbours (issues #695 /
+  #696 / #697).** DATE / TIME pictures render through ONE renderer,
+  `fields::render_date_time_picture` (ECMA-376 §17.16.4.1: `d`…`dddd`,
+  `M`…`MMMM`, `yy` / `yyyy`, `h` / `H`, `m`, `s` / `ss`, `am/pm`,
+  `'quoted'` literals; English names, #782); a picture whose input is
+  absent evaluates to `None` — the cached result stands, never a
+  half-rendered one. A result splice takes `fields::field_splice_order`
+  (disjoint ranges, a nested result goes with the outer one), and the
+  restamp / code view / `has_any_fields` reach every table depth. TOC
+  regeneration (`DocumentTree::regenerate_tocs`) replaces the RESULT
+  only: text before the `begin` is split off with its overlays
+  (`split_at` / `concat`), a Tail paragraph whose content follows the
+  `end` (`TocRegion::tail_kept` — the `end` at the start of the paragraph
+  after the result, Word's shape once the empty closing paragraph was
+  deleted, or text after it) stays its own paragraph and is collected as
+  a heading, bookmarks inside the old result move to its start, and the
+  Head / Tail keep their `FieldSource`. `SetFieldInstruction` goes through
+  `Field::normalized_code` (`{ CODE }` unwrapped; a local field cannot
+  become a TOC, a TOC cannot become another kind).
 - **Field phases (issue #350).** Text (`<w:t>`, `<w:delText>`, tabs,
   breaks) never enters the visible paragraph while any open field is in
   its instruction part (`field_code_hidden`) — a nested field's RESULT
