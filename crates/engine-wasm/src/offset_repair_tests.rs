@@ -96,7 +96,7 @@ fn plain(evt: &Event) -> &str {
     }
 }
 
-/// Three body paragraphs; the MIDDLE one (cloned whole by `slice_blocks`,
+/// Three body paragraphs; the MIDDLE one (cloned whole by `slice_targets`,
 /// so its spans reach the serializer untouched) is `middle`.
 fn three(middle: Paragraph) -> DocumentTree {
     DocumentTree::from_blocks([
