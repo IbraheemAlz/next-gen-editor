@@ -219,6 +219,7 @@ mod tests {
 
     fn pstyle(id: &str, based_on: Option<&str>, run: SpanStyle) -> StyleDef {
         StyleDef {
+            table: None,
             id: id.into(),
             name: None,
             kind: StyleKind::Paragraph,
@@ -392,6 +393,7 @@ mod tests {
             },
         );
         let cstyle = StyleDef {
+            table: None,
             id: "Emph".into(),
             name: None,
             kind: StyleKind::Character,
@@ -421,6 +423,7 @@ mod tests {
                 None
             };
             styles.push(StyleDef {
+                table: None,
                 id: format!("S{i}"),
                 name: None,
                 kind: StyleKind::Paragraph,
@@ -445,6 +448,7 @@ mod tests {
     #[test]
     fn direct_keep_next_and_keep_lines_off_override_style_on() {
         let heading = StyleDef {
+            table: None,
             id: "Heading".into(),
             name: None,
             kind: StyleKind::Paragraph,

@@ -368,6 +368,8 @@ fn empty_sctx() -> StyleContext<'static> {
         theme: None,
         theme_key: 0,
         settings: None,
+        table_styles: Box::leak(Box::default()),
+        para_defaults: Box::leak(Box::default()),
     }
 }
 
