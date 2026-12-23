@@ -337,10 +337,14 @@ fn assert_refused_at(inner: &str, needle: &str, block: &str, place: &str) {
     let Outcome::Refused(detail) = zero_edit_round_trip(&package(inner)) else {
         panic!("expected a refusal for a {block} {place}: {inner}");
     };
+    let class = match block {
+        "paragraph" | "table" => "block",
+        part => part,
+    };
     assert_eq!(
         detail,
         format!(
-            "word/document.xml: a {block} at byte {at} stands {place}, where no block may \
+            "word/document.xml: a {block} at byte {at} stands {place}, where no {class} may \
              stand (no faithful repair)"
         )
     );
@@ -570,6 +574,156 @@ fn blocks_where_cell_blocks_stand_are_untouched() {
             Outcome::Kept(text) => assert!(!text.is_empty() || cell.contains("<w:p/>"), "{cell}"),
             Outcome::Refused(detail) => panic!("{cell}\nwas refused: {detail}"),
         }
+    }
+}
+
+/* ---- Issue #620: a row stands only in a table, a cell only in a row ---- */
+
+/// #620 — the table walk opened a cell on every `<w:tc>` and a row on every
+/// `<w:tr>`, so a nested one REPLACED the open one: `outer` left the model
+/// without a word, and an edited (regenerated) table left it out of the file.
+/// A zero-edit save replayed the table's bytes, so nothing noticed.
+#[test]
+fn a_cell_in_a_cell_or_a_row_in_a_row_is_refused() {
+    let cell = |c: &str| format!("<w:tc>{c}</w:tc>");
+    let nested = cell(&para(SECRET));
+    let row = format!("<w:tr>{nested}</w:tr>");
+    let outer = para("outer");
+    let in_cell = |c: String| table_in_body(&format!("{outer}{c}{}", para("tail")));
+    let in_table = |t: String| {
+        format!(
+            "<w:body><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>{t}</w:tbl>\
+             <w:sectPr/></w:body></w:document>"
+        )
+    };
+    let cases = [
+        /* The issue's probe: nothing after the inner cell, so nothing else
+        refused it and the table read as the inner cell alone. */
+        (
+            table_in_body(&format!("{outer}{nested}")),
+            &nested,
+            "table cell",
+            "inside a table cell",
+        ),
+        (
+            in_cell(nested.clone()),
+            &nested,
+            "table cell",
+            "inside a table cell",
+        ),
+        (
+            in_cell(format!(
+                "<w:sdt><w:sdtPr/><w:sdtContent>{nested}</w:sdtContent></w:sdt>"
+            )),
+            &nested,
+            "table cell",
+            "inside a table cell",
+        ),
+        (
+            table_in_body(&format!("<w:p><w:r><w:t>outer</w:t></w:r>{nested}</w:p>")),
+            &nested,
+            "table cell",
+            "inside a paragraph",
+        ),
+        (
+            in_cell(row.clone()),
+            &row,
+            "table row",
+            "inside a table cell",
+        ),
+        (
+            in_table(format!("<w:tr>{}{row}</w:tr>", cell(&outer))),
+            &row,
+            "table row",
+            "inside a table row",
+        ),
+        (
+            in_table(format!(
+                "<w:tr><w:trPr>{nested}</w:trPr>{}</w:tr>",
+                cell(&outer)
+            )),
+            &nested,
+            "table cell",
+            "inside row properties",
+        ),
+        (
+            in_table(format!("{nested}<w:tr>{}</w:tr>", cell(&outer))),
+            &nested,
+            "table cell",
+            "outside a table row",
+        ),
+        (
+            format!(
+                "<w:body><w:tbl><w:tblPr>{row}</w:tblPr><w:tr>{}</w:tr></w:tbl><w:sectPr/></w:body></w:document>",
+                cell(&outer)
+            ),
+            &row,
+            "table row",
+            "inside table properties",
+        ),
+        /* A nested table is held to the rule by its own walk, with a
+        part-relative offset. */
+        (
+            in_cell(format!(
+                "<w:tbl><w:tblPr/><w:tblGrid/><w:tr>{}</w:tr></w:tbl>",
+                cell(&format!("{outer}{nested}"))
+            )),
+            &nested,
+            "table cell",
+            "inside a table cell",
+        ),
+    ];
+    for (inner, needle, part, place) in &cases {
+        assert_refused_at(inner, needle, part, place);
+    }
+}
+
+/// #620 — what Word writes is untouched: content controls and custom XML
+/// around rows and cells, an `mc:AlternateContent` between them, nested
+/// tables, property exceptions; and a self-closing row or cell carries
+/// nothing to lose, so it still opens.
+#[test]
+fn rows_and_cells_where_they_stand_are_untouched() {
+    let grid =
+        "<w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>";
+    let cell = |t: &str| format!("<w:tc><w:tcPr/>{}</w:tc>", para(t));
+    let sdt = |c: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{c}</w:sdtContent></w:sdt>");
+    let row = |c: &str| format!("<w:tr><w:tblPrEx/><w:trPr><w:cantSplit/></w:trPr>{c}</w:tr>");
+    let tables = [
+        format!("{grid}{}{}", row(&cell("a")), row(&cell("b"))),
+        format!(
+            "{grid}{}",
+            sdt(&row(&format!("{}{}", sdt(&cell("a")), cell("b"))))
+        ),
+        format!(
+            "{grid}<w:customXml w:element=\"r\">{}</w:customXml>",
+            row(&format!(
+                "<w:customXml w:element=\"c\">{}</w:customXml>",
+                cell("a")
+            ))
+        ),
+        format!(
+            "{grid}{}",
+            row(&format!(
+                "<mc:AlternateContent><mc:Choice Requires=\"w14\">{}</mc:Choice><mc:Fallback>{}\
+                 </mc:Fallback></mc:AlternateContent>{}",
+                cell("choice"),
+                cell("fallback"),
+                cell("b")
+            ))
+        ),
+        format!(
+            "{grid}{}",
+            row(&format!("<w:tc>{TABLE}<w:p/></w:tc>{}", cell("b")))
+        ),
+        format!("{grid}<w:tr/>{}", row(&format!("<w:tc/>{}", cell("a")))),
+    ];
+    for table in &tables {
+        let inner = format!("<w:body><w:tbl>{table}</w:tbl><w:sectPr/></w:body></w:document>");
+        assert!(
+            matches!(zero_edit_round_trip(&package(&inner)), Outcome::Kept(_)),
+            "{table}\nwas refused"
+        );
     }
 }
 

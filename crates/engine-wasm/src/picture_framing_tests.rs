@@ -190,18 +190,76 @@ fn layout_reserves_the_turned_frame() {
     let host = para(4);
     let top = page.margins.top + host.origin.y;
     let left = page.margins.left + host.origin.x;
+    let doc = e.undo.current();
+    let text = &doc
+        .paragraph_at_path(&EngineBlockPath::top(4))
+        .expect("paragraph")
+        .text;
     let mut beside = 0;
     for l in &host.lines {
         let (y0, y1) = (top + l.origin.y, top + l.origin.y + l.height);
         if y0 < at.y + size.height && y1 > at.y {
             beside += 1;
+            /* The space a wrapped line ends with hangs (#702): the INK keeps
+            clear of the picture. */
+            let hang: f32 = l
+                .runs
+                .iter()
+                .rev()
+                .flat_map(|r| {
+                    let start = r.source_range.start;
+                    r.glyphs
+                        .iter()
+                        .rev()
+                        .map(move |g| (start + g.cluster, g.x_advance))
+                })
+                .take_while(|(at, _)| text[*at as usize..].starts_with(' '))
+                .map(|(_, advance)| advance)
+                .sum();
             assert!(
-                left + l.origin.x + l.width <= at.x - 9.0 + 0.5,
+                left + l.origin.x + l.width - hang <= at.x - 9.0 + 0.01,
                 "a line beside the tilted frame ends 0.125 in before it"
             );
         }
     }
     assert!(beside >= 3, "text runs beside the float: {beside}");
+}
+
+/// Issue #767 - a line is broken by the width a picture COVERS: in a 2.5 in
+/// column the 2 x 1 in frame lying on its side (1 in wide) stays beside its
+/// first word, the upright one goes to the next line.
+#[test]
+fn a_turned_picture_is_broken_by_the_width_it_covers() {
+    let mut e = open();
+    let page_width = pages(&e)[0].size.width;
+    let mut doc = e.undo.current().clone();
+    doc.blocks.truncate(4);
+    e.undo.push(doc);
+    apply(
+        &mut e,
+        Command::SetPageMargins {
+            at: bpos_top(0, 0),
+            top_pt: 72.0,
+            right_pt: page_width - 72.0 - 180.0,
+            bottom_pt: 72.0,
+            left_pt: 72.0,
+        },
+    );
+    let pages = pages(&e);
+    let line_of_picture = |block: usize| {
+        let p = pages[0].blocks[block].as_paragraph().expect("paragraph");
+        p.lines
+            .iter()
+            .position(|l| {
+                l.runs
+                    .iter()
+                    .flat_map(|r| &r.glyphs)
+                    .any(|g| g.inline_image_rel_id.is_some())
+            })
+            .expect("picture")
+    };
+    assert_eq!(line_of_picture(0), 1, "2 in do not fit behind the word");
+    assert_eq!(line_of_picture(2), 0, "1 in does");
 }
 
 /// `GetImageRects`: the unrotated frame, its rotation, its EMU extent — the

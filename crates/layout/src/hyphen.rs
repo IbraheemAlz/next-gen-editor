@@ -51,6 +51,18 @@ pub struct AutoHyphenation<'a> {
 /// word would leave if it moved down must exceed the hyphenation zone;
 /// then the LATEST pattern point whose prefix + the drawn hyphen still
 /// fits wins.
+///
+/// Issue #761 — the points are always the WHOLE word's: when `seg_from`
+/// lies inside a word (an earlier line hyphenated it and the rest is still
+/// longer than a line), the word starts where its letters do, before
+/// `seg_from`; the patterns run on the whole word once and only its points
+/// past `seg_from` are candidates. Run on the fragment, the patterns saw a
+/// word start that is not one and counted the left / right minimums from
+/// it.
+///
+/// `max_width` is the width of the line being filled (issue #760: the
+/// first line of a first-line-indented paragraph is narrower).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn auto_hyphen_point(
     cfg: &ParagraphConfig<'_>,
     hy: &AutoHyphenation<'_>,
@@ -59,6 +71,7 @@ pub(crate) fn auto_hyphen_point(
     seg_from: usize,
     seg_end: usize,
     line_width: f32,
+    max_width: f32,
 ) -> Option<usize> {
     if hy.consecutive_limit > 0 {
         let run = previous
@@ -70,12 +83,23 @@ pub(crate) fn auto_hyphen_point(
             return None;
         }
     }
-    if cfg.max_width - line_width <= hy.zone_px {
+    if max_width - line_width <= hy.zone_px {
         return None;
     }
     let seg = cfg.text.get(seg_from..seg_end)?;
     let lead = seg.find(|c: char| c.is_alphabetic())?;
+    /* Issue #761 — back to the word's real start over the letters before
+    `seg_from` (there when `seg_from` is an earlier line's hyphenation
+    point). Points at or before `seg_from` are skipped below, so a word
+    that began on an earlier line only lends its context. */
     let word_start = seg_from + lead;
+    let word_start = word_start
+        - cfg.text[..word_start]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphabetic())
+            .map(char::len_utf8)
+            .sum::<usize>();
     let word_len = cfg.text[word_start..seg_end]
         .find(|c: char| !c.is_alphabetic())
         .unwrap_or(seg_end - word_start);
@@ -108,6 +132,10 @@ pub(crate) fn auto_hyphen_point(
     let char_starts: Vec<usize> = word.char_indices().map(|(i, _)| i).collect();
     for &ci in hyphenator.hyphenate(word).iter().rev() {
         let at = word_start + *char_starts.get(ci)?;
+        /* Points behind this line's text are the earlier lines'. */
+        if at <= seg_from {
+            break;
+        }
         let prefix = crate::paragraph::measure_text(
             cfg.fonts,
             &cfg.text[seg_from..at],
@@ -117,7 +145,7 @@ pub(crate) fn auto_hyphen_point(
             cfg.inline_objects,
         );
         let hyphen = break_hyphen_advance(cfg, line_start, at);
-        if line_width + prefix + hyphen <= cfg.max_width {
+        if line_width + prefix + hyphen <= max_width {
             return Some(at);
         }
     }

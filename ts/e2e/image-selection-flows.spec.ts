@@ -54,8 +54,18 @@ async function seed(page: Page): Promise<void> {
 const handles = (page: Page) => page.locator('.image-handles');
 
 /** Start recording the overlay DOM: one sample per MutationObserver batch
- *  (every task that changed the DOM) and one per animation frame. */
+ *  (every task that changed the DOM) and one per animation frame.
+ *
+ *  Issue #799 — the recording starts from what the overlay DRAWS for the
+ *  last reply, never from a frame before it: the caret overlay applies a
+ *  reply's caret at the next animation frame (#559), so right after an
+ *  awaited `__dispatch` it can still show the PREVIOUS caret. Without the
+ *  settle, the first sample of the INSERT_IMAGE test was, about one run in
+ *  thirty under load, the end of `above` (the caret before the seed's
+ *  SPLIT_PARAGRAPH landed) — a caret drawn BEFORE the insert, which the
+ *  "behind the picture" check then reported. */
 async function startRecorder(page: Page): Promise<void> {
+    await settle(page);
     await page.evaluate(() => {
         const w = window as any;
         const samples: Array<{
@@ -112,6 +122,12 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
     test.beforeEach(async ({ page }) => {
         await boot(page);
         await seed(page);
+        /* The caret overlay draws once per frame (#559): without this the
+           recorder's `start` sample can still hold the caret at the end of
+           `above` (before the split), which lies right of the middle of a
+           natural-size picture (#720) on the line below and read as "the
+           caret behind the new picture" - a frame-timing flake. */
+        await settle(page);
     });
 
     test('is object-selected: handles, no caret, no text highlight — then typing goes behind it', async ({
@@ -127,16 +143,25 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         expect(both(samples), 'never the caret and the handles together').toEqual([]);
         /* The reply moved the engine caret past the picture: that caret is
            never drawn. It is the one at (or right of) the picture's right
-           edge, on the picture's own line - not the stale caret the
-           recorder's first sample can still show (the end of `above`, one
-           line higher, which a bare "right of the picture's centre" test
-           matched once #720 made the picture narrow). */
+           edge, on the picture's own line. */
         const r = img!.rect;
         const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
         const behind = samples.filter(
             (s) => s.caret && s.caret.y + 1 >= r.y / dpr && s.caret.x >= (r.x + r.w) / dpr - 2,
         );
         expect(behind, 'the caret behind the new picture never shows').toEqual([]);
+        /* Issue #799 — and, stronger: the recording starts from the caret the
+           insert is made at (the empty second line, where the picture's left
+           edge lands), and that is the ONLY caret ever drawn until the object
+           selection replaces it - no frame shows any other. */
+        const start = samples[0]!.caret;
+        expect(start, 'the recording starts from the drawn insertion caret').not.toBeNull();
+        expect(Math.abs(start!.x - r.x / dpr), 'at the picture\'s left edge').toBeLessThan(2);
+        expect(start!.y + 1, 'on the picture\'s line').toBeGreaterThanOrEqual(r.y / dpr);
+        const other = samples.filter(
+            (s) => s.caret && (s.caret.x !== start!.x || s.caret.y !== start!.y),
+        );
+        expect(other, 'no caret but the insertion caret is ever drawn').toEqual([]);
 
         /* Issue #780 (Word for the web): typing leaves the object selection
            with the caret just AFTER the picture - the picture stays at its

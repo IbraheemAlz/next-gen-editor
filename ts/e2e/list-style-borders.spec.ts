@@ -42,7 +42,7 @@ type Probe = { __engineClient: { probePageInk(): Promise<Record<number, number>>
 async function open(page: Page, name: string, buffer: Buffer): Promise<void> {
     await page.locator('.nge-fm input[type="file"]').setInputFiles({ name, mimeType: DOCX, buffer });
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Boxed paragraph');
-    await expect(page.locator('.a11y-mirror > p')).toHaveCount(6);
+    await expect(page.locator('.a11y-mirror p')).toHaveCount(6);
 }
 
 /** File -> Save; resolves with the downloaded bytes. */

@@ -321,7 +321,7 @@ fn bottom_float_host() -> engine::Block {
 }
 
 /// `[footnote-referencing paragraph, bottom-aligned float host]`.
-fn float_over_band_doc() -> DocumentTree {
+pub(super) fn float_over_band_doc() -> DocumentTree {
     let mut d = DocumentTree::new();
     d.blocks = vec![
         note_ref_para(

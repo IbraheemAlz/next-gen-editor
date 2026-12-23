@@ -331,7 +331,7 @@ fn layout_irrelevant_fields_do_not_change_the_key() {
             p.props.widow_control = Some(false)
         }),
         ("props.list_item", |p| {
-            p.props.list_item = Some(engine::ListItem { num_id: 1, ilvl: 0 })
+            p.props.list_item = Some(engine::ListItem { num_id: 1, ilvl: 0 }.into())
         }),
         ("list_item", |p| {
             p.list_item = Some(engine::ListItem { num_id: 1, ilvl: 0 })

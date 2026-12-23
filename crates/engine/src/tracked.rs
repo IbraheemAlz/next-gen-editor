@@ -19,8 +19,8 @@ use std::fmt;
 
 use crate::text_remap::TextEdit;
 use crate::{
-    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, Revision, RevisionKind,
-    RowDelete, bump_last_block_index, mutate_paragraph_in_top, order_positions,
+    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, Revision,
+    RevisionKind, RowDelete, bump_last_block_index, mutate_paragraph_in_top, order_positions,
 };
 
 /// Issue #298 — why a tracked deletion could not be recorded. The editor
@@ -108,6 +108,16 @@ impl DocumentTree {
     /// the break, rejecting merges the two paragraphs back
     /// ([`Self::resolve_all_revisions`], or the single decision on the
     /// left paragraph's mark).
+    ///
+    /// Issue #677 — Enter at the END of a paragraph whose style names
+    /// another `<w:next>` (Heading 1 → Normal) also changes the ORIGINAL
+    /// mark's properties: the right half — the paragraph that keeps it —
+    /// takes the next style. That is a paragraph-property change like
+    /// any other (issue #662's recorder, [`Paragraph::settle_props_change`]):
+    /// the right half records what the paragraph had, so rejecting
+    /// everything restores the original paragraph exactly (an empty
+    /// Heading 1 + Enter + Reject All is one empty Heading 1 again, not a
+    /// Normal one), and accepting keeps both paragraphs as typed.
     pub fn tracked_split_paragraph(&self, at: LogicalPos, author: &str, date: &str) -> Self {
         /* The paragraph the new mark ends: the addressed one, or — on a
         document with no paragraph at all, where `split_paragraph`
@@ -119,13 +129,25 @@ impl DocumentTree {
         } else {
             None
         };
+        let original = self.paragraph_at_path(&at.path).cloned();
         let mut out = self.split_paragraph(at);
         if let Some(path) = target {
+            /* Issue #677 — the original mark's paragraph (the right half)
+            records the next-style switch, if any. */
+            let right_path = bump_last_block_index(&path);
+            let review = Some(ReviewStamp { author, date });
+            let right = original.as_ref().and_then(|original| {
+                let mut right = out.paragraph_at_path(&right_path)?.clone();
+                right.settle_props_change(original, review).then_some(right)
+            });
             let mut blocks = out.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
                 p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
                 p.dirty = true;
             });
+            if let Some(right) = right {
+                let _ = mutate_paragraph_in_top(&mut blocks, &right_path, |p| *p = right);
+            }
             out.blocks = blocks;
         }
         out
@@ -209,6 +231,9 @@ impl DocumentTree {
             .map(|b| stamp_inserted(b, author, date))
             .collect();
         let target = self.rich_paste_target(&at);
+        let above = target
+            .as_ref()
+            .is_some_and(|(t, at)| self.paste_goes_above(t, *at, blocks_in));
         let (mut out, caret) = self.insert_rich_blocks(at, &stamped);
         let Some((PathStep::Block(idx), container)) =
             target.as_ref().and_then(|(t, _)| t.steps.split_last())
@@ -218,14 +243,16 @@ impl DocumentTree {
         /* The created marks, by their block index in the container (the
         layout `insert_rich_blocks` builds): the head at `idx`, the
         opening table (when the paste opens with one) after it, then the
-        middle blocks; the last pasted block ends at the original mark. */
+        middle blocks; the last pasted block ends at the original mark.
+        Issue #617 — a table that goes above the target takes the head's
+        place, so there is no head and no mark of one. */
         let n = blocks_in.len();
         let opens_with_paragraph = matches!(blocks_in.first(), Some(Block::Paragraph(_)));
         let mut created = Vec::new();
-        if n >= 2 || !opens_with_paragraph {
+        if !above && (n >= 2 || !opens_with_paragraph) {
             created.push(*idx);
         }
-        let first_middle = idx + 1 + u32::from(!opens_with_paragraph);
+        let first_middle = idx + 1 + u32::from(!opens_with_paragraph && !above);
         let middles = blocks_in.get(1..n.saturating_sub(1)).unwrap_or(&[]);
         created.extend(
             (first_middle..)
@@ -467,6 +494,30 @@ impl DocumentTree {
                 .map_or(pos.offset, |p| p.snap_offset(pos.offset))
         };
         let (s_off, e_off) = (snap(start), snap(end));
+        /* Issue #755 — the untracked rule (#615, `range_delete.rs`): a
+        range from the very START of a paragraph into a table runs past
+        the mark in front of the table too, so that paragraph goes —
+        unless its mark ends a section (the break would go with it) or
+        nothing would hold the caret (the entered table goes whole and no
+        paragraph follows it). Its mark is recorded as deleted, so the
+        accepted deletion matches the untracked one (the resolver drops
+        the emptied paragraph in front of the table). */
+        let front_mark = limit.filter(|&l| {
+            let Some(Block::Paragraph(front)) = blocks.get(l as usize) else {
+                return false;
+            };
+            let table_goes_whole = rows == RowDelete::Remove
+                && match (blocks.get(e as usize), end_row) {
+                    (Some(Block::Table(t)), Some(r)) => r + 1 >= t.rows.len() as u32,
+                    _ => false,
+                };
+            start_row.is_none()
+                && s_off == 0
+                && end_row.is_some()
+                && l >= s
+                && front.section_end.is_none()
+                && (!table_goes_whole || is_para(e + 1))
+        });
         let mut end_idx = e;
         let mut end_off = e_off;
         let at = |i: u32| child(container, i);
@@ -493,8 +544,9 @@ impl DocumentTree {
                             end_off -= edit.removed;
                         }
                     }
-                    /* 2. Its mark, when the range swallows it. */
-                    if i < e && swallowed(i) {
+                    /* 2. Its mark, when the range swallows it (issue
+                    #755: or runs past it into the table after it). */
+                    if i < e && (swallowed(i) || front_mark == Some(i)) {
                         let head_len = self
                             .paragraph_at_path(&path)
                             .map_or(0, |p| p.text.len() as u32);
@@ -816,6 +868,47 @@ impl DocumentTree {
         /* Issue #741 — the reviewer's own inserted row goes outright: list
         items after it renumber at once. */
         out.with_list_markers_refreshed()
+    }
+
+    /// Issue #757 — [`Self::delete_whole_table`] with review mode on: every
+    /// row of the table at `table` is marked deleted with its contents
+    /// ([`Self::mark_rows_deleted`], the #365 path), so accepting removes
+    /// the table and rejecting restores it. The ends come back as the
+    /// table's first and last positions. A table whose every row `author`
+    /// inserted was never in the original: it goes outright, both ends
+    /// where the untracked deletion puts the caret. `None` when `table`
+    /// addresses no table.
+    pub fn tracked_delete_whole_table(
+        &self,
+        table: &BlockPath,
+        author: &str,
+        date: &str,
+    ) -> Option<TrackedDeletion> {
+        let t = self.table_at_path(table)?;
+        let last = (t.rows.len() as u32).checked_sub(1)?;
+        let own = t.rows.iter().all(|r| {
+            r.props
+                .revisions
+                .iter()
+                .any(|x| x.kind == RevisionKind::Insert && x.author == author)
+        });
+        if own {
+            let (doc, caret) = self.delete_whole_table(table)?;
+            return Some(TrackedDeletion {
+                doc,
+                start: caret.clone(),
+                end: caret,
+            });
+        }
+        let mut out = self.clone();
+        out.mark_rows_deleted(table, 0, last, author, date);
+        let start = out.first_position_in(table)?;
+        let end = out.last_position_in(table)?;
+        Some(TrackedDeletion {
+            doc: out.with_list_markers_refreshed(),
+            start,
+            end,
+        })
     }
 
     /// [`Self::insert_table`] with review mode on (module docs above): the

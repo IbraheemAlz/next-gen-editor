@@ -329,6 +329,32 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "lists_and_headings.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 14,
+        "paragraph_texts": [
+          "Safety rules (draft)",
+          "Before you start:",
+          "Switch off the power",
+          "At the main switch",
+          "At the machine",
+          "Wait ten minutes",
+          "The display goes dark.",
+          "Open the cover",
+          "Close the cover",
+          "مفتاح ربط",
+          "Maintenance",
+          "See the box￼",
+          "See the note￼",
+          "Last item"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "mirror_margins.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

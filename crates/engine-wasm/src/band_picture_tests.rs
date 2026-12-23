@@ -115,7 +115,14 @@ fn doc() -> DocumentTree {
 }
 
 fn enter(e: &mut Engine, area: HeaderFooterArea) {
-    match apply(e, Command::EnterHeaderFooter { page: 0, area }) {
+    match apply(
+        e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area,
+            slot: None,
+        },
+    ) {
         Event::SelectionChanged {
             editing_story: Some(s),
             ..

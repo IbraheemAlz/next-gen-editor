@@ -412,6 +412,7 @@ fn arabic_typed_into_an_empty_header_paragraph_is_rtl() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     type_text(&mut e, "مرحبا");

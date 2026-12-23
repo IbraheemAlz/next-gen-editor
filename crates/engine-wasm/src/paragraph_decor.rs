@@ -1,9 +1,10 @@
 //! Issue #455 — the paragraph decorations stamped onto a laid-out
 //! [`ParagraphBox`] AFTER layout: `<w:pBdr>` strokes, `<w:shd>` fill and
-//! the tracked paragraph-mark pilcrow colour. They are paint-only, so the
-//! paragraph LRU key (`paragraph_layout_key`) leaves them out and the
-//! cached box carries none; every consumer that puts a paragraph on a
-//! page stamps them from the model through [`stamp_paragraph_decor`] —
+//! the tracked paragraph-mark pilcrow colour. The text layout does not
+//! depend on them, so the paragraph LRU key (`paragraph_layout_key`)
+//! leaves them out and the cached box carries none; every consumer that
+//! puts a paragraph on a page stamps them from the model through
+//! [`stamp_paragraph_decor`] —
 //! the body loop, the note / text-box story loop, the header / footer
 //! band loop, the table-cell loop (before #455 the cell loop had no copy,
 //! so a cell paragraph rendered bare; before #504 neither had the band
@@ -11,6 +12,14 @@
 //! (`transplant_reshaped_paragraph`, issue #504: a PAGE paragraph lost its
 //! rule and fill once its page number changed). A new decoration copies
 //! here, nowhere else.
+//!
+//! Issue #648 — the borders are NOT paint-only: the stamp also grows the
+//! box by their room (`layout::para_border`), so the paginator, the hit
+//! bands, caret and selection see it. That still never reaches the LRU:
+//! the room is added to the copy the stamp gets, and the part that depends
+//! on the neighbours (a run of identically bordered paragraphs is one box)
+//! is only known once the paragraph is stacked — every stacking loop runs
+//! `layout::join_stacked`, the paginator joins at its cursor.
 //!
 //! The content-keyed table cache (issue #379) stores the STAMPED cell
 //! paragraph boxes, so its key must see the decorations
@@ -20,11 +29,28 @@
 use super::*;
 use std::hash::{Hash, Hasher};
 
-/// Copy `para`'s paint-only decorations onto its laid-out box `pb`.
-pub(crate) fn stamp_paragraph_decor(pb: &mut ParagraphBox, para: &engine::Paragraph) {
-    /* Audit gap A.M4 — `<w:pBdr>` strokes; cloning `CellBorders` is a
-    handful of `Option<BorderStroke>` slots. */
-    pb.borders = para.props.borders.clone();
+/// Put `para`'s decorations on its laid-out box `pb` (laid out at `scale`):
+/// a closed border box of its own with its room, the shading and the
+/// review mark.
+pub(crate) fn stamp_paragraph_decor(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
+    pb.set_borders(borders_of(para, pb.direction, scale));
+    stamp_fill_and_mark(pb, para);
+}
+
+/// The `<w:pBdr>` of `para` around the text area its resolved indents
+/// leave. `None` when nothing is drawn.
+fn borders_of(
+    para: &engine::Paragraph,
+    direction: ShapingDirection,
+    scale: f32,
+) -> Option<Box<layout::ParagraphBorders>> {
+    let strokes = para.props.borders.as_ref()?;
+    let indents: [f32; 4] = effective_layout_indents(para, scale).into();
+    layout::ParagraphBorders::around_indents(strokes, direction, indents, scale)
+}
+
+/// The paint-only half of [`stamp_paragraph_decor`].
+pub(crate) fn stamp_fill_and_mark(pb: &mut ParagraphBox, para: &engine::Paragraph) {
     /* Sprint 6 (UI Edition) — `<w:shd>` paragraph shading. */
     pb.shading = para.props.shading;
     /* Issue #262 — the pilcrow of a tracked mark. */
@@ -42,9 +68,30 @@ pub(crate) fn decor_key(para: &engine::Paragraph) -> u64 {
 }
 
 /// Whether `pb` carries the decorations [`stamp_paragraph_decor`] would
-/// stamp for `para` (the verified-hit check of a cached cell box).
-pub(crate) fn decor_matches(pb: &ParagraphBox, para: &engine::Paragraph) -> bool {
-    pb.borders == para.props.borders
-        && pb.shading == para.props.shading
-        && pb.review_mark == review_mark_color(para)
+/// stamp for `para` (the verified-hit check of a cached cell box). How the
+/// box joins its neighbours' (issue #648) follows from the cell's other
+/// paragraphs, which are in the table key and checked one by one.
+pub(crate) fn decor_matches(pb: &ParagraphBox, para: &engine::Paragraph, scale: f32) -> bool {
+    let same_borders = match (&pb.borders, borders_of(para, pb.direction, scale)) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.strokes == b.strokes && a.inset == b.inset && a.scale == b.scale,
+        _ => false,
+    };
+    same_borders && pb.shading == para.props.shading && pb.review_mark == review_mark_color(para)
+}
+
+/// Whether two adjoining body blocks may end up in one border box
+/// (identical drawn `<w:pBdr>`s; the indents are left to the layout).
+pub(crate) fn may_share_border_box(
+    above: Option<&engine::Block>,
+    below: Option<&engine::Block>,
+) -> bool {
+    let borders = |b: Option<&engine::Block>| {
+        b.and_then(engine::Block::as_paragraph)
+            .and_then(|p| p.props.borders.clone())
+    };
+    match (borders(above), borders(below)) {
+        (Some(a), Some(b)) => a == b && layout::ParagraphBorders::new(&a, [0.0; 2], 1.0).is_some(),
+        _ => false,
+    }
 }

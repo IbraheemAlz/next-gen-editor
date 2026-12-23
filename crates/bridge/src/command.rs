@@ -278,6 +278,11 @@ pub enum Command {
         left: ParagraphId,
         right: ParagraphId,
     },
+    /// Insert a picture at `at` (`fit`: its natural size, or shrunk to the
+    /// text column / page). Issue #613 — an `at` that is an end of the
+    /// live non-empty selection (the shell sends the caret: the toolbar's
+    /// Insert → Image, a pasted screenshot) REPLACES that selection, as a
+    /// paste does, in one undo step; any other `at` inserts beside it.
     InsertImage {
         at: LogicalPos,
         image: ImageBlob,
@@ -714,6 +719,15 @@ pub enum Command {
     EnterHeaderFooter {
         page: u32,
         area: HeaderFooterArea,
+        /// Issue #708 — the band `page` resolved to (its section and
+        /// role), which only the LAID-OUT document can tell. Absent from
+        /// a live dispatch (the engine reads the layout); the event log
+        /// records it (`Engine::journal_entry`), so a replay on an engine
+        /// without layout enters — and, for a blank chain, materializes —
+        /// exactly the band the live session did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Phase 3 (#39) — leave header/footer editing and restore the
     /// stashed body selection (clamped if the body changed under it).
@@ -891,6 +905,31 @@ pub enum Command {
         range: LogicalRange,
         delta: i8,
     },
+    /// Issue #768 — move the WHOLE list the paragraph at `at` is in by
+    /// `delta` indent steps (one step = the gap between the item's level's
+    /// text indent and the next level's): every level of the list's
+    /// numbering definition moves, every item keeps its level. Word's Tab
+    /// at the start of a list's FIRST item (there is no item to nest it
+    /// under) — the Tab key reaches it through [`Command::TabKey`]. A list
+    /// sharing its abstract definition with another gets its own copy
+    /// first, so no other list moves. A step left stops where a level's
+    /// first line would leave the text area. Answers the selection with no
+    /// undo step when nothing moves (not a list item, at the edge).
+    ShiftListIndent {
+        at: LogicalPos,
+        delta: i8,
+    },
+    /// Issue #744 — Word's "Restart at 1" / "Continue Numbering" on the
+    /// list item at `at`; see [`ListNumbering`]. The item and every later
+    /// paragraph of its list (numbering order, table cells included) move
+    /// together, each keeping its level. One undo step; none (the
+    /// selection answered) when nothing changes — `at` is in no list, a
+    /// restart on the item that already starts its list, a continue with
+    /// no previous list of the same kind.
+    SetListNumbering {
+        at: LogicalPos,
+        mode: ListNumbering,
+    },
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:ind>` on every
     /// paragraph the range spans. All values in points. Negative
     /// `first_line_pt` populates `<w:hanging>`; non-negative
@@ -1066,15 +1105,35 @@ pub enum Command {
     /// whole units: forward the first unit's start is the anchor and the
     /// caret the far end of the unit under `to`; back past the first unit
     /// its END is the anchor, so the first unit always stays selected.
-    /// Stateless — both units are re-resolved from the points — so a
-    /// replayed log reproduces it exactly. Replies `SelectionChanged`.
+    /// Stateless — both units are re-resolved from the points (against
+    /// the layout, so the event log records the resolved selection
+    /// instead, issue #708). Replies `SelectionChanged`.
     SelectUnitsInPage {
         page: u32,
         from: Point,
         to: Point,
         unit: SelectionUnit,
     },
-
+    /// Issue #708 — the event-log form of a selection move resolved
+    /// against the layout (a click, a drag, a double / triple click, an
+    /// arrow key; `bridge::JournalForm::Resolved`): put back the
+    /// selection SESSION the engine encoded right after the live command
+    /// (`Engine::journal_entry`) — anchor + caret + kind, the active
+    /// story and the body selection stashed behind it, the armed sticky
+    /// style, the #489 mark selection, the BiDi caret affinity and the
+    /// #555 line hint. Replay needs no layout, so the caret-relative edits
+    /// after it land where they did live. `state` is the engine's own
+    /// versioned envelope (`engine::snapshot`, like a snapshot's), opaque
+    /// to the shell; it is validated like a restored snapshot (a story
+    /// that no longer resolves exits to the body, every position is
+    /// clamped) and an unreadable one is refused (`InvalidArgument`,
+    /// nothing changed). Worker / journal only — not on the facade.
+    /// Replies `SelectionChanged`.
+    RestoreSelection {
+        #[serde(with = "serde_bytes")]
+        #[tsify(type = "Uint8Array")]
+        state: Vec<u8>,
+    },
     /// Issue #664 — the Tab key (`shift`: Shift+Tab), resolved by the
     /// ENGINE against its live selection. The shell used to pick the
     /// command and its range from its mirror of the last
@@ -1082,10 +1141,20 @@ pub enum Command {
     /// the PREVIOUS list item. Resolution (`Engine::resolve_tab_key`,
     /// before any gate, so the story / protection / text rules are the
     /// resolved command's):
-    /// - caret in a table cell → `MoveCaret { NextCell | PrevCell }` (Tab
-    ///   past the last cell appends a row);
-    /// - caret in a list item → `ChangeListLevel { delta: ±1 }` over the
-    ///   selection (every list paragraph it covers);
+    /// - issue #768 (Word, oracle E2 / E3 / M2 / M3) — the caret at the
+    ///   START of a list item (offset 0), or a selection from an item's
+    ///   start or over several paragraphs: Tab → `ChangeListLevel
+    ///   { delta: 1 }` over the selection, or, for a caret on the FIRST
+    ///   item of its list, `ShiftListIndent { delta: 1 }` (the whole list
+    ///   moves); Shift+Tab → `ChangeListLevel { delta: -1 }`. Inside a
+    ///   table cell too (a level-0 item's Shift+Tab, which moves no level,
+    ///   goes to the previous cell);
+    /// - otherwise, caret in a table cell → `MoveCaret { NextCell |
+    ///   PrevCell }` (Tab past the last cell appends a row);
+    /// - otherwise, caret in a list item: Tab → `InsertText "\t"` (Word
+    ///   inserts a tab character inside an item's text, also after a
+    ///   Shift+Enter line break), Shift+Tab → `ChangeListLevel { delta:
+    ///   -1 }`;
     /// - otherwise Tab → `InsertText "\t"` at the caret (replacing a
     ///   selection); Shift+Tab does nothing and answers the selection.
     ///
@@ -1094,6 +1163,12 @@ pub enum Command {
         shift: bool,
     },
 
+    /// Issue #658 — query the paragraph styles a style menu lists, in
+    /// order: the document's own (quick styles first by `w:uiPriority`,
+    /// hidden ones left out, display names in Word's spelling) plus the
+    /// latent Word built-ins it does not define (`engine::style_gallery`).
+    /// A pure read; replies `Event::StyleGallery`.
+    GetStyleGallery,
     /// Issue #600 — Insert Table at the ENGINE's live caret (the toolbar's
     /// command; [`Command::InsertTable`] stays the explicit block-position
     /// form). The shell used to compute a block position from its mirror
@@ -1116,6 +1191,16 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+}
+
+/// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
+/// the top-level block that owns the page's section (any block of the
+/// section) and the page's slot role. Layout-free input for the replay.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct HeaderFooterSlot {
+    pub section_block: u32,
+    pub role: crate::BridgeHfRole,
 }
 
 /// Issue #79 — additive patch for [`Command::SetTableProperties`]. Each
@@ -1165,6 +1250,21 @@ pub enum ListKind {
     Off,
     Bullet,
     Number,
+}
+
+/// Issue #744 — what [`Command::SetListNumbering`] does.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ListNumbering {
+    /// Start the count again at the item: it and the rest of its list move
+    /// to a fresh `<w:num>` over the same definition, with a
+    /// `<w:lvlOverride><w:startOverride>` (the level's start) on every
+    /// level, as Word writes it.
+    Restart,
+    /// Continue the closest PREVIOUS list of the same kind (same abstract
+    /// definition, or both bulleted / both decimal): the item and the rest
+    /// of its list are rebound to that list's numId.
+    Continue,
 }
 
 /// Sprint 4 (UI Edition) — page orientation enum for

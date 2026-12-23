@@ -149,6 +149,29 @@ impl ProtectionClass {
     }
 }
 
+/// Issue #708 — what the worker's durable event log records for a
+/// `logged` command. Recovery replays the journal through `apply` on an
+/// engine with NO layout (the layout config is stashed and no font is
+/// loaded yet, issue #85), so a command whose effect is resolved against
+/// the LAID-OUT document (a pixel point, a line's geometry, the page a
+/// band belongs to) cannot be replayed as sent: it would answer
+/// `NotReady`, leave the caret where it was, and every caret-relative
+/// edit after it would replay at the stale caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalForm {
+    /// Journalled exactly as sent: its effect never depends on layout.
+    AsSent,
+    /// Journalled as the engine's RESOLVED effect
+    /// (`engine-wasm` `Engine::journal_entry`): the selection session the
+    /// command left (`Command::RestoreSelection`), or for a band entry the
+    /// command with the band it resolved (`EnterHeaderFooter.slot`). The
+    /// worker asks the engine right after the reply (the reply goes out
+    /// first, D2.8). The resolved form replays without layout:
+    /// `RestoreSelection` is [`Self::AsSent`], and a band entry that
+    /// carries its `slot` reads no layout.
+    Resolved,
+}
+
 /// One `Command` variant's dispatch metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandMeta {
@@ -164,6 +187,10 @@ pub struct CommandMeta {
     /// read-only command that IS logged — the D2.6 exit gate drives the
     /// log with it).
     pub logged: bool,
+    /// Issue #708 — for a `logged` command, whether the journal records
+    /// it as sent or as the engine's resolved effect (layout-dependent
+    /// commands; see [`JournalForm`]).
+    pub journal: JournalForm,
     /// Can never change the document, the selection or any engine state
     /// a later command observes (pure read-backs and probes). Everything
     /// else counts toward `EngineClient.writesInFlight` (issue #57).
@@ -208,6 +235,7 @@ impl CommandMeta {
         mutates_doc: false,
         moves_selection: false,
         logged: false,
+        journal: JournalForm::AsSent,
         read_only: true,
         new_document: false,
         story: StoryPolicy::Allowed,
@@ -304,6 +332,15 @@ impl CommandMeta {
     const fn unlogged(self) -> Self {
         CommandMeta {
             logged: false,
+            ..self
+        }
+    }
+
+    /// Issue #708 — resolved against the laid-out document: the journal
+    /// records the engine's resolved effect, never the command as sent.
+    const fn journal_resolved(self) -> Self {
+        CommandMeta {
+            journal: JournalForm::Resolved,
             ..self
         }
     }
@@ -444,7 +481,15 @@ command_meta! {
     ExtendSelection { .. } => M::SELECT ; (),
     // Issue #387 — Word / Docs keep the view on Ctrl+A.
     SelectAll => M::SELECT.no_reveal() ; (),
-    MoveCaret { .. } => M::SELECT ; (),
+    // Issue #708 - Up / Down / PageUp / PageDown / Home / End and the
+    // spatial Left / Right walk the line geometry: journalled resolved.
+    // The engine journals a cell step (NextCell / PrevCell, which may
+    // append a row, #745) as sent: it reads no layout.
+    // Issue #745 - `NextCell` past a table's last cell appends a row: the
+    // class is the motion's, the engine holds that one step to `InsertRow`'s
+    // protection (`Engine::protection_class`) and its revision moves, which
+    // is what the unsaved-changes fold reads.
+    MoveCaret { .. } => M::SELECT.journal_resolved() ; (),
     BeginComposition { .. } => M::SELECT ; (),
     UpdateComposition { .. } => M::SELECT ; (text: T::Body),
     EndComposition { .. } => M::EDIT.protection(P::Text) ; (),
@@ -462,13 +507,15 @@ command_meta! {
     HitTestInPage { .. } => M::QUERY ; (),
     // Issue #387 — pointer gestures land where the user is looking: the
     // caret they leave is never scrolled into view.
-    PlaceCaretAtPoint { .. } => M::SELECT.no_reveal() ; (),
-    ExtendSelectionToPoint { .. } => M::SELECT.no_reveal() ; (),
+    // Issue #708 - a pixel point resolves only against the laid-out
+    // document: every pointer selection is journalled resolved.
+    PlaceCaretAtPoint { .. } => M::SELECT.no_reveal().journal_resolved() ; (),
+    ExtendSelectionToPoint { .. } => M::SELECT.no_reveal().journal_resolved() ; (),
     // Issue #342 — was read-only in EngineClient but logged by the worker.
     GetImageRects => M::QUERY ; (),
-    SelectWordAt { .. } => M::SELECT.no_reveal() ; (),
-    SelectParagraphAt { .. } => M::SELECT.no_reveal() ; (),
-    SelectCellAt { .. } => M::SELECT.no_reveal() ; (),
+    SelectWordAt { .. } => M::SELECT.no_reveal().journal_resolved() ; (),
+    SelectParagraphAt { .. } => M::SELECT.no_reveal().journal_resolved() ; (),
+    SelectCellAt { .. } => M::SELECT.no_reveal().journal_resolved() ; (),
     DeleteAtCaret { .. } => M::EDIT.protection(P::Text) ; (),
     RequestAccessibilityDelta => M::QUERY ; (),
     GetSelectionAsClipboard { .. } => M::QUERY ; (),
@@ -498,7 +545,9 @@ command_meta! {
     // Word scrolls the entry caret into view. A double-click entry parks
     // the caret on the band under the pointer, so its reveal at most
     // nudges the view by the reveal margin.
-    EnterHeaderFooter { .. } => M::SELECT ; (),
+    // Issue #708 - the page's section and role come from the layout: the
+    // journal records the band it resolved (`slot`).
+    EnterHeaderFooter { .. } => M::SELECT.journal_resolved() ; (),
     // Issue #510 — leaving a band never scrolls: the shell's body
     // double-click exit places the caret under the pointer right behind
     // it (`PlaceCaretAtPoint`), and revealing the restored body selection
@@ -522,6 +571,10 @@ command_meta! {
     SetPageOrientation { .. } => M::FORMAT.body_only() ; (),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
+    // Issue #768 - Tab on a list's first item (through TabKey).
+    ShiftListIndent { .. } => M::FORMAT ; (),
+    // Issue #744 - Restart at 1 / Continue numbering.
+    SetListNumbering { .. } => M::FORMAT ; (),
     SetParagraphIndent { .. } => M::FORMAT ; (),
     SetLineSpacing { .. } => M::FORMAT ; (),
     SetParagraphShading { .. } => M::FORMAT ; (),
@@ -542,12 +595,19 @@ command_meta! {
     // the shell also re-sends it after every boot / recovery).
     SetFontPriority { .. } => M::VIEW ; (priorities: T::Exempt("font registry ids, looked up and never stored")),
     // Epic #555 row 22 - the double / triple press and the drag after it.
-    SelectUnitsInPage { .. } => M::SELECT.no_reveal() ; (),
+    SelectUnitsInPage { .. } => M::SELECT.no_reveal().journal_resolved() ; (),
+    // Issue #708 - the journal form of every resolved selection move: put
+    // back the selection session the engine encoded. Layout-free (it IS
+    // the resolved form), never on the facade.
+    RestoreSelection { .. } => M::SELECT.no_reveal() ; (),
     // Issue #664 - resolved into MoveCaret / ChangeListLevel / InsertText
+    // (issue #768: or ShiftListIndent)
     // before any gate (the resolved command meets the story / protection
     // gates); the class applies only to the unresolved form, the no-op
     // Shift+Tab in body text, which the engine answers before the gates.
     TabKey { .. } => M::EDIT.protection(P::Text) ; (),
+    // Issue #658 — the style menu's list (read-only).
+    GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
     InsertTableAtCaret { .. } => M::EDIT ; (),
 }
@@ -613,6 +673,13 @@ fn ts_story(story: StoryPolicy) -> &'static str {
     }
 }
 
+fn ts_journal(form: JournalForm) -> &'static str {
+    match form {
+        JournalForm::AsSent => "as_sent",
+        JournalForm::Resolved => "resolved",
+    }
+}
+
 fn ts_protection(class: ProtectionClass) -> &'static str {
     match class {
         ProtectionClass::Exempt => "exempt",
@@ -656,6 +723,11 @@ pub fn render_ts_module() -> String {
          /** Story-mode behaviour (`bridge::StoryPolicy`, `Engine::story_gate`). */\n\
          export type StoryPolicy = 'allowed' | 'body_only' | 'picture_stories' | 'exits_story';\n\
          \n\
+         /** What the event log records for a logged command (`bridge::JournalForm`,\n\
+         \x20*  issue #708): the command as sent, or the engine's resolved effect\n\
+         \x20*  (`Engine.journal_entry`) for a command resolved against the layout. */\n\
+         export type JournalForm = 'as_sent' | 'resolved';\n\
+         \n\
          /** What an enforced document protection lets through\n\
          \x20*  (`bridge::ProtectionClass`, issue #345). */\n\
          export type ProtectionClass =\n\
@@ -674,6 +746,8 @@ pub fn render_ts_module() -> String {
          \x20   readonly moves_selection: boolean;\n\
          \x20   /** Kept in the worker's durable event log (replayed on recovery). */\n\
          \x20   readonly logged: boolean;\n\
+         \x20   /** Issue #708 — journalled as sent or as the engine's resolved effect. */\n\
+         \x20   readonly journal: JournalForm;\n\
          \x20   /** Never changes engine state; excluded from `writesInFlight`. */\n\
          \x20   readonly read_only: boolean;\n\
          \x20   /** The next snapshot is the new document's pinned base (#268). */\n\
@@ -709,12 +783,14 @@ pub fn render_ts_module() -> String {
         let m = kind.meta();
         out.push_str(&format!(
             "    {}: {{ variant: '{}', mutates_doc: {}, moves_selection: {}, logged: {}, \
-             read_only: {}, new_document: {}, story: '{}', status: {}, protection: '{}' }},\n",
+             journal: '{}', read_only: {}, new_document: {}, story: '{}', status: {}, \
+             protection: '{}' }},\n",
             kind.wire_name(),
             kind.name(),
             m.mutates_doc,
             m.moves_selection,
             m.logged,
+            ts_journal(m.journal),
             m.read_only,
             m.new_document,
             ts_story(m.story),
@@ -753,6 +829,7 @@ pub fn render_ts_module() -> String {
          \x20   mutates_doc: true,\n\
          \x20   moves_selection: true,\n\
          \x20   logged: true,\n\
+         \x20   journal: 'as_sent',\n\
          \x20   read_only: false,\n\
          \x20   new_document: false,\n\
          \x20   story: 'body_only',\n\
@@ -791,7 +868,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 111;
+    const EXPECTED_VARIANT_COUNT: usize = 115;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -935,6 +1012,63 @@ mod tests {
                         ),
                     "{kind:?}: only document replacements and history are exempt"
                 );
+            }
+        }
+    }
+
+    /// Issue #708 — the journal classification: exactly the commands
+    /// whose effect resolves against the laid-out document (a pixel
+    /// point, the line geometry, the page a band belongs to) are
+    /// journalled as the engine's resolved effect; that form
+    /// (`RestoreSelection`) is itself journalled as sent, never resolved
+    /// again; and only a logged, selection-moving command can be resolved
+    /// (the resolved form restores a selection session).
+    #[test]
+    fn layout_dependent_commands_are_journalled_resolved() {
+        use CommandKind as K;
+        let resolved: Vec<CommandKind> = CommandKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| k.meta().journal == JournalForm::Resolved)
+            .collect();
+        assert_eq!(
+            resolved,
+            [
+                K::MoveCaret,
+                K::PlaceCaretAtPoint,
+                K::ExtendSelectionToPoint,
+                K::SelectWordAt,
+                K::SelectParagraphAt,
+                K::SelectCellAt,
+                K::EnterHeaderFooter,
+                K::SelectUnitsInPage,
+            ],
+            "a new layout-dependent command is journalled resolved (and the engine's \
+             `journal_entry` knows its resolved form)"
+        );
+        for k in &resolved {
+            let m = k.meta();
+            assert!(m.logged && m.moves_selection, "{k:?}");
+        }
+        let restore = K::RestoreSelection.meta();
+        assert_eq!(restore.journal, JournalForm::AsSent);
+        assert!(restore.logged && restore.moves_selection && !restore.mutates_doc);
+        /* The point-less selection commands replay as sent: they are
+        logical (a position, a whole document, a story). */
+        for k in [
+            K::SetSelection,
+            K::ExtendSelection,
+            K::SelectAll,
+            K::ExitHeaderFooter,
+            K::BeginComposition,
+            K::UpdateComposition,
+        ] {
+            assert_eq!(k.meta().journal, JournalForm::AsSent, "{k:?}");
+        }
+        /* Unlogged commands are never journalled: their form is moot. */
+        for k in CommandKind::ALL {
+            if !k.meta().logged {
+                assert_eq!(k.meta().journal, JournalForm::AsSent, "{k:?}");
             }
         }
     }
