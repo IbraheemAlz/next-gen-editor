@@ -126,6 +126,8 @@ fn emit_document_body(
 struct Media<'a> {
     blobs: &'a HashMap<String, engine::ImageBlob>,
     markers: &'a HashMap<engine::NoteAnchor, String>,
+    /// Issue #786 — a table's direction may come from its table style.
+    table_styles: &'a HashMap<String, engine::TableStyle>,
 }
 
 impl<'a> Media<'a> {
@@ -133,6 +135,7 @@ impl<'a> Media<'a> {
         Self {
             blobs: &doc.media,
             markers,
+            table_styles: &doc.table_styles,
         }
     }
 }
@@ -428,8 +431,10 @@ fn build_inline_style(s: &SpanStyle) -> String {
         escape_attr_into(name, &mut css);
         css.push_str("\";");
     }
-    if let Some(px) = s.font_size {
-        css.push_str(&format!("font-size:{px}px;"));
+    /* Issue #781 - the model's size is in points; `px` would be read as
+    3/4 of it by every browser and by the editor's own `.html` open. */
+    if let Some(pt) = s.font_size {
+        css.push_str(&format!("font-size:{pt}pt;"));
     }
     css
 }
@@ -562,7 +567,7 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
     // Word does. Recursing through `emit_blocks` for cell contents means a
     // nested table (its own `Block::Table`) picks up its own `bidi_visual`
     // independently here — no separate nested-table handling needed.
-    if t.props.bidi_visual {
+    if t.props.is_bidi_visual(media.table_styles) {
         out.push_str(" dir=\"rtl\"");
     }
     out.push_str(" style=\"border-collapse:collapse;\">");
@@ -748,7 +753,7 @@ mod tests {
         /* Default-styled prefix "Hello ", then styled "bold", then "!". */
         assert!(html.starts_with("<p>Hello "), "got: {html}");
         assert!(
-            html.contains("<span style=\"color:#ff0000;font-size:14px;\"><b>bold</b></span>"),
+            html.contains("<span style=\"color:#ff0000;font-size:14pt;\"><b>bold</b></span>"),
             "got: {html}"
         );
         assert!(html.ends_with("!</p>"));

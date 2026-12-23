@@ -416,3 +416,93 @@ fn last_words_capitals_and_arabic_stay_whole() {
     });
     assert!(para.lines.iter().all(|l| l.hyphen.is_none()), "Arabic");
 }
+
+/* ---- issue #761: a word longer than a line ------------------------- */
+
+/// A word several lines long hyphenates at the WHOLE word's pattern points
+/// on every line: each line that ends inside the word ends at the LATEST
+/// point of the whole word whose prefix and drawn hyphen fit. The rest of
+/// the word after a hyphen used to be hyphenated as a word of its own,
+/// whose left minimum hid the whole word's points near its start (`si-` in
+/// `incomprehen-si-bilities`): with none of the fragment's points fitting,
+/// the line was cut at a bare character with no hyphen. Swept over many
+/// measures so every line of every word is checked.
+#[test]
+fn a_word_longer_than_a_line_hyphenates_at_its_own_points_on_every_line() {
+    let fonts = stack();
+    let words = [
+        "internationalization",
+        "incomprehensibilities",
+        "counterrevolutionaries",
+        "electroencephalography",
+        "institutionalization",
+        "uncharacteristically",
+        "representationalism",
+        "responsibilities",
+        "telecommunications",
+    ];
+    let hyphenator = Hyphenator::en_us();
+    let hyphen = width(&fonts, "-");
+    let mut later_lines = 0;
+    for word in words {
+        let text = format!("{word} end.");
+        let points: Vec<usize> = {
+            let starts: Vec<usize> = word.char_indices().map(|(i, _)| i).collect();
+            hyphenator
+                .hyphenate(word)
+                .iter()
+                .map(|&ci| starts[ci])
+                .collect()
+        };
+        assert!(!points.is_empty(), "{word} has pattern points");
+        let ranges = auto(&text);
+        let hy = AutoHyphenation {
+            ranges: &ranges,
+            zone_px: 0.0,
+            consecutive_limit: 0,
+            no_caps: false,
+        };
+        for tenth in (150..=700).step_by(5) {
+            let max = tenth as f32 / 10.0;
+            let para = lay_auto(&fonts, &text, max, Some(&hy));
+            for i in 0..para.lines.len() {
+                let start = para.lines[i].source_start as usize;
+                let end = line_end(&para, i);
+                if start >= word.len() || end >= word.len() {
+                    break;
+                }
+                /* The latest whole-word point this line can end at. */
+                let fits = |p: usize| width(&fonts, &text[start..p]) + hyphen;
+                let best = points
+                    .iter()
+                    .copied()
+                    .filter(|&p| p > start && fits(p) <= max)
+                    .max();
+                let Some(best) = best else { continue };
+                /* Leave measures within rounding of a point's width alone. */
+                if points
+                    .iter()
+                    .any(|&p| p > start && (fits(p) - max).abs() < 0.01)
+                {
+                    continue;
+                }
+                assert_eq!(
+                    (end, para.lines[i].hyphen),
+                    (best, LineHyphen::Auto),
+                    "{word} at {max} px, line {i} from byte {start}: `{}` | `{}`, expected \
+                     `{}-` (the word's points {points:?})",
+                    &text[start..end],
+                    &text[end..],
+                    &text[start..best],
+                );
+                if i > 0 {
+                    later_lines += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        later_lines > 100,
+        "the sweep reaches second and later lines of a word ({later_lines})"
+    );
+}

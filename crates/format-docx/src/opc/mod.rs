@@ -7,7 +7,8 @@
 //! `archive` is the runtime container (the pass-through `DocxArchive`).
 //! `content_types` and `relationships` are read-only typed parsers
 //! (Phase 1): we parse them so later phases can navigate the package
-//! structurally; the bytes themselves still ride the pass-through.
+//! structurally; the bytes themselves still ride the pass-through. `rows` is
+//! the one way a save adds a row to either (issue #636).
 
 pub mod archive;
 pub mod cfb;
@@ -16,5 +17,6 @@ pub mod limits;
 pub mod offcrypto;
 pub mod part_names;
 pub mod relationships;
+pub(crate) mod rows;
 pub mod splice;
 pub(crate) mod well_formed;

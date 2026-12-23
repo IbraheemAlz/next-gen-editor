@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
-import { documentXml, storedDocxWithStyles, stylesXml } from './helpers/docx';
+import { documentXml, storedDocx, stylesXml } from './helpers/docx';
 
 /* Issue #658 — the paragraph-style menu lists the DOCUMENT's styles, the way
  * Word's gallery does, and applies any of them. It used to offer five
@@ -26,7 +26,7 @@ const STYLES = stylesXml(
         '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Secret"><w:name w:val="Secret"/><w:hidden/><w:qFormat/></w:style>',
 );
 
-const DOCX = storedDocxWithStyles(
+const DOCX = storedDocx(
     documentXml(
         '<w:p><w:r><w:t>Opening remark</w:t></w:r></w:p>' +
             '<w:p><w:r><w:t>Said the poet</w:t></w:r></w:p>',

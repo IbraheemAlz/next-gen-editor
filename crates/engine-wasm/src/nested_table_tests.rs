@@ -184,9 +184,18 @@ fn rows_of_towers(rows: usize) -> engine::Table {
 /// fits only without its trailing space no longer wraps. Were
 /// `0xd8b8dec9a6241fde` / `0x8e0ae9d5fc50508e`; the plain tower (short
 /// labels only) did not move.
-const PINNED_MIXED_TOWER_7: u64 = 0x8b174fdabdc4a7dc;
+///
+/// Issue #607 — the mixed towers moved again (were `0x8b174fdabdc4a7dc` /
+/// `0xdb511874161b0334`): their autofit tables now stay inside their host
+/// cells (a gridded one nested in an autofit cell used to keep its grid
+/// width past the cell), an autofit cell is measured by a fixed-layout
+/// nested table's grid instead of its content (the 7-level tower's outer
+/// table was 586 pt wide on a 451 pt page, and is 451), and the columns
+/// beside them narrow, so their prose wraps more. The plain tower, whose
+/// grids never outgrew their hosts, did not move.
+const PINNED_MIXED_TOWER_7: u64 = 0x8b9904289fa97a0d;
 const PINNED_PLAIN_TOWER_9: u64 = 0xa85fb93315b4310d;
-const PINNED_ROWS_OF_TOWERS_40: u64 = 0xdb511874161b0334;
+const PINNED_ROWS_OF_TOWERS_40: u64 = 0x3f1f2bc701da8122;
 
 /// Grid layouts (memo misses) the body build of `doc` runs.
 fn grid_layouts_for(doc: DocumentTree) -> (u64, Vec<PageBox>, LazyLayoutInfo) {
@@ -385,6 +394,7 @@ fn page_with(table: TableBox) -> PageBox {
             bottom: 0.0,
             left: 0.0,
         },
+        scale: 1.0,
         blocks: vec![LayoutBlock::Table(table)],
         header: None,
         footer: None,

@@ -104,6 +104,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     PASTE_HTML: 'pasteHtml',
     /* ---- Tables / layout / stories -------------------------------------- */
     INSERT_TABLE: 'insertTable',
+    INSERT_TABLE_AT_CARET: 'insertTableAtCaret',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
     DELETE_ROW: 'deleteRow',
@@ -136,6 +137,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_PAGE_ORIENTATION: 'setPageOrientation',
     TOGGLE_LIST: 'toggleList',
     CHANGE_LIST_LEVEL: 'internal', // API; the Tab key reaches it engine-side through TAB_KEY (#664)
+    SHIFT_LIST_INDENT: 'internal', // Tab on a list's first item, resolved engine-side from TAB_KEY (#768)
+    SET_LIST_NUMBERING: 'setListNumbering',
     SET_PARAGRAPH_INDENT: 'setParagraphIndent',
     SET_LINE_SPACING: 'setLineSpacing',
     SET_PARAGRAPH_SHADING: 'setParagraphShading',
@@ -211,7 +214,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setImageWrap: ['SET_IMAGE_WRAP'],
         getImageRects: ['GET_IMAGE_RECTS'],
         insertTable: ['INSERT_TABLE'],
-        insertTableAtCaret: ['INSERT_TABLE'],
+        insertTableAtCaret: ['INSERT_TABLE_AT_CARET'],
         deleteTable: ['DELETE_TABLE'],
         insertRow: ['INSERT_ROW'],
         deleteRow: ['DELETE_ROW'],
@@ -243,6 +246,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setParagraphBorders: ['SET_PARAGRAPH_BORDERS'],
         clearParagraphBorders: ['SET_PARAGRAPH_BORDERS'],
         toggleList: ['TOGGLE_LIST'],
+        setListNumbering: ['SET_LIST_NUMBERING'],
         setParagraphIndent: ['SET_PARAGRAPH_INDENT'],
         increaseIndent: ['SET_PARAGRAPH_INDENT'],
         decreaseIndent: ['SET_PARAGRAPH_INDENT'],

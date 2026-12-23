@@ -47,6 +47,7 @@ export type {
     FieldKind,
     TocSwitches,
     ListKind,
+    ListNumbering,
     LogicalPos,
     LogicalRange,
     BlockPath,
@@ -74,6 +75,7 @@ export type {
     A11yTree,
     A11yPatch,
     A11yTextBox,
+    A11yListItem,
     A11yNote,
     A11yNoteKind,
     A11yNoteRef,
@@ -99,12 +101,15 @@ export type {
     SaveNoteKind,
     StyleGalleryEntry,
     StylePreview,
+    PictureNotPasted,
+    PictureSkipReason,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 
 import type {
     BlockPath,
     Command,
     Event,
+    PictureNotPasted,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 
@@ -159,6 +164,15 @@ export interface EngineClientLike {
      */
     readonly checkpointStatus?: CheckpointStatus;
     onCheckpointStatus?(fn: (s: CheckpointStatus) => void): () => void;
+    /**
+     * Issue #616 - optional: pictures a paste the CLIENT handled itself
+     * could not bring in (issue #613: an image-only clipboard whose picture
+     * is too large or not one the editor can insert), in the bridge's
+     * `PictureNotPasted` shape. The engine's own rich-paste report rides
+     * `SELECTION_CHANGED.pictures_not_pasted`; `lastPasteNotes()` shows
+     * both.
+     */
+    onPasteNotes?(fn: (notes: PictureNotPasted[]) => void): () => void;
     /**
      * Issue #388 - optional previous-session recovery. A page reload
      * starts a new session; when the previous generation ended with

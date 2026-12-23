@@ -38,6 +38,8 @@ use crate::{
     Block, DocumentTree, Field, FieldSpan, Hyperlink, Indent, LogicalPos, ParaProperties,
     Paragraph, PathStep, Spacing, TabKind, TabLeader, TabStop, TocSwitches, TypedField,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// One TOC region in the body: blocks `first..=last` hold the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,18 @@ pub struct TocRegion {
     /// the engine cannot tell the stale result from the user's own text,
     /// and regeneration must never drop content.
     pub closed: bool,
+    /// Issue #696 — the field `end`'s byte offset in the `last`
+    /// paragraph (`0` for an open region).
+    pub tail_end: u32,
+    /// Issue #696 — the `last` paragraph's content from [`Self::tail_end`]
+    /// on is DOCUMENT content, not result: the end sits at the start of a
+    /// paragraph after the result (Word's shape — the result ends with the
+    /// previous entry's paragraph mark, as when the empty closing
+    /// paragraph was deleted and the end landed on the next heading), or
+    /// text follows the end in its paragraph. Regeneration keeps that
+    /// paragraph — text, style, overlays, mark — and it is collected as a
+    /// heading like any body paragraph.
+    pub tail_kept: bool,
 }
 
 /// One heading a TOC collects.
@@ -119,12 +133,59 @@ fn heading_style_level(id_or_name: &str) -> Option<u8> {
     (1..=9).contains(&n).then_some(n)
 }
 
+/// The 1-based outline level of `p`'s own `<w:outlineLvl>`; `None` when it
+/// has none or names body text (9).
+fn direct_heading_level(p: &Paragraph) -> Option<u8> {
+    p.direct_overrides
+        .outline_level
+        .filter(|l| *l < 9)
+        .map(|l| l + 1)
+}
+
+/// Issue #628 — [`DocumentTree::outline_heading_level`] for a walk over
+/// every paragraph of `doc` (the accessibility mirror runs one per
+/// keystroke): the style half — a cascade resolution — is computed once
+/// per style id.
+pub struct HeadingLevels<'d> {
+    doc: &'d DocumentTree,
+    /// By style id; `""` stands for "no style".
+    by_style: RefCell<HashMap<String, Option<u8>>>,
+}
+
+impl<'d> HeadingLevels<'d> {
+    pub fn of(doc: &'d DocumentTree) -> Self {
+        Self {
+            doc,
+            by_style: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// The 1-based heading level of `p`, or `None` for body text.
+    pub fn level(&self, p: &Paragraph) -> Option<u8> {
+        if let Some(direct) = direct_heading_level(p) {
+            return Some(direct);
+        }
+        let key = p.style_id.as_deref().unwrap_or_default();
+        if let Some(level) = self.by_style.borrow().get(key) {
+            return *level;
+        }
+        let level = self.doc.style_heading_level(p.style_id.as_deref());
+        self.by_style.borrow_mut().insert(key.to_owned(), level);
+        level
+    }
+}
+
 /// Fold a heading paragraph's text into entry text (tabs, breaks and
 /// form feeds become spaces, object sentinels vanish, edges trimmed) —
 /// the TOC entry text, and (issue #360) the PDF outline entry title.
 pub fn entry_text(p: &Paragraph) -> String {
-    let mut out = String::with_capacity(p.text.len());
-    for ch in p.text.chars() {
+    entry_text_of(&p.text)
+}
+
+/// [`entry_text`] over a slice of a paragraph's text.
+fn entry_text_of(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
         match ch {
             '\t' | '\u{2028}' | '\u{000C}' | '\n' => out.push(' '),
             '\u{FFFC}' => {}
@@ -150,13 +211,10 @@ impl DocumentTree {
                 continue;
             };
             /* Same-paragraph Tail (a one-paragraph result). */
-            let same = p
-                .fields
-                .iter()
-                .any(|f| f.span == Some(FieldSpan::Tail) && f.end >= head.start);
+            let same = region_tail_end(p, Some(head.start));
             let mut last = i;
-            let mut closed = same;
-            if !same {
+            let mut tail_end = same;
+            if same.is_none() {
                 let mut j = i + 1;
                 while j < n {
                     match self.blocks.get(j) {
@@ -166,9 +224,9 @@ impl DocumentTree {
                                 closed — stop (orphan Head). */
                                 break;
                             }
-                            if q.fields.iter().any(|f| f.span == Some(FieldSpan::Tail)) {
+                            if let Some(e) = region_tail_end(q, None) {
                                 last = j;
-                                closed = true;
+                                tail_end = Some(e);
                                 break;
                             }
                         }
@@ -179,12 +237,19 @@ impl DocumentTree {
                     j += 1;
                 }
             }
+            let last_len = match self.blocks.get(last) {
+                Some(Block::Paragraph(q)) => q.text.len() as u32,
+                _ => 0,
+            };
+            let tail_kept = tail_end.is_some_and(|e| e < last_len || (e == 0 && last > i));
             out.push(TocRegion {
                 first: i as u32,
                 last: last as u32,
                 field_index: fi,
                 instruction: head.instruction.clone(),
-                closed,
+                closed: tail_end.is_some(),
+                tail_end: tail_end.unwrap_or(0),
+                tail_kept,
             });
             i = last + 1;
         }
@@ -198,13 +263,40 @@ impl DocumentTree {
             .any(|b| matches!(b, Block::Paragraph(p) if p.fields.iter().any(is_toc_head)))
     }
 
-    /// Top-level block indices OUTSIDE every TOC region, in order — the
-    /// ordinal space [`TocHeading::content_ordinal`] indexes.
+    /// Top-level block indices OUTSIDE every TOC result, in order — the
+    /// ordinal space [`TocHeading::content_ordinal`] indexes. Issue #696 —
+    /// a region's kept Tail paragraph ([`TocRegion::tail_kept`]) counts
+    /// when text follows the end: before a regeneration the paragraph may
+    /// still hold the old result's tail ("entry⟨end⟩Heading"), after it
+    /// the heading is a paragraph of its own; both are ONE ordinal, so
+    /// ordinals stay identical across a regeneration.
     pub fn toc_content_blocks(&self) -> Vec<u32> {
-        let regions = self.toc_regions();
-        (0..self.blocks.len() as u32)
-            .filter(|b| !regions.iter().any(|r| r.first <= *b && *b <= r.last))
+        self.toc_content_spans()
+            .into_iter()
+            .map(|(b, _)| b)
             .collect()
+    }
+
+    /// [`Self::toc_content_blocks`] with the byte offset each block's
+    /// content starts at (`0`, or a kept Tail paragraph's
+    /// [`TocRegion::tail_end`]).
+    fn toc_content_spans(&self) -> Vec<(u32, u32)> {
+        let regions = self.toc_regions();
+        let mut out = Vec::with_capacity(self.blocks.len());
+        for b in 0..self.blocks.len() as u32 {
+            let Some(r) = regions.iter().find(|r| r.first <= b && b <= r.last) else {
+                out.push((b, 0));
+                continue;
+            };
+            if b == r.last
+                && r.tail_kept
+                && matches!(self.blocks.get(b as usize),
+                    Some(Block::Paragraph(p)) if p.text.len() as u32 > r.tail_end)
+            {
+                out.push((b, r.tail_end));
+            }
+        }
+        out
     }
 
     /// 1-based TOC level of `p` under `switches`, or `None` when this
@@ -224,18 +316,8 @@ impl DocumentTree {
                 return Some(*lvl);
             }
         }
-        let style_level = self
-            .resolve_style_cascade(style_id)
-            .outline_level
-            .filter(|l| *l < 9)
-            .map(|l| l + 1)
-            .or_else(|| style_id.and_then(heading_style_level))
-            .or_else(|| style_name.and_then(heading_style_level));
-        let direct_level = p
-            .direct_overrides
-            .outline_level
-            .filter(|l| *l < 9)
-            .map(|l| l + 1);
+        let style_level = self.style_heading_level(style_id);
+        let direct_level = direct_heading_level(p);
         let level = if switches.use_outline_levels {
             direct_level.or(style_level)
         } else if switches.outline_levels.is_some() {
@@ -247,19 +329,28 @@ impl DocumentTree {
         (lo..=hi).contains(&level).then_some(level)
     }
 
+    /// The 1-based outline level the paragraph style `style_id` gives: the
+    /// style cascade's `<w:outlineLvl>`, else the built-in `heading N`
+    /// name, by id or by `<w:name>` (Word writes the English built-in name
+    /// whatever its UI language, so a localized heading — id `berschrift1`,
+    /// `Titre1`, `1` — is found by name). `None` for body text.
+    pub fn style_heading_level(&self, style_id: Option<&str>) -> Option<u8> {
+        self.resolve_style_cascade(style_id)
+            .outline_level
+            .filter(|l| *l < 9)
+            .map(|l| l + 1)
+            .or_else(|| style_id.and_then(heading_style_level))
+            .or_else(|| heading_style_level(&self.styles.get(style_id?)?.name))
+    }
+
     /// Issue #360 — the 1-based outline level of `p` as a document
-    /// heading, for the PDF outline and tagging (`H1`–`H6`): the direct
-    /// `<w:outlineLvl>`, else the style cascade's, else the built-in
-    /// `Heading N` style id / name — every source a `TOC \o "1-9" \u`
-    /// collects. `None` for body text (outline level 9 / unset).
+    /// heading, for the PDF outline and tagging (`H1`–`H6`), the HTML
+    /// export and the accessibility mirror: the direct `<w:outlineLvl>`,
+    /// else [`Self::style_heading_level`] — every source a
+    /// `TOC \o "1-9" \u` collects. `None` for body text (outline level 9 /
+    /// unset). A walk over the whole document takes [`HeadingLevels`].
     pub fn outline_heading_level(&self, p: &Paragraph) -> Option<u8> {
-        let all_levels = TocSwitches {
-            outline_levels: Some((1, 9)),
-            use_outline_levels: true,
-            custom_styles: Vec::new(),
-            ..TocSwitches::default()
-        };
-        self.toc_level_of(p, &all_levels)
+        direct_heading_level(p).or_else(|| self.style_heading_level(p.style_id.as_deref()))
     }
 
     /// Headings a TOC with `switches` collects, in document order.
@@ -267,14 +358,14 @@ impl DocumentTree {
     /// are skipped (Word parity). Table-cell headings are not collected.
     pub fn toc_headings(&self, switches: &TocSwitches) -> Vec<TocHeading> {
         let mut out = Vec::new();
-        for (ord, b) in self.toc_content_blocks().into_iter().enumerate() {
+        for (ord, (b, from)) in self.toc_content_spans().into_iter().enumerate() {
             let Some(Block::Paragraph(p)) = self.blocks.get(b as usize) else {
                 continue;
             };
             let Some(level) = self.toc_level_of(p, switches) else {
                 continue;
             };
-            let text = entry_text(p);
+            let text = entry_text_of(p.text.get(p.snap_offset(from) as usize..).unwrap_or(""));
             if text.is_empty() {
                 continue;
             }
@@ -298,6 +389,14 @@ impl DocumentTree {
     /// post-pass). Returns the new tree and whether anything changed —
     /// a TOC whose regenerated result equals its current one is left
     /// byte-stable (no dirtying).
+    ///
+    /// Issue #696 — only the RESULT is replaced, never what shares its
+    /// boundary paragraphs: text before the field's `begin` keeps its
+    /// formatting and overlays (the paragraph is split there, not copied
+    /// as a string), content after the `end` stays its own paragraph with
+    /// its own style, properties and mark ([`TocRegion::tail_kept`]), and
+    /// bookmarks that lived inside the old result move to the start of the
+    /// new one (a REF / PAGEREF / link elsewhere may target them).
     pub fn regenerate_tocs(
         &self,
         page_of: &dyn Fn(usize) -> Option<String>,
@@ -308,17 +407,16 @@ impl DocumentTree {
         }
         /* 1. `\h` TOCs link to `_Toc*` bookmarks: stamp one on every
         collected heading that lacks it. Deterministic names so a second
-        regeneration is a no-op. */
+        regeneration is a no-op. Issue #697 — only for the TOCs step 2
+        regenerates (an open region is never rebuilt, so stamping its
+        headings would only dirty them), and a name is new only when no
+        paragraph ANYWHERE holds it (cells, headers, footers, notes, text
+        boxes — a duplicate name in the saved file otherwise). */
         let mut doc = self.clone();
         let mut changed = false;
-        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for b in doc.blocks.iter() {
-            if let Block::Paragraph(p) = b {
-                taken.extend(p.bookmarks.iter().map(|b| b.name.clone()));
-            }
-        }
+        let mut taken = self.bookmark_names();
         let mut next_id: u64 = 1;
-        for r in &regions {
+        for r in regions.iter().filter(|r| r.closed) {
             let sw = TocSwitches::from_instruction(&crate::FieldInstruction::parse(&r.instruction));
             if !sw.hyperlinks {
                 continue;
@@ -345,7 +443,8 @@ impl DocumentTree {
                 }
             }
         }
-        /* 2. Replace each region (last first, so earlier indices hold). */
+        /* 2. Replace each region's result (last first, so earlier indices
+        hold). */
         for r in regions.iter().rev().filter(|r| r.closed) {
             let sw = TocSwitches::from_instruction(&crate::FieldInstruction::parse(&r.instruction));
             let entries: Vec<TocEntry> = doc
@@ -362,19 +461,35 @@ impl DocumentTree {
                     text: h.text,
                 })
                 .collect();
-            let fresh = doc.toc_result_paragraphs(r, &sw, &entries);
-            let old: Vec<&Paragraph> = (r.first..=r.last)
+            /* Text after the `end` in its paragraph becomes a paragraph of
+            its own first (the result then ends with a paragraph mark, as
+            Word writes it), so the replacement below never glues it to an
+            entry. The content ordinal does not move. */
+            let mut r = r.clone();
+            let split = r.tail_kept && r.tail_end > 0;
+            if split && let Some((next, head_at)) = doc.split_off_toc_tail(&r) {
+                doc = next;
+                r.last += 1;
+                r.tail_end = 0;
+                r.field_index = head_at;
+            }
+            /* The result's last paragraph: the one before a kept Tail
+            paragraph, else the Tail paragraph itself. */
+            let result_last = if r.tail_kept { r.last - 1 } else { r.last };
+            let fresh = doc.toc_result_paragraphs(&r, &sw, &entries, result_last);
+            let old: Vec<&Paragraph> = (r.first..=result_last)
                 .filter_map(|b| match doc.blocks.get(b as usize) {
                     Some(Block::Paragraph(p)) => Some(p),
                     _ => None,
                 })
                 .collect();
-            if same_result(&old, &fresh) {
+            if !split && same_result(&old, &fresh) {
                 continue;
             }
+            let removed = result_last - r.first + 1;
             let inserted = fresh.len() as u32;
             let mut blocks = doc.blocks.clone();
-            for _ in r.first..=r.last {
+            for _ in 0..removed {
                 blocks.remove(r.first as usize);
             }
             for (k, p) in fresh.into_iter().enumerate() {
@@ -382,94 +497,218 @@ impl DocumentTree {
             }
             doc.blocks = blocks;
             /* Issue #152 — the result grew / shrank: blocks after it
-            moved, anchors inside it land on the fresh result. */
-            doc.remap_block_splice(&[], r.first, r.last - r.first + 1, inserted);
+            moved, anchors inside it land on the fresh result (an anchor
+            in the kept prefix keeps its offset: the prefix leads the
+            first fresh paragraph). */
+            doc.remap_block_splice(&[], r.first, removed, inserted);
             changed = true;
         }
         (doc, changed)
     }
 
-    /// Build the result paragraphs for region `r`. Text before the
-    /// Head's `begin` in the first paragraph and after the Tail's `end`
-    /// in the last one is preserved around the result; a section marker
-    /// riding the last paragraph's mark stays on the last paragraph.
+    /// Issue #696 — split region `r`'s Tail paragraph at the field `end`
+    /// (`r.tail_end > 0`, text after it): the left half keeps the result's
+    /// tail (and the Head when the region is one paragraph), the right
+    /// half — the paragraph's original mark, style and properties, every
+    /// overlay past the end — becomes a paragraph of its own carrying the
+    /// Tail at its start and the paragraph's bookmarks (the heading's
+    /// `_Toc*` target lives there). Returns the tree and the Head's index
+    /// in the first paragraph's (re-sorted) overlays; `None` when the
+    /// block is no paragraph.
+    fn split_off_toc_tail(&self, r: &TocRegion) -> Option<(DocumentTree, usize)> {
+        let Some(Block::Paragraph(p)) = self.blocks.get(r.last as usize) else {
+            return None;
+        };
+        let head_start = (r.first == r.last)
+            .then(|| p.fields.get(r.field_index).map(|f| f.start))
+            .flatten();
+        let tail_at = region_tail_index(p, head_start)?;
+        let mut owner = p.clone();
+        let tail = owner.fields.remove(tail_at);
+        /* The Head (one-paragraph region) stays left whatever `split_at`
+        decides for a point at the split: take it out and put it back. */
+        let head = head_start.map(|_| {
+            owner
+                .fields
+                .remove(head_index_after(r.field_index, tail_at))
+        });
+        let (mut left, mut right) = owner.split_at(r.tail_end);
+        if let Some(head) = head {
+            left.fields.push(Field {
+                end: left.text.len() as u32,
+                ..head
+            });
+        }
+        right.fields.push(Field {
+            start: 0,
+            end: 0,
+            ..tail
+        });
+        right.bookmarks = std::mem::take(&mut left.bookmarks);
+        for q in [&mut left, &mut right] {
+            q.fields.sort_by_key(|f| (f.start, f.span.is_none()));
+        }
+        let head_at = if r.first == r.last {
+            left.fields
+                .iter()
+                .position(|f| f.span == Some(FieldSpan::Head) && Some(f.start) == head_start)
+                .unwrap_or(r.field_index)
+        } else {
+            r.field_index
+        };
+        let mut doc = self.clone();
+        let mut blocks = doc.blocks.clone();
+        blocks.set(r.last as usize, Block::Paragraph(left));
+        blocks.insert(r.last as usize + 1, Block::Paragraph(right));
+        doc.blocks = blocks;
+        doc.remap_paragraph_split(&crate::BlockPath::top(r.last), r.tail_end);
+        Some((doc, head_at))
+    }
+
+    /// Every bookmark name a paragraph anywhere holds — the body at every
+    /// table depth, headers, footers, notes and text-box stories.
+    fn bookmark_names(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        collect_bookmark_names(self.blocks.iter(), &mut out, 0);
+        for blocks in self.headers.values().chain(self.footers.values()) {
+            collect_bookmark_names(blocks.iter(), &mut out, 0);
+        }
+        for n in self
+            .footnote_stories
+            .values()
+            .chain(self.endnote_stories.values())
+        {
+            collect_bookmark_names(n.body.iter(), &mut out, 0);
+        }
+        out
+    }
+
+    /// Build the paragraphs that replace blocks `r.first..=result_last` of
+    /// region `r`: one per entry (Word's placeholder when there is none),
+    /// with the field's ends re-attached. Issue #696 — the pieces outside
+    /// the result travel with their overlays through `split_at` / `concat`:
+    /// the first paragraph's text before the `begin` leads the first entry
+    /// (the entry's paragraph properties win — its mark is the result's),
+    /// and the old result's last mark (a section break, a trailing block
+    /// envelope; for a result ending inside its paragraph, the paragraph
+    /// mark after the `end`) ends the last entry. Bookmarks the old result
+    /// held move to its start.
     fn toc_result_paragraphs(
         &self,
         r: &TocRegion,
         sw: &TocSwitches,
         entries: &[TocEntry],
+        result_last: u32,
     ) -> Vec<Paragraph> {
-        let first = match self.blocks.get(r.first as usize) {
+        let para = |b: u32| match self.blocks.get(b as usize) {
             Some(Block::Paragraph(p)) => p.clone(),
-            _ => Paragraph::default(),
+            _ => self.new_paragraph(),
         };
-        let last = match self.blocks.get(r.last as usize) {
-            Some(Block::Paragraph(p)) => p.clone(),
-            _ => first.clone(),
-        };
-        let head_start = first
+        /* The old result, the region's own field ends taken out. */
+        let mut old: Vec<Paragraph> = (r.first..=result_last).map(para).collect();
+        let head = old[0]
             .fields
             .get(r.field_index)
-            .map(|f| f.start.min(first.text.len() as u32))
-            .unwrap_or(0);
-        let prefix = first
-            .text
-            .get(..head_start as usize)
-            .unwrap_or("")
-            .to_string();
-        let suffix = if r.closed {
-            last.fields
-                .iter()
-                .filter(|f| f.span == Some(FieldSpan::Tail))
-                .map(|f| f.end)
-                .max()
-                .and_then(|e| last.text.get(e as usize..))
-                .unwrap_or("")
-                .to_string()
+            .cloned()
+            .unwrap_or_else(|| Field {
+                start: 0,
+                end: 0,
+                instruction: r.instruction.clone(),
+                span: Some(FieldSpan::Head),
+                source: None,
+            });
+        let head_start = old[0].snap_offset(head.start);
+        let mut tail: Option<Field> = None;
+        let mut head_at = r.field_index;
+        if !r.tail_kept {
+            let last = old.len() - 1;
+            let hs = (last == 0).then_some(head.start);
+            if let Some(i) = region_tail_index(&old[last], hs) {
+                tail = Some(old[last].fields.remove(i));
+                if last == 0 {
+                    head_at = head_index_after(head_at, i);
+                }
+            }
+        }
+        if head_at < old[0].fields.len() {
+            old[0].fields.remove(head_at);
+        }
+        /* Cut the outside pieces off both ends. */
+        let (prefix, rest0) = old[0].split_at(head_start);
+        old[0] = rest0;
+        let last = old.len() - 1;
+        let cut = if r.tail_kept {
+            old[last].text.len() as u32
+        } else if last == 0 {
+            r.tail_end.saturating_sub(head_start)
         } else {
-            String::new()
+            r.tail_end
         };
+        let (inner, mark) = old[last].split_at(cut);
+        old[last] = inner;
+        let (moved_bookmarks, moved_markers) = result_bookmarks(&old);
+
         let tab_pos = self.section_for_block(r.first).column_width_pt();
         let mut paras: Vec<Paragraph> = if entries.is_empty() {
-            vec![Paragraph {
-                text: NO_ENTRIES_TEXT.to_string(),
-                dirty: true,
-                ..Default::default()
-            }]
+            let mut p = self.new_paragraph();
+            p.text = NO_ENTRIES_TEXT.to_string();
+            p.dirty = true;
+            vec![p]
         } else {
             entries
                 .iter()
                 .map(|e| self.toc_entry_paragraph(e, sw, tab_pos))
                 .collect()
         };
-        /* Prefix / suffix + the field ends. */
-        let n = paras.len();
-        {
-            let p0 = &mut paras[0];
-            if !prefix.is_empty() {
-                *p0 = prefix_paragraph(p0, &prefix);
+        /* The first paragraph: the kept prefix, then the first entry. */
+        let prefix_len = prefix.text.len() as u32;
+        let mut p0 = with_paragraph_format_of(prefix.concat(&paras[0]), &paras[0]);
+        p0.fields.push(Field {
+            start: prefix_len,
+            end: p0.text.len() as u32,
+            instruction: r.instruction.clone(),
+            span: Some(FieldSpan::Head),
+            source: head.source.clone(),
+        });
+        for b in moved_bookmarks {
+            if !p0.bookmarks.iter().any(|x| x.name == b.name) {
+                p0.bookmarks.push(b);
             }
-            p0.fields.push(Field {
-                start: prefix.len() as u32,
-                end: p0.text.len() as u32,
-                instruction: r.instruction.clone(),
-                span: Some(FieldSpan::Head),
-                source: None,
-            });
         }
-        {
-            let pl = &mut paras[n - 1];
-            let end = pl.text.len() as u32;
-            pl.text.push_str(&suffix);
+        if !moved_markers.is_empty() {
+            let len = p0.text.len() as u32;
+            let markup = p0.source_markup.get_or_insert_with(|| {
+                Box::new(crate::SourceMarkup {
+                    text_len: len,
+                    ..Default::default()
+                })
+            });
+            let at = markup
+                .markers
+                .iter()
+                .position(|m| m.at > prefix_len)
+                .unwrap_or(markup.markers.len());
+            for (k, mut m) in moved_markers.into_iter().enumerate() {
+                m.at = prefix_len;
+                markup.markers.insert(at + k, m);
+            }
+        }
+        paras[0] = p0;
+        /* The last paragraph: the last entry, then the old result's last
+        mark (and the Tail when the result does not end with a mark). */
+        let n = paras.len();
+        let entry_len = paras[n - 1].text.len() as u32;
+        let mut pl = with_paragraph_format_of(paras[n - 1].concat(&mark), &paras[n - 1]);
+        if let Some(t) = tail.filter(|_| !r.tail_kept) {
             pl.fields.push(Field {
                 start: 0,
-                end,
+                end: entry_len,
                 instruction: String::new(),
                 span: Some(FieldSpan::Tail),
-                source: None,
+                source: t.source,
             });
-            pl.section_end = last.section_end.clone();
         }
+        paras[n - 1] = pl;
         for p in paras.iter_mut() {
             p.fields.sort_by_key(|f| (f.start, f.span.is_none()));
         }
@@ -625,29 +864,103 @@ impl DocumentTree {
     }
 }
 
-/// `p` with `prefix` prepended (overlays shifted right).
-fn prefix_paragraph(p: &Paragraph, prefix: &str) -> Paragraph {
-    let head = Paragraph {
-        text: prefix.to_string(),
-        ..Default::default()
-    };
-    let mut out = head.concat(p);
-    /* `concat` keeps the head's (empty) formatting; the entry's
-    paragraph properties must win. */
-    out.props = p.props.clone();
-    out.style_id = p.style_id.clone();
-    out.direct_overrides = p.direct_overrides.clone();
-    let shift = prefix.len() as u32;
-    out.hyperlinks = p
-        .hyperlinks
+/// Index of the Tail overlay ending a region in `p`: the one with the
+/// furthest `end` (at or after `head_start` when the Head shares the
+/// paragraph).
+fn region_tail_index(p: &Paragraph, head_start: Option<u32>) -> Option<usize> {
+    p.fields
         .iter()
-        .map(|h| Hyperlink {
-            start: h.start + shift,
-            end: h.end + shift,
-            ..h.clone()
-        })
-        .collect();
-    out
+        .enumerate()
+        .filter(|(_, f)| f.span == Some(FieldSpan::Tail) && head_start.is_none_or(|hs| f.end >= hs))
+        .max_by_key(|(i, f)| (f.end, *i))
+        .map(|(i, _)| i)
+}
+
+/// The field `end` offset of a region whose Tail is in `p`.
+fn region_tail_end(p: &Paragraph, head_start: Option<u32>) -> Option<u32> {
+    region_tail_index(p, head_start).map(|i| p.fields[i].end.min(p.text.len() as u32))
+}
+
+/// Index of the Head after the overlay at `removed` was taken out.
+fn head_index_after(head: usize, removed: usize) -> usize {
+    if removed < head { head - 1 } else { head }
+}
+
+/// `p` with `fmt`'s paragraph formatting — what a fresh TOC entry keeps
+/// when a kept piece is merged into it (`concat` keeps the head's).
+fn with_paragraph_format_of(mut p: Paragraph, fmt: &Paragraph) -> Paragraph {
+    p.props = fmt.props.clone();
+    p.style_id = fmt.style_id.clone();
+    p.direct_overrides = fmt.direct_overrides.clone();
+    p.list_item = fmt.list_item;
+    p.resolved_marker = fmt.resolved_marker.clone();
+    p.resolved_list_indent = fmt.resolved_list_indent;
+    p.mark_style = fmt.mark_style.clone();
+    p
+}
+
+/// Issue #696 — the bookmarks a replaced TOC result held: the modeled
+/// (`_Toc*`) ones, and every verbatim `<w:bookmarkStart>` /
+/// `<w:bookmarkEnd>` source marker (user bookmarks, `_Ref*` targets).
+/// Moved to the start of the new result; the other markers (proofing,
+/// permission ranges) go with the text they marked.
+fn result_bookmarks(old: &[Paragraph]) -> (Vec<crate::Bookmark>, Vec<crate::SourceMarker>) {
+    let mut names = Vec::new();
+    let mut markers = Vec::new();
+    for p in old {
+        names.extend(p.bookmarks.iter().cloned());
+        let Some(m) = p.source_markup.as_deref() else {
+            continue;
+        };
+        for k in &m.markers {
+            let xml = k.xml.trim_ascii_start();
+            let bookmark =
+                xml.starts_with(b"<w:bookmarkStart") || xml.starts_with(b"<w:bookmarkEnd");
+            if bookmark
+                && k.role == crate::MarkerRole::Verbatim
+                && k.comment.is_none()
+                && k.toc_bookmark.is_none()
+            {
+                markers.push(crate::SourceMarker {
+                    closes_after: 0,
+                    opens_before: 0,
+                    ..k.clone()
+                });
+            }
+        }
+    }
+    (names, markers)
+}
+
+/// Every bookmark name in `blocks` (paragraphs, table cells at every
+/// depth, text-box stories), bounded like the other nested walks.
+fn collect_bookmark_names<'a>(
+    blocks: impl Iterator<Item = &'a Block>,
+    out: &mut std::collections::HashSet<String>,
+    depth: u32,
+) {
+    if depth > crate::MAX_TABLE_NESTING {
+        return;
+    }
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                out.extend(p.bookmarks.iter().map(|b| b.name.clone()));
+                for o in &p.inline_objects {
+                    if let crate::InlineKind::TextBox { story, .. } = &o.kind {
+                        collect_bookmark_names(story.body.iter(), out, depth + 1);
+                    }
+                }
+            }
+            Block::Table(t) => {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        collect_bookmark_names(cell.blocks.iter(), out, depth + 1);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Structural equality of an existing TOC result with a regenerated one:
@@ -872,6 +1185,57 @@ mod tests {
         assert_eq!(d.outline_heading_level(&normal), None);
     }
 
+    /// Issue #628 — a localized heading: Word writes the id in the UI
+    /// language and the built-in name in English, with or without an
+    /// outline level; a style based on a heading inherits its level, and
+    /// one that says "body text" (9) is none. The memoized walk
+    /// ([`HeadingLevels`]) answers the same as the per-paragraph call.
+    #[test]
+    fn a_localized_heading_is_found_by_its_built_in_name() {
+        let mut d = DocumentTree::from_text("");
+        let mut style = |id: &str, name: &str, based_on: Option<&str>, lvl: Option<u8>| {
+            d.styles.insert(
+                id.into(),
+                ParagraphStyle {
+                    id: id.into(),
+                    name: name.into(),
+                    based_on: based_on.map(Into::into),
+                    para: ParaProperties {
+                        outline_level: lvl,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+        };
+        style("berschrift2", "heading 2", None, None);
+        style("1", "heading 1", None, Some(0));
+        style("Kapitel", "Kapitel", Some("1"), None);
+        style("Hinweis", "Hinweis", Some("1"), Some(9));
+        let styled = |id: Option<&str>, direct: Option<u8>| {
+            let mut p = body("x");
+            p.style_id = id.map(Into::into);
+            p.direct_overrides.outline_level = direct;
+            p
+        };
+        let levels = HeadingLevels::of(&d);
+        for (id, direct, want) in [
+            (Some("berschrift2"), None, Some(2)),
+            (Some("1"), None, Some(1)),
+            (Some("Kapitel"), None, Some(1)),
+            (Some("Hinweis"), None, None),
+            (Some("Kapitel"), Some(4), Some(5)),
+            (None, None, None),
+            (None, Some(2), Some(3)),
+            (Some("Undefined"), None, None),
+        ] {
+            let p = styled(id, direct);
+            assert_eq!(d.outline_heading_level(&p), want, "{id:?} {direct:?}");
+            assert_eq!(levels.level(&p), want, "memo: {id:?} {direct:?}");
+            assert_eq!(levels.level(&p), want, "memo hit: {id:?} {direct:?}");
+        }
+    }
+
     #[test]
     fn outline_levels_filter_and_style_cascade() {
         let mut doc = five_heading_doc();
@@ -1014,20 +1378,279 @@ mod tests {
         let (out, changed) = doc.regenerate_tocs(&|_| Some("2".into()));
         assert!(changed);
         let p = out.paragraph_at_path(&BlockPath::top(0)).unwrap();
-        assert_eq!(p.text, "Lead: Only\t2 trailing");
+        assert_eq!(p.text, "Lead: Only\t2");
         let head = p
             .fields
             .iter()
             .find(|f| f.span == Some(FieldSpan::Head))
             .unwrap();
         assert_eq!(head.start, 6);
-        let tail = p
+        /* Issue #696 — the text after the `end` keeps its paragraph (the
+        result ends with the entry's mark); it is no longer glued after
+        the entry's page number. */
+        let rest = out.paragraph_at_path(&BlockPath::top(1)).unwrap();
+        assert_eq!(rest.text, " trailing");
+        let tail = rest
             .fields
             .iter()
             .find(|f| f.span == Some(FieldSpan::Tail))
             .unwrap();
-        assert_eq!(tail.end, "Lead: Only\t2".len() as u32);
-        assert_eq!(out.blocks.len(), 2);
+        assert_eq!((tail.start, tail.end), (0, 0));
+        assert_eq!(out.blocks.len(), 3);
+        let r = &out.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 1, true));
+        let (_, again) = out.regenerate_tocs(&|_| Some("2".into()));
+        assert!(!again);
+    }
+
+    /// Issue #696 — Word's shape once the TOC's empty closing paragraph
+    /// was deleted: the field END sits at the start of the first heading.
+    /// F9 regenerates the result only: the heading stays its own
+    /// paragraph (text, style, link, bookmark) and is collected; the text
+    /// before the TOC keeps its formatting; bookmarks inside the old
+    /// result (a modeled `_Toc*` one and a verbatim `_Ref*` marker pair)
+    /// survive at the start of the result.
+    #[test]
+    fn regeneration_keeps_the_boundary_paragraphs_content_issue_696() {
+        let bold = crate::SpanStyle {
+            bold: Some(true),
+            ..Default::default()
+        };
+        let lead = Paragraph {
+            text: "Lead: Old one\t1".into(),
+            style_id: Some("TOC1".into()),
+            spans: vec![crate::StyleRun {
+                start: 0,
+                end: 4,
+                style: bold.clone(),
+            }],
+            fields: vec![Field {
+                start: 6,
+                end: 15,
+                instruction: "TOC \\o \"1-3\" \\h \\z \\u".into(),
+                span: Some(FieldSpan::Head),
+                source: None,
+            }],
+            ..Default::default()
+        };
+        let middle_text = "Old two\t2";
+        let middle = Paragraph {
+            text: middle_text.into(),
+            style_id: Some("TOC1".into()),
+            bookmarks: vec![crate::Bookmark {
+                name: "_Toc999".into(),
+                id: Some(9),
+            }],
+            source_markup: Some(Box::new(crate::SourceMarkup {
+                text_len: middle_text.len() as u32,
+                markers: vec![
+                    crate::SourceMarker::verbatim(
+                        0,
+                        b"<w:bookmarkStart w:id=\"5\" w:name=\"_Ref5\"/>".to_vec(),
+                    ),
+                    crate::SourceMarker::verbatim(
+                        middle_text.len() as u32,
+                        b"<w:bookmarkEnd w:id=\"5\"/>".to_vec(),
+                    ),
+                    crate::SourceMarker::verbatim(3, b"<w:proofErr w:type=\"x\"/>".to_vec()),
+                ],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let mut alpha = heading("Alpha", 1);
+        alpha.fields.push(Field {
+            start: 0,
+            end: 0,
+            instruction: String::new(),
+            span: Some(FieldSpan::Tail),
+            source: None,
+        });
+        alpha.spans = vec![crate::StyleRun {
+            start: 0,
+            end: 5,
+            style: bold.clone(),
+        }];
+        alpha.bookmarks = vec![crate::Bookmark {
+            name: "_Toc111".into(),
+            id: Some(1),
+        }];
+        let mut doc = DocumentTree::from_text("");
+        doc.blocks = vec![lead, middle, alpha, heading("Beta", 2)]
+            .into_iter()
+            .map(Block::Paragraph)
+            .collect();
+
+        let (out, changed) = doc.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(changed);
+        let texts: Vec<String> = (0..out.blocks.len() as u32)
+            .map(|i| {
+                out.paragraph_at_path(&BlockPath::top(i))
+                    .unwrap()
+                    .text
+                    .clone()
+            })
+            .collect();
+        /* Both headings are collected (the boundary one included), the
+        boundary heading stays a paragraph of its own. */
+        assert_eq!(texts, vec!["Lead: Alpha\t1", "Beta\t2", "Alpha", "Beta"]);
+        let p0 = out.paragraph_at_path(&BlockPath::top(0)).unwrap();
+        assert_eq!(p0.style_id.as_deref(), Some("TOC1"));
+        assert!(
+            p0.spans
+                .iter()
+                .any(|r| r.start == 0 && r.end == 4 && r.style.bold == Some(true)),
+            "the prefix keeps its formatting: {:?}",
+            p0.spans
+        );
+        /* Bookmarks that lived inside the replaced result move to its start. */
+        assert!(p0.bookmarks.iter().any(|b| b.name == "_Toc999"));
+        let markers: Vec<(u32, String)> = p0
+            .source_markup
+            .as_ref()
+            .map(|m| {
+                m.markers
+                    .iter()
+                    .map(|k| (k.at, String::from_utf8_lossy(&k.xml).into_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            markers
+                .iter()
+                .any(|(at, x)| *at == 6 && x.contains("bookmarkStart") && x.contains("_Ref5")),
+            "{markers:?}"
+        );
+        assert!(
+            markers
+                .iter()
+                .any(|(at, x)| *at == 6 && x.contains("bookmarkEnd")),
+            "{markers:?}"
+        );
+        assert!(!markers.iter().any(|(_, x)| x.contains("proofErr")));
+        let kept = out.paragraph_at_path(&BlockPath::top(2)).unwrap();
+        assert_eq!(kept.style_id.as_deref(), Some("Heading1"));
+        assert_eq!(kept.spans.len(), 1);
+        assert_eq!(kept.spans[0].style.bold, Some(true));
+        assert_eq!(kept.bookmarks.len(), 1);
+        assert_eq!(kept.bookmarks[0].name, "_Toc111");
+        assert!(
+            kept.fields
+                .iter()
+                .any(|f| f.span == Some(FieldSpan::Tail) && f.end == 0)
+        );
+        let r = &out.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.closed), (0, 2, true));
+        /* Idempotent. */
+        let (_, again) = out.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(!again, "a regenerated TOC is current");
+    }
+
+    /// Issue #696 — the field end in the MIDDLE of the last paragraph
+    /// ("entry⟨end⟩Heading"): the text after the end becomes its own
+    /// paragraph with the old paragraph's properties, never glued after
+    /// the last entry's page number.
+    #[test]
+    fn regeneration_splits_off_text_after_a_mid_paragraph_field_end_issue_696() {
+        let mut doc = DocumentTree::from_text("");
+        let first = Paragraph {
+            text: "Old\t1Gamma".into(),
+            style_id: Some("Heading1".into()),
+            fields: vec![
+                Field {
+                    start: 0,
+                    end: 10,
+                    instruction: "TOC \\o \"1-3\"".into(),
+                    span: Some(FieldSpan::Head),
+                    source: None,
+                },
+                Field {
+                    start: 0,
+                    end: 5,
+                    instruction: String::new(),
+                    span: Some(FieldSpan::Tail),
+                    source: None,
+                },
+            ],
+            ..Default::default()
+        };
+        doc.blocks = vec![first, heading("Delta", 2)]
+            .into_iter()
+            .map(Block::Paragraph)
+            .collect();
+        let (out, changed) = doc.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(changed);
+        let texts: Vec<String> = (0..out.blocks.len() as u32)
+            .map(|i| {
+                out.paragraph_at_path(&BlockPath::top(i))
+                    .unwrap()
+                    .text
+                    .clone()
+            })
+            .collect();
+        assert_eq!(texts, vec!["Gamma\t1", "Delta\t2", "Gamma", "Delta"]);
+        let gamma = out.paragraph_at_path(&BlockPath::top(2)).unwrap();
+        assert_eq!(gamma.style_id.as_deref(), Some("Heading1"));
+        let (_, again) = out.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(!again);
+    }
+
+    /// Issue #696 — a one-paragraph region with a local field in front of
+    /// the TOC and its overlays in an arbitrary order: the split keeps the
+    /// Head addressed (whatever index the overlays re-sort it to) and the
+    /// prefix keeps its own field.
+    #[test]
+    fn one_paragraph_region_with_a_prefix_field_regenerates_around_it_issue_696() {
+        let field = |start, end, instruction: &str, span| Field {
+            start,
+            end,
+            instruction: instruction.into(),
+            span,
+            source: None,
+        };
+        let mut doc = DocumentTree::from_text("");
+        let p = Paragraph {
+            text: "p 1 Old\t1Gamma".into(),
+            style_id: Some("Heading1".into()),
+            fields: vec![
+                field(0, 9, "", Some(FieldSpan::Tail)),
+                field(2, 3, "PAGE", None),
+                field(4, 14, "TOC \\o \"1-3\"", Some(FieldSpan::Head)),
+            ],
+            ..Default::default()
+        };
+        doc.blocks = vec![p, heading("Delta", 2)]
+            .into_iter()
+            .map(Block::Paragraph)
+            .collect();
+        let (out, changed) = doc.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(changed);
+        let texts: Vec<String> = (0..out.blocks.len() as u32)
+            .map(|i| {
+                out.paragraph_at_path(&BlockPath::top(i))
+                    .unwrap()
+                    .text
+                    .clone()
+            })
+            .collect();
+        assert_eq!(texts, vec!["p 1 Gamma\t1", "Delta\t2", "Gamma", "Delta"]);
+        let p0 = out.paragraph_at_path(&BlockPath::top(0)).unwrap();
+        let page = p0.fields.iter().find(|f| f.keyword() == "PAGE").unwrap();
+        assert_eq!((page.start, page.end), (2, 3));
+        let head = p0
+            .fields
+            .iter()
+            .find(|f| f.span == Some(FieldSpan::Head))
+            .unwrap();
+        assert_eq!(head.start, 4);
+        assert!(
+            !p0.fields.iter().any(|f| f.span == Some(FieldSpan::Tail)),
+            "the Tail moved to the kept paragraph"
+        );
+        let r = &out.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 2, true));
+        let (_, again) = out.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(!again);
     }
 
     #[test]

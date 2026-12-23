@@ -16,29 +16,36 @@ mod fragment_layout_tests;
 pub mod hyphen;
 #[cfg(test)]
 mod line_compose_tests;
+#[cfg(test)]
+mod line_width_tests;
 pub mod mark;
 #[cfg(test)]
 mod nbsp_tests;
 pub mod page;
 pub mod paginate;
+pub mod para_border;
 pub mod paragraph;
 pub mod pattern;
 pub mod table_bidi;
 pub mod table_place;
 mod table_split;
+#[cfg(test)]
+mod table_split_tests;
 pub mod watchdog;
 pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
 
-pub use border_paint::{BorderPiece, BorderSide, BorderUnits, border_pieces, table_cell_sides};
+pub use border_paint::{
+    BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness, table_cell_sides,
+};
 pub use boxes::{
     COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
     FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, HeaderFooterBox,
     LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox, NoteBand, PageBorderBox,
     PageBox, PageDecor, ParaFlow, ParagraphBox, Point, PositionedGlyph, Size, SpanFace, StyleSpan,
     TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
-    VisualRun, WrapSide,
+    VisualRun, WrapSide, stacked_height,
 };
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use engine::{ColumnBand, ColumnLayout};
@@ -49,6 +56,9 @@ pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, HeaderBands, HeaderRole, NoteBody,
     PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
     split_paragraph_at_line,
+};
+pub use para_border::{
+    BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, join_stacked, paragraph_decor,
 };
 pub use paragraph::{
     FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,

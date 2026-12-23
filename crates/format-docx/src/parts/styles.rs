@@ -403,6 +403,8 @@ struct TableScratch {
     table_borders: Option<CellBorders>,
     row_band_size: Option<u32>,
     col_band_size: Option<u32>,
+    /// Issue #786 — the style-level `<w:tblPr><w:bidiVisual>`.
+    bidi_visual: Option<bool>,
     /// The style-level `<w:tcPr>` (shading, `<w:tcBorders>`).
     cell: TableStylePart,
     /// Each `<w:tblStylePr>`'s formatting and its logical `<w:pBdr>`
@@ -486,8 +488,8 @@ impl StyleScratch {
 
     /// Issue #356 — one start / empty element of a TABLE style that the
     /// generic paragraph / run routing does not handle: `<w:tblStylePr>`
-    /// (switches the slot), the band sizes and `<w:tblBorders>` edges of
-    /// `<w:tblPr>`, the `<w:shd>` and `<w:tcBorders>` edges of `<w:tcPr>`.
+    /// (switches the slot), the band sizes, `<w:bidiVisual>` and
+    /// `<w:tblBorders>` edges of `<w:tblPr>`, the `<w:shd>` and `<w:tcBorders>` edges of `<w:tcPr>`.
     /// `true` when consumed. `stack` is the open-element stack (the
     /// element itself not yet pushed).
     fn table_child(&mut self, name: &[u8], e: &BytesStart, stack: &[Vec<u8>]) -> bool {
@@ -515,6 +517,12 @@ impl StyleScratch {
             (b"w:tblStyleColBandSize", Some(b"w:tblPr"), _) => {
                 if slot == PartSlot::Style {
                     table.col_band_size = ct_tbl::parse_band_size(e);
+                }
+                true
+            }
+            (b"w:bidiVisual", Some(b"w:tblPr"), _) => {
+                if slot == PartSlot::Style {
+                    table.bidi_visual = Some(toggle_on(e));
                 }
                 true
             }
@@ -579,6 +587,7 @@ impl StyleScratch {
                 table_borders: scratch.table_borders,
                 row_band_size: scratch.row_band_size,
                 col_band_size: scratch.col_band_size,
+                bidi_visual: scratch.bidi_visual,
                 parts,
             })
         });
@@ -690,8 +699,9 @@ fn apply_to_pbdr(
 /// into the style's `para.list_item`. The style cascade then propagates
 /// the binding to any paragraph referencing this style by `<w:pStyle>`.
 /// Called from the styles parser when the event stack carries
-/// `<w:style>/<w:pPr>/<w:numPr>`. Partial refs (numId without ilvl) get
-/// the same defaults as in `document.rs` — ilvl 0 stands in.
+/// `<w:style>/<w:pPr>/<w:numPr>`. Issue #651 — each half as spelled: a style
+/// holding only `<w:ilvl>` moves within the list its parent names (it used to
+/// read as `numId` 0, Word's "no list").
 fn apply_to_numpr_style(
     name: &[u8],
     e: &BytesStart,
@@ -706,17 +716,17 @@ fn apply_to_numpr_style(
     } else {
         return;
     };
-    /* Lazy-init the slot — patches `num_id` / `ilvl` independently. */
-    let item = target.get_or_insert(engine::ListItem { num_id: 0, ilvl: 0 });
+    let val = attr_val(e, b"w:val");
+    let val = val.as_deref().map(str::trim);
     match name {
         b"w:numId" => {
-            if let Some(v) = attr_val(e, b"w:val").and_then(|v| v.trim().parse().ok()) {
-                item.num_id = v;
+            if let Some(v) = val.and_then(|v| v.parse().ok()) {
+                target.get_or_insert_default().num_id = Some(v);
             }
         }
         b"w:ilvl" => {
-            if let Some(v) = attr_val(e, b"w:val").and_then(|v| v.trim().parse().ok()) {
-                item.ilvl = v;
+            if let Some(v) = val.and_then(|v| v.parse().ok()) {
+                target.get_or_insert_default().ilvl = Some(v);
             }
         }
         _ => {}

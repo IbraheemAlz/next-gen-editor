@@ -107,7 +107,7 @@ pub fn refit_fragment(
             fresh.lines.iter().position(|l| line_range(l).1 >= at)
         })
         .collect();
-    Some(ParagraphBox {
+    let mut fitted = ParagraphBox {
         origin: *origin,
         size: Size {
             width,
@@ -119,10 +119,13 @@ pub fn refit_fragment(
         source_paragraph_id: *source_paragraph_id,
         fields: fields.clone(),
         page_break_after_line,
-        borders: borders.clone(),
+        borders: None,
         shading: *shading,
         keep_next: *keep_next,
         flow: *flow,
         review_mark: *review_mark,
-    })
+    };
+    /* Issue #648 — the new lines take the fragment's border room. */
+    fitted.set_borders(borders.clone());
+    Some(fitted)
 }

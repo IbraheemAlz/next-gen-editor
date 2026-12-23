@@ -41,57 +41,70 @@ export function documentXml(body: string): string {
     );
 }
 
-/** A minimal OPC package around `document` (a full `word/document.xml`). */
-export function storedDocx(document: string): Uint8Array {
-    const enc = new TextEncoder();
-    let zip = emptyZip();
-    for (const [name, xml] of [
-        ['[Content_Types].xml', CONTENT_TYPES],
-        ['_rels/.rels', DOT_RELS],
-        ['word/document.xml', document],
-        ['word/_rels/document.xml.rels', DOC_RELS],
-    ] as const) {
-        zip = appendStoredEntry(zip, name, enc.encode(xml));
-    }
-    return zip;
-}
-
-/** Issue #658 - a minimal OPC package around `document` with a
- *  `word/styles.xml` (`styles`: the whole part), wired through the content
- *  types and the document's relationships, so a spec can open a document
- *  with exactly the styles it needs. */
-export function storedDocxWithStyles(document: string, styles: string): Uint8Array {
-    const contentTypes = CONTENT_TYPES.replace(
-        '</Types>',
-        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
-    );
-    const docRels =
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
-        '</Relationships>';
-    const enc = new TextEncoder();
-    let zip = emptyZip();
-    for (const [name, xml] of [
-        ['[Content_Types].xml', contentTypes],
-        ['_rels/.rels', DOT_RELS],
-        ['word/document.xml', document],
-        ['word/_rels/document.xml.rels', docRels],
-        ['word/styles.xml', styles],
-    ] as const) {
-        zip = appendStoredEntry(zip, name, enc.encode(xml));
-    }
-    return zip;
-}
-
-/** Issue #658 - a `word/styles.xml` holding `styles` (`<w:style>`
- *  elements) after an 11 pt `<w:docDefaults>`. */
-export function stylesXml(styles: string): string {
+/** A `word/settings.xml` that enforces `<w:documentProtection w:edit>`. */
+export function protectionSettingsXml(
+    edit: 'readOnly' | 'comments' | 'trackedChanges' | 'forms',
+): string {
     return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-        `<w:styles xmlns:w="${W_NS}">` +
-        '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>' +
-        `${styles}</w:styles>`
+        `<w:settings xmlns:w="${W_NS}">` +
+        `<w:documentProtection w:edit="${edit}" w:enforcement="1"/></w:settings>`
+    );
+}
+
+/** The package's own parts a spec may spell its own way (issue #636). */
+export interface PackageParts {
+    /** `[Content_Types].xml`. */
+    contentTypes?: string;
+    /** `word/_rels/document.xml.rels` (default: a self-closing root). */
+    documentRels?: string;
+}
+
+/** A minimal OPC package around `document` (a full `word/document.xml`),
+ *  with a style part when `styles` (a full `word/styles.xml`) is given and a
+ *  settings part when `settings` (a full `word/settings.xml`) is;
+ *  `parts` spells the package's own parts another way. */
+export function storedDocx(
+    document: string,
+    styles?: string,
+    settings?: string,
+    parts: PackageParts = {},
+): Uint8Array {
+    const contentTypes = parts.contentTypes ?? CONTENT_TYPES;
+    const documentRels = parts.documentRels ?? DOC_RELS;
+    const enc = new TextEncoder();
+    let types = '';
+    let rels = '';
+    const extra: Array<[string, string]> = [];
+    for (const [part, xml] of [
+        ['styles', styles],
+        ['settings', settings],
+    ] as const) {
+        if (xml === undefined) continue;
+        types += `<Override PartName="/word/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${part}+xml"/>`;
+        rels += `<Relationship Id="rId${extra.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${part}" Target="${part}.xml"/>`;
+        extra.push([`word/${part}.xml`, xml]);
+    }
+    const entries: Array<[string, string]> = [
+        ['[Content_Types].xml', contentTypes.replace('</Types>', `${types}</Types>`)],
+        ['_rels/.rels', DOT_RELS],
+        ['word/document.xml', document],
+        [
+            'word/_rels/document.xml.rels',
+            rels === '' ? documentRels : documentRels.replace('/>', `>${rels}</Relationships>`),
+        ],
+        ...extra,
+    ];
+    let zip = emptyZip();
+    for (const [name, xml] of entries) zip = appendStoredEntry(zip, name, enc.encode(xml));
+    return zip;
+}
+
+/** A `word/styles.xml` whose `<w:styles>` holds `body`. */
+export function stylesXml(body: string): string {
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        `<w:styles xmlns:w="${W_NS}">${body}</w:styles>`
     );
 }
 

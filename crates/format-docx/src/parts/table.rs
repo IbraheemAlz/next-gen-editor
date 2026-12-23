@@ -374,23 +374,22 @@ fn parse_table_bytes_at(
                 let name = e.name().as_ref().to_owned();
                 /* Issue #564 — the ONE block-placement rule
                 (`parts::document::misplaced_block`, #536 / #530) for this
-                table's own blocks; a nested table is walked, and held to it,
-                by its own recursion. */
-                if nested_tbl_depth == 0 {
-                    let block = match name.as_slice() {
-                        b"w:p" => Some("paragraph"),
-                        b"w:tbl" if in_table => Some("table"),
-                        _ => None,
-                    };
-                    if let Some(block) = block {
-                        refuse_misplaced_block(
-                            block,
-                            base + prev_pos,
-                            cur_cell.is_some(),
-                            p_start_byte.is_some(),
-                            open_tc_pr.is_some(),
-                        )?;
-                    }
+                table's own blocks and, issue #620, its rows and cells; a
+                nested table is walked, and held to it, by its own
+                recursion. */
+                if nested_tbl_depth == 0 && in_table {
+                    refuse_misplaced(
+                        &name,
+                        base + prev_pos,
+                        OpenParts {
+                            cell: cur_cell.is_some(),
+                            paragraph: p_start_byte.is_some(),
+                            cell_props: open_tc_pr.is_some(),
+                            row: cur_row.is_some(),
+                            row_props: open_tr_pr.is_some(),
+                            table_props: open_tbl_pr.is_some() || open_grid.is_some(),
+                        },
+                    )?;
                 }
                 match name.as_slice() {
                     /* Issue #351 — inside a cell paragraph a drawing, an
@@ -608,12 +607,15 @@ fn parse_table_bytes_at(
                 let name = e.name().as_ref().to_owned();
                 /* Issue #564 — a self-closing paragraph obeys the same rule. */
                 if nested_tbl_depth == 0 && name.as_slice() == b"w:p" {
-                    refuse_misplaced_block(
-                        "paragraph",
+                    refuse_misplaced(
+                        &name,
                         base + prev_pos,
-                        cur_cell.is_some(),
-                        p_start_byte.is_some(),
-                        open_tc_pr.is_some(),
+                        OpenParts {
+                            cell: cur_cell.is_some(),
+                            paragraph: p_start_byte.is_some(),
+                            cell_props: open_tc_pr.is_some(),
+                            ..OpenParts::default()
+                        },
                     )?;
                 }
                 if at_cell_level && name.as_slice() == b"w:p" {
@@ -991,31 +993,70 @@ fn parse_table_bytes_at(
     })
 }
 
+/// What the table walk is inside when it meets an element
+/// ([`refuse_misplaced`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct OpenParts {
+    cell: bool,
+    /// A cell paragraph.
+    paragraph: bool,
+    /// `<w:tcPr>` / `<w:trPr>`; `<w:tblPr>` or `<w:tblGrid>`.
+    cell_props: bool,
+    row: bool,
+    row_props: bool,
+    table_props: bool,
+}
+
 /// Issue #564 — the table walk's side of the ONE block-placement rule
 /// (`parts::document::misplaced_block`, issues #536 / #530). A `<w:p>` or a
 /// nested `<w:tbl>` of THIS table is a cell block only inside a `<w:tc>`,
-/// outside any open cell paragraph and outside the cell's `<w:tcPr>`;
-/// anywhere else (`block` at part-relative byte `at`) the table — and with it
-/// the part — is refused. Out of line: the walk's frame recurses once per
+/// outside any open cell paragraph and outside the cell's `<w:tcPr>`.
+/// Issue #620 — and a `<w:tr>` is a row only directly in the table, a
+/// `<w:tc>` a cell only directly in a row (content controls and
+/// `mc:AlternateContent` branches around them are transparent: nothing is
+/// open there): a nested one would replace the row / cell being read, text
+/// and all. Anywhere else (at part-relative byte `at`) the table — and with
+/// it the part — is refused. A self-closing row or cell carries nothing and
+/// is never asked about. Out of line: the walk's frame recurses once per
 /// nesting level.
 #[inline(never)]
-fn refuse_misplaced_block(
-    block: &str,
-    at: usize,
-    in_cell: bool,
-    in_paragraph: bool,
-    in_cell_props: bool,
-) -> Result<(), DocxError> {
-    let place = if in_paragraph {
-        BlockPlace::InParagraph
-    } else if !in_cell {
-        BlockPlace::OutsideCell
-    } else if in_cell_props {
-        BlockPlace::InCellProperties
-    } else {
-        return Ok(());
+fn refuse_misplaced(name: &[u8], at: usize, open: OpenParts) -> Result<(), DocxError> {
+    let (what, place) = match name {
+        b"w:p" | b"w:tbl" => {
+            let what = if name == b"w:p" { "paragraph" } else { "table" };
+            let place = if open.paragraph {
+                BlockPlace::InParagraph
+            } else if !open.cell {
+                BlockPlace::OutsideCell
+            } else if open.cell_props {
+                BlockPlace::InCellProperties
+            } else {
+                return Ok(());
+            };
+            (what, place)
+        }
+        b"w:tr" | b"w:tc" => {
+            let is_row = name == b"w:tr";
+            let place = if open.paragraph {
+                BlockPlace::InParagraph
+            } else if open.cell {
+                BlockPlace::InCell
+            } else if open.row_props {
+                BlockPlace::InRowProperties
+            } else if is_row && open.row {
+                BlockPlace::InRow
+            } else if open.table_props {
+                BlockPlace::InTableProperties
+            } else if !is_row && !open.row {
+                BlockPlace::OutsideRow
+            } else {
+                return Ok(());
+            };
+            (if is_row { "table row" } else { "table cell" }, place)
+        }
+        _ => return Ok(()),
     };
-    Err(misplaced_block(block, at, place))
+    Err(misplaced_block(what, at, place))
 }
 
 /// Issue #103 — record a `<w:tr>`'s `<w:tblPrEx>` bytes (`frag`, which
@@ -1480,9 +1521,13 @@ fn handle_property_inner(
             b"w:jc" => {
                 props.alignment = attr_val(e, b"w:val").and_then(|v| parse_jc(&v));
             }
-            /* Issue #79 — `<w:bidiVisual/>` (ST_OnOff toggle; an
-            explicit `w:val="false"` reads as off). */
-            b"w:bidiVisual" => props.bidi_visual = toggle_on(e),
+            /* Issue #79 — `<w:bidiVisual/>` (ST_OnOff toggle). Issue #786
+            — an explicit OFF is the table's own statement, over its
+            style's ON; absent says neither. */
+            b"w:bidiVisual" => {
+                props.bidi_visual = toggle_on(e);
+                props.bidi_visual_off = !props.bidi_visual;
+            }
             /* Audit gap A.M8 — `<w:tblLayout w:type="autofit|fixed"/>`. */
             b"w:tblLayout" => {
                 props.layout = match attr_val(e, b"w:type").as_deref().map(str::trim) {

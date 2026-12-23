@@ -30,6 +30,8 @@ The caret is the engine's primary navigational state. Every motion command mutat
 
 **Grapheme caret stops** `[DONE]` (epic #555 row 2, cursor memo §1 / §3) — the logical fallback steps (`step_left` / `step_right`) walk `grapheme_indices`, and the line geometry every spatial motion and hit-test reads (`Engine::document_geometry`) carries caret stops on grapheme boundaries only (`engine-wasm/src/grapheme_slots.rs`): a base and its marks are one stop, a ligature over several clusters (Amiri's `تب`, a Latin `fi`) is split evenly across its advance, and a run boundary inside a cluster (an emoji ZWJ sequence split across faces) offers no stop. A click can therefore never land inside a cluster either.
 
+**Backspace is finer than the caret** `[DONE]` (issue #776, oracle row J4: Word for the web and Google Docs, 2026-12-23) — a collapsed Backspace right after a letter and its combining marks (Unicode `Mn` / `Me`) deletes the LAST mark alone, one code point per press, then the bare letter: `كَتَبَ` → `كَتَب` → `كَتَ`; after shadda + fatha the fatha goes, then the shadda; the same for Hebrew points and decomposed Latin accents. The arrows, a forward Delete and Ctrl+Backspace are unchanged (whole clusters / words). What a reader sees as ONE symbol still goes in one press: an emoji with its ZWJ parts, skin tone, variation selector or keycap, a flag, a letter with an invisible mark (a variation selector goes with it), Hangul jamo, an inline object. A lam-alef is two letters: the alef goes. One rule (`engine::Paragraph::backspace_offset`, module `backspace`), read by the one planner (`Engine::collapsed_delete_plan`), so the body, table cells, headers / footers, notes, text boxes and review mode (the mark alone is recorded as deleted) agree. Open: a Backspace right after a ZWNJ still takes its letter too (#811).
+
 **Cross-paragraph wrap** `[DONE]` — `step_left` / `step_right` already descend into table cells via `doc_paragraph_neighbor`. Cell-paragraph at offset 0 + Left → end of preceding cell-paragraph (or out of the cell to the body paragraph above, if at row 0 col 0). Symmetric for Right.
 
 **Pin at document boundary** `[INVARIANT]` — never wrap from end-of-doc to start.
@@ -55,7 +57,8 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 
 **Home / End / PageUp / PageDown** `[TODO]`:
 - **Home** — caret to start of current line. **Shift+Home** — extend. **Ctrl+Home** — caret to document start.
-- **End** — caret to end of current line. **Shift+End** — extend. **Ctrl+End** — caret to document end.
+- **End** — caret to end of current line. **Shift+End** — extend. **Ctrl+End** — caret to document end: the end of the LAST paragraph in document order, inside a trailing table's last laid-out cell when the story ends in one (a vertically merged continuation cell is never a caret home); Select All and Shift+Down past the last line end there too (`story_edge_pos`, issues #637 / #638). `[DONE]` (issue #738, Word for the web and Google Docs, epic #733 rows A1 / A2): on a WRAPPED line (the paragraph's next line starts where it ends) a collapsed End stops BEFORE the separators the line ends in (`engine::words::trailing_separators_start`), so a letter typed there joins the line's last word on that line (`zeta |eta` → `zetaQ eta`); a wrapped line broken inside a word, and the paragraph's last line, end at the line's end. Shift+End still extends to the wrap point, through the trailing space (owner decision 2026-12-23, row B4: Google Docs and ours agree, only Word for the web differs). The line is the ONE `caret_line` resolution (epic #555).
+- **Ctrl+Up / Ctrl+Down** `[DONE]` (issue #739, epic #733 row A4) — `MoveDirection::ParagraphUp`: the caret to the start of its paragraph, or, already there, to the start of the previous paragraph; `ParagraphDown`: to the start of the next paragraph (the story's last paragraph: its end). Logical document order (`doc_paragraph_neighbor`: into and out of table cells, inside the active story), the same in an RTL paragraph. **Shift** extends paragraph-wise. Applied to the caret overlay at once, like the other vertical moves (`isVerticalMove`).
 - **PageUp / PageDown** — caret moves by one viewport-height in line geometry; `ideal_x` preserved. **Ctrl+PageUp / PageDown** — page-card-boundary jump (start of next/previous paginated page).
 
 ### I.3 — Mouse pointer
@@ -76,9 +79,11 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 
 The target word boundary algorithm is UAX #29's `WB1`–`WB14`.
 
-**Word motion** `[DONE]` (epic #555 row 20, cursor memo §5) — `step_word_left` / `step_word_right` and `DELETE_AT_CARET { by_word: true }` share `word_units` (`crates/engine/src/words.rs` since issue #598): UAX #29 word segments (`split_word_bounds`: `isn't`, `3.14`, one ideograph, a letter with its marks stay whole) classified as **text**, **punctuation** (a class of its own; adjacent punctuation is one unit), **separators** (horizontal white space — space, tab, no-break space; adjacent ones are one unit) and **objects** (an inline object's `U+FFFC`, and since #598 a line / page break — any UAX #29 newline — a word by itself). Ctrl+Right skips a run of one class, then the separators after it; Ctrl+Left skips separators, then a run of one class. So Ctrl+Right over `word, next` stops at `,` then at `next`. No script-specific rule: a tatweel or harakat stays inside its Arabic word, the Arabic comma is punctuation.
+**Word motion** `[DONE]` (epic #555 row 20, cursor memo §5) — `step_word_left` / `step_word_right` and `DELETE_AT_CARET { by_word: true }` share `word_units` (`crates/engine/src/words.rs` since issue #598): UAX #29 word segments (`split_word_bounds`: `isn't`, one ideograph, a letter with its marks stay whole; issue #743 — a FULL STOP inside a segment ends the word and is punctuation of its own, so `3.14` is `3` `.` `14` and `www.example.org` is `www` `.` `example` `.` `org`) classified as **text**, **punctuation** (a class of its own; adjacent punctuation is one unit), **separators** (horizontal white space — space, tab, no-break space; adjacent ones are one unit) and **objects** (an inline object's `U+FFFC`, and since #598 a line / page break — any UAX #29 newline — a word by itself). Ctrl+Right skips a run of one class, then the separators after it; Ctrl+Left skips separators, then a run of one class. So Ctrl+Right over `word, next` stops at `,` then at `next`. No script-specific rule: a tatweel or harakat stays inside its Arabic word, the Arabic comma is punctuation.
 
 **Word selection** `[DONE]` (epic #555 row 22, issue #598) — the SAME model: `engine::words` owns the classifier, and a WORD is one unit plus the separators after it (separators at the start of a paragraph are a word of their own; a line / page break, like an inline object, is a word by itself). Double-click (`Paragraph::word_bounds`), the drag after it, Ctrl+Right (the end of the word = the start of the next), Ctrl+Left (the start of the word before the caret) and Ctrl+Backspace / Delete all read it — so `word, next` holds the words `word`, `, `, `next`.
+
+**A full stop ends a word** `[DONE]` (issue #743, epic #733 row B5: Word for the web AND Google Docs) — a double-click on `12` of `123.45` selects `123`, on `b` of `a@b.com` selects `b`, on `example` of `www.example.org` selects `example` (UAX #29's MidNumLet join is undone for `.`, `․`, `﹒`, `．`); the apostrophe still joins (`don't`, `don’t` whole). Ctrl+arrows stop at the same edges. Kept as before (owner decision 2026-12-23, row B6 — Google Docs and ours agree, only Word for the web splits): `abcعربي` stays one word; the comma of `1,000` and the colon of `a:b` are unobserved and still join.
 
 ### II.1 — Ctrl/Cmd + ArrowLeft / ArrowRight
 
@@ -107,7 +112,7 @@ Current rule: word motion and word selection both follow the rule below (`engine
 Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 
 1. **Letter run** — any consecutive `Letter` or `Mark` chars (UAX #29 ALetter / Hebrew_Letter / Katakana / etc.).
-2. **Number run** — `Numeric` chars, with `MidNumLet` / `MidNum` (`.`, `,`) joining adjacent number runs (`3.14`, `1,000` are single words).
+2. **Number run** — `Numeric` chars, with `MidNum` (`,`) joining adjacent number runs (`1,000` is a single word). A full stop does NOT join (issue #743: `3.14` is `3` `.` `14`, as Word for the web and Google Docs select it).
 3. **Whitespace run** — `White_Space`-property chars.
 4. **Other run** — punctuation, symbols, control chars; adjacent ones form ONE run (cursor memo §5).
 
@@ -115,7 +120,7 @@ Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 
 **Apostrophe inside words** — `"isn't"` is ONE word (WB6 / WB7). Don't break at the apostrophe.
 
-**URLs and emails** — out of scope for caret motion. They're a tokenizer concern; treat them as ordinary word runs (motion may split them at `.` and `/`).
+**URLs and emails** — out of scope for caret motion. They're a tokenizer concern; treat them as ordinary word runs: motion and double-click split them at `.` (issue #743) and `/`.
 
 ---
 
@@ -226,7 +231,7 @@ Already supported via the existing `extend: e.shiftKey` pass-through plus the sp
 
 ### IV.9 — Shift+End / Shift+Home
 
-`[TODO]` — Bound to Home/End wiring (I.2).
+`[DONE]` — Shift+End extends to the end of the caret's line: on a wrapped line THROUGH its trailing space to the wrap point, the caret drawn at the end of that line (`LineHint::Preceding`); Shift+Home from there extends to the line's start (issue #738; the collapsed End stops before the space, I.2). Ctrl+Shift+Up / Ctrl+Shift+Down extend paragraph-wise (issue #739).
 
 ### IV.10 — Deleting / replacing a cross-container range
 
@@ -238,10 +243,11 @@ A range whose ends sit in different containers of one story (body text into a ta
 4. **Deletion never crosses a cell boundary** (memo §7). Paragraphs merge only inside one container; a body paragraph is never merged into a cell (nor a cell's into the body, nor one cell's into another's).
 5. **Inside one table** (a Tab-selected cell's content, an explicit range across its cells) the #561 rules hold: a cell the range reaches stays and loses the covered text, a cell covered whole keeps one empty paragraph, a row / table covered whole is removed; a table that IS the whole range is replaced by an empty paragraph (minted, issue #560).
 6. **Typing over / pasting over** such a range = the delete, then the insert where the range's start landed (`delete_range_at` returns it).
-7. **A `TABLE_CELLS` rectangle** clears exactly its cells (Word's Delete over a cell selection): `DocumentTree::clear_cell_rect`; the typed text goes into its first cell.
-8. **Review mode**: Backspace / Cut / a replace keep the #365 rule — every row a range entering a table touches is marked deleted (`try_tracked_delete_range`); Delete (`try_tracked_delete_range_rows` with `RowDelete::Clear`) marks the CONTENTS of those rows' cells deleted and leaves the rows unmarked, so accepting it clears the cells like the untracked Delete. (The start paragraph's mark is not recorded as deleted before a table yet: accepting leaves an empty paragraph where the untracked delete removes it — #755.)
+7. **A `TABLE_CELLS` rectangle** clears exactly its cells (Word's Delete over a cell selection): `DocumentTree::clear_cell_rect`; the typed text goes into its first cell. A whole ROW selected is cleared by Backspace too (row C8: Google Docs does the same, Word deletes the row — owner decision, 2026-12-23: ours stays). (Beside a merged cell the wrong cells are cleared: #810.)
+   - **Every cell of the table selected** (row C9, issue #757; Word for the web and Google Docs): **Backspace deletes the TABLE**, at any nesting depth and in any story (`Engine::whole_table_selected` → `DocumentTree::delete_whole_table`); Delete still clears every cell, and typing / pasting / Enter clears them and fills the first. The caret goes to the start of the paragraph after the table; with none there, to the first cell of a table that follows, else the end of the paragraph before; where neither can hold it (nothing is left, or a table precedes) an empty paragraph takes the table's place. **Cut** is the copy, then a Backspace, so it removes the table (its `text/html` still carries only the first cell: #617). A one-cell table has no cell rectangle: both keys clear its text.
+8. **Review mode**: Backspace / Cut / a replace keep the #365 rule — every row a range entering a table touches is marked deleted (`try_tracked_delete_range`); Delete (`try_tracked_delete_range_rows` with `RowDelete::Clear`) marks the CONTENTS of those rows' cells deleted and leaves the rows unmarked, so accepting it clears the cells like the untracked Delete. Backspace over a table selected whole marks every row deleted, a one-row table's too (`tracked_delete_whole_table`, issue #757; a table the reviewer inserted goes at once). (The start paragraph's mark is not recorded as deleted before a table yet: accepting leaves an empty paragraph where the untracked delete removes it — #755.)
 
-`[DONE]` (issues #561, #615). Open: review-mode Delete over a rectangle (#618).
+`[DONE]` (issues #561, #615, #757). Open: review-mode Delete over a rectangle (#618).
 
 ### IV.11 — A collapsed Delete / Backspace at a table's edge
 
@@ -267,16 +273,24 @@ Output formats:
 
 ### V.2 — Paste
 
-Input formats, in priority order:
-1. `text/html` from a known-good source (Word, Google Docs, this app's own copy). Parsed by the HTML paste path (`PASTE_HTML`). `[PARTIAL]` — handles `<p>`, `<table>`, basic spans; ignores CSS classes.
-2. `text/plain` — raw UTF-8; inserted as a single text run at the caret. `[DONE]`
-3. **`text/rtf`**, `image/png`, drag-dropped files — out of scope at the spec tier; routed to specific commands (`INSERT_IMAGE`, `PASTE_PLAIN` fallback). `[PARTIAL]`
+The flavours are read from the `paste` event's own `clipboardData` (every flavour, the raw HTML included — the async clipboard API's sanitizer drops Word's `<style>` list definitions), else from `navigator.clipboard.read()`. Which one is inserted is ONE decision, `ts/src/input/paste-plan.ts` (`planPaste`):
 
-**Paste-as-plain shortcut** — Ctrl+Shift+V should force the `text/plain` path even when `text/html` is present. `[TODO]` — not yet wired.
+1. **A picture alone** — `image/png` / `image/jpeg` / `image/gif` / `image/webp` and nothing else that is content (no text in the plain or HTML flavour, no `<img src="data:…">` carrying its bytes): a screenshot, a browser's "Copy image" (which also writes `<img src="https://…">`), a lone picture from Word. Inserted at the caret through `INSERT_IMAGE` (natural size, shrunk to the text column — `FitWidth`), replacing a non-empty selection in one undo step (issue #613). A picture over the clipboard budget (16 MiB) or in another format is refused before it is read, and said (V.2a). `[DONE]`
+2. `text/html` from a known-good source (Word, Word for the web, Google Docs, this app's own copy). Parsed by the HTML paste path (`PASTE_HTML`). `[PARTIAL]` — handles `<p>`, `<table>`, lists (`<ul>` / `<ol>`, and Word's `mso-list` paragraphs with the `@list` level kinds of its style sheet, the `supportLists` marker text dropped — #749), headings, links, basic spans (CSS colours with alpha — `transparent` / alpha 0 paints nothing; font sizes in `pt` / `px` / … read as points; Word for the web's `*_MSFontService` / `*_EmbeddedFont` font aliases read as their base family — #781); ignores CSS classes.
+3. `text/plain` — raw UTF-8; inserted as a single text run at the caret. `[DONE]`
+4. **`text/rtf`**, drag-dropped files — out of scope at the spec tier. `[TODO]`
+
+### V.2a — Pictures a paste leaves behind
+
+`[INVARIANT]` (Honest UX, issue #616) — a paste never drops a picture in silence. The reply to `PASTE_HTML` counts the pictures that did not come across per reason (`SELECTION_CHANGED.pictures_not_pasted`): over the clipboard budget, an unsupported format (EMF / WMF / TIFF / BMP / SVG), only a web address, only a linked file (`file:`, `cid:`, `blob:`, a relative path), no picture data. A picture the shell refuses itself (V.2 item 1) is reported the same way (`EngineClient.reportPasteNotes`). `@nge/core` `lastPasteNotes()` holds the last such report and `@nge/ui` `RecoveryBanner` shows it (`data-kind="paste-notes"`, one line per reason) until dismissed or the next one.
+
+**Web pictures are not downloaded (decision, issue #614).** The editor is cross-origin isolated (`Cross-Origin-Embedder-Policy: require-corp`): a cross-origin picture whose server sends no CORS / CORP headers cannot be read at all, and a paste must not reach out to the network on the user's behalf (it would also reveal the user's address to whoever hosts the picture). COOP / COEP are never weakened for it. An `https:` picture is reported (`WEB_ADDRESS`); the user saves it and inserts it with Insert → Image. A browser's "Copy image" carries the picture's bytes as well and pastes as a picture (V.2 item 1).
+
+**Paste-as-plain shortcut** — Ctrl+Shift+V forces the `text/plain` path even when `text/html` (or a picture) is present. `[DONE]`
 
 ### V.3 — Clipboard data sanitization
 
-`[INVARIANT]` — Pasted HTML is parsed by the engine's HTML paste parser, NOT inserted into the live DOM. Never `innerHTML` paste data; the parser must whitelist tags, ignore inline JavaScript, and reject `<style>` blocks.
+`[INVARIANT]` — Pasted HTML is parsed by the engine's HTML paste parser, NOT inserted into the live DOM. Never `innerHTML` paste data; the parser must whitelist tags, ignore inline JavaScript, and reject `<style>` blocks. (A `<style>` sheet is never applied: the parser only LOOKS UP Word's `@list lN:levelK { mso-level-number-format }` rules in it to tell a bulleted list level from a numbered one, #749.)
 
 ### V.4 — Cross-document copy/paste (round-trip)
 

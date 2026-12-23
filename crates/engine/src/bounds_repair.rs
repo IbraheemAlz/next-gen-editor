@@ -170,6 +170,8 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
             before_twips,
             after_twips,
         },
+        /* Issue #623 — flags beside a value; any combination is valid. */
+        spacing_zero: _,
         direction: _,
         line_height,
         keep_next: _,
@@ -301,9 +303,10 @@ fn repair_section(s: &mut SectionProps) -> u32 {
     `SetColumns` accept 1..=255 too, so a restore-only cap would change a
     document the other doors keep (issue #729 — #460 holds only the
     EXPLICIT `<w:col>` list to `MAX_COLUMNS`, below). `page_num.start` is
-    a counter seed the reader takes as any `u32` too (issue #732). The
-    note properties' `num_start` is seeded through `.max(1)` and counted
-    with `saturating_add`. */
+    a counter seed the reader takes as any `u32` too: `PageNumType::number`
+    saturates and `PageNumFormat::render` caps its letters (issue #732).
+    The note properties' `num_start` is seeded through `.max(1)` and
+    counted with `saturating_add`. */
     let mut n = border_bounds::repair_page_borders(page_borders)
         + repair_geometry(geometry)
         + clamp_f32(gutter_pt, 0.0, point_bounds::MAX_POINT_FIELD_PT, 0.0);
@@ -590,6 +593,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 table_style_id: _,
                 layout: _,
                 bidi_visual: _,
+                bidi_visual_off: _,
                 grab_bag: _,
                 /* Issue #356 — `<w:tblLook>` is six flags. A band size
                 is a row / column COUNT, not a measure: the table-style
@@ -675,6 +679,7 @@ fn repair_table_style(style: &mut TableStyle) -> u32 {
         (see `repair_table`). */
         row_band_size: _,
         col_band_size: _,
+        bidi_visual: _,
         parts,
     } = style;
     let mut n = border_bounds::repair_cell_borders(table_borders);

@@ -278,6 +278,11 @@ pub enum Command {
         left: ParagraphId,
         right: ParagraphId,
     },
+    /// Insert a picture at `at` (`fit`: its natural size, or shrunk to the
+    /// text column / page). Issue #613 — an `at` that is an end of the
+    /// live non-empty selection (the shell sends the caret: the toolbar's
+    /// Insert → Image, a pasted screenshot) REPLACES that selection, as a
+    /// paste does, in one undo step; any other `at` inserts beside it.
     InsertImage {
         at: LogicalPos,
         image: ImageBlob,
@@ -785,6 +790,10 @@ pub enum Command {
     /// and byte-stable exports). Month/day are 1-based. Issue #77 —
     /// the optional clock component (`hour` 0–23 + `minute`) is what
     /// TIME fields resolve against; both absent keeps TIME cached.
+    /// Issue #695 — `second` (0–59, additive) feeds the `s` / `ss`
+    /// picture items; it rides the clock (ignored without `hour` +
+    /// `minute`), and a picture that needs it keeps its cached result
+    /// when it is absent.
     SetRenderDate {
         year: i32,
         month: u32,
@@ -795,6 +804,9 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         minute: Option<u32>,
+        #[serde(default)]
+        #[tsify(optional)]
+        second: Option<u32>,
     },
     /// Issue #77 — F9: re-resolve every field in the document (body +
     /// every header/footer part) and stamp the live values into the
@@ -881,6 +893,31 @@ pub enum Command {
     ChangeListLevel {
         range: LogicalRange,
         delta: i8,
+    },
+    /// Issue #768 — move the WHOLE list the paragraph at `at` is in by
+    /// `delta` indent steps (one step = the gap between the item's level's
+    /// text indent and the next level's): every level of the list's
+    /// numbering definition moves, every item keeps its level. Word's Tab
+    /// at the start of a list's FIRST item (there is no item to nest it
+    /// under) — the Tab key reaches it through [`Command::TabKey`]. A list
+    /// sharing its abstract definition with another gets its own copy
+    /// first, so no other list moves. A step left stops where a level's
+    /// first line would leave the text area. Answers the selection with no
+    /// undo step when nothing moves (not a list item, at the edge).
+    ShiftListIndent {
+        at: LogicalPos,
+        delta: i8,
+    },
+    /// Issue #744 — Word's "Restart at 1" / "Continue Numbering" on the
+    /// list item at `at`; see [`ListNumbering`]. The item and every later
+    /// paragraph of its list (numbering order, table cells included) move
+    /// together, each keeping its level. One undo step; none (the
+    /// selection answered) when nothing changes — `at` is in no list, a
+    /// restart on the item that already starts its list, a continue with
+    /// no previous list of the same kind.
+    SetListNumbering {
+        at: LogicalPos,
+        mode: ListNumbering,
     },
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:ind>` on every
     /// paragraph the range spans. All values in points. Negative
@@ -1073,10 +1110,20 @@ pub enum Command {
     /// the PREVIOUS list item. Resolution (`Engine::resolve_tab_key`,
     /// before any gate, so the story / protection / text rules are the
     /// resolved command's):
-    /// - caret in a table cell → `MoveCaret { NextCell | PrevCell }` (Tab
-    ///   past the last cell appends a row);
-    /// - caret in a list item → `ChangeListLevel { delta: ±1 }` over the
-    ///   selection (every list paragraph it covers);
+    /// - issue #768 (Word, oracle E2 / E3 / M2 / M3) — the caret at the
+    ///   START of a list item (offset 0), or a selection from an item's
+    ///   start or over several paragraphs: Tab → `ChangeListLevel
+    ///   { delta: 1 }` over the selection, or, for a caret on the FIRST
+    ///   item of its list, `ShiftListIndent { delta: 1 }` (the whole list
+    ///   moves); Shift+Tab → `ChangeListLevel { delta: -1 }`. Inside a
+    ///   table cell too (a level-0 item's Shift+Tab, which moves no level,
+    ///   goes to the previous cell);
+    /// - otherwise, caret in a table cell → `MoveCaret { NextCell |
+    ///   PrevCell }` (Tab past the last cell appends a row);
+    /// - otherwise, caret in a list item: Tab → `InsertText "\t"` (Word
+    ///   inserts a tab character inside an item's text, also after a
+    ///   Shift+Enter line break), Shift+Tab → `ChangeListLevel { delta:
+    ///   -1 }`;
     /// - otherwise Tab → `InsertText "\t"` at the caret (replacing a
     ///   selection); Shift+Tab does nothing and answers the selection.
     ///
@@ -1091,6 +1138,28 @@ pub enum Command {
     /// latent Word built-ins it does not define (`engine::style_gallery`).
     /// A pure read; replies `Event::StyleGallery`.
     GetStyleGallery,
+    /// Issue #600 — Insert Table at the ENGINE's live caret (the toolbar's
+    /// command; [`Command::InsertTable`] stays the explicit block-position
+    /// form). The shell used to compute a block position from its mirror
+    /// of the last `SelectionChanged`, which lags the queue (a click then
+    /// the toolbar inserted at the previous caret), and could not express
+    /// Word's placement, which depends on the caret OFFSET:
+    /// - inside a paragraph's text: the paragraph is split and the table
+    ///   goes between the halves;
+    /// - at the start of a paragraph with text: above it;
+    /// - at its end (an empty paragraph included): below it.
+    ///
+    /// In a table cell the table nests there (#563). The new table spans
+    /// the text area at the caret (#754), its cells type in the insertion
+    /// point's character formatting (#771), and a right-to-left insertion
+    /// paragraph gives a right-to-left table (`<w:bidiVisual/>`, #779).
+    /// The caret moves to the start of the first cell. Replies
+    /// `SelectionChanged`; no caret, or dimensions past Word's caps, is a
+    /// typed `Event::Error`.
+    InsertTableAtCaret {
+        rows: u32,
+        cols: u32,
+    },
 }
 
 /// Issue #79 — additive patch for [`Command::SetTableProperties`]. Each
@@ -1140,6 +1209,21 @@ pub enum ListKind {
     Off,
     Bullet,
     Number,
+}
+
+/// Issue #744 — what [`Command::SetListNumbering`] does.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ListNumbering {
+    /// Start the count again at the item: it and the rest of its list move
+    /// to a fresh `<w:num>` over the same definition, with a
+    /// `<w:lvlOverride><w:startOverride>` (the level's start) on every
+    /// level, as Word writes it.
+    Restart,
+    /// Continue the closest PREVIOUS list of the same kind (same abstract
+    /// definition, or both bulleted / both decimal): the item and the rest
+    /// of its list are rebound to that list's numId.
+    Continue,
 }
 
 /// Sprint 4 (UI Edition) — page orientation enum for
@@ -1641,6 +1725,15 @@ pub enum MoveDirection {
     /// `PageUp`: one viewport height up; the first line when the document
     /// starts sooner.
     PageUp,
+    /// Issue #739 — `Ctrl/Cmd + ArrowUp` (Word for the web): the caret to
+    /// the START of its paragraph; already there, to the start of the
+    /// previous paragraph in document order (into / out of table cells,
+    /// inside the active story). Logical — the same in an RTL paragraph.
+    ParagraphUp,
+    /// Issue #739 — `Ctrl/Cmd + ArrowDown`: the caret to the start of the
+    /// NEXT paragraph in document order; in the story's last paragraph, to
+    /// its end. With `extend` both select paragraph-wise.
+    ParagraphDown,
 }
 
 #[cfg(test)]

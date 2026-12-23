@@ -37,7 +37,7 @@
 
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
 use engine::{
-    CommentAnchor, CommentAnchorKind, ListItem, MarkerRole, ParaProperties, RunPad, SourceAttr,
+    CommentAnchor, CommentAnchorKind, MarkerRole, NumPr, ParaProperties, RunPad, SourceAttr,
     SourceMarker, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
 };
 use quick_xml::events::{BytesStart, Event};
@@ -1171,7 +1171,7 @@ impl MarkupCapture {
         text_len: u32,
         props: &ParaProperties,
         style_id: &Option<String>,
-        list_item: Option<ListItem>,
+        list_item: Option<NumPr>,
     ) -> Option<Box<SourceMarkup>> {
         if !self.open {
             return None;
@@ -1290,13 +1290,22 @@ fn parse_empty_element(xml: &str) -> Option<(Vec<u8>, RawAttrs)> {
 ///
 /// Issue #668 — the reading test is what keeps a CLEARED value cleared:
 /// the emitters leave a default out (`<w:spacing>` writes `w:before` /
-/// `w:after` only when non-zero, `w:line` / `w:lineRule` only with a line
+/// `w:after` only when the level names them — a value, or since issue
+/// #623 an explicit zero — `w:line` / `w:lineRule` only with a line
 /// height; `<w:ind>` only its non-zero values), so once the user clears
 /// one the regenerated child is a strict subset of its twin and the
 /// twin's extra attribute is the very value the user removed. An extra
 /// the model owns refuses the adoption unless it only restates what the
-/// model holds (`w:after="0"`); one the model does not read never does.
-pub fn adopt_source_children<T: PartialEq>(
+/// model holds (`w:start="0"`); one the model does not read never does.
+///
+/// Issue #441 — a twin the reader takes something from, and takes exactly
+/// what it takes from the regenerated child, IS the unchanged child however
+/// either is spelled: `<w:trHeight w:val="400"/>` for the emitter's
+/// `w:hRule="atLeast"` (the default the source left out), `w:val="1"` for a
+/// bare toggle, a `pct25` cell pattern the model does not hold. Only a child
+/// `fold` reads nothing from (`T::default()`: a `<w:pStyle>`, an unmodeled
+/// element) needs the attribute comparison.
+pub fn adopt_source_children<T: PartialEq + Default>(
     children: &mut [(u16, String)],
     source: &[u8],
     fold: impl Fn(&[u8]) -> Option<T>,
@@ -1325,9 +1334,11 @@ pub fn adopt_source_children<T: PartialEq>(
             .iter()
             .filter(|(sk, _)| !attrs.iter().any(|(k, _)| k == sk))
             .all(|(sk, _)| sk.as_slice() != b"w:val");
-        if superset
-            && extras_ok
-            && fold(raw) == fold(xml.as_bytes())
+        let read = fold(raw);
+        let same_reading = read == fold(xml.as_bytes());
+        let read_something = read.is_some_and(|r| r != T::default());
+        if same_reading
+            && (read_something || (superset && extras_ok))
             && let Ok(s) = std::str::from_utf8(raw)
         {
             *xml = s.to_owned();
@@ -1610,9 +1621,18 @@ mod tests {
             ppr,
         );
         assert_eq!(ch[0].1, regen, "a cleared space before stays cleared");
+        /* Issue #623 — a zero is a value the model holds or does not. */
         let kept = r#"<w:spacing w:before="0" w:after="120" w:afterLines="5"/>"#;
-        adopt_source_children(&mut ch, format!("<w:pPr>{kept}</w:pPr>").as_bytes(), ppr);
+        let kept_ppr = format!("<w:pPr>{kept}</w:pPr>");
+        adopt_source_children(&mut ch, kept_ppr.as_bytes(), ppr);
+        assert_eq!(ch[0].1, regen, "the zero is not the regenerated child's");
+        let mut ch = children(&[r#"<w:spacing w:before="0" w:after="120"/>"#]);
+        adopt_source_children(&mut ch, kept_ppr.as_bytes(), ppr);
         assert_eq!(ch[0].1, kept, "reads the same");
+        let kept = r#"<w:ind w:start="0" w:end="120" w:endChars="5"/>"#;
+        let mut ch = children(&[r#"<w:ind w:end="120"/>"#]);
+        adopt_source_children(&mut ch, format!("<w:pPr>{kept}</w:pPr>").as_bytes(), ppr);
+        assert_eq!(ch[0].1, kept, "an extra that restates the default");
 
         /* The table containers go through the walk's own reader. */
         let tr = |xml: &[u8]| crate::parts::table::fold_property_child(b"w:trPr", xml);

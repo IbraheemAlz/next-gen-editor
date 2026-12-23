@@ -406,9 +406,11 @@ pub fn derive_plan(
                 continue;
             };
             let para_x = page.margins.left + p.origin.x;
-            let para_y = page.margins.top + p.origin.y;
+            /* Issue #648 — the space the lines are composed in: the text,
+            without the room of the paragraph's borders. */
+            let para_y = page.margins.top + p.origin.y + p.text_top();
             let frag_top = offset;
-            let frag_bottom = offset + p.size.height;
+            let frag_bottom = offset + p.text_height();
             let mut fallback = false;
             for f in &page.floats {
                 if !f.wrap.cuts_text() || f.hidden {
@@ -851,6 +853,7 @@ mod tests {
                 height: 800.0,
             },
             margins: Margins::uniform(50.0),
+            scale: 1.0,
             blocks,
             header: None,
             footer: None,
@@ -897,6 +900,43 @@ mod tests {
         let frozen: BTreeSet<FloatKey> = [(9u32, 1u32)].into_iter().collect();
         let plan = derive_plan(&pages, 16.0, &frozen, &mut notes);
         assert!(plan.is_empty());
+    }
+
+    /// Issue #648 — the lines are composed without the borders' room, so
+    /// the plan is relative to the text: the same float cuts a bordered
+    /// paragraph `space + width` higher in ITS space than a bare one.
+    #[test]
+    fn a_bordered_paragraphs_cutouts_are_relative_to_its_text() {
+        let mut w = wrap(WrapKind::Square);
+        (w.dist_left, w.dist_right, w.dist_top, w.dist_bottom) = (0.0, 0.0, 0.0, 0.0);
+        let mut f = float_at(100.0, 90.0, 80.0, 40.0, w);
+        f.anchor = FloatAnchorRef::Body {
+            block: 0,
+            cell: None,
+        };
+        let mut block = para(5, 0.0, 64.0, 4);
+        if let LayoutBlock::Paragraph(p) = &mut block {
+            let edge = Some(engine::BorderStroke {
+                style: engine::BorderStyle::Single,
+                size_eighth_pt: 16,
+                space_pt: Some(8),
+                ..Default::default()
+            });
+            let strokes = engine::CellBorders {
+                top: edge,
+                ..Default::default()
+            };
+            p.set_borders(crate::ParagraphBorders::new(&strokes, [0.0; 2], 1.0));
+        }
+        let mut notes = Vec::new();
+        let plan = derive_plan(
+            &[page(vec![block], vec![f])],
+            16.0,
+            &BTreeSet::new(),
+            &mut notes,
+        );
+        /* Page y 90 - margin 50 - 10 of border = 30. */
+        assert_eq!(plan[&5], vec![cut(50.0, 130.0, 30.0, 70.0)]);
     }
 
     #[test]
