@@ -110,6 +110,12 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
     test.beforeEach(async ({ page }) => {
         await boot(page);
         await seed(page);
+        /* The caret overlay draws once per frame (#559): without this the
+           recorder's `start` sample can still hold the caret at the end of
+           `above` (before the split), which lies right of the middle of a
+           natural-size picture (#720) on the line below and read as "the
+           caret behind the new picture" - a frame-timing flake. */
+        await settle(page);
     });
 
     test('is object-selected: handles, no caret, no text highlight — then typing goes in front of it', async ({
