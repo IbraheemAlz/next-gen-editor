@@ -162,7 +162,7 @@ impl DocumentTree {
             let path = if landed.is_some() {
                 cur.path.clone()
             } else {
-                doc.path_to_last_top_paragraph()
+                doc.path_to_last_paragraph_deep()
                     .unwrap_or(BlockPath::top(0))
             };
             let start = landed.unwrap_or_else(|| {
