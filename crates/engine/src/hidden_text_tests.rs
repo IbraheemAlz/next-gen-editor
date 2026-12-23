@@ -423,7 +423,10 @@ fn lines(d: &DocumentTree) -> Vec<bool> {
 fn a_hidden_paragraph_takes_a_line_only_where_its_container_shows_nothing_else() {
     let gone = || mark_hidden(runs(&[(SECRET, true)]));
     let seen = || runs(&[("seen", false)]);
-    assert_eq!(lines(&doc(vec![gone(), seen(), gone()])), [false, true, false]);
+    assert_eq!(
+        lines(&doc(vec![gone(), seen(), gone()])),
+        [false, true, false]
+    );
     assert_eq!(lines(&doc(vec![gone(), gone()])), [false, true]);
     // The first section shows nothing: it keeps its last paragraph.
     let mut ends = gone();

@@ -381,6 +381,9 @@ pub(crate) fn paragraph_layout_key(
         // marker texts hashed below (issue #356: a table cell's style
         // layer rides the cascade, so `run_base` folds it).
         cascade: _,
+        // Issue #857 — what the paragraph hides follows from its spans,
+        // its mark and the run base hashed above.
+        hidden: _,
         run_defaults: _,
         note_markers: _,
         theme: _,

@@ -29,7 +29,10 @@
 //! inside a cluster. The logical steps at a line edge (`step_left` /
 //! `step_right`) were already grapheme-based.
 
-use super::{CaretSlot, DocumentTree, LineGeom, RunGeom, bridge_to_engine_path};
+use super::{
+    CaretSlot, CaretWalk, DocumentTree, LineGeom, RunGeom, SeamSide, bridge_to_engine_path,
+};
+use engine::VisibleText;
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -52,10 +55,12 @@ pub(super) fn snap_slots_to_graphemes(
             continue;
         }
         if cached.as_ref().is_none_or(|(p, _)| *p != line.path) {
+            let path = bridge_to_engine_path(line.path.clone());
             let bounds = doc
-                .paragraph_at_path(&bridge_to_engine_path(line.path.clone()))
+                .paragraph_at_path(&path)
                 .filter(|p| !field_code_view || p.fields.is_empty())
-                .map(|p| grapheme_boundaries(&p.text));
+                .and_then(|_| CaretWalk::of(doc).text(&path))
+                .map(|seen| caret_boundaries(&seen));
             cached = Some((line.path.clone(), bounds));
         }
         let Some((_, Some(bounds))) = cached.as_ref() else {
@@ -73,6 +78,22 @@ pub(super) fn snap_slots_to_graphemes(
                 .collect();
         }
     }
+}
+
+/// The grapheme cluster boundaries of a paragraph's visible text, as
+/// stored offsets (issue #857: both ends of a hidden range at a boundary).
+fn caret_boundaries(seen: &VisibleText<'_>) -> Vec<u32> {
+    let bounds = grapheme_boundaries(&seen.text);
+    if seen.is_whole() {
+        return bounds;
+    }
+    let mut stored: Vec<u32> = bounds
+        .iter()
+        .flat_map(|&at| [SeamSide::Before, SeamSide::After].map(|side| seen.to_stored(at, side)))
+        .collect();
+    stored.sort_unstable();
+    stored.dedup();
+    stored
 }
 
 /// UAX #29 extended grapheme cluster boundaries of `text` (byte offsets,

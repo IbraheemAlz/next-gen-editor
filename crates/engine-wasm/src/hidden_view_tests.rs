@@ -1,0 +1,412 @@
+//! Issue #857 — hidden text on the page, under the keys, and in everything
+//! that leaves the editor. Every test fails when the text shows (the engine
+//! before this issue ignored `<w:vanish/>`).
+
+use super::*;
+
+const SECRET: &str = "SECRET";
+
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = Box::pin(fut);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("Engine::apply suspended in a native test"),
+    }
+}
+
+fn apply(e: &mut Engine, cmd: Command) -> Event {
+    let evt = block_on(e.apply(cmd));
+    assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    evt
+}
+
+fn off(hidden: bool) -> SpanStyle {
+    SpanStyle {
+        vanish: Some(hidden),
+        ..Default::default()
+    }
+}
+
+/// A paragraph of `(text, hidden)` pieces.
+fn runs(pieces: &[(&str, bool)]) -> engine::Paragraph {
+    let mut p = engine::Paragraph::default();
+    for (text, hidden) in pieces {
+        let start = p.text.len() as u32;
+        p.text.push_str(text);
+        if *hidden {
+            p.spans.push(engine::StyleRun {
+                start,
+                end: p.text.len() as u32,
+                style: off(true),
+            });
+        }
+    }
+    p
+}
+
+/// `p` with its mark hidden too.
+fn gone(mut p: engine::Paragraph) -> engine::Paragraph {
+    p.mark_style = Some(Box::new(off(true)));
+    p
+}
+
+fn engine_of(paras: Vec<engine::Paragraph>) -> Engine {
+    let blocks: Vec<_> = paras.into_iter().map(engine::Block::Paragraph).collect();
+    tests::test_engine_with_doc(DocumentTree::from_blocks(blocks))
+}
+
+fn park(e: &mut Engine, at: BridgeLogicalPos) -> Event {
+    select(e, at.clone(), at)
+}
+
+fn select(e: &mut Engine, from: BridgeLogicalPos, to: BridgeLogicalPos) -> Event {
+    let range = BridgeLogicalRange {
+        start: from,
+        end: to.clone(),
+    };
+    apply(e, Command::SetSelection { range, caret: to })
+}
+
+fn press(e: &mut Engine, direction: MoveDirection, extend: bool) -> Event {
+    apply(e, Command::MoveCaret { direction, extend })
+}
+
+fn delete(e: &mut Engine, forward: bool, by_word: bool) -> Event {
+    apply(e, Command::DeleteAtCaret { forward, by_word })
+}
+
+fn type_text(e: &mut Engine, text: &str) {
+    let at = caret(e);
+    apply(
+        e,
+        Command::InsertText {
+            at: Some(at),
+            text: text.into(),
+        },
+    );
+}
+
+fn caret(e: &Engine) -> BridgeLogicalPos {
+    e.selection.as_ref().expect("a selection").caret.clone()
+}
+
+/// `(top-level block, offset)` of the caret.
+fn place(e: &Engine) -> (u32, u32) {
+    let at = caret(e);
+    let Some(BridgePathStep::Block { idx }) = at.path.steps.first().cloned() else {
+        panic!("a block");
+    };
+    (idx, at.offset)
+}
+
+/// `[x, y, h]` of the caret a reply reports.
+fn drawn(evt: &Event) -> [f32; 3] {
+    let r = rect_of(evt);
+    [r.x, r.y, r.h]
+}
+
+fn rect_of(evt: &Event) -> BridgeRect {
+    match evt {
+        Event::SelectionChanged { caret, .. } => *caret,
+        other => panic!("expected SelectionChanged, got {other:?}"),
+    }
+}
+
+fn stored(e: &Engine) -> Vec<String> {
+    let text = |b: &engine::Block| b.as_paragraph().map(|p| p.text.clone());
+    e.undo.current().blocks.iter().filter_map(text).collect()
+}
+
+/// `y` of the caret at the start of top-level paragraph `idx`.
+fn line_y(e: &mut Engine, idx: u32) -> f32 {
+    rect_of(&park(e, bpos_top(idx, 0))).y
+}
+
+#[test]
+fn a_hidden_run_leaves_no_gap() {
+    let mut with = engine_of(vec![runs(&[("AB", false), (SECRET, true), ("CD", false)])]);
+    let mut without = engine_of(vec![runs(&[("ABCD", false)])]);
+    let end = |e: &mut Engine, at: u32| rect_of(&park(e, bpos_top(0, at))).x;
+    assert_eq!(end(&mut with, 10), end(&mut without, 4));
+    // Both ends of the hidden run are one place, as tall as the text.
+    let (b, c) = (
+        park(&mut with, bpos_top(0, 2)),
+        park(&mut with, bpos_top(0, 8)),
+    );
+    let seam = drawn(&park(&mut without, bpos_top(0, 2)));
+    assert_eq!((drawn(&b), drawn(&c)), (seam, seam));
+}
+
+#[test]
+fn a_paragraph_hidden_with_its_mark_takes_no_line_and_no_spacing() {
+    let spaced = |mut p: engine::Paragraph| {
+        p.props.spacing.before_twips = 240;
+        p.props.spacing.after_twips = 480;
+        p
+    };
+    let plain = |t: &str| runs(&[(t, false)]);
+    let hidden = || gone(runs(&[(SECRET, true)]));
+    let mut with = engine_of(vec![
+        plain("one"),
+        spaced(hidden()),
+        spaced(hidden()),
+        plain("two"),
+    ]);
+    let mut without = engine_of(vec![plain("one"), plain("two")]);
+    assert_eq!(line_y(&mut with, 3), line_y(&mut without, 1));
+    // Its text alone hidden: the line stays, as tall as an empty one.
+    let mut mark_shown = engine_of(vec![plain("one"), runs(&[(SECRET, true)]), plain("two")]);
+    let mut empty = engine_of(vec![plain("one"), plain(""), plain("two")]);
+    assert_eq!(line_y(&mut mark_shown, 2), line_y(&mut empty, 2));
+}
+
+#[test]
+fn a_document_that_shows_nothing_keeps_a_line_for_the_caret() {
+    let mut e = engine_of(vec![gone(runs(&[(SECRET, true)])), gone(runs(&[]))]);
+    let evt = park(&mut e, bpos_top(0, 3));
+    assert_eq!(place(&e), (1, 0));
+    assert!(rect_of(&evt).h > 0.0);
+    type_text(&mut e, "x");
+    assert_eq!(stored(&e), [SECRET, "x"]);
+    assert_eq!(e.undo.current().to_plain_text(), "x");
+}
+
+#[test]
+fn the_arrows_step_over_hidden_text() {
+    let p = || runs(&[("AB", false), (SECRET, true), ("CD", false)]);
+    let mut e = engine_of(vec![p(), gone(runs(&[(SECRET, true)])), p()]);
+    park(&mut e, bpos_top(0, 0));
+    let mut stops = Vec::new();
+    for _ in 0..6 {
+        press(&mut e, MoveDirection::Right, false);
+        stops.push(place(&e));
+    }
+    assert_eq!(stops, [(0, 1), (0, 2), (0, 9), (0, 10), (2, 0), (2, 1)]);
+    // Back the same way: a step lands beside the character it crossed.
+    let mut back = Vec::new();
+    for _ in 0..6 {
+        press(&mut e, MoveDirection::Left, false);
+        back.push(place(&e));
+    }
+    let first = back[0];
+    assert_eq!(first, (2, 0));
+    assert_eq!((back[1], back[2]), ((0, 10), (0, 9)));
+    assert!([(0, 2), (0, 8)].contains(&back[3]), "{back:?}");
+    assert_eq!((back[4], back[5]), ((0, 1), (0, 0)));
+    // Word steps read the visible word `ABCD`.
+    park(&mut e, bpos_top(0, 0));
+    press(&mut e, MoveDirection::WordRight, false);
+    assert_eq!(place(&e), (0, 10));
+    press(&mut e, MoveDirection::WordLeft, false);
+    assert_eq!(place(&e), (0, 0));
+}
+
+#[test]
+fn a_caret_put_into_a_hidden_paragraph_goes_to_the_next_one() {
+    let mut e = engine_of(vec![
+        runs(&[("one", false)]),
+        gone(runs(&[(SECRET, true)])),
+        runs(&[("two", false)]),
+        gone(runs(&[(SECRET, true)])),
+    ]);
+    park(&mut e, bpos_top(1, 2));
+    assert_eq!(place(&e), (2, 0));
+    // Nothing shown follows the last one.
+    park(&mut e, bpos_top(3, 2));
+    assert_eq!(place(&e), (2, 3));
+    press(&mut e, MoveDirection::DocEnd, false);
+    assert_eq!(place(&e), (2, 3));
+}
+
+#[test]
+fn backspace_and_delete_take_the_next_visible_character() {
+    let doc = || vec![runs(&[("AB", false), (SECRET, true), ("CD", false)])];
+    // Backspace from behind the hidden run, Delete from in front of it.
+    for at in [2, 5, 8] {
+        let mut e = engine_of(doc());
+        park(&mut e, bpos_top(0, at));
+        delete(&mut e, false, false);
+        assert_eq!(stored(&e), ["ASECRETCD"], "Backspace at {at}");
+        let mut e = engine_of(doc());
+        park(&mut e, bpos_top(0, at));
+        delete(&mut e, true, false);
+        assert_eq!(stored(&e), ["ABSECRETD"], "Delete at {at}");
+        apply(&mut e, Command::Undo);
+        assert_eq!(stored(&e), ["ABSECRETCD"]);
+    }
+    // A word that spans it: the visible parts go, in one undo step.
+    let mut e = engine_of(doc());
+    park(&mut e, bpos_top(0, 10));
+    delete(&mut e, false, true);
+    assert_eq!(stored(&e), [SECRET]);
+    apply(&mut e, Command::Undo);
+    assert_eq!(stored(&e), ["ABSECRETCD"]);
+}
+
+#[test]
+fn joining_paragraphs_keeps_the_hidden_ones_between_them() {
+    let doc = || {
+        vec![
+            runs(&[("one", false)]),
+            gone(runs(&[(SECRET, true)])),
+            runs(&[("two", false)]),
+        ]
+    };
+    let mut e = engine_of(doc());
+    park(&mut e, bpos_top(2, 0));
+    delete(&mut e, false, false);
+    assert_eq!(stored(&e), ["oneSECRETtwo"]);
+    assert_eq!(e.undo.current().to_plain_text(), "onetwo");
+    apply(&mut e, Command::Undo);
+    assert_eq!(stored(&e), ["one", SECRET, "two"]);
+    let mut e = engine_of(doc());
+    park(&mut e, bpos_top(0, 3));
+    delete(&mut e, true, false);
+    assert_eq!(stored(&e), ["oneSECRETtwo"]);
+    type_text(&mut e, "+");
+    assert_eq!(e.undo.current().to_plain_text(), "one+two");
+}
+
+#[test]
+fn review_mode_marks_the_visible_character_deleted() {
+    let mut e = engine_of(vec![runs(&[("AB", false), (SECRET, true), ("CD", false)])]);
+    e.tracking_changes = true;
+    park(&mut e, bpos_top(0, 8));
+    delete(&mut e, false, false);
+    let p = e.undo.current().blocks[0].as_paragraph().cloned().unwrap();
+    let marked: Vec<(u32, u32)> = p.revisions.iter().map(|r| (r.start, r.end)).collect();
+    assert_eq!((p.text.as_str(), marked), ("ABSECRETCD", vec![(1, 2)]));
+}
+
+#[test]
+fn text_typed_beside_hidden_text_shows() {
+    for at in [2, 5, 8] {
+        let mut e = engine_of(vec![runs(&[("AB", false), (SECRET, true), ("CD", false)])]);
+        park(&mut e, bpos_top(0, at));
+        type_text(&mut e, "x");
+        type_text(&mut e, "y");
+        assert_eq!(e.undo.current().to_plain_text(), "ABxyCD", "at {at}");
+    }
+    // In front of everything, and where nothing shows yet.
+    let mut e = engine_of(vec![runs(&[(SECRET, true), ("CD", false)])]);
+    park(&mut e, bpos_top(0, 0));
+    type_text(&mut e, "x");
+    assert_eq!(e.undo.current().to_plain_text(), "xCD");
+    let mut e = engine_of(vec![runs(&[(SECRET, true)])]);
+    park(&mut e, bpos_top(0, 6));
+    type_text(&mut e, "x");
+    assert_eq!(e.undo.current().to_plain_text(), "x");
+}
+
+#[test]
+fn enter_after_hidden_text_leaves_the_caret_a_line() {
+    let mut e = engine_of(vec![runs(&[("one", false), (SECRET, true)])]);
+    park(&mut e, bpos_top(0, 9));
+    apply(&mut e, Command::SplitParagraph { at: None });
+    assert_eq!(place(&e).0, 1);
+    type_text(&mut e, "two");
+    assert_eq!(e.undo.current().to_plain_text(), "one\ntwo");
+}
+
+#[test]
+fn a_selection_made_with_shift_leaves_hidden_text_at_its_ends_alone() {
+    let mut e = engine_of(vec![runs(&[
+        ("AB", false),
+        (SECRET, true),
+        ("CD", false),
+        (SECRET, true),
+    ])]);
+    // From in front of the hidden run over `C`, then on over `D`.
+    park(&mut e, bpos_top(0, 2));
+    press(&mut e, MoveDirection::Right, true);
+    let ends = |e: &Engine| {
+        let s = e.selection.as_ref().unwrap();
+        (s.anchor.offset, s.caret.offset)
+    };
+    assert_eq!(ends(&e), (8, 9));
+    press(&mut e, MoveDirection::LineEnd, true);
+    assert_eq!(ends(&e), (8, 10));
+    delete(&mut e, true, false);
+    assert_eq!(stored(&e), ["ABSECRETSECRET"]);
+    // Between visible text it goes with it, as in Word.
+    apply(&mut e, Command::Undo);
+    select(&mut e, bpos_top(0, 1), bpos_top(0, 9));
+    delete(&mut e, true, false);
+    assert_eq!(stored(&e), ["ADSECRET"]);
+}
+
+/// A document hiding `SECRET` in its body, a table cell, a link, a heading
+/// and a hidden paragraph.
+fn leaky() -> DocumentTree {
+    let mix = || runs(&[("seen ", false), (SECRET, true), (" shown", false)]);
+    let mut heading = mix();
+    heading.direct_overrides.outline_level = Some(0);
+    heading.props.outline_level = Some(0);
+    let cell = |p: engine::Paragraph| engine::TableCell {
+        blocks: vec![engine::Block::Paragraph(p)],
+        ..Default::default()
+    };
+    let row = engine::TableRow {
+        cells: vec![cell(mix()), cell(runs(&[(SECRET, true)]))],
+        ..Default::default()
+    };
+    let table = engine::Table {
+        grid: vec![3000, 3000],
+        rows: vec![row],
+        ..Default::default()
+    };
+    DocumentTree::from_blocks(vec![
+        engine::Block::Paragraph(heading),
+        engine::Block::Paragraph(mix()),
+        engine::Block::Paragraph(gone(runs(&[(SECRET, true)]))),
+        engine::Block::Table(table),
+        engine::Block::Paragraph(mix()),
+    ])
+}
+
+#[test]
+fn the_pdf_holds_no_hidden_text() {
+    let e = tests::test_engine_with_doc(leaky());
+    for profile in [
+        format_pdf::PdfProfile::Plain,
+        format_pdf::PdfProfile::A2u,
+        format_pdf::PdfProfile::Ua1,
+    ] {
+        let Event::PdfExported { bytes, .. } = e.do_export_pdf(profile) else {
+            panic!("ExportPdf must succeed for {profile:?}");
+        };
+        let text = format_pdf::test_support::extracted_text(&bytes).concat();
+        assert!(text.contains("seen") && text.contains("shown"), "{text:?}");
+        assert!(!text.contains(SECRET), "{profile:?}: {text:?}");
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!raw.contains(SECRET), "{profile:?}: in the file");
+    }
+}
+
+#[test]
+fn the_accessibility_tree_holds_no_hidden_text() {
+    let e = tests::test_engine_with_doc(leaky());
+    let nodes = e.build_a11y_nodes();
+    let said = format!("{nodes:?}");
+    assert!(said.contains("seen") && said.contains("shown"));
+    assert!(!said.contains(SECRET), "{said}");
+    let paragraphs = nodes
+        .iter()
+        .filter(|n| matches!(n, A11yNode::Paragraph(_)))
+        .count();
+    assert_eq!(paragraphs, 3, "the hidden paragraph is not there");
+}
+
+#[test]
+fn the_clipboard_holds_no_hidden_text() {
+    let mut e = tests::test_engine_with_doc(leaky());
+    apply(&mut e, Command::SelectAll);
+    let evt = apply(
+        &mut e,
+        Command::GetSelectionAsClipboard { include_docx: None },
+    );
+    let said = format!("{evt:?}");
+    assert!(said.contains("seen") && !said.contains(SECRET), "{said}");
+}

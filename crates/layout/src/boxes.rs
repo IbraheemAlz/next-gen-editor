@@ -880,13 +880,7 @@ impl LayoutBlock {
     /// boundary see it. `origin.x` is the caller's. Issue #648 — `stacked`
     /// is what the container holds so far: identically bordered neighbours
     /// are one box ([`crate::join_stacked`]).
-    pub fn stack_at(
-        &mut self,
-        stacked: &mut [LayoutBlock],
-        y: &mut f32,
-        before: f32,
-        after: f32,
-    ) {
+    pub fn stack_at(&mut self, stacked: &mut [LayoutBlock], y: &mut f32, before: f32, after: f32) {
         if let LayoutBlock::Paragraph(p) = self {
             p.flow.space_before = before;
             p.flow.space_after = after;

@@ -127,6 +127,15 @@ impl<'p> VisibleText<'p> {
         visible_pieces(&self.hidden, start, end)
     }
 
+    /// `p`, the paragraph this text is of, as a reader sees it.
+    pub fn paragraph<'q>(&self, p: &'q Paragraph) -> Cow<'q, Paragraph> {
+        if self.is_whole() {
+            Cow::Borrowed(p)
+        } else {
+            Cow::Owned(without_ranges(p, &self.hidden))
+        }
+    }
+
     /// `at` moved out of the hidden range it lies strictly inside of (to
     /// the end `side` names); an offset at a seam or in visible text is
     /// kept.
@@ -397,8 +406,7 @@ impl<'a> HiddenText<'a> {
         let style = if seen.is_whole() {
             p.typing_style_at(at)
         } else {
-            without_ranges(p, seen.hidden())
-                .typing_style_at(seen.to_visible(at))
+            without_ranges(p, seen.hidden()).typing_style_at(seen.to_visible(at))
         };
         self.unhidden(p, style)
     }
@@ -446,8 +454,7 @@ impl<'a> HiddenText<'a> {
             return Vec::new();
         }
         let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
-        let hides =
-            |own: Option<&SpanStyle>| self.hides(&self.cascade.text_style(&base, own));
+        let hides = |own: Option<&SpanStyle>| self.hides(&self.cascade.text_style(&base, own));
         let gap_hides = hides(None);
         let mut out: Vec<(u32, u32)> = Vec::new();
         let mut push = |lo: u32, hi: u32| {
