@@ -84,14 +84,23 @@
 }
 
 .nge-styles__preview {
-    /* Issue #658 — a row without a preview size (a latent built-in) reads
-       at about the size a body style previews at. */
+    /* Issue #658 — a row whose style sets no size anywhere reads at about
+       the size a body style previews at. */
     font-size: var(--nge-font-size-lg);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     line-height: 1.2;
     color: var(--nge-color-text);
+}
+
+/* Issue #748 — the row's keyboard shortcut, end-aligned. */
+.nge-styles__shortcut {
+    margin-inline-start: auto;
+    padding-inline-start: var(--nge-space-3);
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+    white-space: nowrap;
 }
 
 .nge-styles__note {

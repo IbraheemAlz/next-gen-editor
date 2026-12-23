@@ -34,7 +34,8 @@
  * that id instead of applying it; the dialog dispatches
  * `Command::ModifyStyle` to mutate the style DEFINITION (the engine
  * re-cascades every dependent paragraph and regenerates styles.xml on
- * save). A latent built-in has no definition to edit.
+ * save). A latent built-in has no definition to edit until applying
+ * it materializes one (#785).
  */
 import {
     createEffect,
@@ -50,6 +51,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    styleShortcutLabel,
     type ParagraphStyleId,
     type StyleGalleryEntry,
 } from '@nge/core';
@@ -131,6 +133,18 @@ export const StylesDropdown: Component = () => {
         }
     };
 
+    /* Issue #748 — each heading row names its keyboard shortcut
+     * (Ctrl+Alt+1 / 2 / 3; Cmd+Option on a Mac), from the ONE table the
+     * shell's key handler reads (`@nge/core` `styleShortcuts`). */
+    const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+    const shortcut = (id: ParagraphStyleId) => styleShortcutLabel(id, mac);
+    const ariaShortcut = (id: ParagraphStyleId) => {
+        const label = styleShortcutLabel(id, false);
+        if (!label) return undefined;
+        const digit = label.slice(-1);
+        return mac ? `Meta+Alt+${digit}` : `Control+Alt+${digit}`;
+    };
+
     /* Rows are keyed by POSITION (`<Index>`): opening the menu re-asks the
        engine, and a reply that changed (a style materialized or renamed
        since) updates the rows in place instead of re-creating them, so the
@@ -142,6 +156,7 @@ export const StylesDropdown: Component = () => {
                 type="button"
                 role="menuitemradio"
                 aria-checked={model().activeId === props.entry().id}
+                aria-keyshortcuts={ariaShortcut(props.entry().id)}
                 data-nge-style={props.entry().id}
                 title={props.entry().latent ? `${props.entry().name} (Word built-in)` : undefined}
                 onClick={() => void apply(props.entry().id)}
@@ -149,6 +164,13 @@ export const StylesDropdown: Component = () => {
                 <span class="nge-styles__preview" style={previewCss(props.entry())}>
                     {props.entry().name}
                 </span>
+                <Show when={shortcut(props.entry().id)}>
+                    {(label) => (
+                        <span class="nge-styles__shortcut" aria-hidden="true">
+                            {label()}
+                        </span>
+                    )}
+                </Show>
             </button>
             <Show when={!props.entry().latent}>
                 <button

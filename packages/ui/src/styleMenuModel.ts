@@ -56,7 +56,7 @@ export const PREVIEW_MAX_PX = 20;
 
 /** The inline CSS of a row's label: the style's size (points at 96 / 72
  *  CSS px, clamped to the row), weight, slant, underline and colour;
- *  empty for a style without a preview (a latent built-in). */
+ *  empty for an entry without a preview. */
 export function previewCss(entry: StyleGalleryEntry): string {
     const p = entry.preview;
     if (!p) return '';

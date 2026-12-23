@@ -35,7 +35,10 @@
 //!    document has no style table at all). They are listed `latent` unless
 //!    the table holds a style of that id or that built-in name (any default
 //!    paragraph style stands for `Normal`); applying one sends its id
-//!    through `ApplyStyle` like any other.
+//!    through `ApplyStyle`, which materializes Word's definition
+//!    (`builtin_styles`, issue #785) — a latent entry previews that
+//!    definition, and the materialized style carries Word's gallery
+//!    metadata ([`builtin_gallery`]), so it stays where it was listed.
 //!
 //! Read-only: nothing here changes the model. The gallery metadata itself
 //! is never edited by a command; the `.docx` writer keeps a source style's
@@ -44,6 +47,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::builtin_styles::builtin_paragraph_style;
 use crate::{Block, DocumentTree, Paragraph, SpanStyle, for_each_paragraph_nested};
 
 /// Word's `w:defUIPriority` (every Word template's `<w:latentStyles>`): the
@@ -130,6 +134,25 @@ fn builtin_entry(name: &str) -> Option<(i32, bool)> {
         .map(|&(_, priority, quick)| (priority, quick))
 }
 
+/// Issue #658 × #785 — the gallery metadata Word writes on its built-in
+/// definition of the style named `name` (what a style materialized on
+/// first use carries, so it stays where the gallery listed it):
+/// `w:uiPriority` (none for `Normal`, whose priority is the latent 0),
+/// `w:qFormat`, and `w:unhideWhenUsed` on `heading 2`-`9` (semi-hidden
+/// latent styles until used). Unset for a name Word has no exception for.
+pub fn builtin_gallery(name: &str) -> StyleGallery {
+    let Some((priority, quick)) = builtin_entry(name) else {
+        return StyleGallery::default();
+    };
+    let lower = name.to_ascii_lowercase();
+    StyleGallery {
+        ui_priority: (lower != "normal").then_some(priority),
+        q_format: quick,
+        unhide_when_used: lower.starts_with("heading ") && lower != "heading 1",
+        ..StyleGallery::default()
+    }
+}
+
 /// Word's UI spelling of the built-in names it stores in lowercase.
 fn builtin_ui_name(name: &str) -> Option<String> {
     let lower = name.trim().to_ascii_lowercase();
@@ -193,8 +216,9 @@ pub struct GalleryEntry {
     pub is_default: bool,
     /// The style's resolved TEXT formatting — docDefaults → its `basedOn`
     /// chain's `<w:rPr>` → the default character style
-    /// ([`crate::StyleCascade::text_style`]) — for a preview. `None` for a
-    /// latent entry (the document has no definition to preview).
+    /// ([`crate::StyleCascade::text_style`]) — for a preview; for a latent
+    /// entry, Word's built-in definition over the default paragraph style
+    /// (what applying it materializes, #785).
     pub preview: Option<SpanStyle>,
 }
 
@@ -284,6 +308,13 @@ impl DocumentTree {
                 continue;
             }
             let (priority, _) = builtin_entry(builtin_name).unwrap_or((DEFAULT_UI_PRIORITY, true));
+            /* Issue #785 — applying it materializes Word's definition
+            (`builtin_paragraph_style`, based on the default paragraph
+            style): the preview is what that definition will look like. */
+            let preview = builtin_paragraph_style(id, default_id.unwrap_or("Normal")).map(|def| {
+                let base = cascade.run(&self.style_run_defaults, None);
+                cascade.text_style(&base.merged_with(def.run), None)
+            });
             rows.push((
                 priority,
                 GalleryEntry {
@@ -292,7 +323,7 @@ impl DocumentTree {
                     quick: true,
                     latent: true,
                     is_default: id == "Normal" && default_id.is_none(),
-                    preview: None,
+                    preview,
                 },
             ));
         }

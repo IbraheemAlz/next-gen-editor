@@ -224,13 +224,50 @@ fn an_engine_authored_document_offers_the_latent_built_ins() {
             "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
         ]
     );
-    assert!(
-        gallery
-            .iter()
-            .all(|e| e.latent && e.quick && e.preview.is_none())
-    );
+    assert!(gallery.iter().all(|e| e.latent && e.quick));
     assert!(gallery[0].is_default);
     assert_eq!(gallery[1].name, "Heading 1");
+    /* #785 — a latent entry previews the definition applying it
+    materializes: Heading 1 at 20 pt in the accent colour. */
+    let h1 = gallery[1]
+        .preview
+        .as_ref()
+        .expect("a latent built-in previews");
+    assert_eq!(h1.font_size, Some(20.0));
+    assert_eq!(h1.color, Some([0x0F, 0x47, 0x61, 0xFF]));
+}
+
+#[test]
+fn a_materialized_built_in_stays_in_the_quick_section() {
+    /* A Word document (its styles say qFormat) without `Heading2`:
+    applying it materializes Word's definition (#785), which carries Word's
+    gallery metadata, so the entry stays quick (and is no longer latent)
+    instead of dropping under More. */
+    let mut d = DocumentTree::from_text("x");
+    let mut normal = style("Normal", "Normal", quick(None));
+    normal.is_default = true;
+    insert(&mut d, normal);
+    insert(&mut d, style("Heading1", "heading 1", quick(Some(9))));
+    let (d, id) = d.with_style_for("Heading2");
+    assert_eq!(id, "Heading2");
+    assert_eq!(
+        d.styles["Heading2"].gallery,
+        StyleGallery {
+            ui_priority: Some(9),
+            q_format: true,
+            unhide_when_used: true,
+            ..Default::default()
+        }
+    );
+    let gallery = d.style_gallery();
+    let h2 = gallery.iter().find(|e| e.id == "Heading2").unwrap();
+    assert!(h2.quick && !h2.latent);
+    assert_eq!(
+        ids(&gallery),
+        [
+            "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
+        ]
+    );
 }
 
 #[test]

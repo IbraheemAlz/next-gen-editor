@@ -66,10 +66,9 @@ fn a_word_document_lists_its_styles_quick_first_with_display_names() {
         Some(11.0),
         "docDefaults' 22 half-points"
     );
-    assert!(
-        rows[2].preview.is_none(),
-        "a latent entry has no definition"
-    );
+    /* #785 — a latent entry previews Word's definition: Heading 2, 16 pt. */
+    let latent = rows[2].preview.as_ref().expect("a latent entry previews");
+    assert_eq!(latent.font_size_pt, Some(16.0));
 }
 
 /// The query is read-only: the document's mutation counter and the undo

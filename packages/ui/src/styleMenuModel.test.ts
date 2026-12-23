@@ -86,7 +86,7 @@ describe('previewCss (issue #658)', () => {
         expect(tiny).toBe(`font-size: ${PREVIEW_MIN_PX}px`);
     });
 
-    it('a latent built-in (no preview) and a transparent colour add nothing', () => {
+    it('an entry without a preview and a transparent colour add nothing', () => {
         expect(previewCss(entry('Title', 'Title', { latent: true }))).toBe('');
         expect(
             previewCss(
