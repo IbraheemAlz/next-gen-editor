@@ -44,11 +44,12 @@
 //! byte offsets are `offset_repair`'s (#686).
 
 use crate::{
-    Block, CellMargins, CellProperties, CellWidth, ColumnSpec, DocumentTree, FloatAnchor,
-    FloatOffset, HPosition, Indent, InlineKind, InlineObject, LineHeight, PageGeometry,
-    PageNumType, ParaProperties, Paragraph, RowHeight, RowProperties, SectionProps, ShapeOutline,
-    Spacing, SpanStyle, TabStop, Table, TableCell, TableProperties, TableRow, TextBoxStory,
-    VPosition, border_bounds, font_size_bounds, page_decor::LineNumbering, point_bounds,
+    Block, CellMargins, CellProperties, CellWidth, ColumnDef, ColumnSpec, DocumentTree,
+    FloatAnchor, FloatOffset, HPosition, Indent, InlineKind, InlineObject, LineHeight,
+    PageGeometry, PageNumType, ParaProperties, Paragraph, RowHeight, RowProperties, SectionProps,
+    ShapeOutline, Spacing, SpanStyle, TabStop, Table, TableCell, TableProperties, TableRow,
+    TextBoxStory, VPosition, border_bounds, font_size_bounds, page_decor::LineNumbering,
+    point_bounds,
 };
 
 /// Word's largest drawing extent / offset (issue #459), in EMU.
@@ -242,10 +243,16 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         header_refs: _,
         footer_refs: _,
         title_pg: _,
-        columns: ColumnSpec {
-            count: _,
-            gutter_pt,
-        },
+        columns:
+            ColumnSpec {
+                count: _,
+                gutter_pt,
+                equal_width: _,
+                cols,
+                separator: _,
+            },
+        /* Issue #460 — a right-to-left section: a flag. */
+        bidi: _,
         page_num: PageNumType {
             start: _,
             format: _,
@@ -257,17 +264,30 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         line_numbering,
         source_xml: _,
     } = s;
-    /* `columns.count`: a `u8` every reader takes through `.max(1)` and
-    the paginator floors the column width at 0, so any count lays out and
-    terminates; the reader and `SetColumns` accept 1..=255 too, so a
-    restore-only cap would change a document the other doors keep (Word's
-    own column limit is issue #729). `page_num.start` is a counter seed
-    the reader takes as any `u32` too (issue #732). The note properties'
-    `num_start` is seeded through `.max(1)` and counted with
-    `saturating_add`. */
+    /* `columns.count` (the equal-width count): a `u8` every reader takes
+    through `.max(1)` and the paginator floors the column width at 0, so
+    any count lays out and terminates; the reader's `w:num` and
+    `SetColumns` accept 1..=255 too, so a restore-only cap would change a
+    document the other doors keep (issue #729 — #460 holds only the
+    EXPLICIT `<w:col>` list to `MAX_COLUMNS`, below). `page_num.start` is
+    a counter seed the reader takes as any `u32` too (issue #732). The
+    note properties' `num_start` is seeded through `.max(1)` and counted
+    with `saturating_add`. */
     let mut n = border_bounds::repair_page_borders(page_borders)
         + repair_geometry(geometry)
         + clamp_f32(gutter_pt, 0.0, point_bounds::MAX_POINT_FIELD_PT, 0.0);
+    /* Issue #460 — explicit `<w:col>` widths / spaces: the gutter's bound,
+    and at most `MAX_COLUMNS` of them (Word's limit; the reader keeps no
+    more). */
+    if cols.len() > crate::MAX_COLUMNS {
+        cols.truncate(crate::MAX_COLUMNS);
+        n += 1;
+    }
+    for ColumnDef { width_pt, space_pt } in cols.iter_mut() {
+        for v in [width_pt, space_pt] {
+            n += clamp_f32(v, 0.0, point_bounds::MAX_POINT_FIELD_PT, 0.0);
+        }
+    }
     if let Some(LineNumbering {
         count_by: _,
         start: _,

@@ -287,6 +287,24 @@ fn scan_section(s: &SectionProps) -> Option<String> {
             s.columns.gutter_pt
         ));
     }
+    /* Issue #460 — every explicit `<w:col>` width and space is a column
+    measure like the gutter (Word: 0 ..= 22 in). */
+    for (i, c) in s.columns.cols.iter().enumerate() {
+        for (name, v) in [("width", c.width_pt), ("space", c.space_pt)] {
+            if !column_gutter_in_bound(v) {
+                return Some(format!(
+                    "column {i} {name} {v} is outside 0..={MAX_POINT_FIELD_PT}"
+                ));
+            }
+        }
+    }
+    if s.columns.cols.len() > crate::MAX_COLUMNS {
+        return Some(format!(
+            "{} explicit columns exceed {}",
+            s.columns.cols.len(),
+            crate::MAX_COLUMNS
+        ));
+    }
     /* Issue #679 — the line-number distance (the reader's `w:distance`
     is `TWIPS`; `None` is automatic). */
     if let Some(d) = s.line_numbering.and_then(|n| n.distance_pt)
