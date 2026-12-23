@@ -13,6 +13,7 @@ import {
     images,
     insertPng,
     pixels,
+    textWithPictures,
     waitForImages,
     type Img,
 } from './helpers/images';
@@ -29,7 +30,10 @@ import {
  *   3. Left / Right collapse the selection to a caret at the picture's own
  *      line (visual left / right edge); Up / Down walk from that line, so Up
  *      lands in the table's LAST row, never its first;
- *   4. typing with the picture selected inserts before it.
+ *   4. typing with the picture selected inserts AFTER it, the picture is
+ *      kept (issue #780: Word for the web acts behind the picture; the
+ *      full matrix - Insert Picture, a letter, Enter, Delete, Left / Right
+ *      + a marker, one synchronous burst - is the last describe block).
  *
  * Evidence is engine truth (`GET_IMAGE_RECTS`, the selection events) plus the
  * worker-side pixel read-back `probePagePixels` — headless Chrome never
@@ -202,7 +206,9 @@ test.describe('an inserted picture (#506, #554)', () => {
         expect(c!.y + c!.h, 'above the picture').toBeLessThanOrEqual(r.y + 1);
     });
 
-    test('typing with the picture selected inserts before it', async ({ page }) => {
+    test('typing with the picture selected inserts after it and keeps the picture (#780)', async ({
+        page,
+    }) => {
         await insertPng(page, RED);
         const [img] = await waitForImages(page, 1);
         expect(img!.at).toBe(0);
@@ -210,8 +216,14 @@ test.describe('an inserted picture (#506, #554)', () => {
         await page.keyboard.type('x');
         await settle(page);
         const [after] = await waitForImages(page, 1);
-        /* 'x' (1 byte) went in front of the picture's sentinel. */
-        expect(after!.at).toBe(1);
+        /* 'x' went in BEHIND the picture's sentinel: the picture is still
+           at byte 0, nothing replaced it. */
+        expect(after!.at).toBe(0);
+        /* This document has a table, so the helper's line = block mapping
+           does not apply (and the text leaves pictures out, #579): the
+           picture's paragraph is the LAST block and holds just the `x`. */
+        expect((await documentText(page)).split('\n').at(-1)).toBe('x');
+        await expectPainted(page, after!.rect, RED);
     });
 
     test('after an undone insert, a DIFFERENT picture under the re-minted key paints its own pixels', async ({
@@ -259,6 +271,152 @@ test.describe('an inserted picture (#506, #554)', () => {
             await expectPainted(page, again!.rect, RED);
         });
     }
+});
+
+/* Issue #780 — Word for the web acts AFTER a selected picture (oracle epic
+ * #733, K1 / K2 / K3, verified live): paragraph `xx`, Insert Picture at the
+ * caret, type `yy` -> `xx` · picture · `yy`; then with the picture selected
+ * a letter `Z` goes behind it (`xx` · picture · `Zyy`, the picture is kept),
+ * Enter breaks the paragraph behind it (the picture stays with `xx`, `yy`
+ * moves down), Delete removes it, Left / Right put the caret at its edges.
+ * The old rule (#554) put the caret BEFORE the picture for typing / Enter.
+ *
+ * Every step is a REAL input: the picture enters through the toolbar's file
+ * input, a mouse click selects it, keys go through the hidden textarea's
+ * `onKeyDown` -> `beforeinput`. The engine's caret is parked at the very top
+ * before each click: a key that fell through to it would type in front of
+ * `xx`, which is what tells "the plan placed the caret behind the picture"
+ * from "the caret happened to be there". `__dispatch` only seeds and reads. */
+test.describe('with a picture selected, typing and Enter act AFTER it (#780)', () => {
+    const PIC = '\u{FFFC}';
+
+    test.beforeEach(async ({ page }) => {
+        await boot(page);
+        await page.evaluate(async () => {
+            const d = (c: unknown): Promise<any> => (window as any).__dispatch(c);
+            await d({ type: 'SELECT_ALL' });
+            await d({ type: 'INSERT_TEXT', at: undefined, text: 'xx' });
+        });
+    });
+
+    /** `xx` · picture · `yy`, typed exactly as the issue's steps: Insert
+     *  Picture at the caret (end of `xx`), then `yy` with NO click in
+     *  between - the inserted picture is object-selected (#506). */
+    async function xxPictureYy(page: Page): Promise<Img> {
+        await insertPng(page, RED);
+        await waitForImages(page, 1);
+        await expect(page.locator('.image-handles')).toHaveCount(1);
+        await page.keyboard.type('yy');
+        await settle(page);
+        const [img] = await waitForImages(page, 1);
+        await expect(page.locator('.image-handles')).toHaveCount(0);
+        return img!;
+    }
+
+    test('Insert Picture leaves the caret AFTER the new picture: `yy` lands behind it', async ({
+        page,
+    }) => {
+        const img = await xxPictureYy(page);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}yy`);
+        expect(img.at, 'the picture kept its place after `xx`').toBe(2);
+        await expectPainted(page, img.rect, RED);
+        expect(await caretBox(page)).not.toBeNull();
+    });
+
+    test('a letter goes behind the selected picture and the picture is kept', async ({ page }) => {
+        const img = await xxPictureYy(page);
+        await clickPicture(page, img.rect);
+        await page.keyboard.type('Z');
+        await settle(page);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}Zyy`);
+        const [kept] = await waitForImages(page, 1);
+        expect(kept!.at, 'not replaced, not moved').toBe(2);
+        await expectPainted(page, kept!.rect, RED);
+        await expect(page.locator('.image-handles')).toHaveCount(0);
+        /* The caret is drawn behind the `Z`, i.e. right of the picture. */
+        const c = await caretBox(page);
+        expect(c, 'caret drawn').not.toBeNull();
+        expect(c!.x, 'right of the picture').toBeGreaterThan(kept!.rect.x + kept!.rect.w);
+    });
+
+    test('Enter breaks the paragraph behind the picture: it stays with `xx`, `yy` moves down', async ({
+        page,
+    }) => {
+        const img = await xxPictureYy(page);
+        await clickPicture(page, img.rect);
+        await page.keyboard.press('Enter');
+        await settle(page);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}\nyy`);
+        const [kept] = await waitForImages(page, 1);
+        expect(kept!.at, 'still in the paragraph with `xx`').toBe(2);
+        await expectPainted(page, kept!.rect, RED);
+        /* ONE undo takes the break back. */
+        await page.keyboard.press('Control+z');
+        await settle(page);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}yy`);
+        await waitForImages(page, 1);
+    });
+
+    test('Delete removes the picture (unchanged)', async ({ page }) => {
+        const img = await xxPictureYy(page);
+        await clickPicture(page, img.rect);
+        await page.keyboard.press('Delete');
+        await waitForImages(page, 0);
+        expect(await documentText(page)).toBe('xxyy');
+    });
+
+    test('Left / Right put the caret at the picture\'s edges: a marker letter lands before / after it (unchanged)', async ({
+        page,
+    }) => {
+        const img = await xxPictureYy(page);
+        await clickPicture(page, img.rect);
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.type('L');
+        await settle(page);
+        expect(await textWithPictures(page)).toBe(`xxL${PIC}yy`);
+
+        const [moved] = await waitForImages(page, 1);
+        await clickPicture(page, moved!.rect);
+        await page.keyboard.press('ArrowRight');
+        await page.keyboard.type('R');
+        await settle(page);
+        expect(await textWithPictures(page)).toBe(`xxL${PIC}Ryy`);
+    });
+
+    /* The click's shell-side selection and the key that follows it are
+       resolved synchronously, ahead of the `beforeinput` the same key
+       causes: with the planner's commands deferred by even a task, the `Z`
+       would be inserted at the parked caret (in front of `xx`). */
+    test('a click, a letter and Enter in ONE synchronous burst still act behind the picture', async ({
+        page,
+    }) => {
+        const img = await xxPictureYy(page);
+        const r = img.rect;
+        const centre = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+        await parkCaretAtTop(page);
+        await burst(page, [
+            { pointerdown: centre },
+            { pointerup: true },
+            { key: 'Z' },
+            'Z',
+        ]);
+        await settle(page);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}Zyy`);
+
+        const [again] = await waitForImages(page, 1);
+        const c2 = { x: again!.rect.x + again!.rect.w / 2, y: again!.rect.y + again!.rect.h / 2 };
+        await parkCaretAtTop(page);
+        await burst(page, [
+            { pointerdown: c2 },
+            { pointerup: true },
+            { key: 'Enter' },
+            'ENTER',
+        ]);
+        await settle(page);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}\nZyy`);
+        const [kept] = await waitForImages(page, 1);
+        expect(kept!.at).toBe(2);
+    });
 });
 
 /* A picture inside a text box (#206) is addressed by a story-rooted path, and
