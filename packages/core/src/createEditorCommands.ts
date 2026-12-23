@@ -61,7 +61,6 @@ import type {
     BridgeStyleProperties,
 } from './types';
 import type { LiveCommand } from './facadeMap';
-import { tableInsertPosition } from './tableInsert';
 
 /** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
  *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
@@ -94,18 +93,17 @@ export function docFormatForFileName(name: string | undefined): DocFormat {
  *  document's stylesheet — not a closed UI enum. */
 export type ParagraphStyleId = string;
 
-/** Sprint 5 → 12 — stock preset values used as a FALLBACK only.
- *  When the user picks a heading-style id that the loaded document
- *  doesn't ship (a brand-new file with no `styles.xml` shipped
- *  customizations), the UI degrades to a direct-formatting patch via
- *  the legacy `cmd.applyAttrs` path so the user still sees a visible
- *  change. The real engine path is `Command::ApplyStyle`. */
+/** Sprint 5 → 12 — the style menu's PREVIEW values (no command reads
+ *  them). Issue #785 — the engine materializes Word's built-in definition
+ *  of a style the document lacks (`engine::builtin_styles`), so a new
+ *  document's Heading 1 shows; the sizes here follow those definitions
+ *  (Title 28 pt, Heading 1 / 2 / 3 20 / 16 / 14 pt, none bold). */
 export const STYLE_PRESETS: Record<string, Partial<TextAttrsPatch>> = {
     Normal: { bold: false, italic: false, font_size: 12 },
-    Title: { bold: true, italic: false, font_size: 32 },
-    Heading1: { bold: true, italic: false, font_size: 24 },
-    Heading2: { bold: true, italic: false, font_size: 20 },
-    Heading3: { bold: true, italic: false, font_size: 16 },
+    Title: { bold: false, italic: false, font_size: 28 },
+    Heading1: { bold: false, italic: false, font_size: 20 },
+    Heading2: { bold: false, italic: false, font_size: 16 },
+    Heading3: { bold: false, italic: false, font_size: 14 },
 };
 
 /** Canonical empty `TextAttrsPatch` — every field set to `undefined`. */
@@ -309,9 +307,15 @@ export interface EditorCommands {
      * (`PathStep` CELL steps count cells); the caret's cell in these
      * coordinates is `cellProperties().address`. */
     insertTable(at: BlockPath, rows: number, cols: number): Promise<Event>;
-    /** Issue #563 — a `rows × cols` table right after the caret's
-     *  paragraph, in that paragraph's own container: a caret in a table
-     *  cell (at any depth) nests the table in that cell. */
+    /** Issue #600 — a `rows × cols` table at the ENGINE's live caret
+     *  (`INSERT_TABLE_AT_CARET`), Word's placement: a caret inside a
+     *  paragraph's text splits it around the table, a caret at its start
+     *  puts the table above it, at its end below it; a caret in a table
+     *  cell (at any depth) nests the table in that cell (#563). The table
+     *  spans the text column (#754), its cells type in the insertion
+     *  point's formatting (#771) and a right-to-left paragraph gives a
+     *  right-to-left table (#779). No shell mirror is read, so a click
+     *  followed at once by the toolbar inserts at the clicked caret. */
     insertTableAtCaret(rows: number, cols: number): Promise<Event>;
     deleteTable(path: BlockPath): Promise<Event>;
     /** Insert a row at `row` on the named `side` (Before | After).
@@ -530,9 +534,12 @@ export interface EditorCommands {
     ): Promise<Event>;
 
     /* Styles (Sprint 12 #11). Dispatches `APPLY_STYLE` — the engine
-     * sets `<w:pStyle>` and cascades the style's `<w:pPr>`. The
-     * `STYLE_PRESETS` table remains a UI-side fallback for documents
-     * that don't ship the picked style id. */
+     * sets `<w:pStyle>` and cascades the style's `<w:pPr>`; the text
+     * takes the style (#747: direct character formatting covering most
+     * of a paragraph goes) and a Word built-in id the document lacks
+     * (`Heading1`, `Title`, …) is materialized from Word's definition
+     * (#785). `range` omitted = the engine's live selection (#748).
+     * `STYLE_PRESETS` only feeds the menu's preview. */
     applyStyle(styleId: ParagraphStyleId, range?: LogicalRange): Promise<Event>;
     /** Issue #21 — mutate an existing style DEFINITION (assignment is
      *  `applyStyle`); the engine re-cascades every dependent paragraph
@@ -790,23 +797,8 @@ function build(
 
         insertTable: (at, rows, cols) =>
             dispatch({ type: 'INSERT_TABLE', at, rows, cols }),
-        insertTableAtCaret: (rows, cols) => {
-            /* Issue #563 — right after the caret's paragraph, in that
-             * paragraph's own container: a caret in a table cell nests
-             * the new table in that cell (`tableInsertPosition`). */
-            const sel = state.selection();
-            if (!sel) {
-                throw new Error(
-                    '[@nge/core] insertTableAtCaret requires a caret; no SELECTION_CHANGED yet.',
-                );
-            }
-            return dispatch({
-                type: 'INSERT_TABLE',
-                at: tableInsertPosition(sel.end.path),
-                rows,
-                cols,
-            });
-        },
+        insertTableAtCaret: (rows, cols) =>
+            dispatch({ type: 'INSERT_TABLE_AT_CARET', rows, cols }),
         deleteTable: (path) => dispatch({ type: 'DELETE_TABLE', path }),
         insertRow: (table_path, row, side) =>
             dispatch({ type: 'INSERT_ROW', table_path, row, side }),
@@ -1023,10 +1015,12 @@ function build(
                 text,
                 author,
             }),
+        /* Issue #748 — no explicit range: the ENGINE binds its live
+           selection (never the mirror, which lags a keystroke). */
         applyStyle: (styleId, range) =>
             dispatch({
                 type: 'APPLY_STYLE',
-                range: currentRange(range),
+                range,
                 style_id: styleId,
             }),
         modifyStyle: (styleId, properties) =>
