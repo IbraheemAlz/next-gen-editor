@@ -209,3 +209,33 @@ fn the_next_style_resets_the_new_paragraphs_mark() {
         "the heading keeps its own 10 pt"
     );
 }
+
+/// Issues #783 x #785 / #747 — the first apply of a built-in style in a new
+/// document is a change (definition + paragraph); the second is none, and
+/// an apply that only resets the text's direct size is one again.
+#[test]
+fn applying_a_builtin_style_again_changes_nothing() {
+    let doc = DocumentTree::new().with_blocks(im::vector![Block::Paragraph(Paragraph {
+        text: "Title line".into(),
+        ..Paragraph::default()
+    })]);
+    let (a, b) = (
+        LogicalPos::new(BlockPath::top(0), 0),
+        LogicalPos::new(BlockPath::top(0), 10),
+    );
+    let h1 = || Some("Heading1".to_owned());
+    let styled = doc
+        .try_set_paragraph_style(a.clone(), b.clone(), h1())
+        .expect("the first apply changes the document");
+    assert!(
+        styled
+            .try_set_paragraph_style(a.clone(), b.clone(), h1())
+            .is_none()
+    );
+    let big = SpanStyle {
+        font_size: Some(40.0),
+        ..SpanStyle::default()
+    };
+    let resized = styled.apply_style(a.clone(), b.clone(), big);
+    assert!(resized.try_set_paragraph_style(a, b, h1()).is_some());
+}

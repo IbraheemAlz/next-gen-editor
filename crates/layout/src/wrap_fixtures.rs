@@ -167,6 +167,7 @@ fn pass(d: &Doc, fonts: &FontStack, plan: &WrapPlan) -> Vec<PageBox> {
                 height_px: OBJ_H,
                 kind: InlineObjectInfoKind::FloatingImage {
                     rel_id: "rId1".into(),
+                    framing: engine::ImageFraming::default(),
                     spec: *spec,
                     wrap: w.clone(),
                 },
@@ -483,6 +484,7 @@ fn empty_cutouts_are_the_unwrapped_composer_byte_for_byte() {
                 height: 800.0,
             },
             margins: crate::Margins::uniform(50.0),
+            scale: 1.0,
             blocks: vec![LayoutBlock::Paragraph(p)],
             header: None,
             footer: None,
@@ -623,6 +625,7 @@ fn one_page(p: ParagraphBox) -> PageBox {
             height: 800.0,
         },
         margins: crate::Margins::uniform(50.0),
+        scale: 1.0,
         blocks: vec![LayoutBlock::Paragraph(p)],
         header: None,
         footer: None,

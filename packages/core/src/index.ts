@@ -67,6 +67,10 @@ export {
 } from './caretReveal';
 export type { ScrollView, ViewBox } from './caretReveal';
 
+/* Issue #678 - a shortcut chord, or AltGr typing a character? */
+export { shortcutChord, typesAltGrCharacter } from './keyChord';
+export type { ChordKeyEvent, ShortcutChord } from './keyChord';
+
 /* Issue #737 - page 0's width at 100 % zoom, from the engine's page size. */
 export { pageWidthAt100Css } from './pageWidth';
 
@@ -93,6 +97,7 @@ export type {
     EngineClientLike,
     EngineClientSnapshots,
     RevisionSnapshot,
+    RevisionStory,
     CommentSnapshot,
     RecoveryReport,
     CheckpointStatus,
@@ -141,6 +146,14 @@ export type { RecoveryNotice, RecoveryNoticeKind, RecoveryNoticeOptions } from '
 /* Issue #485 - the writer's save report (`lastSaveNotes()`), worded. */
 export { describeSaveNote, saveNoteCount, saveNoteKind, saveNotices } from './saveNotes';
 
+/* Issue #616 - the pictures a paste left behind (`lastPasteNotes()`), worded. */
+export {
+    MAX_CLIPBOARD_MEDIA_BYTES,
+    describePictureNotPasted,
+    pasteNotices,
+    pictureNotPastedCount,
+} from './pasteNotes';
+
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {
     cacheHitRatio,
@@ -170,6 +183,8 @@ export type {
     ReadWarningKind,
     SaveNote,
     SaveNoteKind,
+    PictureNotPasted,
+    PictureSkipReason,
     ProtectionMode,
     PackageLimitsOverride,
     TextAttrsPatch,
@@ -202,6 +217,7 @@ export type {
     FieldKind,
     TocSwitches,
     ListKind,
+    ListNumbering,
     LogicalPos,
     LogicalRange,
     BlockPath,
@@ -223,6 +239,7 @@ export type {
     A11yTree,
     A11yPatch,
     A11yTextBox,
+    A11yListItem,
     A11yNote,
     A11yNoteKind,
     A11yNoteRef,
@@ -242,6 +259,8 @@ export type {
     RendererDowngrade,
     RendererDowngradeReason,
     CommentHighlight,
+    StyleGalleryEntry,
+    StylePreview,
 } from './types';
 
 /* Issue #312 - a zoom keeps the caret (or the viewport centre) where it is:

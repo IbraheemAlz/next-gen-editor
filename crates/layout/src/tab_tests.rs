@@ -576,10 +576,13 @@ fn list_markers_and_their_text_stay_put() {
         near(bare.word(word).1, 36.0, "the text at the indent");
         near(tabbed.word(word).1, 36.0, "with a tab behind it too");
         near(tabbed.word("X").1, 72.0, "the next stop");
-        let (x, _) = marker(&bare);
-        if matches!(dir, ShapingDirection::Ltr) {
-            near(x, 18.0, "the marker in its gutter");
-        }
+        /* Issue #778 — a right-to-left item is the mirror image. */
+        let (x, w) = marker(&bare);
+        let from_the_margin = match dir {
+            ShapingDirection::Ltr => x,
+            ShapingDirection::Rtl => 300.0 - (x + w),
+        };
+        near(from_the_margin, 18.0, "the marker in its gutter");
         /* A tab that opens the item starts at the indent as well: there is
         no hanging stop behind it to go back to. */
         near(lay(&fonts, "\tX", &k).word("X").1, 72.0, "a leading tab");

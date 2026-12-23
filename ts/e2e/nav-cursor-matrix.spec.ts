@@ -661,10 +661,11 @@ test('row 21 residue: PageDown / PageUp in a header walk the part from page to p
 
 /* --------------------------------------------------------------- row 33 */
 
-/** The body paragraphs' text, from the accessibility mirror. */
+/** The body paragraphs' text (list items without their markers, issue
+ *  #758), from the accessibility mirror. */
 async function paragraphs(page: Page): Promise<string[]> {
     await settle(page);
-    return page.locator('.a11y-mirror > p').allTextContents();
+    return page.locator('.a11y-mirror > p, .a11y-mirror > [role="list"] p').allTextContents();
 }
 
 test('row 33: Enter puts the caret at the start of the second half; Enter in an empty list item removes the list instead of splitting', async ({

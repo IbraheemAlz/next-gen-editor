@@ -154,6 +154,7 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             width_emu,
             height_emu,
             media_key,
+            framing,
         } => {
             1u8.hash(h);
             rel_id.hash(h);
@@ -161,6 +162,9 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             media_key.hash(h);
             width_emu.hash(h);
             height_emu.hash(h);
+            /* Issue #191 — a rotation moves the reserved box; the crop and
+            the flips ride the laid-out glyph to the painters. */
+            framing.hash(h);
         }
         engine::InlineKind::FootnoteRef {
             id,
@@ -282,7 +286,9 @@ pub(crate) fn paragraph_layout_key(
         keep_next: _,
         keep_lines: _,
         page_break_before: _,
-        // Border / shading rules are stamped onto the box after the lookup.
+        // Border / shading rules are stamped onto the box after the lookup;
+        // the room of a border (issue #648) is added there too, around text
+        // lines that do not depend on it.
         borders: _,
         border_spelling: _,
         tab_stops,

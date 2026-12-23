@@ -100,6 +100,19 @@ fn sniff_image_type(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Issue #616 - why [`check_image_data_uri`] did not decode an `<img src>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataUriRefusal {
+    /// Not a `data:` URI at all (a URL, a path, nothing).
+    NotDataUri,
+    /// A `data:` URI the paste does not take: a type outside
+    /// [`EMBEDDABLE_IMAGE_TYPES`], not base64, bytes that do not carry the
+    /// declared format's signature, or a payload that does not decode.
+    Unsupported,
+    /// A `data:` picture over [`MAX_CLIPBOARD_MEDIA_BYTES`].
+    TooLarge,
+}
+
 /// Decode a pasted / opened `<img src>` that is a base64 `data:` URI into a
 /// blob, through the untrusted-input rules (pasted markup is as untrusted
 /// as a command, #467): the declared type must be one of
@@ -109,30 +122,41 @@ fn sniff_image_type(data: &[u8]) -> Option<&'static str> {
 /// anything is decoded. `None` for anything else (a URL, a percent-encoded
 /// URI, an SVG, a truncated or oversize payload).
 pub fn decode_image_data_uri(src: &str) -> Option<ImageBlob> {
+    check_image_data_uri(src).ok()
+}
+
+/// [`decode_image_data_uri`], saying why a `src` was refused (issue #616:
+/// a paste that leaves a picture behind tells the user why).
+pub fn check_image_data_uri(src: &str) -> Result<ImageBlob, DataUriRefusal> {
     let src = src.trim();
-    let head = src.get(..5)?;
+    let head = src.get(..5).ok_or(DataUriRefusal::NotDataUri)?;
     if !head.eq_ignore_ascii_case("data:") {
-        return None;
+        return Err(DataUriRefusal::NotDataUri);
     }
-    let (meta, payload) = src[5..].split_once(',')?;
+    let (meta, payload) = src[5..]
+        .split_once(',')
+        .ok_or(DataUriRefusal::Unsupported)?;
     let mut params = meta.split(';').map(str::trim);
-    let declared = embeddable_image_type(params.next()?)?;
+    let declared = params
+        .next()
+        .and_then(embeddable_image_type)
+        .ok_or(DataUriRefusal::Unsupported)?;
     if !params.any(|p| p.eq_ignore_ascii_case("base64")) {
-        return None;
+        return Err(DataUriRefusal::Unsupported);
     }
     /* Bound the work before allocating: 4 base64 characters per 3 bytes,
     with room for line breaks a pretty-printer may have inserted. */
     if payload.len() > MAX_CLIPBOARD_MEDIA_BYTES.div_ceil(3) * 4 * 2 {
-        return None;
+        return Err(DataUriRefusal::TooLarge);
     }
-    let data = crate::base64::decode(payload)?;
-    if data.is_empty() || data.len() > MAX_CLIPBOARD_MEDIA_BYTES {
-        return None;
+    let data = crate::base64::decode(payload).ok_or(DataUriRefusal::Unsupported)?;
+    if data.len() > MAX_CLIPBOARD_MEDIA_BYTES {
+        return Err(DataUriRefusal::TooLarge);
     }
-    if sniff_image_type(&data) != Some(declared) {
-        return None;
+    if data.is_empty() || sniff_image_type(&data) != Some(declared) {
+        return Err(DataUriRefusal::Unsupported);
     }
-    Some(ImageBlob {
+    Ok(ImageBlob {
         content_type: declared.to_string(),
         data,
     })
@@ -200,6 +224,68 @@ mod tests {
             "A".repeat(MAX_CLIPBOARD_MEDIA_BYTES * 3)
         );
         assert!(decode_image_data_uri(&huge).is_none());
+    }
+
+    /// Issue #616 - a refused `data:` picture says why: too large, or a
+    /// format / payload the paste does not take; anything else is not a
+    /// `data:` URI at all.
+    #[test]
+    fn a_refused_data_uri_says_why() {
+        let why = |src: &str| check_image_data_uri(src).err();
+        assert_eq!(why(&uri("image/png", PNG)), None);
+        for src in [
+            "",
+            "https://example.com/a.png",
+            "cid:rId7",
+            "file:///C:/a.png",
+        ] {
+            assert_eq!(why(src), Some(DataUriRefusal::NotDataUri), "{src:?}");
+        }
+        for src in [
+            uri("image/svg+xml", b"<svg/>"),
+            uri("image/x-emf", b"\x01\0\0\0"),
+            format!("data:image/png,{}", crate::base64::encode(PNG)),
+            uri("image/png", b""),
+            uri("image/gif", PNG),
+            "data:image/png;base64,iVBOR*w0KGgo=".to_string(),
+        ] {
+            assert_eq!(why(&src), Some(DataUriRefusal::Unsupported), "{src:?}");
+        }
+        let mut big = PNG.to_vec();
+        big.resize(MAX_CLIPBOARD_MEDIA_BYTES + 1, 0);
+        assert_eq!(why(&uri("image/png", &big)), Some(DataUriRefusal::TooLarge));
+        let huge = format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_CLIPBOARD_MEDIA_BYTES * 3)
+        );
+        assert_eq!(why(&huge), Some(DataUriRefusal::TooLarge));
+    }
+
+    /// Issue #613 - the shell refuses a clipboard picture over the same
+    /// budget before sending it (`@nge/core` `pasteNotes.ts`): the two
+    /// numbers are one.
+    #[test]
+    fn clipboard_budget_matches_the_shell() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/core/src/pasteNotes.ts"
+        );
+        let ts = std::fs::read_to_string(path).expect("pasteNotes.ts");
+        let line = ts
+            .lines()
+            .find(|l| l.contains("export const MAX_CLIPBOARD_MEDIA_BYTES ="))
+            .expect("the shell's constant");
+        let expr = line
+            .split('=')
+            .nth(1)
+            .expect("a value")
+            .trim()
+            .trim_end_matches(';');
+        let value: usize = expr
+            .split('*')
+            .map(|n| n.trim().parse::<usize>().expect("a number"))
+            .product();
+        assert_eq!(value, MAX_CLIPBOARD_MEDIA_BYTES, "{line}");
     }
 
     #[test]

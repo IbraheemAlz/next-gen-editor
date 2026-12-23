@@ -17,24 +17,28 @@
 //! ride `InlineObject::source_xml`. The `.docx` writer runs the SAME scan
 //! on those bytes at save time and re-emits them verbatim while the model
 //! still agrees with them (a *verified* passthrough — the object was not
-//! resized, moved or re-wrapped); otherwise it regenerates a picture from
-//! the typed fields as before. An object with no picture (`rel_id` empty)
-//! has no regeneration path and is always written from its bytes, so the
-//! text box / shape / OLE object survives every edit around it. This is
-//! the ground issue #83 (text-box stories) builds on: the emitter is
-//! general — whatever the model does not fully represent stays in the
-//! preserved subtree.
+//! resized, moved or re-wrapped). Issue #191 — a resized or dragged picture's
+//! bytes are patched ([`super::drawing_patch`]); any other change, such as a
+//! new wrap mode, regenerates the picture from the typed fields. An object
+//! with no picture (`rel_id` empty) has no regeneration path and is always
+//! written from its bytes, so the text box / shape / OLE object survives every
+//! edit around it. This is the ground issue #83 (text-box stories) builds on:
+//! the emitter is general — whatever the model does not fully represent stays
+//! in the preserved subtree.
 
-use engine::FloatAnchor;
+use engine::{FloatAnchor, ImageCrop, ImageFraming};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
 use super::ct_rpr::attr_val;
 use super::grab_bag::slice_fragment;
-use super::measure::{EMU_COORD, EMU_EXTENT, attr_emu, css_length_emu};
+use super::measure::{
+    EMU_COORD, EMU_EXTENT, attr_angle, attr_crop_edge, attr_emu, attr_vml_crop_edge,
+    css_length_emu, vml_angle,
+};
 use super::wp_anchor::{
     AnchorAxis, AnchorOffsetKind, anchor_from_start_tag, apply_wrap_fragment, h_relative_from,
-    is_wrap_element, parse_offset, v_relative_from, wrap_kind_of,
+    is_wrap_element, on_off, parse_offset, v_relative_from, wrap_kind_of,
 };
 
 /// EMU per point (ECMA-376 §20.1.2.1: 914 400 EMU per inch, 72 pt per
@@ -60,6 +64,15 @@ pub struct DrawingScan {
     /// `true` when the fragment holds a DrawingML `<w:drawing>` (possibly
     /// inside an `<mc:Choice>`); `false` for VML-only markup.
     pub drawing_ml: bool,
+    /// Issue #191 — the picture's crop (`<a:srcRect>`), rotation and flips
+    /// (its `<a:xfrm>`), or their VML twins. The default for an object with
+    /// no picture and for one inside a group (whose extent is the GROUP's:
+    /// the picture's own frame is not modelled).
+    pub framing: ImageFraming,
+    /// Issue #191 — `<wp:extent>` spells the turned frame's BOUNDING box, not
+    /// the frame ([`settle_rotated_extent`]); [`Self::cx`] / [`Self::cy`] are
+    /// the frame's.
+    pub extent_is_bounds: bool,
 }
 
 impl DrawingScan {
@@ -113,6 +126,7 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
     /* VML sizing applies only when no DrawingML object was found. */
     let mut vml_seen = false;
     let mut vml_absolute = false;
+    let mut pic = PicFrame::default();
 
     while let Ok(ev) = reader.read_event_into(&mut buf) {
         let pos = reader.buffer_position() as usize;
@@ -192,12 +206,14 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
                     b"a:blip" if in_drawing && out.rel_id.is_none() => {
                         out.rel_id = attr_val(&e, b"r:embed");
                     }
+                    n if in_drawing && pic.reads(n) => pic.start(&e, &mut out),
                     n if !in_drawing && !drawing_done && is_vml_shape(n) && !vml_seen => {
                         vml_seen = true;
+                        pic.grouped = n == b"v:group";
                         apply_vml_style(&e, &mut out, &mut vml_absolute);
                     }
                     b"v:imagedata" if !in_drawing && !drawing_done && out.rel_id.is_none() => {
-                        out.rel_id = attr_val(&e, b"r:id");
+                        apply_vml_imagedata(&e, &mut out);
                     }
                     _ => {}
                 }
@@ -210,6 +226,7 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
                     b"a:blip" if in_drawing && out.rel_id.is_none() => {
                         out.rel_id = attr_val(&e, b"r:embed");
                     }
+                    n if in_drawing && pic.reads(n) => pic.empty(&e, &mut out),
                     b"wp:simplePos" if in_anchor => {
                         /* Issue #407 — `ST_Coordinate` through the EMU
                         reader (unusable → 0, reported; clamped ±22 in). */
@@ -237,7 +254,7 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
                         apply_vml_style(&e, &mut out, &mut vml_absolute);
                     }
                     b"v:imagedata" if !in_drawing && !drawing_done && out.rel_id.is_none() => {
-                        out.rel_id = attr_val(&e, b"r:id");
+                        apply_vml_imagedata(&e, &mut out);
                     }
                     _ => {}
                 }
@@ -272,6 +289,7 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
                         in_drawing = false;
                         drawing_done = true;
                     }
+                    n if in_drawing => pic.end(n),
                     _ => {}
                 }
             }
@@ -288,7 +306,131 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
         out.cx = Some(0);
         out.cy = Some(0);
     }
+    if out.rel_id.is_none() || pic.grouped {
+        out.framing = ImageFraming::default();
+    }
+    settle_rotated_extent(&mut out, pic.ext);
     out
+}
+
+/// Issue #191 — the walk's place inside the drawing's own `<pic:pic>`: its
+/// crop is the `<a:srcRect>` of its `<pic:blipFill>`, its rotation and flips
+/// the attributes of its `<a:xfrm>`, its frame that transform's `<a:ext>`
+/// (the name `<a:ext>` is also an `<a:extLst>` entry's, so only inside the
+/// transform).
+#[derive(Default)]
+struct PicFrame {
+    /// A group, canvas or shape was opened: the pictures inside are framed
+    /// by it, not by the drawing's extent.
+    grouped: bool,
+    in_pic: bool,
+    /// The first picture is the object ([`DrawingScan::rel_id`]'s rule).
+    done: bool,
+    in_xfrm: bool,
+    crop_read: bool,
+    xfrm_read: bool,
+    ext: Option<(i64, i64)>,
+}
+
+impl PicFrame {
+    /// The elements [`Self::start`] / [`Self::empty`] take.
+    fn reads(&self, qname: &[u8]) -> bool {
+        match qname {
+            b"wpg:wgp" | b"wpg:grpSp" | b"wpc:wpc" | b"wps:wsp" | b"lc:lockedCanvas"
+            | b"pic:pic" => true,
+            b"a:srcRect" => self.in_pic && !self.crop_read,
+            b"a:xfrm" => self.in_pic && !self.xfrm_read,
+            b"a:ext" => self.in_xfrm && self.ext.is_none(),
+            _ => false,
+        }
+    }
+
+    fn start(&mut self, e: &BytesStart, out: &mut DrawingScan) {
+        match e.name().as_ref() {
+            b"pic:pic" => self.in_pic = !self.grouped && !self.done,
+            b"a:xfrm" => {
+                self.in_xfrm = true;
+                self.read(e, out);
+            }
+            b"a:srcRect" | b"a:ext" => self.read(e, out),
+            _ => self.grouped = true,
+        }
+    }
+
+    /// A self-closing element: read, but nothing opens.
+    fn empty(&mut self, e: &BytesStart, out: &mut DrawingScan) {
+        if matches!(e.name().as_ref(), b"a:srcRect" | b"a:xfrm" | b"a:ext") {
+            self.read(e, out);
+        }
+    }
+
+    fn end(&mut self, qname: &[u8]) {
+        match qname {
+            b"pic:pic" => {
+                self.done |= self.in_pic;
+                self.in_pic = false;
+            }
+            b"a:xfrm" => self.in_xfrm = false,
+            _ => {}
+        }
+    }
+
+    fn read(&mut self, e: &BytesStart, out: &mut DrawingScan) {
+        match e.name().as_ref() {
+            b"a:srcRect" => {
+                self.crop_read = true;
+                out.framing.crop = ImageCrop {
+                    left: attr_crop_edge(e, b"l"),
+                    top: attr_crop_edge(e, b"t"),
+                    right: attr_crop_edge(e, b"r"),
+                    bottom: attr_crop_edge(e, b"b"),
+                };
+            }
+            b"a:xfrm" => {
+                self.xfrm_read = true;
+                out.framing.rotation = attr_angle(e, b"rot");
+                out.framing.flip_h = on_off(attr_val(e, b"flipH"));
+                out.framing.flip_v = on_off(attr_val(e, b"flipV"));
+            }
+            /* Only a rotated frame has a second opinion to settle. */
+            b"a:ext" if out.framing.rotation != 0 => {
+                self.ext = attr_emu(e, b"cx", EMU_EXTENT).zip(attr_emu(e, b"cy", EMU_EXTENT));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Issue #191 — which size a rotated picture's frame has. `<wp:extent>` is
+/// "the size of the actual DrawingML object" (20.4.2.7), and Word writes the
+/// UNROTATED frame there: the numbers of the picture's own `<a:ext>`. A
+/// producer that spells the turned frame's bounding box instead is
+/// recognised by `<a:ext>` (by definition the frame before its rotation)
+/// turning into exactly that box, within 1 %: then `<a:ext>` is the size.
+fn settle_rotated_extent(out: &mut DrawingScan, ext: Option<(i64, i64)>) {
+    let (Some(cx), Some(cy), Some((w, h))) = (out.cx, out.cy, ext) else {
+        return;
+    };
+    if out.framing.rotation == 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    let near = |a: i64, b: i64| (a - b).abs() <= b.abs() / 100;
+    let (bw, bh) = out.framing.bounds_emu(w, h);
+    if near(cx, bw) && near(cy, bh) && !(near(cx, w) && near(cy, h)) {
+        (out.cx, out.cy) = (Some(w), Some(h));
+        out.extent_is_bounds = true;
+    }
+}
+
+/// Issue #191 — the VML picture `<v:imagedata>`: its relationship and crop.
+fn apply_vml_imagedata(e: &BytesStart, out: &mut DrawingScan) {
+    out.rel_id = attr_val(e, b"r:id");
+    out.framing.crop = ImageCrop {
+        left: attr_vml_crop_edge(e, b"cropleft"),
+        top: attr_vml_crop_edge(e, b"croptop"),
+        right: attr_vml_crop_edge(e, b"cropright"),
+        bottom: attr_vml_crop_edge(e, b"cropbottom"),
+    };
 }
 
 fn apply_extent(e: &BytesStart, out: &mut DrawingScan) {
@@ -315,7 +457,9 @@ fn is_vml_shape(qname: &[u8]) -> bool {
 /// `style` attribute (`"width:468pt;height:1.5pt"`). Units: pt, in, cm,
 /// mm, px, emu; a bare number is points. Issue #407 — a non-finite or
 /// negative size is unusable and an out-of-range one clamped, both
-/// reported (`v:shape/@style width`).
+/// reported (`v:shape/@style width`). Issue #191 — and `rotation:` /
+/// `flip:` (`x`, `y`, `xy`), which mirror and turn the shape like
+/// DrawingML's `<a:xfrm>`.
 fn apply_vml_style(e: &BytesStart, out: &mut DrawingScan, absolute: &mut bool) {
     let Some(style) = attr_val(e, b"style") else {
         return;
@@ -341,6 +485,19 @@ fn apply_vml_style(e: &BytesStart, out: &mut DrawingScan, absolute: &mut bool) {
                 }
             }
             "position" if value.eq_ignore_ascii_case("absolute") => *absolute = true,
+            "rotation" => {
+                out.framing.rotation = vml_angle(value, || {
+                    format!(
+                        "{}/@style rotation",
+                        String::from_utf8_lossy(e.name().as_ref())
+                    )
+                });
+            }
+            "flip" => {
+                let axes = value.to_ascii_lowercase();
+                out.framing.flip_h = axes.contains('x');
+                out.framing.flip_v = axes.contains('y');
+            }
             _ => {}
         }
     }
@@ -555,6 +712,190 @@ mod tests {
                 "v:shape/@style height = \"1e30pt\" → 20116800 EMU"
             ]
         );
+    }
+
+    /// A picture whose `<pic:blipFill>` ends with `src_rect` and whose
+    /// transform is `xfrm`, in an inline drawing `extent` big.
+    fn framed(extent: (i64, i64), src_rect: &str, xfrm: &str) -> String {
+        format!(
+            concat!(
+                r#"<w:drawing><wp:inline><wp:extent cx="{}" cy="{}"/><wp:docPr id="1" name="P"/>"#,
+                r#"<a:graphic><a:graphicData uri="u"><pic:pic><pic:blipFill><a:blip r:embed="rId5">"#,
+                r#"<a:extLst><a:ext uri="x"/></a:extLst></a:blip>{}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
+                r#"<pic:spPr>{}</pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+            ),
+            extent.0, extent.1, src_rect, xfrm
+        )
+    }
+
+    fn xfrm(attrs: &str, cx: i64, cy: i64) -> String {
+        format!(r#"<a:xfrm{attrs}><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>"#)
+    }
+
+    /// Issue #191 — crop (`ST_Percentage`: thousandths, or a Strict `%`),
+    /// rotation and flips.
+    #[test]
+    fn a_picture_scans_its_crop_rotation_and_flips() {
+        let s = scan_drawing(
+            framed(
+                (200, 100),
+                r#"<a:srcRect l="25000" t="-10000" b="12.5%"/>"#,
+                &xfrm(r#" rot="-5400000" flipV="1""#, 200, 100),
+            )
+            .as_bytes(),
+        );
+        assert_eq!(
+            s.framing,
+            ImageFraming {
+                crop: ImageCrop {
+                    left: 25_000,
+                    top: -10_000,
+                    right: 0,
+                    bottom: 12_500,
+                },
+                rotation: 16_200_000,
+                flip_h: false,
+                flip_v: true,
+            }
+        );
+        assert_eq!((s.cx, s.cy), (Some(200), Some(100)));
+        assert!(!s.extent_is_bounds);
+        /* Word's own spelling of "no crop", and a self-closing transform. */
+        let s = scan_drawing(framed((200, 100), "<a:srcRect/>", "<a:xfrm/>").as_bytes());
+        assert!(s.framing.is_identity());
+        /* An `<a:extLst>` entry is no extent and the picture's own `<a:ext>`
+        never overrides the drawing's while nothing is turned. */
+        let s = scan_drawing(framed((200, 100), "", &xfrm("", 7, 7)).as_bytes());
+        assert_eq!((s.cx, s.cy), (Some(200), Some(100)));
+    }
+
+    /// Issue #191 — a picture inside a group (or canvas) is framed by the
+    /// group: neither its crop nor its rotation is the object's.
+    #[test]
+    fn a_picture_in_a_group_has_no_framing_of_its_own() {
+        let xml = framed(
+            (200, 100),
+            r#"<a:srcRect l="25000"/>"#,
+            &xfrm(r#" rot="5400000""#, 20, 10),
+        )
+        .replace("<pic:pic>", "<wpg:wgp><pic:pic>")
+        .replace("</pic:pic>", "</pic:pic></wpg:wgp>");
+        let s = scan_drawing(xml.as_bytes());
+        assert_eq!(s.rel_id.as_deref(), Some("rId5"));
+        assert!(s.framing.is_identity());
+        assert_eq!((s.cx, s.cy), (Some(200), Some(100)));
+    }
+
+    /// Issue #191 — the frame of a rotated picture: `<wp:extent>`, unless it
+    /// spells the bounding box of the turned `<a:ext>`.
+    #[test]
+    fn a_rotated_pictures_frame_is_unrotated() {
+        let quarter = r#" rot="5400000""#;
+        let scan = |extent, ext: (i64, i64)| {
+            let s = scan_drawing(framed(extent, "", &xfrm(quarter, ext.0, ext.1)).as_bytes());
+            (s.cx, s.cy, s.extent_is_bounds)
+        };
+        let word = scan((200_000, 100_000), (200_000, 100_000));
+        assert_eq!(word, (Some(200_000), Some(100_000), false));
+        let boxed = scan((100_000, 200_000), (200_000, 100_000));
+        assert_eq!(boxed, (Some(200_000), Some(100_000), true));
+        /* Neither: the drawing's extent stands. */
+        let odd = scan((150_000, 150_000), (200_000, 100_000));
+        assert_eq!(odd, (Some(150_000), Some(150_000), false));
+        /* A square turned a quarter is its own bounding box. */
+        let square = scan((100_500, 100_000), (100_000, 100_000));
+        assert_eq!(square, (Some(100_500), Some(100_000), false));
+    }
+
+    /// Issue #191 — VML's spellings: crop fractions (`f` = 65 536ths),
+    /// `rotation` in degrees or `fd` (65 536ths of one), `flip`.
+    #[test]
+    fn a_vml_picture_scans_its_crop_rotation_and_flips() {
+        let pict = |style: &str, crop: &str| {
+            scan_drawing(
+                format!(
+                    r#"<w:pict><v:shape style="width:72pt;height:36pt;{style}"><v:imagedata r:id="rId8" {crop}/></v:shape></w:pict>"#
+                )
+                .as_bytes(),
+            )
+            .framing
+        };
+        assert_eq!(
+            pict(
+                "rotation:90;flip:x",
+                r#"cropleft="16384f" croptop="-.1" cropright=".25""#
+            ),
+            ImageFraming {
+                crop: ImageCrop {
+                    left: 25_000,
+                    top: -10_000,
+                    right: 25_000,
+                    bottom: 0,
+                },
+                rotation: 5_400_000,
+                flip_h: true,
+                flip_v: false,
+            }
+        );
+        let f = pict("rotation:-5898240fd;flip:x y", "");
+        assert_eq!(f.rotation, 16_200_000);
+        assert!(f.flip_h && f.flip_v && f.crop.is_none());
+        /* A shape without a picture has nothing to turn. */
+        let shape = scan_drawing(
+            br#"<w:pict><v:rect style="width:72pt;height:36pt;rotation:45"/></w:pict>"#,
+        );
+        assert!(shape.framing.is_identity());
+    }
+
+    /// Issue #191 — hostile crops and angles: garbage is no crop / rotation,
+    /// an absurd crop is held to its bound, each reported; a whole number of
+    /// extra turns is a legal angle.
+    #[test]
+    fn hostile_crops_and_angles_are_held_and_reported() {
+        let xml = framed(
+            (200, 100),
+            r#"<a:srcRect l="NaN" t="1e30" r="-99999999999" b="oops"/>"#,
+            &xfrm(r#" rot="1e30" flipH="maybe""#, 200, 100),
+        );
+        let mut warnings = Vec::new();
+        let s =
+            crate::error::collect_read_warnings(&mut warnings, |_| scan_drawing(xml.as_bytes()));
+        assert_eq!(
+            s.framing,
+            ImageFraming {
+                crop: ImageCrop {
+                    left: 0,
+                    top: engine::MAX_CROP,
+                    right: engine::MIN_CROP,
+                    bottom: 0,
+                },
+                ..Default::default()
+            }
+        );
+        assert_eq!(s.framing.beyond_bound(), None);
+        let details: Vec<String> = warnings.iter().map(|w| w.detail()).collect();
+        assert_eq!(
+            details,
+            [
+                "a:srcRect/@l = \"NaN\"",
+                "a:srcRect/@t = \"1e30\" → 100 %",
+                "a:srcRect/@r = \"-99999999999\" → -10000 %",
+                "a:srcRect/@b = \"oops\"",
+                "a:xfrm/@rot = \"1e30\"",
+            ]
+        );
+        let turns = framed((200, 100), "", &xfrm(r#" rot="64860000""#, 200, 100));
+        let mut warnings = Vec::new();
+        let s =
+            crate::error::collect_read_warnings(&mut warnings, |_| scan_drawing(turns.as_bytes()));
+        assert_eq!(s.framing.rotation, 60_000, "3 x 360 + 1 degrees");
+        assert!(warnings.is_empty());
+        let pict = r#"<w:pict><v:shape style="width:72pt;height:36pt;rotation:inf"><v:imagedata r:id="rId8" cropleft="NaN" croptop="9f9"/></v:shape></w:pict>"#;
+        let mut warnings = Vec::new();
+        let s =
+            crate::error::collect_read_warnings(&mut warnings, |_| scan_drawing(pict.as_bytes()));
+        assert!(s.framing.is_identity());
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
     }
 
     #[test]

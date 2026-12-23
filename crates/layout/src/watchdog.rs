@@ -608,6 +608,15 @@ fn block_geometry_eq(a: &LayoutBlock, b: &LayoutBlock) -> bool {
     }
 }
 
+/// Issue #191 — a picture's crop, rotation and flips join ONLY when it has
+/// any, so every earlier pinned value is unchanged.
+fn hash_framing(h: &mut impl Hasher, framing: &engine::ImageFraming) {
+    if !framing.is_identity() {
+        0x191_u16.hash(h);
+        framing.hash(h);
+    }
+}
+
 /// Issue #83 — a text box pins its laid-out story. Issue #165 — nested
 /// boxes join ONLY when present (a leading tag, then each nested box's
 /// geometry and frame, recursively), so every pre-#165 value holds.
@@ -628,6 +637,7 @@ fn hash_text_box_frame(h: &mut std::collections::hash_map::DefaultHasher, tb: &T
             f.at.hash(h);
             f.z_order.hash(h);
             f.behind_doc.hash(h);
+            hash_framing(h, &f.framing);
             if let Some(inner) = f.text_box.as_deref() {
                 hash_text_box_frame(h, inner);
             }
@@ -696,6 +706,7 @@ pub fn geometry_fingerprint(pages: &[PageBox]) -> u64 {
                 f.at.hash(&mut h);
                 f.z_order.hash(&mut h);
                 f.behind_doc.hash(&mut h);
+                hash_framing(&mut h, &f.framing);
                 /* Issue #83 — a text box pins its laid-out story; a
                 picture hashes nothing more, so pre-#83 values hold. */
                 if let Some(tb) = f.text_box.as_deref() {
@@ -838,6 +849,12 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox) {
                 g.id.hash(h);
                 g.cluster.hash(h);
                 hash_f32(h, g.x_advance);
+                /* Issue #191 — only a framed picture adds anything. */
+                if let Some(p) = g.inline_picture.as_deref() {
+                    hash_f32(h, p.size.width);
+                    hash_f32(h, p.size.height);
+                    hash_framing(h, &p.framing);
+                }
                 hash_f32(h, g.x_offset);
                 hash_f32(h, g.y_offset);
             }
@@ -1055,6 +1072,7 @@ mod tests {
                 height: 800.0,
             },
             margins: Margins::uniform(50.0),
+            scale: 1.0,
             blocks,
             header: None,
             footer: None,

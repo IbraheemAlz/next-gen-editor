@@ -1,6 +1,7 @@
 import { test, expect, type Page, type Worker as PwWorker } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { appendStoredEntry, pseudoRandomBytes } from './zip-append';
+import { boot, settle } from './helpers/editor';
 
 /* D2.7 exit gate: crash recovery. Force a worker trap, then verify the UI
    shell handles the crash callback — swaps in a fresh <canvas>, respawns the
@@ -1217,4 +1218,162 @@ test('a refused logged command is skipped by the replay, counted, and the banner
     const banner = page.locator('.nge-recovery-banner[data-kinds~="commands-refused"]');
     await expect(banner).toBeVisible();
     await expect(banner).toContainText('1 logged edit outside Word’s limits was skipped');
+});
+
+/* Issue #708 — crash recovery replays the event log with NO layout (no
+ * layout config, no font loaded yet). A click, a double-click and the arrow
+ * keys resolve against the LAID-OUT page, so the journal records what they
+ * resolved to (`RESTORE_SELECTION`, `bridge::JournalForm::Resolved`), never
+ * the pixel point or the key: the text typed after them replays where it
+ * landed live. Real input throughout — mouse clicks on the page canvas
+ * (`pointer.ts` -> `PLACE_CARET_AT_POINT` / `SELECT_UNITS_IN_PAGE`), keys and
+ * typing through the hidden textarea; `__dispatch` only opens the fixture
+ * and measures caret rectangles (setup) and reads the text back. The trap is
+ * a REAL wasm trap (`armTrap`) armed right behind the edits, so no snapshot
+ * covers them: the journal rows of the gestures are replayed (checked in the
+ * log). Before the fix the replayed click answered `NotReady`, the caret
+ * stayed at the document start, and `X` / `Z` / `!` were re-typed there. */
+test('a click, a double-click, arrow keys and typing survive a real trap exactly (#708)', async ({
+    page,
+}) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await boot(page);
+    await page.locator('.editor-page[data-page-index="0"] canvas').first().scrollIntoViewIfNeeded();
+    type Rect = { x: number; y: number; w: number; h: number };
+    /* Setup: open the fixture, measure two caret rectangles (page-0 local
+       device px), park the caret at the document start. */
+    const setup = await page.evaluate(async () => {
+        const d = (window as any).__dispatch as (cmd: unknown) => Promise<any>;
+        const opened = await d({
+            type: 'OPEN_DOCUMENT',
+            bytes: new TextEncoder().encode('AAAA BBBB\nCCCC DDDD\nEEEE'),
+            format: 'plain_text',
+            name: 'replay-708.txt',
+        });
+        const top = (idx: number) => ({ steps: [{ kind: 'BLOCK', idx }] });
+        const rectAt = async (block: number, offset: number): Promise<Rect> => {
+            const at = { path: top(block), offset };
+            const evt = await d({ type: 'SET_SELECTION', range: { start: at, end: at }, caret: at });
+            return evt.caret as Rect;
+        };
+        const beforeB = await rectAt(0, 5);
+        const inC = await rectAt(1, 2);
+        const home = { path: top(0), offset: 0 };
+        await d({ type: 'SET_SELECTION', range: { start: home, end: home }, caret: home });
+        return { opened: opened.type as string, beforeB, inC };
+    });
+    expect(setup.opened).toBe('DOCUMENT_LOADED');
+
+    /* The document's snapshot lands on the idle timer (1.5 s): wait it out,
+       so the gestures below are replayed from the journal. */
+    await page.waitForTimeout(2500);
+
+    const box = await page.locator('.editor-page[data-page-index="0"] canvas').first().boundingBox();
+    if (!box) throw new Error('page 0 canvas has no box');
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const toPage = (r: Rect) => ({ x: box.x + r.x / dpr, y: box.y + (r.y + r.h / 2) / dpr });
+
+    /* The edits under test — real input, back to back. */
+    const b = toPage(setup.beforeB);
+    await page.mouse.click(b.x, b.y);
+    await page.keyboard.type('X');
+    const c = toPage(setup.inC);
+    await page.mouse.dblclick(c.x, c.y);
+    await page.keyboard.type('Z');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await settle(page);
+
+    const result = await page.evaluate(async () => {
+        const w = window as any;
+        const d = w.__dispatch as (cmd: unknown) => Promise<any>;
+        const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        const text = async (): Promise<string> => {
+            await d({ type: 'SELECT_ALL' });
+            const p = await d({ type: 'GET_SELECTION_AS_CLIPBOARD' });
+            return p.type === 'CLIPBOARD_PAYLOAD' ? (p.plain as string) : `<${p.type}>`;
+        };
+        /* The journal as the worker wrote it (rows land off the critical
+           path: wait for the last edit's row). */
+        const readLog = (): Promise<{ rows: { seq: number; type: string; text?: string }[]; snaps: number[] }> =>
+            new Promise((resolve, reject) => {
+                const open = indexedDB.open('engine-log');
+                open.onsuccess = () => {
+                    const db = open.result;
+                    const tx = db.transaction(['commands', 'snapshots'], 'readonly');
+                    const cmds = tx.objectStore('commands').getAll();
+                    const snaps = tx.objectStore('snapshots').getAllKeys();
+                    tx.oncomplete = () => {
+                        db.close();
+                        resolve({
+                            rows: (cmds.result as any[]).map((r) => ({
+                                seq: r.seq,
+                                type: r.cmd.type,
+                                text: r.cmd.text,
+                            })),
+                            snaps: snaps.result as number[],
+                        });
+                    };
+                    tx.onerror = () => reject(tx.error);
+                };
+                open.onerror = () => reject(open.error);
+            });
+        let log = await readLog();
+        for (let i = 0; i < 100 && !log.rows.some((r) => r.text === '!'); i++) {
+            await sleep(20);
+            log = await readLog();
+        }
+        /* The live document (the read-back's SELECT_ALL is logged and
+           replays as sent; the caret is not compared). */
+        const live = await text();
+        const lastSnapshot = log.snaps.reduce((m, s) => Math.max(m, s), 0);
+        const clickRow = log.rows.find((r) => r.seq > lastSnapshot && r.type === 'RESTORE_SELECTION');
+        const replayed = log.rows.filter((r) => r.seq > lastSnapshot).map((r) => r.type);
+        const raw = log.rows
+            .filter((r) => r.seq > lastSnapshot)
+            .filter((r) =>
+                [
+                    'PLACE_CARET_AT_POINT',
+                    'EXTEND_SELECTION_TO_POINT',
+                    'SELECT_WORD_AT',
+                    'SELECT_UNITS_IN_PAGE',
+                    'MOVE_CARET',
+                ].includes(r.type),
+            )
+            .map((r) => r.type);
+
+        await w.__engineClient.armTrap(1);
+        await d({ type: 'PING' }).catch(() => undefined);
+        for (let i = 0; i < 600 && w.__recovered !== true; i++) await sleep(50);
+        if (w.__recovered !== true) return { failed: 'recovery did not complete' };
+        return {
+            live,
+            replayed,
+            raw,
+            clickReplayed: clickRow !== undefined,
+            info: w.__engineClient.lastRecovery,
+            recovered: await text(),
+        };
+    });
+    expect((result as any).failed, 'in-page failure').toBeUndefined();
+    const r = result as any;
+    console.log(`[#708] replayed tail: ${r.replayed.join(' ')}`);
+    /* The live session did what the gestures say. */
+    expect(r.live).toContain('AAAA XBBBB');
+    expect(r.live).not.toContain('CCCC');
+    expect(r.live).toContain('EEEE!');
+    /* The gestures are in the replayed tail, journalled resolved. */
+    expect(r.clickReplayed, 'the click row is after the last snapshot').toBe(true);
+    expect(r.raw, 'no gesture is journalled as a pixel point / key').toEqual([]);
+    expect(r.info.restored).toBe(true);
+    expect(r.info.layoutDependentCommands).toBe(0);
+    expect(r.info.refusedCommands).toBe(0);
+    /* Every journalled gesture and edit took effect on replay (the read-back
+       and the trap's PING come on top). */
+    expect(r.info.appliedCommands).toBeGreaterThanOrEqual(r.replayed.length);
+    /* The recovered document is the live one, and the banner stays silent. */
+    expect(r.recovered).toBe(r.live);
+    await expect(page.locator('.nge-recovery-banner')).toHaveCount(0);
 });

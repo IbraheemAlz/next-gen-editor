@@ -56,6 +56,7 @@ fn inline_image_becomes_an_object_run_with_its_media_key_and_alt() {
             width_emu: 914_400,
             height_emu: 914_400,
             media_key: Some("word/media/image7.png".to_string()),
+            framing: Default::default(),
         },
     );
     let mut d = doc.blocks[0].clone();
@@ -102,6 +103,7 @@ fn inline_image_without_media_key_or_label_falls_back_cleanly() {
             width_emu: 100,
             height_emu: 100,
             media_key: None,
+            framing: Default::default(),
         },
     );
     let engine = crate::tests::test_engine_with_doc(doc);

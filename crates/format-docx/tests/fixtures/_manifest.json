@@ -208,6 +208,23 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "framed_pictures.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 5,
+        "paragraph_texts": [
+          "Whole ￼ as it is",
+          "Cropped ￼ to its middle",
+          "Turned ￼ on its side",
+          "Padded ￼ all around",
+          "￼Text flows around the mirrored picture at the right margin, which is tilted by thirty degrees: the lines beside it end where the corners of the tilted frame begin, and the lines above and below it run across the whole column. The picture covers more of the page than its own two inches by one, because a tilted frame needs a larger box than an upright one, and the text keeps clear of all of it."
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "grab_bag_exotic.docx": {
       "generator": "handcrafted",
       "phase_introduced": 9,
@@ -320,6 +337,32 @@
           "Styled bullet",
           "Plain body text",
           "Boxed paragraph"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "lists_and_headings.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 14,
+        "paragraph_texts": [
+          "Safety rules (draft)",
+          "Before you start:",
+          "Switch off the power",
+          "At the main switch",
+          "At the machine",
+          "Wait ten minutes",
+          "The display goes dark.",
+          "Open the cover",
+          "Close the cover",
+          "مفتاح ربط",
+          "Maintenance",
+          "See the box￼",
+          "See the note￼",
+          "Last item"
         ]
       },
       "roundtrip": {

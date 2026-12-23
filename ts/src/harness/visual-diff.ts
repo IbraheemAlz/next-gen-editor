@@ -42,6 +42,7 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'line-numbers' ||
         testCase === 'cell-paragraph-decor' ||
         testCase === 'border-styles' ||
+        testCase === 'picture-framing' ||
         testCase === 'drop-cap'
     ) {
         return { w: 595, h: 842 };

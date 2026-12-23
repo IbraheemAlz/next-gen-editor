@@ -99,6 +99,9 @@ function recoveryLosses(r: RecoveryReport): string[] {
     if (r.refusedCommands !== undefined && r.refusedCommands > 0) {
         losses.push(`edits refused (${r.refusedCommands})`);
     }
+    if (r.layoutDependentCommands !== undefined && r.layoutDependentCommands > 0) {
+        losses.push(`layout-dependent replays (${r.layoutDependentCommands})`);
+    }
     if (r.boundsRepaired !== undefined && r.boundsRepaired > 0) {
         losses.push(`values clamped (${r.boundsRepaired})`);
     }
@@ -224,6 +227,13 @@ export const DevHud: Component<DevHudProps> = (props) => {
                                 <dt>Fallbacks</dt>
                                 <dd class="nge-hud__recovery-fallbacks">
                                     {r().snapshotFallbacks} snapshot · {r().packageFallbacks} package
+                                </dd>
+                                {/* Issue #712 - what the replay did with the
+                                    tail (skipped = errors the live session
+                                    got too: nothing lost). */}
+                                <dt>Replay</dt>
+                                <dd class="nge-hud__recovery-replay">
+                                    {r().appliedCommands} applied · {r().skippedCommands ?? 0} skipped
                                 </dd>
                                 <dt>Losses</dt>
                                 <dd

@@ -138,6 +138,13 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   pastes RTL; pasted HTML without `dir` follows the target's cascade
   (#714 `HtmlTarget`) and only the paragraph the paste lands in takes the
   typed rule.
+- **List indents are logical (issue #778).** A numbering level's `w:ind`
+  start / end land in the layout START / END slots in both directions
+  (`effective_indent_twips`, no RTL swap): `layout_paragraph` ends an RTL
+  line `indent_start_px` from the right edge, and `build_marker` measures
+  the marker gutter from `indent_start_px` too, so an RTL item is indented
+  from the right with its marker in the right-hand hanging gutter. Never
+  re-introduce a per-direction slot swap for list indents.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
   `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`,
@@ -147,7 +154,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   a `PageBox` is minted (the paginator's flush, the Even/Odd-page filler)
   and nowhere else: body, bands, note bands, columns, floats, page
   decor, paint, PDF and hit-testing read `PageBox::margins`. Never swap
-  on a call site; flag off is geometry-identical.
+  on a call site; flag off is geometry-identical. The formatted number
+  itself is `engine::PageNumType::number` (issue #732: saturating), for the
+  stamp and the PAGE fields alike.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with
@@ -516,8 +525,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   A page-level table keeps its grid as a hard floor (#820).
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
   `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
-  paint-only, so `paragraph_layout_key` leaves them out and the paragraph
-  LRU holds an undecorated box; every path that puts a paragraph on a
+  not inputs of the TEXT layout, so `paragraph_layout_key` leaves them out
+  and the paragraph LRU holds an undecorated box (a border's room, #648, is
+  added by the stamp, and its joins by the stacking loop: both above the
+  LRU); every path that puts a paragraph on a
   page copies them from the model through
   `paragraph_decor::stamp_paragraph_decor` (the body loop, the note /
   text-box story loop, the header / footer band loop
@@ -527,8 +538,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   in through `transplant_reshaped_paragraph`, which takes only the
   re-shaped lines / size / direction / marker from the fresh (bare, LRU)
   box, keeps every placement stamp of the placed box (fields, page-break
-  lines, keep / widow / page-break-before, spacing, origin, source id)
-  and re-stamps the decorations; its destructure is exhaustive, so a new
+  lines, keep / widow / page-break-before, spacing, origin, source id, the
+  borders with their room and join) and re-stamps the fill and the mark; its destructure is exhaustive, so a new
   `ParagraphBox` field must be classified there. The band reshape re-lays
   the whole band through the band loop, so it needs nothing extra. The
   #379 table cache stores the STAMPED cell boxes, so
@@ -572,7 +583,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `LineBox` / `VisualRun` / `PositionedGlyph` that holds heap memory
   must be added to `paragraph_box_bytes`, or the budget under-counts it.
 
-## Borders (issue #487)
+## Borders (issues #487 / #647 / #648)
 
 - **ONE border-stroke routine.** Every border — table cell and
   table-outer edges, paragraph `<w:pBdr>`, the `<w:pgBorders>` box — is
@@ -591,9 +602,71 @@ hard failure so CI catches a new loop instead of a silent recovery.
   stroked twice: take each edge's side from `layout::table_cell_sides`
   (perimeter edges face out, interior lines one fixed orientation) so an
   asymmetric style lays out identical pieces from both cells.
-- The `single` path is the pre-#487 stroke bit for bit (goldens); its
-  screen units ignore zoom / device scale and its corners are notched —
-  #647. Paragraph borders reserve no layout room — #648.
+- **Points painted outside the box geometry scale with the page (#647).**
+  `PageBox::scale` (layout units per point, `Paginator::with_scale`) is the
+  only source: border widths take `BorderUnits::screen(page.scale)`, the
+  note separator `NoteBand::separator_rule(page)`, the column rule
+  `COLUMN_RULE_WIDTH * page.scale`, and the paginator reserves the note
+  separator's gap scaled too. Never a literal px in `scene.rs`; a new
+  point-sized decoration joins `border_scale_tests` (scene at scale 4 = the
+  one at scale 2, times two). A solid line is the one-band case of the
+  compound rule: it runs half its width past each end, so corners close.
+- **A paragraph border takes room, in ONE module (#648):
+  `layout::para_border`.** `ParagraphBox::set_borders` grows the box by
+  `w:space` + thickness above and below and moves the lines down, so every
+  reader of line origins (paginator, hit bands, caret, selection, floats,
+  PDF) sees it; the left / right lines stand outside the text area (indents,
+  hanging first line, list marker) and never move text. Read the text alone
+  with `text_top()` / `text_height()` (wrap cutouts, the paragraph frame of a
+  float, the field reshape's height check). The room uses
+  `BorderUnits::layout` (no minimum line), so page breaks do not depend on
+  the zoom; a line the painter clamps to 1 px grows OUTWARD.
+- **Identical neighbours are one box.** Same strokes, same indents, stacked
+  directly in one column / cell: no border between them, or the `w:between`
+  rule (`CellBorders::inside_h`) with its space on both sides; paragraph
+  spacing lies inside. Whoever stacks blocks joins them:
+  `LayoutBlock::stack_at` (cells, notes, text boxes) and the band loop /
+  `restack_blocks` through `layout::join_stacked`; the paginator at its
+  cursor (`join_border_box`, taken back by `undo_join` when the block moves
+  on; `place_atomic` is its only placement step); the column balance in
+  `plan_balance`, which measures CLOSED boxes and joins the pairs it stacks.
+  A cut (page, column, row) closes the box above it and opens it below, and
+  every splitter reserves `closing_room()` (closed vs open in Word: #823). A
+  viewport band that stops inside a group is provisional
+  (`open_from_page`), never deferred.
+- **The box is painted by its FIRST member**: `layout::paragraph_decor(blocks,
+  i, units, clip)` gives scene and PDF the same fills and edges; `clip` is
+  the cell's box (`TableCellBox::decor_clip`: a side line past the cell edge
+  is dropped). Never stroke a `ParagraphBox` rect.
+
+## Picture frames (issue #191)
+
+- **The model, `ImageRect.rect` and every painter speak of the UNROTATED
+  frame; what a picture COVERS is the turned frame's bounding box.** A float:
+  `FloatBox::origin` / `size` are the frame, `FloatBox::painted_rect()` the box
+  (wrap cutouts, the footnote clamp). An inline picture: its glyph reserves the
+  box (`x_advance` / `inline_object_height`), so line breaking and line height
+  need no rule of their own, and `PositionedGlyph::picture_frame_at` answers
+  the frame centred in it. Never derive one from the other on a call site.
+- **One matrix, one crop window.** `ImageFraming::matrix_y_down` is "mirror,
+  then turn clockwise" (exact at right angles); `ImageCrop::window()` is for
+  painters that sample a source rectangle, `picture_rect()` for those that
+  clip. Padding is never painted, and a crop that leaves nothing paints
+  nothing. A picture enters the display list only through
+  `render::scene::push_picture` (`DrawImage { crop }` inside a
+  `PushTransform`), a PDF only through `emit_image` (clip + `cm` inside the
+  picture's own `q` / `Q`, so inside its `/Figure`), HTML (export and
+  clipboard) only through `engine::FramedImg` (a clipping, turned `<span>`
+  around an `<img>` that keeps the whole picture's proportions).
+- A fixed offset places the frame, an alignment keyword the painted box; a
+  wrap polygon turns with the picture. Neither is verified against Word yet
+  (#868).
+- The layout cache keys hash the framing (a crop moves no geometry). A test of
+  that needs a page WITHOUT a wrapping float: one makes every paragraph of its
+  page lay out again uncached, which hides a key that misses a field (#870).
+- The shell turns the selection overlay with ONE CSS rotation
+  (`ImageRect.rotation_deg`), reads a drag along the frame's own axes and
+  hit-tests the turned shape (`ts/src/input/picture-frame.ts`).
 
 ## PDF export
 

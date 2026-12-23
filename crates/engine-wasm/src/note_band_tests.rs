@@ -300,6 +300,7 @@ fn bottom_float_host() -> engine::Block {
                 width_emu: 1_828_800,
                 height_emu: 914_400,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(engine::FloatAnchor {
                 position_h: engine::HPosition {
@@ -320,7 +321,7 @@ fn bottom_float_host() -> engine::Block {
 }
 
 /// `[footnote-referencing paragraph, bottom-aligned float host]`.
-fn float_over_band_doc() -> DocumentTree {
+pub(super) fn float_over_band_doc() -> DocumentTree {
     let mut d = DocumentTree::new();
     d.blocks = vec![
         note_ref_para(

@@ -50,11 +50,13 @@ import type {
     LogicalRange,
     ReadWarning,
     SaveNote,
+    PictureNotPasted,
     ProtectionMode,
     RecoveryReport,
     Rect,
     RendererDowngrade,
     SelectionKind,
+    StyleGalleryEntry,
     TextAttrs,
 } from './types';
 
@@ -121,6 +123,10 @@ export interface EditorState {
      *  truthful StylesDropdown active indicator. `undefined` when
      *  detached or before the first SELECTION_CHANGED. */
     paragraphStyleId: Accessor<string | undefined>;
+    /** Issue #744 — the list level (`<w:ilvl>`, 0-based) of the caret
+     *  paragraph, `undefined` when it is in no list (or before the first
+     *  SELECTION_CHANGED): what the list numbering menu enables on. */
+    listIlvl: Accessor<number | undefined>;
     /** Undo availability. */
     canUndo: Accessor<boolean>;
     /** Redo availability. */
@@ -365,6 +371,19 @@ export interface EditorState {
      */
     lastSaveNotes: Accessor<SaveNote[]>;
     /**
+     * Issue #616 - the pictures the LAST paste that left any behind could
+     * not bring in, counted per reason: from the engine's rich-paste reply
+     * (`SELECTION_CHANGED.pictures_not_pasted`: over the clipboard budget,
+     * an unsupported format, only a web address or a linked file - issue
+     * #614) or from the client's own picture paste (issue #613,
+     * `EngineClientLike.onPasteNotes`). `[]` until such a paste, and after
+     * a document open / close or a restored previous session. Every report
+     * is a NEW array, so a dismissed notice reappears for the next one
+     * (`@nge/ui` `RecoveryBanner`; feed entries to
+     * `describePictureNotPasted()`). Shared like `zoom`.
+     */
+    lastPasteNotes: Accessor<PictureNotPasted[]>;
+    /**
      * Issue #426 - every previous session still waiting for a decision
      * (the archive ring, newest first); `previousSession` is the first.
      */
@@ -387,6 +406,17 @@ export interface EditorState {
      * the live highlights.
      */
     commentHighlights: Accessor<CommentHighlight[]>;
+    /**
+     * Issue #658 — the paragraph styles a style menu lists
+     * (`Event::StyleGallery`, the reply to `cmd.getStyleGallery()`): in
+     * display order, quick styles first, hidden ones left out, names in
+     * Word's spelling — the engine decides all of it. `undefined` until
+     * the first reply and again after a document opens, closes or is
+     * recovered (the list described the previous document): a menu asks
+     * again. A reply equal to the current list leaves the signal alone,
+     * so an open menu's rows are not re-created. Shared like `zoom`.
+     */
+    styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
 }
 
 /**
@@ -453,9 +483,11 @@ interface ViewState {
     previousSession: Accessor<PreviousSessionInfo | undefined>;
     openWarnings: Accessor<ReadWarning[]>;
     lastSaveNotes: Accessor<SaveNote[]>;
+    lastPasteNotes: Accessor<PictureNotPasted[]>;
     clearOpenWarnings: () => void;
     previousSessions: Accessor<PreviousSessionInfo[]>;
     fontSubstitutions: Accessor<FontSubstitution[]>;
+    styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
 }
 
 const viewStates = new WeakMap<EngineHandle, ViewState>();
@@ -470,6 +502,17 @@ const viewStates = new WeakMap<EngineHandle, ViewState>();
  */
 export function clearOpenWarnings(engine: EngineHandle): void {
     viewStateFor(engine).clearOpenWarnings();
+}
+
+/** Issue #658 — two gallery replies describe the same list (the reply is
+ *  plain JSON from the worker, so a structural comparison is exact). */
+function sameGallery(
+    a: StyleGalleryEntry[] | undefined,
+    b: StyleGalleryEntry[] | undefined,
+): boolean {
+    if (a === b) return true;
+    if (a === undefined || b === undefined) return false;
+    return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** f32 → f64 noise (`1.100000023841858`) would defeat the `<select>`'s
@@ -504,11 +547,18 @@ function viewStateFor(engine: EngineHandle): ViewState {
         /* Issue #485 - the last save's write notes; a new document (open,
            close, restored session) leaves nothing to report about. */
         const [lastSaveNotes, setLastSaveNotes] = createSignal<SaveNote[]>([]);
+        /* Issue #616 - the last paste's left-behind pictures (engine reply
+           or the client's own picture paste); a new document drops them. */
+        const [lastPasteNotes, setLastPasteNotes] = createSignal<PictureNotPasted[]>([]);
+        engine.onPasteNotes?.((notes) => {
+            if (notes.length > 0) setLastPasteNotes([...notes]);
+        });
         engine.onRecovery?.((report) => {
             setLastRecovery(() => report);
             if (report.cause === 'session-restore') {
                 setOpenWarnings([]);
                 setLastSaveNotes([]);
+                setLastPasteNotes([]);
             }
         });
         /* Issue #333 - checkpoint health, seeded then fed by the client. */
@@ -553,6 +603,11 @@ function viewStateFor(engine: EngineHandle): ViewState {
         const [pageWidthAt100, setPageWidthAt100] = createSignal<number | undefined>(undefined);
         /* Issue #387 — every commented range's highlight rects. */
         const [commentHighlights, setCommentHighlights] = createSignal<CommentHighlight[]>([]);
+        /* Issue #658 — the style menu's list; an equal reply is no change. */
+        const [styleGallery, setStyleGallery] = createSignal<StyleGalleryEntry[] | undefined>(
+            undefined,
+            { equals: sameGallery },
+        );
         engine.subscribe((evt: Event) => {
             if (evt.type === 'PAINTED' && evt.page_tops.length > 0) {
                 setPageGeometry({
@@ -577,6 +632,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
                    repopulates; until then nothing stale is drawn. */
                 setCommentHighlights([]);
                 setLastSaveNotes([]);
+                setStyleGallery(undefined);
+                setLastPasteNotes([]);
+            } else if (evt.type === 'STYLE_GALLERY') {
+                setStyleGallery(evt.paragraph_styles);
             } else if (evt.type === 'DOCUMENT_SAVED') {
                 /* Issue #485 - every save replaces the report (a clean
                    save, an HTML / plain-text export, sends none). */
@@ -594,6 +653,11 @@ function viewStateFor(engine: EngineHandle): ViewState {
             }
             if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'FONT_LOADED') {
                 setFontSubstitutions(evt.substituted ?? []);
+            }
+            if (evt.type === 'SELECTION_CHANGED' && (evt.pictures_not_pasted?.length ?? 0) > 0) {
+                /* Issue #616 - only a paste that left pictures behind
+                   carries the field; every other reply keeps the notice. */
+                setLastPasteNotes([...(evt.pictures_not_pasted ?? [])]);
             }
             if (evt.type === 'DOCUMENT_LOADED') {
                 /* Issue #406 - every open replaces the report (a clean
@@ -626,6 +690,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 });
             } else if (evt.type === 'RECOVERED') {
                 setCanvasContext(noCanvasLoss());
+                /* Issue #658 — a restored session may be another document. */
+                setStyleGallery(undefined);
                 /* Issue #97 — the respawned engine folded the replayed
                    SET_ZOOM / SET_DEVICE_SCALE into its restored config (or
                    came back cold at 100 %); the controls follow IT, not
@@ -653,13 +719,19 @@ function viewStateFor(engine: EngineHandle): ViewState {
             previousSession,
             openWarnings,
             lastSaveNotes,
+            lastPasteNotes,
             clearOpenWarnings: () => {
                 setOpenWarnings([]);
                 /* Issue #485 - and the closed document's save report. */
                 setLastSaveNotes([]);
+                /* Issue #658 - and its style list. */
+                setStyleGallery(undefined);
+                /* Issue #616 - and its last paste report. */
+                setLastPasteNotes([]);
             },
             previousSessions,
             fontSubstitutions,
+            styleGallery,
         };
     });
     viewStates.set(engine, state);
@@ -685,6 +757,7 @@ export function createEditorState(): EditorState {
     const [paragraphDirection, setParagraphDirection] = createSignal<Direction | undefined>(undefined);
     const [selectionKind, setSelectionKind] = createSignal<SelectionKind | undefined>(undefined);
     const [paragraphStyleId, setParagraphStyleId] = createSignal<string | undefined>(undefined);
+    const [listIlvl, setListIlvl] = createSignal<number | undefined>(undefined);
     const [canUndo, setCanUndo] = createSignal(false);
     const [canRedo, setCanRedo] = createSignal(false);
     const [stats, setStats] = createSignal<EngineStats | undefined>(undefined);
@@ -732,6 +805,7 @@ export function createEditorState(): EditorState {
                 setParagraphDirection(evt.paragraph_direction);
                 setSelectionKind(evt.selection_kind);
                 setParagraphStyleId(evt.paragraph_style_id);
+                setListIlvl(evt.list_ilvl);
                 setCanUndo(evt.can_undo);
                 setCanRedo(evt.can_redo);
                 setSectionGeometry(evt.section_geometry);
@@ -812,6 +886,7 @@ export function createEditorState(): EditorState {
         paragraphDirection,
         selectionKind,
         paragraphStyleId,
+        listIlvl,
         canUndo,
         canRedo,
         stats,
@@ -846,8 +921,10 @@ export function createEditorState(): EditorState {
         previousSession: view.previousSession,
         openWarnings: view.openWarnings,
         lastSaveNotes: view.lastSaveNotes,
+        lastPasteNotes: view.lastPasteNotes,
         previousSessions: view.previousSessions,
         fontSubstitutions: view.fontSubstitutions,
         commentHighlights: view.commentHighlights,
+        styleGallery: view.styleGallery,
     };
 }

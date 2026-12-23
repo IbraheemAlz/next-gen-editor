@@ -32,6 +32,7 @@ import {
     storyOfImage,
     type ActiveStory,
 } from '../input/image-keys';
+import { onFrame } from '../input/picture-frame';
 import {
     applyCaretAtOnce,
     createCaretFrameScheduler,
@@ -224,7 +225,11 @@ export interface ImageRectCss {
     /** Issue #224 — the `DocumentTree::media` key (`ImageRect.media_key`),
      *  not the deprecated `rel_id`. */
     mediaKey: string;
-    rect: Rect; // CSS px, document-absolute
+    /** CSS px, document-absolute. Issue #191 — the UNROTATED frame: the
+     *  picture on the page is this rect turned by {@link rotationDeg}. */
+    rect: Rect;
+    /** Issue #191 — clockwise rotation about the rect's centre, degrees. */
+    rotationDeg: number;
     widthEmu: number;
     heightEmu: number;
     /** Issue #69 — `true` for a floating (`<wp:anchor>`) image: the body
@@ -330,10 +335,9 @@ export function imageAtPoint(
 ): ImageRectCss | undefined {
     const hits = imageRectsSig().filter(
         (im) =>
-            cssX >= im.rect.x &&
-            cssX <= im.rect.x + im.rect.w &&
-            cssY >= im.rect.y &&
-            cssY <= im.rect.y + im.rect.h &&
+            /* Issue #191 — on the turned picture itself: a press beside it, in
+               its bounding box, belongs to the text. */
+            onFrame(im.rect, im.rotationDeg, cssX, cssY) &&
             pictureHittable(im, active) &&
             only(im),
     );
@@ -629,6 +633,7 @@ export function createEngineStore(client: EngineClient) {
                 at: im.at,
                 mediaKey: im.media_key,
                 rect: toCssRect(im.rect, dpr),
+                rotationDeg: im.rotation_deg ?? 0,
                 widthEmu: im.width_emu,
                 heightEmu: im.height_emu,
                 floating: im.floating,
@@ -816,6 +821,8 @@ export function createEngineStore(client: EngineClient) {
                 } else if (patch.type === 'REMOVE') {
                     nodes.splice(patch.index, 1);
                 }
+                /* `RELABEL` (issue #758) moves no node and names paragraphs
+                   only: nothing here reads their list markers. */
             }
             recomputeTables();
             /* The first delta from a fresh engine is a single REPLACE; use its

@@ -255,7 +255,19 @@ fn build_paragraph_box(
         font_line: None,
         hyphenation: None,
     });
-    para_box.borders = p.props.borders.clone();
+    para_box.set_borders(p.props.borders.as_ref().and_then(|b| {
+        layout::ParagraphBorders::around_indents(
+            b,
+            direction,
+            [
+                indent_start_px,
+                indent_end_px,
+                first_line_indent_px,
+                hanging_indent_px,
+            ],
+            1.0,
+        )
+    }));
     para_box.shading = p.props.shading;
     para_box
 }

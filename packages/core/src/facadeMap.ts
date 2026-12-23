@@ -137,6 +137,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_PAGE_ORIENTATION: 'setPageOrientation',
     TOGGLE_LIST: 'toggleList',
     CHANGE_LIST_LEVEL: 'internal', // API; the Tab key reaches it engine-side through TAB_KEY (#664)
+    SHIFT_LIST_INDENT: 'internal', // Tab on a list's first item, resolved engine-side from TAB_KEY (#768)
+    SET_LIST_NUMBERING: 'setListNumbering',
     SET_PARAGRAPH_INDENT: 'setParagraphIndent',
     SET_LINE_SPACING: 'setLineSpacing',
     SET_PARAGRAPH_SHADING: 'setParagraphShading',
@@ -156,7 +158,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     MODIFY_STYLE: 'modifyStyle',
     SET_FONT_PRIORITY: 'internal', // FontRegistry.applyScriptDefaults (issue #472)
     SELECT_UNITS_IN_PAGE: 'internal', // pointer pipeline (double / triple press + drag, #598)
+    RESTORE_SELECTION: 'internal', // event-log journal form of a resolved selection move (#708)
     TAB_KEY: 'internal', // HiddenInput Tab / Shift+Tab, resolved by the engine (#664)
+    GET_STYLE_GALLERY: 'getStyleGallery',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -243,6 +247,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setParagraphBorders: ['SET_PARAGRAPH_BORDERS'],
         clearParagraphBorders: ['SET_PARAGRAPH_BORDERS'],
         toggleList: ['TOGGLE_LIST'],
+        setListNumbering: ['SET_LIST_NUMBERING'],
         setParagraphIndent: ['SET_PARAGRAPH_INDENT'],
         increaseIndent: ['SET_PARAGRAPH_INDENT'],
         decreaseIndent: ['SET_PARAGRAPH_INDENT'],
@@ -262,6 +267,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         replyToComment: ['REPLY_TO_COMMENT'],
         applyStyle: ['APPLY_STYLE'],
         modifyStyle: ['MODIFY_STYLE'],
+        getStyleGallery: ['GET_STYLE_GALLERY'],
         setPageMargins: ['SET_PAGE_MARGINS'],
         setPageMarginsAtCaret: ['SET_PAGE_MARGINS'],
         setPageOrientation: ['SET_PAGE_ORIENTATION'],

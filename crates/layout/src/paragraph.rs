@@ -52,6 +52,10 @@ pub struct InlineObjectInfo {
 pub enum InlineObjectInfoKind {
     Image {
         rel_id: String,
+        /// Issue #191 — the frame of a cropped, turned or mirrored picture;
+        /// the owning `width_px` / `height_px` are then what the line
+        /// reserves for it: the turned frame's bounding box.
+        frame: Option<crate::boxes::PictureFrame>,
     },
     NoteMarker {
         text: String,
@@ -64,6 +68,9 @@ pub enum InlineObjectInfoKind {
     /// frame-relative positioning `spec`.
     FloatingImage {
         rel_id: String,
+        /// Issue #191 — crop, rotation and flips; `width_px` / `height_px`
+        /// stay the unrotated frame.
+        framing: engine::ImageFraming,
         spec: crate::boxes::FloatSpec,
         /// Issue #82 — the object's wrap contract (kind, side, distances,
         /// polygon) in layout px, carried to the paginator on the
@@ -84,9 +91,7 @@ pub enum InlineObjectInfoKind {
     /// symbol's Unicode equivalent, `engine::run_content::symbol_char`)
     /// at the run's size, in the run's face when it covers the character,
     /// else in the first loaded face that does. One caret stop.
-    Symbol {
-        text: String,
-    },
+    Symbol { text: String },
     /// Issue #357 — a `<w:ptab>`: the sentinel is a tab whose stop is
     /// fixed by the margins / indents (`crate::tabs` resolves it), never
     /// by the paragraph's tab stops.
@@ -547,7 +552,7 @@ fn layout_paragraph_in(
     line layout — purely a side-car run. Issue #460 — only the fragment
     that starts the paragraph carries it. */
     let marker = if starts_paragraph {
-        build_marker(&cfg, leading_off, lines.first())
+        build_marker(&cfg, lines.first())
     } else {
         None
     };
@@ -749,7 +754,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         lines.extend(band.lines);
     }
 
-    let marker = build_marker(&cfg, leading_off, lines.first());
+    let marker = build_marker(&cfg, lines.first());
     let paragraph = ParagraphBox {
         origin: Point::default(),
         size: Size {
@@ -916,11 +921,15 @@ fn compose_band(
     })
 }
 
-fn build_marker(
-    cfg: &ParagraphConfig<'_>,
-    leading_off: f32,
-    first_line: Option<&LineBox>,
-) -> Option<MarkerBox> {
+/// Issue #778 — the marker sits in the LEADING gutter, measured from the
+/// leading edge by the logical start indent (`indent_start_px`) in both
+/// directions: an LTR text column starts `start` from the left edge, an
+/// RTL one ends `start` from the right edge (the line placement above),
+/// so an RTL marker is mirrored into the right-hand hanging gutter. (The
+/// RTL path used to take the END indent — the physical-left inset — so
+/// the marker landed inside the text of a list item.)
+fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Option<MarkerBox> {
+    let leading_off = cfg.indent_start_px;
     let text = cfg.marker_text.as_deref()?;
     if text.is_empty() {
         return None;
@@ -985,6 +994,7 @@ fn build_marker(
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         })
@@ -2113,6 +2123,7 @@ pub(crate) fn build_line(
                         inline_footnote_marker: None,
                         inline_note_anchor: None,
                         inline_object_height: 0.0,
+                        inline_picture: None,
                         float: None,
                         leader: None,
                     }],
@@ -2155,20 +2166,30 @@ pub(crate) fn build_line(
                     their own piece above), so only image anchors
                     (inline or floating) override the glyph. */
                     let info = sentinel_object(cfg.inline_objects, abs_cluster);
+                    let picture_frame = match info.map(|i| &i.kind) {
+                        Some(InlineObjectInfoKind::Image { frame, .. }) => frame.map(Box::new),
+                        _ => None,
+                    };
                     let (image_rel, float) = match info.map(|i| &i.kind) {
-                        Some(InlineObjectInfoKind::Image { rel_id }) => {
+                        Some(InlineObjectInfoKind::Image { rel_id, .. }) => {
                             (Some(rel_id.clone()), None)
                         }
                         /* Issue #69 — a floating object's sentinel: the
                         glyph reserves NO width and grows NO line; the
                         payload rides to the paginator, which positions
                         the object against its reference frame. */
-                        Some(InlineObjectInfoKind::FloatingImage { rel_id, spec, wrap }) => (
+                        Some(InlineObjectInfoKind::FloatingImage {
+                            rel_id,
+                            framing,
+                            spec,
+                            wrap,
+                        }) => (
                             None,
                             Some(Box::new(crate::boxes::FloatGlyph {
                                 rel_id: rel_id.clone(),
                                 width: info.map_or(0.0, |i| i.width_px),
                                 height: info.map_or(0.0, |i| i.height_px),
+                                framing: *framing,
                                 spec: *spec,
                                 wrap: wrap.clone(),
                                 text_box: None,
@@ -2186,6 +2207,7 @@ pub(crate) fn build_line(
                                 rel_id: String::new(),
                                 width: info.map_or(0.0, |i| i.width_px),
                                 height: info.map_or(0.0, |i| i.height_px),
+                                framing: engine::ImageFraming::default(),
                                 spec: *spec,
                                 wrap: wrap.clone(),
                                 text_box: Some(text_box.clone()),
@@ -2212,6 +2234,7 @@ pub(crate) fn build_line(
                         } else {
                             info.map_or(0.0, |i| i.height_px)
                         },
+                        inline_picture: picture_frame,
                         float,
                         leader: None,
                     }
@@ -2294,6 +2317,7 @@ fn shape_note_marker(
                 inline_footnote_marker: None,
                 inline_note_anchor: None,
                 inline_object_height: 0.0,
+                inline_picture: None,
                 float: None,
                 leader: None,
             });
@@ -2312,6 +2336,7 @@ fn shape_note_marker(
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         });
@@ -2377,6 +2402,7 @@ fn shape_symbol(
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         })
@@ -2394,6 +2420,7 @@ fn shape_symbol(
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         });
@@ -2981,6 +3008,7 @@ fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack
         inline_footnote_marker: None,
         inline_note_anchor: None,
         inline_object_height: 0.0,
+        inline_picture: None,
         float: None,
         leader: None,
     };
@@ -3143,6 +3171,7 @@ mod tests {
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         }

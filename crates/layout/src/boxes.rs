@@ -274,8 +274,15 @@ pub struct PositionedGlyph {
     pub inline_note_anchor: Option<engine::NoteAnchor>,
     /// Phase 7 — physical height of the anchored inline object in layout
     /// pixels. Folded into the line's ascent so the line grows to host
-    /// the image without clipping.
+    /// the image without clipping. Issue #191 — of a ROTATED picture, its
+    /// bounding box (as `x_advance` is the box's width); the frame inside is
+    /// [`Self::inline_picture`].
     pub inline_object_height: f32,
+    /// Issue #191 — set on an inline picture that is cropped, turned or
+    /// mirrored: its own frame, centred in the box the glyph reserves.
+    /// `None` = the whole picture upright, filling the box. Boxed — rare,
+    /// and glyphs are cloned by the million.
+    pub inline_picture: Option<Box<PictureFrame>>,
     /// Issue #69 — when set, this glyph is the U+FFFC sentinel of a
     /// FLOATING object (`<wp:anchor>`). The glyph itself reserves no
     /// width (`x_advance == 0`) and does not grow the line; the page
@@ -289,6 +296,48 @@ pub struct PositionedGlyph {
     /// leader pattern (TOC dot leaders). Geometry-neutral — the
     /// advance is the tab's own, so fingerprints never see it.
     pub leader: Option<TabLeaderKind>,
+}
+
+/// Issue #191 — the frame of a cropped, turned or mirrored inline picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PictureFrame {
+    /// The UNROTATED frame in layout px (the model's extent).
+    pub size: Size,
+    pub framing: engine::ImageFraming,
+}
+
+impl PositionedGlyph {
+    /// Issue #191 — an inline picture as the painters, the hit-test and the
+    /// PDF place it: the top-left and size of its UNROTATED frame, given the
+    /// pen and the line's baseline, and its framing. The box the glyph
+    /// reserves stands on the baseline; the frame is centred in it (for an
+    /// upright picture the two are the same rect).
+    pub fn picture_frame_at(
+        &self,
+        pen_x: f32,
+        baseline: f32,
+    ) -> (Point, Size, engine::ImageFraming) {
+        let (w, h) = (self.x_advance, self.inline_object_height);
+        let top = baseline - h;
+        match self.inline_picture.as_deref() {
+            None => (
+                Point { x: pen_x, y: top },
+                Size {
+                    width: w,
+                    height: h,
+                },
+                engine::ImageFraming::default(),
+            ),
+            Some(p) => (
+                Point {
+                    x: pen_x + (w - p.size.width) / 2.0,
+                    y: top + (h - p.size.height) / 2.0,
+                },
+                p.size,
+                p.framing,
+            ),
+        }
+    }
 }
 
 /// Issue #81 — the fill a leadered tab paints across its advance.
@@ -390,9 +439,13 @@ impl PartialEq for TextBoxFrame {
 pub struct FloatGlyph {
     /// Archive relationship id of the image blob to paint.
     pub rel_id: String,
-    /// Object extent in layout px.
+    /// Object extent in layout px. Issue #191 — of a picture's UNROTATED
+    /// frame.
     pub width: f32,
     pub height: f32,
+    /// Issue #191 — a picture's crop, rotation and flips (the default for a
+    /// text box).
+    pub framing: engine::ImageFraming,
     pub spec: FloatSpec,
     /// Issue #82 — the wrap contract (kind, side, distances, polygon)
     /// the page assembler turns into line cutouts.
@@ -469,8 +522,13 @@ pub struct CellAnchorRef {
 /// frame-relative EMU offsets (`Command::MoveImage`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloatBox {
+    /// Issue #191 — the top-left and size of the UNROTATED frame; what a
+    /// turned picture covers on the page is [`Self::painted_rect`].
     pub origin: Point,
     pub size: Size,
+    /// Issue #191 — a picture's crop, rotation and flips (the default for a
+    /// text box).
+    pub framing: engine::ImageFraming,
     pub rel_id: String,
     /// Sentinel byte offset in the anchor paragraph's source text.
     pub at: u32,
@@ -488,6 +546,29 @@ pub struct FloatBox {
 }
 
 impl FloatBox {
+    /// Issue #191 — the rect the object covers: the bounding box of a turned
+    /// picture's frame (it turns about the frame's centre), the frame itself
+    /// for everything upright. Text wraps around it and the footnote band is
+    /// kept clear of it.
+    pub fn painted_rect(&self) -> (Point, Size) {
+        if self.framing.rotation == 0 {
+            return (self.origin, self.size);
+        }
+        let (w, h) = (self.size.width, self.size.height);
+        let (bw, bh) = self.framing.bounds(f64::from(w), f64::from(h));
+        let (bw, bh) = (bw as f32, bh as f32);
+        (
+            Point {
+                x: self.origin.x + (w - bw) / 2.0,
+                y: self.origin.y + (h - bh) / 2.0,
+            },
+            Size {
+                width: bw,
+                height: bh,
+            },
+        )
+    }
+
     /// Issue #83 — page-relative top-left and size of a text box's
     /// content rect (the float rect inset by the shape's insets). `None`
     /// for a picture.
@@ -622,6 +703,10 @@ pub struct LayoutField {
     /// trimmed source string so re-evaluation rules live in one place
     /// (`engine::Field::keyword` + `evaluate`).
     pub instruction: String,
+    /// Issue #782 — the language a DATE / TIME value is written in
+    /// (`engine::StyleCascade::field_language`, resolved where the overlay
+    /// is built: the paginator knows neither runs nor styles).
+    pub language: engine::DateLanguage,
     /// Per-page evaluated string the paginator stamps before flushing.
     /// `None` ⇒ renderer paints the original cached glyphs.
     pub evaluated_text: Option<String>,
@@ -662,16 +747,18 @@ pub struct ParagraphBox {
     /// paragraph split (head keeps `[i ≤ split_idx]`; tail keeps
     /// `[i > split_idx]` shifted by `split_idx + 1`).
     pub page_break_after_line: Vec<usize>,
-    /// Audit gap A.M4 — `<w:pPr><w:pBdr>` border strokes painted
-    /// around the paragraph's bounding rectangle. Renderer pulls
-    /// strokes from `top` / `left` / `bottom` / `right` and reuses
-    /// the cell-border drawing primitive. `None` ⇒ no border (the
-    /// default — fast path skips stroke emission entirely).
-    pub borders: Option<engine::CellBorders>,
+    /// Audit gap A.M4 / issue #648 — `<w:pPr><w:pBdr>`: the strokes and
+    /// the room they take in this box (`size.height` includes it, and the
+    /// lines start [`Self::text_top`] below the box's top). Set through
+    /// [`Self::set_borders`]; painted — one box for a run of joined
+    /// paragraphs — through [`crate::paragraph_decor`]. `None` ⇒ no
+    /// border (the default). Boxed — few paragraphs have borders, and
+    /// every laid-out one is moved and cached.
+    pub borders: Option<Box<crate::ParagraphBorders>>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd>` paragraph shading.
-    /// Renderer paints a filled rect at the paragraph's bounding
-    /// rectangle BEFORE `borders` (so the strokes draw on top of the
-    /// fill). `None` ⇒ no shading (fast path skips emission).
+    /// Painted by [`crate::paragraph_decor`] under the borders: the
+    /// border box of a bordered paragraph, else the paragraph's own rect.
+    /// `None` ⇒ no shading.
     pub shading: Option<[u8; 4]>,
     /// Issue #87 — `<w:keepNext/>`: keep this paragraph's last line on
     /// the same page as the next block's first line. The paginator
@@ -833,13 +920,21 @@ impl LayoutBlock {
     /// the two gaps between neighbours add up, and the first / last block
     /// keeps its outer gap). The spacing is stamped on the box like the
     /// paginator stamps it, so the hit bands and a row cut at a page
-    /// boundary see it. `origin.x` is the caller's.
-    pub fn stack_at(&mut self, y: &mut f32, before: f32, after: f32) {
+    /// boundary see it. `origin.x` is the caller's. Issue #648 — `above` is
+    /// the block stacked right before this one: identically bordered
+    /// neighbours are one box ([`crate::join_stacked`]).
+    pub fn stack_at(
+        &mut self,
+        above: Option<&mut LayoutBlock>,
+        y: &mut f32,
+        before: f32,
+        after: f32,
+    ) {
         if let LayoutBlock::Paragraph(p) = self {
             p.flow.space_before = before;
             p.flow.space_after = after;
         }
-        *y += before;
+        *y = crate::join_stacked(above, self, *y + before);
         let mut o = self.origin();
         o.y = *y;
         self.set_origin(o);
@@ -959,6 +1054,16 @@ pub struct TableCellBox {
     pub content_offset: u32,
 }
 
+impl TableCellBox {
+    /// Issue #648 — the horizontal extent the cell's paragraph borders may
+    /// paint in, in the space its content origins live in: the cell's own
+    /// box. A paragraph border stands in the cell padding; one that would
+    /// reach past the cell edge is not drawn (Word clips it to the cell).
+    pub fn decor_clip(&self) -> Option<(f32, f32)> {
+        Some((-self.padding_left, self.size.width - self.padding_left))
+    }
+}
+
 /// Which header/footer slot a page resolved (issue #74). Lives here
 /// (not `paginate`) because [`PageBox`] carries it; `paginate`
 /// re-exports for its historical path.
@@ -978,6 +1083,12 @@ pub enum HeaderRole {
 pub struct PageBox {
     pub size: Size,
     pub margins: Margins,
+    /// Issue #647 — layout units per point of this page: the scale every
+    /// coordinate in it was multiplied by (`1.0` for PDF; 4/3 × the device
+    /// pixel ratio × the zoom on screen). Whatever is painted in absolute
+    /// points outside the boxes' own geometry — border widths, the note
+    /// and column separator rules — multiplies by it.
+    pub scale: f32,
     pub blocks: Vec<LayoutBlock>,
     /// Phase 6 — paragraph plain text for the section's `<w:headerReference>`,
     /// painted in the top margin band on every page of the section. `None`
@@ -1075,7 +1186,8 @@ pub struct ColumnRegion {
 }
 
 /// Issue #460 — stroke width of the `w:sep` line between columns (the
-/// footnote separator's weight), in layout units. Paint and PDF share it.
+/// footnote separator's weight), in POINTS: a painter multiplies it by
+/// [`PageBox::scale`] (issue #647). Paint and PDF share it.
 pub const COLUMN_RULE_WIDTH: f32 = 0.75;
 
 impl ColumnRegion {
@@ -1172,9 +1284,39 @@ pub struct NoteBand {
     pub continuation: bool,
 }
 
+/// Issue #647 — how far above a note band's first entry its separator
+/// rule sits, and how thick the rule is: points, scaled by
+/// [`PageBox::scale`] like the room the paginator reserves for it
+/// (`FOOTNOTE_SEPARATOR_HEIGHT_PT`).
+const NOTE_RULE_RISE_PT: f32 = 6.0;
+const NOTE_RULE_WIDTH_PT: f32 = 0.75;
+
 impl NoteBand {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// The band's separator rule as a page-relative `(x, top, width,
+    /// height)` rect: 30 % of `page`'s content width for a fresh band, the
+    /// full width when the band continues a note cut on the previous page
+    /// (Word's continuation separator). `None` for an empty band. Paint and
+    /// PDF share it.
+    pub fn separator_rule(&self, page: &PageBox) -> Option<(f32, f32, f32, f32)> {
+        if self.is_empty() {
+            return None;
+        }
+        let content_w = page.size.width - page.margins.left - page.margins.right;
+        let width = if self.continuation {
+            content_w
+        } else {
+            content_w * 0.3
+        };
+        Some((
+            page.margins.left,
+            self.y - NOTE_RULE_RISE_PT * page.scale,
+            width,
+            NOTE_RULE_WIDTH_PT * page.scale,
+        ))
     }
 
     /// Total laid-out height of the band's entries (no separator gap).

@@ -13,6 +13,7 @@ pub mod ct_ppr;
 pub mod ct_rpr;
 pub mod ct_tbl;
 pub mod drawing;
+pub(crate) mod drawing_patch;
 pub mod family;
 pub mod grab_bag;
 pub(crate) mod mce;

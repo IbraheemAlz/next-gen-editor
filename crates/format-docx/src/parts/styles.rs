@@ -35,7 +35,7 @@ use crate::error::DocxError;
 use crate::parts::table::parse_border_stroke;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::apply_ppr;
-use crate::schema::ct_rpr::{apply_rpr, attr_val, parse_hex_color};
+use crate::schema::ct_rpr::{apply_rpr, attr_val, parse_hex_color, toggle_on};
 use crate::schema::ct_tbl;
 use engine::{CellBorders, ParaProperties, SpanStyle, TableRegion, TableStylePart};
 use quick_xml::events::{BytesStart, Event};
@@ -76,6 +76,11 @@ pub struct StyleDef {
     pub next: Option<String>,
     pub para: ParaProperties,
     pub run: SpanStyle,
+    /// Issue #658 — `<w:uiPriority>` / `<w:qFormat>` / `<w:semiHidden>` /
+    /// `<w:unhideWhenUsed>` / `<w:hidden>`: where a style menu lists the
+    /// style (`engine::DocumentTree::style_gallery`). Read for every style
+    /// type; only paragraph styles are mirrored into the engine.
+    pub gallery: engine::StyleGallery,
     /// Issue #356 — a TABLE style's whole-table and conditional
     /// formatting (`None` for every other kind). `para` / `run` above stay
     /// the style-level `<w:pPr>` / `<w:rPr>` alone.
@@ -248,6 +253,7 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                             s.name = attr_val(&e, b"w:val");
                         }
                     }
+                    n if in_style(&stack) && apply_gallery_child(n, &e, &mut cur_style) => {}
                     n if in_rpr(&stack) && !pmark_rpr(&stack) => {
                         apply_to_rpr(n, &e, &mut table, &mut cur_style, in_doc_defaults);
                     }
@@ -300,6 +306,7 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                             s.name = attr_val(&e, b"w:val");
                         }
                     }
+                    n if in_style(&stack) && apply_gallery_child(n, &e, &mut cur_style) => {}
                     n if in_rpr(&stack) && !pmark_rpr(&stack) => {
                         apply_to_rpr(n, &e, &mut table, &mut cur_style, in_doc_defaults);
                     }
@@ -396,6 +403,8 @@ struct TableScratch {
     table_borders: Option<CellBorders>,
     row_band_size: Option<u32>,
     col_band_size: Option<u32>,
+    /// Issue #786 — the style-level `<w:tblPr><w:bidiVisual>`.
+    bidi_visual: Option<bool>,
     /// The style-level `<w:tcPr>` (shading, `<w:tcBorders>`).
     cell: TableStylePart,
     /// Each `<w:tblStylePr>`'s formatting and its logical `<w:pBdr>`
@@ -429,6 +438,8 @@ struct StyleScratch {
     pbdr_logical: PbdrLogical,
     /// Issue #556 — the start tag's `w:default` claim.
     is_default: bool,
+    /// Issue #658 — the style's user-interface children.
+    gallery: engine::StyleGallery,
     /// Issue #356 — a table style's own properties.
     table: TableScratch,
 }
@@ -445,6 +456,7 @@ impl StyleScratch {
             run: SpanStyle::default(),
             pbdr_logical: PbdrLogical::default(),
             is_default: default_attr_on(e),
+            gallery: engine::StyleGallery::default(),
             table: TableScratch::default(),
         }
     }
@@ -476,8 +488,8 @@ impl StyleScratch {
 
     /// Issue #356 — one start / empty element of a TABLE style that the
     /// generic paragraph / run routing does not handle: `<w:tblStylePr>`
-    /// (switches the slot), the band sizes and `<w:tblBorders>` edges of
-    /// `<w:tblPr>`, the `<w:shd>` and `<w:tcBorders>` edges of `<w:tcPr>`.
+    /// (switches the slot), the band sizes, `<w:bidiVisual>` and
+    /// `<w:tblBorders>` edges of `<w:tblPr>`, the `<w:shd>` and `<w:tcBorders>` edges of `<w:tcPr>`.
     /// `true` when consumed. `stack` is the open-element stack (the
     /// element itself not yet pushed).
     fn table_child(&mut self, name: &[u8], e: &BytesStart, stack: &[Vec<u8>]) -> bool {
@@ -505,6 +517,12 @@ impl StyleScratch {
             (b"w:tblStyleColBandSize", Some(b"w:tblPr"), _) => {
                 if slot == PartSlot::Style {
                     table.col_band_size = ct_tbl::parse_band_size(e);
+                }
+                true
+            }
+            (b"w:bidiVisual", Some(b"w:tblPr"), _) => {
+                if slot == PartSlot::Style {
+                    table.bidi_visual = Some(toggle_on(e));
                 }
                 true
             }
@@ -569,6 +587,7 @@ impl StyleScratch {
                 table_borders: scratch.table_borders,
                 row_band_size: scratch.row_band_size,
                 col_band_size: scratch.col_band_size,
+                bidi_visual: scratch.bidi_visual,
                 parts,
             })
         });
@@ -580,9 +599,33 @@ impl StyleScratch {
             next: self.next,
             para,
             run: self.run,
+            gallery: self.gallery,
             table,
         })
     }
+}
+
+/// Issue #658 — fold one user-interface child of `<w:style>`
+/// (`<w:uiPriority w:val>`, and the `ST_OnOff` flags `<w:qFormat>`,
+/// `<w:semiHidden>`, `<w:unhideWhenUsed>`, `<w:hidden>`) into the style
+/// being read. `false` for any other element. A `w:uiPriority` that is no
+/// integer is ignored (the style keeps its built-in / default priority).
+fn apply_gallery_child(name: &[u8], e: &BytesStart, cur_style: &mut Option<StyleScratch>) -> bool {
+    let Some(s) = cur_style.as_mut() else {
+        return false;
+    };
+    let g = &mut s.gallery;
+    match name {
+        b"w:uiPriority" => {
+            g.ui_priority = attr_val(e, b"w:val").and_then(|v| v.trim().parse::<i32>().ok());
+        }
+        b"w:qFormat" => g.q_format = toggle_on(e),
+        b"w:semiHidden" => g.semi_hidden = toggle_on(e),
+        b"w:unhideWhenUsed" => g.unhide_when_used = toggle_on(e),
+        b"w:hidden" => g.hidden = toggle_on(e),
+        _ => return false,
+    }
+    true
 }
 
 /// Issue #356 — one `<w:tblBorders>` / `<w:tcBorders>` edge child into
@@ -656,8 +699,9 @@ fn apply_to_pbdr(
 /// into the style's `para.list_item`. The style cascade then propagates
 /// the binding to any paragraph referencing this style by `<w:pStyle>`.
 /// Called from the styles parser when the event stack carries
-/// `<w:style>/<w:pPr>/<w:numPr>`. Partial refs (numId without ilvl) get
-/// the same defaults as in `document.rs` — ilvl 0 stands in.
+/// `<w:style>/<w:pPr>/<w:numPr>`. Issue #651 — each half as spelled: a style
+/// holding only `<w:ilvl>` moves within the list its parent names (it used to
+/// read as `numId` 0, Word's "no list").
 fn apply_to_numpr_style(
     name: &[u8],
     e: &BytesStart,
@@ -672,17 +716,17 @@ fn apply_to_numpr_style(
     } else {
         return;
     };
-    /* Lazy-init the slot — patches `num_id` / `ilvl` independently. */
-    let item = target.get_or_insert(engine::ListItem { num_id: 0, ilvl: 0 });
+    let val = attr_val(e, b"w:val");
+    let val = val.as_deref().map(str::trim);
     match name {
         b"w:numId" => {
-            if let Some(v) = attr_val(e, b"w:val").and_then(|v| v.trim().parse().ok()) {
-                item.num_id = v;
+            if let Some(v) = val.and_then(|v| v.parse().ok()) {
+                target.get_or_insert_default().num_id = Some(v);
             }
         }
         b"w:ilvl" => {
-            if let Some(v) = attr_val(e, b"w:val").and_then(|v| v.trim().parse().ok()) {
-                item.ilvl = v;
+            if let Some(v) = val.and_then(|v| v.parse().ok()) {
+                target.get_or_insert_default().ilvl = Some(v);
             }
         }
         _ => {}

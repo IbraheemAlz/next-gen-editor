@@ -1066,6 +1066,7 @@ fn a_multi_line_paste_over_a_header_word_keeps_its_trailing_space() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     apply(

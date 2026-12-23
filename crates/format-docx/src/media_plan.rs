@@ -25,8 +25,9 @@
 //!
 //! Unreferenced media (a picture inserted then deleted) is not written.
 
-use crate::opc::part_names::PartNames;
+use crate::opc::part_names::{PartNames, resolve_part_target};
 use crate::opc::relationships::parse_relationships;
+use crate::opc::rows::RelIds;
 use engine::{Block, DocumentTree, InlineKind};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -65,12 +66,9 @@ pub(crate) struct MediaPlan {
     pub new_media: Vec<NewMedia>,
     /// Model id → package id, for [`rename_image_rel_ids`].
     pub renames: BTreeMap<String, String>,
-    /// First `rIdN` number above every id this plan minted and every
-    /// `rIdN` of every rels part: the document-rels minting passes that
-    /// run after the plan start at or above it, so they never collide.
-    pub next_free_rid: u32,
 }
 
+#[cfg(test)]
 impl MediaPlan {
     pub fn is_empty(&self) -> bool {
         self.new_media.is_empty()
@@ -160,11 +158,6 @@ fn image_refs_by_part(doc: &DocumentTree) -> Vec<(StoryPart, BTreeSet<String>)> 
     out
 }
 
-/// Numeric suffix of an `rIdN` id.
-fn rid_number(id: &str) -> Option<u32> {
-    id.strip_prefix("rId")?.parse().ok()
-}
-
 /// Numeric suffix of a `word/media/imageK.<ext>` entry name.
 fn media_index(entry: &str, media_dir: &str) -> Option<u32> {
     let base = entry.strip_prefix(media_dir)?.strip_prefix("image")?;
@@ -202,48 +195,45 @@ pub(crate) fn plan_new_media(
         }
     }
 
-    /* Every id already declared by ANY rels part, and the highest rIdN. */
-    let mut taken_ids: HashSet<String> = HashSet::new();
+    /* Every id already declared by ANY rels part, and every media name one
+    points at — issue #636: a row whose part is missing still names it, so a
+    new picture under that name would show up in the missing one's place. */
+    let mut taken_ids: Vec<String> = Vec::new();
+    let mut named_media: Vec<String> = Vec::new();
     for (name, bytes) in entries {
         if name.ends_with(".rels")
             && let Ok(rels) = parse_relationships(bytes)
         {
-            taken_ids.extend(rels.items.into_iter().map(|i| i.id));
+            let source_part = name.replacen("_rels/", "", 1);
+            for r in rels.items {
+                taken_ids.push(r.id);
+                named_media.extend(resolve_part_target(&source_part, &r.target));
+            }
         }
     }
-    let mut next_rid = taken_ids
-        .iter()
-        .filter_map(|id| rid_number(id))
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+    let mut rel_ids = RelIds::new(taken_ids);
     let entry_names: HashSet<String> = entries
         .iter()
         .map(|(n, _)| n.to_ascii_lowercase())
         .collect();
     let mut next_media = entries
         .iter()
-        .filter_map(|(n, _)| media_index(n, &media_dir))
+        .map(|(n, _)| n)
+        .chain(&named_media)
+        .filter_map(|n| media_index(n, &media_dir))
         .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+        .map_or(1, |n| u64::from(n) + 1);
 
     let mut plan = MediaPlan::default();
     for (model_id, parts) in referencing {
         let Some(blob) = doc.media.get(&model_id) else {
             continue;
         };
-        let rel_id = loop {
-            let candidate = format!("rId{next_rid}");
-            next_rid = next_rid.saturating_add(1);
-            if !taken_ids.contains(&candidate) {
-                break candidate;
-            }
-        };
+        let rel_id = rel_ids.mint();
         let (extension, default_content_type) = media_extension_and_type(&blob.content_type);
         let entry_name = loop {
             let candidate = format!("{media_dir}image{next_media}.{extension}");
-            next_media = next_media.saturating_add(1);
+            next_media += 1;
             if !entry_names.contains(&candidate.to_ascii_lowercase()) {
                 break candidate;
             }
@@ -265,7 +255,6 @@ pub(crate) fn plan_new_media(
             parts,
         });
     }
-    plan.next_free_rid = next_rid;
     plan
 }
 
@@ -327,35 +316,6 @@ pub(crate) fn rename_image_rel_ids(
     out
 }
 
-/// Additive-or-noop splice of a `<Default Extension>` row into an existing
-/// `[Content_Types].xml`: skipped when the extension already has a default
-/// (compared case-insensitively, as OPC requires). The source rows stay
-/// byte-identical.
-pub(crate) fn inject_content_type_default(
-    xml: &str,
-    extension: &str,
-    content_type: &str,
-) -> Option<String> {
-    let declared = crate::opc::content_types::parse_content_types(xml.as_bytes())
-        .map(|ct| {
-            ct.defaults
-                .iter()
-                .any(|d| d.extension.eq_ignore_ascii_case(extension))
-        })
-        .unwrap_or(false);
-    if declared {
-        return None;
-    }
-    let close_idx = xml.find("</Types>")?;
-    let mut out = String::with_capacity(xml.len() + 96);
-    out.push_str(&xml[..close_idx]);
-    out.push_str(&format!(
-        "<Default Extension=\"{extension}\" ContentType=\"{content_type}\"/>"
-    ));
-    out.push_str(&xml[close_idx..]);
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +360,7 @@ mod tests {
                     width_emu: 10,
                     height_emu: 10,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -437,7 +398,6 @@ mod tests {
             plan.renames.get("nge_img_1").map(String::as_str),
             Some("rId13")
         );
-        assert_eq!(plan.next_free_rid, 14);
 
         let renamed = rename_image_rel_ids(&doc, &plan.renames);
         assert!(renamed.media.contains_key("rId13"));
@@ -487,6 +447,7 @@ mod tests {
                     width_emu: 10,
                     height_emu: 10,
                     media_key: Some("word/media/image2.png".into()),
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -507,15 +468,5 @@ mod tests {
             },
         );
         assert!(plan_new_media(&[], &doc, &PartNames::default()).is_empty());
-    }
-
-    #[test]
-    fn content_type_default_is_added_once_case_insensitively() {
-        let ct =
-            "<Types xmlns=\"x\"><Default Extension=\"PNG\" ContentType=\"image/png\"/></Types>";
-        assert_eq!(inject_content_type_default(ct, "png", "image/png"), None);
-        let out = inject_content_type_default(ct, "jpeg", "image/jpeg").expect("added");
-        assert!(out.starts_with("<Types xmlns=\"x\"><Default Extension=\"PNG\""));
-        assert!(out.ends_with("<Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/></Types>"));
     }
 }

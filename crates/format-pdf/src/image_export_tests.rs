@@ -73,6 +73,7 @@ fn float(rel: &str, behind: bool, origin: Point, size: Size, z: u32) -> FloatBox
     FloatBox {
         origin,
         size,
+        framing: engine::ImageFraming::default(),
         rel_id: rel.to_string(),
         at: 0,
         anchor: FloatAnchorRef::Body {
@@ -101,6 +102,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             height_px: 30.0,
             kind: InlineObjectInfoKind::Image {
                 rel_id: "rIdPng".into(),
+                frame: None,
             },
         },
         InlineObjectInfo {
@@ -109,6 +111,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             height_px: 20.0,
             kind: InlineObjectInfoKind::Image {
                 rel_id: "rIdJpg".into(),
+                frame: None,
             },
         },
     ];
@@ -155,6 +158,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             height: 842.0,
         },
         margins: Margins::uniform(72.0),
+        scale: 1.0,
         blocks: vec![LayoutBlock::Paragraph(para)],
         header: None,
         footer: None,
@@ -1217,5 +1221,328 @@ fn a_refused_object_stream_pack_keeps_the_classic_file() {
             .any(|w| matches!(w, PdfWarning::ObjectStreamsSkipped { .. })),
         "{:?}",
         report.warnings
+    );
+}
+
+/* ---- issue #191: crop, rotation, flips ---- */
+
+/// The content stream of `page` exported untagged.
+fn content_of(page: &PageBox) -> String {
+    let stack = liberation_stack();
+    let mut out = Vec::new();
+    let report = export_pdf_with_media(
+        std::slice::from_ref(page),
+        &stack,
+        &[TEXT],
+        &media(),
+        PdfProfile::A2u,
+        &mut out,
+    )
+    .expect("export");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    page_content(&objects(&out))
+}
+
+/// The `q ... Do Q` blocks that paint `name`-less images, in stream order:
+/// the operator lines between `q` and the image's `Do`.
+fn image_blocks(content: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut block: Vec<String> = Vec::new();
+    for line in content.lines() {
+        if line == "q" {
+            block.clear();
+        } else if line.ends_with(" Do") {
+            out.push(std::mem::take(&mut block));
+        } else {
+            block.push(line.to_string());
+        }
+    }
+    out
+}
+
+fn cm(line: &str) -> [f32; 6] {
+    let nums = line.strip_suffix(" cm").expect("a cm line");
+    let v: Vec<f32> = nums
+        .split_whitespace()
+        .map(|t| t.parse().expect("number"))
+        .collect();
+    v.try_into().expect("six operands")
+}
+
+/// Where a matrix takes the unit square's corners: bottom-left,
+/// bottom-right, top-left (PDF space).
+fn corners([a, b, c, d, e, f]: [f32; 6]) -> [(f32, f32); 3] {
+    [(e, f), (e + a, f + b), (e + c, f + d)]
+}
+
+fn assert_corners(got: [f32; 6], want: [(f32, f32); 3], what: &str) {
+    for (g, w) in corners(got).iter().zip(want) {
+        assert!(
+            (g.0 - w.0).abs() < 1e-3 && (g.1 - w.1).abs() < 1e-3,
+            "{what}: {:?} != {want:?}",
+            corners(got)
+        );
+    }
+}
+
+/// The page with its in-front float - the PNG at (300, 500) 60 x 45, so
+/// x 300..360 and y 297..342 from the page's bottom - framed.
+fn framed_page(framing: engine::ImageFraming) -> PageBox {
+    let mut page = image_page(&liberation_stack());
+    page.floats[1].framing = framing;
+    page
+}
+
+/// The last image painted is the in-front float.
+fn float_block(framing: engine::ImageFraming) -> Vec<String> {
+    image_blocks(&content_of(&framed_page(framing)))
+        .pop()
+        .expect("float block")
+}
+
+/// An upright, whole picture writes what it always wrote: one `cm`, no clip.
+#[test]
+fn an_unframed_picture_is_one_matrix() {
+    let block = float_block(engine::ImageFraming::default());
+    assert_eq!(block.len(), 1, "{block:?}");
+    assert_eq!(cm(&block[0]), [60.0, 0.0, 0.0, 45.0, 300.0, 297.0]);
+}
+
+/// A crop clips to the frame and places the WHOLE image: 25 % off the left
+/// and right leaves the middle half, so the image is twice the frame's width
+/// and starts half a frame to its left; 20 % off the bottom makes it 1.25
+/// frames tall, hanging out below.
+#[test]
+fn a_cropped_picture_is_clipped_to_its_frame() {
+    let block = float_block(engine::ImageFraming {
+        crop: engine::ImageCrop {
+            left: 25_000,
+            top: 0,
+            right: 25_000,
+            bottom: 20_000,
+        },
+        ..Default::default()
+    });
+    assert_eq!(block.len(), 5, "{block:?}");
+    assert_eq!(cm(&block[0]), [60.0, 0.0, 0.0, 45.0, 300.0, 297.0]);
+    assert_eq!(block[1..4], ["0 0 1 1 re", "W", "n"]);
+    assert_eq!(cm(&block[4]), [2.0, 0.0, 0.0, 1.25, -0.5, -0.25]);
+}
+
+/// A padding (negative) edge leaves the frame's outer part free: the image is
+/// SMALLER than the frame.
+#[test]
+fn a_padded_picture_fills_only_part_of_its_frame() {
+    let block = float_block(engine::ImageFraming {
+        crop: engine::ImageCrop {
+            left: -50_000,
+            top: -100_000,
+            right: -50_000,
+            bottom: 0,
+        },
+        ..Default::default()
+    });
+    let m = cm(block.last().expect("image matrix"));
+    assert_corners(m, [(0.25, 0.0), (0.75, 0.0), (0.25, 0.5)], "padding");
+}
+
+/// A quarter turn clockwise about the frame's centre (330, 319.5): the
+/// image's bottom-left corner lands top-left, its top-left top-right.
+#[test]
+fn a_turned_picture_turns_clockwise_about_its_centre() {
+    let turned = |framing: engine::ImageFraming| {
+        let block = float_block(framing);
+        assert_eq!(block.len(), 1, "{block:?}");
+        cm(&block[0])
+    };
+    let quarter = engine::ImageFraming {
+        rotation: 5_400_000,
+        ..Default::default()
+    };
+    assert_corners(
+        turned(quarter),
+        [(307.5, 349.5), (307.5, 289.5), (352.5, 349.5)],
+        "90 degrees",
+    );
+    /* Mirrored first: left and right swap, then the same turn. */
+    assert_corners(
+        turned(engine::ImageFraming {
+            flip_h: true,
+            ..quarter
+        }),
+        [(307.5, 289.5), (307.5, 349.5), (352.5, 289.5)],
+        "mirrored, then 90 degrees",
+    );
+    assert_corners(
+        turned(engine::ImageFraming {
+            flip_v: true,
+            ..Default::default()
+        }),
+        [(300.0, 342.0), (360.0, 342.0), (300.0, 297.0)],
+        "upside down",
+    );
+}
+
+/// A crop inside a turned frame turns with it; one that leaves nothing paints
+/// nothing.
+#[test]
+fn crop_and_rotation_compose_and_an_empty_crop_paints_nothing() {
+    let crop = engine::ImageCrop {
+        left: 50_000,
+        ..Default::default()
+    };
+    let block = float_block(engine::ImageFraming {
+        crop,
+        rotation: 5_400_000,
+        ..Default::default()
+    });
+    assert_eq!(block.len(), 5, "{block:?}");
+    assert_corners(
+        cm(&block[0]),
+        [(307.5, 349.5), (307.5, 289.5), (352.5, 349.5)],
+        "the frame",
+    );
+    assert_eq!(cm(&block[4]), [2.0, 0.0, 0.0, 1.0, -1.0, 0.0]);
+
+    let all = image_blocks(&content_of(&framed_page(Default::default()))).len();
+    let empty = engine::ImageFraming {
+        crop: engine::ImageCrop {
+            left: 60_000,
+            right: 60_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        image_blocks(&content_of(&framed_page(empty))).len(),
+        all - 1
+    );
+}
+
+/// An INLINE picture turned a quarter: the line reserves its bounding box and
+/// the frame is centred in it, standing on the baseline.
+#[test]
+fn a_turned_inline_picture_paints_in_the_box_the_line_reserves() {
+    let mut page = image_page(&liberation_stack());
+    let framing = engine::ImageFraming {
+        rotation: 5_400_000,
+        ..Default::default()
+    };
+    let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
+        unreachable!()
+    };
+    let glyph = para.lines[0]
+        .runs
+        .iter_mut()
+        .flat_map(|r| r.glyphs.iter_mut())
+        .find(|g| g.inline_image_rel_id.as_deref() == Some("rIdPng"))
+        .expect("inline picture");
+    /* A 30 x 40 frame lying on its side fills the 40 x 30 box. */
+    glyph.inline_picture = Some(Box::new(layout::PictureFrame {
+        size: Size {
+            width: 30.0,
+            height: 40.0,
+        },
+        framing,
+    }));
+    let (x, baseline, w, h) = inline_rect(&page, "rIdPng");
+    assert_eq!((w, h), (40.0, 30.0));
+    let (left, bottom) = (x, page.size.height - baseline);
+    /* Paint order: the float behind the text, then the inline PNG. */
+    let block = image_blocks(&content_of(&page)).swap_remove(1);
+    assert_corners(
+        cm(&block[0]),
+        [(left, bottom + h), (left, bottom), (left + w, bottom + h)],
+        "inline",
+    );
+}
+
+/// The `tools/pdf-validate --native` document of framed pictures: an inline
+/// PNG lying on its side, a cropped float behind the text and, in front of
+/// it, one cropped, mirrored and tilted. The stack, the page, its media and
+/// its text.
+pub(super) fn framed_pictures_fixture()
+-> (FontStack, PageBox, HashMap<String, ImageBlob>, &'static str) {
+    let stack = liberation_stack();
+    let mut page = image_page(&stack);
+    let crop = engine::ImageCrop {
+        left: 25_000,
+        top: 10_000,
+        right: 25_000,
+        bottom: -20_000,
+    };
+    page.floats[0].framing.crop = crop;
+    page.floats[1].framing = engine::ImageFraming {
+        crop,
+        rotation: 1_800_000,
+        flip_h: true,
+        flip_v: false,
+    };
+    let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
+        unreachable!()
+    };
+    for glyph in para.lines[0]
+        .runs
+        .iter_mut()
+        .flat_map(|r| r.glyphs.iter_mut())
+        .filter(|g| g.inline_image_rel_id.as_deref() == Some("rIdPng"))
+    {
+        glyph.inline_picture = Some(Box::new(layout::PictureFrame {
+            size: Size {
+                width: 30.0,
+                height: 40.0,
+            },
+            framing: engine::ImageFraming {
+                rotation: 5_400_000,
+                ..Default::default()
+            },
+        }));
+    }
+    (stack, page, media(), TEXT)
+}
+
+/// Tagged, every operator of a framed picture - its matrices, the clip path,
+/// the image - sits inside that picture's `Figure` sequence.
+#[test]
+fn a_framed_picture_stays_inside_its_figure() {
+    let (stack, page, media, text) = framed_pictures_fixture();
+    let mut out = Vec::new();
+    export_pdf_document(
+        std::slice::from_ref(&page),
+        &stack,
+        &[text],
+        &media,
+        &PdfSemantics::default(),
+        PdfExportOptions::new(PdfProfile::Ua1),
+        &mut out,
+    )
+    .expect("export");
+    let content = page_content(&objects(&out));
+    let mut open: Vec<&str> = Vec::new();
+    /* The property dictionary stands on lines of its own between the tag
+    and `BDC`. */
+    let mut tag = "";
+    let mut painted = Vec::new();
+    for line in content.lines() {
+        if line.starts_with('/') && (line.contains("<<") || line.ends_with("BMC")) {
+            tag = line;
+        }
+        if line.ends_with("BDC") || line.ends_with("BMC") {
+            open.push(tag);
+        } else if line == "EMC" {
+            open.pop().expect("balanced marked content");
+        } else if line.ends_with(" cm") || line == "W" || line.ends_with(" Do") {
+            let owner = open.last().unwrap_or_else(|| panic!("loose `{line}`"));
+            assert!(owner.starts_with("/Figure "), "`{line}` in {owner}");
+            painted.push(line.rsplit(' ').next().expect("operator"));
+        }
+    }
+    assert!(open.is_empty());
+    /* The crop behind the text, the inline picture on its side, the plain
+    JPEG, the cropped + tilted float in front. */
+    assert_eq!(
+        painted.join(" "),
+        "cm W cm Do cm Do cm Do cm W cm Do",
+        "{content}"
     );
 }

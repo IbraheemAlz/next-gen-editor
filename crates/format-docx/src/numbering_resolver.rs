@@ -27,7 +27,7 @@
 //! hasn't been seen yet (and has no `start`) format as `0` defensively.
 
 use crate::parts::numbering::{NumFmt, NumberingDefinitions};
-use engine::{Block, ListItem, Paragraph};
+use engine::{Block, InlineKind, ListItem, Paragraph};
 use std::collections::HashMap;
 
 /// Render every list paragraph's marker, writing it into
@@ -41,9 +41,19 @@ use std::collections::HashMap;
 /// (`engine::rendered_paragraphs_mut`, the walk the editor's own
 /// `ToggleList` uses); this used to skip every `Block::Table`, so a
 /// bulleted cell paragraph of an opened `.docx` painted no marker.
+///
+/// Issue #758 — so did a list in a text box. A box is a story of its own,
+/// numbered on its own, exactly as the editor numbers it when it is edited.
 pub fn resolve_markers_blocks(blocks: &mut [Block], defs: &NumberingDefinitions) {
     let mut paragraphs = engine::rendered_paragraphs_mut(blocks.iter_mut());
     resolve_markers_inner(&mut paragraphs, defs);
+    for para in paragraphs {
+        for object in &mut para.inline_objects {
+            if let InlineKind::TextBox { story, .. } = &mut object.kind {
+                resolve_markers_blocks(&mut story.body, defs);
+            }
+        }
+    }
 }
 
 /// Direct entry point for tests / callers that already have a
@@ -66,7 +76,7 @@ fn resolve_markers_inner(paragraphs: &mut [&mut Paragraph], defs: &NumberingDefi
         /* Drop counters at every level deeper than `ilvl` — they restart
         on next visit. */
         if let Some(&max) = max_seen_ilvl.get(&num_id) {
-            for deeper in (ilvl + 1)..=max {
+            for deeper in ilvl.saturating_add(1)..=max {
                 counters.remove(&(num_id, deeper));
             }
         }
@@ -185,8 +195,9 @@ fn letter(n: i32, upper: bool) -> String {
 }
 
 /// Issue #422 — the largest counter [`letter`] spells as repeated letters
-/// (Word's own largest "start at" value); above it the marker is decimal.
-pub const MAX_LETTER_COUNTER: i32 = 32_767;
+/// (the engine's one bound, page numbers included); above it the marker is
+/// decimal.
+pub const MAX_LETTER_COUNTER: i32 = engine::MAX_LETTER_COUNTER;
 
 /// Roman numeral 1..=3999. Out-of-range falls back to decimal.
 fn roman(mut n: i32, upper: bool) -> String {
