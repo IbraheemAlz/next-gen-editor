@@ -5058,8 +5058,7 @@ fn lay_out_header_footer_box(
                     (Some(c), Some(p)) => composition_base_direction(&p.base, &c.text, cfg, sctx),
                     _ => resolve_base_direction(para, cfg, sctx),
                 };
-                let (ind_s, ind_e, ind_fl, ind_h) =
-                    effective_layout_indents(para, scale);
+                let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
                 let (mut lh_px, lh_exact, font_line) =
                     paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
                 let (text, spans) = if let Some(p) = &preview {
