@@ -10,7 +10,7 @@
 //! (`engine::html::to_clipboard_html`, bounded by
 //! `engine::media::MAX_CLIPBOARD_MEDIA_BYTES`) and `PasteHtml` registers the
 //! bytes under a key minted in the TARGET document
-//! (`engine::html::HtmlMedia`), keeping the pointer only where the key
+//! (`engine::html::HtmlTarget`), keeping the pointer only where the key
 //! still names those very bytes (a same-document paste, #506).
 //!
 //! Every test drives the real doors through `Engine::apply_sync` on

@@ -5969,6 +5969,51 @@ impl Table {
         }
     }
 
+    /// Issue #716 — the rows each cell spans, indexed like
+    /// `rows[r].cells[c]`: the ONE reading of a vertical merge for every
+    /// consumer that writes a table as rows of spanning cells (the HTML
+    /// clipboard and export, the accessibility mirror, PDF tagging). A
+    /// `Continue` cell whose cell above — the one STARTING at the same
+    /// grid column, not the one at the same index (a `gridSpan` before it
+    /// shifts the index) — is part of a merge (`Restart` or `Continue`)
+    /// is covered: `0`, and its merge's first cell spans one row more.
+    /// Every other cell spans `1` plus the cells it covers — a `Continue`
+    /// with nothing above to continue reads as the start of its own merge.
+    pub fn row_spans(&self) -> Vec<Vec<u32>> {
+        let starts: Vec<Vec<usize>> = self
+            .rows
+            .iter()
+            .map(|row| row_extents(row).map(|(_, first, _)| first).collect())
+            .collect();
+        let mut spans: Vec<Vec<u32>> = self.rows.iter().map(|r| vec![1; r.cells.len()]).collect();
+        /* The merge owner `(row, cell)` of every covered cell. */
+        let mut owner: Vec<Vec<(usize, usize)>> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| (0..row.cells.len()).map(|c| (r, c)).collect())
+            .collect();
+        for r in 1..self.rows.len() {
+            for c in 0..self.rows[r].cells.len() {
+                if self.rows[r].cells[c].props.v_merge != VMergeRole::Continue {
+                    continue;
+                }
+                let g = starts[r][c];
+                let Some(above) = starts[r - 1].iter().position(|&s| s == g) else {
+                    continue;
+                };
+                if self.rows[r - 1].cells[above].props.v_merge == VMergeRole::None {
+                    continue;
+                }
+                let (or, oc) = owner[r - 1][above];
+                owner[r][c] = (or, oc);
+                spans[r][c] = 0;
+                spans[or][oc] += 1;
+            }
+        }
+        spans
+    }
+
     /// Would adding `add_rows` rows and `add_cols` columns keep this table
     /// inside the caps? Checked by `InsertRow` / `InsertColumn` before
     /// they allocate (issue #114 sibling audit).
@@ -9214,7 +9259,7 @@ impl DocumentTree {
     /// through every edit. It used to see top-level paragraphs only, so a
     /// Bullet applied to a cell paragraph set `list_item` and never got a
     /// marker to paint.
-    fn with_list_markers_refreshed(mut self) -> Self {
+    pub fn with_list_markers_refreshed(mut self) -> Self {
         /* The hot path (Enter / paste / merge in a document with no list):
         a non-allocating scan that stops at the first list paragraph. */
         if !has_rendered_list_paragraph(self.blocks.iter(), 0) {

@@ -9671,26 +9671,11 @@ fn build_a11y_table(
     scope: A11yScope<'_>,
     path: &str,
 ) -> A11yTable {
-    /* Pre-compute vMerge row spans: for every (r, c) that is a Restart,
-    count the run of Continue rows directly below at the same column.
-    Continue cells are skipped from the DOM — the Restart cell carries
-    the span. */
-    let n_rows = t.rows.len();
-    let row_span_for = |r: usize, c: usize| -> u32 {
-        let mut span = 1u32;
-        let mut k = r + 1;
-        while k < n_rows
-            && t.rows[k]
-                .cells
-                .get(c)
-                .map(|cell| cell.props.v_merge == engine::VMergeRole::Continue)
-                .unwrap_or(false)
-        {
-            span += 1;
-            k += 1;
-        }
-        span
-    };
+    /* Issue #716 — vMerge row spans through the ONE reading
+    ([`engine::Table::row_spans`], by grid column: a `gridSpan` before a
+    merge no longer shifts it). Continue cells are skipped from the DOM —
+    the Restart cell carries the span. */
+    let spans = t.row_spans();
 
     let mut rows: Vec<A11yRow> = Vec::with_capacity(t.rows.len());
     for (r, row) in t.rows.iter().enumerate() {
@@ -9704,7 +9689,7 @@ fn build_a11y_table(
             }
             let col_span = cell.props.grid_span.max(1) as u32;
             let row_span = if cell.props.v_merge == engine::VMergeRole::Restart {
-                row_span_for(r, c)
+                spans[r][c].max(1)
             } else {
                 1
             };
@@ -10291,10 +10276,12 @@ impl Engine {
                             DocumentTree::from_text("")
                         } else {
                             /* Issue #579 — the file's `data:` pictures
-                            become the document's media blobs. */
+                            become the document's media blobs; issue #714
+                            — its lists the document's numbering. */
                             let mut doc = DocumentTree::from_blocks(parsed.blocks);
                             doc.media.extend(parsed.media);
-                            doc
+                            doc.numbering = parsed.numbering;
+                            doc.with_list_markers_refreshed()
                         }
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
@@ -19196,10 +19183,13 @@ impl Engine {
         blocks. Issue #579 — every picture's bytes ride its
         `<img src="data:…">` (bounded), looked up in the REAL tree's
         media map: the blobs are document-level, a story's synthetic
-        `selection_doc()` tree holds none of its own. */
+        `selection_doc()` tree holds none of its own. Issue #714 — the
+        same tree says which lists are bulleted / numbered and which
+        paragraphs are headings (numbering and styles are document-level
+        too). */
         let block_slice = doc.slice_blocks(estart.clone(), eend.clone());
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html(&block_slice, &self.undo.current().media);
+            engine::html::to_clipboard_html(&block_slice, self.undo.current());
         let media = media
             .into_iter()
             .map(|(key, blob)| bridge::ClipboardMedia {
@@ -19313,14 +19303,17 @@ impl Engine {
     /// The rich counterpart of `do_paste_plain`.
     fn do_paste_html(&mut self, html: String) -> Event {
         /* Issue #579 — a `data:` picture is registered under a key minted
-        in THIS document (`engine::html::HtmlMedia`), not referenced by
+        in THIS document (`engine::html::HtmlTarget`), not referenced by
         the source document's key, which names nothing here — or another
         picture. The worker decodes the new blob after the reply
-        (`pending_media_entries`). */
-        let (blocks_in, added_media) = {
-            let mut media = engine::html::HtmlMedia::new(&self.undo.current().media);
-            let blocks = engine::html::from_html_blocks_with_media(&html, &mut media);
-            (blocks, media.into_added())
+        (`pending_media_entries`). Issue #714 — a list item names a list
+        of THIS document (its own list when it is still defined here,
+        else a new one), and every paragraph is formatted through this
+        document's style cascade. */
+        let (blocks_in, adopted) = {
+            let mut target = engine::html::HtmlTarget::new(self.undo.current());
+            let blocks = engine::html::from_html_blocks_into(&html, &mut target);
+            (blocks, target.finish())
         };
         if blocks_in.is_empty() {
             /* No parseable content — leave the document untouched. */
@@ -19343,8 +19336,12 @@ impl Engine {
         };
         /* The keys were minted against the current tree's media; deleting
         the replaced selection never drops a blob (#299), so they are
-        still free in `base`. */
-        base.media.extend(added_media);
+        still free in `base`. The numbering is the current tree's plus
+        the lists the fragment needed (a deletion changes no definition). */
+        base.media.extend(adopted.media);
+        if let Some(numbering) = adopted.numbering {
+            base.numbering = numbering;
+        }
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -32781,6 +32778,11 @@ mod insert_position_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_html_tests;
 
+/// Issues #714 / #716 - a copy -> paste keeps paragraph direction,
+/// alignment, lists, styles, links and table merges: copied in one
+/// headless engine, pasted into another (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_fidelity_tests;
 /// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
