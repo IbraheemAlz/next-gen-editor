@@ -382,7 +382,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   chain → direct`, §17.7.2): layout / autofit / the cache check through
   `StyleContext::in_cell` + `cell_paragraph`, the caret / toolbar
   through `DocumentTree::run_cascade_at` / `resolve_text_style_at`, the
-  a11y mirror and the font-substitution report the same way. The model
+  a11y mirror and the font-substitution report the same way; the
+  paragraph DIRECTION through #731's `StyleCascade::direction` (chain →
+  layer → paragraph defaults) in layout, the a11y `dir`, the caret's
+  arrow flip and the picture rects. The model
   never holds it (`StyleCascade::recompute` excludes it; `<w:cnfStyle>`
   is transported, never read), so the writer stays byte-neutral. The
   #379 table key hashes the folded style, the look, the band sizes and
