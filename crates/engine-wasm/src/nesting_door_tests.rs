@@ -157,19 +157,85 @@ fn nested_snapshot_bytes(wrap_one: fn(engine::Block) -> engine::Block, levels: u
     let snap = tests::test_engine_with_doc(doc_of(outer.clone()))
         .snapshot_bytes()
         .expect("encode");
-    let (outer, marker) = (raw(&outer), raw(&marker));
-    let (head, tail) = split_around(&snap, &outer);
-    let (open, close) = split_around(&outer, &marker);
+    splice_levels(&snap, &raw(&outer), &raw(&marker), levels)
+}
+
+/// `snap` with the one occurrence of `outer` (which holds `marker` once)
+/// replaced by `outer`'s prefix `levels` times, `marker`, its suffix
+/// `levels` times.
+fn splice_levels(snap: &[u8], outer: &[u8], marker: &[u8], levels: usize) -> Vec<u8> {
+    let (head, tail) = split_around(snap, outer);
+    let (open, close) = split_around(outer, marker);
     let mut out = head.to_vec();
     for _ in 0..levels {
         out.extend_from_slice(open);
     }
-    out.extend_from_slice(&marker);
+    out.extend_from_slice(marker);
     for _ in 0..levels {
         out.extend_from_slice(close);
     }
     out.extend_from_slice(tail);
     out
+}
+
+/// Issue #378 x #382 — a snapshot whose one paragraph's direct properties
+/// carry a chain of recorded property changes `levels` deep (each record's
+/// recorded properties holding the next), spliced as bytes like
+/// [`nested_snapshot_bytes`]: the model holds one level, so only a hostile
+/// snapshot has a chain.
+fn change_chain_snapshot_bytes(levels: usize) -> Vec<u8> {
+    let marker = engine::ParaProperties {
+        tab_stops: vec![engine::TabStop {
+            position_pt: 694.5,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let wrap_one = |props: engine::ParaProperties| engine::ParaProperties {
+        change: Some(Box::new(engine::ParaPropsChange {
+            revision: engine::Revision {
+                start: 0,
+                end: 0,
+                kind: engine::RevisionKind::FormatChange,
+                author: "#694".into(),
+                date: String::new(),
+                id: None,
+                prev_attrs: None,
+                move_name: None,
+            },
+            style_id: None,
+            props,
+            list_item: None,
+        })),
+        ..Default::default()
+    };
+    let outer = wrap_one(marker.clone());
+    let doc = DocumentTree::from_blocks([engine::Block::Paragraph(engine::Paragraph {
+        text: "recorded".into(),
+        direct_overrides: outer.clone(),
+        ..Default::default()
+    })]);
+    let snap = tests::test_engine_with_doc(doc)
+        .snapshot_bytes()
+        .expect("encode");
+    splice_levels(&snap, &raw(&outer), &raw(&marker), levels)
+}
+
+/// The recorded-change chain of the current document's first paragraph,
+/// counted: how many typed levels a restore installed.
+fn installed_change_levels(e: &Engine) -> usize {
+    let doc = e.undo.current();
+    let mut props = doc
+        .blocks
+        .front()
+        .and_then(|b| b.as_paragraph())
+        .map(|p| p.direct_overrides.clone());
+    let mut levels = 0;
+    while let Some(change) = props.and_then(|p| p.change) {
+        levels += 1;
+        props = Some(change.props);
+    }
+    levels
 }
 
 /// [`nested_snapshot_bytes`] for a [`doc_of`] tower `levels` tables deep.
@@ -245,7 +311,10 @@ fn with_stack_spent<R>(spend: usize, f: &mut dyn FnMut() -> R) -> R {
 /// false`) with `STACK_SPENT_BY_CALLERS` of the 1 MiB stack already used.
 /// Measured 2026-12: the text-box tower still passes with 288 KiB spent
 /// (fails at 304), the table tower with 432; under the old bound (1 024)
-/// either tower needed more than the whole stack.
+/// either tower needed more than the whole stack. The #382 change record
+/// is the model's third recursive type; a chain of them (decoded one
+/// typed level deep, the rest skipped untyped) restores under the same
+/// budget.
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 #[wasm_bindgen_test::wasm_bindgen_test]
 fn decode_at_the_payload_depth_fits_the_wasm_stack() {
@@ -253,6 +322,32 @@ fn decode_at_the_payload_depth_fits_the_wasm_stack() {
     const STACK_SPENT_BY_CALLERS: usize = 160 << 10;
     let tables = tower_snapshot_bytes(deepest_admitted_tower());
     let boxes = box_tower_snapshot_bytes(deepest_admitted(box_tower_snapshot_bytes, 8));
+    let changes = change_chain_snapshot_bytes(deepest_admitted(change_chain_snapshot_bytes, 2));
+    {
+        let mut e = tests::test_engine_with_doc(DocumentTree::from_text("kept"));
+        let evt = with_stack_spent(STACK_SPENT_BY_CALLERS, &mut || {
+            apply(
+                &mut e,
+                Command::Recover {
+                    snapshot: changes.clone(),
+                    log_tail: Vec::new(),
+                    renderer_downgrade: None,
+                    package: None,
+                },
+            )
+        });
+        assert!(
+            matches!(
+                evt,
+                Event::Recovered {
+                    snapshot_restored: true,
+                    ..
+                }
+            ),
+            "change chain: {evt:?}"
+        );
+        assert_eq!(installed_change_levels(&e), 1);
+    }
     for (what, bytes) in [("tables", tables), ("text boxes", boxes)] {
         let mut e = tests::test_engine_with_doc(DocumentTree::from_text("kept"));
         let evt = with_stack_spent(STACK_SPENT_BY_CALLERS, &mut || {
@@ -343,12 +438,50 @@ fn a_snapshot_past_the_payload_bound_is_refused_before_it_is_decoded() {
     });
 }
 
+/// Issues #378 / #382 — a recorded property change holds no change (the
+/// model's rule, the reader's too): a snapshot carrying a chain of them,
+/// as deep as the payload bound allows, restores with ONE typed level —
+/// the decoder skips the rest untyped (the release-profile wasm test below
+/// measures that against the real stack) — and a chain past the bound
+/// (5 000 records) is refused before it is decoded, on a 1 MiB stack.
+#[test]
+fn a_chain_of_recorded_property_changes_restores_one_level_deep() {
+    let deepest = deepest_admitted(change_chain_snapshot_bytes, 2);
+    assert!(deepest > 200);
+    let admitted = change_chain_snapshot_bytes(deepest);
+    /* The skipped records still cost the decoder a frame chain per
+    container (bounded by the payload bound): unoptimized, more than this
+    test thread's 2 MiB. */
+    on_big_stack(move || {
+        let mut e = tests::test_engine_with_doc(DocumentTree::from_text("kept"));
+        e.restore_from_bytes(&admitted).expect("restores");
+        assert_eq!(installed_change_levels(&e), 1);
+        assert_eq!(e.undo.current().to_plain_text(), "recorded");
+    });
+    let hostile = change_chain_snapshot_bytes(5_000);
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn_scoped(s, || {
+                let mut e = tests::test_engine_with_doc(DocumentTree::from_text("kept"));
+                let err = e.restore_from_bytes(&hostile).expect_err("refused");
+                assert!(matches!(err, SnapshotError::TooDeep { .. }), "{err:?}");
+                assert_eq!(e.undo.current().to_plain_text(), "kept");
+            })
+            .expect("spawn")
+            .join()
+            .expect("join");
+    });
+}
+
 /// Issue #694 — what the payload bound leaves room for: the deepest
 /// documents the doors admit — a tower at the model bound in the body and
-/// in a text box in a text box (`at_bound` of the walker test), and a tower
-/// at the bound whose innermost cell holds the reader's richest leaf
-/// content (nested text boxes with pictures; a box in a cell is
-/// reader-only) — encode under `MAX_PAYLOAD_DEPTH`.
+/// in a text box in a text box (`at_bound` of the walker test), a tower at
+/// the bound whose innermost cell holds the reader's richest leaf content
+/// (nested text boxes with pictures; a box in a cell is reader-only), and
+/// one whose innermost paragraph carries a recorded property change
+/// (#382: borders and tabs inside the recorded `<w:pPr>`) — encode under
+/// `MAX_PAYLOAD_DEPTH`.
 #[test]
 fn the_deepest_documents_the_doors_admit_fit_under_the_payload_bound() {
     let fixture = |name: &str| {
@@ -371,6 +504,45 @@ fn the_deepest_documents_the_doors_admit_fit_under_the_payload_bound() {
             snapshot_of(move || vec![doc_of(tower_with(MAX_TABLE_NESTING, leaf))]),
         ));
     }
+    let recorded = engine::Block::Paragraph(engine::Paragraph {
+        text: "recorded".into(),
+        direct_overrides: engine::ParaProperties {
+            change: Some(Box::new(engine::ParaPropsChange {
+                revision: engine::Revision {
+                    start: 0,
+                    end: 0,
+                    kind: engine::RevisionKind::FormatChange,
+                    author: "Ann".into(),
+                    date: String::new(),
+                    id: Some(7),
+                    prev_attrs: None,
+                    move_name: None,
+                },
+                style_id: Some("Quote".into()),
+                props: engine::ParaProperties {
+                    borders: Some(engine::CellBorders {
+                        top: Some(engine::BorderStroke {
+                            size_eighth_pt: 4,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    tab_stops: vec![engine::TabStop::default()],
+                    ..Default::default()
+                },
+                list_item: None,
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    shapes.push((
+        "a recorded property change at the bound in a box in a box",
+        snapshot_of(move || {
+            let tower = tower_with(MAX_TABLE_NESTING, vec![recorded]);
+            vec![DocumentTree::from_blocks([boxed(vec![boxed(vec![tower])])])]
+        }),
+    ));
     for (what, bytes) in shapes {
         let depth = depth_of(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(

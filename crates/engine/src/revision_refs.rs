@@ -40,6 +40,9 @@ pub enum RevisionSlot {
     /// Issue #365 — `rows[row].props.revisions[index]` of the TABLE at
     /// [`RevisionRef::path`] (a tracked row insertion / deletion).
     Row { row: u32, index: u32 },
+    /// Issue #382 — the paragraph's tracked property change
+    /// (`<w:pPrChange>`, [`Paragraph::props_change`]).
+    Props,
 }
 
 /// One tracked change: the paragraph it lives in (the table, for a
@@ -79,6 +82,17 @@ impl RevisionPick {
             Self::Only(set) => set.contains(&RevisionRef {
                 path: path.clone(),
                 slot: RevisionSlot::Mark(i as u32),
+            }),
+        }
+    }
+
+    /// Issue #382 — the property change of the paragraph at `path`.
+    pub(crate) fn props(&self, path: &BlockPath) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(set) => set.contains(&RevisionRef {
+                path: path.clone(),
+                slot: RevisionSlot::Props,
             }),
         }
     }
@@ -145,7 +159,9 @@ impl DocumentTree {
                                 .iter()
                                 .enumerate()
                                 .map(|(i, r)| (RevisionSlot::Mark(i as u32), r)),
-                        );
+                        )
+                        /* Issue #382 — then its property change. */
+                        .chain(p.props_change().map(|c| (RevisionSlot::Props, &c.revision)));
                     for (slot, r) in slots {
                         let at = RevisionRef {
                             path: path.clone(),
@@ -232,6 +248,10 @@ impl DocumentTree {
                 .props
                 .revisions
                 .get(index as usize),
+            RevisionSlot::Props => self
+                .paragraph_at_path(&at.path)?
+                .props_change()
+                .map(|c| &c.revision),
         }?;
         let mut picked = HashSet::from([at.clone()]);
         if let Some(name) = move_of(target) {
@@ -407,9 +427,14 @@ fn content_key(p: &Paragraph, slot: RevisionSlot, r: &Revision) -> u32 {
             let e = p.snap_offset(r.end.min(len)).max(s);
             p.text.get(s as usize..e as usize).unwrap_or("")
         }
-        RevisionSlot::Mark(_) | RevisionSlot::Row { .. } => p.text.as_str(),
+        RevisionSlot::Mark(_) | RevisionSlot::Row { .. } | RevisionSlot::Props => p.text.as_str(),
     };
-    h.write(&[kind, u8::from(matches!(slot, RevisionSlot::Mark(_)))]);
+    let slot_code = match slot {
+        RevisionSlot::Mark(_) => 1,
+        RevisionSlot::Props => 2,
+        RevisionSlot::Text(_) | RevisionSlot::Row { .. } => 0,
+    };
+    h.write(&[kind, slot_code]);
     h.write_str(&r.author);
     h.write_str(&r.date);
     match r.id {

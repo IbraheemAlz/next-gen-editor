@@ -1058,6 +1058,40 @@ fn push_cell_paragraph(
     Ok(())
 }
 
+/// `blocks` (a slice of a part whose root binds `ns`) as the body of a
+/// standalone `<w:document>` declaring the same bindings — what a nested
+/// parse through `parse_document_xml` reads (a cell paragraph,
+/// [`parse_cell_paragraph`]; the recorded `<w:pPr>` of a `<w:pPrChange>`,
+/// issue #382).
+pub(crate) fn reroot_in_body(blocks: &[u8], ns: &NamespaceScope) -> Vec<u8> {
+    let mut wrapped: Vec<u8> = Vec::with_capacity(blocks.len() + 256);
+    wrapped.extend_from_slice(b"<w:document");
+    if ns.uri("w").is_none() {
+        wrapped.extend_from_slice(b" xmlns:w=\"");
+        wrapped.extend_from_slice(crate::schema::NS_W.as_bytes());
+        wrapped.push(b'"');
+    }
+    for (prefix, uri) in ns.declarations() {
+        wrapped.extend_from_slice(b" xmlns:");
+        wrapped.extend_from_slice(prefix.as_bytes());
+        wrapped.extend_from_slice(b"=\"");
+        wrapped.extend_from_slice(uri.as_bytes());
+        wrapped.push(b'"');
+    }
+    /* Issue #351 — the nested parse honours the same `mc:Ignorable`. */
+    if let Some((name, value)) = ns.ignorable_attr() {
+        wrapped.push(b' ');
+        wrapped.extend_from_slice(name.as_bytes());
+        wrapped.extend_from_slice(b"=\"");
+        wrapped.extend_from_slice(value.as_bytes());
+        wrapped.push(b'"');
+    }
+    wrapped.extend_from_slice(b"><w:body>");
+    wrapped.extend_from_slice(blocks);
+    wrapped.extend_from_slice(b"</w:body></w:document>");
+    wrapped
+}
+
 /// Cell paragraph parser (issue #101). A cell `<w:p>` is parsed by the
 /// SAME run-aware loop as a body paragraph (`parts::document`), so it
 /// yields identical `StyleRun` spans (`<w:rPr>` via `schema::ct_rpr`,
@@ -1100,32 +1134,7 @@ fn parse_cell_paragraph(
         at,
         at_byte,
     } = place;
-    let mut wrapped: Vec<u8> = Vec::with_capacity(xml.len() + 256);
-    wrapped.extend_from_slice(b"<w:document");
-    if ns.uri("w").is_none() {
-        wrapped.extend_from_slice(b" xmlns:w=\"");
-        wrapped.extend_from_slice(crate::schema::NS_W.as_bytes());
-        wrapped.push(b'"');
-    }
-    for (prefix, uri) in ns.declarations() {
-        wrapped.extend_from_slice(b" xmlns:");
-        wrapped.extend_from_slice(prefix.as_bytes());
-        wrapped.extend_from_slice(b"=\"");
-        wrapped.extend_from_slice(uri.as_bytes());
-        wrapped.push(b'"');
-    }
-    /* Issue #351 — the nested parse honours the same `mc:Ignorable`. */
-    if let Some((name, value)) = ns.ignorable_attr() {
-        wrapped.push(b' ');
-        wrapped.extend_from_slice(name.as_bytes());
-        wrapped.extend_from_slice(b"=\"");
-        wrapped.extend_from_slice(value.as_bytes());
-        wrapped.push(b'"');
-    }
-    wrapped.extend_from_slice(b"><w:body>");
-    wrapped.extend_from_slice(xml);
-    wrapped.extend_from_slice(b"</w:body></w:document>");
-
+    let wrapped = reroot_in_body(xml, ns);
     let mut warnings = Vec::new();
     let parsed = crate::parts::document::parse_document_xml_with_events(
         &wrapped,

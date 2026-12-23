@@ -713,8 +713,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   held to it by `DocumentTree::repair_revision_ranges`.
 - **Paragraph-mark revisions (issues #262 / #303).** `<w:pPr><w:rPr><w:ins/>`
   (`<w:del/>`, `<w:moveFrom/>`, `<w:moveTo/>`) — ALL of them, in source
-  order (a mark one reviewer inserted and another deleted carries two) —
-  is lifted out of the mark-rPr grab-bag fragment into
+  order (a mark one reviewer inserted and another deleted carries two),
+  and, issue #372, its `<w:rPrChange>` (last) — is lifted out of the
+  mark-rPr grab-bag fragment into
   `Paragraph::mark_revisions` (`parts::document::split_mark_revisions`;
   `Paragraph::mark_revision()` is the first-change accessor) and recorded
   on `SourcePPr::mark_revisions`; the verified pPr passthrough requires
@@ -777,6 +778,50 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   the run (`parts::format_change`: `prev_attrs` = the recorded rPr) —
   the element still rides the grab bag; accepting drops it
   (`SpanStyle::for_typing`), rejecting restores `prev_attrs`.
+- **Tracked formatting made in the editor (issue #381).** With review
+  mode on, `ApplyFormatting` goes through
+  `DocumentTree::tracked_apply_style_targets` (engine `tracked_format.rs`):
+  one `FormatChange` per stretch of uniformly formatted text, each with
+  ITS own previous `SpanStyle`; bytes a pending `FormatChange` covers
+  record nothing (one record per run — the original); bytes a change
+  (tracked or not) returns to their recorded LOOK lose the record and a
+  source `<w:rPrChange>` bag element (unset on/off read as off over the
+  paragraph style's run formatting). The writer
+  (`writer_format_change.rs`) hands a covered segment whose style carries
+  no `<w:rPrChange>` one more grab-bag fragment — `<w:rPrChange w:id=
+  {token} w:author w:date>` + the recorded `<w:rPr>` through
+  `rpr_children` (`<w:rPr/>` when empty) — so every run path writes it at
+  its rank as a pure insertion. Never emit it outside that helper.
+  Harness: `tools/roundtrip` step 68.
+- **A paragraph MARK's tracked formatting (issue #372).** A covered mark
+  (`RangeTarget::mark`, #489) records ONE `FormatChange` in
+  `Paragraph::mark_revisions` (appended; `prev_attrs` = the old
+  `mark_style`, `None` when it had none), dropped when a later change
+  makes the mark LOOK as recorded (`tracked_format::Look`, the ONE text
+  fold; never for a record carrying unmodeled children). The reader lifts
+  a mark `<w:rPrChange>` out of the mark rPr fragment like its `<w:ins/>`
+  (`split_mark_revisions` → `format_change::mark_format_change`: modeled
+  `prev_attrs`, unmodeled recorded children in its bag); the writer
+  re-injects it as the mark `<w:rPr>`'s LAST child
+  (`with_mark_revisions` → `rpr_change_xml`; an engine-made record also
+  spells the mark's current unmodeled children — the editor never
+  changes them). The resolver's mark walk accepts (record dropped) or
+  rejects (`mark_style` = the record's modeled fields) it; it travels with
+  the mark (split → right half). A mark format change tints no pilcrow.
+  Harness: `tools/roundtrip` step 68e.
+- **Paragraph-property changes (issue #382).** `<w:pPrChange>` is
+  `ParaProperties::change` (`engine::ParaPropsChange`, `para_change.rs`;
+  an attachment like the bag — the direct level's, carried into `props`
+  by the cascade) AND still rides the pPr grab bag (the writer's source).
+  The reader reads the recorded `<w:pPr>` through the body parser
+  (`parts::format_change::para_props_change`, `reroot_in_body`; a
+  thread-local guard keeps a nested one unread). `revision_entries` lists
+  it as `RevisionSlot::Props` (row `para_props`, "Paragraph formatted");
+  `resolve_revisions` accepts (drop record + element) or rejects (restore
+  style / direct properties / list binding, keep the mark `<w:rPr>`,
+  re-cascade). Table-level `*PrChange` / `tblGridChange` stay verbatim
+  and unresolved (#660); editor-made paragraph changes record nothing
+  yet (#662). Harness: `tools/roundtrip` step 69.
 - **Recording structural tracked changes (issues #301 / #298).** Enter
   with review mode on (`DocumentTree::tracked_split_paragraph`, engine
   `crates/engine/src/tracked.rs`) records the NEW mark — the one ending

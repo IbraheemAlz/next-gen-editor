@@ -35,7 +35,9 @@ impl DocumentTree {
     pub fn has_revisions(&self) -> bool {
         let mut any = false;
         for_each_paragraph_nested(&self.blocks, &mut |_, p| {
-            any |= !p.revisions.is_empty() || !p.mark_revisions.is_empty();
+            any |= !p.revisions.is_empty()
+                || !p.mark_revisions.is_empty()
+                || p.props_change().is_some();
         });
         any || self.blocks.iter().any(block_has_row_revisions)
     }
@@ -112,9 +114,41 @@ impl DocumentTree {
                 out.remap_text_edit_record(&path, e);
             }
         }
+        out.resolve_props_changes(accept, pick);
         out.resolve_marks_in(&[], accept, pick);
         out.drop_move_range_markers(&moves, pick);
         out.with_list_markers_refreshed()
+    }
+
+    /// Issue #382 — step 1b: the paragraph-property changes `pick`
+    /// selects ([`crate::para_change`]): accepted, the record goes;
+    /// rejected, the recorded properties come back and re-cascade. Before
+    /// the mark walk, so a paragraph a resolved mark merges away has its
+    /// own properties settled first.
+    fn resolve_props_changes(&mut self, accept: bool, pick: &RevisionPick) {
+        let mut paths = Vec::new();
+        for_each_paragraph_nested(&self.blocks, &mut |path, p| {
+            if p.props_change().is_some() && pick.props(&path) {
+                paths.push(path);
+            }
+        });
+        if paths.is_empty() {
+            return;
+        }
+        let mut blocks = self.blocks.clone();
+        {
+            let cascade = crate::StyleCascade::new(&self.styles);
+            for path in &paths {
+                let _ = mutate_paragraph_in_top(&mut blocks, path, |para| {
+                    if accept {
+                        crate::para_change::accept(para);
+                    } else {
+                        crate::para_change::reject(para, &cascade, &self.style_defaults);
+                    }
+                });
+            }
+        }
+        self.blocks = blocks;
     }
 
     /// Step 3: drop the in-paragraph range markers of the moves this pass
@@ -222,7 +256,9 @@ impl DocumentTree {
     /// move source, a rejected insertion / move destination) merges the
     /// paragraph with the next one, and every other change goes with the
     /// mark it described; otherwise the decided changes are dropped and
-    /// the rest stay pending.
+    /// the rest stay pending — issue #372: a rejected mark formatting
+    /// change (`FormatChange`, the mark `<w:rPrChange>`) gives the mark
+    /// its recorded formatting back first.
     fn resolve_mark(&mut self, container: &[PathStep], i: u32, accept: bool, pick: &RevisionPick) {
         let Some(blocks) = container_blocks(self, container) else {
             return;
@@ -245,6 +281,18 @@ impl DocumentTree {
         if !(removes && self.merge_paragraph_with_next(container, i)) {
             let mut top = self.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut top, &path, |p| {
+                if !accept {
+                    let rejected: Vec<Revision> = p
+                        .mark_revisions
+                        .iter()
+                        .zip(&decided)
+                        .filter(|&(r, &d)| d && r.kind == RevisionKind::FormatChange)
+                        .map(|(r, _)| r.clone())
+                        .collect();
+                    for r in &rejected {
+                        p.reject_mark_format_change(r);
+                    }
+                }
                 let mut j = 0;
                 p.mark_revisions.retain(|_| {
                     let keep = !decided.get(j).copied().unwrap_or(false);
