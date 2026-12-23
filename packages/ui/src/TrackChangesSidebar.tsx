@@ -87,14 +87,16 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
     /* Initial load + refresh on document mutations. */
     void refresh();
 
-    /* Issue #38 — every interactive edit (typed insert, tracked delete,
-       paste, formatting) pushes exactly one new `UndoStack` snapshot, so
-       `SELECTION_CHANGED.undo_depth` changing (up OR down — a redo-branch
-       truncation can lower it) means "a new edit landed." A plain caret
-       move / click never pushes, so this does not refetch on navigation.
-       Plain closure variable, not a signal — no reactive tracking needed
-       for a value only read inside the subscribe callback. */
-    let lastUndoDepth: number | null = null;
+    /* Issue #38 — refetch when an edit landed, never on a plain caret move
+       / click. Issue #774 — keyed on `SELECTION_CHANGED.document_revision`
+       (#260: bumped once per command that changed the document, undo /
+       redo included), not `undo_depth`: a typing burst amends ONE undo
+       step, so the depth no longer moves per keystroke (nor once the
+       bounded stack is full), while every tracked keystroke still grows
+       its revision. Plain closure variable, not a signal — no reactive
+       tracking needed for a value only read inside the subscribe
+       callback. */
+    let lastRevision: number | undefined | null = null;
 
     createEffect(() => {
         const unsub = engine.subscribe((evt) => {
@@ -105,10 +107,10 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
             ) {
                 void refresh();
             } else if (evt.type === 'SELECTION_CHANGED') {
-                if (lastUndoDepth !== null && evt.undo_depth !== lastUndoDepth) {
+                if (lastRevision !== null && evt.document_revision !== lastRevision) {
                     void refresh();
                 }
-                lastUndoDepth = evt.undo_depth;
+                lastRevision = evt.document_revision;
             }
         });
         onCleanup(unsub);
