@@ -358,6 +358,34 @@ fn generate_arabic_kashida_pdf_validate_fixture() {
     write_corpus_fixture("arabic-kashida", &bytes);
 }
 
+/// Issue #680 — what a reader extracts from the Kashida fixture is the
+/// document's own text: every character exactly once (the fathatan on an
+/// alef used to give BOTH glyphs of its cluster the whole cluster, an
+/// extra alef), and no tatweel (layout's Kashida glyphs sit inside their
+/// cluster's `/ActualText`) — under every profile, tagged included.
+#[test]
+fn arabic_kashida_text_layer_is_the_source_text() {
+    let engine = build_fixture_engine(arabic_kashida_fixture_doc(), "test-arabic");
+    let sorted = |s: &str| {
+        let mut chars: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+        chars.sort_unstable();
+        chars
+    };
+    for profile in [
+        format_pdf::PdfProfile::A1b,
+        format_pdf::PdfProfile::A2u,
+        format_pdf::PdfProfile::Ua1,
+    ] {
+        let Event::PdfExported { bytes, .. } = engine.do_export_pdf(profile) else {
+            panic!("{profile:?}: export failed");
+        };
+        let text = format_pdf::test_support::extracted_text(&bytes).concat();
+        assert!(!text.contains('\u{0640}'), "{profile:?}: a tatweel: {text}");
+        assert!(!text.contains('\u{FFFD}'), "{profile:?}: an unmapped code");
+        assert_eq!(sorted(&text), sorted(ARABIC_TEXT), "{profile:?}: {text}");
+    }
+}
+
 /* ====================================================================
 Fixture 4 — footnotes + endnotes (issue #80 / #129).
 ==================================================================== */
@@ -472,6 +500,27 @@ fn generate_notes_pdf_validate_fixture() {
         "endnote must round-trip"
     );
     write_corpus_fixture("notes", &bytes);
+}
+
+/// Issue #680 — a note reference (and a note's own self-mark) extracts as
+/// the number it shows, not as the U+FFFC its source text holds.
+#[test]
+fn note_markers_extract_as_their_numbers() {
+    let engine = build_fixture_engine(notes_fixture_doc(), "test-latin");
+    let Event::PdfExported { bytes, .. } = engine.do_export_pdf(format_pdf::PdfProfile::A2u) else {
+        panic!("export failed");
+    };
+    let text = format_pdf::test_support::extracted_text(&bytes).concat();
+    assert!(!text.contains('\u{FFFC}'), "{text}");
+    assert!(!text.contains('\u{FFFD}'), "{text}");
+    for part in [
+        "Primary source: internal records",
+        "See Appendix C for the full transcript",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    /* Two references in the body + two self-marks: four markers. */
+    assert!(text.matches('1').count() >= 4, "{text}");
 }
 
 /* ====================================================================

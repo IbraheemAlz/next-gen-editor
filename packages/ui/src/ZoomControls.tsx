@@ -29,6 +29,19 @@
  * step, Ctrl+0, a raw `SET_ZOOM`) leaves the mode. The mode is shared by
  * every widget on the same engine, like the zoom itself.
  *
+ * Issue #737 — the fit never believes the DOM. It used to take the page's
+ * 100 % width as `page card width ÷ zoom`, but the card is resized by the
+ * repaint (`PAINTED`) and the zoom signal by the zoom's reply: a refit
+ * between the two divided a 100 %-wide card by a 128 % zoom and latched
+ * 162 %, and the "already asked for it" guard then swallowed the correction.
+ * The width now comes from the engine's page size
+ * (`createEditorState().pageWidthAt100`, `@nge/core` `pageWidth.ts`), the
+ * fit itself is the pure `fitZoomFor` and the asks in flight are a
+ * `FitRequestLedger` that forgets each ask when it lands (`fitWidth.ts`,
+ * unit-tested). A change of page width re-fits too, not only a window
+ * resize. e2e: `zoom-sync.spec.ts` (a held `PAINTED` makes the stale window
+ * as wide as you like).
+ *
  * Issue #312 — every zoom this widget asks for goes through
  * `cmd.setZoom`, which a scrolling host's `createZoomAnchor` hooks: the
  * caret (or, with no caret in view, the viewport centre) stays where it
@@ -57,19 +70,14 @@ import {
     useEngine,
     type EngineHandle,
 } from '@nge/core';
+import { clampZoom, fitZoomFor, FitRequestLedger } from './fitWidth';
 import './ZoomControls.css';
 
 const PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
-const MIN = 0.25;
-const MAX = 4.0;
 
 export interface ZoomControlsProps {
     /** Whether to bind the Ctrl+0/+/- shortcuts. Default true. */
     bindShortcuts?: boolean;
-}
-
-function clamp(s: number): number {
-    return Math.max(MIN, Math.min(MAX, s));
 }
 
 /** Two-decimal step arithmetic, so `1.0 + 0.1` lands on `1.1`, not
@@ -78,20 +86,13 @@ function step(s: number, delta: number): number {
     return Math.round((s + delta) * 100) / 100;
 }
 
-/** A4 portrait width in CSS px at 100 % (595.3 pt × 96/72) — the fit
- *  fallback before the page card has been laid out. */
-const A4_WIDTH_CSS = (595.3 * 96) / 72;
-
 /**
- * Issue #280 — the zoom at which page 0 fills the editor viewport's
- * content width (padding excluded, vertical scrollbar excluded via
- * `clientWidth`), floored to a whole percent so the page never
- * overflows horizontally. The page's 100 % width is its current card
- * width ÷ the current zoom, so a landscape / custom first section fits
- * too. `null` when the shell has no `.editor-viewport` (a host without
- * the default desk).
+ * Issue #280 — the width the page may fill: the editor viewport's content
+ * width (padding excluded, vertical scrollbar excluded via `clientWidth`).
+ * `null` when the shell has no `.editor-viewport` (a host without the
+ * default desk) or it has no width.
  */
-export function fitWidthZoom(currentZoom: number): number | null {
+function viewportContentWidth(): number | null {
     const viewport = document.querySelector<HTMLElement>('.editor-viewport');
     if (!viewport) return null;
     const cs = getComputedStyle(viewport);
@@ -99,11 +100,7 @@ export function fitWidthZoom(currentZoom: number): number | null {
         viewport.clientWidth -
         (parseFloat(cs.paddingLeft) || 0) -
         (parseFloat(cs.paddingRight) || 0);
-    if (!(avail > 0)) return null;
-    const page = document.querySelector<HTMLElement>('.editor-page[data-page-index="0"]');
-    const cardW = page?.getBoundingClientRect().width ?? 0;
-    const pageW100 = cardW > 0 && currentZoom > 0 ? cardW / currentZoom : A4_WIDTH_CSS;
-    return clamp(Math.floor((avail / pageW100) * 100) / 100);
+    return avail > 0 ? avail : null;
 }
 
 /** Engine-wide Fit-width mode (one per engine, like the zoom). */
@@ -116,51 +113,62 @@ const fitStates = new WeakMap<EngineHandle, FitWidthState>();
 function fitStateFor(
     engine: EngineHandle,
     zoom: Accessor<number>,
+    pageWidth100: Accessor<number | undefined>,
     setZoom: (z: number) => Promise<unknown>,
 ): FitWidthState {
     const existing = fitStates.get(engine);
     if (existing) return existing;
     const state = createRoot(() => {
         const [fit, setFit] = createSignal(false);
-        /* The zoom this mode last asked for; a zoom that lands anywhere
-           else came from another control → leave the mode. */
-        let target: number | undefined;
+        /* What this mode has asked the engine for (issue #737): a zoom that
+           lands anywhere else came from another control -> leave the mode. */
+        const ledger = new FitRequestLedger();
         const refit = (): void => {
-            const current = untrack(zoom);
-            const z = fitWidthZoom(current);
+            const avail = viewportContentWidth();
+            if (avail === null) return;
+            /* The page's 100 % width is the ENGINE's (issue #737), never the
+               card's width over the zoom: the two update in different tasks
+               and disagree right after every zoom. */
+            const z = fitZoomFor(avail, untrack(pageWidth100));
             if (z === null) return;
-            if (Math.abs(z - current) < 0.005) {
-                target = z;
-                return;
-            }
-            /* Already asked for this zoom; its reply is in flight (the
-               observer's initial callback lands right after the first
-               fit). */
-            if (target !== undefined && Math.abs(z - target) < 0.005) return;
-            target = z;
-            setZoom(z).catch(() => {
-                /* Worker trapped mid-dispatch — recovery re-syncs. */
-            });
+            const req = ledger.plan(z, untrack(zoom));
+            if (req === null) return;
+            setZoom(z)
+                .catch(() => {
+                    /* Worker trapped mid-dispatch - recovery re-syncs. */
+                })
+                .finally(() => ledger.settle(req));
         };
         createEffect(() => {
             if (!fit()) return;
-            refit();
+            untrack(refit);
             const viewport = document.querySelector<HTMLElement>('.editor-viewport');
             if (!viewport || typeof ResizeObserver === 'undefined') return;
             const ro = new ResizeObserver(() => refit());
             ro.observe(viewport);
             onCleanup(() => ro.disconnect());
         });
+        /* A different page width (another document, a section change, the
+           first paginated paint after a Fit click that fell back to A4)
+           re-fits too: the viewport did not change, so the observer
+           would not. */
+        createEffect(() => {
+            pageWidth100();
+            if (untrack(fit)) untrack(refit);
+        });
         createEffect(() => {
             const z = zoom();
-            if (untrack(fit) && target !== undefined && Math.abs(z - target) >= 0.005) {
+            if (untrack(fit) && !ledger.landed(z)) {
+                /* Another control's zoom: leave the mode, and forget its
+                   asks - a later Fit starts from the zoom it finds. */
+                ledger.reset();
                 setFit(false);
             }
         });
         return {
             fit,
             setFit: (on: boolean) => {
-                if (!on) target = undefined;
+                ledger.reset();
                 setFit(on);
             },
         };
@@ -173,7 +181,7 @@ export const ZoomControls: Component<ZoomControlsProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const scale = state.zoom;
-    const fitMode = fitStateFor(useEngine(), scale, (z) => cmd.setZoom(z));
+    const fitMode = fitStateFor(useEngine(), scale, state.pageWidthAt100, (z) => cmd.setZoom(z));
     let selectEl: HTMLSelectElement | undefined;
 
     const apply = async (next: number) => {
@@ -182,7 +190,7 @@ export const ZoomControls: Component<ZoomControlsProps> = (props) => {
         try {
             /* The reply's SELECTION_CHANGED.zoom updates `scale` for every
                widget; nothing to set locally. */
-            await cmd.setZoom(clamp(next));
+            await cmd.setZoom(clampZoom(next));
         } catch {
             /* Worker trapped mid-dispatch — recovery re-syncs the zoom. */
         } finally {
