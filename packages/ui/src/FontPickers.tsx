@@ -39,6 +39,7 @@ import {
     createEditorState,
     useFontRegistry,
 } from '@nge/core';
+import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { slotFromTheme, substituteMarker, substituteMarkerTitle } from './fontSourceMarkers';
 import { FontDialog } from './FontDialog';
@@ -129,6 +130,30 @@ export const FontPickers: Component = () => {
         await cmd.setFontSize(pt);
     };
 
+    /* Issue #838 — the text being typed in the size box wins over the
+       engine's replies: a reply landing between two digits used to put the
+       caret's old size back (28 stayed 24, or read 248). So there is no
+       `value={…}` binding; the engine's size is written only while nobody is
+       editing. Sizes go in half points, as `<w:sz>` and the Font dialog do. */
+    let sizeEl: HTMLInputElement | undefined;
+    const sizeDraft = createDraftInput((raw) =>
+        applySize(Math.round(Number.parseFloat(raw) * 2) / 2),
+    );
+    createEffect(() => {
+        const engineSize = String(currentSize());
+        if (!sizeDraft.editing() && sizeEl) sizeEl.value = engineSize;
+    });
+    /* Enter and Escape give the focus back themselves. The `change` that
+       their blur() fires must not apply the text a second time (Enter) or at
+       all (Escape). */
+    let handingBack = false;
+    const handBack = (el: HTMLInputElement) => {
+        handingBack = true;
+        el.blur();
+        handingBack = false;
+        focusEditorInput();
+    };
+
     return (
         <div class="nge-font" role="group" aria-label="Font" data-pending={pending()}>
             <div class="nge-font__familywrap">
@@ -193,14 +218,14 @@ export const FontPickers: Component = () => {
                 )}
             </Show>
             <input
+                ref={sizeEl}
                 class="nge-font__size"
                 type="number"
                 min="4"
                 max="400"
-                step="1"
+                step="any"
                 aria-label="Font size (pt)"
                 disabled={!ready() || gate.locked()}
-                value={currentSize()}
                 data-nge-mixed={sizeMixed() ? '' : undefined}
                 placeholder={sizeMixed() ? '—' : undefined}
                 title={gate.title(
@@ -208,15 +233,24 @@ export const FontPickers: Component = () => {
                         ? 'Font size in points — the selection holds several sizes'
                         : 'Font size in points',
                 )}
-                onChange={(e) => void applySize(parseInt(e.currentTarget.value, 10))}
+                onInput={() => sizeDraft.typed()}
+                onChange={(e) => {
+                    if (!handingBack) void sizeDraft.commit(e.currentTarget.value);
+                }}
+                onBlur={() => sizeDraft.left()}
                 onKeyDown={(e) => {
-                    /* Enter commits and returns focus to the document
-                       (Word behaviour). blur() fires the change handler
-                       above exactly once — no duplicate dispatch. */
+                    /* Word: Enter applies the size and returns to the document,
+                       also when the box already showed it (issue #609: the
+                       selection may hold a paragraph mark of another size);
+                       Escape puts the old size back and returns. */
                     if (e.key === 'Enter') {
                         e.preventDefault();
-                        e.currentTarget.blur();
-                        focusEditorInput();
+                        void sizeDraft.commit(e.currentTarget.value);
+                        handBack(e.currentTarget);
+                    } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        sizeDraft.drop();
+                        handBack(e.currentTarget);
                     }
                 }}
                 list="nge-font-sizes"
