@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::fields::FieldEnv;
-use crate::find::{FindPosition, FindQuery, FindResults, FindView, find_seed, found_context};
+use crate::find::{FindPosition, FindQuery, FindResults, FindView, Finder, found_context};
 use crate::{StoryRef, StoryRoot};
 
 fn para(text: &str) -> Paragraph {
@@ -376,6 +376,43 @@ fn no_match_contains_an_object_or_a_live_field() {
     assert_eq!(doc.find_all(&q("page"), &codes).matches.len(), 1);
 }
 
+#[test]
+fn todays_date_is_found_in_the_language_it_shows() {
+    let env = FieldEnv {
+        date: Some((2026, 12, 24)),
+        ..Default::default()
+    };
+    let instruction = "DATE \\@ \"d MMMM yyyy\"";
+    let date = |start, end| Field {
+        start,
+        end,
+        instruction: instruction.into(),
+        span: None,
+        source: None,
+    };
+    let shown = date(0, 1)
+        .evaluate_in(&env.with_language(DateLanguage::for_tag("ar-SA")))
+        .expect("a date");
+    let lead = "الرياض في ";
+    let mut p = para(&format!("{lead}{shown}"));
+    p.fields = vec![date(lead.len() as u32, p.text.len() as u32)];
+    let month = shown.split(' ').nth(1).expect("a month").to_string();
+    assert!(!month.is_ascii(), "{month:?} is spelled in Arabic");
+    let doc = DocumentTree::from_blocks(vec![Block::Paragraph(p)]);
+    let n = |date| {
+        let view = FindView {
+            field_codes: false,
+            env: FieldEnv {
+                date: Some(date),
+                ..env.clone()
+            },
+        };
+        doc.find_all(&q(&month), &view).matches.len()
+    };
+    assert_eq!(n((2026, 12, 24)), 1);
+    assert_eq!(n((2027, 1, 2)), 0, "the screen shows another month by then");
+}
+
 /* ---- tracked changes ---- */
 
 fn revision(kind: RevisionKind, start: u32, end: u32) -> Revision {
@@ -635,6 +672,28 @@ fn the_first_match_from_a_position_counts_the_whole_document() {
 }
 
 #[test]
+fn one_paragraph_is_searched_as_in_the_whole_document() {
+    let doc = everywhere();
+    let view = FindView::default();
+    let mut finder = Finder::new(&doc, &q("cat"), &view).expect("something to look for");
+    let r = find(&doc, &q("cat"));
+    for (k, found) in r.paragraphs.iter().enumerate() {
+        let tree = doc
+            .story_tree(&r.stories[found.story as usize])
+            .expect("the story");
+        let p = tree.paragraph_at_path(&found.path).expect("the paragraph");
+        let whole: Vec<(u32, u32)> = r
+            .matches
+            .iter()
+            .filter(|m| m.paragraph == k as u32)
+            .map(|m| (m.start, m.end))
+            .collect();
+        assert_eq!(finder.matches_in(p), whole);
+    }
+    assert!(Finder::new(&doc, &q(""), &view).is_none());
+}
+
+#[test]
 fn an_empty_query_finds_nothing() {
     for text in ["", "\u{200F}", "\u{64E}", "\u{FFFC}", "\u{C}"] {
         let r = find(&everywhere(), &q(text));
@@ -679,8 +738,10 @@ fn a_result_shows_its_line() {
 
 #[test]
 fn a_selection_seeds_the_box_with_what_finds_it() {
-    let seed =
-        |p: &Paragraph, s: usize, e: usize| find_seed(p, s as u32, e as u32, &FindView::default());
+    let doc = DocumentTree::default();
+    let seed = |p: &Paragraph, s: usize, e: usize| {
+        doc.find_seed(p, s as u32, e as u32, &FindView::default())
+    };
     let round = |p: &Paragraph, s: usize, e: usize| {
         let text = seed(p, s, e).expect("a seed");
         assert!(!in_para(p, &q(&text)).is_empty(), "{text:?} finds itself");

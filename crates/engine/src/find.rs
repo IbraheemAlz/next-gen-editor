@@ -62,7 +62,7 @@ use crate::fields::{FieldEnv, TypedField};
 use crate::nesting::MAX_TEXT_BOX_NESTING;
 use crate::stories::{StoryRef, StoryRoot};
 use crate::words::{WordClass, word_units};
-use crate::{Block, BlockPath, DocumentTree, InlineKind, NoteKind, Paragraph, PathStep};
+use crate::{Block, BlockPath, DocumentTree, Field, InlineKind, NoteKind, Paragraph, PathStep};
 
 /// What to look for, and how strictly (module docs).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -216,12 +216,11 @@ impl DocumentTree {
             roots: stories.iter().map(|(at, _)| at.root.clone()).collect(),
             ..FindResults::default()
         };
-        let Some(matcher) = Matcher::new(query) else {
+        let Some(finder) = Finder::new(self, query, view) else {
             return results;
         };
         let mut search = Search {
-            matcher,
-            view,
+            finder,
             results: &mut results,
         };
         for (at, blocks) in &stories {
@@ -258,9 +257,32 @@ impl DocumentTree {
     }
 }
 
-struct Search<'a> {
-    matcher: Matcher,
+/// A query ready to run over the paragraphs of one document, one at a time:
+/// a match never leaves its paragraph, so what a page shows can be searched
+/// without the rest of the document.
+pub struct Finder<'a> {
+    doc: &'a DocumentTree,
     view: &'a FindView,
+    matcher: Matcher,
+}
+
+impl<'a> Finder<'a> {
+    /// `None` for a query with nothing to look for.
+    pub fn new(doc: &'a DocumentTree, query: &FindQuery, view: &'a FindView) -> Option<Self> {
+        let matcher = Matcher::new(query)?;
+        Some(Self { doc, view, matcher })
+    }
+
+    /// The matches in `p`, a paragraph of any story of the document, as byte
+    /// ranges of its text, in order.
+    pub fn matches_in(&mut self, p: &Paragraph) -> Vec<(u32, u32)> {
+        self.matcher
+            .search_paragraph(p, &ReadText::of(self.doc, p, self.view))
+    }
+}
+
+struct Search<'a> {
+    finder: Finder<'a>,
     results: &'a mut FindResults,
 }
 
@@ -284,7 +306,7 @@ impl Search<'_> {
         path: &[PathStep],
         p: &Paragraph,
     ) {
-        let found = self.matcher.search_paragraph(p, self.view);
+        let found = self.finder.matches_in(p);
         let mut boxes: Vec<(u32, &[Block])> = Vec::new();
         if story.boxes.len() < MAX_TEXT_BOX_NESTING as usize {
             for io in &p.inline_objects {
@@ -683,9 +705,9 @@ impl Matcher {
         })
     }
 
-    /// The matches in `p`, as byte ranges of its text, in order.
-    fn search_paragraph(&mut self, p: &Paragraph, view: &FindView) -> Vec<(u32, u32)> {
-        let read = ReadText::of(p, view);
+    /// The matches in `p`, which reads as `read`: byte ranges of its text,
+    /// in order.
+    fn search_paragraph(&mut self, p: &Paragraph, read: &ReadText<'_>) -> Vec<(u32, u32)> {
         let mut found = self.search_text(&read.text, &read.walls);
         if !read.pieces.is_empty() {
             for m in &mut found {
@@ -928,25 +950,12 @@ struct ReadText<'a> {
 }
 
 impl<'a> ReadText<'a> {
-    fn of(p: &'a Paragraph, view: &FindView) -> Self {
+    fn of(doc: &DocumentTree, p: &'a Paragraph, view: &FindView) -> Self {
         let gone = removed_ranges(p);
         let mut walls: Vec<(u32, u32)> = p
             .fields
             .iter()
-            .filter(|f| f.is_local() && f.start < f.end)
-            .filter(|f| {
-                let stored = p.text.get(f.start as usize..f.end as usize);
-                view.field_codes
-                    || match f.typed() {
-                        TypedField::Page | TypedField::NumPages => true,
-                        typed => typed
-                            .evaluate_in(&view.env)
-                            .is_some_and(|shown| stored != Some(shown.as_str())),
-                    }
-                    /* An empty form field shows blanks nobody typed. */
-                    || (f.keyword() == "FORMTEXT"
-                        && stored.is_some_and(|s| s.chars().all(|c| c == '\u{2002}')))
-            })
+            .filter(|f| f.is_local() && f.start < f.end && is_wall(doc, p, f, view))
             .map(|f| (p.snap_offset(f.start), p.snap_offset(f.end)))
             .collect();
         walls.sort_unstable();
@@ -1012,6 +1021,29 @@ impl<'a> ReadText<'a> {
             cluster_end(source, cluster_start(source, end))
         };
         (start as u32, end as u32)
+    }
+}
+
+/// Whether the reader sees something else than the stored text of `f`, a
+/// field of `p`: a page number, a clock that moved on, the field's code, the
+/// blanks of an empty form field.
+fn is_wall(doc: &DocumentTree, p: &Paragraph, f: &Field, view: &FindView) -> bool {
+    if view.field_codes {
+        return true;
+    }
+    let stored = p.text.get(f.start as usize..f.end as usize);
+    let differs = |shown: Option<String>| shown.is_some_and(|s| stored != Some(s.as_str()));
+    match f.typed() {
+        TypedField::Page | TypedField::NumPages => true,
+        typed @ (TypedField::Date { .. } | TypedField::Time { .. }) => {
+            let language = doc.field_language(p, f);
+            differs(typed.evaluate_in(&view.env.with_language(language)))
+        }
+        typed => {
+            differs(typed.evaluate_in(&view.env))
+                || (f.keyword() == "FORMTEXT"
+                    && stored.is_some_and(|s| s.chars().all(|c| c == '\u{2002}')))
+        }
     }
 }
 
@@ -1104,41 +1136,49 @@ pub fn found_context(p: &Paragraph, start: u32, end: u32) -> FoundContext {
     }
 }
 
-/// `text` as a search box takes it from the document: what a match may
-/// contain, on one line, plain spaces only — so searching for it finds it.
-/// `None` when nothing is left, or when it holds something no match may
-/// contain (an object, a page break).
-pub fn find_seed(p: &Paragraph, start: u32, end: u32, view: &FindView) -> Option<String> {
-    let read = ReadText::of(p, view);
-    let mut out = String::new();
-    for (at, c) in read.text.char_indices() {
-        let src = read
-            .pieces
-            .iter()
-            .rev()
-            .find(|(o, _, _)| *o <= at as u32)
-            .map_or(at as u32, |(o, src, _)| src + (at as u32 - o));
-        if src < start || src >= end {
-            continue;
-        }
-        let walled = read
-            .walls
-            .iter()
-            .any(|&(s, e)| s <= at as u32 && (at as u32) < e);
-        match c {
-            '\u{FFFC}' | '\u{C}' | WALL | BREAK => return None,
-            _ if walled => return None,
-            '\n' | '\u{B}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
-                out.truncate(out.trim_end_matches(' ').len());
-                out.push('\n');
+impl DocumentTree {
+    /// The text of `p`'s bytes `[start, end)` as a search box takes it: what
+    /// a match may contain, on one line, plain spaces only — so searching
+    /// for it finds it. `None` when nothing is left, or when it holds
+    /// something no match may contain (an object, a page break).
+    pub fn find_seed(
+        &self,
+        p: &Paragraph,
+        start: u32,
+        end: u32,
+        view: &FindView,
+    ) -> Option<String> {
+        let read = ReadText::of(self, p, view);
+        let mut out = String::new();
+        for (at, c) in read.text.char_indices() {
+            let src = read
+                .pieces
+                .iter()
+                .rev()
+                .find(|(o, _, _)| *o <= at as u32)
+                .map_or(at as u32, |(o, src, _)| src + (at as u32 - o));
+            if src < start || src >= end {
+                continue;
             }
-            '\u{A0}' | '\u{202F}' | ' ' if !out.ends_with('\n') => out.push(' '),
-            '\u{A0}' | '\u{202F}' | ' ' => {}
-            c if is_invisible(c) && c != '\u{200C}' && c != '\u{200D}' => {}
-            c => out.push(c),
+            let walled = read
+                .walls
+                .iter()
+                .any(|&(s, e)| s <= at as u32 && (at as u32) < e);
+            match c {
+                '\u{FFFC}' | '\u{C}' | WALL | BREAK => return None,
+                _ if walled => return None,
+                '\n' | '\u{B}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+                    out.truncate(out.trim_end_matches(' ').len());
+                    out.push('\n');
+                }
+                '\u{A0}' | '\u{202F}' | ' ' if !out.ends_with('\n') => out.push(' '),
+                '\u{A0}' | '\u{202F}' | ' ' => {}
+                c if is_invisible(c) && c != '\u{200C}' && c != '\u{200D}' => {}
+                c => out.push(c),
+            }
         }
+        let seed = out.replace('\n', " ");
+        let seed = seed.trim();
+        (!seed.is_empty()).then(|| seed.to_string())
     }
-    let seed = out.replace('\n', " ");
-    let seed = seed.trim();
-    (!seed.is_empty()).then(|| seed.to_string())
 }
