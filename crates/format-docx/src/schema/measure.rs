@@ -103,6 +103,22 @@ pub(crate) const EMU_COORD: MeasureSpec = MeasureSpec {
     max: MAX_EMU,
 };
 
+/// Issue #191 — a crop edge in 1000ths of a percent: signed (a negative
+/// edge pads), within the model's own bound.
+const CROP_EDGE: MeasureSpec = MeasureSpec {
+    signed: true,
+    min: engine::MIN_CROP as f64,
+    max: engine::MAX_CROP as f64,
+};
+
+/// Issue #191 — `ST_Angle` is an `xsd:int`: a number outside it is garbage,
+/// not a large angle (one inside it wraps, `ImageFraming::normalize_rotation`).
+const ANGLE: MeasureSpec = MeasureSpec {
+    signed: true,
+    min: i32::MIN as f64,
+    max: i32::MAX as f64,
+};
+
 /// Twips per unit of a universal measure (ECMA-376 §22.9.2.15).
 fn unit_twips(unit: &str) -> Option<f64> {
     Some(match unit {
@@ -297,6 +313,101 @@ pub(crate) fn attr_emu_required(e: &BytesStart, key: &[u8], spec: MeasureSpec) -
 /// reported as `element`. `None` when unusable.
 pub(crate) fn text_emu(text: &str, spec: MeasureSpec, element: &str) -> Option<i64> {
     report(emu(text, spec), text.trim(), || element.to_string()).map(|v| v.round() as i64)
+}
+
+/// Issue #191 — a crop edge as the reader report and the model take it: an
+/// unusable value is no crop, an out-of-range one is clamped, both reported.
+fn crop_edge(outcome: Measure, raw: &str, attr: impl FnOnce() -> String) -> i32 {
+    match outcome {
+        Measure::Ok(v) => v.round() as i32,
+        Measure::Clamped(v) => {
+            let thousandths = v.round() as i32;
+            warn(DocxWarning::CropClamped {
+                attr: attr(),
+                value: raw.to_string(),
+                thousandths,
+            });
+            thousandths
+        }
+        Measure::Invalid => {
+            warn(DocxWarning::InvalidMeasure {
+                attr: attr(),
+                value: raw.to_string(),
+            });
+            0
+        }
+    }
+}
+
+/// Issue #191 — an `<a:srcRect>` edge (`ST_Percentage`: a whole number of
+/// 1000ths of a percent, or — ISO 29500 Strict — `"12.5%"`). 0 when absent.
+pub(crate) fn attr_crop_edge(e: &BytesStart, key: &[u8]) -> i32 {
+    let Some(raw) = attr_val(e, key) else {
+        return 0;
+    };
+    let outcome = match raw.trim().strip_suffix('%') {
+        Some(percent) => read_number(percent, CROP_EDGE, |unit| {
+            unit.is_empty().then_some(1_000.0)
+        }),
+        None => read_number(&raw, CROP_EDGE, |unit| unit.is_empty().then_some(1.0)),
+    };
+    crop_edge(outcome, &raw, || describe(e, key))
+}
+
+/// Issue #191 — a VML crop edge (`v:imagedata/@cropleft`): a fraction of the
+/// picture (`".1"`) or, with the `f` suffix, 65 536ths of it. 0 when absent.
+pub(crate) fn attr_vml_crop_edge(e: &BytesStart, key: &[u8]) -> i32 {
+    let Some(raw) = attr_val(e, key) else {
+        return 0;
+    };
+    let per = |unit: &str| match unit {
+        "" => Some(f64::from(engine::CROP_FULL)),
+        "f" => Some(f64::from(engine::CROP_FULL) / 65_536.0),
+        _ => None,
+    };
+    crop_edge(read_number(&raw, CROP_EDGE, per), &raw, || describe(e, key))
+}
+
+/// Issue #191 — `raw` as a clockwise turn in the model's 60 000ths of a
+/// degree, `per_unit` giving the size of each unit it may be spelled in. An
+/// unusable value (no number, or outside `xsd:int`) is reported and is no
+/// rotation.
+fn angle(raw: &str, per_unit: fn(&str) -> Option<f64>, attr: impl FnOnce() -> String) -> i32 {
+    match read_number(raw, ANGLE, per_unit) {
+        Measure::Ok(v) => engine::ImageFraming::normalize_rotation(v.round() as i64),
+        Measure::Clamped(_) | Measure::Invalid => {
+            warn(DocxWarning::InvalidMeasure {
+                attr: attr(),
+                value: raw.to_string(),
+            });
+            0
+        }
+    }
+}
+
+/// Issue #191 — an `<a:xfrm rot>` angle (`ST_Angle`). 0 when absent.
+pub(crate) fn attr_angle(e: &BytesStart, key: &[u8]) -> i32 {
+    attr_val(e, key).map_or(0, |raw| {
+        angle(
+            &raw,
+            |unit| unit.is_empty().then_some(1.0),
+            || describe(e, key),
+        )
+    })
+}
+
+/// Issue #191 — a VML `style` `rotation:` value: degrees, or 65 536ths of a
+/// degree with the `fd` suffix; clockwise like DrawingML's.
+pub(crate) fn vml_angle(raw: &str, attr: impl FnOnce() -> String) -> i32 {
+    angle(
+        raw,
+        |unit| match unit {
+            "" | "deg" => Some(60_000.0),
+            "fd" => Some(60_000.0 / 65_536.0),
+            _ => None,
+        },
+        attr,
+    )
 }
 
 /// [`measure`] of attribute `key` of `e`, reporting an unusable or

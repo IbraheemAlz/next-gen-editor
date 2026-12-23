@@ -278,6 +278,11 @@ pub enum Command {
         left: ParagraphId,
         right: ParagraphId,
     },
+    /// Insert a picture at `at` (`fit`: its natural size, or shrunk to the
+    /// text column / page). Issue #613 — an `at` that is an end of the
+    /// live non-empty selection (the shell sends the caret: the toolbar's
+    /// Insert → Image, a pasted screenshot) REPLACES that selection, as a
+    /// paste does, in one undo step; any other `at` inserts beside it.
     InsertImage {
         at: LogicalPos,
         image: ImageBlob,
@@ -288,7 +293,9 @@ pub enum Command {
     /// sentinel byte offset the image occupies in its paragraph (its
     /// `InlineObject.at`). Dimensions are EMU (914400/inch) — the model's
     /// native unit, threaded straight to the writer. Drives the canvas
-    /// resize handles and the numeric size control.
+    /// resize handles and the numeric size control. Issue #191 — of a turned
+    /// picture they are its UNROTATED frame's; its crop, rotation and mirror
+    /// stay as they are.
     ResizeImage {
         path: BlockPath,
         at: u32,
@@ -712,6 +719,15 @@ pub enum Command {
     EnterHeaderFooter {
         page: u32,
         area: HeaderFooterArea,
+        /// Issue #708 — the band `page` resolved to (its section and
+        /// role), which only the LAID-OUT document can tell. Absent from
+        /// a live dispatch (the engine reads the layout); the event log
+        /// records it (`Engine::journal_entry`), so a replay on an engine
+        /// without layout enters — and, for a blank chain, materializes —
+        /// exactly the band the live session did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        slot: Option<HeaderFooterSlot>,
     },
     /// Phase 3 (#39) — leave header/footer editing and restore the
     /// stashed body selection (clamped if the body changed under it).
@@ -782,7 +798,9 @@ pub enum Command {
     /// Issue #43 — install the render-time date DATE fields resolve
     /// against. The worker injects today's date right after INIT (the
     /// engine core never reads a wall clock — determinism for tests
-    /// and byte-stable exports). Month/day are 1-based. Issue #77 —
+    /// and byte-stable exports) and, issues #793 / #751, the issue time of
+    /// every command that evaluates fields right before that command
+    /// (`CommandMeta::reads_clock`), journalled with it. Month/day are 1-based. Issue #77 —
     /// the optional clock component (`hour` 0–23 + `minute`) is what
     /// TIME fields resolve against; both absent keeps TIME cached.
     /// Issue #695 — `second` (0–59, additive) feeds the `s` / `ss`
@@ -1089,15 +1107,35 @@ pub enum Command {
     /// whole units: forward the first unit's start is the anchor and the
     /// caret the far end of the unit under `to`; back past the first unit
     /// its END is the anchor, so the first unit always stays selected.
-    /// Stateless — both units are re-resolved from the points — so a
-    /// replayed log reproduces it exactly. Replies `SelectionChanged`.
+    /// Stateless — both units are re-resolved from the points (against
+    /// the layout, so the event log records the resolved selection
+    /// instead, issue #708). Replies `SelectionChanged`.
     SelectUnitsInPage {
         page: u32,
         from: Point,
         to: Point,
         unit: SelectionUnit,
     },
-
+    /// Issue #708 — the event-log form of a selection move resolved
+    /// against the layout (a click, a drag, a double / triple click, an
+    /// arrow key; `bridge::JournalForm::Resolved`): put back the
+    /// selection SESSION the engine encoded right after the live command
+    /// (`Engine::journal_entry`) — anchor + caret + kind, the active
+    /// story and the body selection stashed behind it, the armed sticky
+    /// style, the #489 mark selection, the BiDi caret affinity and the
+    /// #555 line hint. Replay needs no layout, so the caret-relative edits
+    /// after it land where they did live. `state` is the engine's own
+    /// versioned envelope (`engine::snapshot`, like a snapshot's), opaque
+    /// to the shell; it is validated like a restored snapshot (a story
+    /// that no longer resolves exits to the body, every position is
+    /// clamped) and an unreadable one is refused (`InvalidArgument`,
+    /// nothing changed). Worker / journal only — not on the facade.
+    /// Replies `SelectionChanged`.
+    RestoreSelection {
+        #[serde(with = "serde_bytes")]
+        #[tsify(type = "Uint8Array")]
+        state: Vec<u8>,
+    },
     /// Issue #664 — the Tab key (`shift`: Shift+Tab), resolved by the
     /// ENGINE against its live selection. The shell used to pick the
     /// command and its range from its mirror of the last
@@ -1127,6 +1165,12 @@ pub enum Command {
         shift: bool,
     },
 
+    /// Issue #658 — query the paragraph styles a style menu lists, in
+    /// order: the document's own (quick styles first by `w:uiPriority`,
+    /// hidden ones left out, display names in Word's spelling) plus the
+    /// latent Word built-ins it does not define (`engine::style_gallery`).
+    /// A pure read; replies `Event::StyleGallery`.
+    GetStyleGallery,
     /// Issue #600 — Insert Table at the ENGINE's live caret (the toolbar's
     /// command; [`Command::InsertTable`] stays the explicit block-position
     /// form). The shell used to compute a block position from its mirror
@@ -1149,6 +1193,16 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+}
+
+/// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
+/// the top-level block that owns the page's section (any block of the
+/// section) and the page's slot role. Layout-free input for the replay.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct HeaderFooterSlot {
+    pub section_block: u32,
+    pub role: crate::BridgeHfRole,
 }
 
 /// Issue #79 — additive patch for [`Command::SetTableProperties`]. Each

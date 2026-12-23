@@ -28,7 +28,8 @@ import {
 } from './checkpoint-retry';
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
-import { journalSafe } from './journal-safe';
+import { journalEntry } from './journal-safe';
+import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
 import type { LoggedCommand, RecoveryCandidate } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
@@ -58,6 +59,8 @@ import DROP_CAP_DOCX_URL from '../../../crates/format-docx/tests/fixtures/drop_c
 import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_paragraph_decor.docx?url';
 /* Issue #487 — the `border-styles` golden. */
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
+/* Issue #191 — the `picture-framing` golden. */
+import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -120,7 +123,13 @@ type ClientRecoverMsg = {
      *  `Event::Recovered.renderer_downgrade`. */
     rendererDowngrade?: RendererDowngrade;
 };
-type ClientCommandMsg = { id: number; cmd: Command };
+type ClientCommandMsg = {
+    id: number;
+    cmd: Command;
+    /** Issues #793 / #751 - the time the command was issued, for one that
+     *  evaluates DATE / TIME fields (`render-clock.ts`). */
+    clock?: RenderClock;
+};
 /* Phase 8a — side-channel snapshot request. The reply carries the array
    the engine's `comments_snapshot()` wasm method returns; the TS shell
    feeds it into the comments sidebar signal. */
@@ -193,6 +202,9 @@ const A4_TEXT =
     'The justify alignment should stretch each non-final line to reach both margins.';
 
 let engine: Engine | null = null;
+/* Issue #793 - the clock in force on the engine: what DATE / TIME are painted
+   and laid out with. A save or an export puts it back (`clockAfter`). */
+let clockInForce: RenderClock | undefined;
 
 /* Phase 2 §6 — event-log sequencing for the EngineClient command path. */
 let logSequence = 0;
@@ -459,7 +471,9 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
 
 async function dispatch(cmd: Command): Promise<Event> {
     if (!engine) throw new Error('engine not initialized');
-    return (await engine.dispatch(cmd)) as Event;
+    const evt = (await engine.dispatch(cmd)) as Event;
+    if (cmd.type === 'SET_RENDER_DATE' && evt.type !== 'ERROR') clockInForce = cmd;
+    return evt;
 }
 
 async function handleInit(msg: InitMsg): Promise<void> {
@@ -1192,6 +1206,35 @@ async function handleInit(msg: InitMsg): Promise<void> {
             break;
         }
 
+        case 'picture-framing': {
+            /* Issue #191 — one 2 x 1 in frame per framing of the same
+               picture: whole, cropped (`<a:srcRect>`), a quarter turn,
+               padded (a negative crop), and a floating mirrored one tilted
+               by 30 degrees with text around its bounding box. A4 at 1:1. */
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: LATIN_ID,
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: await fetchBytes(FRAMED_PICTURES_DOCX_URL),
+            } as Command);
+            /* This protocol runs no decode pass of its own (`runMediaPass`):
+               decode the picture, then paint it over the placeholders. */
+            await decodeAndRegisterMedia();
+            paintEvt = await dispatch({
+                type: 'REQUEST_PAINT',
+                viewport: { x: 0, y: 0, w: 0, h: 0 },
+                dirty: undefined,
+            });
+            break;
+        }
+
         case 'font-substitution': {
             /* Issue #329 — a document naming Calibri (Latin) and
                Simplified Arabic (complex script), neither shipped: the
@@ -1314,21 +1357,12 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         /* Issue #268 — the session's first snapshot is its pinned base. */
         snap.pinNextSnapshot = true;
         /* Issue #43 — inject today's date so DATE fields resolve at
-           layout time (Word updates DATE on open/print). Single
-           injection site: the engine core never reads a wall clock, so
-           native tests and byte-stable exports stay deterministic. */
-        const now = new Date();
-        await dispatch({
-            type: 'SET_RENDER_DATE',
-            year: now.getFullYear(),
-            month: now.getMonth() + 1,
-            day: now.getDate(),
-            /* Issue #77 — the clock half TIME fields resolve against
-               (issue #695 — with its seconds, the `s` / `ss` items). */
-            hour: now.getHours(),
-            minute: now.getMinutes(),
-            second: now.getSeconds(),
-        } as Command);
+           layout time (Word updates DATE on open/print). The engine core
+           never reads a wall clock, so native tests and byte-stable
+           exports stay deterministic. Issue #793 — this is only the first
+           reading: every command that evaluates fields brings its own
+           (`handleClientCommand`). */
+        await dispatch(renderClock(new Date()));
         /* Report worker-context cross-origin isolation (D2.3) + the chosen
            renderer (Backlog #4) in the reply. */
         self.postMessage({
@@ -1447,16 +1481,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         /* Issue #43 — a recovered engine needs the render date again.
            Dispatched AFTER `RECOVER`: its session reset wipes the clock
            half (TIME fields), so an injection ahead of it was lost. */
-        const now = new Date();
-        await dispatch({
-            type: 'SET_RENDER_DATE',
-            year: now.getFullYear(),
-            month: now.getMonth() + 1,
-            day: now.getDate(),
-            hour: now.getHours(),
-            minute: now.getMinutes(),
-            second: now.getSeconds(),
-        });
+        await dispatch(renderClock(new Date()));
         const recovered = evt.type === 'RECOVERED' ? evt : undefined;
         /* DEV mock (issue #99): the engine truthfully says `canvas2d`;
            the mocked generation must keep reporting the backend it
@@ -1496,6 +1521,11 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                replayed commands the argument guards refused (skipped). */
             boundsRepaired: recovered?.bounds_repaired ?? 0,
             refusedCommands: recovered?.refused_commands ?? 0,
+            /* Issues #708 / #712 - replayed commands whose effect needed the
+               layout the replay lacks (degraded), and errors that changed
+               nothing (the live session got them too). */
+            layoutDependentCommands: recovered?.layout_dependent_commands ?? 0,
+            skippedCommands: recovered?.skipped_commands ?? 0,
             /* Issue #315 — when the restored snapshot was persisted, so
                the shell can say since when edits were lost. */
             ...(restored && base.takenAt !== undefined ? { baseTakenAt: base.takenAt } : {}),
@@ -1567,6 +1597,17 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            U+FFFD the live session refused). The engine owns the rest of
            the text table (control characters, U+FFFE / U+FFFF). */
         const refusedText = refuseIllFormedText(msg.cmd);
+        /* Issues #793 / #751 - a command that evaluates DATE / TIME fields
+           brings the time it was issued: install it first (not a document
+           change, so ahead of the revision read). A clock the engine
+           refuses (a year past 9999) leaves the previous one in force. */
+        const clockBefore = clockInForce;
+        const clock =
+            refusedText === undefined &&
+            msg.clock !== undefined &&
+            (await dispatch(msg.clock)).type !== 'ERROR'
+                ? msg.clock
+                : undefined;
         /* Issue #742 - did THIS command move the engine's document
            revision? Read around the dispatch on the very engine that ran
            it (commands are serialized, so nothing else moves it in
@@ -1586,7 +1627,17 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            the event log OFF the critical path. The RPC response is already
            sent, so event-log latency never throttles command throughput. */
         if (refusedText === undefined && shouldLogCommand(msg.cmd)) {
-            const seq = logCommand(msg.cmd);
+            /* Issue #708 - a command resolved against the layout is
+               journalled as what it resolved to (the engine's answer, read
+               now: nothing else has reached the engine since the reply).
+               Issue #751 - the clock it read goes in front of it. */
+            const entry = journalEntry(
+                msg.cmd,
+                evt.type !== 'ERROR',
+                (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
+            );
+            let seq = logSequence;
+            for (const row of journalRows(entry, clock)) seq = logCommand(row);
             /* Issue #268 — a new document: its first snapshot is pinned. */
             if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
                 snap.pinNextSnapshot = true;
@@ -1606,6 +1657,12 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                    flags `trap: true` and closes the worker. */
                 engine.debug_force_trap();
             }
+        }
+        /* Issue #793 - the clock never moves on without a paint. */
+        if (clock !== undefined) {
+            const after = clockAfter(msg.cmd, evt.type, documentChanged);
+            if (after === 'repaint') await repaintAllPages();
+            if (after === 'restore' && clockBefore !== undefined) await dispatch(clockBefore);
         }
         /* Phase 7 / issue #506 — after a command that can have put a
            picture blob into the document (`OPEN_DOCUMENT` parses them,
@@ -1868,11 +1925,9 @@ function noteCleanState(cmd: Command, evt: Event, documentChanged: boolean): voi
  * `logSequence` increments synchronously so sequence order is preserved even
  * though the IndexedDB writes settle asynchronously. Returns the row's seq.
  */
-function logCommand(command: Command): number {
-    /* Issue #345 — an encrypted document's password never reaches the
-       durable log (a replay without it answers EncryptedDocument; the
-       snapshot pinned after the open restores the document instead). */
-    const cmd = journalSafe(command);
+function logCommand(cmd: Command): number {
+    /* Issue #345 / #708 — `cmd` is already the journal form
+       (`journalEntry`: secrets stripped, layout-resolved moves resolved). */
     const seq = ++logSequence;
     const write = appendCommand(seq, cmd).then(
         () => journal.noteWriteOk(),

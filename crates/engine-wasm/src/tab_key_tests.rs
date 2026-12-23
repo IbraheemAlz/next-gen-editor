@@ -180,6 +180,7 @@ fn tab_in_a_header_list_item_demotes_it() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     apply(

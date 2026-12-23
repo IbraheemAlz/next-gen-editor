@@ -3,10 +3,13 @@
 //! paragraph mark) and a deletion of any range inside one container —
 //! paragraph marks included (deleted marks). Issue #366 — a paste (plain
 //! multi-line or rich) with review mode on records its text and every
-//! paragraph mark it creates as inserted. The other text-level recorders
+//! paragraph mark it creates as inserted. Issue #618 — a deletion over a
+//! CELL RECTANGLE marks the contents of its cells and nothing else. Issue
+//! #804 — an inserted picture. The other text-level recorders
 //! (`tracked_insert_text` in `lib.rs`, `tracked_apply_style_targets` in
 //! `tracked_format.rs`) live beside it; resolution (accept / reject) lives in
-//! `revisions.rs`.
+//! `revisions.rs`. Every recorder works on whatever tree it is called on:
+//! the body, or (issue #368) a story as a tree of its own.
 //!
 //! Every text change goes through [`crate::Paragraph::splice_text`] (via
 //! `revisions::remove_text`, the #265 own-insertion path that also shifts
@@ -19,8 +22,9 @@ use std::fmt;
 
 use crate::text_remap::TextEdit;
 use crate::{
-    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, Revision, RevisionKind,
-    RowDelete, bump_last_block_index, mutate_paragraph_in_top, order_positions,
+    Block, BlockPath, DocumentTree, ImageBlob, LogicalPos, Paragraph, PathStep, ReviewStamp,
+    Revision, RevisionKind, RowDelete, bump_last_block_index, mutate_paragraph_in_top,
+    order_positions,
 };
 
 /// Issue #298 — why a tracked deletion could not be recorded. The editor
@@ -98,7 +102,110 @@ pub(crate) fn split_revisions(revs: &[Revision], at: u32) -> (Vec<Revision>, Vec
     (left, right)
 }
 
+/// Record the `len` bytes just inserted at `off` of `para` as `author`'s
+/// insertion — typed text or (issue #804) a picture's sentinel. `para` is
+/// the paragraph after the insertion, its overlays already shifted by the
+/// one range rule ([`Paragraph::shift_revisions`]); `pre` its revisions
+/// before it. The boundary rules are [`DocumentTree::tracked_insert_text`]'s:
+/// inside an own insertion nothing is added (it grew), a deletion it landed
+/// in parts around it, an own insertion ending at `off` grows over it, and
+/// anything else gets a record of its own.
+pub(crate) fn record_insertion(
+    para: &mut Paragraph,
+    pre: &[Revision],
+    off: u32,
+    len: u32,
+    author: &str,
+    date: &str,
+) {
+    let inside_own = pre.iter().any(|r| {
+        r.kind == RevisionKind::Insert && r.start < off && off < r.end && r.author == author
+    });
+    let inside_delete = pre
+        .iter()
+        .any(|r| r.kind == RevisionKind::Delete && r.start <= off && off < r.end);
+    /* The shift grew that deletion over the insertion: cut it back into the
+    halves on either side. (One that STARTED at `off` was moved behind the
+    insertion whole.) */
+    if inside_delete {
+        let mut parted = Vec::with_capacity(para.revisions.len() + 1);
+        for r in para.revisions.drain(..) {
+            if !(r.kind == RevisionKind::Delete && r.start <= off && off + len < r.end) {
+                parted.push(r);
+                continue;
+            }
+            let half = |start, end| Revision {
+                start,
+                end,
+                id: None,
+                prev_attrs: None,
+                move_name: None,
+                ..r.clone()
+            };
+            if off > r.start {
+                parted.push(half(r.start, off));
+            }
+            parted.push(half(off + len, r.end));
+        }
+        para.revisions = parted;
+    }
+    if !inside_own {
+        let left = para
+            .revisions
+            .iter_mut()
+            .find(|r| r.kind == RevisionKind::Insert && r.end == off && r.author == author);
+        match left {
+            Some(left) => {
+                left.end = off + len;
+                left.date = date.to_owned();
+            }
+            None => para.revisions.push(Revision {
+                start: off,
+                end: off + len,
+                ..mark_change(RevisionKind::Insert, author, date)
+            }),
+        }
+    }
+    para.dirty = true;
+}
+
 impl DocumentTree {
+    /// Issue #804 — [`Self::insert_inline_image_at`] with review mode on:
+    /// the picture's `U+FFFC` sentinel is recorded as inserted by `author`,
+    /// like one typed character ([`record_insertion`]). Rejecting it takes
+    /// the sentinel and the picture with it (`revisions::remove_text`),
+    /// accepting keeps both, and the writer wraps the drawing's run in
+    /// `<w:ins>`.
+    pub fn tracked_insert_inline_image_at(
+        &self,
+        at: LogicalPos,
+        blob: ImageBlob,
+        width_emu: i64,
+        height_emu: i64,
+        author: &str,
+        date: &str,
+    ) -> Self {
+        const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
+        let mut out = self.insert_inline_image_at(at.clone(), blob, width_emu, height_emu);
+        /* Where it landed: the untracked insert's rule for a stale path. */
+        let path = if self.paragraph_at_path(&at.path).is_some() {
+            at.path
+        } else {
+            self.path_to_last_top_paragraph()
+                .unwrap_or(BlockPath::top(0))
+        };
+        let Some(before) = self.paragraph_at_path(&path) else {
+            return out;
+        };
+        let off = before.snap_offset(at.offset);
+        let mut blocks = out.blocks.clone();
+        let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
+            record_insertion(p, &before.revisions, off, SENTINEL_LEN, author, date);
+        });
+        out.blocks = blocks;
+        out
+    }
+
     /// Issue #301 — a paragraph break typed with review mode on: split
     /// the paragraph at `at` (exactly [`Self::split_paragraph`]) and record
     /// the NEW paragraph mark — the one now ending the left half, at the
@@ -108,6 +215,16 @@ impl DocumentTree {
     /// the break, rejecting merges the two paragraphs back
     /// ([`Self::resolve_all_revisions`], or the single decision on the
     /// left paragraph's mark).
+    ///
+    /// Issue #677 — Enter at the END of a paragraph whose style names
+    /// another `<w:next>` (Heading 1 → Normal) also changes the ORIGINAL
+    /// mark's properties: the right half — the paragraph that keeps it —
+    /// takes the next style. That is a paragraph-property change like
+    /// any other (issue #662's recorder, [`Paragraph::settle_props_change`]):
+    /// the right half records what the paragraph had, so rejecting
+    /// everything restores the original paragraph exactly (an empty
+    /// Heading 1 + Enter + Reject All is one empty Heading 1 again, not a
+    /// Normal one), and accepting keeps both paragraphs as typed.
     pub fn tracked_split_paragraph(&self, at: LogicalPos, author: &str, date: &str) -> Self {
         /* The paragraph the new mark ends: the addressed one, or — on a
         document with no paragraph at all, where `split_paragraph`
@@ -119,13 +236,25 @@ impl DocumentTree {
         } else {
             None
         };
+        let original = self.paragraph_at_path(&at.path).cloned();
         let mut out = self.split_paragraph(at);
         if let Some(path) = target {
+            /* Issue #677 — the original mark's paragraph (the right half)
+            records the next-style switch, if any. */
+            let right_path = bump_last_block_index(&path);
+            let review = Some(ReviewStamp { author, date });
+            let right = original.as_ref().and_then(|original| {
+                let mut right = out.paragraph_at_path(&right_path)?.clone();
+                right.settle_props_change(original, review).then_some(right)
+            });
             let mut blocks = out.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
                 p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
                 p.dirty = true;
             });
+            if let Some(right) = right {
+                let _ = mutate_paragraph_in_top(&mut blocks, &right_path, |p| *p = right);
+            }
             out.blocks = blocks;
         }
         out
@@ -209,6 +338,9 @@ impl DocumentTree {
             .map(|b| stamp_inserted(b, author, date))
             .collect();
         let target = self.rich_paste_target(&at);
+        let above = target
+            .as_ref()
+            .is_some_and(|(t, at)| self.paste_goes_above(t, *at, blocks_in));
         let (mut out, caret) = self.insert_rich_blocks(at, &stamped);
         let Some((PathStep::Block(idx), container)) =
             target.as_ref().and_then(|(t, _)| t.steps.split_last())
@@ -218,14 +350,16 @@ impl DocumentTree {
         /* The created marks, by their block index in the container (the
         layout `insert_rich_blocks` builds): the head at `idx`, the
         opening table (when the paste opens with one) after it, then the
-        middle blocks; the last pasted block ends at the original mark. */
+        middle blocks; the last pasted block ends at the original mark.
+        Issue #617 — a table that goes above the target takes the head's
+        place, so there is no head and no mark of one. */
         let n = blocks_in.len();
         let opens_with_paragraph = matches!(blocks_in.first(), Some(Block::Paragraph(_)));
         let mut created = Vec::new();
-        if n >= 2 || !opens_with_paragraph {
+        if !above && (n >= 2 || !opens_with_paragraph) {
             created.push(*idx);
         }
-        let first_middle = idx + 1 + u32::from(!opens_with_paragraph);
+        let first_middle = idx + 1 + u32::from(!opens_with_paragraph && !above);
         let middles = blocks_in.get(1..n.saturating_sub(1)).unwrap_or(&[]);
         created.extend(
             (first_middle..)
@@ -467,6 +601,30 @@ impl DocumentTree {
                 .map_or(pos.offset, |p| p.snap_offset(pos.offset))
         };
         let (s_off, e_off) = (snap(start), snap(end));
+        /* Issue #755 — the untracked rule (#615, `range_delete.rs`): a
+        range from the very START of a paragraph into a table runs past
+        the mark in front of the table too, so that paragraph goes —
+        unless its mark ends a section (the break would go with it) or
+        nothing would hold the caret (the entered table goes whole and no
+        paragraph follows it). Its mark is recorded as deleted, so the
+        accepted deletion matches the untracked one (the resolver drops
+        the emptied paragraph in front of the table). */
+        let front_mark = limit.filter(|&l| {
+            let Some(Block::Paragraph(front)) = blocks.get(l as usize) else {
+                return false;
+            };
+            let table_goes_whole = rows == RowDelete::Remove
+                && match (blocks.get(e as usize), end_row) {
+                    (Some(Block::Table(t)), Some(r)) => r + 1 >= t.rows.len() as u32,
+                    _ => false,
+                };
+            start_row.is_none()
+                && s_off == 0
+                && end_row.is_some()
+                && l >= s
+                && front.section_end.is_none()
+                && (!table_goes_whole || is_para(e + 1))
+        });
         let mut end_idx = e;
         let mut end_off = e_off;
         let at = |i: u32| child(container, i);
@@ -493,8 +651,9 @@ impl DocumentTree {
                             end_off -= edit.removed;
                         }
                     }
-                    /* 2. Its mark, when the range swallows it. */
-                    if i < e && swallowed(i) {
+                    /* 2. Its mark, when the range swallows it (issue
+                    #755: or runs past it into the table after it). */
+                    if i < e && (swallowed(i) || front_mark == Some(i)) {
                         let head_len = self
                             .paragraph_at_path(&path)
                             .map_or(0, |p| p.text.len() as u32);
@@ -554,11 +713,11 @@ impl DocumentTree {
             return Vec::new();
         }
         let mut edits = Vec::new();
-        let mut blocks = self.blocks.clone();
-        let _ = mutate_paragraph_in_top(&mut blocks, path, |p| {
+        /* In place: a deletion over many cells of one table clones the
+        table once. */
+        let _ = mutate_paragraph_in_top(&mut self.blocks, path, |p| {
             edits = tracked_delete_span(p, from, to, author, date);
         });
-        self.blocks = blocks;
         for edit in &edits {
             self.remap_text_edit_record(path, *edit);
         }
@@ -586,13 +745,11 @@ impl DocumentTree {
             return true;
         }
         if !dead {
-            let mut blocks = self.blocks.clone();
-            let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
+            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
                 p.mark_revisions
                     .push(mark_change(RevisionKind::Delete, author, date));
                 p.dirty = true;
             });
-            self.blocks = blocks;
         }
         false
     }
@@ -678,6 +835,77 @@ impl DocumentTree {
                 self.tracked_delete_cell_content(table, r, c, author, date);
             }
         }
+    }
+
+    /// Issue #618 — the tracked deletion over the cell rectangle
+    /// `rows.0..=rows.1` x `cols.0..=cols.1` (grid columns) of the table at
+    /// `table`: the contents of exactly those cells
+    /// ([`Self::cell_rect_targets`], the one rectangle resolution) are
+    /// recorded as deleted, the cells and rows stay unmarked. Accepted, it
+    /// is the untracked clear ([`Self::clear_cell_rect`]). Both ends of the
+    /// result are where that leaves the caret, the start of the rectangle's
+    /// first cell. `None` when the rectangle holds no cell.
+    pub fn tracked_delete_cell_rect(
+        &self,
+        table: &BlockPath,
+        rows: (u32, u32),
+        cols: (u32, u32),
+        author: &str,
+        date: &str,
+    ) -> Option<TrackedDeletion> {
+        let depth = table.steps.len();
+        let mut cells: Vec<(u32, u32)> = self
+            .cell_rect_targets(table, rows, cols)
+            .iter()
+            .filter_map(|t| match t.path.steps.get(depth) {
+                Some(PathStep::Cell { row, col }) => Some((*row, *col)),
+                _ => None,
+            })
+            .collect();
+        cells.dedup();
+        self.tracked_delete_cells(table, &cells, author, date)
+    }
+
+    /// Issue #618 — the tracked deletion of ONE cell's content, the cell at
+    /// `cell` (its steps end in the `Cell`): a selection that covers exactly
+    /// it, a nested table in it included, whichever cells of that table the
+    /// selection's ends are in.
+    pub fn tracked_delete_cell(
+        &self,
+        cell: &BlockPath,
+        author: &str,
+        date: &str,
+    ) -> Option<TrackedDeletion> {
+        let (PathStep::Cell { row, col }, table) = cell.steps.split_last()? else {
+            return None;
+        };
+        let table = BlockPath {
+            steps: table.to_vec(),
+        };
+        self.tracked_delete_cells(&table, &[(*row, *col)], author, date)
+    }
+
+    /// The contents of `cells` of the table at `table` recorded as deleted
+    /// ([`Self::tracked_delete_cell_content`]).
+    fn tracked_delete_cells(
+        &self,
+        table: &BlockPath,
+        cells: &[(u32, u32)],
+        author: &str,
+        date: &str,
+    ) -> Option<TrackedDeletion> {
+        let &(r0, c0) = cells.first()?;
+        let mut out = self.clone();
+        for &(r, c) in cells {
+            out.tracked_delete_cell_content(table, r, c, author, date);
+        }
+        let (home, _) = out.cell_paragraph_bounds(&child_cell(table, r0, c0))?;
+        let home = LogicalPos::new(home, 0);
+        Some(TrackedDeletion {
+            doc: out.with_list_markers_refreshed(),
+            start: home.clone(),
+            end: home,
+        })
     }
 
     /// Record the content of cell `(r, c)` of the table at `table` as

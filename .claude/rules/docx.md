@@ -218,6 +218,20 @@ paths:
   falls back to the extent rectangle, the source element stays verbatim) —
   never a partial polygon. A NEW command field carrying a drawing extent or
   offset must be added to `emu_guard::check_command`.
+- **Crop, rotation and mirror of a picture (issue #191).** `<a:srcRect>` and
+  `<a:xfrm rot flipH flipV>` (VML: `croptop` … and the style's `rotation` /
+  `flip`) read into `InlineKind::Image::framing` (`engine::ImageFraming`,
+  additive; absent = whole and upright). `width_emu` / `height_emu` are the
+  UNROTATED frame, what `<wp:extent>` says; a producer that wrote the turned
+  frame's bounding box there is recognised by the picture's own `<a:ext>`
+  (`DrawingScan::extent_is_bounds`) and keeps its spelling. Angles are 60 000ths
+  of a degree, CLOCKWISE (`ST_Angle`), folded into one turn; the mirror comes
+  before the turn. Crop edges are 1000ths of a percent (Strict `"12.5%"` too), a
+  negative one is PADDING (an unpainted margin), held to -10 000 % ..= 100 %
+  with `DocxWarning::CropClamped`; garbage is `InvalidMeasure` and reads as 0.
+  `measure::attr_crop_edge` / `attr_angle` read them, `repair_bounds` holds a
+  restored one, `first_image_beyond_bound` scans it. A picture inside a group,
+  canvas or shape has no framing of its own.
 - **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
   (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
   `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`
@@ -640,9 +654,17 @@ the writer replays:
   (`InlineObject::source_xml` — `<w:drawing>`, `<mc:AlternateContent>`,
   `<w:pict>`, `<w:object>`; `schema::drawing::scan_drawing` lowers them)
   are re-emitted only while a re-parse of the bytes still yields the live
-  typed fields; a page-setup change or a resize / drag regenerates. An
-  object with no picture (shape, chart, OLE) has no regeneration and is
-  ALWAYS written from its bytes — never dropped. Text boxes are stories
+  typed fields; a page-setup change regenerates. Issue #191 — a resized or
+  dragged picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
+  `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
+  `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
+  replaces, and the positions change, so crop, rotation, alternative text,
+  outline and effects keep their bytes; the patch is verified by the same
+  re-scan, and what it cannot express (a wrap change, #869; VML) regenerates
+  from the typed fields, `framing` included. Harness: `tools/roundtrip` step 95
+  (`framed_pictures.docx`). An object with no picture (shape, chart, OLE) has
+  no regeneration and is ALWAYS written from its bytes — never dropped. Text
+  boxes are stories
   (`InlineKind::TextBox`, issue #83) and splice through `parts::textbox`.
 - **Markup compatibility (issue #351).** `mc:AlternateContent` reads ONE
   branch at every level — the first `mc:Choice` whose `Requires` prefixes
@@ -936,8 +958,35 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `resolve_revisions` accepts (drop record + element) or rejects (restore
   style / direct properties / list binding, keep the mark `<w:rPr>`,
   re-cascade). Table-level `*PrChange` / `tblGridChange` stay verbatim
-  and unresolved (#660); editor-made paragraph changes record nothing
-  yet (#662). Harness: `tools/roundtrip` step 69.
+  and unresolved (#660). Harness: `tools/roundtrip` step 69.
+- **Paragraph commands made in review mode (issue #662).** Every
+  paragraph-level command (alignment, indents, line spacing, direction,
+  style, borders, shading, tab stops, list on / off / level) goes through
+  ONE recorder, `DocumentTree::paragraph_command` (engine-wasm
+  `fold_changed_pieces`, so every body command and every `TABLE_CELLS`
+  piece): each paragraph whose `PropsState` (style + direct properties +
+  own list binding; the mark `<w:rPr>` and the change itself left out) the
+  command changed records `ParaPropsChange` (author, review date, no
+  `w:id`) unless it already has one — one record, the original — and a
+  record the change returned the paragraph to is dropped (tracked or not).
+  The other doors call the same recorder: Enter in an empty list item (now
+  allowed with review mode on, body only), the #731 typed-RTL stamp
+  (`with_typed_direction`), and the next-style switch of a tracked Enter
+  (issue #677 — the right half keeps the original mark, so its Heading 1 →
+  Normal is recorded and Reject All restores the heading). `ApplyStyle`'s
+  #747 run reset is the RUN half (`Paragraph::settle_run_changes`): the
+  `ApplyFormatting` recorders (`record_format_change` /
+  `record_mark_format_change` against the formatting the runs had, then the
+  `Look`-based drops under the new style), so only the runs the reset
+  really changed carry a `<w:rPrChange>` and Reject restores the size it
+  removed. Stories record nothing (the resolver walks the body only). The writer
+  (`writer_format_change.rs` `with_props_change`) hands an engine-made
+  record to the pPr as one more bag fragment — `<w:pPrChange w:id={FRESH}
+  w:author w:date><w:pPr>…recorded…</w:pPr></w:pPrChange>` (`<w:pPr/>` when
+  empty), through `ppr_children` — so a spliced source `<w:pPr>` gains it
+  as a pure insertion; reject re-derives `props` before the list binding so
+  a style's list is never baked in as a direct `<w:numPr>`. Harness:
+  `tools/roundtrip` step 69e; e2e `tracked-paragraph-commands.spec.ts`.
 - **Recording structural tracked changes (issues #301 / #298).** Enter
   with review mode on (`DocumentTree::tracked_split_paragraph`, engine
   `crates/engine/src/tracked.rs`) records the NEW mark — the one ending
@@ -961,7 +1010,13 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `<w:trPr><w:del/>` — plus the cells' contents as text; a nested
   table's rows marked too; the reviewer's own inserted row removed
   outright), a range across cells of ONE row deletes each cell's
-  sub-range. Only an end that addresses no paragraph is refused
+  sub-range. Issue #755 — a range from the very START of a paragraph into
+  a table also deletes the mark in front of the table (the untracked #615
+  rule, same exceptions: a section-break mark, or a table going whole with
+  no paragraph after it), and an ACCEPTED deleted mark of a paragraph left
+  empty in front of a table removes the paragraph
+  (`remove_emptied_before_table`) — accept == the untracked delete. Only an
+  end that addresses no paragraph is refused
   (`TrackedEditError::NoParagraph`, answered as `Event::Error` — never a
   silent no-op). Tracked Backspace leaves the caret at the START of what
   it marked (Word: it steps over struck text). Issue #366 — a paste with
@@ -969,6 +1024,41 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   records its text as `Insert`s and every mark it creates as inserted
   (a pasted table's rows as inserted rows); replacing a selection marks
   it deleted first. An IME commit goes through the tracked typing path.
+- **Tracked changes in every story (issue #368).** The document's stories
+  — the body, every header / footer part, every referenced note, the text
+  boxes anchored in any of them — are addressed by `engine::StoryRef`
+  (`crates/engine/src/stories.rs`: root + chain of text-box hops). A
+  story other than the body is edited and resolved as a tree of its own
+  (`DocumentTree::story_tree` → `with_story_blocks`), by the body's own
+  functions: the editor's story adapter runs the SAME recorders
+  (`tracked_insert_text` / `tracked_split_paragraph` /
+  `try_tracked_delete_range_rows` / `tracked_insert_multiline` /
+  `tracked_apply_style_targets`), `resolve_revisions` runs the same pass
+  per touched story (`RevisionPick::within`; a text box before the
+  paragraph hosting it, the body last), and `revision_entries` lists them
+  after the body's, `RevisionRef::story` in every address. A story nothing
+  was decided in is not written, so its part keeps its bytes. Never add a
+  per-story recorder or resolver, or walk `headers` / `footers` / notes by
+  hand: iterate `DocumentTree::stories()`. A story write strips the section
+  marker ONLY (`strip_section_markers`) — tracked marks, content-control
+  envelopes and source markup are the story's own. While a story is edited
+  Accept / Reject keep it open unless the decision removed it or moved the
+  text box (`Engine::settle_story_after_resolution`, `review_story.rs`).
+  `trackedChanges` protection admits text edits and run formatting there
+  (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
+  step 85. Open: paragraph-property changes in a story, the pane's Go-to.
+- **A cell rectangle (issue #618).** With review mode on any key over a
+  `TABLE_CELLS` selection records the contents of exactly its cells
+  (`DocumentTree::tracked_delete_cell_rect`, cells from
+  `cell_rect_targets`, called by `Engine::tracked_delete_rows` ahead of the
+  range path); no row is marked, so accepting it is the untracked clear. A
+  replacement goes in at the result's `start` (the rectangle's first
+  cell), never at the selection's. Harness: step 86.
+- **A picture (issue #804).** `InsertImage` with review mode on records
+  its `U+FFFC` through `tracked::record_insertion`, the ONE rule for bytes
+  inserted by a reviewer (typed text too); reject takes sentinel and
+  picture, the writer wraps the drawing's run in `<w:ins>`. Deleting one
+  marks the sentinel. Harness: step 87.
 - **Table-row revisions (issue #365).** `<w:trPr><w:ins/>` / `<w:del/>`
   (both, in source order) read into `RowProperties::revisions` (modeled
   `CT_TrPr` children — no longer bagged), so the verified `<w:trPr>`
@@ -1031,7 +1121,11 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   #696 / #697).** DATE / TIME pictures render through ONE renderer,
   `fields::render_date_time_picture` (ECMA-376 §17.16.4.1: `d`…`dddd`,
   `M`…`MMMM`, `yy` / `yyyy`, `h` / `H`, `m`, `s` / `ss`, `am/pm`,
-  `'quoted'` literals; English names, #782); a picture whose input is
+  `'quoted'` literals); month / day / am-pm names are in the result run's
+  language (`engine::DateLanguage`, resolved only by
+  `StyleCascade::field_language`: `w:bidi` for Arabic text, else `w:val`,
+  else the document default; digits stay ASCII, a calendar switch keeps the
+  stored result, #782 / #827); a picture whose input is
   absent evaluates to `None` — the cached result stands, never a
   half-rendered one. A result splice takes `fields::field_splice_order`
   (disjoint ranges, a nested result goes with the outer one), and the
@@ -1170,6 +1264,14 @@ the patch never writes them.
 Harness: `tools/roundtrip` step 58 (`styles_patch.docx`);
 `tools/corpus-native`'s `style_check` (bold toggled on `Heading1` or the
 first paragraph style: only that element of `styles.xml` may change).
+
+Issue #658 — a style's user-interface children (`<w:uiPriority>`,
+`<w:qFormat>`, `<w:semiHidden>`, `<w:unhideWhenUsed>`, `<w:hidden>`) are
+read for every style type into `StyleDef::gallery` and mirrored onto
+`engine::ParagraphStyle::gallery` (what `DocumentTree::style_gallery`, the
+style menu's list, orders and filters by). No command edits them: the
+patch keeps a source style's bytes, and `emit_paragraph_style` writes the
+model's flags (CT_Style order) for a style it builds from the table.
 
 ## Table source markup (issue #248)
 

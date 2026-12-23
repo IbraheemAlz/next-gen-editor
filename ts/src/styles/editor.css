@@ -159,6 +159,14 @@
     z-index: 2;
 }
 
+/* Issue #191 — the box the toolbar hangs from: the selected picture's
+   bounding box, upright however the picture is turned. */
+.image-toolbar-anchor {
+    position: absolute;
+    pointer-events: none;
+    z-index: 3;
+}
+
 /* Issue #82 — the image toolbar (wrap picker) floats just above the
    selected picture; unlike the outline it takes the pointer. */
 .image-toolbar {

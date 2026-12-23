@@ -30,6 +30,7 @@ fn square_wrapped_doc() -> DocumentTree {
                 width_emu: 914_400,
                 height_emu: 457_200,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(engine::FloatAnchor {
                 position_h: engine::HPosition {

@@ -2107,6 +2107,7 @@ pub(crate) fn parse_document_xml_with_events(
                                             width_emu,
                                             height_emu,
                                             media_key: None,
+                                            framing: scan.framing,
                                         },
                                         anchor: scan.anchor,
                                         source_xml: keep_source.then_some(frag),

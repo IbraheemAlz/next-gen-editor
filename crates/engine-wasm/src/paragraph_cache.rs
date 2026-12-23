@@ -215,6 +215,9 @@ fn opt_str_bytes(s: &Option<String>) -> usize {
 fn glyph_heap_bytes(g: &layout::PositionedGlyph) -> usize {
     let mut bytes =
         opt_str_bytes(&g.inline_image_rel_id) + opt_str_bytes(&g.inline_footnote_marker);
+    if g.inline_picture.is_some() {
+        bytes += size_of::<layout::PictureFrame>() + ALLOC_OVERHEAD;
+    }
     if let Some(float) = &g.float {
         bytes += size_of::<layout::FloatGlyph>()
             + ALLOC_OVERHEAD

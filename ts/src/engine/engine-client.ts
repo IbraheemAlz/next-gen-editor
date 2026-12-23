@@ -16,9 +16,11 @@ import type {
     DocFormat,
     DocumentDefaults,
     Event,
+    PictureNotPasted,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
+import { clockFor } from './render-clock';
 import {
     PRIMARY_DB,
     archiveLog,
@@ -88,6 +90,10 @@ type WorkerReply = {
     boundsRepaired?: number;
     /** Issue #503 — RECOVER reply: see `RecoveryInfo.refusedCommands`. */
     refusedCommands?: number;
+    /** Issue #708 — RECOVER reply: see `RecoveryInfo.layoutDependentCommands`. */
+    layoutDependentCommands?: number;
+    /** Issue #712 — RECOVER reply: see `RecoveryInfo.skippedCommands`. */
+    skippedCommands?: number;
     /** Phase 8a — payload of a `GET_COMMENTS` side-channel reply. */
     comments?: CommentSnapshot[];
     /** Phase 8b — payload of a `GET_REVISIONS` side-channel reply. */
@@ -227,6 +233,17 @@ export interface RecoveryInfo {
      *  forbidden text): skipped, not applied
      *  (`Event::Recovered.refused_commands`). `0` = none. */
     refusedCommands: number;
+    /** Issue #708 — replayed commands whose effect needed the page layout
+     *  the replay does not have (a click logged as a pixel point by an
+     *  older journal, a field update / table of contents reading page
+     *  numbers): their result may differ from the live session's
+     *  (`Event::Recovered.layout_dependent_commands`). `0` = none. */
+    layoutDependentCommands: number;
+    /** Issue #712 — replayed commands that answered an error and changed
+     *  nothing: refusals the live session got too, or view commands with
+     *  no layout to act on. Nothing is lost (`Event::Recovered.
+     *  skipped_commands`). `0` = none. */
+    skippedCommands: number;
     /** Issue #270 — why the recovery ran: a worker `trap`, or the Dev
      *  HUD's in-place `renderer-retry` (a planned respawn, no crash). */
     cause: RecoveryCause;
@@ -448,6 +465,9 @@ export class EngineClient {
      *  worker's `CHECKPOINT` notices. */
     private checkpoint: CheckpointStatus = { failing: false, failures: 0 };
     private checkpointListeners = new Set<(s: CheckpointStatus) => void>();
+    /** Issue #616 — pictures a paste the shell handled itself (#613, an
+     *  image-only clipboard) could not bring in. */
+    private pasteNoteListeners = new Set<(notes: PictureNotPasted[]) => void>();
     private checkpointFailureListeners = new Set<(failures: number) => void>();
     private checkpointFailureTotal = 0;
     /** Issue #388 - whether the document in the engine equals what the
@@ -1093,6 +1113,23 @@ export class EngineClient {
         return this.checkpointFailureTotal;
     }
 
+    /** Issue #616 — observe the pictures a shell-handled paste (#613)
+     *  left behind (`EngineClientLike.onPasteNotes`). */
+    onPasteNotes(fn: (notes: PictureNotPasted[]) => void): () => void {
+        this.pasteNoteListeners.add(fn);
+        return () => {
+            this.pasteNoteListeners.delete(fn);
+        };
+    }
+
+    /** Issue #616 — report pictures a shell-handled paste (#613) could not
+     *  bring in; `@nge/core` `lastPasteNotes()` shows them like the
+     *  engine's own rich-paste report. */
+    reportPasteNotes(notes: PictureNotPasted[]): void {
+        if (notes.length === 0) return;
+        for (const fn of this.pasteNoteListeners) fn(notes);
+    }
+
     /** Issue #333 — observe checkpoint health changes. */
     onCheckpointStatus(fn: (s: CheckpointStatus) => void): () => void {
         this.checkpointListeners.add(fn);
@@ -1323,6 +1360,8 @@ export class EngineClient {
             journalGap: r.journalGap ?? 0,
             boundsRepaired: r.boundsRepaired ?? 0,
             refusedCommands: r.refusedCommands ?? 0,
+            layoutDependentCommands: r.layoutDependentCommands ?? 0,
+            skippedCommands: r.skippedCommands ?? 0,
             cause,
         };
         this.noteGenerationStart();
@@ -1438,7 +1477,10 @@ export class EngineClient {
         if (write) this.pendingWrites += 1;
         let r: WorkerReply;
         try {
-            r = await this.send({ cmd }, transfer, write);
+            /* Issues #793 / #751 - a command that evaluates DATE / TIME
+               fields is stamped with the time it is issued. */
+            const clock = clockFor(cmd);
+            r = await this.send(clock === undefined ? { cmd } : { cmd, clock }, transfer, write);
         } finally {
             if (write) this.pendingWrites -= 1;
         }

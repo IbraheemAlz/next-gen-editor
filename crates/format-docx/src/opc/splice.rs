@@ -102,9 +102,9 @@ fn extra_parts(package: &SourcePackage) -> Vec<ExtraPart<'_>> {
 /// already-built minimal `.docx` (`docx`), additively: new `[Content_
 /// Types].xml` overrides, new `word/_rels/document.xml.rels` rows, and
 /// the whole part bytes appended verbatim. Every existing entry —
-/// `word/document.xml` included — is copied through byte-identical. A
-/// package carrying none of the known part names is a no-op that returns
-/// `docx` unchanged.
+/// `word/document.xml` included — is copied through byte-identical, and a
+/// part `docx` already has keeps its own bytes. A package carrying none of
+/// the known part names is a no-op that returns `docx` unchanged.
 pub fn add_style_parts(docx: &[u8], package: &SourcePackage) -> Result<Vec<u8>, DocxError> {
     let mut extras = extra_parts(package);
     if extras.is_empty() {

@@ -431,8 +431,10 @@ fn build_inline_style(s: &SpanStyle) -> String {
         escape_attr_into(name, &mut css);
         css.push_str("\";");
     }
-    if let Some(px) = s.font_size {
-        css.push_str(&format!("font-size:{px}px;"));
+    /* Issue #781 - the model's size is in points; `px` would be read as
+    3/4 of it by every browser and by the editor's own `.html` open. */
+    if let Some(pt) = s.font_size {
+        css.push_str(&format!("font-size:{pt}pt;"));
     }
     css
 }
@@ -458,13 +460,26 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
             width_emu,
             height_emu,
             media_key,
-        } => emit_image(
-            media_key.as_deref().unwrap_or(rel_id),
-            *width_emu,
-            *height_emu,
-            media,
-            out,
-        ),
+            framing,
+        } => {
+            /* Issue #191 — a cropped / turned picture exports as an `<img>`
+            of the whole picture inside the frame that clips and turns it. */
+            let framed = engine::FramedImg::new(framing, *width_emu, *height_emu);
+            if let Some(f) = &framed {
+                out.push_str(&f.open);
+            }
+            emit_image(
+                media_key.as_deref().unwrap_or(rel_id),
+                *width_emu,
+                *height_emu,
+                framed.as_ref(),
+                media,
+                out,
+            );
+            if let Some(f) = &framed {
+                out.push_str(f.close);
+            }
+        }
         InlineKind::FootnoteRef { id, .. } | InlineKind::EndnoteRef { id, .. } => {
             /* Issue #80 — the displayed number is derived in document
             order (or the caller's painted override, issue #226); a
@@ -518,10 +533,26 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
     }
 }
 
-fn emit_image(rel_id: &str, width_emu: i64, height_emu: i64, media: &Media<'_>, out: &mut String) {
-    let w_px = emu_to_css_px(width_emu);
-    let h_px = emu_to_css_px(height_emu);
+/// One `<img>`: the frame's size, or — `framed`, issue #191 — the whole
+/// picture's, placed by the frame's own style.
+fn emit_image(
+    rel_id: &str,
+    width_emu: i64,
+    height_emu: i64,
+    framed: Option<&engine::FramedImg>,
+    media: &Media<'_>,
+    out: &mut String,
+) {
+    let (w_px, h_px) = match framed {
+        Some(f) => (f.width_px, f.height_px),
+        None => (emu_to_css_px(width_emu), emu_to_css_px(height_emu)),
+    };
     out.push_str("<img alt=\"\"");
+    if let Some(f) = framed {
+        out.push_str(" style=\"");
+        escape_attr_into(&f.style, out);
+        out.push('"');
+    }
     if w_px > 0 {
         out.push_str(&format!(" width=\"{w_px}\""));
     }
@@ -751,7 +782,7 @@ mod tests {
         /* Default-styled prefix "Hello ", then styled "bold", then "!". */
         assert!(html.starts_with("<p>Hello "), "got: {html}");
         assert!(
-            html.contains("<span style=\"color:#ff0000;font-size:14px;\"><b>bold</b></span>"),
+            html.contains("<span style=\"color:#ff0000;font-size:14pt;\"><b>bold</b></span>"),
             "got: {html}"
         );
         assert!(html.ends_with("!</p>"));
@@ -975,6 +1006,7 @@ mod tests {
                     width_emu: 1_905_000,
                     height_emu: 1_524_000,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -994,6 +1026,49 @@ mod tests {
         assert!(html.contains("height=\"160\""));
     }
 
+    /// Issue #191 — a cropped, turned picture exports inside a frame that
+    /// clips and turns it; the `<img>` keeps the whole picture's
+    /// proportions, so nothing that ignores the frame distorts it.
+    #[test]
+    fn a_cropped_turned_image_exports_inside_its_frame() {
+        let p = Paragraph {
+            text: "\u{FFFC}".into(),
+            inline_objects: vec![InlineObject {
+                at: 0,
+                kind: InlineKind::Image {
+                    rel_id: "rId7".into(),
+                    width_emu: 200 * 9_525,
+                    height_emu: 100 * 9_525,
+                    media_key: None,
+                    framing: engine::ImageFraming {
+                        crop: engine::ImageCrop {
+                            left: 25_000,
+                            right: 25_000,
+                            ..Default::default()
+                        },
+                        rotation: 5_400_000,
+                        ..Default::default()
+                    },
+                },
+                anchor: None,
+                source_xml: None,
+            }],
+            ..Default::default()
+        };
+        let html = to_html_fragment(&doc_with(vec![Block::Paragraph(p)]));
+        assert!(
+            html.contains(
+                "<p><span style=\"display:inline-block;position:relative;width:100px;height:200px\">\
+                 <span style=\"position:absolute;left:-50px;top:50px;width:200px;height:100px;\
+                 overflow:hidden;transform:rotate(90deg)\">\
+                 <img alt=\"\" style=\"position:absolute;left:-100px;top:0px;width:400px;\
+                 height:100px;max-width:none\" width=\"400\" height=\"100\" src=\"cid:rId7\"/>\
+                 </span></span></p>"
+            ),
+            "{html}"
+        );
+    }
+
     #[test]
     fn image_without_media_blob_falls_back_to_cid_pointer() {
         let p = Paragraph {
@@ -1005,6 +1080,7 @@ mod tests {
                     width_emu: 0,
                     height_emu: 0,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,

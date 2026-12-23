@@ -19,15 +19,23 @@
  * Issue #485 - the same banner carries the writer's save report: a save
  * that replaced characters (or clamped markup) says so, one line per note
  * kind (`data-kind="save-notes"`), until dismissed or the next save.
+ *
+ * Issue #616 - and a paste that left pictures behind (over the clipboard
+ * budget, an unsupported format, only a web address or a linked file -
+ * #614 - or a clipboard picture the editor cannot insert, #613): one line
+ * per reason (`data-kind="paste-notes"`), until dismissed or the next such
+ * paste.
  */
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import {
     checkpointNotices,
     createEditorState,
+    pasteNotices,
     previousSessionNotice,
     recoveryNotices,
     saveNotices,
     useEngine,
+    type PictureNotPasted,
     type RecoveryNoticeOptions,
     type RecoveryReport,
     type SaveNote,
@@ -86,6 +94,11 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     /* Issue #485 - a repaired save is dismissed per save: the notes array
        is replaced by every save, so the next repaired save shows again. */
     const [saveDismissed, setSaveDismissed] = createSignal<SaveNote[] | undefined>(undefined);
+    /* Issue #616 - dismissed per paste report (every report is a new
+       array, so the next paste that leaves pictures behind shows again). */
+    const [pasteDismissed, setPasteDismissed] = createSignal<PictureNotPasted[] | undefined>(
+        undefined,
+    );
     const notices = createMemo(() => {
         const options: RecoveryNoticeOptions = {};
         if (props.formatTime) options.formatTime = props.formatTime;
@@ -104,7 +117,9 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             : previousSessionNotice(state.previousSessions(), options);
         const saved =
             saveDismissed() === state.lastSaveNotes() ? [] : saveNotices(state.lastSaveNotes());
-        return [...previous, ...recovery, ...checkpoint, ...saved];
+        const pasted =
+            pasteDismissed() === state.lastPasteNotes() ? [] : pasteNotices(state.lastPasteNotes());
+        return [...previous, ...recovery, ...checkpoint, ...saved, ...pasted];
     });
     const visible = createMemo(() => notices().length > 0);
 
@@ -192,6 +207,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setDismissed(() => state.lastRecovery());
                         setCheckpointDismissed(true);
                         setSaveDismissed(() => state.lastSaveNotes());
+                        setPasteDismissed(() => state.lastPasteNotes());
                         setPreviousDismissed(true);
                         void engine.dismissPreviousSessions?.();
                     }}

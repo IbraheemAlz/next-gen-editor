@@ -46,7 +46,7 @@ pub enum AnchorOffsetKind {
 }
 
 /// `true` for the OOXML boolean spellings `1` / `true` (ST_OnOff).
-fn on_off(v: Option<String>) -> bool {
+pub(super) fn on_off(v: Option<String>) -> bool {
     matches!(v.as_deref(), Some("1" | "true" | "on"))
 }
 
@@ -388,8 +388,16 @@ fn emit_axis(
 /// Emit the `<wp:anchor>` element (attributes + every child up to and
 /// excluding `<wp:cNvGraphicFramePr>` / `<a:graphic>`, which the caller
 /// shares with the inline emitter). Attribute order follows the schema's
-/// declaration order, which is also the order Word writes.
-pub fn emit_anchor_open(anchor: &FloatAnchor, cx: i64, cy: i64, out: &mut String) {
+/// declaration order, which is also the order Word writes. `effect` is what
+/// the object reaches past its extent, `(left = right, top = bottom)` in EMU —
+/// a rotated picture's bounding box (issue #191), else zero.
+pub fn emit_anchor_open(
+    anchor: &FloatAnchor,
+    cx: i64,
+    cy: i64,
+    effect: (i64, i64),
+    out: &mut String,
+) {
     out.push_str("<wp:anchor distT=\"");
     out.push_str(&anchor.dist_top_emu.to_string());
     out.push_str("\" distB=\"");
@@ -420,25 +428,14 @@ pub fn emit_anchor_open(anchor: &FloatAnchor, cx: i64, cy: i64, out: &mut String
     out.push_str("\" y=\"");
     out.push_str(&anchor.simple_pos_y_emu.to_string());
     out.push_str("\"/>");
-    emit_axis(
-        "wp:positionH",
-        h_relative_from_str(anchor.position_h.relative_from),
-        anchor.position_h.offset,
-        "wp14:pctPosHOffset",
-        out,
-    );
-    emit_axis(
-        "wp:positionV",
-        v_relative_from_str(anchor.position_v.relative_from),
-        anchor.position_v.offset,
-        "wp14:pctPosVOffset",
-        out,
-    );
+    emit_position_h(anchor, out);
+    emit_position_v(anchor, out);
     out.push_str("<wp:extent cx=\"");
     out.push_str(&cx.to_string());
     out.push_str("\" cy=\"");
     out.push_str(&cy.to_string());
-    out.push_str("\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>");
+    out.push_str("\"/>");
+    emit_effect_extent(effect, out);
     match anchor.wrap_xml.as_deref() {
         Some(verbatim) if verbatim_wrap_is_current(anchor, verbatim) => out.push_str(verbatim),
         _ => out.push_str(&synthesized_wrap_xml(anchor)),
@@ -447,6 +444,36 @@ pub fn emit_anchor_open(anchor: &FloatAnchor, cx: i64, cy: i64, out: &mut String
         Some(verbatim) => out.push_str(verbatim),
         None => out.push_str("<wp:docPr id=\"1\" name=\"Picture\"/>"),
     }
+}
+
+/// `<wp:effectExtent>` for an object reaching `(horizontal, vertical)` EMU
+/// past each edge of its extent.
+pub(crate) fn emit_effect_extent((h, v): (i64, i64), out: &mut String) {
+    out.push_str(&format!(
+        "<wp:effectExtent l=\"{h}\" t=\"{v}\" r=\"{h}\" b=\"{v}\"/>"
+    ));
+}
+
+/// `<wp:positionH>` of `anchor`.
+pub(crate) fn emit_position_h(anchor: &FloatAnchor, out: &mut String) {
+    emit_axis(
+        "wp:positionH",
+        h_relative_from_str(anchor.position_h.relative_from),
+        anchor.position_h.offset,
+        "wp14:pctPosHOffset",
+        out,
+    );
+}
+
+/// `<wp:positionV>` of `anchor`.
+pub(crate) fn emit_position_v(anchor: &FloatAnchor, out: &mut String) {
+    emit_axis(
+        "wp:positionV",
+        v_relative_from_str(anchor.position_v.relative_from),
+        anchor.position_v.offset,
+        "wp14:pctPosVOffset",
+        out,
+    );
 }
 
 #[cfg(test)]
@@ -521,7 +548,7 @@ mod tests {
             ..FloatAnchor::default()
         };
         let mut out = String::new();
-        emit_anchor_open(&anchor, 10, 20, &mut out);
+        emit_anchor_open(&anchor, 10, 20, (0, 0), &mut out);
         let order = [
             "<wp:anchor ",
             "<wp:simplePos ",
@@ -562,19 +589,19 @@ mod tests {
         assert_eq!(anchor.wrap_text, WrapText::Left);
         assert_eq!(anchor.wrap_polygon.as_ref().map(Vec::len), Some(3));
         let mut out = String::new();
-        emit_anchor_open(&anchor, 1, 1, &mut out);
+        emit_anchor_open(&anchor, 1, 1, (0, 0), &mut out);
         assert!(out.contains(verbatim), "unedited ⇒ byte-faithful");
 
         /* Side rule edited → regenerated, polygon kept. */
         anchor.wrap_text = WrapText::Right;
         let mut out = String::new();
-        emit_anchor_open(&anchor, 1, 1, &mut out);
+        emit_anchor_open(&anchor, 1, 1, (0, 0), &mut out);
         assert!(!out.contains(verbatim));
         assert!(out.contains(r#"<wp:wrapTight wrapText="right"><wp:wrapPolygon edited="1"><wp:start x="0" y="0"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="10800" y="21600"/></wp:wrapPolygon></wp:wrapTight>"#), "{out}");
         /* Mode edited → regenerated. */
         anchor.wrap = WrapKind::Square;
         let mut out = String::new();
-        emit_anchor_open(&anchor, 1, 1, &mut out);
+        emit_anchor_open(&anchor, 1, 1, (0, 0), &mut out);
         assert!(
             out.contains(r#"<wp:wrapSquare wrapText="right"/>"#),
             "{out}"

@@ -57,6 +57,7 @@ fn picture(at: u32) -> InlineObject {
             width_emu: 914_400,
             height_emu: 914_400,
             media_key: None,
+            framing: Default::default(),
         },
         anchor: None,
         source_xml: None,
@@ -96,7 +97,7 @@ fn plain(evt: &Event) -> &str {
     }
 }
 
-/// Three body paragraphs; the MIDDLE one (cloned whole by `slice_blocks`,
+/// Three body paragraphs; the MIDDLE one (cloned whole by `slice_targets`,
 /// so its spans reach the serializer untouched) is `middle`.
 fn three(middle: Paragraph) -> DocumentTree {
     DocumentTree::from_blocks([
@@ -426,6 +427,7 @@ fn restored_drawing_measures_are_held_to_22_inches() {
             width_emu: huge,
             height_emu: -1,
             media_key: None,
+            framing: Default::default(),
         },
         anchor: Some(Box::new(anchor.clone())),
         source_xml: None,

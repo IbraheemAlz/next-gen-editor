@@ -125,6 +125,7 @@ fn undo_of_a_merge_in_front_keeps_the_header_of_the_entered_section() {
         Command::EnterHeaderFooter {
             page: 1,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert_eq!(story(&entered), ("hdr1".into(), 1, 1));
@@ -173,6 +174,7 @@ fn undo_of_a_split_in_front_does_not_slide_onto_the_next_section() {
         Command::EnterHeaderFooter {
             page: 1,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert_eq!(story(&entered), ("hdr1".into(), 1, 1));
@@ -211,6 +213,7 @@ fn redo_of_a_section_break_in_front_follows_the_section() {
         Command::EnterHeaderFooter {
             page: 1,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert_eq!(story(&entered), ("hdr1".into(), 1, 1));
@@ -248,6 +251,7 @@ fn the_anchor_page_follows_the_section_to_its_new_first_page() {
         Command::EnterHeaderFooter {
             page: 2,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert_eq!(story(&entered), ("hdr1".into(), 2, 1));
