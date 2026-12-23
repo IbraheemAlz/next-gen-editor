@@ -719,7 +719,15 @@ fn emit_doc_defaults(doc: &engine::DocumentTree, out: &mut String) {
     out.push_str("<w:docDefaults><w:rPrDefault>");
     emit_rpr(&doc.style_run_defaults, out);
     out.push_str("</w:rPrDefault><w:pPrDefault>");
-    emit_ppr(&doc.style_defaults, None, None, None, None, out);
+    /* Issue #451 — a `<w:numPr>` the defaults carry is written back. */
+    emit_ppr(
+        &doc.style_defaults,
+        None,
+        doc.style_defaults.list_item,
+        None,
+        None,
+        out,
+    );
     out.push_str("</w:pPrDefault></w:docDefaults>");
 }
 
@@ -752,7 +760,9 @@ fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String
         push_escaped_attr(next, out);
         out.push_str("\"/>");
     }
-    emit_ppr(&def.para, None, None, None, None, out);
+    /* Issue #451 — the style's list binding (`List Bullet`, a numbered
+    heading) is its `<w:numPr>`, in schema order with the rest. */
+    emit_ppr(&def.para, None, def.para.list_item, None, None, out);
     emit_rpr(&def.run, out);
     out.push_str("</w:style>");
 }
@@ -1157,7 +1167,9 @@ fn serialize_paragraph_body(
         sp => emit_ppr(
             without_inherited(para, &props).as_ref().unwrap_or(&props),
             para.style_id.as_deref(),
-            para.list_item,
+            /* Issue #630 — the paragraph's OWN `<w:numPr>`: a list only
+            its style binds stays on `styles.xml`. */
+            para.direct_list_binding(),
             para.section_end.as_deref(),
             sp.map(|sp| sp.xml.as_slice()),
             out,
@@ -1387,9 +1399,10 @@ fn direction_is_inherited(para: &Paragraph) -> bool {
 /// `styles.xml`. Borders and shading go as a whole (a paragraph mixing
 /// direct edges with the style's keeps them all); the direction rides
 /// [`direction_is_inherited`]; the read-only fields are cleared by the
-/// caller. The list binding is not covered (`emit_ppr` takes the
-/// paragraph's own `list_item`; the reader does not keep a direct `numPr`
-/// apart from an inherited one, issue #630). A splice needs no such step: its
+/// caller. The list binding needs no step here: `emit_ppr` is given the
+/// paragraph's OWN `<w:numPr>` (`Paragraph::direct_list_binding`, issue
+/// #630), so a list only its style binds stays on `styles.xml`. A splice
+/// needs no such step either: its
 /// recorded side was cascaded through the same styles, so the inherited
 /// children compare equal and keep the source's absence. `None` when
 /// nothing changes — inside [`write_docx`] only, whose output carries the
@@ -1426,7 +1439,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             border_spelling: _,
             // `direction_is_inherited` (issue #202).
             direction: _,
-            // `emit_ppr` writes the paragraph's own `list_item`.
+            // `emit_ppr` writes `Paragraph::direct_list_binding` (#630).
             list_item: _,
             // Direct only: style definitions carry no bag (issue #84).
             grab_bag: _,
@@ -1471,7 +1484,8 @@ fn source_ppr_is_current(sp: &SourcePPr, para: &Paragraph) -> bool {
         && !sp.xml.windows(9).any(|w| w == b"<w:sectPr")
         && sp.props == para.props
         && sp.style_id == para.style_id
-        && sp.list_item == para.list_item
+        /* Issue #630 — the bytes spell the paragraph's own binding. */
+        && sp.list_item == para.direct_list_binding()
         /* Issues #262 / #303 — the bytes spell the paragraph-mark
         revisions. */
         && sp.mark_revisions == para.mark_revisions
@@ -1493,7 +1507,7 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     let live_children = ppr_children(
         live,
         para.style_id.as_deref(),
-        para.list_item,
+        para.direct_list_binding(),
         para.section_end.as_deref(),
     );
     let mut rec = sp.props.clone();
@@ -4093,6 +4107,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.footer_refs.is_empty()
         || trailing.title_pg
         || trailing.columns.is_multi()
+        || trailing.bidi
         || trailing.page_num != engine::PageNumType::default()
         || trailing.section_type != engine::SectionType::default()
         || !trailing.footnote_props.is_empty()
@@ -4145,6 +4160,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         footer_refs,
         title_pg,
         columns,
+        bidi,
         page_num,
         section_type,
         footnote_props,
@@ -4177,13 +4193,29 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         ]
         .map(f32::to_bits)
     };
-    let engine::ColumnSpec { count, gutter_pt } = *columns;
+    let engine::ColumnSpec {
+        count,
+        gutter_pt,
+        equal_width,
+        cols,
+        separator,
+    } = columns;
     geometry_bits(ga) == geometry_bits(&b.geometry)
         && *header_refs == b.header_refs
         && *footer_refs == b.footer_refs
         && *title_pg == b.title_pg
-        && count == b.columns.count
-        && same(gutter_pt, b.columns.gutter_pt)
+        && *count == b.columns.count
+        && same(*gutter_pt, b.columns.gutter_pt)
+        /* Issue #460 — explicit widths, the separator and the section's
+        direction decide the layout too: a change regenerates. */
+        && *equal_width == b.columns.equal_width
+        && cols.len() == b.columns.cols.len()
+        && cols
+            .iter()
+            .zip(&b.columns.cols)
+            .all(|(x, y)| same(x.width_pt, y.width_pt) && same(x.space_pt, y.space_pt))
+        && *separator == b.columns.separator
+        && *bidi == b.bidi
         && *page_num == b.page_num
         && *section_type == b.section_type
         && *footnote_props == b.footnote_props
@@ -4422,13 +4454,33 @@ fn emit_sect_type(t: engine::SectionType, out: &mut String) {
 /// Audit gap A.H2 — emit `<w:cols w:num w:space/>`. Caller has already
 /// confirmed the section is multi-column. `w:space` is round-tripped in
 /// twips to avoid pt → twip rounding drift on a value Word stamps as an
-/// exact integer (720, 360, etc.).
-fn emit_cols(cols: engine::ColumnSpec, out: &mut String) {
-    let space_twips = (cols.gutter_pt * 20.0).round() as i32;
-    out.push_str(&format!(
-        "<w:cols w:num=\"{}\" w:space=\"{}\"/>",
-        cols.count, space_twips
-    ));
+/// exact integer (720, 360, etc.). Issue #460 — `w:sep="1"` for the line
+/// between, and `w:equalWidth="0"` with one `<w:col w:w w:space>` per
+/// column (Word's own spelling: the last column carries no space).
+fn emit_cols(cols: &engine::ColumnSpec, out: &mut String) {
+    let tw = |pt: f32| (pt * 20.0).round() as i64;
+    out.push_str(&format!("<w:cols w:num=\"{}\"", cols.column_count()));
+    if cols.separator {
+        out.push_str(" w:sep=\"1\"");
+    }
+    out.push_str(&format!(" w:space=\"{}\"", tw(cols.gutter_pt)));
+    if !cols.equal_width {
+        out.push_str(" w:equalWidth=\"0\"");
+    }
+    if !cols.has_explicit_widths() {
+        out.push_str("/>");
+        return;
+    }
+    out.push('>');
+    let last = cols.cols.len() - 1;
+    for (i, c) in cols.cols.iter().enumerate() {
+        out.push_str(&format!("<w:col w:w=\"{}\"", tw(c.width_pt)));
+        if i < last {
+            out.push_str(&format!(" w:space=\"{}\"", tw(c.space_pt)));
+        }
+        out.push_str("/>");
+    }
+    out.push_str("</w:cols>");
 }
 
 /// Phase 3 (#40) — one `<w:headerReference|w:footerReference w:type
@@ -4508,10 +4560,14 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     }
     emit_pg_num_type(props.page_num, out);
     if props.columns.is_multi() {
-        emit_cols(props.columns, out);
+        emit_cols(&props.columns, out);
     }
     if props.title_pg {
         out.push_str("<w:titlePg/>");
+    }
+    /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi. */
+    if props.bidi {
+        out.push_str("<w:bidi/>");
     }
     out.push_str("</w:sectPr>");
 }
@@ -7822,10 +7878,7 @@ mod tests {
         props.footer_refs.default = Some("rId2".into());
         props.section_type = engine::SectionType::Continuous;
         props.page_num.start = Some(5);
-        props.columns = engine::ColumnSpec {
-            count: 2,
-            gutter_pt: 36.0,
-        };
+        props.columns = engine::ColumnSpec::equal(2, 36.0);
         props.title_pg = true;
         let mut out = String::new();
         emit_sect_pr(&props, &mut out);
@@ -12002,6 +12055,11 @@ mod complex_script_tests;
 #[path = "writer_theme_tests.rs"]
 mod theme_tests;
 
+/// Issue #460 — uneven `<w:cols>`, `w:sep` and the section's `<w:bidi/>`.
+#[cfg(test)]
+#[path = "writer_columns_tests.rs"]
+mod columns_tests;
+
 /// Issue #365 — tracked table-row revisions.
 #[cfg(test)]
 #[path = "writer_row_revision_tests.rs"]
@@ -12064,3 +12122,9 @@ mod format_change_tests;
 #[cfg(test)]
 #[path = "writer_ppr_change_tests.rs"]
 mod ppr_change_tests;
+
+/// Issues #630 / #451 / #432 — lists a style binds, a style's and a
+/// paragraph's `<w:numPr>`, borders set by the border command.
+#[cfg(test)]
+#[path = "writer_list_style_tests.rs"]
+mod list_style_tests;

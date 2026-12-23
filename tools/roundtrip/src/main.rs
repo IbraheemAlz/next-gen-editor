@@ -34,6 +34,7 @@ mod complex_script;
 mod default_char_style;
 mod default_style;
 mod inline_spans;
+mod list_style;
 mod malformed;
 mod note_containers;
 mod package_families;
@@ -416,6 +417,12 @@ fn run_default() -> Result<()> {
     /* Step 69 — issue #382: a paragraph's tracked property change
     (`<w:pPrChange>`) is listed, accepted and rejected. */
     tracked_format::run_paragraph_change_roundtrip()?;
+    /* Step 70 — issues #630 / #451 / #432: a style's `<w:numPr>` binds
+    the list (on read and on ApplyStyle) and is written back to
+    `styles.xml`; a paragraph writes only its own `<w:numPr>`, keeping its
+    tracked numbering change; command borders survive a restyle (66 / 67
+    are #489's / #558's, 68 / 69 the tracked-format branch's). */
+    list_style::run_list_style_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5422,6 +5429,31 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::default_char_style_docx(),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::DEFAULT_CHAR_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #460 — uneven `<w:cols w:equalWidth="0">` (three LTR
+        columns with `w:sep`, then a right-to-left section of Word's
+        "Right" preset; the e2e `uneven-columns.spec.ts` opens it).
+        Zero-edit drift 0: both `<w:sectPr>`s re-parse to the same typed
+        columns, so their bytes replay verbatim. */
+        PrebuiltFixture {
+            name: "uneven_columns.docx",
+            bytes: format_docx::test_fixtures::uneven_columns_docx(),
+            entry: page_decor_fixture_entry(format_docx::test_fixtures::uneven_columns_texts()),
+        },
+        /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
+        lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`
+        carries a tracked numbering change, `Boxed` draws a top border
+        (the e2e `list-style-borders.spec.ts` opens it; step 70 edits it).
+        Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "list_style_numbering.docx",
+            bytes: format_docx::test_fixtures::list_style_numbering_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::LIST_STYLE_TEXTS
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),
