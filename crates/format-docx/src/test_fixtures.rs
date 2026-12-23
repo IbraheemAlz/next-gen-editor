@@ -1563,3 +1563,13 @@ pub use default_char_style::*;
 #[path = "test_fixtures_settings.rs"]
 mod settings;
 pub use settings::*;
+
+/* Issue #460 — uneven text columns, LTR with the line between and RTL. */
+#[path = "test_fixtures_columns.rs"]
+mod columns;
+pub use columns::*;
+
+/* Issues #630 / #451 / #432 — styles that bind lists and draw borders. */
+#[path = "test_fixtures_list_style.rs"]
+mod list_style;
+pub use list_style::*;

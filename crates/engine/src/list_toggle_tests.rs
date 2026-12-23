@@ -211,3 +211,67 @@ fn adjacency_runs_in_numbering_order_through_tables() {
         item(&d, cell(1)).map(|i| i.num_id)
     );
 }
+
+/// Issues #689 x #630 — a list a paragraph's STYLE binds is a list like
+/// any other: a toggle right after it continues it (through the toggled
+/// paragraph's own `<w:numPr>`, so a restyle keeps it), and a toggle on
+/// the style's own item changes nothing (no direct binding written, no
+/// undo step) — the toggle never fights `StyleCascade::recompute`.
+#[test]
+fn a_toggle_next_to_a_style_bound_list_continues_it() {
+    use crate::{ListItem, ParaProperties, ParagraphStyle};
+    let mut d = doc(&["one", "two"]);
+    let num = d.numbering.start_new_list(ListSynthesisKind::Number);
+    d.styles.insert(
+        "Normal".into(),
+        ParagraphStyle {
+            id: "Normal".into(),
+            name: "Normal".into(),
+            is_default: true,
+            ..Default::default()
+        },
+    );
+    d.styles.insert(
+        "ListNumber".into(),
+        ParagraphStyle {
+            id: "ListNumber".into(),
+            name: "ListNumber".into(),
+            based_on: Some("Normal".into()),
+            para: ParaProperties {
+                list_item: Some(ListItem {
+                    num_id: num,
+                    ilvl: 0,
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let d = d.set_paragraph_style(top(0), top(0), Some("ListNumber".into()));
+    assert_eq!(markers(&d), ["1.", ""]);
+
+    /* The style's own item: already in that list, nothing to do. */
+    let (same, list) =
+        d.toggle_list_on_range_joining(top(0), top(0), ListSynthesisKind::Number, None);
+    assert!(
+        same.is_none(),
+        "a toggle on the style's own item changes nothing"
+    );
+    assert_eq!(list, Some(num));
+
+    /* The plain paragraph right after it continues the style's list. */
+    let d = toggle(&d, 1, 1, ListSynthesisKind::Number);
+    assert_eq!(markers(&d), ["1.", "2."]);
+    let two = d.blocks[1].as_paragraph().expect("two");
+    assert_eq!(
+        two.direct_overrides.list_item,
+        Some(ListItem {
+            num_id: num,
+            ilvl: 0
+        })
+    );
+    /* A restyle keeps the toggled binding. */
+    let d = d.set_paragraph_style(top(1), top(1), Some("Normal".into()));
+    assert_eq!(num_of(&d, 1), Some(num));
+    assert_eq!(markers(&d), ["1.", "2."]);
+}
