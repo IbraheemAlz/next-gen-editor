@@ -640,47 +640,120 @@ fn the_pane_names_the_story_of_each_change() {
     assert_eq!(ids.len(), rows.len());
 }
 
-/// Two sections with a header each; the second one's is edited. A decision
-/// that removes the first section's break leaves the caret in the same
-/// header, and one that removes the section showing it leaves the story.
-#[test]
-fn a_decision_on_a_section_break_keeps_the_edited_header() {
-    let mut doc = DocumentTree::from_paragraphs(["one", "two", "three"].map(String::from));
-    let mut first = doc.nth_paragraph(0).expect("a paragraph").clone();
-    let mut section = engine::SectionProps::default();
-    section.header_refs.default = Some("first".into());
-    first.section_end = Some(Box::new(section));
-    first.mark_revisions = vec![engine::Revision {
-        start: 0,
-        end: 0,
-        kind: Delete,
-        author: "Bob".into(),
-        date: String::new(),
-        id: None,
-        prev_attrs: None,
-        move_name: None,
-    }];
-    doc.blocks.set(0, engine::Block::Paragraph(first));
-    doc.body_section.header_refs.default = Some("last".into());
-    let word = |t: &str| {
-        let head = DocumentTree::from_text(t);
-        head.blocks.into_iter().collect::<Vec<_>>()
-    };
-    let doc = doc
-        .with_updated_header_part("first", word("First"))
-        .with_updated_header_part("last", word("Last"));
-    for (page, rid, stays) in [(1, "last", true), (0, "first", false)] {
-        let mut e = engine_with(doc.clone());
-        let area = Area::Header;
-        ok(&mut e, Command::EnterHeaderFooter { page, area });
-        let header = StoryRef::of(StoryRoot::Header(rid.into()));
-        assert_eq!(active(&e), header, "page {page}");
-        ok(&mut e, Command::AcceptAllRevisions);
-        assert_eq!(e.story_active(), stays, "{rid}");
-        if stays {
-            assert_eq!(active(&e), header);
+/// Four one-paragraph sections, each with a header of its own; `gone` are
+/// the ones whose section break Bob deleted (the last has none).
+fn four_sections(gone: &[usize]) -> DocumentTree {
+    let texts = ["one", "two", "three", "four"].map(String::from);
+    let mut doc = DocumentTree::from_paragraphs(texts);
+    for i in 0..3_usize {
+        let mut p = doc.nth_paragraph(i as u32).expect("a paragraph").clone();
+        let mut section = engine::SectionProps::default();
+        section.header_refs.default = Some(format!("h{i}"));
+        p.section_end = Some(Box::new(section));
+        if gone.contains(&i) {
+            p.mark_revisions = vec![engine::Revision {
+                start: 0,
+                end: 0,
+                kind: Delete,
+                author: "Bob".into(),
+                date: String::new(),
+                id: None,
+                prev_attrs: None,
+                move_name: None,
+            }];
         }
+        doc.blocks.set(i, engine::Block::Paragraph(p));
+    }
+    doc.body_section.header_refs.default = Some("h3".into());
+    for i in 0..4 {
+        let head = DocumentTree::from_text(&format!("Head {i}"));
+        let blocks = head.blocks.into_iter().collect();
+        doc = doc.with_updated_header_part(&format!("h{i}"), blocks);
+    }
+    doc
+}
+
+/// Accepting the deletion of section breaks while a header is edited, every
+/// combination: the header stays open, its text the one being typed into,
+/// for as long as a section shows it; when its own section went, the caret
+/// is back in the body - never in another section's header.
+#[test]
+fn a_decision_on_section_breaks_never_switches_headers() {
+    for mask in 1..8_usize {
+        let gone: Vec<usize> = (0..3).filter(|i| mask & (1 << i) != 0).collect();
+        for edited in 0..4 {
+            let mut e = engine_with(four_sections(&gone));
+            let (page, area) = (edited as u32, Area::Header);
+            ok(&mut e, Command::EnterHeaderFooter { page, area });
+            let rid = format!("h{edited}");
+            let header = StoryRef::of(StoryRoot::Header(rid.clone()));
+            assert_eq!(active(&e), header);
+            let evt = ok(&mut e, Command::AcceptAllRevisions);
+            let why = format!("edited {edited}, breaks gone {gone:?}");
+            let sections = e.undo.current().effective_sections();
+            assert_eq!(sections.len(), 4 - gone.len(), "{why}");
+            assert_eq!(e.story_active(), !gone.contains(&edited), "{why}");
+            if e.story_active() {
+                assert_eq!(active(&e), header, "{why}");
+                let Event::SelectionChanged {
+                    editing_story: Some(s),
+                    ..
+                } = &evt
+                else {
+                    panic!("{why}: {evt:?}");
+                };
+                let shown = &sections[s.section_index as usize].header_refs.default;
+                assert_eq!(shown.as_deref(), Some(rid.as_str()), "{why}");
+                assert_eq!(s.page, s.section_index, "{why}: one page a section");
+            }
+            assert!(selection_is_valid(&e), "{why}");
+            type_text(&mut e, "X");
+            for i in 0..4 {
+                let head = e.undo.current().headers[&format!("h{i}")][0].clone();
+                let typed = head.as_paragraph().unwrap().text.starts_with('X');
+                assert_eq!(typed, i == edited && e.story_active(), "{why}: h{i}");
+            }
+        }
+    }
+}
+
+/// The body text that referred to the note being edited is gone: nothing
+/// shows the note any more, so the caret is back in the body.
+#[test]
+fn a_decision_that_removes_the_reference_leaves_the_note() {
+    for accept in [true, false] {
+        let (mut e, _) = story_engine(Some(Area::Footnote), "see there");
+        ok(&mut e, Command::ExitHeaderFooter);
+        /* `body` + the reference + ` text`. */
+        let end = bpos_top(0, 7);
+        ok(
+            &mut e,
+            Command::SetSelection {
+                range: BridgeLogicalRange {
+                    start: bpos_top(0, 2),
+                    end: end.clone(),
+                },
+                caret: end,
+            },
+        );
+        key(&mut e, true);
+        let anchor = engine::NoteAnchor {
+            kind: engine::NoteKind::Footnote,
+            id: 1,
+        };
+        e.enter_note_story(anchor, 0, 0);
+        ok(
+            &mut e,
+            if accept {
+                Command::AcceptAllRevisions
+            } else {
+                Command::RejectAllRevisions
+            },
+        );
+        assert_eq!(e.story_active(), !accept, "accept = {accept}");
         assert!(selection_is_valid(&e));
+        let text = e.undo.current().paragraph_text(0).map(str::len);
+        assert_eq!(text, Some(if accept { 7 } else { 12 }));
     }
 }
 

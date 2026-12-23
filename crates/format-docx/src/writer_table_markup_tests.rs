@@ -348,10 +348,13 @@ fn minimal_package_regenerates_properties_but_keeps_markup() {
         .document
         .insert_text(LogicalPos::new(cell(0, 0), 2), "!");
     let out = document_xml_of(&build_minimal_docx(&edited).expect("minimal"));
+    /* Regenerated (the source's own line breaks inside it are gone), each
+    unchanged child in its source spelling (issue #441). */
     assert!(
-        out.contains(r#"<w:trHeight w:val="400" w:hRule="atLeast"/>"#),
+        out.contains(r#"<w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/>"#),
         "{out}"
     );
+    assert!(out.contains(r#"<w:trHeight w:val="400"/>"#), "{out}");
     assert!(out.contains(r#"w14:paraId="1A2B3C4D""#), "{out}");
     assert!(
         out.contains(r#"<w:sdtPr><w:id w:val="1001"/></w:sdtPr>"#),

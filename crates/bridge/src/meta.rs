@@ -461,6 +461,10 @@ command_meta! {
     ExtendSelection { .. } => M::SELECT ; (),
     // Issue #387 — Word / Docs keep the view on Ctrl+A.
     SelectAll => M::SELECT.no_reveal() ; (),
+    // Issue #745 - `NextCell` past a table's last cell appends a row: the
+    // class is the motion's, the engine holds that one step to `InsertRow`'s
+    // protection (`Engine::protection_class`) and its revision moves, which
+    // is what the unsaved-changes fold reads.
     MoveCaret { .. } => M::SELECT ; (),
     BeginComposition { .. } => M::SELECT ; (),
     UpdateComposition { .. } => M::SELECT ; (text: T::Body),

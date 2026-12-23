@@ -73,11 +73,19 @@ impl Engine {
     /// Issue #368 — a review decision can be made while a story is edited,
     /// and it can reach any other story: a resolved body change removes the
     /// reference of the note being edited, moves (or takes) the anchor of
-    /// the text box, or shifts the section the header belongs to. The caret
-    /// then goes back to the body — or, for a header / footer, stays, its
-    /// target re-anchored to a section that shows the part. `before`: the
-    /// stories ahead of the decision.
-    pub(crate) fn settle_story_after_resolution(&mut self, before: &[engine::StoryRef]) {
+    /// the text box, or removes text and section breaks in front of the
+    /// section a header belongs to. The story stays open while the decision
+    /// left it one the document shows, its section, page and block
+    /// re-addressed the way an Undo re-addresses them
+    /// ([`Self::story_validity_guard`], issue #715); otherwise the caret
+    /// goes back to the body, never into another story's text. `before` and
+    /// `sections`: the stories and ([`Self::story_history_sections`]) the
+    /// sections ahead of the decision.
+    pub(crate) fn settle_story_after_resolution(
+        &mut self,
+        before: &[StoryRef],
+        sections: Option<&[engine::Section]>,
+    ) {
         let Some(at) = self.active_story.part() else {
             return;
         };
@@ -85,61 +93,19 @@ impl Engine {
         /* A text box is addressed by its anchor. Resolving only takes boxes
         away or moves them, so as long as every box is where it was, the
         address still names the same one. */
-        fn boxes(refs: &[engine::StoryRef]) -> Vec<&engine::StoryRef> {
+        fn boxes(refs: &[StoryRef]) -> Vec<&StoryRef> {
             refs.iter().filter(|r| !r.boxes.is_empty()).collect()
         }
         let moved = !at.boxes.is_empty() && boxes(before) != boxes(&now);
-        if moved || !now.contains(&at) || !self.reanchor_band_story() {
+        if !moved && now.contains(&at) {
+            self.story_validity_guard(sections);
+            if self.active_story.part().as_ref() == Some(&at) {
+                return;
+            }
+        }
+        if self.story_active() {
             self.exit_story_to_body();
-            self.announce(AnnouncementPriority::Polite, "Returned to document body");
-            return;
         }
-        self.story_validity_guard();
-    }
-
-    /// The header / footer being edited keeps its part when the sections
-    /// around it moved: `section_block` is set to the nearest section whose
-    /// `(area, role)` slot resolves to it. (`story_validity_guard` alone
-    /// would follow the stale index into another section's part.) `false`
-    /// when no section shows the part any more; `true` for every other
-    /// story.
-    fn reanchor_band_story(&mut self) -> bool {
-        let (is_header, rid, block, role) = match &self.active_story {
-            StoryTarget::Header {
-                rid,
-                section_block,
-                role,
-                ..
-            } => (true, rid.clone(), *section_block, *role),
-            StoryTarget::Footer {
-                rid,
-                section_block,
-                role,
-                ..
-            } => (false, rid.clone(), *section_block, *role),
-            _ => return true,
-        };
-        let here = self.section_index_of_block(block);
-        let home = self.with_cached_sections(|sections| {
-            engine::resolve_hf_inheritance(sections)
-                .iter()
-                .enumerate()
-                .filter(|(_, (h, f))| {
-                    let refs = if is_header { h } else { f };
-                    refs.resolve(role) == Some(rid.as_str())
-                })
-                .min_by_key(|(i, _)| i.abs_diff(here))
-                .and_then(|(i, _)| Some((i, sections.get(i)?.start_block)))
-        });
-        let Some((i, start)) = home else {
-            return false;
-        };
-        if i != here
-            && let StoryTarget::Header { section_block, .. }
-            | StoryTarget::Footer { section_block, .. } = &mut self.active_story
-        {
-            *section_block = start;
-        }
-        true
+        self.announce(AnnouncementPriority::Polite, "Returned to document body");
     }
 }

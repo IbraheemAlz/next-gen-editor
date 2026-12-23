@@ -57,6 +57,7 @@ paths:
 ## DOM / input
 - Single hidden `<textarea id="input">` overlays canvas at `opacity: 0.01` (NOT `0` — Safari skips events on opacity:0), `pointer-events: auto`.
 - `beforeinput` listener handles `insertText`. Other `inputType`s (delete, paragraph) wired in Phase 4.
+- **A Ctrl shortcut asks `shortcutChord(e)` (`@nge/core` `keyChord.ts`), never `e.ctrlKey` alone (issue #678).** Windows delivers AltGr as Ctrl+Alt, so AltGr+Z (`ż`) undid instead of typing. `'ctrl'` = Ctrl / Cmd without Alt, `'ctrl-alt'` = a real Ctrl+Alt chord (never the same command as `'ctrl'`), `'none'` = everything else, AltGr characters included. The document's Ctrl shortcuts are the table in `ts/src/input/edit-shortcuts.ts` (matched on `code`). e2e: `altgr-typing.spec.ts`.
 - Test mode (`?test=<case>`): hide chrome (`status.style.display = 'none'`).
 
 ## CSS conventions
