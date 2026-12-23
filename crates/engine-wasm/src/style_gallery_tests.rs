@@ -27,7 +27,8 @@ fn gallery(e: &mut Engine) -> Vec<bridge::StyleGalleryEntry> {
 /// (`heading 1`, uiPriority 9, qFormat, 16 pt, a colour), the custom
 /// `Quote2` (`Zitat & Quelle`, no qFormat, italic). The menu lists the
 /// quick styles first — the latent `Heading 2` / `Heading 3` / `Title` /
-/// `Subtitle` among them — and the custom one under "More".
+/// `Subtitle` among them — then "More": the latent `Heading 4`–`9` and the
+/// custom style.
 #[test]
 fn a_word_document_lists_its_styles_quick_first_with_display_names() {
     let doc = format_docx::read_docx(&styles_patch_docx())
@@ -48,6 +49,12 @@ fn a_word_document_lists_its_styles_quick_first_with_display_names() {
             ("Heading3", "Heading 3", true, true),
             ("Title", "Title", true, true),
             ("Subtitle", "Subtitle", true, true),
+            ("Heading4", "Heading 4", false, true),
+            ("Heading5", "Heading 5", false, true),
+            ("Heading6", "Heading 6", false, true),
+            ("Heading7", "Heading 7", false, true),
+            ("Heading8", "Heading 8", false, true),
+            ("Heading9", "Heading 9", false, true),
             ("Quote2", "Zitat & Quelle", false, false),
         ]
     );
@@ -59,7 +66,7 @@ fn a_word_document_lists_its_styles_quick_first_with_display_names() {
             .color
             .is_some_and(|c| (c.r, c.g, c.b) == (0x2F, 0x54, 0x96))
     );
-    let quote = rows[6].preview.as_ref().expect("preview");
+    let quote = rows[12].preview.as_ref().expect("preview");
     assert!(quote.italic && !quote.bold && !quote.underline);
     assert_eq!(
         quote.font_size_pt,
@@ -100,8 +107,10 @@ fn the_seeded_document_offers_the_latent_built_ins() {
     assert_eq!(
         ids,
         [
-            "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
+            "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle", "Heading4",
+            "Heading5", "Heading6", "Heading7", "Heading8", "Heading9",
         ]
     );
-    assert!(rows[0].is_default && rows.iter().all(|r| r.latent && r.quick));
+    assert!(rows[0].is_default && rows.iter().all(|r| r.latent));
+    assert!(rows[..6].iter().all(|r| r.quick) && rows[6..].iter().all(|r| !r.quick));
 }

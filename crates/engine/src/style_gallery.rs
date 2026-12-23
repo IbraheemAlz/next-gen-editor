@@ -29,14 +29,18 @@
 //!    lowercase English (`heading 1`) whatever the UI language and shows
 //!    them title-cased (`Heading 1`); every other name shows as written,
 //!    an unnamed style by its id.
-//! 5. **Latent built-ins** — Word's gallery offers `Normal`, `Heading 1`–`3`,
-//!    `Title` and `Subtitle` even in a document whose `styles.xml` does not
-//!    define them (they are latent styles until used; an engine-authored
-//!    document has no style table at all). They are listed `latent` unless
-//!    the table holds a style of that id or that built-in name (any default
-//!    paragraph style stands for `Normal`); applying one sends its id
-//!    through `ApplyStyle`, which materializes Word's definition
-//!    (`builtin_styles`, issue #785) — a latent entry previews that
+//! 5. **Latent built-ins** — every Word built-in `ApplyStyle` can
+//!    materialize (`builtin_styles::BUILTIN_PARAGRAPH_STYLES`, issue #785:
+//!    `Normal`, `Title`, `Subtitle`, `Heading 1`–`9`) is offered even in a
+//!    document whose `styles.xml` does not define it (Word lists them as
+//!    latent styles until used; an engine-authored document has no style
+//!    table at all), unless the table holds a style of that id or that
+//!    built-in name (any default paragraph style stands for `Normal`). They
+//!    sit in the Quick Styles section, except `Heading 4`–`9`: Word unhides
+//!    a heading level once the level above it is used, so each joins the
+//!    section then ([`LATENT_HEADINGS_UP_FRONT`]) and is listed under "More
+//!    styles" until then. Applying one sends its id through `ApplyStyle`,
+//!    which materializes Word's definition — a latent entry previews that
 //!    definition, and the materialized style carries Word's gallery
 //!    metadata ([`builtin_gallery`]), so it stays where it was listed.
 //!
@@ -47,7 +51,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::builtin_styles::builtin_paragraph_style;
+use crate::builtin_styles::{BUILTIN_PARAGRAPH_STYLES, builtin_paragraph_style};
 use crate::{Block, DocumentTree, Paragraph, SpanStyle, for_each_paragraph_nested};
 
 /// Word's `w:defUIPriority` (every Word template's `<w:latentStyles>`): the
@@ -116,16 +120,24 @@ pub const BUILTIN_GALLERY: &[(&str, i32, bool)] = &[
     ("toc 9", 39, false),
 ];
 
-/// The latent built-ins Word's gallery offers whatever the document
-/// defines: `(styleId, built-in name)`. Rule 5 of the module docs.
-pub const LATENT_GALLERY: &[(&str, &str)] = &[
-    ("Normal", "Normal"),
-    ("Heading1", "heading 1"),
-    ("Heading2", "heading 2"),
-    ("Heading3", "heading 3"),
-    ("Title", "Title"),
-    ("Subtitle", "Subtitle"),
-];
+/// Rule 5 — the latent built-in headings shown in the Quick Styles
+/// section up front: Heading 1–3, the levels a keyboard shortcut applies
+/// (Ctrl+Alt+1 / 2 / 3, #748). A deeper level joins them once the level
+/// above it is in use (Word's unhide-when-used chain), and is listed under
+/// "More styles" until then.
+pub const LATENT_HEADINGS_UP_FRONT: u8 = 3;
+
+/// The level of a built-in heading NAME (`heading 4` → 4), `None` for any
+/// other name.
+fn heading_level(builtin_name: &str) -> Option<u8> {
+    let level = builtin_name
+        .trim()
+        .to_ascii_lowercase()
+        .strip_prefix("heading ")?
+        .parse::<u8>()
+        .ok()?;
+    (1..=9).contains(&level).then_some(level)
+}
 
 fn builtin_entry(name: &str) -> Option<(i32, bool)> {
     BUILTIN_GALLERY
@@ -292,10 +304,23 @@ impl DocumentTree {
                 },
             ));
         }
-        /* Rule 5 — a latent built-in is offered unless the table holds a
-        style of its id or of its built-in name (Word stores built-in names
+        /* Rule 5 — every built-in `ApplyStyle` can materialize (#785, ONE
+        table: `BUILTIN_PARAGRAPH_STYLES`) is offered unless the table holds
+        a style of its id or of its built-in name (Word stores built-in names
         in English under a localized id: `heading 1` as `berschrift1`). */
-        for &(id, builtin_name) in LATENT_GALLERY {
+        let normal = default_id.unwrap_or("Normal");
+        let level_in_use = |level: u8| {
+            let name = format!("heading {level}");
+            used.contains(format!("Heading{level}").as_str())
+                || self
+                    .styles
+                    .values()
+                    .any(|s| s.name.eq_ignore_ascii_case(&name) && used.contains(s.id.as_str()))
+        };
+        for &id in BUILTIN_PARAGRAPH_STYLES.iter() {
+            let Some(def) = builtin_paragraph_style(id, normal) else {
+                continue;
+            };
             /* The document's default paragraph style answers to `Normal`
             whatever it is called (`Standard`, `a`, …). */
             let defined = (id == "Normal" && default_id.is_some())
@@ -303,27 +328,29 @@ impl DocumentTree {
                 || self
                     .styles
                     .values()
-                    .any(|s| s.name.eq_ignore_ascii_case(builtin_name));
+                    .any(|s| s.name.eq_ignore_ascii_case(&def.name));
             if defined {
                 continue;
             }
-            let (priority, _) = builtin_entry(builtin_name).unwrap_or((DEFAULT_UI_PRIORITY, true));
+            let (priority, _) = builtin_entry(&def.name).unwrap_or((DEFAULT_UI_PRIORITY, true));
+            let quick = match heading_level(&def.name) {
+                Some(level) if level > LATENT_HEADINGS_UP_FRONT => level_in_use(level - 1),
+                _ => true,
+            };
             /* Issue #785 — applying it materializes Word's definition
-            (`builtin_paragraph_style`, based on the default paragraph
-            style): the preview is what that definition will look like. */
-            let preview = builtin_paragraph_style(id, default_id.unwrap_or("Normal")).map(|def| {
-                let base = cascade.run(&self.style_run_defaults, None);
-                cascade.text_style(&base.merged_with(def.run), None)
-            });
+            (based on the default paragraph style): the preview is what
+            that definition will look like. */
+            let base = cascade.run(&self.style_run_defaults, None);
+            let preview = cascade.text_style(&base.merged_with(def.run.clone()), None);
             rows.push((
                 priority,
                 GalleryEntry {
                     id: id.to_owned(),
-                    name: style_display_name(id, builtin_name),
-                    quick: true,
+                    name: style_display_name(id, &def.name),
+                    quick,
                     latent: true,
                     is_default: id == "Normal" && default_id.is_none(),
-                    preview,
+                    preview: Some(preview),
                 },
             ));
         }

@@ -34,6 +34,10 @@ const DOCX = storedDocxWithStyles(
     STYLES,
 );
 
+/* The built-in Heading 4-9 the file does not define: listed under "More
+   styles" until the level above is used (Word's unhide chain). */
+const DEEP_HEADINGS = ['Heading4', 'Heading5', 'Heading6', 'Heading7', 'Heading8', 'Heading9'];
+
 const trigger = (page: Page) => page.locator('.nge-styles__trigger');
 const rows = (page: Page, scope = '.nge-styles__menu') =>
     page.locator(`${scope} .nge-styles__item`);
@@ -81,8 +85,8 @@ test('the style menu lists the document styles Word-like and applies a custom Qu
     await expect(menu).toBeVisible();
     /* Quick styles first in priority order (the default leads; the latent
        built-ins the file does not define sit by their priority), then
-       "More styles"; the semi-hidden unused and the w:hidden style are
-       not listed. */
+       "More styles" (Heading 4-9, then the custom style); the semi-hidden
+       unused and the w:hidden style are not listed. */
     await expect
         .poll(() => listedIds(page))
         .toEqual([
@@ -93,16 +97,17 @@ test('the style menu lists the document styles Word-like and applies a custom Qu
             'Title',
             'Subtitle',
             'Quote',
+            ...DEEP_HEADINGS,
             'FancyCustom',
         ]);
-    expect(await listedIds(page, '.nge-styles__group')).toEqual(['FancyCustom']);
+    expect(await listedIds(page, '.nge-styles__group')).toEqual([...DEEP_HEADINGS, 'FancyCustom']);
     await expect(page.locator('.nge-styles__heading')).toHaveText('More styles');
     /* Word's spelling of the built-in name; the row previews the style. */
-    await expect(page.locator('.nge-styles__item[data-nge-style="Heading1"]')).toHaveText(
-        'Heading 1',
-    );
+    await expect(
+        page.locator('.nge-styles__item[data-nge-style="Heading1"] .nge-styles__preview'),
+    ).toHaveText('Heading 1');
     const quoteRow = page.locator('.nge-styles__item[data-nge-style="Quote"]');
-    await expect(quoteRow).toHaveText('Quote');
+    await expect(quoteRow.locator('.nge-styles__preview')).toHaveText('Quote');
     expect(
         await quoteRow
             .locator('.nge-styles__preview')

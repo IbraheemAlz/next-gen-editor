@@ -28,6 +28,21 @@ fn ids(gallery: &[GalleryEntry]) -> Vec<&str> {
     gallery.iter().map(|e| e.id.as_str()).collect()
 }
 
+/// The latent `Heading 4`–`9` an untouched document lists under "More
+/// styles" (rule 5: no level above them is in use).
+const DEEP_HEADINGS: [&str; 6] = [
+    "Heading4", "Heading5", "Heading6", "Heading7", "Heading8", "Heading9",
+];
+
+/// `head`, then [`DEEP_HEADINGS`], then `tail`.
+fn with_deep<'a>(head: &[&'a str], tail: &[&'a str]) -> Vec<&'a str> {
+    head.iter()
+        .copied()
+        .chain(DEEP_HEADINGS)
+        .chain(tail.iter().copied())
+        .collect()
+}
+
 /// A Word-shaped table: `Normal` (default, qFormat, no uiPriority),
 /// `Heading1` / `Heading2` (9), `Title` (10), `Subtitle` (11), `Quote`
 /// (29), a custom quick style with no priority, `ListBullet` (99, not
@@ -109,35 +124,37 @@ fn quick_styles_lead_in_priority_order_and_hidden_ones_are_not_listed() {
     let gallery = word_doc().style_gallery();
     assert_eq!(
         ids(&gallery),
-        [
-            /* Quick: the default first, then priority (ties by name), a
-            style with no priority and no built-in name at 99. */
-            "Normal",
-            "Heading1",
-            "Heading2",
-            /* Not defined by the file: offered latent (rule 5). */
-            "Heading3",
-            "Title",
-            "Subtitle",
-            "Quote",
-            "MyStyle",
-            /* More: `Header` is semi-hidden but USED (by the header part);
-            `BalloonText` is semi-hidden and unused, `Secret` w:hidden. */
-            "Header",
-            "ListBullet",
-        ]
+        with_deep(
+            &[
+                /* Quick: the default first, then priority (ties by name),
+                a style with no priority and no built-in name at 99. */
+                "Normal", "Heading1", "Heading2",
+                /* Not defined by the file: offered latent (rule 5). */
+                "Heading3", "Title", "Subtitle", "Quote",
+                "MyStyle",
+                /* More: the latent Heading 4–9 (priority 9) first. */
+            ],
+            &[
+                /* `Header` is semi-hidden but USED (by the header part);
+                `BalloonText` is semi-hidden and unused, `Secret` w:hidden. */
+                "Header",
+                "ListBullet",
+            ],
+        )
     );
     let quick: Vec<bool> = gallery.iter().map(|e| e.quick).collect();
-    assert_eq!(
-        quick,
-        [true, true, true, true, true, true, true, true, false, false]
-    );
+    assert_eq!(quick.iter().filter(|q| **q).count(), 8);
+    assert!(quick[..8].iter().all(|q| *q) && quick[8..].iter().all(|q| !q));
     let latent: Vec<&str> = gallery
         .iter()
         .filter(|e| e.latent)
         .map(|e| e.id.as_str())
         .collect();
-    assert_eq!(latent, ["Heading3"], "every other built-in is defined");
+    assert_eq!(
+        latent,
+        with_deep(&["Heading3"], &[]),
+        "every other built-in is defined"
+    );
     assert_eq!(
         gallery
             .iter()
@@ -215,16 +232,23 @@ fn a_document_marking_no_quick_style_gets_words_usual_gallery() {
 
 #[test]
 fn an_engine_authored_document_offers_the_latent_built_ins() {
-    /* No style table at all (the seeded page): Normal, Heading 1–3, Title
-    and Subtitle are offered latent, Normal standing in as the default. */
+    /* No style table at all (the seeded page): every built-in #785 can
+    materialize is offered latent, Normal standing in as the default;
+    Heading 4–9 under "More styles". */
     let gallery = DocumentTree::from_text("seed").style_gallery();
     assert_eq!(
         ids(&gallery),
-        [
-            "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
-        ]
+        with_deep(
+            &[
+                "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
+            ],
+            &[]
+        )
     );
-    assert!(gallery.iter().all(|e| e.latent && e.quick));
+    assert!(gallery.iter().all(|e| e.latent));
+    assert!(gallery[..6].iter().all(|e| e.quick));
+    assert!(gallery[6..].iter().all(|e| !e.quick));
+    assert_eq!(gallery[6].name, "Heading 4");
     assert!(gallery[0].is_default);
     assert_eq!(gallery[1].name, "Heading 1");
     /* #785 — a latent entry previews the definition applying it
@@ -264,9 +288,37 @@ fn a_materialized_built_in_stays_in_the_quick_section() {
     assert!(h2.quick && !h2.latent);
     assert_eq!(
         ids(&gallery),
-        [
-            "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
-        ]
+        with_deep(
+            &[
+                "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
+            ],
+            &[]
+        )
+    );
+}
+
+#[test]
+fn a_heading_level_joins_the_quick_styles_once_the_level_above_is_used() {
+    /* Word's unhide-when-used chain: Heading 4 is listed under More until
+    a paragraph is in Heading 3 — here a localized `heading 3`
+    (`berschrift3`) — then it joins the Quick Styles; Heading 5 stays. */
+    let mut d = DocumentTree::from_text("x");
+    insert(&mut d, style("berschrift3", "heading 3", quick(Some(9))));
+    let quick_of = |d: &DocumentTree, id: &str| {
+        d.style_gallery()
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.quick)
+            .unwrap()
+    };
+    assert!(!quick_of(&d, "Heading4"));
+    let p0 = LogicalPos::at_top_paragraph(&d, 0, 0).unwrap();
+    let d = d.set_paragraph_style(p0.clone(), p0, Some("berschrift3".into()));
+    assert!(quick_of(&d, "Heading4"), "Heading 3 is in use");
+    assert!(!quick_of(&d, "Heading5"), "Heading 4 is not");
+    assert!(
+        !d.style_gallery().iter().any(|e| e.id == "Heading3"),
+        "the localized heading 3 stands for the built-in"
     );
 }
 
@@ -346,9 +398,12 @@ fn a_default_style_under_another_name_stands_for_normal() {
     let gallery = d.style_gallery();
     assert_eq!(
         ids(&gallery),
-        [
-            "Standard", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
-        ]
+        with_deep(
+            &[
+                "Standard", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
+            ],
+            &[]
+        )
     );
     assert_eq!(gallery.iter().filter(|e| e.is_default).count(), 1);
 }
