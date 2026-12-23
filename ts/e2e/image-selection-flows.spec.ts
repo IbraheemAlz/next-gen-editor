@@ -199,7 +199,9 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         });
         await insertPng(page, RED);
         await expect.poll(async () => (await images(page))[0]?.at, { timeout: 15_000 }).toBe(1);
-        expect(await documentText(page)).toContain('x\u{FFFC}');
+        /* The picture sits at byte 1, right behind the `x` (the clipboard
+           text the helper reads leaves pictures out, #579). */
+        expect(await documentText(page)).toContain('above\nx');
     });
 });
 
@@ -247,7 +249,8 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
             .toContain('<img');
         const clip = await clipboard(page);
         expect(clip['text/html']).not.toContain('above');
-        expect(clip['text/plain']).toBe('\u{FFFC}');
+        /* Issue #579 — a picture has no plain-text form (no U+FFFC). */
+        expect(clip['text/plain'] ?? '').toBe('');
         /* Copy does not leave the object selection. */
         await expect(handles(page)).toHaveCount(1);
         expect(await caretBox(page)).toBeNull();
