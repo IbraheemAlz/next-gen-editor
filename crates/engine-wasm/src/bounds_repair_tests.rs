@@ -265,7 +265,8 @@ fn restore_clamps_border_widths_and_cuts_the_tab_list() {
     /* paragraph top + bottom (drawn 0), 16 stops cut, cell left, table
     inside-V, page left. */
     assert_eq!(repaired, 5 + 16, "{repaired}");
-    assert_eq!((applied, refused), (1, 1), "the 4000-eighth tail command");
+    /* Issue #712 - the refused command is not also counted as applied. */
+    assert_eq!((applied, refused), (0, 1), "the 4000-eighth tail command");
     assert_eq!(e.check_point_fields_for_fuzzing(), Ok(()));
     let doc = e.undo.current();
     let p = doc.blocks[0].as_paragraph().expect("paragraph");
@@ -325,8 +326,9 @@ fn a_refused_log_tail_command_is_skipped_and_counted() {
         bytes,
         vec![insert("X"), size_command(1.0e33), insert("Y")],
     );
-    /* All three are replayed; the hostile size is refused, not applied. */
-    assert_eq!(counts(&evt), (3, 0, 1));
+    /* All three are replayed; the hostile size is refused, not applied
+    (issue #712: nor counted as applied). */
+    assert_eq!(counts(&evt), (2, 0, 1));
     assert_eq!(b.check_font_sizes_for_fuzzing(), Ok(()));
     let text = b.undo.current().nth_paragraph(0).unwrap().text.clone();
     assert!(text.contains('X') && text.contains('Y'), "{text}");
@@ -356,8 +358,9 @@ fn every_guard_kind_counts_in_the_tail() {
         ],
     );
     /* OutOfRange (point guard), InvalidArgument (finiteness) and
-    InvalidArgument (forbidden text) are refused; the plain insert lands. */
-    assert_eq!(counts(&evt), (4, 0, 3));
+    InvalidArgument (forbidden text) are refused; the plain insert lands
+    (issue #712: the only one counted as applied). */
+    assert_eq!(counts(&evt), (1, 0, 3));
     assert_eq!(b.check_point_fields_for_fuzzing(), Ok(()));
     let _ = &mut a;
 }

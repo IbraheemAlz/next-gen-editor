@@ -118,3 +118,75 @@ fn a_new_style_is_appended() {
         )
     );
 }
+
+/// Issue #658 — the reader keeps each paragraph style's user-interface
+/// children (`<w:uiPriority>`, `<w:qFormat>`, `<w:semiHidden>`,
+/// `<w:unhideWhenUsed>`, `<w:hidden>`) on the engine model; a style the
+/// writer builds from the table spells them back in CT_Style order, and a
+/// source style the patch leaves alone keeps its own bytes.
+#[test]
+fn gallery_children_are_read_and_written_back() {
+    let archive = open();
+    let styles = &archive.document.styles;
+    assert_eq!(
+        styles["Heading1"].gallery,
+        engine::StyleGallery {
+            ui_priority: Some(9),
+            q_format: true,
+            ..Default::default()
+        }
+    );
+    assert!(styles["Normal"].gallery.q_format);
+    assert_eq!(styles["Normal"].gallery.ui_priority, None);
+    assert!(
+        styles["Quote2"].gallery.is_unset(),
+        "a custom style without them"
+    );
+
+    /* A style built from the table (an engine-authored package). */
+    let mut doc = engine::DocumentTree::from_text("x");
+    doc.styles.insert(
+        "Caption".into(),
+        engine::ParagraphStyle {
+            id: "Caption".into(),
+            name: "caption".into(),
+            next: Some("Normal".into()),
+            gallery: engine::StyleGallery {
+                ui_priority: Some(35),
+                q_format: true,
+                semi_hidden: true,
+                unhide_when_used: true,
+                hidden: false,
+            },
+            ..Default::default()
+        },
+    );
+    let xml = String::from_utf8(build_styles_xml(&doc)).unwrap();
+    assert!(
+        xml.contains(
+            r#"<w:next w:val="Normal"/><w:uiPriority w:val="35"/><w:semiHidden/><w:unhideWhenUsed/><w:qFormat/>"#
+        ),
+        "{xml}"
+    );
+    let reread = crate::parts::styles::parse_styles_xml(xml.as_bytes()).unwrap();
+    assert_eq!(
+        reread.by_id["Caption"].gallery,
+        doc.styles["Caption"].gallery
+    );
+
+    /* An untouched source style keeps its bytes (no duplicate children). */
+    let mut edited = archive.document.modify_style(
+        "Heading1",
+        None,
+        Some(SpanStyle {
+            font_size: Some(20.0),
+            ..Default::default()
+        }),
+        None,
+        None,
+    );
+    edited.styles_dirty = true;
+    let (_, out) = save_styles(&archive, &edited);
+    assert_eq!(out.matches("<w:uiPriority w:val=\"9\"/>").count(), 2);
+    assert_eq!(out.matches("<w:qFormat/>").count(), 2);
+}

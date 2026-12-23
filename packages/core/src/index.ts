@@ -260,6 +260,8 @@ export type {
     CommentHighlight,
     OutlineHeading,
     OutlineBookmark,
+    StyleGalleryEntry,
+    StylePreview,
 } from './types';
 
 /* Issue #312 - a zoom keeps the caret (or the viewport centre) where it is:

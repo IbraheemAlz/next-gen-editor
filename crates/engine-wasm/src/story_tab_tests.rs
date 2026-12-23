@@ -95,6 +95,7 @@ pub(super) fn header_table_engine() -> (Engine, String) {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

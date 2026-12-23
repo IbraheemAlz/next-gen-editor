@@ -729,7 +729,8 @@ impl DocumentTree {
 
     /// Issue #561 — clear every cell of the rectangle
     /// `rows.0..=rows.1` x `cols.0..=cols.1` of the table at `table` (a
-    /// `TABLE_CELLS` selection's Delete): each cell keeps one empty
+    /// `TABLE_CELLS` selection's Delete; issue #810 — GRID columns, as
+    /// everywhere since #484, never cell indices): each cell keeps one empty
     /// paragraph (its last paragraph's mark), the cells and rows stay (memo
     /// §7 — deletion never crosses a cell boundary). Each cell's content is
     /// cleared by the one cross-container routine ([`Self::delete_between`]
@@ -752,11 +753,21 @@ impl DocumentTree {
             if r < rows.0 || r > rows.1 {
                 continue;
             }
-            for (ci, cell) in row.cells.iter_mut().enumerate() {
+            /* Issue #810 — by GRID column, the walk of `cell_rect_targets`:
+            every cell whose span reaches into the columns, a merged cell
+            once (its continuations hold nothing). */
+            let reached: Vec<usize> = row_extents(row)
+                .filter(|&(ci, start, span)| {
+                    let (first, last) = (start as u32, (start + span - 1) as u32);
+                    last >= cols.0
+                        && first <= cols.1
+                        && row.cells[ci].props.v_merge != VMergeRole::Continue
+                })
+                .map(|(ci, ..)| ci)
+                .collect();
+            for ci in reached {
+                let cell = &mut row.cells[ci];
                 let c = ci as u32;
-                if c < cols.0 || c > cols.1 || cell.props.v_merge == VMergeRole::Continue {
-                    continue;
-                }
                 /* The cell's blocks as a tree of their own: the routine's
                 paths are then rooted at the cell. It carries the style
                 tables, so a paragraph it mints (issue #560) is formatted

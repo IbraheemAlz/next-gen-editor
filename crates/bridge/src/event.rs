@@ -162,9 +162,14 @@ pub enum Event {
     },
     /// Reply to `Command::Recover` (issue #85).
     Recovered {
-        /// Replay-log commands replayed on top of the base snapshot: every
-        /// one handed to the engine, including those a guard refused
-        /// (`refused_commands` counts those, a subset of this number).
+        /// Replay-log commands that took effect on top of the base
+        /// snapshot. Issue #712 — a command that answered an error and
+        /// changed nothing is NOT counted (it used to be: every command
+        /// handed to the engine was); a reply-stage error after a
+        /// committed change (the replay has no layout to describe the new
+        /// caret with) still counts. Every tail command is counted in
+        /// exactly one of `applied_commands`, `refused_commands`,
+        /// `layout_dependent_commands` and `skipped_commands`.
         applied_commands: u32,
         /// `true` when a base snapshot was decoded and restored; `false`
         /// when none was supplied or it was unreadable (the engine then
@@ -220,11 +225,30 @@ pub enum Event {
         /// Issue #503 - replayed log-tail commands the argument guards
         /// refused (`OutOfRange` / `InvalidArgument`: a size or point
         /// outside Word's limits, a non-finite number, forbidden text):
-        /// skipped, never applied. A subset of `applied_commands` (which
-        /// has always counted every replayed command, refused or not).
-        /// `0` on an ordinary recovery.
+        /// skipped, never applied. Issue #712 — no longer also counted in
+        /// `applied_commands`. `0` on an ordinary recovery.
         #[serde(default)]
         refused_commands: u32,
+        /// Issue #708 — replayed commands that may change the document or
+        /// the selection and whose effect needed the page LAYOUT the
+        /// replay does not have (no layout config, no fonts): a pointer /
+        /// geometry selection move logged raw by an older journal, a field
+        /// update or table of contents that reads page numbers. Their
+        /// replayed result may differ from the live session's (the caret
+        /// where they left it, page numbers), so the shell reports a
+        /// degraded recovery. `0` on an ordinary recovery: the journal
+        /// records layout-dependent selection moves resolved.
+        #[serde(default)]
+        layout_dependent_commands: u32,
+        /// Issue #712 — replayed commands that answered an error and
+        /// changed nothing, other than the guard refusals
+        /// (`refused_commands`) and the layout-dependent ones: the live
+        /// session got the same refusal (the engine is deterministic and
+        /// the journal logs every command whatever it answered), or a
+        /// view-only command the replay has no layout for. Nothing is
+        /// lost; the Dev HUD shows the count.
+        #[serde(default)]
+        skipped_commands: u32,
     },
     /// Reply to `Command::Snapshot` (issue #85): the versioned snapshot
     /// envelope (`engine::snapshot`, magic + format version + payload).
@@ -659,6 +683,14 @@ pub enum Event {
         bookmarks: Vec<OutlineBookmark>,
     },
 
+    /// Issue #658 — reply to [`crate::Command::GetStyleGallery`]: the
+    /// paragraph styles a style menu lists, in display order (quick styles
+    /// first). `engine::DocumentTree::style_gallery` decides membership,
+    /// order and names; the UI only renders the list.
+    StyleGallery {
+        paragraph_styles: Vec<StyleGalleryEntry>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
@@ -828,6 +860,50 @@ pub struct OutlineBookmark {
     pub name: String,
     /// Where the bookmark starts.
     pub at: LogicalPos,
+}
+
+/// Issue #658 — one row of [`Event::StyleGallery`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct StyleGalleryEntry {
+    /// The `w:styleId` `Command::ApplyStyle` takes.
+    pub id: String,
+    /// The name to show (`Heading 1` for Word's stored `heading 1`; any
+    /// other `<w:name>` as written; the id for an unnamed style).
+    pub name: String,
+    /// In the Quick Styles section (`w:qFormat`); `false` = "More styles".
+    pub quick: bool,
+    /// A Word built-in the document does not define (`Heading 1` in a
+    /// document without one); applying it sends its id like any other.
+    pub latent: bool,
+    /// The document's default paragraph style — what a paragraph naming no
+    /// style (`SelectionChanged.paragraph_style_id` absent) is in.
+    pub is_default: bool,
+    /// The style's resolved text formatting for a preview (for a latent
+    /// entry, the Word definition applying it materializes, #785).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub preview: Option<StylePreview>,
+}
+
+/// Issue #658 — what a style menu row previews: the style's text
+/// formatting through docDefaults → its `basedOn` chain → the default
+/// character style.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct StylePreview {
+    /// Font size in points; absent when no level of the cascade sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub font_size_pt: Option<f32>,
+    pub bold: bool,
+    pub italic: bool,
+    /// Any visible underline.
+    #[serde(default)]
+    pub underline: bool,
+    /// The explicit text colour; absent for automatic (and theme-only)
+    /// colours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub color: Option<Color>,
 }
 
 /// Issue #387 — one top-level comment's on-canvas highlight
@@ -1245,6 +1321,7 @@ pub struct BridgeIndent {
 /// Issue #70 — which band SLOT a story edits, mirroring the page role
 /// that was double-clicked (`engine::HeaderFooterRole` wire twin).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeHfRole {
     #[default]
     Default,
