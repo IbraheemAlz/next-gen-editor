@@ -3,7 +3,8 @@
 //! document lists ONE formatting revision, Accept keeps the bold and
 //! Reject restores the plain word (each saved again without a record).
 //! Issue #382 — an opened `<w:pPrChange>` is listed and resolved, by id or
-//! all at once.
+//! all at once. Issue #372 — a formatted paragraph MARK records, saves and
+//! resolves its own change the same way.
 //! End to end through real `Command`s on the headless `fuzz-native`
 //! engine, with `Engine::check_invariants_for_fuzzing` after every command.
 
@@ -234,4 +235,83 @@ fn accept_all_and_reject_all_resolve_a_paragraph_property_change() {
         let p = e.undo.current().nth_paragraph(0).unwrap().clone();
         assert_eq!(p.props.alignment, Some(want));
     }
+}
+
+/// The package's `word/document.xml`, after the well-formed check.
+fn document_xml(bytes: &[u8]) -> String {
+    use std::io::Read;
+    format_docx::check_part_xml_well_formed(bytes, "word/document.xml").expect("well-formed");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+    let mut xml = String::new();
+    zip.by_name("word/document.xml")
+        .expect("main part")
+        .read_to_string(&mut xml)
+        .expect("utf-8");
+    xml
+}
+
+fn mark_bold(e: &Engine, block: u32) -> bool {
+    e.undo
+        .current()
+        .nth_paragraph(block)
+        .and_then(|p| p.mark_style.as_deref())
+        .and_then(|m| m.bold)
+        == Some(true)
+}
+
+/// Issue #372 — Select All + Ctrl+B with review mode on formats every
+/// paragraph MARK too (#489) and each mark records its change: a `format`
+/// row with `mark`, saved as the mark's `<w:rPrChange>`, listed again
+/// after a reopen; Reject (by id, then all) gives the marks their
+/// formatting back and the saved file holds no record.
+#[test]
+fn select_all_in_review_mode_records_the_marks_and_they_survive_a_save() {
+    let mut e = Engine::new_headless(DocumentTree::from_paragraphs([
+        "one".to_owned(),
+        "two".to_owned(),
+    ]));
+    run(&mut e, Command::ToggleTrackChanges { enabled: true });
+    run(&mut e, Command::SelectAll);
+    toggle_bold(&mut e);
+    let marks = |e: &Engine| -> Vec<(u32, &'static str, u32)> {
+        revision_rows(e.undo.current())
+            .into_iter()
+            .filter(|r| r.mark)
+            .map(|r| (r.block, r.kind, r.start))
+            .collect()
+    };
+    assert_eq!(marks(&e), vec![(0, "format", 3), (1, "format", 3)]);
+    assert!(mark_bold(&e, 0) && mark_bold(&e, 1));
+    let bytes = save(&mut e);
+    let xml = document_xml(&bytes);
+    assert_eq!(xml.matches("<w:rPrChange ").count(), 4, "{xml}");
+
+    let mut e = reopen(bytes);
+    assert_eq!(marks(&e), vec![(0, "format", 3), (1, "format", 3)]);
+    assert!(mark_bold(&e, 0) && mark_bold(&e, 1));
+    let first = revision_rows(e.undo.current())
+        .into_iter()
+        .find(|r| r.mark && r.block == 0)
+        .expect("mark row")
+        .revision_id;
+    run(
+        &mut e,
+        Command::RejectRevision {
+            block: 0,
+            start: 0,
+            end: 0,
+            revision_id: Some(first),
+        },
+    );
+    assert!(!mark_bold(&e, 0) && mark_bold(&e, 1));
+    assert_eq!(marks(&e), vec![(1, "format", 3)]);
+    run(&mut e, Command::RejectAllRevisions);
+    assert!(!e.undo.current().has_revisions());
+    assert!(!mark_bold(&e, 0) && !mark_bold(&e, 1));
+    assert!(!bold_at(&e, 0));
+    let bytes = save(&mut e);
+    assert!(!document_xml(&bytes).contains("rPrChange"));
+    let saved = reopen(bytes);
+    assert!(!saved.undo.current().has_revisions());
+    assert!(!mark_bold(&saved, 0) && !mark_bold(&saved, 1));
 }

@@ -21,11 +21,67 @@
 //! The writer serializes each engine-made record as the run's
 //! `<w:rPrChange>` (format-docx `writer`, issue #381), and the reader reads
 //! it back as the same revision, so accept / reject work after a reopen.
+//!
+//! Issue #372 — a covered paragraph MARK (`RangeTarget::mark`, issue
+//! #489: the formatting reaches it) records its change the same way: ONE
+//! `FormatChange` in `Paragraph::mark_revisions` per mark (the original
+//! `mark_style` as `prev_attrs`; `None` = the mark had no modeled
+//! formatting), dropped again when a later change makes the mark look as
+//! recorded. It is the mark's `<w:pPr><w:rPr><w:rPrChange>`: the reader
+//! lifts a source one into the same slot, the writer re-injects it as the
+//! mark `<w:rPr>`'s last child, and the resolver's mark walk accepts (drop
+//! the record) or rejects (restore `prev_attrs`) it.
 
 use crate::{
     BlockPath, DocumentTree, Paragraph, RangeTarget, Revision, RevisionKind, SpanStyle,
-    UnderlineStyle, VertAlign,
+    StyleCascade, UnderlineStyle, VertAlign,
 };
+
+/// How formatted text LOOKS in one paragraph (module docs): a run
+/// formatting folded over the paragraph's run baseline through the ONE
+/// text fold ([`StyleCascade::text_style`], issue #558 — the default
+/// character style included), revision records excluded, every unset
+/// on/off property read as off, an unset underline as none and an unset
+/// vertical alignment as the baseline.
+pub(crate) struct Look<'a> {
+    cascade: &'a StyleCascade<'a>,
+    base: SpanStyle,
+}
+
+impl<'a> Look<'a> {
+    /// The look of text in a `style_id` paragraph of a document whose
+    /// `<w:docDefaults>` run formatting is `run_defaults`.
+    pub(crate) fn new(
+        cascade: &'a StyleCascade<'a>,
+        run_defaults: &SpanStyle,
+        style_id: Option<&str>,
+    ) -> Self {
+        Self {
+            cascade,
+            base: cascade.run(run_defaults, style_id),
+        }
+    }
+
+    fn of(&self, style: &SpanStyle) -> SpanStyle {
+        let mut s = self
+            .cascade
+            .text_style(&self.base, Some(&style.for_typing()));
+        for flag in [
+            &mut s.bold,
+            &mut s.bold_cs,
+            &mut s.italic,
+            &mut s.italic_cs,
+            &mut s.strike,
+            &mut s.caps,
+            &mut s.small_caps,
+        ] {
+            flag.get_or_insert(false);
+        }
+        s.underline.get_or_insert(UnderlineStyle::None);
+        s.vert_align.get_or_insert(VertAlign::Baseline);
+        s
+    }
+}
 
 impl DocumentTree {
     /// Issue #381 — [`Self::apply_style_targets`] with review mode on:
@@ -48,16 +104,18 @@ impl DocumentTree {
         let cascade = self.style_cascade();
         crate::mutate_paragraphs_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
+            let look = Look::new(&cascade, &self.style_run_defaults, para.style_id.as_deref());
             let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             if lo < hi {
                 para.record_format_change(lo, hi, author, date);
                 *para = para.apply_style(lo, hi, patch.clone());
-                let inherited = cascade.run(&self.style_run_defaults, para.style_id.as_deref());
-                para.drop_restored_format_changes(lo, hi, &inherited);
+                para.drop_restored_format_changes(lo, hi, &look);
             }
             if target.mark {
-                let mark = para.mark_style.as_deref().cloned().unwrap_or_default();
-                para.mark_style = Some(Box::new(mark.merged_with(patch.clone())));
+                /* Issue #372 — the mark records its change too. */
+                para.record_mark_format_change(author, date);
+                para.patch_mark(&patch);
+                para.drop_restored_mark_change(&look);
             }
         });
         self.with_blocks(blocks)
@@ -65,6 +123,70 @@ impl DocumentTree {
 }
 
 impl Paragraph {
+    /// Issue #372 — record the MARK's formatting change BEFORE the mark
+    /// is patched: one `FormatChange` in `mark_revisions` (appended, after
+    /// any insertion / deletion of the mark), `prev_attrs` = the current
+    /// `mark_style` (`None`: the mark had no modeled formatting). A mark
+    /// that already carries one records nothing — that one holds the
+    /// original formatting (one record per mark, like a run).
+    pub(crate) fn record_mark_format_change(&mut self, author: &str, date: &str) {
+        if self
+            .mark_revisions
+            .iter()
+            .any(|r| r.kind == RevisionKind::FormatChange)
+        {
+            return;
+        }
+        self.mark_revisions.push(Revision {
+            start: 0,
+            end: 0,
+            kind: RevisionKind::FormatChange,
+            author: author.to_owned(),
+            date: date.to_owned(),
+            id: None,
+            prev_attrs: self.mark_style.as_deref().cloned(),
+            move_name: None,
+        });
+    }
+
+    /// Issue #489 — the covered mark takes the character formatting
+    /// `patch` (`Paragraph::mark_style`; it sizes the last line and types
+    /// into the emptied paragraph).
+    pub(crate) fn patch_mark(&mut self, patch: &SpanStyle) {
+        let mark = self.mark_style.as_deref().cloned().unwrap_or_default();
+        self.mark_style = Some(Box::new(mark.merged_with(patch.clone())));
+    }
+
+    /// Issue #372 — after the mark's formatting changed (tracked or not):
+    /// a mark `FormatChange` whose recorded formatting LOOKS like the
+    /// mark again ([`Look`]) is no longer a change and goes. A record
+    /// that keeps unmodeled children (a source `<w:rPrChange>` recording
+    /// a `<w:lang>`, say — `prev_attrs`' grab bag) is never judged by
+    /// the modeled look alone: it stays until accepted or rejected.
+    pub(crate) fn drop_restored_mark_change(&mut self, look: &Look<'_>) {
+        let now = look.of(self.mark_style.as_deref().unwrap_or(&SpanStyle::default()));
+        self.mark_revisions.retain(|r| {
+            let restored = r.kind == RevisionKind::FormatChange && {
+                let prev = r.prev_attrs.clone().unwrap_or_default();
+                prev.grab_bag.is_none() && look.of(&prev) == now
+            };
+            !restored
+        });
+    }
+
+    /// Issue #372 — reject the mark formatting change `rev`: the mark
+    /// takes its recorded formatting back (modeled fields only — the
+    /// mark's unmodeled children ride the pPr grab bag, issue #293).
+    pub(crate) fn reject_mark_format_change(&mut self, rev: &Revision) {
+        self.mark_style = rev.prev_attrs.as_ref().map(|prev| {
+            Box::new(SpanStyle {
+                grab_bag: None,
+                ..prev.clone()
+            })
+        });
+        self.dirty = true;
+    }
+
     /// Issue #381 — record a `FormatChange` over `[lo, hi)` BEFORE its
     /// formatting changes: one revision per stretch of one current style
     /// that no pending `FormatChange` covers, `prev_attrs` = that style
@@ -114,13 +236,12 @@ impl Paragraph {
 
     /// Issue #381 — after a formatting change over `[lo, hi)` (tracked or
     /// not): the bytes of that range that LOOK again like what a
-    /// `FormatChange` recorded for them ([`look`] over `inherited`, the
-    /// paragraph style's run formatting) are no longer changed. Their part
+    /// `FormatChange` recorded for them ([`Look`]) are no longer changed. Their part
     /// of the revision goes (the rest keeps it — the first piece keeps the
     /// source `w:id`, like [`crate::tracked::split_revisions`]), and so
     /// does the `<w:rPrChange>` a source run carries for them in its grab
     /// bag.
-    pub(crate) fn drop_restored_format_changes(&mut self, lo: u32, hi: u32, inherited: &SpanStyle) {
+    pub(crate) fn drop_restored_format_changes(&mut self, lo: u32, hi: u32, look: &Look<'_>) {
         if !self
             .revisions
             .iter()
@@ -135,10 +256,7 @@ impl Paragraph {
                 kept.push(r);
                 continue;
             }
-            let prev = look(
-                inherited,
-                r.prev_attrs.as_ref().unwrap_or(&SpanStyle::default()),
-            );
+            let prev = look.of(r.prev_attrs.as_ref().unwrap_or(&SpanStyle::default()));
             let mut bounds = vec![r.start, r.end, lo.max(r.start), hi.min(r.end)];
             for s in &self.spans {
                 bounds.extend([s.start, s.end]);
@@ -150,7 +268,7 @@ impl Paragraph {
             let mut pieces: Vec<(u32, u32, bool)> = Vec::new();
             for w in bounds.windows(2) {
                 let (a, b) = (w[0], w[1]);
-                let back = lo <= a && b <= hi && look(inherited, &self.style_at(a)) == prev;
+                let back = lo <= a && b <= hi && look.of(&self.style_at(a)) == prev;
                 match pieces.last_mut() {
                     Some(last) if last.1 == a && last.2 == back => last.1 = b,
                     _ => pieces.push((a, b, back)),
@@ -186,27 +304,4 @@ impl Paragraph {
             }
         }
     }
-}
-
-/// Issue #381 — how a run formatted `style` looks in a paragraph whose
-/// style gives its runs `inherited`: the run's formatting (revision
-/// records excluded) over the inherited one, every unset on/off property
-/// read as off, an unset underline as none and an unset vertical
-/// alignment as the baseline.
-fn look(inherited: &SpanStyle, style: &SpanStyle) -> SpanStyle {
-    let mut s = inherited.clone().merged_with(style.for_typing());
-    for flag in [
-        &mut s.bold,
-        &mut s.bold_cs,
-        &mut s.italic,
-        &mut s.italic_cs,
-        &mut s.strike,
-        &mut s.caps,
-        &mut s.small_caps,
-    ] {
-        flag.get_or_insert(false);
-    }
-    s.underline.get_or_insert(UnderlineStyle::None);
-    s.vert_align.get_or_insert(VertAlign::Baseline);
-    s
 }

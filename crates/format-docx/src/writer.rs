@@ -1590,6 +1590,11 @@ fn with_mark_style(props: &ParaProperties, mark: Option<&SpanStyle>) -> Option<P
 /// the mark had none. Emitted in schema order (`EG_ParaRPrTrackChanges`:
 /// `ins`, `del`, `moveFrom`, `moveTo`) — a model order that differs (an
 /// engine-recorded deletion of a moved-in mark) is stably re-ranked.
+///
+/// Issue #372 — the mark's formatting change (a `FormatChange`, read from
+/// or recorded as the mark `<w:rPrChange>`) goes LAST: CT_ParaRPr closes
+/// with it. A fragment that still spells one (a snapshot from before the
+/// reader lifted it) keeps its own.
 fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaProperties {
     let rank = |k: RevisionKind| match k {
         RevisionKind::Insert | RevisionKind::FormatChange => 0,
@@ -1597,9 +1602,12 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         RevisionKind::MoveFrom => 2,
         RevisionKind::MoveTo => 3,
     };
-    let mut ordered: Vec<&Revision> = revs.iter().collect();
+    let mut ordered: Vec<&Revision> = revs
+        .iter()
+        .filter(|r| r.kind != RevisionKind::FormatChange)
+        .collect();
     ordered.sort_by_key(|r| rank(r.kind));
-    let mut el = String::new();
+    let mut head = String::new();
     for rev in ordered {
         let mut one = String::new();
         /* Issue #295 — a mark revision without a source id gets a fresh,
@@ -1608,7 +1616,7 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         /* `<w:ins …>` → `<w:ins …/>`: the mark element is empty. */
         one.pop();
         one.push_str("/>");
-        el.push_str(&one);
+        head.push_str(&one);
     }
     let mut p = props.clone();
     let bag = p.grab_bag.get_or_insert_with(Default::default);
@@ -1616,6 +1624,34 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         .fragments
         .iter_mut()
         .find(|f| fragment_qname(f) == b"w:rPr");
+    let spells_change = rpr
+        .as_deref()
+        .is_some_and(|f| f.windows(12).any(|w| w == b"<w:rPrChange"));
+    let tail = match revs.iter().find(|r| r.kind == RevisionKind::FormatChange) {
+        Some(rev) if !spells_change => {
+            /* An engine-made record (no source `w:id`) holds the mark's
+            MODELED formatting; the editor never changes the unmodeled
+            children (`<w:rtl>`, `<w:lang>`, `<w:rStyle>` …), so the mark
+            had the ones it has now — the record spells them too, or a
+            reject in Word would strip them. A record read from the file
+            already holds its own. */
+            let mut rev = rev.clone();
+            if rev.id.is_none()
+                && let Some(frag) = rpr.as_deref()
+            {
+                let kept = unmodeled_rpr_children(frag);
+                if !kept.is_empty() {
+                    let prev = rev.prev_attrs.get_or_insert_with(SpanStyle::default);
+                    prev.grab_bag = Some(Box::new(engine::GrabBag { fragments: kept }));
+                }
+            }
+            format_change::rpr_change_xml(&rev)
+        }
+        _ => String::new(),
+    };
+    if head.is_empty() && tail.is_empty() {
+        return props.clone();
+    }
     match rpr {
         Some(frag) => {
             let Some(gt) = frag.iter().position(|&b| b == b'>') else {
@@ -1625,16 +1661,23 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
                 /* `<w:rPr …/>` → `<w:rPr …>REV</w:rPr>`. */
                 let mut out = frag[..gt - 1].to_vec();
                 out.push(b'>');
-                out.extend_from_slice(el.as_bytes());
+                out.extend_from_slice(head.as_bytes());
+                out.extend_from_slice(tail.as_bytes());
                 out.extend_from_slice(b"</w:rPr>");
                 *frag = out;
             } else {
-                frag.splice(gt + 1..gt + 1, el.bytes());
+                if !tail.is_empty() {
+                    let Some(close) = frag.windows(8).rposition(|w| w == b"</w:rPr>") else {
+                        return props.clone();
+                    };
+                    frag.splice(close..close, tail.bytes());
+                }
+                frag.splice(gt + 1..gt + 1, head.bytes());
             }
         }
         None => bag
             .fragments
-            .push(format!("<w:rPr>{el}</w:rPr>").into_bytes()),
+            .push(format!("<w:rPr>{head}{tail}</w:rPr>").into_bytes()),
     }
     p
 }

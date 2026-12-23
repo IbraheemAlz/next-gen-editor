@@ -21,7 +21,7 @@
 //! change. The id is a #295 token — FRESH for an engine-made revision — so
 //! every record of a save gets a package-unique id.
 
-use engine::{Paragraph, RevisionKind, SpanStyle};
+use engine::{Paragraph, Revision, RevisionKind, SpanStyle};
 
 use super::{fragment_qname, push_escaped_attr, revision_ids, rpr_children};
 
@@ -40,6 +40,19 @@ pub(super) fn with_format_change(mut style: SpanStyle, para: &Paragraph, off: us
     if carries_one {
         return style;
     }
+    style
+        .grab_bag
+        .get_or_insert_with(Default::default)
+        .fragments
+        .push(rpr_change_xml(rev).into_bytes());
+    style
+}
+
+/// The `<w:rPrChange>` element of the `FormatChange` revision `rev`: a
+/// #295 id token (FRESH for an engine-made record), `w:author`, `w:date`
+/// and the recorded run properties. Issue #372 — also a paragraph MARK's
+/// (`writer::with_mark_revisions`, the mark `<w:rPr>`'s last child).
+pub(super) fn rpr_change_xml(rev: &Revision) -> String {
     let mut xml = String::from("<w:rPrChange w:id=\"");
     xml.push_str(&revision_ids::token(rev.id));
     /* `w:author` is required by CT_TrackChange; `w:date` is optional. */
@@ -54,12 +67,7 @@ pub(super) fn with_format_change(mut style: SpanStyle, para: &Paragraph, off: us
     xml.push('>');
     push_original_rpr(rev.prev_attrs.as_ref(), &mut xml);
     xml.push_str("</w:rPrChange>");
-    style
-        .grab_bag
-        .get_or_insert_with(Default::default)
-        .fragments
-        .push(xml.into_bytes());
-    style
+    xml
 }
 
 /// The recorded run properties (CT_RPrOriginal: CT_RPr's children without

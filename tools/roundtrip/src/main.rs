@@ -410,7 +410,8 @@ fn run_default() -> Result<()> {
     #489's). */
     default_char_style::run_default_char_style_roundtrip()?;
     /* Step 68 — issue #381: a formatting change made in review mode is
-    written as the run's `<w:rPrChange>` and reopens as the same revision. */
+    written as the run's `<w:rPrChange>` and reopens as the same revision
+    (68e, issue #372: the paragraph mark's too). */
     tracked_format::run_tracked_format_roundtrip()?;
     /* Step 69 — issue #382: a paragraph's tracked property change
     (`<w:pPrChange>`) is listed, accepted and rejected. */

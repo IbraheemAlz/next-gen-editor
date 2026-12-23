@@ -2,7 +2,8 @@
 //! written as the run's `<w:rPrChange>` (the previous run properties) —
 //! as pure insertions into the source bytes, with package-unique ids — and
 //! the reopened file holds the same revisions: accepting keeps the new
-//! formatting, rejecting restores the source byte for byte.
+//! formatting, rejecting restores the source byte for byte. Issue #372 —
+//! step 68e: the paragraph MARK's `<w:rPrChange>` likewise.
 //!
 //! Issue #382 — step 69: a paragraph's tracked property change
 //! (`<w:pPrChange>`) is listed, kept through edits, and accepted /
@@ -229,6 +230,69 @@ pub(crate) fn run_tracked_format_roundtrip() -> Result<()> {
     }
     println!(
         "[roundtrip] step 68d OK — reopened changes accept (bold kept, no record) and reject (source restored byte for byte)"
+    );
+    run_mark_format_step(&archive, &xml)
+}
+
+/// Issue #372 — step 68e: a tracked bold over a range that crosses the
+/// first paragraph's END formats only its MARK (#489), and the mark
+/// records the change: one `<w:pPr><w:rPr>…<w:rPrChange>` insertion (0
+/// source bytes rewritten); the reopened file lists it as a mark
+/// revision and re-saves byte-identical; accept keeps the bold mark with
+/// no record, reject (before a save: the source byte for byte; after a
+/// reopen: no bold, no record).
+fn run_mark_format_step(archive: &format_docx::DocxArchive, xml: &str) -> Result<()> {
+    let doc = &archive.document;
+    let targets = doc.range_targets(&at(0, 11), &at(1, 0));
+    let marked = doc.tracked_apply_style_targets(&targets, bold(), REVIEWER, REVIEW_DATE);
+    let (saved, got) = save_both("step 68e", archive, &marked)?;
+    let expected = format!(
+        r#"<w:pPr><w:rPr><w:b/><w:bCs/><w:rPrChange w:id="5" w:author="{REVIEWER}" w:date="{REVIEW_DATE}"><w:rPr/></w:rPrChange></w:rPr></w:pPr>"#
+    );
+    let rewritten = source_bytes_rewritten(xml.as_bytes(), got.as_bytes());
+    if rewritten != 0 || got.len() != xml.len() + expected.len() || !got.contains(&expected) {
+        bail!("step 68e: {rewritten} source bytes rewritten; saved\n{got}");
+    }
+    let rejected = resolve_reviewer(&marked, false)?;
+    let (_, back) = save_both("step 68e reject", archive, &rejected)?;
+    if back != xml {
+        bail!("step 68e: reject did not restore the source\n{back}");
+    }
+    let reread = read_docx(&saved).context("step 68e: reopen")?;
+    let marks: Vec<(RevisionKind, &str, Option<u32>)> = reread
+        .document
+        .nth_paragraph(0)
+        .context("paragraph 0")?
+        .mark_revisions
+        .iter()
+        .map(|r| (r.kind, r.author.as_str(), r.id))
+        .collect();
+    if marks != [(RevisionKind::FormatChange, REVIEWER, Some(5))] {
+        bail!("step 68e: reopened mark changes {marks:?}");
+    }
+    let (_, again) = save_both("step 68e resave", &reread, &reread.document)?;
+    if again != got {
+        bail!("step 68e: the reopened file drifted on a zero-edit save\n{again}");
+    }
+    let accepted = resolve_reviewer(&reread.document, true)?;
+    let (_, out) = save_both("step 68e accept", &reread, &accepted)?;
+    if out.contains("<w:rPrChange")
+        || !out.contains("<w:pPr><w:rPr><w:b/><w:bCs/></w:rPr></w:pPr>")
+        || !out.contains(r#"<w:ins w:id="4""#)
+    {
+        bail!("step 68e: accepted save\n{out}");
+    }
+    let rejected = resolve_reviewer(&reread.document, false)?;
+    let (_, out) = save_both("step 68e reject after reopen", &reread, &rejected)?;
+    let first = out.split("</w:p>").next().unwrap_or("");
+    if out.contains("<w:rPrChange")
+        || first.contains("<w:b/>")
+        || !out.contains(r#"<w:ins w:id="4""#)
+    {
+        bail!("step 68e: rejected save\n{out}");
+    }
+    println!(
+        "[roundtrip] step 68e OK — a tracked format over a paragraph end records the MARK's <w:rPrChange> (0 source bytes rewritten), reopens, accepts and rejects"
     );
     Ok(())
 }

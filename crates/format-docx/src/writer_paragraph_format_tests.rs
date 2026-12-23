@@ -229,11 +229,12 @@ fn enter_after_a_bold_run_saves_a_bold_mark_on_the_new_paragraph() {
     assert_eq!(typed.nth_paragraph(1).unwrap().style_at(0).bold, Some(true));
 }
 
-/// Issue #295 × #293 — a REGENERATED mark `<w:rPr>` keeps its unmodeled
-/// `<w:rPrChange>` history, and its annotation `w:id` goes through the
-/// package-wide id pass like every other: a paragraph split in two whose
-/// halves both regenerate the mark writes the source id once and a fresh
-/// one on the other half — never the same `w:id` twice.
+/// Issue #295 × #293 — a REGENERATED mark `<w:rPr>` keeps its
+/// `<w:rPrChange>` history, and its annotation `w:id` is never written
+/// twice. Issue #372 — the record is modeled (a mark `FormatChange`) and
+/// travels with the mark, which a split gives to the RIGHT half: the left
+/// half's fresh mark carries none, so the source id is written once, on
+/// the right half, after the regenerated formatting.
 #[test]
 fn a_regenerated_mark_rpr_gets_package_unique_annotation_ids() {
     let body = concat!(
@@ -251,8 +252,11 @@ fn a_regenerated_mark_rpr_gets_package_unique_annotation_ids() {
     let bytes = write_docx(&parsed, &both).expect("write");
     crate::check_document_xml_well_formed(&bytes).expect("well-formed");
     let out = document_xml_of(&bytes);
-    assert_eq!(out.matches("<w:rPrChange ").count(), 2, "{out}");
-    assert_eq!(out.matches(r#"<w:rPrChange w:id="7""#).count(), 1, "{out}");
+    assert_eq!(out.matches("<w:rPrChange ").count(), 1, "{out}");
+    assert!(
+        out.contains(r#"<w:rPr><w:b/><w:i/><w:rPrChange w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> cd</w:t>"#),
+        "{out}"
+    );
     assert_eq!(
         out.matches("<w:i/>").count(),
         2,

@@ -312,7 +312,9 @@ impl DocumentTree {
     /// move source, a rejected insertion / move destination) merges the
     /// paragraph with the next one, and every other change goes with the
     /// mark it described; otherwise the decided changes are dropped and
-    /// the rest stay pending.
+    /// the rest stay pending — issue #372: a rejected mark formatting
+    /// change (`FormatChange`, the mark `<w:rPrChange>`) gives the mark
+    /// its recorded formatting back first.
     fn resolve_mark(&mut self, container: &[PathStep], i: u32, accept: bool, pick: &RevisionPick) {
         let Some(blocks) = container_blocks(self, container) else {
             return;
@@ -335,6 +337,18 @@ impl DocumentTree {
         if !(removes && self.merge_paragraph_with_next(container, i)) {
             let mut top = self.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut top, &path, |p| {
+                if !accept {
+                    let rejected: Vec<Revision> = p
+                        .mark_revisions
+                        .iter()
+                        .zip(&decided)
+                        .filter(|&(r, &d)| d && r.kind == RevisionKind::FormatChange)
+                        .map(|(r, _)| r.clone())
+                        .collect();
+                    for r in &rejected {
+                        p.reject_mark_format_change(r);
+                    }
+                }
                 let mut j = 0;
                 p.mark_revisions.retain(|_| {
                     let keep = !decided.get(j).copied().unwrap_or(false);

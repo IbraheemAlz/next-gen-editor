@@ -16,11 +16,18 @@
 //! likewise: the element rides the `<w:pPr>` grab bag, and
 //! [`para_props_change`] models it as `engine::ParaPropsChange` on the
 //! paragraph's direct properties (`ParaProperties::change`).
+//!
+//! Issue #372 — a paragraph MARK's `<w:rPrChange>` (inside `<w:pPr><w:rPr>`)
+//! is lifted out of the mark's rPr fragment like its `<w:ins/>` /
+//! `<w:del/>` (`parts::document::split_mark_revisions`) and modeled by
+//! [`mark_format_change`] as a `FormatChange` in `Paragraph::mark_revisions`.
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
-use crate::schema::ct_rpr::{apply_rpr, attr_val, rpr_child_is_modeled};
+use crate::schema::ct_rpr::{
+    apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, unmodeled_rpr_children,
+};
 use crate::schema::grab_bag::{NamespaceScope, slice_fragment, stash};
 use crate::style_resolver::StyleResolver;
 use engine::SpanStyle;
@@ -132,7 +139,7 @@ pub(crate) fn para_props_change(
     if READING_RECORDED_PPR.get() {
         return None;
     }
-    let recorded = recorded_ppr_element(frag)?;
+    let recorded = recorded_element(frag, b"w:pPr")?;
     let mut paragraph = Vec::with_capacity(recorded.len() + 16);
     paragraph.extend_from_slice(b"<w:p>");
     paragraph.extend_from_slice(&recorded);
@@ -167,9 +174,9 @@ pub(crate) fn para_props_change(
     })
 }
 
-/// The `<w:pPr>` child of the `<w:pPrChange>` element `frag` (self-closing
-/// or not), as bytes.
-fn recorded_ppr_element(frag: &[u8]) -> Option<Vec<u8>> {
+/// The `qname` child (`<w:pPr>` / `<w:rPr>`, self-closing or not) of the
+/// change element `frag`, as bytes.
+fn recorded_element(frag: &[u8], qname: &[u8]) -> Option<Vec<u8>> {
     let mut reader = Reader::from_reader(frag);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -177,13 +184,13 @@ fn recorded_ppr_element(frag: &[u8]) -> Option<Vec<u8>> {
     loop {
         let start = reader.buffer_position() as usize;
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(c)) if depth == 1 && c.name().as_ref() == b"w:pPr" => {
+            Ok(Event::Start(c)) if depth == 1 && c.name().as_ref() == qname => {
                 let end = c.to_end().into_owned();
                 let mut skip = Vec::new();
                 reader.read_to_end_into(end.name(), &mut skip).ok()?;
                 return slice_fragment(frag, start, reader.buffer_position() as usize);
             }
-            Ok(Event::Empty(c)) if depth == 1 && c.name().as_ref() == b"w:pPr" => {
+            Ok(Event::Empty(c)) if depth == 1 && c.name().as_ref() == qname => {
                 return slice_fragment(frag, start, reader.buffer_position() as usize);
             }
             Ok(Event::Start(_)) => depth += 1,
@@ -192,5 +199,35 @@ fn recorded_ppr_element(frag: &[u8]) -> Option<Vec<u8>> {
             _ => {}
         }
         buf.clear();
+    }
+}
+
+/// Issue #372 — a paragraph MARK's `<w:rPrChange>` (start tag `e`, whole
+/// element `frag`) as the mark's `FormatChange` revision: `w:author` /
+/// `w:date` / `w:id`, and in `prev_attrs` the recorded `<w:rPr>` read like
+/// a live mark rPr ([`mark_rpr_style`], the modeled children — what
+/// `Paragraph::mark_style` takes back on reject), its unmodeled children
+/// (`<w:rStyle>`, `<w:lang>`, …) verbatim in the grab bag so a
+/// regenerated record still spells them. No recorded `<w:rPr>`: an empty
+/// record.
+pub(crate) fn mark_format_change(e: &BytesStart<'_>, frag: &[u8]) -> engine::Revision {
+    let prev = recorded_element(frag, b"w:rPr")
+        .map(|rpr| {
+            let kept = unmodeled_rpr_children(&rpr);
+            SpanStyle {
+                grab_bag: (!kept.is_empty()).then(|| Box::new(engine::GrabBag { fragments: kept })),
+                ..mark_rpr_style(&rpr)
+            }
+        })
+        .unwrap_or_default();
+    engine::Revision {
+        start: 0,
+        end: 0,
+        kind: engine::RevisionKind::FormatChange,
+        author: attr_val(e, b"w:author").unwrap_or_default(),
+        date: attr_val(e, b"w:date").unwrap_or_default(),
+        id: attr_val(e, b"w:id").and_then(|v| v.trim().parse().ok()),
+        prev_attrs: Some(prev),
+        move_name: None,
     }
 }

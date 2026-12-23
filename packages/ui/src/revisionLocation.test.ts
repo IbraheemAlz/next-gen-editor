@@ -38,6 +38,13 @@ describe('kindLabel', () => {
         expect(kindLabel(rev({ kind: 'delete', row: 0 }))).toBe('Table row deleted');
     });
 
+    it('reads a mark formatting change as a formatted mark (issue #372)', () => {
+        expect(kindLabel(rev({ kind: 'format', mark: true, start: 9, end: 9 }))).toBe(
+            'Paragraph mark formatted',
+        );
+        expect(kindLabel(rev({ kind: 'delete', mark: true }))).toBe('Paragraphs merged');
+    });
+
     it('reads a paragraph-property change as a formatted paragraph (issue #382)', () => {
         expect(kindLabel(rev({ kind: 'format', para_props: true, start: 0, end: 9 }))).toBe(
             'Paragraph formatted',

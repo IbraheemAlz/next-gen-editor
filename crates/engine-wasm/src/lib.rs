@@ -2682,13 +2682,14 @@ const REVISION_MOVE_COLOR: [u8; 4] = [0x6A, 0x1B, 0x9A, 0xFF];
 /// tracked change (paint-only review decoration), in the same tint as
 /// the matching text revision. Issue #303 — a mark carrying several
 /// changes shows its LATEST state (an inserted-then-deleted mark reads
-/// as deleted).
+/// as deleted). Issue #372 — a mark FORMATTING change tints nothing,
+/// like a text one (the overlay below skips `FormatChange`).
 fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
-    para.mark_revisions.last().map(|r| match r.kind {
-        engine::RevisionKind::Insert => REVISION_INSERT_COLOR,
-        engine::RevisionKind::Delete => REVISION_DELETE_COLOR,
-        engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => REVISION_MOVE_COLOR,
-        engine::RevisionKind::FormatChange => REVISION_INSERT_COLOR,
+    para.mark_revisions.iter().rev().find_map(|r| match r.kind {
+        engine::RevisionKind::Insert => Some(REVISION_INSERT_COLOR),
+        engine::RevisionKind::Delete => Some(REVISION_DELETE_COLOR),
+        engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => Some(REVISION_MOVE_COLOR),
+        engine::RevisionKind::FormatChange => None,
     })
 }
 

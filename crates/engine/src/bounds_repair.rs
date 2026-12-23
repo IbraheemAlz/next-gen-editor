@@ -156,7 +156,8 @@ fn repair_paragraph<'a>(para: &'a mut Paragraph, children: &mut Vec<&'a mut Bloc
     if let Some(mark) = para.mark_style.as_deref_mut() {
         n += repair_span_style_sizes(mark);
     }
-    for rev in &mut para.revisions {
+    /* Issue #372 — a mark formatting change's record too. */
+    for rev in para.revisions.iter_mut().chain(&mut para.mark_revisions) {
         if let Some(prev) = rev.prev_attrs.as_mut() {
             n += repair_span_style_sizes(prev);
         }

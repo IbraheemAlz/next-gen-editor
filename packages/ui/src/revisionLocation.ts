@@ -14,9 +14,10 @@ export function locationLabel(rev: RevisionSnapshot): string {
 }
 
 /** Issue #247 — the row label of a revision kind (issue #262: a
- *  paragraph-mark revision reads as a paragraph split / merge; issue
- *  #365: a table-row revision as a row insertion / deletion; issue #382:
- *  a paragraph-property change as a formatted paragraph). */
+ *  paragraph-mark revision reads as a paragraph split / merge, issue
+ *  #372: a mark formatting change as a formatted mark; issue #365: a
+ *  table-row revision as a row insertion / deletion; issue #382: a
+ *  paragraph-property change as a formatted paragraph). */
 export function kindLabel(rev: RevisionSnapshot): string {
     if (rev.para_props) {
         return 'Paragraph formatted';
@@ -31,6 +32,9 @@ export function kindLabel(rev: RevisionSnapshot): string {
             case 'insert':
             case 'move-to':
                 return 'Paragraph split';
+            /* Issue #372 — the mark's own formatting change. */
+            case 'format':
+                return 'Paragraph mark formatted';
             default:
                 return 'Paragraphs merged';
         }

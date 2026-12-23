@@ -645,8 +645,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   held to it by `DocumentTree::repair_revision_ranges`.
 - **Paragraph-mark revisions (issues #262 / #303).** `<w:pPr><w:rPr><w:ins/>`
   (`<w:del/>`, `<w:moveFrom/>`, `<w:moveTo/>`) — ALL of them, in source
-  order (a mark one reviewer inserted and another deleted carries two) —
-  is lifted out of the mark-rPr grab-bag fragment into
+  order (a mark one reviewer inserted and another deleted carries two),
+  and, issue #372, its `<w:rPrChange>` (last) — is lifted out of the
+  mark-rPr grab-bag fragment into
   `Paragraph::mark_revisions` (`parts::document::split_mark_revisions`;
   `Paragraph::mark_revision()` is the first-change accessor) and recorded
   on `SourcePPr::mark_revisions`; the verified pPr passthrough requires
@@ -716,6 +717,22 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `rpr_children` (`<w:rPr/>` when empty) — so every run path writes it at
   its rank as a pure insertion. Never emit it outside that helper.
   Harness: `tools/roundtrip` step 68.
+- **A paragraph MARK's tracked formatting (issue #372).** A covered mark
+  (`RangeTarget::mark`, #489) records ONE `FormatChange` in
+  `Paragraph::mark_revisions` (appended; `prev_attrs` = the old
+  `mark_style`, `None` when it had none), dropped when a later change
+  makes the mark LOOK as recorded (`tracked_format::Look`, the ONE text
+  fold; never for a record carrying unmodeled children). The reader lifts
+  a mark `<w:rPrChange>` out of the mark rPr fragment like its `<w:ins/>`
+  (`split_mark_revisions` → `format_change::mark_format_change`: modeled
+  `prev_attrs`, unmodeled recorded children in its bag); the writer
+  re-injects it as the mark `<w:rPr>`'s LAST child
+  (`with_mark_revisions` → `rpr_change_xml`; an engine-made record also
+  spells the mark's current unmodeled children — the editor never
+  changes them). The resolver's mark walk accepts (record dropped) or
+  rejects (`mark_style` = the record's modeled fields) it; it travels with
+  the mark (split → right half). A mark format change tints no pilcrow.
+  Harness: `tools/roundtrip` step 68e.
 - **Paragraph-property changes (issue #382).** `<w:pPrChange>` is
   `ParaProperties::change` (`engine::ParaPropsChange`, `para_change.rs`;
   an attachment like the bag — the direct level's, carried into `props`
