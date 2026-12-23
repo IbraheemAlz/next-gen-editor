@@ -40,7 +40,7 @@ fn all(results: &FindResults, text: &str) -> Vec<Replacement> {
 fn replaced(doc: &DocumentTree, find_text: &str, with: &str) -> DocumentTree {
     let r = find(doc, find_text);
     assert!(!r.matches.is_empty(), "{find_text:?} is found");
-    doc.replace_matches(&r, &all(&r, with), None)
+    doc.replace_matches(&r, &all(&r, with), None).doc
 }
 
 const ME: ReviewStamp<'static> = ReviewStamp {
@@ -51,7 +51,7 @@ const ME: ReviewStamp<'static> = ReviewStamp {
 fn reviewed(doc: &DocumentTree, find_text: &str, with: &str) -> DocumentTree {
     let r = find(doc, find_text);
     assert!(!r.matches.is_empty(), "{find_text:?} is found");
-    doc.replace_matches(&r, &all(&r, with), Some(ME))
+    doc.replace_matches(&r, &all(&r, with), Some(ME)).doc
 }
 
 fn first(doc: &DocumentTree) -> &Paragraph {
@@ -343,7 +343,7 @@ fn every_story_is_edited_and_only_what_matched() {
     let r = find(&doc, "cat");
     assert_eq!(r.matches.len(), 7);
     for review in [None, Some(ME)] {
-        let out = doc.replace_matches(&r, &all(&r, "horse"), review);
+        let out = doc.replace_matches(&r, &all(&r, "horse"), review).doc;
         let text = |path: BlockPath| out.paragraph_at_path(&path).expect("a paragraph").clone();
         let in_cell = |inner: &[u32]| BlockPath {
             steps: std::iter::once(PathStep::Block(1))
@@ -393,14 +393,16 @@ fn every_story_is_edited_and_only_what_matched() {
         assert_eq!(untouched.dirty, doc.nth_paragraph(0).unwrap().dirty);
     }
     /* Only the ones named. */
-    let some = doc.replace_matches(
-        &r,
-        &[Replacement {
-            index: 6,
-            text: "horse".into(),
-        }],
-        None,
-    );
+    let some = doc
+        .replace_matches(
+            &r,
+            &[Replacement {
+                index: 6,
+                text: "horse".into(),
+            }],
+            None,
+        )
+        .doc;
     assert_eq!(find(&some, "cat").matches.len(), 6);
     assert_eq!(find(&some, "horse").matches.len(), 1);
 }
@@ -457,4 +459,25 @@ fn a_replacement_never_makes_a_paragraph() {
         "a\u{2028}b\u{2028}c\u{2028}d"
     );
     assert_eq!(within_a_paragraph("a\tb"), "a\tb");
+}
+
+#[test]
+fn a_place_moves_with_the_text_around_it() {
+    let doc = DocumentTree::from_blocks(vec![Block::Paragraph(para("cat a cat b"))]);
+    let r = find(&doc, "cat");
+    let out = doc.replace_matches(&r, &all(&r, "horse"), None);
+    /* "horse a horse b" */
+    for (before, after) in [
+        (0, 0),
+        (1, 5),
+        (3, 5),
+        (5, 7),
+        (6, 8),
+        (7, 13),
+        (9, 13),
+        (11, 15),
+    ] {
+        assert_eq!(out.moved(0, before), after, "{before}");
+    }
+    assert_eq!(out.moved(1, 7), 7, "another paragraph");
 }

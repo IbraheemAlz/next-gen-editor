@@ -1380,6 +1380,8 @@ pub struct Engine {
     /// Phase 3 (#39) — the body selection captured on
     /// `EnterHeaderFooter`, restored (clamped) on `ExitHeaderFooter`.
     stashed_body_selection: Option<SelectionState>,
+    /// Issue #845 — the last search ([`find_replace`]).
+    find_memo: RefCell<Option<find_replace::FindMemo>>,
     /// Issue #43 — the shell-injected `(year, month, day)` DATE fields
     /// resolve against (`Command::SetRenderDate`, dispatched by the
     /// worker right after INIT). `None` keeps cached field text — the
@@ -1619,6 +1621,7 @@ fn assemble_engine(
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
         stashed_body_selection: None,
+        find_memo: RefCell::new(None),
         render_date: None,
         render_clock: None,
         document_name: None,
@@ -11346,6 +11349,24 @@ impl Engine {
             Command::GetImageRects => self.do_get_image_rects(),
             Command::GetStyleGallery => self.do_get_style_gallery(),
             Command::GetDocumentOutline => self.do_get_document_outline(),
+            Command::GetFindSeed => self.do_get_find_seed(),
+            Command::Find {
+                query,
+                first_row,
+                rows,
+            } => self.do_find(query, first_row, rows),
+            Command::GetFindHighlights {
+                query,
+                first_page,
+                last_page,
+            } => self.do_get_find_highlights(query, first_page, last_page),
+            Command::GoToMatch { query, to } => self.do_go_to_match(query, to),
+            Command::ReplaceMatch { query, replacement } => {
+                self.do_replace_match(query, replacement)
+            }
+            Command::ReplaceAllMatches { query, replacement } => {
+                self.do_replace_all_matches(query, replacement)
+            }
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -17343,6 +17364,8 @@ impl Engine {
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
             pictures_not_pasted: Vec::new(),
+            /* Issue #845 — set by the replacement it answers. */
+            replaced: None,
         }
     }
 
@@ -19483,6 +19506,24 @@ impl Engine {
                 new_rid
             }
         };
+        self.enter_band_story(is_header, rid, page, section_block, role);
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.selection_changed()
+    }
+
+    /// Phase 3 (#39) — switch the caret into the header / footer part `rid`
+    /// as page `page` shows it: stash the body selection, home the
+    /// selection at the part's first paragraph, announce.
+    fn enter_band_story(
+        &mut self,
+        is_header: bool,
+        rid: String,
+        page: u32,
+        section_block: u32,
+        role: engine::HeaderFooterRole,
+    ) {
         /* The BODY selection is what exit restores: switching from one
         story to another (band → band, note → band) keeps the original
         stash instead of overwriting it with a story-rooted path. */
@@ -19534,10 +19575,6 @@ impl Engine {
                 "Editing footer"
             },
         );
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
-        }
-        self.selection_changed()
     }
 
     /// `Command::ExitHeaderFooter` (Phase 3, #39).
@@ -24749,6 +24786,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
+            find_memo: RefCell::new(None),
             render_date: None,
             render_clock: None,
             document_name: None,
@@ -25649,6 +25687,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
+            find_memo: RefCell::new(None),
             render_date: None,
             render_clock: None,
             document_name: None,
@@ -25717,6 +25756,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
+            find_memo: RefCell::new(None),
             render_date: None,
             render_clock: None,
             document_name: None,
@@ -25776,6 +25816,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
+            find_memo: RefCell::new(None),
             render_date: None,
             render_clock: None,
             document_name: None,
@@ -25917,6 +25958,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
+            find_memo: RefCell::new(None),
             render_date: None,
             render_clock: None,
             document_name: None,
@@ -26593,6 +26635,7 @@ mod tests {
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
                 stashed_body_selection: None,
+                find_memo: RefCell::new(None),
                 render_date: None,
                 render_clock: None,
                 document_name: None,
@@ -30375,6 +30418,7 @@ mod tests {
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
             stashed_body_selection: None,
+            find_memo: RefCell::new(None),
             render_date: None,
             render_clock: None,
             document_name: None,
@@ -36046,6 +36090,9 @@ mod doc_open_tests;
 /// Issue #345 — the document-protection firewall (`Engine::protection_gate`).
 mod protection_gate;
 mod review_story;
+
+/// Issue #845 — find and replace.
+mod find_replace;
 
 /// Issues #462 / #65 — keyboard moves and page hit-tests past the lazy
 /// band expand it synchronously (`Engine::do_move_caret_reaching`,

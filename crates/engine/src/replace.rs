@@ -28,6 +28,34 @@ pub struct Replacement {
     pub text: String,
 }
 
+/// A document after a replacement, with what moved in it.
+#[derive(Clone, Debug)]
+pub struct Replaced {
+    pub doc: DocumentTree,
+    /// Every edit made, in order, with its paragraph's index in
+    /// [`FindResults::paragraphs`].
+    edits: Vec<(u32, TextEdit)>,
+}
+
+impl Replaced {
+    /// Where offset `at` of paragraph `paragraph` (before) is now: a place
+    /// inside replaced text is at the end of what replaced it.
+    pub fn moved(&self, paragraph: u32, at: u32) -> u32 {
+        self.edits
+            .iter()
+            .filter(|(p, _)| *p == paragraph)
+            .fold(at, |at, (_, e)| {
+                if at <= e.at {
+                    at
+                } else if at >= e.at + e.removed {
+                    at - e.removed + e.inserted
+                } else {
+                    e.at + e.inserted
+                }
+            })
+    }
+}
+
 /// The replacements inside one paragraph: `(start, end, text)`, ascending.
 type ParagraphEdits<'a> = Vec<(u32, u32, &'a str)>;
 
@@ -42,7 +70,7 @@ impl DocumentTree {
         results: &FindResults,
         edits: &[Replacement],
         review: Option<ReviewStamp<'_>>,
-    ) -> Self {
+    ) -> Replaced {
         let mut stories: BTreeMap<u32, BTreeMap<u32, ParagraphEdits>> = BTreeMap::new();
         for edit in edits {
             let Some(m) = results.matches.get(edit.index) else {
@@ -69,15 +97,18 @@ impl DocumentTree {
             (std::cmp::Reverse(depth), *s)
         });
         let mut doc = self.clone();
+        let mut made: Vec<(u32, TextEdit)> = Vec::new();
         for s in order {
             let (Some(story), Some(paragraphs)) =
                 (results.stories.get(s as usize), stories.get(&s))
             else {
                 continue;
             };
+            let mut indices: Vec<u32> = Vec::new();
             let mut targets: Vec<(BlockPath, &ParagraphEdits)> = Vec::new();
-            for (p, edits) in paragraphs {
-                if let Some(p) = results.paragraphs.get(*p as usize) {
+            for (k, edits) in paragraphs {
+                if let Some(p) = results.paragraphs.get(*k as usize) {
+                    indices.push(*k);
                     targets.push((p.path.clone(), edits));
                 }
             }
@@ -85,24 +116,27 @@ impl DocumentTree {
                 Some(doc.with_edited_paragraphs(&targets, review))
             } else {
                 doc.story_tree(story).and_then(|tree| {
-                    let blocks = tree.with_edited_paragraphs(&targets, review).blocks;
-                    doc.with_story_blocks(story, blocks.into_iter().collect())
+                    let (tree, moved) = tree.with_edited_paragraphs(&targets, review);
+                    let blocks = tree.blocks.into_iter().collect();
+                    Some((doc.with_story_blocks(story, blocks)?, moved))
                 })
             };
-            if let Some(next) = edited {
+            if let Some((next, moved)) = edited {
                 doc = next;
+                made.extend(moved.into_iter().map(|(k, e)| (indices[k], e)));
             }
         }
-        doc
+        Replaced { doc, edits: made }
     }
 
     /// Replace inside the paragraphs of this story's own tree (document
-    /// order), and move the comment anchors along.
+    /// order), and move the comment anchors along. Answers the edits made,
+    /// each with its target's index.
     fn with_edited_paragraphs(
         &self,
         targets: &[(BlockPath, &ParagraphEdits)],
         review: Option<ReviewStamp<'_>>,
-    ) -> Self {
+    ) -> (Self, Vec<(usize, TextEdit)>) {
         let paths: Vec<BlockPath> = targets.iter().map(|(p, _)| p.clone()).collect();
         let mut moved: Vec<(usize, TextEdit)> = Vec::new();
         let mut blocks = self.blocks.clone();
@@ -119,11 +153,11 @@ impl DocumentTree {
         });
         let mut out = self.with_blocks(blocks);
         if !out.comment_ranges.is_empty() {
-            for (k, edit) in moved {
-                out.remap_text_edit_record(&paths[k], edit);
+            for (k, edit) in &moved {
+                out.remap_text_edit_record(&paths[*k], *edit);
             }
         }
-        out
+        (out, moved)
     }
 }
 

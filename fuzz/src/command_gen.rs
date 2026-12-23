@@ -1971,6 +1971,12 @@ classify_variants! {
     GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
     GetDocumentOutline => false,
+    GetFindSeed => false,
+    Find { .. } => false,
+    GetFindHighlights { .. } => false,
+    GoToMatch { .. } => false,
+    ReplaceMatch { .. } => false,
+    ReplaceAllMatches { .. } => false,
 }
 
 thread_local! {
@@ -2771,7 +2777,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 116;
+        const EXPECTED_VARIANT_COUNT: usize = 122;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

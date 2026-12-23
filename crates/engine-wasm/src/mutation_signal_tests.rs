@@ -144,12 +144,40 @@ fn case(label: &'static str, doc: fn() -> DocumentTree, setup: Vec<Command>, cmd
     }
 }
 
+fn find_query(text: &str) -> bridge::FindQuery {
+    bridge::FindQuery {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
 /// Commands that change the document — one per mutation class the old
 /// worker allowlist tracked, plus every class it missed (#194).
 fn mutating_cases() -> Vec<Case> {
     let t = WirePath::top(0);
     vec![
         case("text: insert", text_doc, vec![], insert("x")),
+        case(
+            "text: replace the found word",
+            text_doc,
+            vec![Command::GoToMatch {
+                query: find_query("world"),
+                to: bridge::MatchTarget::Next,
+            }],
+            Command::ReplaceMatch {
+                query: find_query("world"),
+                replacement: "x".into(),
+            },
+        ),
+        case(
+            "text: replace every found word",
+            text_doc,
+            vec![],
+            Command::ReplaceAllMatches {
+                query: find_query("world"),
+                replacement: "x".into(),
+            },
+        ),
         case(
             "text: delete range",
             text_doc,
@@ -598,6 +626,55 @@ fn query_cases() -> Vec<Case> {
             Command::GetStyleGallery,
         ),
         case("outline", text_doc, vec![], Command::GetDocumentOutline),
+        /* Issue #845 — looking for text, and replacing none. */
+        case("find: seed", text_doc, vec![], Command::GetFindSeed),
+        case(
+            "find: list",
+            text_doc,
+            vec![],
+            Command::Find {
+                query: find_query("e"),
+                first_row: 0,
+                rows: 10,
+            },
+        ),
+        case(
+            "find: highlights",
+            text_doc,
+            vec![],
+            Command::GetFindHighlights {
+                query: find_query("e"),
+                first_page: 0,
+                last_page: 0,
+            },
+        ),
+        case(
+            "find: next",
+            text_doc,
+            vec![],
+            Command::GoToMatch {
+                query: find_query("e"),
+                to: bridge::MatchTarget::Next,
+            },
+        ),
+        case(
+            "replace: no match is selected",
+            text_doc,
+            vec![],
+            Command::ReplaceMatch {
+                query: find_query("e"),
+                replacement: "x".into(),
+            },
+        ),
+        case(
+            "replace all: nothing found",
+            text_doc,
+            vec![],
+            Command::ReplaceAllMatches {
+                query: find_query("no such text"),
+                replacement: "x".into(),
+            },
+        ),
         /* Issue #742 — selecting the review mode the engine is already in
         changes nothing a save would write. (A real flip is a mutation:
         see `mutating_cases` and `track_changes_flip_is_a_saved_change`.) */
