@@ -5716,9 +5716,10 @@ Phase 5 PR 2 — table layout
 /// far beyond any human-authored document (the deepest in the real-world
 /// corpus is four) yet keeps every box-tree walker downstream (paginator,
 /// renderer, PDF export, hit-testing) inside a bounded recursion; the
-/// reader keeps typed nesting up to `MAX_TABLE_NESTING_DEPTH` (64) and a
-/// command- or fuzz-built tree is not bounded at all.
+/// model holds typed nesting up to `engine::MAX_TABLE_NESTING` (64 cells,
+/// issue #378 — every door keeps it); `InsertTable` stops at this depth.
 const MAX_TABLE_LAYOUT_DEPTH: u32 = 32;
+const _: () = assert!(MAX_TABLE_LAYOUT_DEPTH <= engine::MAX_TABLE_NESTING);
 
 /// Issue #318 — ONE top-level table layout: the inputs every nested call
 /// shares, plus the memo that lays each inner table out once per width.
@@ -12181,6 +12182,16 @@ impl Engine {
     ) -> Result<(u8, RestoreReport), SnapshotError> {
         let decoded = engine::snapshot::decode::<EngineSnapshotV1>(bytes)?;
         let mut state = decoded.payload;
+        /* Issue #378 — the restore door of the nesting bound: a document
+        nested past it (current or any undo step) is refused before any
+        recursive walker sees it. The decode itself is bounded BEFORE it
+        recurses by `MAX_PAYLOAD_DEPTH` (issue #694: 72 table levels, sized
+        from the wasm stack the decoder measurably spends), so this check is
+        what holds the band in between (65..=72 levels; text boxes past
+        two). */
+        if let Some(excess) = state.doc_history.iter().find_map(|d| d.nesting_excess()) {
+            return Err(SnapshotError::NestingTooDeep(excess));
+        }
         state.apply_version_defaults(decoded.version);
         let report = self.restore_snapshot(state, package);
         Ok((decoded.version, report))
@@ -23219,6 +23230,12 @@ impl Engine {
         and the comment anchors) inside its paragraph, on char
         boundaries. */
         engine::check_text_offsets(self.undo.current())?;
+        /* Issue #378 — no door let a story nest tables / text boxes past
+        the model's bound (a missed door is a fuzz finding, not a stack
+        overflow in some later walker). */
+        if let Some(excess) = self.undo.current().nesting_excess() {
+            return Err(format!("the document breaks the nesting bound: {excess}"));
+        }
         Ok(())
     }
 
@@ -23226,9 +23243,11 @@ impl Engine {
     /// entry, not only the current document's: an Undo after a restore
     /// installs an entry only the restore repair touched. Each entry holds
     /// [`engine::check_text_offsets`], the font-size, point-field and
-    /// picture bounds. Kept apart from [`Self::check_invariants_for_fuzzing`]
-    /// (it walks the whole window): `snapshot_decode` asserts it right
-    /// after a restore. `Err` names the entry and the first violation.
+    /// picture bounds, and (issue #378, the restore door refuses a
+    /// snapshot any of whose entries breaks it) the model nesting bound.
+    /// Kept apart from [`Self::check_invariants_for_fuzzing`] (it walks the
+    /// whole window): `snapshot_decode` asserts it right after a restore.
+    /// `Err` names the entry and the first violation.
     pub fn check_history_for_fuzzing(&self) -> Result<(), String> {
         let (entries, _) = self.undo.history_window(usize::MAX);
         for (i, doc) in entries.iter().enumerate() {
@@ -23236,7 +23255,8 @@ impl Engine {
                 .err()
                 .or_else(|| engine::first_font_size_beyond_bound(doc))
                 .or_else(|| engine::first_point_field_beyond_bound(doc))
-                .or_else(|| engine::first_image_beyond_bound(doc));
+                .or_else(|| engine::first_image_beyond_bound(doc))
+                .or_else(|| doc.nesting_excess().map(|e| e.to_string()));
             if let Some(why) = why {
                 return Err(format!("undo entry {i}: {why}"));
             }
@@ -35775,6 +35795,11 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issue #378 — the doors of the model nesting bound: restore, paste, and a
+/// document at the bound through every whole-document walker.
+#[cfg(test)]
+mod nesting_door_tests;
 
 /// Issue #735 — `<w:tblHeader w:val="0"/>` / `<w:cantSplit w:val="0"/>`
 /// read as OFF and lay out as ordinary rows.
