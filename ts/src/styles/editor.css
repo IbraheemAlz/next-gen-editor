@@ -248,3 +248,20 @@
 .image-handles[data-locked='true'] .image-body-drag {
     cursor: not-allowed;
 }
+
+/* Issue #849 — the document is printed as a PDF (File > Print, Ctrl+P). The
+   browser's own menu can still print THIS PAGE, which would put toolbars and a
+   part of one page on paper: it prints where Print is instead. */
+@media print {
+    body > *:not(.nge-print-frame) {
+        display: none !important;
+    }
+
+    body::before {
+        content: "To print the document, choose File > Print in the editor (or press Ctrl+P).";
+        display: block;
+        margin: 2cm;
+        font: 14pt/1.5 system-ui, sans-serif;
+        color: #000000;
+    }
+}

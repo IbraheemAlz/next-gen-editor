@@ -19,6 +19,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    type ExportNote,
     type FontSubstitution,
     formatLayoutCaches,
     type LayoutCacheStats,
@@ -85,6 +86,16 @@ function saveNoteKinds(ns: readonly SaveNote[]): string {
         byKind.set(k, (byKind.get(k) ?? 0) + saveNoteCount([n]));
     }
     return [...byKind].map(([k, c]) => `${k} ×${c}`).join(', ');
+}
+
+/** Issue #190 — what the last PDF export left out, per kind. */
+function exportNoteKinds(ns: readonly ExportNote[]): string {
+    return ns
+        .map((n) => {
+            const formats = n.formats?.length ? ` [${n.formats.join(', ')}]` : '';
+            return `${n.kind} ×${n.count}${formats}`;
+        })
+        .join(', ');
 }
 
 /** Issue #315 — every way the last recovery degraded (`[]` = none). */
@@ -309,6 +320,20 @@ export const DevHud: Component<DevHudProps> = (props) => {
                         {state.lastSaveNotes().length > 0
                             ? `repaired (${saveNoteKinds(state.lastSaveNotes())})`
                             : 'clean'}
+                    </dd>
+
+                    {/* Issue #190 - the exporter's report for the last PDF
+                        (the same notes the export-notes banner and the
+                        telemetry DOC_EXPORT sample carry). */}
+                    <dt>Last export</dt>
+                    <dd
+                        class="nge-hud__export-notes"
+                        classList={{ 'nge-hud__warn': state.lastExportNotes().length > 0 }}
+                        title={exportNoteKinds(state.lastExportNotes())}
+                    >
+                        {state.lastExportNotes().length > 0
+                            ? exportNoteKinds(state.lastExportNotes())
+                            : 'complete'}
                     </dd>
 
                     {/* Issue #364 - the last engine error any command

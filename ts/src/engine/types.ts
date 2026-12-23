@@ -38,6 +38,7 @@ export type {
     EngineCapabilities,
     EngineStats,
     Event,
+    ExportNoteKind,
     FontMetrics,
     ErrorKind,
     ImageBlob,
