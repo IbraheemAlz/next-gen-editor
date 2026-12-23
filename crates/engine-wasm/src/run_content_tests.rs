@@ -426,6 +426,10 @@ fn without_auto_hyphenation_nothing_moves() {
 /// Recorded on this change via `--nocapture` (issue #326). Issue #329 —
 /// Word's font-derived line pitch moved both (from `0xf0e2a651dd4f7436` /
 /// `0xf73ce07da5151bbf`); the hyphenation and every line break are
-/// unchanged.
-const PINNED_HYPHENATION_ON: u64 = 0x5f0d16b8482d3d05;
-const PINNED_HYPHENATION_OFF: u64 = 0x0aa783da639ea241;
+/// unchanged. Issue #700 moved both again (from `0x5f0d16b8482d3d05` /
+/// `0x0aa783da639ea241`): the justified Arabic paragraph's `ولا` no longer
+/// takes an elongation between its lam and alef (the lam-alef ligature
+/// never stretches), so its share goes to the line's other words; every
+/// line break is unchanged.
+const PINNED_HYPHENATION_ON: u64 = 0xe69bdfee6c193a07;
+const PINNED_HYPHENATION_OFF: u64 = 0x639724a73d29dacb;

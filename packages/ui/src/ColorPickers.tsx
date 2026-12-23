@@ -81,7 +81,12 @@ const PickerPopover: Component<{
     };
 
     return (
-        <div class="nge-color__popover" role="dialog" ref={root}>
+        <div
+            class="nge-color__popover"
+            role="dialog"
+            aria-label={props.kind === 'text' ? 'Text colour' : 'Highlight colour'}
+            ref={root}
+        >
             <div class="nge-color__grid" role="grid">
                 <For each={props.swatches}>
                     {(sw) => (

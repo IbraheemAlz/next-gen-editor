@@ -21,6 +21,33 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`segment_by_script_class`) and shape each piece with
   `StyleSpan::face_for(complex)` — keep the two in step, and never read
   `span.px_size` / `span.bold` / `span.font_family` directly for a piece.
+- **A line's text has ONE shaping plan (issue #701).** `build_line`
+  (per BiDi run) and the width probe `measure_text` both shape through
+  `shape_stretch`: `plan_pieces` cuts the stretch at every script-class
+  change, style-span boundary and own-piece object (formatting units),
+  then consecutive text pieces with the same shaping inputs — script
+  class, resolved face, size — shape as ONE buffer (`shape_group`) and are
+  split back into one `VisualRun` per piece by cluster. Colour,
+  decorations, highlight, faux synthesis and baseline shift are paint:
+  a seam between them never changes a glyph (`كتاب` with a red teh keeps
+  its joined forms, `لا` still ligates — the ligature takes the colour of
+  its cluster's first character). A cluster straddling a seam belongs to
+  the piece its first byte is in; a seam INSIDE a grapheme (a haraka
+  painted apart from its letter) shapes at character cluster level so the
+  mark keeps its own run, colour and attachment. Where the face or size
+  really changes, each buffer gets the rest of the stretch as
+  pre- / post-context (`text_pipeline::ShapeContext`) so Arabic letters
+  keep their joining forms (a face's `calt` cannot see across). Never
+  shape a piece with a bare `shape_text` call in layout again.
+- **Kashida sites are cluster JUNCTIONS (issue #700).**
+  `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
+  cluster value), reads each cluster's joining off ALL its characters
+  (first non-mark letter receives, last one gives), treats mark-only
+  clusters as riding with the letter before them, and never stretches a
+  LAM-group letter into an ALEF-group one (`kashida_point`, the lam-alef
+  ligature even when a face draws it as two glyphs). The Tatweel gap sits
+  on the later letter's side facing the earlier one, so a mark is never
+  separated from its base.
 - **A run's formatting has ONE fold (issue #558).** `docDefaults <w:rPr>
   → pStyle chain <w:rPr>` (`StyleContext::run_base`) `→ the default
   character style (only when the run names no character style) → the
@@ -55,6 +82,25 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   and nowhere else: body, bands, note bands, columns, floats, page
   decor, paint, PDF and hit-testing read `PageBox::margins`. Never swap
   on a call site; flag off is geometry-identical.
+- **A section's columns have ONE resolution (issue #460).**
+  `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
+  `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with
+  `w:equalWidth="0"` the `<w:col w:w w:space>` list `cols`, fitted
+  proportionally to the text area; `separator` = `w:sep`) and the
+  section's `<w:bidi/>` (`Section::bidi`: logical column 0 is the
+  RIGHTMOST) into bands; `ColumnLayout::column(i)` is THE "column i x +
+  width", text-area relative (so mirrored margins move the columns with
+  the text area). The paginator resolves it (`set_section_columns`) and
+  stamps the page's `PageDecor::columns` regions at flush; every later
+  reader goes through `PageBox::column_band_of(block)` — floats'
+  `relativeFrom="column"`, the engine-wasm click bands, the `w:sep` rule
+  (`ColumnRegion::separator_rules`, scene + PDF). Never re-derive
+  `(width - gutters) / n`. A paragraph fragment entering a column of
+  another width is re-laid at that width (`layout::ColumnReflow` →
+  engine-wasm `BodyColumnReflow`, `layout_paragraph_fragment`; verified:
+  the fresh box must cover exactly the fragment's bytes, else it keeps
+  its lines); equal columns never re-lay. An uneven continuous section
+  balances by AREA (`balance_uneven_columns`).
 
 ## Font substitution and line pitch (issue #329)
 
@@ -93,8 +139,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (the script's explicit priority, then the id-sorted covering faces, then
   the fallback chain) is the only place that order lives: `resolve_detailed`
   takes the FAMILY of its first face whose family has a regular face (issue
-  #707, below), `resolve_covering(ch)` (the list-marker / `<w:sym>` glyph fallback) the
-  first one whose cmap has the glyph, walked for `script_of(ch)` — a bullet
+  #707, below), `resolve_covering(ch)` (the list-marker / `<w:sym>` glyph
+  fallback) the first one whose cmap has the glyph, walked for `script_of(ch)` — a bullet
   or a digit is `Script::Common`, so the **`common`** default
   (`defaults_by_script.common`, declared explicitly since #490, also in
   `harness_fonts::DEFAULTS_BY_SCRIPT` and in `corpus-native`'s
@@ -115,9 +161,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `LiberationSans-Bold.ttf` serves bold Liberation text under any id. Never
   take a face of another family for being bold or italic (that changed the
   text's family and shaped `.notdef` for a script it lacked); an exact id
-  never loses a style its own face has. The line-fit probe
-  (`layout::measure_text`) resolves with the span's weight / slant too — a
-  real bold face has its own advances.
+  never loses a style its own face has. Issue #709 — an exact id or a
+  name matches only a face covering the piece's script (its probe), like
+  a substitution row: Arabic text in a run named "Liberation Sans" takes
+  the Arabic default family. The line-fit probe (`layout::measure_text`)
+  shares `shape_stretch` with `build_line` (#701), so it resolves with the
+  span's weight / slant too — a real bold face has its own advances.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's

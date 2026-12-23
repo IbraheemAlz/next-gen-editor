@@ -18,7 +18,7 @@
     padding: var(--nge-space-3) var(--nge-space-4);
     background: var(--nge-color-bg);
     border: 1px solid var(--nge-color-warning);
-    border-left-width: 4px;
+    border-inline-start-width: 4px;
     border-radius: var(--nge-radius-md);
     box-shadow: var(--nge-shadow-lg);
     color: var(--nge-color-text);
@@ -33,7 +33,7 @@
     width: 20px;
     height: 20px;
     border-radius: 999px;
-    background: var(--nge-color-warning);
+    background: var(--nge-color-warning-solid);
     color: var(--nge-color-bg);
     font: 700 var(--nge-font-size-md)/1 var(--nge-font-ui);
 }

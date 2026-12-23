@@ -1054,6 +1054,40 @@ fn push_cell_paragraph(
     Ok(())
 }
 
+/// `blocks` (a slice of a part whose root binds `ns`) as the body of a
+/// standalone `<w:document>` declaring the same bindings — what a nested
+/// parse through `parse_document_xml` reads (a cell paragraph,
+/// [`parse_cell_paragraph`]; the recorded `<w:pPr>` of a `<w:pPrChange>`,
+/// issue #382).
+pub(crate) fn reroot_in_body(blocks: &[u8], ns: &NamespaceScope) -> Vec<u8> {
+    let mut wrapped: Vec<u8> = Vec::with_capacity(blocks.len() + 256);
+    wrapped.extend_from_slice(b"<w:document");
+    if ns.uri("w").is_none() {
+        wrapped.extend_from_slice(b" xmlns:w=\"");
+        wrapped.extend_from_slice(crate::schema::NS_W.as_bytes());
+        wrapped.push(b'"');
+    }
+    for (prefix, uri) in ns.declarations() {
+        wrapped.extend_from_slice(b" xmlns:");
+        wrapped.extend_from_slice(prefix.as_bytes());
+        wrapped.extend_from_slice(b"=\"");
+        wrapped.extend_from_slice(uri.as_bytes());
+        wrapped.push(b'"');
+    }
+    /* Issue #351 — the nested parse honours the same `mc:Ignorable`. */
+    if let Some((name, value)) = ns.ignorable_attr() {
+        wrapped.push(b' ');
+        wrapped.extend_from_slice(name.as_bytes());
+        wrapped.extend_from_slice(b"=\"");
+        wrapped.extend_from_slice(value.as_bytes());
+        wrapped.push(b'"');
+    }
+    wrapped.extend_from_slice(b"><w:body>");
+    wrapped.extend_from_slice(blocks);
+    wrapped.extend_from_slice(b"</w:body></w:document>");
+    wrapped
+}
+
 /// Cell paragraph parser (issue #101). A cell `<w:p>` is parsed by the
 /// SAME run-aware loop as a body paragraph (`parts::document`), so it
 /// yields identical `StyleRun` spans (`<w:rPr>` via `schema::ct_rpr`,
@@ -1096,32 +1130,7 @@ fn parse_cell_paragraph(
         at,
         at_byte,
     } = place;
-    let mut wrapped: Vec<u8> = Vec::with_capacity(xml.len() + 256);
-    wrapped.extend_from_slice(b"<w:document");
-    if ns.uri("w").is_none() {
-        wrapped.extend_from_slice(b" xmlns:w=\"");
-        wrapped.extend_from_slice(crate::schema::NS_W.as_bytes());
-        wrapped.push(b'"');
-    }
-    for (prefix, uri) in ns.declarations() {
-        wrapped.extend_from_slice(b" xmlns:");
-        wrapped.extend_from_slice(prefix.as_bytes());
-        wrapped.extend_from_slice(b"=\"");
-        wrapped.extend_from_slice(uri.as_bytes());
-        wrapped.push(b'"');
-    }
-    /* Issue #351 — the nested parse honours the same `mc:Ignorable`. */
-    if let Some((name, value)) = ns.ignorable_attr() {
-        wrapped.push(b' ');
-        wrapped.extend_from_slice(name.as_bytes());
-        wrapped.extend_from_slice(b"=\"");
-        wrapped.extend_from_slice(value.as_bytes());
-        wrapped.push(b'"');
-    }
-    wrapped.extend_from_slice(b"><w:body>");
-    wrapped.extend_from_slice(xml);
-    wrapped.extend_from_slice(b"</w:body></w:document>");
-
+    let wrapped = reroot_in_body(xml, ns);
     let mut warnings = Vec::new();
     let parsed = crate::parts::document::parse_document_xml_with_events(
         &wrapped,
@@ -1253,6 +1262,47 @@ fn handle_property_empty(
             handle_property_inner(name, e, grid, props, cur_row, cur_cell, parent);
         }
     }
+}
+
+/// Issue #668 — what ONE `<w:tblPr>` / `<w:trPr>` / `<w:tcPr>` child
+/// (`parent`) says to the model: `xml` (a single empty element) read by
+/// the walk's own handler into default table / row / cell properties.
+/// `None` for anything else. The writer's source-twin adoption compares a
+/// twin's reading with the regenerated child's.
+pub(crate) fn fold_property_child(
+    parent: &[u8],
+    xml: &[u8],
+) -> Option<(
+    TableProperties,
+    engine::RowProperties,
+    engine::CellProperties,
+)> {
+    let mut reader = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    let mut props = TableProperties::default();
+    let mut row = Some(TableRow::default());
+    let mut cell = Some(TableCell::default());
+    match reader.read_event_into(&mut buf).ok()? {
+        Event::Empty(e) => handle_property_inner(
+            e.name().as_ref(),
+            &e,
+            &mut Vec::new(),
+            &mut props,
+            &mut row,
+            &mut cell,
+            parent,
+        ),
+        _ => return None,
+    }
+    buf.clear();
+    if !matches!(reader.read_event_into(&mut buf).ok()?, Event::Eof) {
+        return None;
+    }
+    Some((
+        props,
+        row.map(|r| r.props).unwrap_or_default(),
+        cell.map(|c| c.props).unwrap_or_default(),
+    ))
 }
 
 /// Shared between Start + Empty event handlers — every per-cell /

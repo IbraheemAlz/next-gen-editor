@@ -386,8 +386,8 @@ fn a_recovery_replays_the_format_onto_the_marks() {
 }
 
 /// Review mode resolves the same targets: the marks take the size (the
-/// lines shrink) and the text records its format change. (The mark's own
-/// `<w:rPrChange>` is issue #372.)
+/// lines shrink), the text records its format change and, issue #372,
+/// every mark records its own (the mark `<w:rPrChange>`).
 #[test]
 fn tracked_formatting_reaches_the_same_marks() {
     let mut e = tests::test_engine_with_doc(three());
@@ -405,7 +405,13 @@ fn tracked_formatting_reaches_the_same_marks() {
             "paragraph {i}: {:?}",
             p.revisions
         );
-        assert!(p.mark_revisions.is_empty(), "no mark revision is invented");
+        /* Issue #372 — and every covered mark records its own change. */
+        let kinds: Vec<engine::RevisionKind> = p.mark_revisions.iter().map(|r| r.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![engine::RevisionKind::FormatChange],
+            "paragraph {i}"
+        );
     }
 }
 
