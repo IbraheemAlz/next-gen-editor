@@ -1588,3 +1588,8 @@ pub use columns::*;
 #[path = "test_fixtures_list_style.rs"]
 mod list_style;
 pub use list_style::*;
+
+/* Issue #730 — Word's symbol-font bullets, a Symbol run and a `<w:sym>`. */
+#[path = "test_fixtures_symbol_fonts.rs"]
+mod symbol_fonts;
+pub use symbol_fonts::*;
