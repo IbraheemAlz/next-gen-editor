@@ -38,6 +38,8 @@ use crate::{
     Block, DocumentTree, Field, FieldSpan, Hyperlink, Indent, LogicalPos, ParaProperties,
     Paragraph, PathStep, Spacing, TabKind, TabLeader, TabStop, TocSwitches, TypedField,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// One TOC region in the body: blocks `first..=last` hold the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +119,48 @@ fn heading_style_level(id_or_name: &str) -> Option<u8> {
         .to_ascii_lowercase();
     let n = s.strip_prefix("heading")?.parse::<u8>().ok()?;
     (1..=9).contains(&n).then_some(n)
+}
+
+/// The 1-based outline level of `p`'s own `<w:outlineLvl>`; `None` when it
+/// has none or names body text (9).
+fn direct_heading_level(p: &Paragraph) -> Option<u8> {
+    p.direct_overrides
+        .outline_level
+        .filter(|l| *l < 9)
+        .map(|l| l + 1)
+}
+
+/// Issue #628 — [`DocumentTree::outline_heading_level`] for a walk over
+/// every paragraph of `doc` (the accessibility mirror runs one per
+/// keystroke): the style half — a cascade resolution — is computed once
+/// per style id.
+pub struct HeadingLevels<'d> {
+    doc: &'d DocumentTree,
+    /// By style id; `""` stands for "no style".
+    by_style: RefCell<HashMap<String, Option<u8>>>,
+}
+
+impl<'d> HeadingLevels<'d> {
+    pub fn of(doc: &'d DocumentTree) -> Self {
+        Self {
+            doc,
+            by_style: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// The 1-based heading level of `p`, or `None` for body text.
+    pub fn level(&self, p: &Paragraph) -> Option<u8> {
+        if let Some(direct) = direct_heading_level(p) {
+            return Some(direct);
+        }
+        let key = p.style_id.as_deref().unwrap_or_default();
+        if let Some(level) = self.by_style.borrow().get(key) {
+            return *level;
+        }
+        let level = self.doc.style_heading_level(p.style_id.as_deref());
+        self.by_style.borrow_mut().insert(key.to_owned(), level);
+        level
+    }
 }
 
 /// Fold a heading paragraph's text into entry text (tabs, breaks and
@@ -224,18 +268,8 @@ impl DocumentTree {
                 return Some(*lvl);
             }
         }
-        let style_level = self
-            .resolve_style_cascade(style_id)
-            .outline_level
-            .filter(|l| *l < 9)
-            .map(|l| l + 1)
-            .or_else(|| style_id.and_then(heading_style_level))
-            .or_else(|| style_name.and_then(heading_style_level));
-        let direct_level = p
-            .direct_overrides
-            .outline_level
-            .filter(|l| *l < 9)
-            .map(|l| l + 1);
+        let style_level = self.style_heading_level(style_id);
+        let direct_level = direct_heading_level(p);
         let level = if switches.use_outline_levels {
             direct_level.or(style_level)
         } else if switches.outline_levels.is_some() {
@@ -247,19 +281,28 @@ impl DocumentTree {
         (lo..=hi).contains(&level).then_some(level)
     }
 
+    /// The 1-based outline level the paragraph style `style_id` gives: the
+    /// style cascade's `<w:outlineLvl>`, else the built-in `heading N`
+    /// name, by id or by `<w:name>` (Word writes the English built-in name
+    /// whatever its UI language, so a localized heading — id `berschrift1`,
+    /// `Titre1`, `1` — is found by name). `None` for body text.
+    pub fn style_heading_level(&self, style_id: Option<&str>) -> Option<u8> {
+        self.resolve_style_cascade(style_id)
+            .outline_level
+            .filter(|l| *l < 9)
+            .map(|l| l + 1)
+            .or_else(|| style_id.and_then(heading_style_level))
+            .or_else(|| heading_style_level(&self.styles.get(style_id?)?.name))
+    }
+
     /// Issue #360 — the 1-based outline level of `p` as a document
-    /// heading, for the PDF outline and tagging (`H1`–`H6`): the direct
-    /// `<w:outlineLvl>`, else the style cascade's, else the built-in
-    /// `Heading N` style id / name — every source a `TOC \o "1-9" \u`
-    /// collects. `None` for body text (outline level 9 / unset).
+    /// heading, for the PDF outline and tagging (`H1`–`H6`), the HTML
+    /// export and the accessibility mirror: the direct `<w:outlineLvl>`,
+    /// else [`Self::style_heading_level`] — every source a
+    /// `TOC \o "1-9" \u` collects. `None` for body text (outline level 9 /
+    /// unset). A walk over the whole document takes [`HeadingLevels`].
     pub fn outline_heading_level(&self, p: &Paragraph) -> Option<u8> {
-        let all_levels = TocSwitches {
-            outline_levels: Some((1, 9)),
-            use_outline_levels: true,
-            custom_styles: Vec::new(),
-            ..TocSwitches::default()
-        };
-        self.toc_level_of(p, &all_levels)
+        direct_heading_level(p).or_else(|| self.style_heading_level(p.style_id.as_deref()))
     }
 
     /// Headings a TOC with `switches` collects, in document order.
@@ -870,6 +913,57 @@ mod tests {
         let mut normal = body("E");
         normal.style_id = Some("Normal".into());
         assert_eq!(d.outline_heading_level(&normal), None);
+    }
+
+    /// Issue #628 — a localized heading: Word writes the id in the UI
+    /// language and the built-in name in English, with or without an
+    /// outline level; a style based on a heading inherits its level, and
+    /// one that says "body text" (9) is none. The memoized walk
+    /// ([`HeadingLevels`]) answers the same as the per-paragraph call.
+    #[test]
+    fn a_localized_heading_is_found_by_its_built_in_name() {
+        let mut d = DocumentTree::from_text("");
+        let mut style = |id: &str, name: &str, based_on: Option<&str>, lvl: Option<u8>| {
+            d.styles.insert(
+                id.into(),
+                ParagraphStyle {
+                    id: id.into(),
+                    name: name.into(),
+                    based_on: based_on.map(Into::into),
+                    para: ParaProperties {
+                        outline_level: lvl,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+        };
+        style("berschrift2", "heading 2", None, None);
+        style("1", "heading 1", None, Some(0));
+        style("Kapitel", "Kapitel", Some("1"), None);
+        style("Hinweis", "Hinweis", Some("1"), Some(9));
+        let styled = |id: Option<&str>, direct: Option<u8>| {
+            let mut p = body("x");
+            p.style_id = id.map(Into::into);
+            p.direct_overrides.outline_level = direct;
+            p
+        };
+        let levels = HeadingLevels::of(&d);
+        for (id, direct, want) in [
+            (Some("berschrift2"), None, Some(2)),
+            (Some("1"), None, Some(1)),
+            (Some("Kapitel"), None, Some(1)),
+            (Some("Hinweis"), None, None),
+            (Some("Kapitel"), Some(4), Some(5)),
+            (None, None, None),
+            (None, Some(2), Some(3)),
+            (Some("Undefined"), None, None),
+        ] {
+            let p = styled(id, direct);
+            assert_eq!(d.outline_heading_level(&p), want, "{id:?} {direct:?}");
+            assert_eq!(levels.level(&p), want, "memo: {id:?} {direct:?}");
+            assert_eq!(levels.level(&p), want, "memo hit: {id:?} {direct:?}");
+        }
     }
 
     #[test]

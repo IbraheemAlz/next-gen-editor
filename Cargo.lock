@@ -414,6 +414,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_bytes",
+ "serde_json",
  "text-pipeline",
  "unicode-segmentation",
  "wasm-bindgen",
