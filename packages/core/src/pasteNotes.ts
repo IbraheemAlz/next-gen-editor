@@ -1,0 +1,74 @@
+/**
+ * Issue #616 — turn a paste's left-behind pictures (kept by
+ * `createEditorState().lastPasteNotes()`) into user-facing text.
+ *
+ * A rich paste can carry pictures that cannot come across: one over the
+ * clipboard's 16 MiB budget or in a format the paste does not take (copied
+ * by key only), one whose `<img src>` is only a web address or a file the
+ * page cannot read (issue #614: Word's `file:///…/clip_image001.png`, an
+ * e-mail's `cid:`; the editor does not download web pictures), and — the
+ * shell's own door, issue #613 — a clipboard picture that is too large or
+ * not a picture the editor can insert. The text arrives either way; before
+ * #616 the pictures vanished without a word. Honest UX: say what was left
+ * behind and why.
+ *
+ * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
+ * renders the notice, a host with its own chrome can word it differently.
+ */
+import type { RecoveryNotice } from './recovery';
+import type { PictureNotPasted, PictureSkipReason } from './types';
+
+/** The clipboard's picture budget (`engine::media::MAX_CLIPBOARD_MEDIA_BYTES`,
+ *  pinned to it by the engine test `clipboard_budget_matches_the_shell`). */
+export const MAX_CLIPBOARD_MEDIA_BYTES = 16 * 1024 * 1024;
+
+/** How many pictures the report stands for (all reasons). */
+export function pictureNotPastedCount(notes: readonly PictureNotPasted[]): number {
+    let total = 0;
+    for (const n of notes) total += n.count;
+    return total;
+}
+
+function plural(n: number, one: string, many: string): string {
+    return n === 1 ? one : many;
+}
+
+/** Why, per reason. A `Record`, so a new bridge reason fails `tsc` until
+ *  it is worded here. */
+const WHY: Record<PictureSkipReason, (n: number) => string> = {
+    TOO_LARGE: (n) => `${plural(n, 'is', 'are')} larger than 16 MiB, too large to paste.`,
+    UNSUPPORTED_FORMAT: (n) =>
+        `${plural(n, 'is', 'are')} in a format the editor cannot paste ` +
+        '(only PNG, JPEG, GIF and WebP pictures can be pasted).',
+    WEB_ADDRESS: (n) =>
+        `${plural(n, 'was', 'were')} only linked to a web address; ` +
+        'the editor does not download pictures from the web.',
+    LINKED_FILE: (n) =>
+        `${plural(n, 'was', 'were')} only linked to a file the editor cannot open ` +
+        '(the copy carried no picture data).',
+    NO_DATA: () => 'carried no picture data.',
+};
+
+/** One line for one reason: how many pictures, and why they are missing. */
+export function describePictureNotPasted(n: PictureNotPasted): string {
+    return `${n.count} ${plural(n.count, 'picture', 'pictures')} ${WHY[n.reason](n.count)}`;
+}
+
+/**
+ * The notice a paste report warrants; `[]` for a paste that brought every
+ * picture (and for an empty report). One line per reason, in the order the
+ * engine sent.
+ */
+export function pasteNotices(notes: readonly PictureNotPasted[]): RecoveryNotice[] {
+    const total = pictureNotPastedCount(notes);
+    if (total === 0) return [];
+    return [
+        {
+            kind: 'paste-notes',
+            title: `${total} ${plural(total, 'picture was', 'pictures were')} not pasted`,
+            detail: 'What was left behind, and why:',
+            lines: notes.filter((n) => n.count > 0).map(describePictureNotPasted),
+            action: 'Save a missing picture to your computer, then add it with Insert \u2192 Image.',
+        },
+    ];
+}

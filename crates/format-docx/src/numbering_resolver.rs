@@ -27,7 +27,7 @@
 //! hasn't been seen yet (and has no `start`) format as `0` defensively.
 
 use crate::parts::numbering::{NumFmt, NumberingDefinitions};
-use engine::{Block, ListItem, Paragraph};
+use engine::{Block, InlineKind, ListItem, Paragraph};
 use std::collections::HashMap;
 
 /// Render every list paragraph's marker, writing it into
@@ -41,9 +41,19 @@ use std::collections::HashMap;
 /// (`engine::rendered_paragraphs_mut`, the walk the editor's own
 /// `ToggleList` uses); this used to skip every `Block::Table`, so a
 /// bulleted cell paragraph of an opened `.docx` painted no marker.
+///
+/// Issue #758 — so did a list in a text box. A box is a story of its own,
+/// numbered on its own, exactly as the editor numbers it when it is edited.
 pub fn resolve_markers_blocks(blocks: &mut [Block], defs: &NumberingDefinitions) {
     let mut paragraphs = engine::rendered_paragraphs_mut(blocks.iter_mut());
     resolve_markers_inner(&mut paragraphs, defs);
+    for para in paragraphs {
+        for object in &mut para.inline_objects {
+            if let InlineKind::TextBox { story, .. } = &mut object.kind {
+                resolve_markers_blocks(&mut story.body, defs);
+            }
+        }
+    }
 }
 
 /// Direct entry point for tests / callers that already have a

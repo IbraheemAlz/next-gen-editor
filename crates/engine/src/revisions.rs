@@ -56,7 +56,10 @@ impl DocumentTree {
     ///    moved-away mark, or a rejected inserted / moved-in one, merges
     ///    the paragraph with the next one; otherwise the mark just loses
     ///    its revision. A mark in front of a table or at the end of its
-    ///    container cannot merge and only loses its revision; a mark
+    ///    container cannot merge and only loses its revision (issue #755:
+    ///    an accepted deleted mark of a paragraph left EMPTY in front of a
+    ///    table removes the paragraph, as the untracked deletion does —
+    ///    [`Self::remove_emptied_before_table`]); a mark
     ///    carrying a section break merges by Word's rule (issue #367 —
     ///    [`Self::merge_paragraph_with_next`]: the text joins the
     ///    following section). A mark carrying several changes (issue #303)
@@ -313,7 +316,10 @@ impl DocumentTree {
             .iter()
             .zip(&decided)
             .any(|(r, &d)| d && r.kind.removes_text(accept));
-        if !(removes && self.merge_paragraph_with_next(container, i)) {
+        let gone = removes
+            && (self.merge_paragraph_with_next(container, i)
+                || (accept && self.remove_emptied_before_table(container, i)));
+        if !gone {
             let mut top = self.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut top, &path, |p| {
                 if !accept {
@@ -470,6 +476,35 @@ impl DocumentTree {
             }
         });
         false
+    }
+
+    /// Issue #755 — an ACCEPTED deleted mark of paragraph `i` of
+    /// `container` that cannot merge because a table follows it: when its
+    /// paragraph is left empty ([`vanishes_whole`]) and its mark ends no
+    /// section, the paragraph goes — the untracked deletion of a range
+    /// from a paragraph's start into a table removes it (#615,
+    /// `range_delete.rs`), and the accepted tracked one must leave the
+    /// same document. `false` — nothing done — otherwise (the mark just
+    /// loses its revision).
+    fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
+        let Some(blocks) = container_blocks(self, container) else {
+            return false;
+        };
+        let (Some(Block::Paragraph(head)), Some(Block::Table(_))) =
+            (blocks.get(i as usize), blocks.get(i as usize + 1))
+        else {
+            return false;
+        };
+        if !vanishes_whole(head) || head.section_end.is_some() {
+            return false;
+        }
+        let mut top = self.blocks.clone();
+        if delete_block_at_path(&mut top, &child(container, i)).is_none() {
+            return false;
+        }
+        self.blocks = top;
+        self.remap_block_splice(container, i, 1, 0);
+        true
     }
 
     /// Remove the MARK of paragraph `i` of `container`: merge it with the

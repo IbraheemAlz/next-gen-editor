@@ -42,10 +42,16 @@
 //! total width to each side. A line of a compound border, `t` wide, sits
 //! `d` off the edge and runs `d + t/2` past each end (`d` negative when
 //! the line is inside), so the lines of a box close at its corners like
-//! concentric rectangles. The `single` path is exactly the pre-#487
-//! stroke (one piece, `width = max(w, min_line)`, edge end to edge end;
-//! its corners stay notched, and closing them moves goldens: #647), which
-//! keeps every solid border, and every golden, unchanged.
+//! concentric rectangles. A `single` line is the one-band case of the same
+//! rule (issue #647: `d = 0`, so it runs `t/2` past each end and closes the
+//! corner square it used to leave notched).
+//!
+//! Widths follow the layout scale (issue #647): the screen painter's units
+//! are the page's own ([`BorderUnits::screen`] of `PageBox::scale`), so a
+//! border keeps its proportion to the text at every zoom and device pixel
+//! ratio. The room a border takes in the LAYOUT is [`border_thickness`] in
+//! [`BorderUnits::layout`], which has no minimum line, so page breaks are
+//! the same on screen and in the PDF.
 //!
 //! A table paints all four edges of every cell, so an interior line is
 //! stroked by both of its cells: [`table_cell_sides`] gives such a line
@@ -118,13 +124,25 @@ pub struct BorderUnits {
 }
 
 impl BorderUnits {
-    /// The display list (`render::scene`): 1 pt = 1.333 px, at least one
-    /// device pixel per line — the pre-#487 stroke's units (fixed: they
-    /// ignore the zoom and the device scale, issue #647).
-    pub const SCREEN: BorderUnits = BorderUnits {
-        per_pt: 1.333,
-        min_line: 1.0,
-    };
+    /// The display list (`render::scene`) of a page laid out at `scale`
+    /// device pixels per point (`PageBox::scale`: 4/3 × the device pixel
+    /// ratio × the zoom in the editor), at least one device pixel per
+    /// line.
+    pub fn screen(scale: f32) -> BorderUnits {
+        BorderUnits {
+            per_pt: f64::from(scale),
+            min_line: 1.0,
+        }
+    }
+    /// The layout at `scale`: widths exactly proportional to the scale (no
+    /// minimum line), so the room a border takes never depends on the
+    /// zoom.
+    pub fn layout(scale: f32) -> BorderUnits {
+        BorderUnits {
+            per_pt: f64::from(scale),
+            min_line: 0.0,
+        }
+    }
     /// PDF user space: 1 unit = 1 pt, at least 1/4 pt per line (still
     /// visible when a viewer renders at low zoom).
     pub const PDF: BorderUnits = BorderUnits {
@@ -242,6 +260,23 @@ impl EdgeFrame {
     }
 }
 
+/// How thick `stroke` paints across its edge in `units`: every line and gap
+/// of a compound style, both waves of a `doubleWave`; `0.0` for a `none`
+/// stroke. [`border_pieces`] centres exactly this extent on the edge.
+pub fn border_thickness(stroke: &BorderStroke, units: BorderUnits) -> f64 {
+    let base = f64::from(stroke.size_eighth_pt) / 8.0 * units.per_pt;
+    let weight = base.max(units.min_line);
+    match pattern(stroke.style.line()) {
+        None => 0.0,
+        Some(Pattern::Bands(bands)) => bands.iter().map(|m| (m * base).max(units.min_line)).sum(),
+        Some(Pattern::Dashes(_)) => weight,
+        /* `2 · amplitude + weight` per wave, a gap of `weight` between. */
+        Some(Pattern::Wave { lines }) => {
+            (3.0 * f64::from(lines) + f64::from(lines.saturating_sub(1))) * weight
+        }
+    }
+}
+
 /// Lower one border edge into pieces. The edge runs from `(x0, y0)` to
 /// `(x1, y1)` along `side` (a `Top` / `Bottom` edge is horizontal and
 /// reads `y0`; a `Left` / `Right` edge is vertical and reads `x0`). A
@@ -263,8 +298,8 @@ pub fn border_pieces(
     let horizontal = side.horizontal();
     let base = f64::from(stroke.size_eighth_pt) / 8.0 * units.per_pt;
     let weight = base.max(units.min_line);
-    /* The pre-#487 solid stroke, op for op: one centred piece from the
-    edge's start to its end. */
+    /* What an untileable dashed / wavy edge degrades to: one centred
+    piece from the edge's start to its end. */
     let solid = BorderPiece {
         x0,
         y0,
@@ -290,7 +325,6 @@ pub fn border_pieces(
         y0.is_finite() && y1.is_finite() && x0.is_finite()
     };
     match pattern {
-        Pattern::Bands([_]) => emit(solid),
         Pattern::Bands(bands) => {
             if !finite {
                 return;
@@ -399,16 +433,13 @@ mod tests {
         (a - b).abs() < 1e-4
     }
 
+    /// Issue #647 — the width follows the layout scale (twice the zoom,
+    /// twice the device pixels), never thinner than one device pixel; the
+    /// line runs half its width past each corner.
     #[test]
-    fn single_is_the_pre_487_stroke_bit_for_bit() {
+    fn a_single_line_scales_with_the_layout_and_closes_its_corners() {
         for sz in [2_u16, 4, 6, 8, 12, 24, 48] {
-            for (units, old) in [
-                (
-                    BorderUnits::SCREEN,
-                    ((sz as f64) / 8.0 * 1.333).max(1.0) as f32,
-                ),
-                (BorderUnits::PDF, ((sz as f32) / 8.0).max(0.25)),
-            ] {
+            for scale in [1.0_f32, 4.0 / 3.0, 8.0 / 3.0] {
                 let mut out = Vec::new();
                 border_pieces(
                     &stroke("single", sz),
@@ -417,26 +448,95 @@ mod tests {
                     20.25,
                     10.5,
                     300.75,
-                    units,
+                    BorderUnits::screen(scale),
                     &mut |p| out.push(p),
                 );
-                assert_eq!(
-                    out,
-                    vec![BorderPiece {
-                        x0: 10.5,
-                        y0: 20.25,
-                        x1: 10.5,
-                        y1: 300.75,
-                        width: old,
-                        horizontal: false,
-                    }],
-                    "sz {sz}"
-                );
-                /* The display list's old rect: half = weight * 0.5. */
-                let half = old * 0.5;
-                assert_eq!(out[0].rect(), (10.5 - half, 20.25, 10.5 + half, 300.75));
+                assert_eq!(out.len(), 1, "sz {sz}");
+                let w = (f32::from(sz) / 8.0 * scale).max(1.0);
+                let half = w * 0.5;
+                assert!(close(out[0].width, w), "sz {sz} at {scale}: {out:?}");
+                let (l, t, r, b) = out[0].rect();
+                assert!(close(l, 10.5 - half) && close(r, 10.5 + half));
+                assert!(close(t, 20.25 - half) && close(b, 300.75 + half));
             }
         }
+    }
+
+    /// Issue #647 — the four edges of a solid box cover its corner squares:
+    /// the outer corner of the top line is the outer corner of the left one.
+    #[test]
+    fn a_solid_box_has_square_corners() {
+        let s = stroke("single", 24);
+        let mut rects = Vec::new();
+        for (side, x0, y0, x1, y1) in [
+            (BorderSide::Top, 10.0, 10.0, 90.0, 10.0),
+            (BorderSide::Left, 10.0, 10.0, 10.0, 60.0),
+            (BorderSide::Right, 90.0, 10.0, 90.0, 60.0),
+            (BorderSide::Bottom, 10.0, 60.0, 90.0, 60.0),
+        ] {
+            border_pieces(&s, side, x0, y0, x1, y1, BorderUnits::PDF, &mut |p| {
+                rects.push(p.rect());
+            });
+        }
+        /* 3 pt lines: every corner's outer point (1.5 pt out) is covered
+        by both edges that meet there. */
+        for (cx, cy) in [(8.5, 8.5), (91.5, 8.5), (8.5, 61.5), (91.5, 61.5)] {
+            let n = rects
+                .iter()
+                .filter(|(l, t, r, b)| {
+                    *l <= cx + 1e-4 && *r >= cx - 1e-4 && *t <= cy + 1e-4 && *b >= cy - 1e-4
+                })
+                .count();
+            assert_eq!(n, 2, "corner ({cx}, {cy}): {rects:?}");
+        }
+    }
+
+    /// Issue #648 — [`border_thickness`] is exactly what the pieces cover
+    /// across the edge.
+    #[test]
+    fn the_thickness_is_the_extent_the_pieces_cover() {
+        for token in [
+            "single",
+            "double",
+            "triple",
+            "thinThickSmallGap",
+            "thickThinLargeGap",
+            "thinThickThinMediumGap",
+            "dotted",
+            "dashDotStroked",
+            "wave",
+            "doubleWave",
+        ] {
+            for units in [BorderUnits::PDF, BorderUnits::screen(1.0)] {
+                for sz in [2_u16, 8, 24] {
+                    let s = stroke(token, sz);
+                    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                    border_pieces(
+                        &s,
+                        BorderSide::Top,
+                        0.0,
+                        50.0,
+                        90.0,
+                        50.0,
+                        units,
+                        &mut |p| {
+                            lo = lo.min(p.rect().1);
+                            hi = hi.max(p.rect().3);
+                        },
+                    );
+                    let want = border_thickness(&s, units) as f32;
+                    assert!(
+                        (hi - lo - want).abs() < 1e-3,
+                        "{token} sz {sz} {units:?}: {} vs {want}",
+                        hi - lo
+                    );
+                }
+            }
+        }
+        assert_eq!(border_thickness(&stroke("nil", 8), BorderUnits::PDF), 0.0);
+        /* The layout room has no minimum line. */
+        let hair = border_thickness(&stroke("single", 2), BorderUnits::layout(1.0));
+        assert_eq!(hair, 0.25);
     }
 
     #[test]
@@ -453,7 +553,11 @@ mod tests {
         ] {
             let p = top(token, 8, 100.0);
             assert_eq!(p.len(), 1, "{token}");
-            assert_eq!((p[0].x0, p[0].x1, p[0].width), (0.0, 100.0, 1.0), "{token}");
+            assert_eq!(
+                (p[0].x0, p[0].x1, p[0].width),
+                (-0.5, 100.5, 1.0),
+                "{token}"
+            );
         }
     }
 
@@ -571,7 +675,8 @@ mod tests {
 
     #[test]
     fn a_thin_compound_line_keeps_minimum_lines_and_gaps() {
-        /* sz 2 = 1/4 pt on screen (0.333 px): every line and gap 1 px. */
+        /* sz 2 = 1/4 pt at 4/3 px per pt (0.333 px): every line and gap
+        1 px. */
         let mut out = Vec::new();
         border_pieces(
             &stroke("double", 2),
@@ -580,7 +685,7 @@ mod tests {
             10.0,
             50.0,
             10.0,
-            BorderUnits::SCREEN,
+            BorderUnits::screen(4.0 / 3.0),
             &mut |p| out.push(p),
         );
         assert_eq!(out.len(), 2);

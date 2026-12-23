@@ -93,6 +93,7 @@ fn header(blocks: Vec<engine::Block>) -> Engine {
     let _ = block_on(e.apply(Command::EnterHeaderFooter {
         page: 0,
         area: bridge::HeaderFooterArea::Header,
+        slot: None,
     }));
     assert!(e.story_active());
     e

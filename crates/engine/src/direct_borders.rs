@@ -15,18 +15,22 @@ use crate::{
 };
 
 /// The outer edges the border command carries, as (get, set) on
-/// [`CellBorders`]. `inside_h` (`<w:between>`) / `inside_v` are not part of
+/// [`CellBorders`], with the `w:space` (points) Word's own border dialog
+/// gives a new edge — 1 above / below the text, 4 beside it (issue #648:
+/// the space is laid out now, and without one a new border would sit right
+/// against the glyphs). `inside_h` (`<w:between>`) / `inside_v` are not part of
 /// the command: the paragraph keeps its own.
 type Edge = (
     fn(&CellBorders) -> &Option<BorderStroke>,
     fn(&mut CellBorders) -> &mut Option<BorderStroke>,
+    u16,
 );
 
 const OUTER_EDGES: [Edge; 4] = [
-    (|b| &b.top, |b| &mut b.top),
-    (|b| &b.left, |b| &mut b.left),
-    (|b| &b.bottom, |b| &mut b.bottom),
-    (|b| &b.right, |b| &mut b.right),
+    (|b| &b.top, |b| &mut b.top, 1),
+    (|b| &b.left, |b| &mut b.left, 4),
+    (|b| &b.bottom, |b| &mut b.bottom, 1),
+    (|b| &b.right, |b| &mut b.right, 4),
 ];
 
 /// An edge that paints something (`None` / a `nil` or `none` stroke does
@@ -84,7 +88,8 @@ impl StyleCascade<'_> {
     ///   / `w:frame`, or none (it inherits);
     /// - an edge set to what the style chain draws there inherits it (no
     ///   direct edge);
-    /// - any other drawn edge becomes direct;
+    /// - any other drawn edge becomes direct, with the `w:space` the edge
+    ///   it replaces had (a new edge: Word's default);
     /// - an edge cleared where the style chain draws one gets the explicit
     ///   removal Word writes (`w:val="none"`), else nothing.
     ///
@@ -123,14 +128,25 @@ impl StyleCascade<'_> {
             inside_v: own_edges.inside_v.clone(),
             ..CellBorders::default()
         };
-        for (get, set) in OUTER_EDGES {
+        for (get, set, default_space) in OUTER_EDGES {
             let w = get(&want);
             *set(&mut next) = if same_look(w, get(&shown)) {
                 get(&own_edges).clone()
             } else if same_look(w, get(&inherited)) {
                 None
             } else if is_drawn(w) {
-                w.clone()
+                /* The command carries no `w:space`: a restyled edge keeps
+                the one it had, a new edge takes Word's default. */
+                let had = get(&shown);
+                let space = if is_drawn(had) {
+                    had.as_ref().and_then(|s| s.space_pt)
+                } else {
+                    Some(default_space)
+                };
+                w.clone().map(|s| BorderStroke {
+                    space_pt: s.space_pt.or(space),
+                    ..s
+                })
             } else {
                 Some(removal())
             };

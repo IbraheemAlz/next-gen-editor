@@ -8,7 +8,9 @@
 //! is the geometry vocabulary, `peniko` the paint vocabulary.
 
 use kurbo::{Affine, Rect};
-use layout::{BorderSide as Side, LayoutBlock, NoteBand, PageBox, ParagraphBox, TableBox};
+use layout::{
+    BorderSide as Side, BorderUnits, LayoutBlock, NoteBand, PageBox, ParagraphBox, TableBox,
+};
 use peniko::{Brush, Color};
 
 /// Font identifier — a key into the engine's font map.
@@ -185,6 +187,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
 
         let content_x = page.margins.left;
         let content_y = top + page.margins.top;
+        /* Issue #647 — border widths scale with the page (zoom × device
+        pixel ratio), like the text beside them. */
+        let units = BorderUnits::screen(page.scale);
 
         /* Issue #69 — floating objects marked `behindDoc` paint UNDER every
         band and body glyph (right after the page card), lowest z-order
@@ -193,7 +198,7 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         /* Issue #328 — a `w:zOrder="back"` page border sits under every
         band and body glyph. */
         if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
-            paint_page_borders(b, top, &mut cmds);
+            paint_page_borders(b, top, units, &mut cmds);
         }
 
         /* Phase 6 — header band painted before body so a wide header doesn't
@@ -203,27 +208,34 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         hit-testing so paint and caret geometry cannot diverge. */
         if let Some(hf) = &page.header {
             let band_top = top + page.header_band_top();
-            /* Issue #72 — bands are block lists now; `paint_block`
+            /* Issue #72 — bands are block lists now; `paint_blocks`
             dispatches tables through the same painter the body uses. */
-            for block in &hf.blocks {
-                paint_block(block, content_x, band_top, &mut cmds);
-            }
+            paint_blocks(
+                &hf.blocks, content_x, band_top, None, None, units, &mut cmds,
+            );
         }
 
-        for block in &page.blocks {
-            paint_block(block, content_x, content_y, &mut cmds);
-        }
+        paint_blocks(
+            &page.blocks,
+            content_x,
+            content_y,
+            None,
+            None,
+            units,
+            &mut cmds,
+        );
         /* Issue #460 — `<w:cols w:sep>`: a line down the middle of every
         gap between columns, over each column region's height (the
         paginator stamps the regions; PDF paints the same rules). */
+        let rule_w = layout::COLUMN_RULE_WIDTH * page.scale;
         for region in &page.decor.columns {
             for (x, y0, y1) in region.separator_rules() {
-                let x0 = content_x + x - layout::COLUMN_RULE_WIDTH / 2.0;
+                let x0 = content_x + x - rule_w / 2.0;
                 cmds.push(DisplayCmd::FillRect {
                     rect: Rect::new(
                         x0 as f64,
                         (content_y + y0) as f64,
-                        (x0 + layout::COLUMN_RULE_WIDTH) as f64,
+                        (x0 + rule_w) as f64,
                         (content_y + y1) as f64,
                     ),
                     paint: Paint::solid(Color::from_rgba8(0, 0, 0, 0xff)),
@@ -247,9 +259,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
 
         if let Some(hf) = &page.footer {
             let band_top = top + page.footer_band_top();
-            for block in &hf.blocks {
-                paint_block(block, content_x, band_top, &mut cmds);
-            }
+            paint_blocks(
+                &hf.blocks, content_x, band_top, None, None, units, &mut cmds,
+            );
         }
 
         /* Issue #69 — the in-front float group closes the page: every
@@ -260,7 +272,7 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         /* Issue #328 — the default (`front`) page border closes the
         page, over the text. */
         if let Some(b) = page.decor.borders.as_ref().filter(|b| !b.behind) {
-            paint_page_borders(b, top, &mut cmds);
+            paint_page_borders(b, top, units, &mut cmds);
         }
 
         top += page.size.height + gap;
@@ -277,32 +289,24 @@ fn paint_note_band(
     content_x: f32,
     cmds: &mut Vec<DisplayCmd>,
 ) {
-    if band.is_empty() {
+    let Some((x, y, w, h)) = band.separator_rule(page) else {
         return;
-    }
-    let band_top = page_top + band.y;
-    let content_w = page.size.width - page.margins.left - page.margins.right;
-    let rule_w = if band.continuation {
-        content_w
-    } else {
-        content_w * 0.3
     };
-    let rule_y = band_top - 6.0;
+    let units = BorderUnits::screen(page.scale);
+    let band_top = page_top + band.y;
     cmds.push(DisplayCmd::FillRect {
         rect: Rect::new(
-            content_x as f64,
-            rule_y as f64,
-            (content_x + rule_w) as f64,
-            (rule_y + 0.75) as f64,
+            x as f64,
+            (page_top + y) as f64,
+            (x + w) as f64,
+            (page_top + y + h) as f64,
         ),
         paint: Paint::solid(Color::from_rgba8(0x55, 0x55, 0x55, 0xff)),
     });
     for entry in &band.entries {
         let entry_top = band_top + entry.origin.y;
         let entry_x = content_x + entry.origin.x;
-        for block in &entry.blocks {
-            paint_block(block, entry_x, entry_top, cmds);
-        }
+        paint_blocks(&entry.blocks, entry_x, entry_top, None, None, units, cmds);
     }
 }
 
@@ -336,7 +340,7 @@ fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCm
         let x0 = f.origin.x as f64;
         let y0 = (top + f.origin.y) as f64;
         if f.text_box.is_some() {
-            paint_text_box(f, 0.0, top, cmds);
+            paint_text_box(f, 0.0, top, BorderUnits::screen(page.scale), cmds);
             continue;
         }
         cmds.push(DisplayCmd::DrawImage {
@@ -359,7 +363,13 @@ fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCm
 /// parent's clip — `behindDoc` ones under the parent story's text, the
 /// rest over it, each group in `z_order` — recursing through the same
 /// function (depth bounded by the layout's nesting cap).
-fn paint_text_box(f: &layout::FloatBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd>) {
+fn paint_text_box(
+    f: &layout::FloatBox,
+    base_x: f32,
+    base_y: f32,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
     let Some(tb) = f.text_box.as_deref() else {
         return;
     };
@@ -381,15 +391,17 @@ fn paint_text_box(f: &layout::FloatBox, base_x: f32, base_y: f32, cmds: &mut Vec
         /* Content-relative y past which nothing is visible. */
         let limit = f.origin.y + f.size.height - origin.y;
         cmds.push(DisplayCmd::PushClip { rect });
-        paint_frame_floats(tb, content_x, content_y, true, cmds);
-        for block in &tb.blocks {
-            match block.clip_lines_at(limit) {
-                Some(clipped) => paint_block(&clipped, content_x, content_y, cmds),
-                None if block.origin().y < limit => paint_block(block, content_x, content_y, cmds),
-                None => {}
-            }
-        }
-        paint_frame_floats(tb, content_x, content_y, false, cmds);
+        paint_frame_floats(tb, content_x, content_y, true, units, cmds);
+        paint_blocks(
+            &tb.blocks,
+            content_x,
+            content_y,
+            Some(limit),
+            None,
+            units,
+            cmds,
+        );
+        paint_frame_floats(tb, content_x, content_y, false, units, cmds);
         cmds.push(DisplayCmd::PopClip);
     }
     if let Some(([r, g, b, a], w)) = tb.source.outline
@@ -412,6 +424,7 @@ fn paint_frame_floats(
     content_x: f32,
     content_y: f32,
     behind: bool,
+    units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
     if tb.floats.is_empty() {
@@ -425,7 +438,7 @@ fn paint_frame_floats(
     group.sort_by_key(|f| f.z_order);
     for f in group {
         if f.text_box.is_some() {
-            paint_text_box(f, content_x, content_y, cmds);
+            paint_text_box(f, content_x, content_y, units, cmds);
         } else if f.size.width > 0.0 && f.size.height > 0.0 {
             let x0 = (content_x + f.origin.x) as f64;
             let y0 = (content_y + f.origin.y) as f64;
@@ -437,19 +450,82 @@ fn paint_frame_floats(
     }
 }
 
-/// Recursive dispatcher — handles top-level page blocks *and* cell
-/// content (Phase 5 PR 2: a table cell can carry paragraphs + nested
-/// tables). `base_x` / `base_y` is the parent container's content
-/// origin in absolute page coordinates; the block's own `origin` is
-/// added on top.
-fn paint_block(block: &LayoutBlock, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd>) {
-    match block {
-        LayoutBlock::Paragraph(p) => paint_paragraph(p, base_x, base_y, cmds),
-        LayoutBlock::Table(t) => paint_table(t, base_x, base_y, cmds),
+/// Recursive dispatcher — the blocks of one container: a page's body, a
+/// band, a note, a text box, a table cell (Phase 5 PR 2: a cell can carry
+/// paragraphs + nested tables). `base_x` / `base_y` is the container's
+/// content origin in absolute page coordinates; each block's own `origin`
+/// is added on top.
+///
+/// It takes the whole list because a run of identically bordered
+/// paragraphs paints ONE border box (issue #648): the first one paints it
+/// — with every member's shading — before its own text. `limit` drops the
+/// lines of a clipped container that start past it
+/// ([`LayoutBlock::clip_lines_at`]); `decor_clip` is the horizontal extent
+/// paragraph borders may paint in (a table cell's box).
+fn paint_blocks(
+    blocks: &[LayoutBlock],
+    base_x: f32,
+    base_y: f32,
+    limit: Option<f32>,
+    decor_clip: Option<(f32, f32)>,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    for (i, block) in blocks.iter().enumerate() {
+        let clipped = limit.and_then(|y| block.clip_lines_at(y));
+        if clipped.is_none() && limit.is_some_and(|y| block.origin().y >= y) {
+            continue;
+        }
+        match clipped.as_ref().unwrap_or(block) {
+            LayoutBlock::Paragraph(p) => {
+                let decor = layout::paragraph_decor(blocks, i, units, decor_clip);
+                paint_paragraph_decor(&decor, base_x, base_y, units, cmds);
+                paint_paragraph(p, base_x, base_y, cmds);
+            }
+            LayoutBlock::Table(t) => paint_table(t, base_x, base_y, units, cmds),
+        }
     }
 }
 
-fn paint_table(t: &TableBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd>) {
+/// `<w:shd>` fills, then `<w:pBdr>` edges — before the text, so the glyphs
+/// draw on top (Word's compositing order).
+fn paint_paragraph_decor(
+    decor: &layout::ParagraphDecor,
+    base_x: f32,
+    base_y: f32,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    for ([x0, y0, x1, y1], [r, g, b, a]) in &decor.fills {
+        cmds.push(DisplayCmd::FillRect {
+            rect: Rect::new(
+                (base_x + x0) as f64,
+                (base_y + y0) as f64,
+                (base_x + x1) as f64,
+                (base_y + y1) as f64,
+            ),
+            paint: Paint::solid(Color::from_rgba8(*r, *g, *b, *a)),
+        });
+    }
+    for e in &decor.edges {
+        let [x0, y0, x1, y1] = e.line;
+        paint_stroke(
+            &e.stroke,
+            e.side,
+            [base_x + x0, base_y + y0, base_x + x1, base_y + y1],
+            units,
+            cmds,
+        );
+    }
+}
+
+fn paint_table(
+    t: &TableBox,
+    base_x: f32,
+    base_y: f32,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
     let tx = base_x + t.origin.x;
     let ty = base_y + t.origin.y;
     /* Per RFC §3.1: paint cell shading + content first, then borders
@@ -498,20 +574,26 @@ fn paint_table(t: &TableBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd
                 );
                 let limit = cell.size.height - cell.padding_top;
                 cmds.push(DisplayCmd::PushClip { rect });
-                for inner in &cell.content {
-                    match inner.clip_lines_at(limit) {
-                        Some(clipped) => paint_block(&clipped, content_x, content_y, cmds),
-                        None if inner.origin().y < limit => {
-                            paint_block(inner, content_x, content_y, cmds)
-                        }
-                        None => {}
-                    }
-                }
+                paint_blocks(
+                    &cell.content,
+                    content_x,
+                    content_y,
+                    Some(limit),
+                    cell.decor_clip(),
+                    units,
+                    cmds,
+                );
                 cmds.push(DisplayCmd::PopClip);
             } else {
-                for inner in &cell.content {
-                    paint_block(inner, content_x, content_y, cmds);
-                }
+                paint_blocks(
+                    &cell.content,
+                    content_x,
+                    content_y,
+                    None,
+                    cell.decor_clip(),
+                    units,
+                    cmds,
+                );
             }
         }
     }
@@ -544,19 +626,15 @@ fn paint_table(t: &TableBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd
             paint_border_edge(
                 &cell.borders.top,
                 top_side,
-                cell_x,
-                cell_y,
-                cx1,
-                cell_y,
+                [cell_x, cell_y, cx1, cell_y],
+                units,
                 cmds,
             );
             paint_border_edge(
                 &cell.borders.left,
                 left_side,
-                cell_x,
-                cell_y,
-                cell_x,
-                cy1,
+                [cell_x, cell_y, cell_x, cy1],
+                units,
                 cmds,
             );
             /* The "right + bottom win" de-duplication convention applies
@@ -564,14 +642,18 @@ fn paint_table(t: &TableBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd
             of whether the next column / row exists, and skip the
             neighbour's left / top. `last_col` / `last_row` are tracked
             for the outer-table perimeter check below. */
-            paint_border_edge(&cell.borders.right, right_side, cx1, cell_y, cx1, cy1, cmds);
+            paint_border_edge(
+                &cell.borders.right,
+                right_side,
+                [cx1, cell_y, cx1, cy1],
+                units,
+                cmds,
+            );
             paint_border_edge(
                 &cell.borders.bottom,
                 bottom_side,
-                cell_x,
-                cy1,
-                cx1,
-                cy1,
+                [cell_x, cy1, cx1, cy1],
+                units,
                 cmds,
             );
             let _ = (last_col, last_row);
@@ -580,16 +662,32 @@ fn paint_table(t: &TableBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd
     /* Outer-table perimeter. */
     let tx1 = tx + t.size.width;
     let ty1 = ty + t.size.height;
-    paint_border_edge(&t.outer_borders.top, Side::Top, tx, ty, tx1, ty, cmds);
-    paint_border_edge(&t.outer_borders.left, Side::Left, tx, ty, tx, ty1, cmds);
-    paint_border_edge(&t.outer_borders.right, Side::Right, tx1, ty, tx1, ty1, cmds);
+    paint_border_edge(
+        &t.outer_borders.top,
+        Side::Top,
+        [tx, ty, tx1, ty],
+        units,
+        cmds,
+    );
+    paint_border_edge(
+        &t.outer_borders.left,
+        Side::Left,
+        [tx, ty, tx, ty1],
+        units,
+        cmds,
+    );
+    paint_border_edge(
+        &t.outer_borders.right,
+        Side::Right,
+        [tx1, ty, tx1, ty1],
+        units,
+        cmds,
+    );
     paint_border_edge(
         &t.outer_borders.bottom,
         Side::Bottom,
-        tx,
-        ty1,
-        tx1,
-        ty1,
+        [tx, ty1, tx1, ty1],
+        units,
         cmds,
     );
 }
@@ -601,31 +699,31 @@ fn paint_table(t: &TableBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd
 fn paint_border_edge(
     edge: &Option<engine::BorderStroke>,
     side: Side,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
+    line: [f32; 4],
+    units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
-    let Some(stroke) = edge else { return };
+    if let Some(stroke) = edge {
+        paint_stroke(stroke, side, line, units, cmds);
+    }
+}
+
+fn paint_stroke(
+    stroke: &engine::BorderStroke,
+    side: Side,
+    [x0, y0, x1, y1]: [f32; 4],
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
     let [r, g, b, a] = stroke.color.unwrap_or([0, 0, 0, 255]);
     let paint = Paint::solid(Color::from_rgba8(r, g, b, a));
-    layout::border_pieces(
-        stroke,
-        side,
-        x0,
-        y0,
-        x1,
-        y1,
-        layout::BorderUnits::SCREEN,
-        &mut |piece| {
-            let (rx0, ry0, rx1, ry1) = piece.rect();
-            cmds.push(DisplayCmd::FillRect {
-                rect: Rect::new(rx0 as f64, ry0 as f64, rx1 as f64, ry1 as f64),
-                paint: paint.clone(),
-            });
-        },
-    );
+    layout::border_pieces(stroke, side, x0, y0, x1, y1, units, &mut |piece| {
+        let (rx0, ry0, rx1, ry1) = piece.rect();
+        cmds.push(DisplayCmd::FillRect {
+            rect: Rect::new(rx0 as f64, ry0 as f64, rx1 as f64, ry1 as f64),
+            paint: paint.clone(),
+        });
+    });
 }
 
 /// A gutter run ([`layout::MarkerBox`]: a list marker, a line number)
@@ -661,47 +759,27 @@ fn paint_marker(marker: &layout::MarkerBox, base_x: f32, base_y: f32, cmds: &mut
 
 /// Issue #328 — the `<w:pgBorders>` box, edges centred on its rect
 /// (the table / paragraph border primitive).
-fn paint_page_borders(b: &layout::PageBorderBox, top: f32, cmds: &mut Vec<DisplayCmd>) {
+fn paint_page_borders(
+    b: &layout::PageBorderBox,
+    top: f32,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
     let x0 = b.origin.x;
     let y0 = top + b.origin.y;
     let x1 = x0 + b.size.width;
     let y1 = y0 + b.size.height;
-    paint_border_edge(&b.edges.top, Side::Top, x0, y0, x1, y0, cmds);
-    paint_border_edge(&b.edges.left, Side::Left, x0, y0, x0, y1, cmds);
-    paint_border_edge(&b.edges.right, Side::Right, x1, y0, x1, y1, cmds);
-    paint_border_edge(&b.edges.bottom, Side::Bottom, x0, y1, x1, y1, cmds);
+    paint_border_edge(&b.edges.top, Side::Top, [x0, y0, x1, y0], units, cmds);
+    paint_border_edge(&b.edges.left, Side::Left, [x0, y0, x0, y1], units, cmds);
+    paint_border_edge(&b.edges.right, Side::Right, [x1, y0, x1, y1], units, cmds);
+    paint_border_edge(&b.edges.bottom, Side::Bottom, [x0, y1, x1, y1], units, cmds);
 }
 
+/// One paragraph's list marker, lines and review mark (its shading and
+/// borders are [`paint_paragraph_decor`]'s).
 fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd>) {
     let para_x = base_x + para.origin.x;
     let para_y = base_y + para.origin.y;
-    /* Sprint 6 (UI Edition) — `<w:pPr><w:shd>` paragraph shading.
-    Painted BEFORE borders + glyphs so both draw on top of the fill.
-    Mirror of the cell-shading code path in `paint_table_cell`. */
-    if let Some([r, g, b, a]) = para.shading {
-        cmds.push(DisplayCmd::FillRect {
-            rect: Rect::new(
-                para_x as f64,
-                para_y as f64,
-                (para_x + para.size.width) as f64,
-                (para_y + para.size.height) as f64,
-            ),
-            paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
-        });
-    }
-    /* Audit gap A.M4 — `<w:pBdr>` strokes around the paragraph rect.
-    Painted FIRST so the text glyphs draw on top of the border (matches
-    Word's compositing order); the table-border edge primitive is
-    reused so dotted / dashed / coloured strokes behave consistently
-    with cell borders. */
-    if let Some(b) = para.borders.as_ref() {
-        let px1 = para_x + para.size.width;
-        let py1 = para_y + para.size.height;
-        paint_border_edge(&b.top, Side::Top, para_x, para_y, px1, para_y, cmds);
-        paint_border_edge(&b.left, Side::Left, para_x, para_y, para_x, py1, cmds);
-        paint_border_edge(&b.right, Side::Right, px1, para_y, px1, py1, cmds);
-        paint_border_edge(&b.bottom, Side::Bottom, para_x, py1, px1, py1, cmds);
-    }
     {
         /* Phase 4 — list marker. Lives in the leading-edge gutter, baseline
         aligned with the first line. Paint it before the line runs so it
