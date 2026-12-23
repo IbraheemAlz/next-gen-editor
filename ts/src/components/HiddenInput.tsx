@@ -6,6 +6,7 @@
  * (pointer-events:none). `beforeinput` is captured and mapped to engine
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
+import { shortcutChord } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
 import type { Command, Event, FormattingToggle, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
@@ -19,6 +20,7 @@ import {
     selectedImageForKeys,
     type SelectedImageForKeys,
 } from '../state/engine-store';
+import { editShortcut } from '../input/edit-shortcuts';
 import {
     isModifierOnly,
     pictureSelection,
@@ -255,13 +257,18 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             return;
         }
 
+        /* Issue #678 - Ctrl / Cmd as a shortcut chord. AltGr reaches the
+           page as Ctrl+Alt on Windows and types a character, so no branch
+           below reads `ctrlKey` for a shortcut on its own. */
+        const chord = shortcutChord(e);
+
         /* Arrow keys: caret motion. Shift extends the selection
            (anchor stays put); Ctrl/Cmd promotes ArrowLeft/Right to
            word-jump (`WordLeft`/`WordRight`). Up/Down ignore the
            Ctrl/Cmd modifier — no paragraph-jump shortcut at this
            tier. preventDefault stops the textarea from scrolling
            its own (empty) viewport. */
-        const wordJump = (e.ctrlKey || e.metaKey) && !e.altKey;
+        const wordJump = chord === 'ctrl';
         const arrow: MoveDirection | undefined =
             e.key === 'ArrowUp'
                 ? 'Up'
@@ -291,7 +298,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            Issue #462 — PageDown / PageUp move one viewport height; the
            engine lays out past the lazy band itself before resolving any
            of these, so a burst never stops at the band's edge. */
-        const docJump = (e.ctrlKey || e.metaKey) && !e.altKey;
+        const docJump = chord === 'ctrl';
         const lineMotion: MoveDirection | undefined =
             e.key === 'Home'
                 ? docJump
@@ -361,36 +368,31 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             return;
         }
 
-        const mod = e.ctrlKey || e.metaKey;
-        if (!mod) return;
-        /* Match e.code (physical key) — e.key is layout-dependent, so an
-           Arabic layout reports a non-Latin key at the Z position. */
-        if (e.code === 'KeyA' && !e.shiftKey) {
-            e.preventDefault();
-            void props.client.dispatch({ type: 'SELECT_ALL' });
-        } else if (e.code === 'KeyZ' && !e.shiftKey) {
-            e.preventDefault();
-            void props.client.dispatch({ type: 'UNDO' });
-        } else if (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)) {
-            e.preventDefault();
-            void props.client.dispatch({ type: 'REDO' });
-        } else if (e.code === 'KeyV' && e.shiftKey) {
-            /* Ctrl/Cmd+Shift+V — Paste Special: Unformatted Text.
-               Bypass the HTML path so the engine sees only plain
-               text (UX_BEHAVIOR_SPEC §V.2). The default Ctrl+V is
-               handled by the `onPaste` handler below via the
-               native `paste` ClipboardEvent. */
-            e.preventDefault();
-            void paste(props.client, true);
-        } else if (e.code === 'KeyB' && !e.shiftKey) {
-            e.preventDefault();
-            toggleFormat('Bold');
-        } else if (e.code === 'KeyI' && !e.shiftKey) {
-            e.preventDefault();
-            toggleFormat('Italic');
-        } else if (e.code === 'KeyU' && !e.shiftKey) {
-            e.preventDefault();
-            toggleFormat('Underline');
+        /* The Ctrl / Cmd shortcuts (one table, `input/edit-shortcuts.ts`).
+           A press that is none of them - an AltGr character above all
+           (issue #678) - is left alone: the textarea types it and
+           `beforeinput` delivers it. The default Ctrl+V is handled by the
+           `onPaste` handler below via the native `paste` event. */
+        const shortcut = editShortcut(e);
+        if (!shortcut) return;
+        e.preventDefault();
+        switch (shortcut) {
+            case 'select-all':
+                void props.client.dispatch({ type: 'SELECT_ALL' });
+                break;
+            case 'undo':
+                void props.client.dispatch({ type: 'UNDO' });
+                break;
+            case 'redo':
+                void props.client.dispatch({ type: 'REDO' });
+                break;
+            case 'paste-plain':
+                /* Paste Special: Unformatted Text. Bypass the HTML path so
+                   the engine sees only plain text (UX_BEHAVIOR_SPEC §V.2). */
+                void paste(props.client, true);
+                break;
+            default:
+                toggleFormat(shortcut);
         }
     };
 

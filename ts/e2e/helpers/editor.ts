@@ -152,6 +152,9 @@ export async function settle(page: Page): Promise<void> {
  *  - `{ key }`: a keydown of `key` (a `KeyboardEvent.key`, e.g.
  *    `'ArrowDown'`, `'End'`, `'PageDown'`) on the hidden textarea, with
  *    optional Shift / Ctrl(Cmd on macOS) — the shell's real key handler
+ *    (and, issue #678, Alt, the `AltGraph` modifier state and the physical
+ *    `code`). With `types`, the `beforeinput` that inserts that text follows
+ *    unless a handler cancelled the keydown - the browser's own order
  *  - `{ wheel }`: a user wheel flick over `.editor-viewport` (issue #486):
  *    the real `wheel` event, then the scroll it would have performed
  *    (`scrollTop += dy`) - a synthetic wheel event has no default action
@@ -161,7 +164,15 @@ export type BurstStep =
     | string
     | { pointerdown: { x: number; y: number; page?: number; shift?: boolean; clicks?: number } }
     | { pointerup: true; page?: number }
-    | { key: string; shift?: boolean; ctrl?: boolean }
+    | {
+          key: string;
+          code?: string;
+          shift?: boolean;
+          ctrl?: boolean;
+          alt?: boolean;
+          altGraph?: boolean;
+          types?: string;
+      }
     | { wheel: { dy: number } };
 
 /** Fire `steps` as ONE synchronous burst on the main thread (see the file
@@ -235,16 +246,29 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
                     v.scrollTop += s.wheel.dy;
                 } else if ('key' in s) {
                     const ctrl = s.ctrl === true;
-                    ta.dispatchEvent(
+                    const typed = ta.dispatchEvent(
                         new KeyboardEvent('keydown', {
                             key: s.key,
+                            code: s.code ?? '',
                             shiftKey: s.shift === true,
                             ctrlKey: ctrl && !mac,
                             metaKey: ctrl && mac,
+                            altKey: s.alt === true,
+                            modifierAltGraph: s.altGraph === true,
                             bubbles: true,
                             cancelable: true,
                         }),
                     );
+                    if (typed && s.types !== undefined) {
+                        ta.dispatchEvent(
+                            new InputEvent('beforeinput', {
+                                inputType: 'insertText',
+                                data: s.types,
+                                bubbles: true,
+                                cancelable: true,
+                            }),
+                        );
+                    }
                 } else if ('pointerdown' in s) {
                     const p = s.pointerdown;
                     pointer('pointerdown', p.page ?? 0, p.x, p.y, p.shift === true, p.clicks);

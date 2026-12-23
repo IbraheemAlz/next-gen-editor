@@ -67,6 +67,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    shortcutChord,
     useEngine,
     type EngineHandle,
 } from '@nge/core';
@@ -208,8 +209,9 @@ export const ZoomControls: Component<ZoomControlsProps> = (props) => {
     createEffect(() => {
         if (props.bindShortcuts === false) return;
         const handler = (e: KeyboardEvent) => {
-            const ctrl = e.ctrlKey || e.metaKey;
-            if (!ctrl) return;
+            /* Issue #678 - AltGr types these characters on some layouts
+               (French BÉPO: AltGr+Space is `_`): that is text, not a zoom. */
+            if (shortcutChord(e) !== 'ctrl') return;
             switch (e.key) {
                 case '0':
                     e.preventDefault();
