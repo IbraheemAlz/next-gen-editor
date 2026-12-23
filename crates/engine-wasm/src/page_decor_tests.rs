@@ -820,6 +820,9 @@ fn border_styles_geometry_is_pinned() {
 /// Table cell and table-outer edges share the routine: every edge of
 /// `table_borders_double.docx` (double table borders, double cell top /
 /// bottom) paints two lines on screen and two segments in the PDF.
+/// Issue #356 — the table perimeter is folded into the cells
+/// (`engine::resolve_table_format`), so the one-cell table paints its box
+/// once: the cell's own top / bottom, the table's left / right.
 #[test]
 fn a_double_table_border_paints_two_lines_per_edge() {
     let engine = decor_engine(include_bytes!(
@@ -846,7 +849,8 @@ fn a_double_table_border_paints_two_lines_per_edge() {
             .flat_map(|r| r.cells.iter())
             .map(|c| painted(&c.borders))
             .sum::<usize>();
-    assert!(edges >= 6, "outer box + the cell's top / bottom: {edges}");
+    assert_eq!(table.outer_borders, engine::CellBorders::default());
+    assert_eq!(edges, 4, "the box's four edges, each painted once");
     let scene = render::scene::build_document_scene(&pages[..1], 0.0);
     assert_eq!(fill_rects(&scene, [0, 0, 0, 255]).len(), 2 * edges);
     let plain = streams(&pdf(&engine, format_pdf::PdfProfile::Plain));
