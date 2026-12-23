@@ -538,6 +538,7 @@ fn field_updates_need_the_layout_only_for_page_numbers() {
             day: 23,
             hour: Some(15),
             minute: Some(25),
+            second: None,
         });
     };
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
