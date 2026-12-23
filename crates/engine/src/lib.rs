@@ -112,11 +112,11 @@ pub mod fields;
 mod list_binding_tests;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
-#[cfg(test)]
-mod html_paste_tests;
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+#[cfg(test)]
+mod html_paste_tests;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
