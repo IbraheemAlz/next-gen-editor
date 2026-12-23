@@ -272,7 +272,7 @@ fn view_commands_and_read_backs_do_not_end_the_burst() {
         h: 600.0,
     };
     type_keys(&mut e, "a");
-    apply(&mut e, Command::SetViewport { rect: rect.clone() });
+    apply(&mut e, Command::SetViewport { rect });
     type_keys(&mut e, "b");
     apply(
         &mut e,
