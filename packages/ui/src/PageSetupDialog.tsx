@@ -303,7 +303,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 </div>
 
                 <p class="nge-form__message" role="alert">
-                    {error()}
+                    <bdi>{error()}</bdi>
                 </p>
             </form>
         </Dialog>

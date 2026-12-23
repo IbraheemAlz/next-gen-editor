@@ -331,7 +331,7 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
                 </div>
 
                 <p class="nge-form__message" role="alert">
-                    {message()}
+                    <bdi>{message()}</bdi>
                 </p>
             </form>
         </Dialog>

@@ -83,11 +83,13 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
                                             <MarginsIcon margins={m} />
                                             <span class="nge-layout-menu__stack">
                                                 <span class="nge-layout-menu__name">{p.label}</span>
+                                                {/* <bdi>: the inch mark stays behind its
+                                                    number in a right-to-left host. */}
                                                 <span class="nge-layout-menu__aside nge-layout-menu__measures">
-                                                    <span>Top: {inches(m.top)}</span>{' '}
-                                                    <span>Bottom: {inches(m.bottom)}</span>{' '}
-                                                    <span>Left: {inches(m.left)}</span>{' '}
-                                                    <span>Right: {inches(m.right)}</span>
+                                                    <span><bdi>Top: {inches(m.top)}</bdi></span>{' '}
+                                                    <span><bdi>Bottom: {inches(m.bottom)}</bdi></span>{' '}
+                                                    <span><bdi>Left: {inches(m.left)}</bdi></span>{' '}
+                                                    <span><bdi>Right: {inches(m.right)}</bdi></span>
                                                 </span>
                                             </span>
                                         </button>

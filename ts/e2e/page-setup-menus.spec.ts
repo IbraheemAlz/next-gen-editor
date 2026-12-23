@@ -603,6 +603,30 @@ test('Margins: Word\'s presets move the text, Custom Margins opens Page Setup on
     expectAt((await caretOn(page)).x, 1, 'the refused margins');
 });
 
+test('in a right-to-left host the inch mark stays behind its number (#685)', async ({ page }) => {
+    await openLetter(page);
+    await page.locator('.nge-layout').evaluate((el) => el.setAttribute('dir', 'rtl'));
+    await marginsButton(page).click();
+    /* `1"` as it is drawn: the mark to the right of the digit. */
+    const [digit, mark] = await page
+        .getByRole('menuitemradio', { name: /^Normal/ })
+        .locator('.nge-layout-menu__measures > span')
+        .first()
+        .evaluate((el) => {
+            const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let last: Text | undefined;
+            while (walk.nextNode()) last = walk.currentNode as Text;
+            const left = (i: number) => {
+                const range = document.createRange();
+                range.setStart(last!, i);
+                range.setEnd(last!, i + 1);
+                return range.getBoundingClientRect().left;
+            };
+            return [left(last!.length - 2), left(last!.length - 1)];
+        });
+    expect(mark!, `the mark at ${mark}, the digit at ${digit}`).toBeGreaterThan(digit!);
+});
+
 test('Page Setup: the section direction runs the columns from the right (#705)', async ({ page }) => {
     test.setTimeout(60_000);
     await openLetter(page);
