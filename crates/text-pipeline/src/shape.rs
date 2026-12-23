@@ -4,7 +4,7 @@
 //! glyphs with positions (advance / offset) in scaled pixels.
 
 use crate::fonts::LoadedFont;
-use rustybuzz::{Direction, UnicodeBuffer};
+use rustybuzz::{BufferClusterLevel, Direction, UnicodeBuffer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapingDirection {
@@ -31,6 +31,45 @@ pub struct ShapedRun {
     pub total_advance: f32,
 }
 
+/// Issue #701 — what one shaping buffer knows about the text around it.
+///
+/// A line is shaped in pieces (a script change, a face or size change, an
+/// inline object), and a piece shaped on its own takes the forms of a
+/// word that ends at its edges: an Arabic letter beside the seam turns
+/// isolated / final instead of joining its neighbour. The context
+/// characters are not shaped — they only tell the shaper (HarfBuzz's
+/// pre- / post-context: Arabic joining reads up to five of them, skipping
+/// marks) which letters the buffer's first and last characters join.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ShapeContext<'a> {
+    /// Text logically BEFORE the buffer (its last characters matter).
+    pub pre: &'a str,
+    /// Text logically AFTER the buffer (its first characters matter).
+    pub post: &'a str,
+    /// Keep every combining mark in a cluster of its own instead of
+    /// merging it into its base's (HarfBuzz's monotone-CHARACTERS cluster
+    /// level; the default is monotone graphemes). The glyphs and their
+    /// positions are the same either way — only the cluster values
+    /// differ — so a caller that must split a base from its mark (a mark
+    /// painted in another colour) can tell the two glyphs apart.
+    pub mark_clusters: bool,
+}
+
+/// Issue #701 — `true` when `c` continues the grapheme cluster before it
+/// (UAX #29 `Grapheme_Cluster_Break` Extend / SpacingMark / ZWJ / emoji
+/// modifier: a combining mark, a joiner, a variation selector). A shaping
+/// buffer at the default cluster level folds such a character into the
+/// cluster of its base; a caller that needs it apart (a seam right before
+/// it) asks for [`ShapeContext::mark_clusters`].
+pub fn continues_cluster(c: char) -> bool {
+    use icu_properties::CodePointMapData;
+    use icu_properties::props::GraphemeClusterBreak as Gcb;
+    matches!(
+        CodePointMapData::<Gcb>::new().get(c),
+        Gcb::Extend | Gcb::SpacingMark | Gcb::ZWJ | Gcb::EModifier
+    )
+}
+
 /// Shape `text` with `font` for the given base direction at the given pixel size.
 ///
 /// Returns glyphs in **visual order** (left-to-right on screen for both LTR and RTL),
@@ -41,17 +80,38 @@ pub fn shape_text(
     direction: ShapingDirection,
     px_size: f32,
 ) -> ShapedRun {
+    shape_text_in_context(font, text, direction, px_size, ShapeContext::default())
+}
+
+/// [`shape_text`] with the text around the buffer as context (issue #701,
+/// see [`ShapeContext`]). An empty context is exactly [`shape_text`].
+pub fn shape_text_in_context(
+    font: &LoadedFont,
+    text: &str,
+    direction: ShapingDirection,
+    px_size: f32,
+    context: ShapeContext<'_>,
+) -> ShapedRun {
     let face = font.face_rustybuzz();
 
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
+    /* After the text: appending characters clears the post-context. */
+    if !context.pre.is_empty() {
+        buffer.set_pre_context(context.pre);
+    }
+    if !context.post.is_empty() {
+        buffer.set_post_context(context.post);
+    }
+    if context.mark_clusters {
+        buffer.set_cluster_level(BufferClusterLevel::MonotoneCharacters);
+    }
     buffer.set_direction(match direction {
         ShapingDirection::Ltr => Direction::LeftToRight,
         ShapingDirection::Rtl => Direction::RightToLeft,
     });
     /* Infer script + language from the input codepoints unless caller has set them. */
     buffer.guess_segment_properties();
-
     let glyph_buf = rustybuzz::shape(face, &[], buffer);
     let infos = glyph_buf.glyph_infos();
     let positions = glyph_buf.glyph_positions();
@@ -78,5 +138,123 @@ pub fn shape_text(
         glyphs,
         direction,
         total_advance: total,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn amiri() -> LoadedFont {
+        LoadedFont::parse(
+            "amiri".into(),
+            include_bytes!("../../../ts/fonts/Amiri-Regular.ttf").to_vec(),
+        )
+        .expect("font")
+    }
+
+    fn ids(run: &ShapedRun) -> Vec<u32> {
+        run.glyphs.iter().map(|g| g.glyph_id).collect()
+    }
+
+    /// Issue #701 — the teh of `كتاب` shaped alone with its neighbours as
+    /// context takes its MEDIAL form (the form a zero-width joiner on each
+    /// side forces), not the isolated form it takes with no context. Only
+    /// the joining forms come from the context: a face's contextual
+    /// alternates (`calt`) still see the buffer alone, which is why the
+    /// layout shapes a stretch that shares face and size as ONE buffer.
+    #[test]
+    fn context_gives_a_piece_its_joined_form() {
+        let font = amiri();
+        /* The forms a zero-width joiner forces; character clusters keep
+        the joiners out of the teh's cluster. */
+        let forced = |text: &str| {
+            shape_text_in_context(
+                &font,
+                text,
+                ShapingDirection::Rtl,
+                24.0,
+                ShapeContext {
+                    mark_clusters: true,
+                    ..ShapeContext::default()
+                },
+            )
+        };
+        let teh_in = |run: &ShapedRun, at: u32| -> u32 {
+            run.glyphs
+                .iter()
+                .find(|g| g.cluster == at)
+                .expect("teh glyph")
+                .glyph_id
+        };
+        let medial = teh_in(&forced("\u{200D}ت\u{200D}"), 3);
+        let alone = shape_text(&font, "ت", ShapingDirection::Rtl, 24.0);
+        assert_ne!(ids(&alone), vec![medial], "isolated teh is not medial");
+        let ctx = ShapeContext {
+            pre: "ك",
+            post: "اب",
+            mark_clusters: false,
+        };
+        let joined = shape_text_in_context(&font, "ت", ShapingDirection::Rtl, 24.0, ctx);
+        /* The context is never shaped: one glyph, the medial teh. */
+        assert_eq!(ids(&joined), vec![medial]);
+        /* Only the characters next to the buffer count: a space ends
+        the word, so a teh after one is initial, not medial. */
+        let initial = teh_in(&forced("ت\u{200D}"), 0);
+        let after_space = shape_text_in_context(
+            &font,
+            "ت",
+            ShapingDirection::Rtl,
+            24.0,
+            ShapeContext {
+                pre: "ك ",
+                post: "اب",
+                mark_clusters: false,
+            },
+        );
+        assert_eq!(ids(&after_space), vec![initial]);
+    }
+
+    /// Issue #701 — `mark_clusters` keeps a haraka in a cluster of its own
+    /// and changes nothing else: same glyphs, same positions.
+    #[test]
+    fn marks_and_joiners_continue_a_cluster() {
+        for c in ['\u{064E}', '\u{0651}', '\u{0301}', '\u{200D}', '\u{FE0F}'] {
+            assert!(continues_cluster(c), "U+{:04X}", c as u32);
+        }
+        for c in ['\u{0628}', 'a', ' ', '\u{0640}'] {
+            assert!(!continues_cluster(c), "U+{:04X}", c as u32);
+        }
+    }
+
+    #[test]
+    fn mark_clusters_split_a_base_from_its_mark_and_nothing_else() {
+        let font = amiri();
+        let text = "كَتَبَ";
+        let plain = shape_text(&font, text, ShapingDirection::Rtl, 24.0);
+        let split = shape_text_in_context(
+            &font,
+            text,
+            ShapingDirection::Rtl,
+            24.0,
+            ShapeContext {
+                mark_clusters: true,
+                ..ShapeContext::default()
+            },
+        );
+        let geom = |r: &ShapedRun| -> Vec<(u32, i32, i32, i32)> {
+            r.glyphs
+                .iter()
+                .map(|g| {
+                    let q = |v: f32| (v * 64.0).round() as i32;
+                    (g.glyph_id, q(g.x_advance), q(g.x_offset), q(g.y_offset))
+                })
+                .collect()
+        };
+        assert_eq!(geom(&split), geom(&plain));
+        let clusters = |r: &ShapedRun| -> Vec<u32> { r.glyphs.iter().map(|g| g.cluster).collect() };
+        /* Graphemes: base + fatha share a cluster; characters: they don't. */
+        assert_eq!(clusters(&plain), vec![8, 8, 4, 4, 0, 0]);
+        assert_eq!(clusters(&split), vec![10, 8, 6, 4, 2, 0]);
     }
 }
