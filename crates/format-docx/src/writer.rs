@@ -31,7 +31,7 @@ use crate::schema::drawing::scan_drawing;
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, explicit_off_twin,
-    text_needs_preserve,
+    has_top_level_child, text_needs_preserve,
 };
 use crate::schema::wp_anchor::emit_anchor_open;
 use engine::{
@@ -260,6 +260,28 @@ impl PrChildren {
         }
     }
 
+    /// Issue #846 — the children of a run in a link style that only repeat
+    /// what the style gives stay on `styles.xml`: `<w:rStyle
+    /// w:val="Hyperlink"/>` is all Word writes, and the run then follows the
+    /// style when that is changed. One the source run spells itself stays.
+    fn leave_to_link_style(&mut self, style: &SpanStyle, source: Option<&[u8]>) {
+        let Some(id) = style.char_style.as_deref() else {
+            return;
+        };
+        let given = WRITE_INHERITED_PROPS.with(|c| {
+            let table = c.borrow();
+            let links = table.as_ref().map_or(&[][..], |t| &t.link_styles);
+            let look = links.iter().find(|l| l.id == id);
+            look.map(|l| rpr_children(&l.run).items)
+        });
+        let given = given.unwrap_or_default();
+        self.items.retain(|child| {
+            !given.contains(child)
+                || source
+                    .is_some_and(|src| has_top_level_child(src, fragment_qname(child.1.as_bytes())))
+        });
+    }
+
     /// `<elem>` + children in schema order + `</elem>`. Always emits the
     /// wrapper — every caller has already returned early for the
     /// nothing-to-say case, and an empty `<w:pPr></w:pPr>` is what the
@@ -324,6 +346,7 @@ fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String)
         return;
     }
     let mut ch = rpr_children(style);
+    ch.leave_to_link_style(style, source);
     ch.adopt_rpr(source);
     ch.finish("w:rPr", out);
 }
@@ -674,8 +697,39 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     for id in ids {
         emit_paragraph_style(id, &doc.styles[id], &mut out);
     }
+    for style in &doc.link_styles {
+        emit_link_style(style, None, &mut out);
+    }
     out.push_str("</w:styles>");
     out.into_bytes()
+}
+
+/// Issue #846 — the `<w:style w:type="character">` of a link style, spelled
+/// as Word spells its built-in one; `based_on` is the part's default character
+/// style, if it has one.
+fn emit_link_style(style: &engine::LinkStyle, based_on: Option<&str>, out: &mut String) {
+    let name = if style.followed {
+        "FollowedHyperlink"
+    } else {
+        "Hyperlink"
+    };
+    out.push_str("<w:style w:type=\"character\" w:styleId=\"");
+    push_escaped_attr(&style.id, out);
+    out.push_str("\"><w:name w:val=\"");
+    out.push_str(name);
+    out.push_str("\"/>");
+    if let Some(parent) = based_on {
+        out.push_str("<w:basedOn w:val=\"");
+        push_escaped_attr(parent, out);
+        out.push_str("\"/>");
+    }
+    out.push_str("<w:uiPriority w:val=\"99\"/>");
+    if style.followed {
+        out.push_str("<w:semiHidden/>");
+    }
+    out.push_str("<w:unhideWhenUsed/>");
+    emit_rpr(&style.run, out);
+    out.push_str("</w:style>");
 }
 
 /// `<w:docDefaults>` from the model's defaults.
@@ -1269,6 +1323,9 @@ struct InheritedProps {
     /// the default paragraph style (#556).
     unstyled: ParaProperties,
     by_style: HashMap<String, ParaProperties>,
+    /// Issue #846 — what the character styles of links give a run
+    /// ([`PrChildren::leave_to_link_style`]).
+    link_styles: Vec<engine::LinkStyle>,
 }
 
 impl InheritedProps {
@@ -1314,6 +1371,7 @@ fn publish_inherited_props(doc: &DocumentTree, styles_travel: bool) -> Inherited
                 .keys()
                 .map(|id| (id.clone(), cascade.para(&doc.style_defaults, Some(id))))
                 .collect(),
+            link_styles: doc.link_styles.clone(),
         }
     });
     WRITE_INHERITED_PROPS.with(|c| *c.borrow_mut() = table);

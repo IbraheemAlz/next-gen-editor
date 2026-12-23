@@ -594,7 +594,7 @@ impl DocumentTree {
     /// Record the tracked deletion of bytes `[from, to)` of the paragraph
     /// at `path` (see [`tracked_delete_span`]); the comment anchors and
     /// source markup follow every edit. Returns the edits performed.
-    fn tracked_delete_text(
+    pub(crate) fn tracked_delete_text(
         &mut self,
         path: &BlockPath,
         from: u32,
@@ -1141,7 +1141,7 @@ fn tracked_delete_span(
 }
 
 /// Sorted union of the non-empty intervals `it`.
-fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
+pub(crate) fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
     let mut v: Vec<(u32, u32)> = it.filter(|(a, b)| a < b).collect();
     v.sort_unstable();
     let mut out: Vec<(u32, u32)> = Vec::with_capacity(v.len());
@@ -1155,7 +1155,7 @@ fn union(it: impl Iterator<Item = (u32, u32)>) -> Vec<(u32, u32)> {
 }
 
 /// `segments` minus the sorted, disjoint `cuts`.
-fn subtract(segments: &[(u32, u32)], cuts: &[(u32, u32)]) -> Vec<(u32, u32)> {
+pub(crate) fn subtract(segments: &[(u32, u32)], cuts: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for &(mut a, b) in segments {
         for &(c, d) in cuts {

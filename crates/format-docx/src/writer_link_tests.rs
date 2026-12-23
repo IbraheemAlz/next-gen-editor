@@ -477,3 +477,330 @@ fn a_tracked_change_across_a_link_is_cut_at_its_ends() {
         assert!(p.revisions.iter().all(|r| r.kind == kind), "{what}");
     }
 }
+
+/* ---- links made and changed in the editor (issue #846) --------------- */
+
+/// A package with `body` and `styles` (`rId9` is `https://example.com/`).
+fn editable(body: &str, styles: &str) -> Vec<u8> {
+    let parts = [
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{WML}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="{WML}.styles+xml"/></Types>"#
+            ),
+        ),
+        ("_rels/.rels", DOT_RELS_XML.to_string()),
+        (
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="{R}/styles" Target="styles.xml"/><Relationship Id="rId9" Type="{R}/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                r#"<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+            ),
+        ),
+        (
+            "word/styles.xml",
+            format!(r#"<w:styles xmlns:w="{W}">{STYLES}{styles}</w:styles>"#),
+        ),
+    ];
+    let mut buf = Vec::new();
+    let mut zip = ZipWriter::new(Cursor::new(&mut buf));
+    for (name, xml) in &parts {
+        zip.start_file(*name, SimpleFileOptions::default())
+            .expect("start");
+        zip.write_all(xml.as_bytes()).expect("write");
+    }
+    zip.finish().expect("finish");
+    buf
+}
+
+const STYLES: &str = concat!(
+    r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+    r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:semiHidden/></w:style>"#,
+);
+
+/// Word's own spelling of the style.
+const WORDS_STYLE: &str = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:rPr><w:color w:val="0563C1" w:themeColor="hyperlink"/><w:u w:val="single"/></w:rPr></w:style>"#;
+
+fn run(rpr: &str, text: &str) -> String {
+    let rpr = if rpr.is_empty() {
+        String::new()
+    } else {
+        format!("<w:rPr>{rpr}</w:rPr>")
+    };
+    format!(r#"<w:r>{rpr}<w:t xml:space="preserve">{text}</w:t></w:r>"#)
+}
+
+const LOOK: &str = r#"<w:rStyle w:val="Hyperlink"/>"#;
+
+fn open(body: &str, styles: &str) -> DocumentTree {
+    read_docx(&editable(body, styles)).expect("read").document
+}
+
+fn at(block: u32, offset: u32) -> engine::LogicalPos {
+    engine::LogicalPos::new(BlockPath::top(block), offset)
+}
+
+/// The link edit of a dialog over `from..to` of block 0 (`from == to`: the
+/// caret).
+fn set_link(
+    doc: &DocumentTree,
+    (from, to): (u32, u32),
+    address: &str,
+    review: Option<engine::ReviewStamp<'_>>,
+) -> DocumentTree {
+    let caret = at(0, from);
+    let targets = doc.range_targets(&caret, &at(0, to));
+    let scope = doc
+        .link_scope((from == to).then_some(&caret), &targets)
+        .expect("a scope");
+    let edit = engine::LinkEdit {
+        address: Some(address),
+        ..Default::default()
+    };
+    let changed = doc.try_set_link(&scope, edit, review);
+    changed.expect("a change").0
+}
+
+/// The body of the saved main part, and the document read back.
+fn saved_body(doc: &DocumentTree) -> (String, DocumentTree) {
+    let bytes = save_docx(doc).expect("save");
+    let xml = entry(&bytes, "word/document.xml");
+    let body = xml.split("<w:body>").nth(1).expect("a body");
+    let body = body.split("<w:sectPr").next().expect("its content");
+    (
+        body.to_string(),
+        read_docx(&bytes).expect("reopen").document,
+    )
+}
+
+/// The first link of a document brings Word's `Hyperlink` style into
+/// `styles.xml`, every other byte of the part kept, and the run says no more
+/// than that it is in it: `<w:b/>` is the text's own.
+#[test]
+fn a_new_link_is_written_as_word_writes_it() {
+    let src = editable(
+        &format!(
+            "<w:p>{}{}</w:p>",
+            run("", "see "),
+            run("<w:b/>", "here now")
+        ),
+        "",
+    );
+    let doc = read_docx(&src).expect("read").document;
+    let doc = set_link(&doc, (4, 8), "https://a.example/?q=1&r=2", None);
+    let saved = save_docx(&doc).expect("save");
+
+    let (before, after) = (
+        entry(&src, "word/styles.xml"),
+        entry(&saved, "word/styles.xml"),
+    );
+    let head = before.strip_suffix("</w:styles>").expect("the end");
+    assert_eq!(after, format!("{head}{WORDS_STYLE}</w:styles>"));
+
+    let (body, back) = saved_body(&doc);
+    assert_eq!(
+        body,
+        format!(
+            r#"<w:p>{}<w:hyperlink w:history="1" r:id="rId10">{}</w:hyperlink>{}</w:p>"#,
+            run("", "see "),
+            run(&format!("{LOOK}<w:b/>"), "here"),
+            run("<w:b/>", " now"),
+        )
+    );
+    assert_eq!(back.link_styles, doc.link_styles);
+    let (was, is) = (
+        doc.blocks[0].as_paragraph().expect("paragraph"),
+        back.blocks[0].as_paragraph().expect("paragraph"),
+    );
+    assert_eq!(is.spans, was.spans, "shown the same after a reopen");
+    assert_eq!(is.links()[0].address, "https://a.example/?q=1&r=2");
+}
+
+/// A document whose link style has another id and another look uses that,
+/// and its `styles.xml` is not touched.
+#[test]
+fn a_new_link_is_in_the_documents_own_link_style() {
+    let own = r#"<w:style w:type="character" w:styleId="a7"><w:name w:val="hyperlink"/><w:rPr><w:color w:val="CC0000"/><w:u w:val="dotted"/></w:rPr></w:style>"#;
+    let src = editable(&format!("<w:p>{}</w:p>", run("", "here")), own);
+    let doc = read_docx(&src).expect("read").document;
+    let doc = set_link(&doc, (0, 4), "#place", None);
+    let saved = save_docx(&doc).expect("save");
+    let styles = "word/styles.xml";
+    assert_eq!(entry(&saved, styles), entry(&src, styles));
+    let (body, back) = saved_body(&doc);
+    assert_eq!(
+        body,
+        format!(
+            r#"<w:p><w:hyperlink w:history="1" w:anchor="place">{}</w:hyperlink></w:p>"#,
+            run(r#"<w:rStyle w:val="a7"/>"#, "here"),
+        )
+    );
+    let p = back.blocks[0].as_paragraph().expect("paragraph");
+    assert_eq!(p.style_at(0).color, Some([0xCC, 0, 0, 0xFF]));
+}
+
+/// `see [here] now` with a link whose run repeats the look, as some
+/// producers write it.
+fn spelled_out() -> String {
+    format!(
+        r#"<w:p>{}<w:hyperlink r:id="rId9" w:tooltip="Tip" w:docLocation="x">{}</w:hyperlink>{}</w:p>"#,
+        run("", "see "),
+        run(
+            &format!(
+                r#"{LOOK}<w:color w:val="0563C1" w:themeColor="hyperlink"/><w:sz w:val="28"/>"#
+            ),
+            "here"
+        ),
+        run("", " now"),
+    )
+}
+
+/// Changing a link's address rewrites the link and its row, not the runs in
+/// it; text typed beside it is plain and is only added.
+#[test]
+fn a_changed_link_keeps_its_runs() {
+    let src = spelled_out();
+    let doc = open(&src, WORDS_STYLE);
+    let changed = set_link(&doc, (5, 5), "https://b.example/", None);
+    let (body, back) = saved_body(&changed);
+    let want = src.replace(
+        r#"r:id="rId9" w:tooltip="Tip" w:docLocation="x""#,
+        r#"r:id="rId10" w:tooltip="Tip""#,
+    );
+    assert_eq!(body, want);
+    let p = back.blocks[0].as_paragraph().expect("paragraph");
+    assert_eq!(p.links()[0].address, "https://b.example/");
+
+    let typed = doc.insert_text(at(0, 8), "X").insert_text(at(0, 4), "Y");
+    let (body, _) = saved_body(&typed);
+    let size = r#"<w:sz w:val="28"/>"#;
+    let want = src
+        .replace("see </w:t></w:r>", "see Y</w:t></w:r>")
+        .replace(
+            "</w:hyperlink>",
+            &format!("</w:hyperlink>{}", run(size, "X")),
+        );
+    assert_eq!(body, want);
+
+    /* A run that is regenerated keeps what its source spelled. */
+    let bold = SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let (body, _) = saved_body(&doc.apply_style(at(0, 4), at(0, 8), bold));
+    assert_eq!(body, src.replace(LOOK, &format!("{LOOK}<w:b/>")));
+}
+
+/// A removed link leaves its text without the style, and what the style gave.
+#[test]
+fn a_removed_link_leaves_plain_runs() {
+    let src = format!(
+        r#"<w:p>{}<w:hyperlink r:id="rId9">{}{}</w:hyperlink></w:p>"#,
+        run("", "see "),
+        run(LOOK, "he"),
+        run(&format!("{LOOK}<w:i/>"), "re"),
+    );
+    let doc = open(&src, WORDS_STYLE);
+    let scope = doc.link_scope(Some(&at(0, 5)), &[]).expect("a scope");
+    let (removed, _) = doc.try_remove_links(&scope, None).expect("a change");
+    let (body, _) = saved_body(&removed);
+    let runs = [run("", "see "), run("", "he"), run("<w:i/>", "re")].concat();
+    assert_eq!(body, format!("<w:p>{runs}</w:p>"));
+}
+
+/// A `HYPERLINK` field that is edited is saved as a `<w:hyperlink>`, one that
+/// is removed as its text: no half of a field stays behind.
+#[test]
+fn an_edited_hyperlink_field_leaves_no_field_behind() {
+    let field = |inner: &str| {
+        format!(
+            r#"<w:p>{}<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com/" \o "Tip" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{inner}<w:r><w:fldChar w:fldCharType="end"/></w:r>{}</w:p>"#,
+            run("", "see "),
+            run("", " now"),
+        )
+    };
+    let doc = open(&field(&run(LOOK, "here")), WORDS_STYLE);
+    let p = doc.blocks[0].as_paragraph().expect("paragraph");
+    assert_eq!(p.links()[0].address, "https://example.com/");
+
+    let (body, back) = saved_body(&set_link(&doc, (5, 5), "https://b.example/", None));
+    assert_eq!(
+        body,
+        format!(
+            r#"<w:p>{}<w:hyperlink w:history="1" w:tooltip="Tip" r:id="rId10">{}</w:hyperlink>{}</w:p>"#,
+            run("", "see "),
+            run(LOOK, "here"),
+            run("", " now"),
+        )
+    );
+    let p = back.blocks[0].as_paragraph().expect("paragraph");
+    assert_eq!(p.links()[0].tooltip.as_deref(), Some("Tip"));
+
+    let scope = doc.link_scope(Some(&at(0, 5)), &[]).expect("a scope");
+    let (removed, _) = doc.try_remove_links(&scope, None).expect("a change");
+    let (body, _) = saved_body(&removed);
+    let runs = [run("", "see "), run("", "here"), run("", " now")].concat();
+    assert_eq!(body, format!("<w:p>{runs}</w:p>"));
+}
+
+/// A link to a heading: the heading gets a bookmark of its own, the link
+/// names it, and both are found after a reopen.
+#[test]
+fn a_link_to_a_heading_is_an_anchor_and_a_bookmark() {
+    let body = format!(
+        "<w:p>{}</w:p><w:p>{}</w:p>",
+        run("", "here"),
+        run("", "Scope")
+    );
+    let doc = open(&body, WORDS_STYLE);
+    let (doc, name) = doc
+        .with_place_bookmark(&BlockPath::top(1))
+        .expect("a place");
+    let doc = set_link(&doc, (0, 4), &format!("#{name}"), None);
+    let (body, back) = saved_body(&doc);
+    let link = format!(r#"<w:hyperlink w:history="1" w:anchor="{name}">"#);
+    assert!(body.contains(&link), "{body}");
+    assert!(body.contains(&format!(r#" w:name="{name}"/>"#)), "{body}");
+    assert_eq!(back.anchor_place(&name), Some(at(1, 0)));
+    let (again, same) = back
+        .with_place_bookmark(&BlockPath::top(1))
+        .expect("a place");
+    assert_eq!(same, name, "the next link uses it");
+    let (body, _) = saved_body(&again);
+    assert_eq!(body.matches("<w:bookmarkStart ").count(), 1, "{body}");
+}
+
+/// Review mode: the old text is a deletion, the new run an insertion, in its
+/// link. Word writes the same.
+#[test]
+fn a_recorded_link_edit_is_a_deletion_and_an_insertion() {
+    let stamp = engine::ReviewStamp {
+        author: "R",
+        date: "2026-12-24T00:00:00Z",
+    };
+    let doc = open(&format!("<w:p>{}</w:p>", run("", "see here")), WORDS_STYLE);
+    let doc = set_link(&doc, (4, 8), "https://b.example/", Some(stamp));
+    let (body, back) = saved_body(&doc);
+    let change = |tag: &str, id: u32, inner: &str| {
+        format!(
+            r#"<w:{tag} w:id="{id}" w:author="R" w:date="2026-12-24T00:00:00Z">{inner}</w:{tag}>"#
+        )
+    };
+    assert_eq!(
+        body,
+        format!(
+            r#"<w:p>{}{}<w:hyperlink w:history="1" r:id="rId10">{}</w:hyperlink></w:p>"#,
+            run("", "see "),
+            change("del", 1, &run("", "here").replace("w:t", "w:delText")),
+            change("ins", 2, &run(LOOK, "here")),
+        )
+    );
+    let rejected = back.resolve_all_revisions(false);
+    let p = rejected.blocks[0].as_paragraph().expect("paragraph");
+    assert_eq!((p.text.as_str(), p.links().len()), ("see here", 0));
+}

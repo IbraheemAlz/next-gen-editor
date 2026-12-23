@@ -668,6 +668,9 @@ fn read_docx_scoped(
     /* Issue #558 — the default character style every run naming none
     takes (folded at span-materialize time, never into spans). */
     document.default_char_style = resolver.default_character_style();
+    /* Issue #846 — the styles a new, a changed and a removed link puts on
+    its text and takes off it. */
+    document.link_styles = resolver.link_styles();
     /* Issue #356 — table styles (whole-table + conditional formatting)
     for the table-style resolver; read-only, the part rides the package
     verbatim. The part's last `w:default="1"` table style formats every

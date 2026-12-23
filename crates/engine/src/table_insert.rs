@@ -34,7 +34,7 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableSeed {
     /// The character formatting typing at the insertion point would use
-    /// ([`Paragraph::typing_style_at`], modeled fields only): the mark of
+    /// ([`DocumentTree::typing_style_at`], modeled fields only): the mark of
     /// every new paragraph, so text typed into an empty cell takes it
     /// (issue #293). `None` for unformatted text.
     pub mark: Option<Box<SpanStyle>>,
@@ -49,11 +49,11 @@ impl TableSeed {
     /// base direction is right-to-left when `rtl` (the caller resolves it
     /// exactly as the layout does: the paragraph's own `<w:bidi>`, else its
     /// style cascade's — a table cell's style layer included — else the
-    /// document default).
-    pub fn at(para: &Paragraph, offset: u32, rtl: bool) -> Self {
+    /// document default). `doc` is the document `para` is in.
+    fn at(doc: &DocumentTree, para: &Paragraph, offset: u32, rtl: bool) -> Self {
         let style = SpanStyle {
             grab_bag: None,
-            ..para.typing_style_at(offset)
+            ..doc.typing_style_in(para, offset)
         };
         Self {
             mark: (style != SpanStyle::default()).then(|| Box::new(style)),
@@ -67,7 +67,7 @@ impl TableSeed {
     /// end-of-cell mark Word copies into the new cell) and its DIRECT
     /// `<w:bidi/>` (a direction its style gives it the new cell's cascade
     /// gives it too — nothing direct is minted for it, #560).
-    pub(crate) fn like_cell_end(donor: &TableCell) -> Self {
+    pub(crate) fn like_cell_end(doc: &DocumentTree, donor: &TableCell) -> Self {
         donor
             .blocks
             .iter()
@@ -75,6 +75,7 @@ impl TableSeed {
             .find_map(Block::as_paragraph)
             .map_or_else(Self::default, |p| {
                 Self::at(
+                    doc,
                     p,
                     p.text.len() as u32,
                     p.direct_overrides.direction == Some(TextDirection::Rtl),
@@ -138,7 +139,7 @@ impl DocumentTree {
         let offset = para.snap_offset(caret.offset);
         let len = para.text.len() as u32;
         let ends_section = para.section_end.is_some();
-        let seed = TableSeed::at(para, offset, rtl);
+        let seed = TableSeed::at(self, para, offset, rtl);
         let split_here = |doc: &Self| match review {
             Some((author, date)) => doc.tracked_split_paragraph(
                 LogicalPos::new(caret.path.clone(), offset),
@@ -206,7 +207,7 @@ impl DocumentTree {
             return None;
         }
         let mut para = self.new_paragraph();
-        TableSeed::at(first, 0, false).format(&mut para);
+        TableSeed::at(self, first, 0, false).format(&mut para);
         if let Some((author, date)) = review {
             para.mark_revisions = vec![crate::tracked::mark_change(
                 RevisionKind::Insert,
