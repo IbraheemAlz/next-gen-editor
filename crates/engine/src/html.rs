@@ -630,7 +630,7 @@ pub(crate) fn twips_to_css_pt(tw: i32) -> String {
 fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
     let painted = w.source.map(|d| html_table::PaintedTable::new(t, d));
     out.push_str("<table");
-    html_table::push_table_attrs(t, out);
+    html_table::push_table_attrs(t, w.source, out);
     out.push('>');
     if !t.grid.is_empty() {
         out.push_str("<colgroup>");
@@ -3965,9 +3965,9 @@ mod tests {
                 id: "ListNumber".into(),
                 name: "List Number".into(),
                 para: ParaProperties {
-                    list_item: Some(ListItem {
-                        num_id: numbered,
-                        ilvl: 0,
+                    list_item: Some(crate::NumPr {
+                        num_id: Some(numbered),
+                        ilvl: Some(0),
                     }),
                     ..ParaProperties::default()
                 },
@@ -3986,7 +3986,7 @@ mod tests {
         assert_eq!(plain.list_item, None, "not an item: the markup said so");
         assert_eq!(
             plain.direct_overrides.list_item,
-            Some(ListItem { num_id: 0, ilvl: 0 }),
+            Some(crate::NumPr::NO_LIST),
             "the style's list explicitly removed"
         );
         let bullet = para_of(&parsed[1]).list_item.expect("an item");

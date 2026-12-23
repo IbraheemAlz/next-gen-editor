@@ -379,6 +379,35 @@ fn a_table_pasted_where_its_style_is_unknown_keeps_its_look() {
     }
 }
 
+/// Issue #786 — a table may be right-to-left through its STYLE, and may
+/// override that. The paste brings the style back, so both must come back
+/// as they were, with the style known to the target or not.
+#[test]
+fn a_pasted_table_has_the_direction_it_had_its_styles_included() {
+    let mut doc = doc_of(vec![para("")]);
+    doc.table_styles.insert(
+        "Rtl".into(),
+        TableStyle {
+            id: "Rtl".into(),
+            bidi_visual: Some(true),
+            ..Default::default()
+        },
+    );
+    let elsewhere = doc_of(vec![para("")]);
+    for (off, rtl) in [(false, true), (true, false)] {
+        let mut t = merged();
+        t.props.table_style_id = Some("Rtl".into());
+        t.props.bidi_visual_off = off;
+        assert_eq!(doc.table_is_bidi_visual(&t), rtl);
+        let html = to_clipboard_html(&[Block::Table(t)], &doc).html;
+        assert_eq!(html.contains("<table dir=\"rtl\""), rtl, "{html}");
+        for target in [&doc, &elsewhere] {
+            let back = pasted(&html, target);
+            assert_eq!(target.table_is_bidi_visual(&back), rtl, "{html}");
+        }
+    }
+}
+
 /// The lists are clipboard text: measures are clamped, nonsense ignored.
 #[test]
 fn hostile_table_lists_stay_inside_the_models_bounds() {

@@ -54,7 +54,7 @@
 
 use crate::{
     BlockPath, BorderStroke, BorderStyle, CellBorders, DocumentTree, MAX_STYLE_CHAIN,
-    ParaProperties, PathStep, SpanStyle, Table, VMergeRole, merged_borders,
+    ParaProperties, PathStep, SpanStyle, Table, TableProperties, VMergeRole, merged_borders,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -276,6 +276,10 @@ pub struct TableStyle {
     pub row_band_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub col_band_size: Option<u32>,
+    /// Issue #786 — the style-level `<w:tblPr><w:bidiVisual>`; an explicit
+    /// OFF overrides a parent style's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bidi_visual: Option<bool>,
     /// Region → formatting. [`TableRegion::WholeTable`] holds the
     /// style-level `<w:pPr>` / `<w:rPr>` / `<w:tcPr>` with
     /// `<w:tblStylePr w:type="wholeTable">` on top.
@@ -296,7 +300,23 @@ pub struct FoldedTableStyle {
     pub table_borders: Option<CellBorders>,
     pub row_band_size: Option<u32>,
     pub col_band_size: Option<u32>,
+    pub bidi_visual: Option<bool>,
     pub parts: BTreeMap<TableRegion, TableStylePart>,
+}
+
+impl TableProperties {
+    /// Issue #786 — `true` when the table is presented right-to-left
+    /// (`<w:bidiVisual>`): what the table spells itself, ON or OFF, else
+    /// its table style's (`styles`: the document's). The ONE reading of the
+    /// flag for layout, navigation, the read-back and the HTML writers.
+    pub fn is_bidi_visual(&self, styles: &HashMap<String, TableStyle>) -> bool {
+        if self.bidi_visual || self.bidi_visual_off || styles.is_empty() {
+            return self.bidi_visual;
+        }
+        fold_table_style(styles, self.table_style_id.as_deref())
+            .and_then(|s| s.bidi_visual)
+            .unwrap_or(false)
+    }
 }
 
 /// The style a table whose `<w:tblStyle>` is `style_id` is formatted
@@ -340,6 +360,7 @@ pub fn fold_table_style(
         out.table_borders = merged_borders(out.table_borders.take(), style.table_borders.clone());
         out.row_band_size = style.row_band_size.or(out.row_band_size);
         out.col_band_size = style.col_band_size.or(out.col_band_size);
+        out.bidi_visual = style.bidi_visual.or(out.bidi_visual);
     }
     for region in TableRegion::PRECEDENCE {
         let levels: Vec<&TableStylePart> =
@@ -407,6 +428,12 @@ impl TableFormat {
 }
 
 impl DocumentTree {
+    /// Issue #786 — [`TableProperties::is_bidi_visual`] under this
+    /// document's table styles.
+    pub fn table_is_bidi_visual(&self, table: &Table) -> bool {
+        table.props.is_bidi_visual(&self.table_styles)
+    }
+
     /// Issue #356 — the table-style formatting of `table` under this
     /// document's table styles ([`resolve_table_format`]).
     pub fn table_format(&self, table: &Table) -> TableFormat {

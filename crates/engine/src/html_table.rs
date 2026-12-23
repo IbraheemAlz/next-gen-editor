@@ -160,10 +160,12 @@ fn read_line(b: &mut CellBorders, key: &str, token: &str) {
 
 /* ---- writing ----------------------------------------------------------- */
 
-/// The attributes of `t`'s `<table>` tag, `dir` first.
-pub(crate) fn push_table_attrs(t: &Table, out: &mut String) {
+/// The attributes of `t`'s `<table>` tag, `dir` first: the direction the
+/// table HAS in `source`, its style's included (issue #786).
+pub(crate) fn push_table_attrs(t: &Table, source: Option<&DocumentTree>, out: &mut String) {
     let p = &t.props;
-    if p.bidi_visual {
+    let rtl = source.map_or(p.bidi_visual, |d| d.table_is_bidi_visual(t));
+    if rtl {
         out.push_str(" dir=\"rtl\"");
     }
     /* Collapsed borders: cell borders abut without doubling, Word's
@@ -208,6 +210,11 @@ pub(crate) fn push_table_attrs(t: &Table, out: &mut String) {
     }
     if p.layout == TableLayout::Fixed {
         list.push("layout", "fixed");
+    }
+    if p.bidi_visual_off && !rtl {
+        /* The style comes back with the table; so must the override of
+        its direction, or a left-to-right table pastes mirrored. */
+        list.push("bidi", "off");
     }
     if p.cell_margins != CellMargins::default() {
         list.push_margins(&p.cell_margins);
@@ -396,6 +403,7 @@ pub(crate) fn read_table_attrs(
                     .clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS);
             }
             "layout" if value == "fixed" => props.layout = TableLayout::Fixed,
+            "bidi" if value == "off" => props.bidi_visual_off = !props.bidi_visual,
             "margins" => props.cell_margins = read_margins(value),
             _ => match key.strip_prefix("border-") {
                 Some(name) if TABLE_EDGES.contains(&name) => {

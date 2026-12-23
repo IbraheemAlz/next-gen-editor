@@ -125,6 +125,9 @@ pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+/// Issue #717 — the counts reach nested tables, text boxes and notes.
+#[cfg(test)]
+mod count_tests;
 /// Issue #697 — the field audit notes (restamp depth, overlapping
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
@@ -162,6 +165,9 @@ mod range_target_tests;
 #[cfg(test)]
 mod revision_tests;
 mod revisions;
+/// Issue #715 — a section re-addressed across one Undo / Redo.
+mod section_history;
+pub use section_history::section_after_history_step;
 #[cfg(test)]
 mod row_snap_tests;
 #[cfg(test)]
@@ -943,6 +949,20 @@ pub struct PageNumType {
     pub format: PageNumFormat,
 }
 
+impl PageNumType {
+    /// The number page `doc_page` (1-based in the document) of a section
+    /// that opens on `section_start` displays — the ONE rule the page's
+    /// stamp (`PageBox::page_number`: band and margin parity) and its PAGE
+    /// fields share. Issue #732 — `w:start` is any `u32` the source spells,
+    /// so the count saturates: past `u32::MAX` every page shows that.
+    pub fn number(self, doc_page: u32, section_start: u32) -> u32 {
+        match self.start {
+            Some(n) => n.saturating_add(doc_page.saturating_sub(section_start)),
+            None => doc_page,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PageNumFormat {
     #[default]
@@ -957,7 +977,9 @@ impl PageNumFormat {
     /// Audit gap A.M11 — render a 1-based page number under this
     /// format. Roman conversion clamps to the 1..=3999 range (above
     /// that the classical Roman system has no glyphs — beyond Word's
-    /// supported range too). Letter format cycles A-Z / AA-ZZ / ...
+    /// supported range too). Letter format cycles A-Z / AA-ZZ / ... up to
+    /// [`MAX_LETTER_COUNTER`]; past it, like past the roman range, the
+    /// number is decimal.
     pub fn render(self, n: u32) -> String {
         match self {
             PageNumFormat::Decimal => n.to_string(),
@@ -998,8 +1020,15 @@ fn to_roman(mut n: u32) -> String {
     out
 }
 
+/// The largest counter spelled as repeated letters (Word's own largest
+/// "start at" value); above it the number is decimal. Issue #422 — the repeat
+/// count grows with the counter, whose start is an untrusted attribute.
+/// Issue #732 — page and note numbers too: `w:start="4294967295"` in letters
+/// was a 165 MB string on every page.
+pub const MAX_LETTER_COUNTER: i32 = 32_767;
+
 fn to_letter(n: u32, upper: bool) -> String {
-    if n == 0 {
+    if n == 0 || n > MAX_LETTER_COUNTER as u32 {
         return n.to_string();
     }
     let base = if upper { b'A' } else { b'a' };
@@ -1865,7 +1894,7 @@ pub struct SourcePPr {
     pub xml: Vec<u8>,
     pub props: ParaProperties,
     pub style_id: Option<String>,
-    pub list_item: Option<ListItem>,
+    pub list_item: Option<NumPr>,
     /// Issues #262 / #303 — the paragraph-mark revisions `xml` spells
     /// (its `<w:rPr><w:ins/><w:del/>`), in source order: the bytes are
     /// re-emitted only while the paragraph still carries exactly these.
@@ -3971,9 +4000,10 @@ pub struct ParaProperties {
     /// paragraph's `direct_overrides`: the paragraph's OWN `<w:numPr>`
     /// (issue #630; `num_id` 0 is Word's explicit "no list", removing an
     /// inherited one). On the resolved `props`: the cascade's answer
-    /// (direct wins over the style chain), which
-    /// [`Paragraph::list_item`] mirrors through [`Self::list_binding`].
-    pub list_item: Option<ListItem>,
+    /// (direct wins over the style chain, half by half — issue #651),
+    /// which [`Paragraph::list_item`] mirrors through
+    /// [`Self::list_binding`].
+    pub list_item: Option<NumPr>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd w:fill>` paragraph
     /// background fill. `None` ⇒ transparent (the implicit default).
     /// Mirror of the cell-shading model; the renderer paints a filled
@@ -4054,7 +4084,11 @@ impl ParaProperties {
     /// ([`StyleCascade::recompute`], [`StyleCascade::bind_list`]) derive
     /// [`Paragraph::list_item`] with.
     pub fn list_binding(&self) -> Option<ListItem> {
-        self.list_item.filter(|li| li.num_id != 0)
+        let NumPr { num_id, ilvl } = self.list_item?;
+        num_id.filter(|&id| id != 0).map(|num_id| ListItem {
+            num_id,
+            ilvl: ilvl.unwrap_or(0),
+        })
     }
 
     /// Issue #95 / #179 — the effective widow / orphan control. `default_on`
@@ -4187,9 +4221,10 @@ impl ParaProperties {
             } else {
                 patch.tab_stops
             },
-            /* Audit gap A.M17 — list binding cascades: patch wins
-            when set, otherwise inherit. */
-            list_item: patch.list_item.or(self.list_item),
+            /* Audit gap A.M17 / issue #651 — the two halves of
+            `<w:numPr>` cascade apart: a level alone (`<w:ilvl>`) moves
+            within the inherited list. */
+            list_item: NumPr::merged(self.list_item, patch.list_item),
             /* Issue #84 — the bag is an attachment, not a cascading
             property: the direct `<w:pPr>` (patch) contributes its own;
             style sources never carry one, so nothing leaks downward. */
@@ -4448,6 +4483,52 @@ pub struct ListItem {
     pub ilvl: u8,
 }
 
+/// Issue #651 — a `<w:numPr>` as ONE level of the cascade (a style, the
+/// docDefaults, a paragraph) spells it. Its children are two properties,
+/// inherited apart (ECMA-376 §17.3.1.19 / §17.9.3): Word writes a paragraph
+/// or a style that only moves within its style's list as `<w:ilvl>` alone,
+/// the list still coming from below. Resolved to the [`ListItem`] a paragraph
+/// is in by [`ParaProperties::list_binding`]. Encoded like a [`ListItem`]
+/// when both halves are set, so older snapshots decode as they are.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct NumPr {
+    /// `<w:numId>`; 0 is Word's explicit "no list".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_id: Option<u32>,
+    /// `<w:ilvl>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ilvl: Option<u8>,
+}
+
+impl From<ListItem> for NumPr {
+    fn from(ListItem { num_id, ilvl }: ListItem) -> Self {
+        Self {
+            num_id: Some(num_id),
+            ilvl: Some(ilvl),
+        }
+    }
+}
+
+impl NumPr {
+    /// The removal Word writes: `<w:ilvl w:val="0"/><w:numId w:val="0"/>`.
+    pub const NO_LIST: Self = Self {
+        num_id: Some(0),
+        ilvl: Some(0),
+    };
+
+    /// `patch` over `base`, each half on its own.
+    fn merged(base: Option<Self>, patch: Option<Self>) -> Option<Self> {
+        match (base, patch) {
+            (Some(b), Some(p)) => Some(Self {
+                num_id: p.num_id.or(b.num_id),
+                ilvl: p.ilvl.or(b.ilvl),
+            }),
+            (b, p) => p.or(b),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct Paragraph {
@@ -4692,14 +4773,14 @@ impl Paragraph {
     /// and no direct record (a hand-built tree, a pre-#630 snapshot) still
     /// writes its binding, and one taken out of an inherited list writes
     /// the removal.
-    pub fn direct_list_binding(&self) -> Option<ListItem> {
+    pub fn direct_list_binding(&self) -> Option<NumPr> {
         if self.direct_overrides.list_item.is_some() {
             return self.direct_overrides.list_item;
         }
         match (self.list_item, self.props.list_binding()) {
             (own, inherited) if own == inherited => None,
-            (Some(own), _) => Some(own),
-            (None, Some(_)) => Some(ListItem { num_id: 0, ilvl: 0 }),
+            (Some(own), _) => Some(own.into()),
+            (None, Some(_)) => Some(NumPr::NO_LIST),
             (None, None) => None,
         }
     }
@@ -5915,9 +5996,17 @@ pub struct TableProperties {
     /// rightmost column, and the start/end (`left`/`right`) cell edges
     /// (borders, margins) resolve to the right/left visual edges. Purely
     /// visual: the grid, spans, the logical cell order in `rows` (and so
-    /// Tab order) are unchanged. `false` when the element is absent or
-    /// explicitly off.
+    /// Tab order) are unchanged. `true` = the table spells the flag ON
+    /// itself. Whether the table IS right-to-left is
+    /// [`Self::is_bidi_visual`] over its table style (issue #786), never
+    /// this field alone.
     pub bidi_visual: bool,
+    /// Issue #786 — the table spells the flag OFF itself
+    /// (`<w:bidiVisual w:val="0"/>`): the override of a table style that
+    /// turns it on. Meaningless beside [`Self::bidi_visual`] (ON wins).
+    /// Skipped when `false`, so a pre-#786 snapshot encodes unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bidi_visual_off: bool,
     /// Issue #84 — unmodeled `<w:tblPr>` children (`<w:tblLook>`,
     /// `<w:tblpPr>`, …), verbatim. See [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
@@ -8176,15 +8265,16 @@ impl DocumentTree {
     /// them) count too: the image-geometry query lists them, so a document
     /// whose only pictures live in a box must still trigger the refresh.
     /// The walk is bounded by the tree's own (finite) story nesting.
+    ///
+    /// Issue #717 — every rendered paragraph is walked, nested tables
+    /// included ([`walk_paragraphs`]).
     pub fn count_inline_images(&self) -> u32 {
         fn count(p: &Paragraph, n: &mut u32) {
             for io in &p.inline_objects {
                 match &io.kind {
                     InlineKind::Image { .. } => *n = n.saturating_add(1),
                     InlineKind::TextBox { story, .. } => {
-                        for b in &story.body {
-                            walk_block(b, &mut |sp: &Paragraph| count(sp, n));
-                        }
+                        walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
                     }
                     _ => {}
                 }
@@ -8196,23 +8286,22 @@ impl DocumentTree {
     }
 
     /// Sprint 8 (UI Edition) — total character count across every
-    /// paragraph in the document, including paragraphs nested in
-    /// table cells. Counts Unicode scalars (`char`s), not bytes —
-    /// matches Word's "Characters (no spaces)" minus the no-space
-    /// filter. Cheap O(n) walk.
+    /// paragraph the document counts ([`Self::for_each_counted_paragraph`]).
+    /// Counts Unicode scalars (`char`s), not bytes — matches Word's
+    /// "Characters (with spaces)". Cheap O(n) walk.
     ///
-    /// Issue #73 — includes REFERENCED header/footer stories (typing
-    /// in a band raises the StatusBar count; shared parts count once).
+    /// Issue #717 — the inline-object sentinel `U+FFFC` (a picture, a text
+    /// box anchor, a note reference or a note's own mark) is an object,
+    /// not a character: it does not count; a text box's TEXT does.
     pub fn character_count(&self) -> u32 {
         let mut n = 0u32;
-        let mut count = |p: &Paragraph| {
-            n = n.saturating_add(p.text.chars().count() as u32);
-        };
-        walk_paragraphs(&self.blocks, &mut count);
-        self.for_each_referenced_story(&mut |_, _, blocks| {
-            for b in blocks {
-                walk_block(b, &mut count);
-            }
+        self.for_each_counted_paragraph(&mut |p| {
+            let chars = p
+                .text
+                .chars()
+                .filter(|c| *c != text_input::OBJECT_SENTINEL)
+                .count();
+            n = n.saturating_add(u32::try_from(chars).unwrap_or(u32::MAX));
         });
         n
     }
@@ -8229,23 +8318,70 @@ impl DocumentTree {
     /// punctuation and inter-word whitespace runs don't count as
     /// words.
     ///
-    /// Issue #73 — includes REFERENCED header/footer stories, like
-    /// [`Self::character_count`]. `count_inline_images` deliberately
+    /// Covers the paragraphs [`Self::for_each_counted_paragraph`] visits,
+    /// like [`Self::character_count`]. `count_inline_images` deliberately
     /// stays body-only (body + text-box stories, issue #206): the shell's
     /// image-rect/selection pipeline is body-scoped, and the count gates
     /// exactly that pipeline.
     pub fn word_count(&self) -> u32 {
         let mut n = 0u32;
-        let mut count = |p: &Paragraph| {
-            n = n.saturating_add(count_uax_words(&p.text) as u32);
-        };
-        walk_paragraphs(&self.blocks, &mut count);
-        self.for_each_referenced_story(&mut |_, _, blocks| {
-            for b in blocks {
-                walk_block(b, &mut count);
-            }
+        self.for_each_counted_paragraph(&mut |p| {
+            n = n.saturating_add(u32::try_from(count_uax_words(&p.text)).unwrap_or(u32::MAX));
         });
         n
+    }
+
+    /// Issues #73 / #717 — the paragraphs the status-bar counts cover,
+    /// each visited once: the body, every header / footer part a section
+    /// REFERENCES ([`Self::for_each_referenced_story`]; shared parts once,
+    /// orphans never — they do not render), the footnote / endnote stories
+    /// the document references ([`Self::note_references`]; the separator
+    /// notes are never referenced), and the text-box stories anchored in
+    /// any of those paragraphs (nested boxes too). Tables at any depth
+    /// ([`walk_paragraphs`]).
+    ///
+    /// Word counts text boxes, footnotes and endnotes by default (its
+    /// "Include textboxes, footnotes and endnotes" option); headers and
+    /// footers are counted here since issue #73 (typing in a band moves
+    /// the count), where Word leaves them out.
+    fn for_each_counted_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
+        /* `depth` = text-box stories entered; the model holds at most
+        `MAX_TEXT_BOX_NESTING` of them (issue #378), so the walk never
+        needs to go deeper. */
+        fn visit<'a, F: FnMut(&Paragraph)>(
+            blocks: impl IntoIterator<Item = &'a Block>,
+            depth: u32,
+            f: &mut F,
+        ) {
+            walk_paragraphs(blocks, &mut |p: &'a Paragraph| {
+                f(p);
+                if depth >= MAX_TEXT_BOX_NESTING {
+                    return;
+                }
+                for io in &p.inline_objects {
+                    if let InlineKind::TextBox { story, .. } = &io.kind {
+                        visit(&story.body, depth + 1, f);
+                    }
+                }
+            });
+        }
+        visit(&self.blocks, 0, f);
+        self.for_each_referenced_story(&mut |_, _, blocks| visit(blocks, 0, f));
+        let mut seen = std::collections::HashSet::new();
+        for r in self.note_references() {
+            if !seen.insert(r.anchor) {
+                continue;
+            }
+            let stories = match r.anchor.kind {
+                NoteKind::Footnote => &self.footnote_stories,
+                NoteKind::Endnote => &self.endnote_stories,
+            };
+            if let Ok(id) = i32::try_from(r.anchor.id)
+                && let Some(story) = stories.get(&id)
+            {
+                visit(&story.body, 0, f);
+            }
+        }
     }
 
     /// Issue #73 — every header/footer part REFERENCED by some
@@ -12838,23 +12974,33 @@ impl DocumentTree {
 
     /// Issue #79 — set the table's `<w:bidiVisual>` flag (visual
     /// right-to-left column order). Flips `dirty` like every table edit
-    /// so the writer regenerates `<w:tblPr>` with the flag.
+    /// so the writer regenerates `<w:tblPr>` with the flag. Issue #786 —
+    /// turning it off a table whose STYLE turns it on is an explicit OFF.
     pub fn set_table_bidi_visual(&self, table_path: BlockPath, bidi_visual: bool) -> Self {
         self.try_set_table_bidi_visual(table_path, bidi_visual)
             .unwrap_or_else(|| self.clone())
     }
 
-    /// Issue #642 — [`Self::set_table_bidi_visual`], `None` when the flag
-    /// already has that value (or the path addresses no table).
+    /// Issue #642 — [`Self::set_table_bidi_visual`], `None` when the table
+    /// already is presented that way (or the path addresses no table).
     pub fn try_set_table_bidi_visual(
         &self,
         table_path: BlockPath,
         bidi_visual: bool,
     ) -> Option<Self> {
         self.try_mutate_table(table_path, |t| {
-            let changed = t.props.bidi_visual != bidi_visual;
+            if self.table_is_bidi_visual(t) == bidi_visual {
+                return false;
+            }
+            let inherited = table_style::fold_table_style(
+                &self.table_styles,
+                t.props.table_style_id.as_deref(),
+            )
+            .and_then(|s| s.bidi_visual)
+            .unwrap_or(false);
             t.props.bidi_visual = bidi_visual;
-            changed
+            t.props.bidi_visual_off = !bidi_visual && inherited;
+            true
         })
     }
 
@@ -13288,25 +13434,33 @@ impl<'a> StyleCascade<'a> {
     /// leaving a list its style binds it to records Word's explicit
     /// removal (`num_id` 0) — dropping the direct binding alone would
     /// bring the style's list back (on the next restyle, and on save +
-    /// reopen). `props.list_item` / `list_item` are re-derived from the
-    /// cascade; the caller re-stamps the markers.
+    /// reopen). A paragraph that spells only its LEVEL (issue #651) keeps
+    /// spelling only it while it stays in the list its style names.
+    /// `props.list_item` / `list_item` are re-derived from the cascade; the
+    /// caller re-stamps the markers.
     pub fn bind_list(
         &self,
         para: &mut Paragraph,
         style_defaults: &ParaProperties,
         want: Option<ListItem>,
     ) {
-        let inherited = self
-            .para(style_defaults, para.style_id.as_deref())
-            .list_item;
+        let style = self.para(style_defaults, para.style_id.as_deref());
+        let inherited = style.list_binding();
+        let level_only = para
+            .direct_overrides
+            .list_item
+            .is_some_and(|own| own.num_id.is_none());
         para.direct_overrides.list_item = match want {
-            Some(item) => Some(item),
-            None if inherited.is_some_and(|li| li.num_id != 0) => {
-                Some(ListItem { num_id: 0, ilvl: 0 })
+            Some(item) if level_only && inherited.is_some_and(|i| i.num_id == item.num_id) => {
+                Some(NumPr {
+                    num_id: None,
+                    ilvl: Some(item.ilvl),
+                })
             }
-            None => None,
+            Some(item) => Some(item.into()),
+            None => inherited.map(|_| NumPr::NO_LIST),
         };
-        para.props.list_item = para.direct_overrides.list_item.or(inherited);
+        para.props.list_item = NumPr::merged(style.list_item, para.direct_overrides.list_item);
         para.list_item = para.props.list_binding();
     }
 
@@ -13581,53 +13735,19 @@ fn last_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     None
 }
 
-/// Issue #73 — single-block twin of [`walk_paragraphs`] for
-/// slice-backed header/footer parts (which are `Vec<Block>`, not
-/// `im::Vector`). Same one-cell-level descent.
-fn walk_block<F: FnMut(&Paragraph)>(block: &Block, f: &mut F) {
-    match block {
-        Block::Paragraph(p) => f(p),
-        Block::Table(t) => {
-            for row in &t.rows {
-                for cell in &row.cells {
-                    for nested in &cell.blocks {
-                        if let Block::Paragraph(p) = nested {
-                            f(p);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Sprint 8 (UI Edition) helper — depth-first walk over every
-/// `Block::Paragraph` in the tree, including paragraphs nested
-/// inside `Block::Table` cells. Used by the count-style helpers
-/// that need to visit every text-bearing node regardless of
-/// container.
-fn walk_paragraphs<F: FnMut(&Paragraph)>(blocks: &Vector<Block>, f: &mut F) {
-    for b in blocks.iter() {
-        match b {
-            Block::Paragraph(p) => f(p),
-            Block::Table(t) => {
-                for row in &t.rows {
-                    for cell in &row.cells {
-                        for nested in &cell.blocks {
-                            match nested {
-                                Block::Paragraph(p) => f(p),
-                                Block::Table(_) => {
-                                    /* Nested tables — uncommon;
-                                     * defer until a real corpus
-                                     * exercises them. */
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+/// Sprint 8 (UI Edition) / issue #717 — every RENDERED paragraph of
+/// `blocks` (a body, a header / footer part, a note or text-box story), in
+/// document order: top-level paragraphs and the paragraphs of table cells
+/// at ANY nesting depth, through the one deep walk
+/// [`visit_rendered_paragraphs`] (a vertically merged continuation cell
+/// paints nothing and is skipped). The count helpers used a one-cell-level
+/// walk that dropped every paragraph of a nested table — a picture there
+/// got no image rect, its words no count.
+fn walk_paragraphs<'a, F: FnMut(&'a Paragraph)>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    f: &mut F,
+) {
+    visit_rendered_paragraphs(blocks, &mut Vec::new(), 0, &mut |_, p| f(p));
 }
 
 /// Phase 3 (#40) — clipboard fragments are never section-marker
