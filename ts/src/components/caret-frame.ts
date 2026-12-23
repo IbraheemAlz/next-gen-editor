@@ -13,8 +13,8 @@
  * callback, i.e. before that frame paints, so a coalesced caret is never a
  * frame late. Two exceptions apply at once:
  *
- *  - a vertical move (Up / Down / PageUp / PageDown), whose reply must never
- *    leave the caret lagging a jump of whole lines;
+ *  - a vertical move (Up / Down / PageUp / PageDown, Ctrl+Up / Ctrl+Down),
+ *    whose reply must never leave the caret lagging a jump of whole lines;
  *  - a hidden tab, where rAF is paused: a timer applies the newest value
  *    (the same fallback `createCaretReveal` uses).
  *
@@ -28,13 +28,16 @@ import type { MoveDirection } from '../engine/types';
 export const CARET_FRAME_FALLBACK_MS = 100;
 
 /** `MOVE_CARET` directions whose reply is applied immediately (memo §11:
- *  "vertical moves force an immediate update"). */
+ *  "vertical moves force an immediate update"). Issue #739 — the paragraph
+ *  jumps (Ctrl+Up / Ctrl+Down) move vertically by whole paragraphs. */
 export function isVerticalMove(direction: MoveDirection): boolean {
     return (
         direction === 'Up' ||
         direction === 'Down' ||
         direction === 'PageUp' ||
-        direction === 'PageDown'
+        direction === 'PageDown' ||
+        direction === 'ParagraphUp' ||
+        direction === 'ParagraphDown'
     );
 }
 
