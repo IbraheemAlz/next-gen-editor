@@ -125,7 +125,8 @@ function buildRun(run: A11yRun): HTMLElement {
 /** Build the `<p>` element for one accessibility paragraph.
  *
  *  Issue #195 — `dir` is the paragraph's OWN resolved base direction
- *  (explicit bidi → first-strong → document base, the engine's layout
+ *  (explicit bidi → its style cascade → the layout base — never its text,
+ *  issue #731 — the engine's layout
  *  resolution), never the document-wide `direction`: an RTL paragraph in
  *  an LTR document must run UAX #9 with an RTL base for the screen reader.
  *  Every `<p>` sets it, so container regions (text box, header / footer,

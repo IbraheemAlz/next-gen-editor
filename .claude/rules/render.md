@@ -74,21 +74,54 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (that cut the next word mid-word in every narrow cell). (3) Every line
   is reordered from ONE `ParagraphBidi` per composition (#706) — never
   call `analyze_bidi` on a line's text.
-- **Paragraph direction has ONE resolution (issues #195 / #552).**
-  `paragraph_base_direction`: the paragraph's own `props.direction` (the
-  reader folds style chain + `<w:docDefaults>` into it — for a paragraph
-  naming no style, or an undefined one, the chain of the DEFAULT
-  paragraph style, `Normal`, issue #556), else first-strong, else the
-  DOCUMENT default — `document_base_direction`:
-  `resolve_style_cascade(None).direction` (docDefaults + the default
-  paragraph style), else the config's boot base,
-  which the shell sends LTR (`App.tsx`, `RenderConfig::shell_default`).
-  Layout runs on `RenderConfig::for_document(doc)`; the caret / toolbar /
-  a11y read-backs on `Engine::document_direction()`. Never hard-code a
-  fallback direction or read `layout_cfg.base_direction` raw for a
-  paragraph. Left / Right leaving a table cell follow the TABLE's
-  direction (`cell_exit_step`, `<w:bidiVisual>`), not the cell
-  paragraph's.
+- **Paragraph direction has ONE resolution (issues #195 / #552 / #731).**
+  `paragraph_base_direction(p, styles, base)`: the paragraph's own
+  `props.direction` (the reader folds style chain + `<w:docDefaults>`
+  into it — for a paragraph naming no style, or an undefined one, the
+  chain of the DEFAULT paragraph style, `Normal`, issue #556), else what
+  its APPLIED style's cascade declares (`StyleCascade::direction`: for a
+  paragraph whose props were never cascaded — an HTML paste, a seed page
+  — `Normal`'s `<w:bidi/>` for one naming no style, never `Normal`'s for
+  one in a style outside `Normal`'s family), else the layout config's
+  base, which the shell sends LTR (`App.tsx`,
+  `RenderConfig::shell_default`). **Never the paragraph's text (issue
+  #731):** Word does not infer a paragraph's direction from its content
+  — a paragraph read from `.docx` with no `<w:bidi>` in its chain is LTR
+  whatever script it holds (there is no first-strong step). Layout
+  (`resolve_base_direction(p, cfg, sctx)`), the caret / toolbar read-back
+  (`paragraph_direction_at`), the picture rects and the a11y mirror
+  (`A11yDirs`) all call it; the paragraph cache key hashes its answer.
+  `Engine::document_direction()` (`document_base_direction`: an unstyled
+  paragraph's answer) is the DOCUMENT's direction
+  (`SelectionChanged.direction`). Never hard-code a fallback direction or
+  read `layout_cfg.base_direction` raw for a paragraph. Left / Right
+  leaving a table cell follow the TABLE's direction (`cell_exit_step`,
+  `<w:bidiVisual>`), not the cell paragraph's.
+- **Auto-direction is a WRITE-time decision (issue #731; owner decision
+  2026-12-23: Google Docs' behaviour for Arabic typists — Word for the
+  web leaves such a paragraph LTR — stored as `<w:bidi/>` so Word shows
+  the same paragraph).** Text that
+  lands in a paragraph holding no text (only whitespace / inline objects —
+  a note body's self-mark) with no direction of its own makes it
+  EXPLICITLY RTL (a direct override, the toolbar's `set_direction`, same
+  undo step) when the text's first strong character is RTL — ONE rule,
+  `typed_text_direction`, at every door: `InsertText` (body, stories, the
+  Phase-1 append; an IME commit and a one-line paste are `InsertText`s),
+  the multi-line `PastePlain` line by line as if typed with Enter between
+  (`multiline_typed_direction`), `PasteHtml`'s landing paragraph, the
+  `RenderPage` seed (`seeded_document`) and the IME preview
+  (`composition_base_direction`, so a commit never flips the line). The
+  saved `.docx` carries `<w:bidi/>`, so it reopens — in Word too —
+  identically. A paragraph that holds text or has a direction (read from
+  a file, set on the toolbar, copied by Enter) is never flipped; Latin
+  text decides nothing. `.txt` / `.html` opens stamp every paragraph
+  (`stamp_auto_directions`, #339); a `.doc` never (its paragraphs say
+  their direction). The HTML writer (#714 `push_paragraph_attrs`) spells
+  the RESOLVED direction as `dir` once per paragraph element (own, else
+  the applied style's — never the text's), so a copied RTL paragraph
+  pastes RTL; pasted HTML without `dir` follows the target's cascade
+  (#714 `HtmlTarget`) and only the paragraph the paste lands in takes the
+  typed rule.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
   `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`,
