@@ -468,9 +468,19 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             width_emu,
             height_emu,
             media_key,
+            framing,
         } => {
-            let w_px = emu_to_css_px(*width_emu);
-            let h_px = emu_to_css_px(*height_emu);
+            /* Issue #191 — a cropped / turned picture: the frame is markup
+            around an `<img>` of the WHOLE picture, whose size it then
+            carries; the exact values ride `data-nge-*`. */
+            let framed = crate::FramedImg::new(framing, *width_emu, *height_emu);
+            let (w_px, h_px) = match &framed {
+                Some(f) => (f.width_px, f.height_px),
+                None => (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu)),
+            };
+            if let Some(f) = &framed {
+                out.push_str(&f.open);
+            }
             /* Issue #579 — `src` carries the picture's bytes as a `data:`
             URI (the clipboard writer; [`to_clipboard_html`]), so another
             document or application gets the picture itself. `data-rel-id`
@@ -491,8 +501,17 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             }
             embedded.write_attrs(out);
             out.push_str(&format!(
-                " data-width-emu=\"{width_emu}\" data-height-emu=\"{height_emu}\" width=\"{w_px}\" height=\"{h_px}\"/>"
+                " data-width-emu=\"{width_emu}\" data-height-emu=\"{height_emu}\""
             ));
+            out.push_str(&crate::FramedImg::data_attrs(framing));
+            out.push_str(&format!(" width=\"{w_px}\" height=\"{h_px}\""));
+            if let Some(f) = &framed {
+                push_attr(out, "style", &f.style);
+            }
+            out.push_str("/>");
+            if let Some(f) = &framed {
+                out.push_str(f.close);
+            }
         }
         InlineKind::FootnoteRef { id, .. } | InlineKind::EndnoteRef { id, .. } => {
             /* Note references render as a superscript marker in the
@@ -1608,6 +1627,8 @@ fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
             width_emu,
             height_emu,
             media_key,
+            /* Issue #191 — our own clipboard's crop / rotation. */
+            framing: crate::image_framing_html::framing_from_attrs(|name| extract_attr(body, name)),
         },
         anchor: None,
         source_xml: None,
@@ -3284,6 +3305,7 @@ mod tests {
                     width_emu: 1_905_000,  // 200 px @ 96 DPI
                     height_emu: 1_524_000, // 160 px @ 96 DPI
                     media_key: Some("word/media/image7.png".into()),
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -3313,7 +3335,9 @@ mod tests {
                 width_emu,
                 height_emu,
                 media_key,
+                framing,
             } => {
+                assert!(framing.is_identity());
                 assert_eq!(rel_id, "rId7");
                 assert_eq!(
                     media_key.as_deref(),
@@ -3325,6 +3349,64 @@ mod tests {
             }
             _ => panic!("expected InlineKind::Image, got {kind:?}"),
         }
+    }
+
+    /// Issue #191 — a cropped, turned picture keeps its exact values through
+    /// our own clipboard, and its `<img>` carries the whole picture's
+    /// proportions (400 x 100 for a 200 x 100 frame cut to its middle half),
+    /// so a reader that drops the frame shows it undistorted.
+    #[test]
+    fn html_cropped_turned_image_round_trips_its_framing() {
+        let mut p = para_with_picture("rId7");
+        let want = crate::ImageFraming {
+            crop: crate::ImageCrop {
+                left: 25_000,
+                right: 25_000,
+                bottom: -12_345,
+                ..Default::default()
+            },
+            rotation: 5_400_000,
+            flip_h: false,
+            flip_v: true,
+        };
+        if let InlineKind::Image {
+            width_emu,
+            height_emu,
+            framing,
+            ..
+        } = &mut p.inline_objects[0].kind
+        {
+            (*width_emu, *height_emu) = (200 * 9_525, 100 * 9_525);
+            *framing = want;
+        }
+        let html = to_html(&[p]);
+        assert!(html.contains(" width=\"400\" height=\"89\" "), "{html}");
+        assert!(
+            html.contains(" data-nge-crop=\"25000 0 25000 -12345\""),
+            "{html}"
+        );
+        let back = from_html(&html);
+        assert_eq!(back.len(), 1, "{html}");
+        assert_eq!(back[0].text, "a\u{FFFC}b");
+        let InlineKind::Image {
+            width_emu,
+            height_emu,
+            framing,
+            ..
+        } = &back[0].inline_objects[0].kind
+        else {
+            panic!("image");
+        };
+        assert_eq!((*width_emu, *height_emu), (200 * 9_525, 100 * 9_525));
+        assert_eq!(*framing, want);
+        assert!(
+            back[0]
+                .spans
+                .iter()
+                .all(|s| s.style == SpanStyle::default()),
+            "the frame's CSS is no text formatting: {:?}",
+            back[0].spans
+        );
     }
 
     /// `a<picture>b` where the picture names `key`.
@@ -3340,6 +3422,7 @@ mod tests {
                 width_emu: 9525 * 40,
                 height_emu: 9525 * 20,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: None,
             source_xml: None,

@@ -153,16 +153,24 @@ pub fn clamp_floats_above_band(floats: &mut [FloatBox], band: NoteBandKeepOut) -
         if f.behind_doc || f.hidden || !matches!(f.anchor, FloatAnchorRef::Body { .. }) {
             continue;
         }
-        let (x0, x1) = (f.origin.x, f.origin.x + f.size.width);
-        let (y0, y1) = (f.origin.y, f.origin.y + f.size.height);
+        /* Issue #191 — what a turned picture covers, not its frame. */
+        let (at, size) = f.painted_rect();
+        let (x0, x1) = (at.x, at.x + size.width);
+        let (y0, y1) = (at.y, at.y + size.height);
         let overlaps = x1 > band.x0 && x0 < band.x1 && y1 > band.top && y0 < band.bottom;
         if !overlaps {
             continue;
         }
         let floor = band.floor.min(y0);
-        let y = (band.top - f.size.height).max(floor);
-        f.origin.y = y;
-        if y + f.size.height > band.top {
+        let y = (band.top - size.height).max(floor);
+        /* The frame moves with the rect it paints (the same number for
+        everything upright). */
+        f.origin.y = if f.framing.rotation == 0 {
+            y
+        } else {
+            f.origin.y + (y - y0)
+        };
+        if y + size.height > band.top {
             stuck += 1;
         }
     }
@@ -353,8 +361,20 @@ fn place_float(
         VRelativeFrom::Line => (site.line_top, site.line_height),
     };
 
-    let x = resolve_axis(fx, fw, f.width, f.spec.h_offset, odd);
-    let y = resolve_axis(fy, fh, f.height, f.spec.v_offset, odd);
+    /* Issue #191 — a fixed offset places the unrotated frame
+    (`<wp:extent>`, "the size of the actual DrawingML object"); a keyword
+    aligns what is SEEN: a picture lying on its side and aligned right
+    touches the right edge (LibreOffice black-box, 2026-12). */
+    let (bw, bh) = f.framing.bounds(f64::from(f.width), f64::from(f.height));
+    let place = |start: f32, extent: f32, frame: f32, painted: f64, offset: FloatOffsetPx| {
+        if f.framing.rotation == 0 || !matches!(offset, FloatOffsetPx::Align(_)) {
+            return resolve_axis(start, extent, frame, offset, odd);
+        }
+        let painted = painted as f32;
+        resolve_axis(start, extent, painted, offset, odd) + (painted - frame) / 2.0
+    };
+    let x = place(fx, fw, f.width, bw, f.spec.h_offset);
+    let y = place(fy, fh, f.height, bh, f.spec.v_offset);
     let (origin, frame_origin) = match f.spec.simple_pos {
         Some(p) => (p, Point { x: 0.0, y: 0.0 }),
         None => (Point { x, y }, Point { x: fx, y: fy }),
@@ -365,6 +385,7 @@ fn place_float(
             width: f.width,
             height: f.height,
         },
+        framing: f.framing,
         rel_id: f.rel_id.clone(),
         at,
         anchor,
@@ -455,6 +476,7 @@ mod tests {
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: float.map(Box::new),
             leader: None,
         }
@@ -480,6 +502,7 @@ mod tests {
             rel_id: "rId9".into(),
             width: 100.0,
             height: 50.0,
+            framing: engine::ImageFraming::default(),
             spec,
             wrap: crate::boxes::FloatWrap::default(),
             text_box: None,
@@ -775,6 +798,83 @@ mod tests {
         let p = para_with_float(Point::default(), s);
         let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
         resolve_page_floats(&pg).remove(0)
+    }
+
+    /// `p`'s float turned by `degrees`.
+    fn turned(mut p: ParagraphBox, degrees: i32) -> ParagraphBox {
+        for g in &mut p.lines[0].runs[0].glyphs {
+            if let Some(f) = g.float.as_deref_mut() {
+                f.framing.rotation = degrees * 60_000;
+            }
+        }
+        p
+    }
+
+    /// Issue #191 — a fixed offset places the unrotated frame; a keyword
+    /// aligns the turned picture's visible edges.
+    #[test]
+    fn a_turned_float_is_offset_by_its_frame_and_aligned_by_its_bounds() {
+        let at = |h: FloatOffsetPx, v: FloatOffsetPx, degrees: i32| {
+            let s = spec(HRelativeFrom::Margin, h, VRelativeFrom::Margin, v);
+            let p = turned(para_with_float(Point::default(), s), degrees);
+            let pg = page(vec![LayoutBlock::Paragraph(p)], 1);
+            resolve_page_floats(&pg).remove(0)
+        };
+        let pg = page(Vec::new(), 1);
+        let (ml, mt) = (pg.margins.left, pg.margins.top);
+        let right = pg.size.width - pg.margins.right;
+        let bottom = pg.size.height - pg.margins.bottom;
+        let offset = |v| FloatOffsetPx::Px(v);
+        let align = FloatOffsetPx::Align;
+
+        let f = at(offset(10.0), offset(20.0), 90);
+        assert_eq!((f.origin.x, f.origin.y), (ml + 10.0, mt + 20.0));
+        assert_eq!((f.size.width, f.size.height), (100.0, 50.0));
+        let (o, s) = f.painted_rect();
+        assert_eq!((s.width, s.height), (50.0, 100.0));
+        assert_eq!((o.x, o.y), (ml + 10.0 + 25.0, mt + 20.0 - 25.0));
+
+        for (h, v, want) in [
+            (
+                FloatAlign::Right,
+                FloatAlign::Bottom,
+                (right - 50.0, bottom - 100.0),
+            ),
+            (FloatAlign::Left, FloatAlign::Top, (ml, mt)),
+        ] {
+            let (o, _) = at(align(h), align(v), 90).painted_rect();
+            assert!(
+                (o.x - want.0).abs() < 1e-3 && (o.y - want.1).abs() < 1e-3,
+                "{h:?} / {v:?}: {o:?} != {want:?}"
+            );
+        }
+        /* Centred: both rules agree, whatever the angle. */
+        let centre = |f: &FloatBox| {
+            (
+                f.origin.x + f.size.width / 2.0,
+                f.origin.y + f.size.height / 2.0,
+            )
+        };
+        let upright = at(align(FloatAlign::Center), align(FloatAlign::Center), 0);
+        let tilted = at(align(FloatAlign::Center), align(FloatAlign::Center), 30);
+        let (a, b) = (centre(&upright), centre(&tilted));
+        assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3);
+        assert_eq!(upright.painted_rect(), (upright.origin, upright.size));
+    }
+
+    /// Issue #191 — the footnote band is kept clear of what a turned picture
+    /// covers: its frame moves by as much.
+    #[test]
+    fn a_turned_float_is_lifted_by_its_painted_rect() {
+        /* 100 x 50 on its side: painted 50 x 100, y 575..675 - 37 px into
+        the band; its FRAME (600..650) reaches in by 12 only. */
+        let mut f = float_at(200.0, 600.0);
+        f.framing.rotation = 90 * 60_000;
+        let mut floats = vec![f];
+        assert_eq!(clamp_floats_above_band(&mut floats, keep_out()), 0);
+        let (o, s) = floats[0].painted_rect();
+        assert_eq!(o.y + s.height, 638.0, "bottom edge meets the limit");
+        assert_eq!(floats[0].origin, Point { x: 200.0, y: 563.0 });
     }
 
     #[test]

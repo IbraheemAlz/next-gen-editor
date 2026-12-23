@@ -66,6 +66,14 @@ pub use emu_bounds::{
     MAX_DRAWING_EMU, clamp_extent_emu, clamp_offset_emu, first_image_beyond_bound,
     fit_extent_within_bound,
 };
+/// Issue #191 - a picture's crop rectangle, rotation and flips.
+mod image_framing;
+pub use image_framing::{
+    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP,
+};
+/// Issue #191 - the HTML of a cropped / turned picture (clipboard, export).
+mod image_framing_html;
+pub use image_framing_html::FramedImg;
 /// Issue #720 - a picture's natural size (declared density) and the
 /// scale-down-only fit into the text area it lands in.
 mod image_natural;
@@ -2854,12 +2862,19 @@ pub enum InlineKind {
     /// targets share one blob. `None` ⇒ `rel_id` doubles as the media key
     /// (engine-inserted pictures, pre-#188 snapshots). Read it through
     /// [`InlineKind::image_media_key`].
+    ///
+    /// Issue #191 — `framing` is the picture's crop, rotation and flips
+    /// inside its frame. `width_emu` / `height_emu` stay the size of the
+    /// UNROTATED frame; layout reserves [`ImageFraming::bounds`]. A resize
+    /// changes the frame only, so crop and rotation survive it.
     Image {
         rel_id: String,
         width_emu: i64,
         height_emu: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         media_key: Option<String>,
+        #[serde(default, skip_serializing_if = "ImageFraming::is_identity")]
+        framing: ImageFraming,
     },
     /// `<w:footnoteReference w:id="N"/>` — Phase 8a / issue #80. `id` is
     /// the OOXML footnote id (a key into
@@ -3096,9 +3111,11 @@ pub struct InlineObject {
     /// from, verbatim: the whole `<w:drawing>`, `<mc:AlternateContent>`
     /// (DrawingML choice + VML fallback), `<w:pict>` or `<w:object>`.
     /// The `.docx` writer re-emits it byte-for-byte while it still
-    /// describes the object (same picture, extent and anchor — verified
-    /// against a re-scan at write time) and regenerates from the typed
-    /// fields only once the object was resized or moved. It is the ONLY
+    /// describes the object (same picture, extent, framing and anchor —
+    /// verified against a re-scan at write time). Issue #191 — of a resized
+    /// or dragged picture only the numbers that changed are re-written in it;
+    /// an edit that cannot be expressed that way (another wrap mode)
+    /// regenerates the element from the typed fields. It is the ONLY
     /// representation of a text box, shape, chart, SmartArt or OLE object
     /// (`InlineKind::Image` with an empty `rel_id`): the extent is
     /// modeled so layout reserves the box, the content is not (text
@@ -10595,6 +10612,7 @@ impl DocumentTree {
                     width_emu,
                     height_emu,
                     media_key: None,
+                    framing: Default::default(),
                 },
             ));
         });
@@ -15570,6 +15588,7 @@ mod tests {
                     width_emu: 0,
                     height_emu: 0,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15591,6 +15610,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 914_400,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15621,6 +15641,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15658,6 +15679,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 914_400,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
@@ -15742,6 +15764,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15849,6 +15872,7 @@ mod tests {
                 width_emu: 1,
                 height_emu: 2,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(FloatAnchor {
                 wrap: WrapKind::Square,
@@ -15877,6 +15901,7 @@ mod tests {
                         width_emu: 1,
                         height_emu: 1,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -15888,6 +15913,7 @@ mod tests {
                         width_emu: 1,
                         height_emu: 1,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -15914,6 +15940,7 @@ mod tests {
                     width_emu: 1,
                     height_emu: 1,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -16564,6 +16591,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -19899,6 +19927,7 @@ mod image_label_tests {
                 width_emu: 914_400,
                 height_emu: 914_400,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: anchor_doc_pr.map(|x| {
                 Box::new(FloatAnchor {

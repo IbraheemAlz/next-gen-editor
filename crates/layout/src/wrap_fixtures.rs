@@ -167,6 +167,7 @@ fn pass(d: &Doc, fonts: &FontStack, plan: &WrapPlan) -> Vec<PageBox> {
                 height_px: OBJ_H,
                 kind: InlineObjectInfoKind::FloatingImage {
                     rel_id: "rId1".into(),
+                    framing: engine::ImageFraming::default(),
                     spec: *spec,
                     wrap: w.clone(),
                 },

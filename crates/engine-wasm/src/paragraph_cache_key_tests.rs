@@ -83,6 +83,7 @@ fn base() -> engine::Paragraph {
             width_emu: 914_400,
             height_emu: 914_400,
             media_key: None,
+            framing: Default::default(),
         },
         anchor: Some(Box::new(engine::FloatAnchor::default())),
         source_xml: None,
@@ -96,6 +97,13 @@ fn key(p: &engine::Paragraph) -> u64 {
 
 fn anchor_mut(p: &mut engine::Paragraph) -> &mut engine::FloatAnchor {
     p.inline_objects[0].anchor.as_deref_mut().expect("anchor")
+}
+
+fn framing_mut(p: &mut engine::Paragraph) -> &mut engine::ImageFraming {
+    match &mut p.inline_objects[0].kind {
+        engine::InlineKind::Image { framing, .. } => framing,
+        other => panic!("a picture, got {other:?}"),
+    }
 }
 
 fn span_style_mut(p: &mut engine::Paragraph) -> &mut engine::SpanStyle {
@@ -212,7 +220,22 @@ fn every_hashed_paragraph_field_changes_the_key() {
                 width_emu: 1,
                 height_emu: 914_400,
                 media_key: None,
+                framing: Default::default(),
             }
+        }),
+        /* Issue #191 — a crop moves no geometry but rides the laid-out
+        glyph; so do a mirror and a half turn. */
+        ("inline_objects.image.framing.crop", |p| {
+            framing_mut(p).crop.top = 1
+        }),
+        ("inline_objects.image.framing.rotation", |p| {
+            framing_mut(p).rotation = 1
+        }),
+        ("inline_objects.image.framing.flip_h", |p| {
+            framing_mut(p).flip_h = true
+        }),
+        ("inline_objects.image.framing.flip_v", |p| {
+            framing_mut(p).flip_v = true
         }),
         ("inline_objects.kind", |p| {
             p.inline_objects[0].kind = engine::InlineKind::Symbol {

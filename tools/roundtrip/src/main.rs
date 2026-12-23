@@ -39,6 +39,7 @@ mod malformed;
 mod note_containers;
 mod package_families;
 mod paragraph_format;
+mod picture_framing;
 mod ppr_splice;
 mod protection;
 mod reader_cascade;
@@ -429,6 +430,9 @@ fn run_default() -> Result<()> {
     regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
     #630's lists). */
     table_toggles::run_table_toggles_roundtrip()?;
+    /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
+    a resize or a drag changes its own numbers only. */
+    picture_framing::run_picture_framing_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5509,6 +5513,20 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             name: "uneven_columns.docx",
             bytes: format_docx::test_fixtures::uneven_columns_docx(),
             entry: page_decor_fixture_entry(format_docx::test_fixtures::uneven_columns_texts()),
+        },
+        /* Issue #191 — one picture per framing: whole, cropped, a quarter
+        turn, padded, and a floating mirrored + tilted one (the visual-diff
+        `picture-framing` golden and the e2e `picture-framing.spec.ts` load
+        it; step 95 edits it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "framed_pictures.docx",
+            bytes: format_docx::test_fixtures::framed_pictures_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::FRAMED_PICTURE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
         },
         /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
         lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`
