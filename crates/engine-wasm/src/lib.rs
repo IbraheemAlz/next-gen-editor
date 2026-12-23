@@ -25934,8 +25934,10 @@ mod tests {
         );
     }
 
-    /// Recorded on this change via `--nocapture` (issue #130).
-    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xfb3118be9b2a6c44;
+    /// Recorded on this change via `--nocapture` (issue #130). Issue #702
+    /// — a word that fits only without its trailing space no longer wraps;
+    /// was `0xfb3118be9b2a6c44`.
+    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xa3d1b562f5270883;
 
     /* ================================================================
     Issue #129 — `<w:numRestart w:val="eachPage"/>` footnote numbering.
@@ -26805,7 +26807,9 @@ mod tests {
         assert_eq!(fp, PINNED_SQUARE_WRAP_X2);
     }
 
-    const PINNED_SQUARE_WRAP_X2: u64 = 0x517ada704ca16aef;
+    /// Issue #702 — a word that fits only without its trailing space no
+    /// longer wraps; was `0x517ada704ca16aef`.
+    const PINNED_SQUARE_WRAP_X2: u64 = 0x92644fc7172f7875;
 
     /* ------------------------ Issue #83 — text boxes ------------------------ */
 
@@ -26935,7 +26939,9 @@ mod tests {
         assert_eq!(fp, PINNED_TEXT_BOXES_X1);
     }
 
-    const PINNED_TEXT_BOXES_X1: u64 = 0x1f94faae327b3643;
+    /// Issue #702 — a word that fits only without its trailing space no
+    /// longer wraps; was `0x1f94faae327b3643`.
+    const PINNED_TEXT_BOXES_X1: u64 = 0x60397ca22c911a06;
 
     /// An overflowing story is clipped at the shape's bottom edge (lines
     /// past it are culled from the scene) and a centred story shifts down
@@ -30730,9 +30736,11 @@ mod tests {
     /// and `0x3b2d3d53655395a1` before; 82 pages now. Issue #475 — every
     /// engine-built entry (all but the two 50-page ones) moved when
     /// engine-built documents took the same font-derived pitch; the old
-    /// values are listed in the #475 commit body.
+    /// values are listed in the #475 commit body. Issue #702 — `50p_full_x2`
+    /// moved when a word that fits only without its trailing space stopped
+    /// wrapping; was `0x341267f577563dc0` (82 pages before and after).
     const PINNED_ENGINE_FINGERPRINTS: &[(&str, u64)] = &[
-        ("50p_full_x2", 0x341267f577563dc0),
+        ("50p_full_x2", 0xf7977b0c18d03852),
         ("50p_band_2000_x2", 0xd014bb2dc81283ce),
         ("two_page_form_feed", 0xcbf3d391561b7991),
         /* Issue #75 — `<w:pageBreakBefore/>` alone (new fixture, recorded
@@ -30765,8 +30773,10 @@ mod tests {
     /// Issue #475 — the engine-built entries moved with the same switch
     /// (old values in the #475 commit body); `prose_300_*` now differ from
     /// the OFF anchor (the denser pitch leaves single lines at page edges).
+    /// Issue #702 — `50p_full_x2` moved as in the OFF table; was
+    /// `0x2859dac37f27b6af` (84 pages before and after).
     const PINNED_WIDOW_DEFAULT_FINGERPRINTS: &[(&str, u64)] = &[
-        ("50p_full_x2", 0x2859dac37f27b6af),
+        ("50p_full_x2", 0x47c20c90f69b8127),
         ("50p_band_2000_x2", 0xbd7ba49646a045a3),
         ("two_page_form_feed", 0xcbf3d391561b7991),
         ("two_page_break_before", 0x245084a28a724bc3),
