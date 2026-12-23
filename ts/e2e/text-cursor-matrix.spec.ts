@@ -577,7 +577,7 @@ test('row 11 (#573): a double-click on a body picture from the header leaves the
 /* Row 14 — memo §3 "Fields": a selection whose ends sit in different
  * fields grows in the direction of travel to cover them whole — fields
  * are atomic for selection. Not for the caret (Left / Right enter the
- * result): ours is atomic for the caret too since #77 — #570. */
+ * result): the `row 14 residue` test below (#570). */
 test('row 14: a field is atomic for selection — Shift+Right and a drag cover it whole', async ({
     page,
 }) => {
@@ -626,6 +626,66 @@ test('row 14: a field is atomic for selection — Shift+Right and a drag cover i
         fStart,
         utf8(text) - 2,
     ]);
+});
+
+/* Row 14 residue (#570) — memo §3: "The caret enters the field result …
+ * fields are atomic for selection, not for the caret." Right from just
+ * before the field lands one grapheme inside its result; a click inside
+ * places a caret there (typing there edits the cached result, the field
+ * keeps it); Shift+Right inside the result selects part of it. Backspace /
+ * Delete next to a field select it first and delete it with the next press
+ * (Word; the memo is silent). */
+test('row 14 residue: the caret enters a field result — Right steps inside, a click places a caret, Backspace selects the field first', async ({
+    page,
+}) => {
+    await dispatch(page, { type: 'SET_RENDER_DATE', year: 2026, month: 10, day: 23 });
+    await openText(page, 'Due  done');
+    const evt = await dispatch(page, { type: 'INSERT_FIELD', at: pos(0, 4), kind: 'Date' });
+    expect(evt.type).not.toBe('ERROR');
+    expect((await paragraphs(page))[0]).toBe('Due 10/23/2026 done');
+    const fStart = 4;
+    const fEnd = 4 + utf8('10/23/2026');
+
+    /* Right from just before the field: one grapheme into the result. */
+    await caretAt(page, 0, fStart);
+    await page.keyboard.press('ArrowRight');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: fStart + 1 });
+    await page.keyboard.press('ArrowRight');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: fStart + 2 });
+    /* Shift+Right with both ends inside the result: part of it. */
+    await page.keyboard.press('Shift+ArrowRight');
+    let s = await selection(page);
+    expect([s.start.offset, s.end.offset]).toEqual([fStart + 2, fStart + 3]);
+    /* Left from the end walks back into it too. */
+    await caretAt(page, 0, fEnd);
+    await page.keyboard.press('ArrowLeft');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: fEnd - 1 });
+
+    /* A click in the middle of the result places a caret there. */
+    const inside = fStart + utf8('10/23');
+    const r = await caretAt(page, 0, inside);
+    await caretAt(page, 0, 0);
+    await clickAt(page, r.x, r.y + r.h / 2);
+    expect(await caretOffset(page), 'a caret, not the field selected').toEqual({
+        block: 0,
+        offset: inside,
+    });
+    await page.keyboard.type('X');
+    expect((await paragraphs(page))[0]).toBe('Due 10/23X/2026 done');
+    await page.keyboard.press('Control+z');
+    expect((await paragraphs(page))[0]).toBe('Due 10/23/2026 done');
+
+    /* Backspace right after the field: the first press selects it (the
+       text is read from the accessibility mirror — `paragraphs` would
+       SELECT_ALL), the second deletes it. */
+    await caretAt(page, 0, fEnd);
+    await page.keyboard.press('Backspace');
+    s = await selection(page);
+    expect([s.start.offset, s.end.offset], 'the field selected').toEqual([fStart, fEnd]);
+    await expect(page.locator('.a11y-mirror > p').first()).toHaveText('Due 10/23/2026 done');
+    await page.keyboard.press('Backspace');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: fStart });
+    expect((await paragraphs(page))[0]).toBe('Due  done');
 });
 
 /* ------------------------------------------------------------------ */
@@ -727,8 +787,8 @@ test('row 34: Backspace / Delete across a paragraph boundary leave the caret at 
  * inside the run at the caret; an empty commit undoes back to the state
  * before the composition. Driven through `CompositionEvent`s on the hidden
  * textarea (the real `HiddenInput` handlers). The commit and the empty /
- * cancelled commit are pinned; the preview while composing over a selection
- * still shows the selected text — #571. */
+ * cancelled commit are pinned here; the preview while composing over a
+ * selection by the `row 37 residue` test below (#571). */
 async function compose(page: Page, events: Array<[string, string]>): Promise<void> {
     await page.evaluate((evs) => {
         const ta = document.querySelector<HTMLTextAreaElement>('textarea[data-nge-hidden-input]');
@@ -809,4 +869,115 @@ test('row 37: IME composition replaces the selection inside its run; an empty or
         8 + utf8('か'),
     ]);
     expect(await paragraphs(page)).toEqual(['Hello woかrld!']);
+});
+
+/* Row 37 residue (#571) — memo §10: the composition REPLACES the selection
+ * as soon as composing starts, not only at the commit. While composing over
+ * `world` the canvas no longer paints it (worker-side ink count: headless
+ * Chrome never composites the interactive canvas), the selection highlight
+ * is gone and the caret sits where the composition starts; a cancel brings
+ * `world` back, still selected. */
+test('row 37 residue: composing over a selection takes it off the canvas at once — no highlight, the caret at the composition; a cancel restores it', async ({
+    page,
+}) => {
+    await openText(page, 'Hello world!');
+    const start = await caretAt(page, 0, 6);
+    await dispatch(page, {
+        type: 'SET_SELECTION',
+        range: { start: pos(0, 6), end: pos(0, 11) },
+        caret: pos(0, 11),
+    });
+    await settle(page);
+    const highlight = page.locator('.selection-rect');
+    await expect(highlight).not.toHaveCount(0);
+    const ink = async (): Promise<number> => {
+        await settle(page);
+        const all = await page.evaluate(() => (window as any).__engineClient.probePageInk());
+        return all[0] as number;
+    };
+    const before = await ink();
+    expect(before).toBeGreaterThan(0);
+    const caretX = async (): Promise<number> => {
+        const b = await page.locator('.caret').first().boundingBox();
+        if (!b) throw new Error('no caret overlay');
+        return b.x;
+    };
+    const startX = (await client(page, start.x, start.y)).x;
+    expect(Math.abs((await caretX()) - startX), 'the caret at the selection end').toBeGreaterThan(5);
+
+    /* compositionstart alone: `world` is off the canvas, no highlight, the
+       caret at the composition start. */
+    await compose(page, [['compositionstart', '']]);
+    await expect(highlight).toHaveCount(0);
+    expect(Math.abs((await caretX()) - startX), 'the caret at the composition').toBeLessThan(2);
+    const composing = await ink();
+    expect(composing, '`world` no longer painted').toBeLessThan(before * 0.8);
+    await compose(page, [['compositionupdate', 'に']]);
+    await expect(highlight).toHaveCount(0);
+    expect(Math.abs((await caretX()) - startX)).toBeLessThan(2);
+
+    /* A cancel (Escape in the IME: empty data, no final update) restores
+       the text, painted again, still selected. */
+    await compose(page, [['compositionend', '']]);
+    const s = await selection(page);
+    expect([s.start.offset, s.end.offset]).toEqual([6, 11]);
+    await expect(highlight).not.toHaveCount(0);
+    expect(await ink(), 'the same paint as before composing').toBe(before);
+    expect(await paragraphs(page)).toEqual(['Hello world!']);
+});
+
+/* Row 37 residue (#663) — memo §10: the composition works inside the run
+ * at the caret. A click ends a composition by blurring the hidden textarea:
+ * the shell posts the click's placement on `pointerdown`, BEFORE the
+ * `compositionend` the blur fires — so the commit used to land at the click
+ * point. Driven with a REAL mouse press on the page canvas (`pointer.ts`)
+ * between the composition events, in the order a browser produces them. The
+ * composed text stays where it was composed, the caret at the click; Undo
+ * brings both back. */
+test('row 37 residue: a click while composing commits where it was composed; the caret stays at the click', async ({
+    page,
+}) => {
+    await openText(page, 'Alpha beta\nGamma delta');
+    const target = await caretAt(page, 1, 3);
+    await caretAt(page, 0, 5);
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionupdate', 'に'],
+        ['compositionupdate', '日本'],
+    ]);
+    /* The click: press on `Gam|ma`, the blur's compositionend, release. */
+    const c = await client(page, target.x + 1, target.y + target.h / 2);
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await compose(page, [['compositionend', '日本']]);
+    await page.mouse.up();
+    /* The caret first: reading the text back selects everything. */
+    expect(await caretOffset(page), 'the caret at the click').toEqual({ block: 1, offset: 3 });
+    const caret = await page.locator('.caret').first().boundingBox();
+    if (!caret) throw new Error('no caret overlay');
+    expect(Math.abs(caret.x - (await client(page, target.x, target.y)).x)).toBeLessThan(2);
+    expect(await paragraphs(page)).toEqual(['Alpha日本 beta', 'Gamma delta']);
+
+    /* One undo step: the text and the caret the composition started from. */
+    await page.keyboard.press('Control+z');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: 5 });
+    expect(await paragraphs(page)).toEqual(['Alpha beta', 'Gamma delta']);
+
+    /* Composing over a selection (#571) replaces THAT selection, however
+       the click moved the live one: `beta` goes, `Gamma` is untouched. */
+    await dispatch(page, {
+        type: 'SET_SELECTION',
+        range: { start: pos(0, 6), end: pos(0, 10) },
+        caret: pos(0, 10),
+    });
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionupdate', '日本'],
+    ]);
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await compose(page, [['compositionend', '日本']]);
+    await page.mouse.up();
+    expect(await caretOffset(page)).toEqual({ block: 1, offset: 3 });
+    expect(await paragraphs(page)).toEqual(['Alpha 日本', 'Gamma delta']);
 });

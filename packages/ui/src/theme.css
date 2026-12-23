@@ -31,8 +31,18 @@
     --nge-color-primary:      #2563eb;
     --nge-color-primary-hover:#1d4ed8;
     --nge-color-danger:       #dc2626;
+    /* Issue #684 - `success` / `warning` / `accent-ins` are FILL and BORDER
+       colours (3.2-3.3 : 1 on white: fine for a 3 : 1 non-text boundary, a
+       failure as text). Text and white-on-colour use the text-grade tokens
+       below, each >= 4.5 : 1 against the backgrounds it is used on;
+       `ts/src/theme-contrast.test.ts` computes the ratios from these hex values and
+       fails when a stylesheet sets `color` / `background` from a decor token. */
     --nge-color-success:      #16a34a;
+    --nge-color-success-text: #15803d;
     --nge-color-warning:      #d97706;
+    --nge-color-warning-text: #92400e;  /* amber text on bg / surface / the tint */
+    --nge-color-warning-solid:#b45309;  /* amber fill under white text */
+    --nge-color-warning-tint: rgba(217, 119, 6, 0.12);  /* badge background */
     --nge-color-accent-ins:   #16a34a;
     --nge-color-accent-del:   #dc2626;
     --nge-color-accent-move:  #6a1b9a;
