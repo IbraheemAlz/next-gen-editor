@@ -32659,9 +32659,14 @@ mod tests {
     /// values are listed in the #475 commit body. Issue #702 — `50p_full_x2`
     /// moved when a word that fits only without its trailing space stopped
     /// wrapping; was `0x341267f577563dc0` (82 pages before and after).
+    /// Issue #861 — the two 50-page entries moved: this engine holds no Arabic
+    /// face, so the fixture's Arabic letters draw the visible stand-in and
+    /// take ITS advance instead of the empty `.notdef`'s; were
+    /// `0xf7977b0c18d03852` / `0xd014bb2dc81283ce`. With an Arabic face
+    /// loaded nothing moves (`visible_text_tests::covered_text_does_not_move`).
     const PINNED_ENGINE_FINGERPRINTS: &[(&str, u64)] = &[
-        ("50p_full_x2", 0xf7977b0c18d03852),
-        ("50p_band_2000_x2", 0xd014bb2dc81283ce),
+        ("50p_full_x2", 0x28a7de5b3ec9f7ff),
+        ("50p_band_2000_x2", 0x1c34575ad879af09),
         ("two_page_form_feed", 0xcbf3d391561b7991),
         /* Issue #75 — `<w:pageBreakBefore/>` alone (new fixture, recorded
         on the #75 adapter; every other value is unchanged by it). */
@@ -32695,9 +32700,11 @@ mod tests {
     /// the OFF anchor (the denser pitch leaves single lines at page edges).
     /// Issue #702 — `50p_full_x2` moved as in the OFF table; was
     /// `0x2859dac37f27b6af` (84 pages before and after).
+    /// Issue #861 — the 50-page entries moved as in the OFF table; were
+    /// `0x47c20c90f69b8127` / `0xbd7ba49646a045a3`.
     const PINNED_WIDOW_DEFAULT_FINGERPRINTS: &[(&str, u64)] = &[
-        ("50p_full_x2", 0x47c20c90f69b8127),
-        ("50p_band_2000_x2", 0xbd7ba49646a045a3),
+        ("50p_full_x2", 0x62bfb897df06371d),
+        ("50p_band_2000_x2", 0x915eaadf64c9b328),
         ("two_page_form_feed", 0xcbf3d391561b7991),
         ("two_page_break_before", 0x245084a28a724bc3),
         ("autofit_table", 0x3de31dd133d4d97e),
@@ -33715,11 +33722,13 @@ mod tests {
     /// `Engine::new_headless` used a private 16 px / 26 px, scale 1.0 config
     /// - the values `PINNED_ENGINE_FINGERPRINTS` still carries for the
     ///   `test_engine_with_doc` engine. The move is the purpose of #498, not
-    ///   drift.
+    ///   drift. Issue #861 moved them again (no Arabic face here either, see
+    ///   `PINNED_ENGINE_FINGERPRINTS`); were `0x57fb28b16c14ab90` /
+    ///   `0xa38ba1345cb87735`.
     #[cfg(feature = "fuzz-native")]
-    const PINNED_HEADLESS_50P_FULL_X2: u64 = 0x57fb28b16c14ab90;
+    const PINNED_HEADLESS_50P_FULL_X2: u64 = 0x60d8bd6c34337fe7;
     #[cfg(feature = "fuzz-native")]
-    const PINNED_HEADLESS_50P_BAND_2000_X2: u64 = 0xa38ba1345cb87735;
+    const PINNED_HEADLESS_50P_BAND_2000_X2: u64 = 0xea3602c47060bb60;
 
     /* ================================================================
     Issue #81 — Table of Contents: insertion, F9 regeneration, the
@@ -35776,6 +35785,10 @@ mod run_content_tests;
 /// `<w:sym>`: painted, mirrored, copied; the stored text untouched.
 #[cfg(test)]
 mod symbol_font_tests;
+
+/// Issues #861 / #790 / #763 — no typed or opened character is blank.
+#[cfg(test)]
+mod visible_text_tests;
 
 /// Issue #210 — the real `DocumentTree::regenerate_tocs` (#81) → layout →
 /// `format_pdf::export_pdf` path, end to end (not the #144 acceptance

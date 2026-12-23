@@ -128,4 +128,6 @@ fn normal_formats_the_layout_of_unstyled_paragraphs() {
 }
 
 /// Issue #556 — the six fixture paragraphs under `Normal`'s formatting.
-const PINNED_FINGERPRINT: &str = "0x0099cc2dce124f3f";
+/// Issue #861 — the Arabic ones have no face in this engine: their letters
+/// take the visible stand-in's advance (was `0x0099cc2dce124f3f`).
+const PINNED_FINGERPRINT: &str = "0x5198d9b1fdd67799";

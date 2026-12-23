@@ -143,28 +143,34 @@ fn a_symbol_run_draws_the_bullet_its_code_stands_for() {
 }
 
 /// The same text in any other face, or in none, is the private-use code:
-/// no glyph (the pre-#730 behaviour); a loaded face NAMED Symbol shapes the
-/// code as stored (its own cmap decides).
+/// it is not read through the table, so no bullet — issue #861: the visible
+/// stand-in, like any character no face draws. A loaded face NAMED Symbol
+/// shapes the code as stored (its own cmap decides).
 #[test]
 fn only_an_unloaded_symbol_font_is_read_through_the_table() {
     let text = "\u{F0B7}";
+    let stand_in = |fonts: &FontStack| {
+        let latin = fonts.face("latin").unwrap();
+        vec![latin.glyph_id(UNKNOWN_SYMBOL).expect("stand-in glyph")]
+    };
+    let ids = |para: &ParagraphBox| -> Vec<u16> {
+        para.lines[0]
+            .runs
+            .iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.id))
+            .collect()
+    };
     for family in [None, Some("Courier New"), Some("Calibri")] {
         let fonts = stack_with(&[]);
         let para = lay(&fonts, text, family, None, 1000.0);
-        assert!(
-            para.lines[0]
-                .runs
-                .iter()
-                .flat_map(|r| &r.glyphs)
-                .all(|g| g.id == 0),
-            "{family:?}: the private-use code has no glyph"
-        );
+        assert_eq!(ids(&para), stand_in(&fonts), "{family:?}");
+        assert_eq!(para.lines[0].runs[0].reads_as, None);
     }
     let fonts = stack_with(&["symbol"]);
     let para = lay(&fonts, text, Some("symbol"), None, 1000.0);
     let run = para.lines[0].runs.first().expect("run");
     assert_eq!(run.font, "symbol", "the loaded face shapes it");
-    assert_eq!(run.glyphs[0].id, 0, "as stored: its cmap has no U+F0B7");
+    assert_eq!(ids(&para), stand_in(&fonts), "its cmap has no U+F0B7");
 }
 
 /// A mapped character no loaded face draws (a Wingdings arrowhead, the

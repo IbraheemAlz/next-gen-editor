@@ -14,6 +14,7 @@ use crate::boxes::{
     LineBox, LineHyphen, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size,
     SpanFace, StyleSpan, TabLeaderKind, TextAttrs, VisualRun,
 };
+use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, has_gap};
 use crate::hyphen::{append_break_hyphen, break_hyphen_advance, ends_at_soft_hyphen};
 use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
@@ -2440,7 +2441,9 @@ enum ShapedPiece<'f, 'o> {
 /// or the size really changes, each buffer is shaped with the stretch
 /// around it as context (`ShapeContext`), so the Arabic letters on both
 /// sides of the seam still take their joining forms. Pieces whose face
-/// does not resolve are dropped, as before.
+/// does not resolve are dropped, as before. Issue #861 — a character the
+/// piece's face does not map never stays an empty gap
+/// ([`crate::glyph_fallback`]).
 fn shape_stretch<'f, 'o>(
     fonts: &'f FontStack,
     stretch: &str,
@@ -2492,25 +2495,53 @@ fn shape_stretch<'f, 'o>(
         );
         i = j;
     }
-    pieces
-        .into_iter()
-        .zip(resolved)
-        .zip(shaped)
-        .filter_map(|((piece, resolved), shaped)| {
-            let (resolved, _) = resolved?;
-            match shaped {
-                None => (piece.marker.is_some() || piece.symbol.is_some())
-                    .then_some(ShapedPiece::Object { piece, resolved }),
-                Some((range, _)) if range.is_empty() => None,
-                Some((range, glyphs)) => Some(ShapedPiece::Text {
-                    piece,
+    let mut out: Vec<ShapedPiece<'f, 'o>> = Vec::with_capacity(pieces.len());
+    for ((piece, resolved), shaped) in pieces.into_iter().zip(resolved).zip(shaped) {
+        let Some((resolved, px_size)) = resolved else {
+            continue;
+        };
+        match shaped {
+            None if piece.marker.is_some() || piece.symbol.is_some() => {
+                out.push(ShapedPiece::Object { piece, resolved });
+            }
+            None => {}
+            Some((range, _)) if range.is_empty() => {}
+            /* Issue #861 — characters the face does not map: the piece is
+            cut there and every cluster gets a visible glyph. */
+            Some((range, glyphs)) if has_gap(&glyphs) => {
+                let ctx = GapContext {
+                    fonts,
+                    stretch,
+                    abs,
+                    px_size,
+                    direction,
+                    caps: piece.span.caps_transform,
+                };
+                let text = ShapedText {
                     resolved,
                     range,
                     glyphs,
-                }),
+                };
+                out.extend(
+                    fill_gaps(&ctx, text)
+                        .into_iter()
+                        .map(|part| ShapedPiece::Text {
+                            piece: piece.clone(),
+                            resolved: part.resolved,
+                            range: part.range,
+                            glyphs: part.glyphs,
+                        }),
+                );
             }
-        })
-        .collect()
+            Some((range, glyphs)) => out.push(ShapedPiece::Text {
+                piece,
+                resolved,
+                range,
+                glyphs,
+            }),
+        }
+    }
+    out
 }
 
 /// Issue #701 — shape `members` (consecutive text pieces of `stretch`

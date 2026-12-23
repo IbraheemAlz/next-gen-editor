@@ -516,7 +516,7 @@ struct Res<'a> {
 struct TextNotes {
     /// Shown glyphs of runs whose font is not embedded, by font id.
     font_missing: BTreeMap<String, usize>,
-    /// Clusters holding a visible character that shaped to `.notdef`.
+    /// Clusters whose text is not drawn (`text_map::text_not_drawn`).
     missing_glyphs: usize,
     /// Glyphs dropped for a non-finite position or run size.
     non_finite: usize,
@@ -551,8 +551,10 @@ pub enum PdfWarning {
     /// Issue #681 — runs set in `font` showed nothing: the face is not in
     /// the embedded set. `glyphs` glyphs are missing from the PDF.
     FontMissing { font: String, glyphs: usize },
-    /// Issue #681 — `count` characters shaped to `.notdef` (no face covers
-    /// them). PDF/A forbids showing `.notdef`, so each leaves a gap.
+    /// Issues #681 / #861 — `count` characters (grapheme clusters) no
+    /// loaded face draws. Each shows the visible stand-in `\u{25A1}` — a gap
+    /// when no face has even that, since PDF/A forbids showing `.notdef` —
+    /// and still extracts as the character itself.
     MissingGlyphs { count: usize },
     /// Issue #681 — `count` glyphs had a non-finite position or size and
     /// were left out: a `NaN` operand would make the whole page's content
@@ -2306,11 +2308,12 @@ fn show_run(
         0.0
     };
     let decodes = res.to_unicode.get(&run.font);
+    let face = res.stack.face(&run.font);
+    let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
         let actual = text_map::actual_text(run, &cluster, decodes);
         let mut span_open = false;
-        let mut notdef = false;
         for glyph in &run.glyphs[cluster.glyphs.clone()] {
             /* Issue #69 — a floating object's sentinel glyph reserves no
             width and shows nothing in the line (the object is positioned
@@ -2325,10 +2328,6 @@ fn show_run(
             which PDF/A-1 and -2 forbid in ANY text-showing operator:
             advance the pen, draw nothing (`render/scene.rs` parity). */
             if !text_map::shows(glyph) {
-                notdef |= glyph.id == 0
-                    && glyph.float.is_none()
-                    && glyph.inline_image_rel_id.is_none()
-                    && glyph.leader.is_none();
                 pen += glyph.x_advance;
                 continue;
             }
@@ -2365,12 +2364,9 @@ fn show_run(
         if span_open {
             content.end_marked_content();
         }
-        /* Issue #681 — a character no face covers leaves a gap; say so. */
-        if notdef
-            && cluster
-                .source_text()
-                .is_some_and(text_map::has_visible_char)
-        {
+        /* Issues #681 / #861 — a character no face draws is a box (or a
+        gap) on the page; say so. */
+        if text_map::text_not_drawn(run, &cluster, face, stand_in) {
             res.notes.borrow_mut().missing_glyphs += 1;
         }
     }

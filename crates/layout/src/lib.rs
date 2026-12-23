@@ -13,6 +13,7 @@ pub mod decor;
 pub mod floats;
 #[cfg(test)]
 mod fragment_layout_tests;
+mod glyph_fallback;
 pub mod hyphen;
 #[cfg(test)]
 mod line_compose_tests;

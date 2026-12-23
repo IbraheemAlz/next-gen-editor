@@ -390,9 +390,10 @@ fn export_report(page: &PageBox, stack: &FontStack, texts: &[&str]) -> (Vec<u8>,
 #[test]
 fn characters_without_a_glyph_are_reported() {
     let stack = stack();
-    /* Liberation Sans has no CJK: one cluster shapes to `.notdef`. A FORM
-    FEED (the engine's page break) is never a missing glyph. */
-    let text = "a\u{6F22}b\u{C}";
+    /* Liberation Sans has no CJK: one cluster draws the stand-in (issue
+    #861) and is reported. A FORM FEED (the engine's page break) is never a
+    missing glyph, and neither is a box the author typed. */
+    let text = "a\u{6F22}b\u{25A1}\u{C}";
     let paras = [Para::ltr(text)];
     let page = page(&stack, &paras);
     let (pdf, report) = export_report(&page, &stack, &[text]);
@@ -403,7 +404,40 @@ fn characters_without_a_glyph_are_reported() {
         "{:?}",
         report.warnings
     );
-    assert_eq!(extracted_text(&pdf)[0], "ab\n", "`.notdef` is never shown");
+    assert_eq!(
+        extracted_text(&pdf)[0],
+        "a\u{6F22}b\u{25A1}\n",
+        "the stand-in reads as the character it stands for"
+    );
+}
+
+/// Issue #861 — text no face draws: every box extracts as its own cluster's
+/// text (one `/ToUnicode` decode cannot say it for a glyph that stands for
+/// four different clusters), an emoji sequence whole, a run in either
+/// direction.
+#[test]
+fn stand_ins_extract_as_the_text_they_stand_for() {
+    let stack = stack();
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    let ltr = format!("ok \u{2714} \u{4E2D}\u{6587} {family}!");
+    let rtl = "\u{062F} \u{2714} \u{0631}";
+    let export = |para: Para<'_>, text: &str| {
+        let page = page(&stack, &[para]);
+        let (pdf, report) = export_report(&page, &stack, &[text]);
+        let count = report.warnings.iter().find_map(|w| match w {
+            PdfWarning::MissingGlyphs { count } => Some(*count),
+            _ => None,
+        });
+        (extracted_pieces(&pdf).concat(), count)
+    };
+    let (pieces, count) = export(Para::ltr(&ltr), &ltr);
+    assert_eq!(pieces.concat(), format!("{ltr}\n"));
+    assert_eq!(count, Some(4));
+    /* Pieces are in visual order: a right-to-left line reads backwards. */
+    let (mut pieces, count) = export(Para::arabic(rtl), rtl);
+    pieces.reverse();
+    assert_eq!(pieces.concat().trim(), rtl);
+    assert_eq!(count, Some(1));
 }
 
 #[test]

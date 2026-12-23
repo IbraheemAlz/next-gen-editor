@@ -274,6 +274,21 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
   markers), never nothing — the shipped faces draw • ▪ ● ■ □ but no Dingbats
   (#763). A symbol face that IS loaded shapes the text as stored.
+- **No character is ever blank (issue #861).** A text piece whose face
+  answers with glyph 0 goes through `layout::glyph_fallback` (`fill_gaps`,
+  called at the end of `shape_stretch`, so `build_line` and `measure_text`
+  agree): every GRAPHEME CLUSTER no loaded face draws paints ONE visible
+  stand-in U+25A1 at its own advance (a base the face has keeps its glyph,
+  the box follows it). `text_pipeline::needs_glyph` is the ONE list of
+  characters that are not meant to be seen (controls, white space, the
+  inline-object characters, every default-ignorable: ZWJ, variation
+  selectors, bidi controls, soft hyphen) — they never get a box. The text
+  itself never changes: carets, Backspace, clipboard, a11y, save read the
+  document, PDF extraction writes the cluster's `/ActualText`, and the
+  export report counts the clusters not drawn (`PdfWarning::MissingGlyphs`).
+  A stand-in from another face carries the run's own as `metrics_font`: it
+  never makes a line taller. A piece without glyph 0 never enters the
+  module, so covered text is glyph-identical.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's
