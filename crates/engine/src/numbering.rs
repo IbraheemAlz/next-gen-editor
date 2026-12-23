@@ -13,12 +13,14 @@
 //!                                  AbstractNum.levels[ilvl]
 //! ```
 //!
-//! Sprint 13 owns the **synthesis** path: when the UI calls
-//! [`NumberingDefinitions::synth_list_definition`], we either reuse a
-//! pre-existing matching template or append a fresh stock hierarchy.
-//! The "reuse first" rule is the load-bearing **idempotency mandate** —
-//! repeated `Bullet ↔ Number ↔ Bullet` toggles must NEVER inflate
-//! `numbering.xml`.
+//! Sprint 13 owns the **synthesis** path. Issue #689 — a list toggle
+//! (`DocumentTree::toggle_list_on_range`) continues the list of an
+//! adjacent paragraph of the same kind, and otherwise starts a NEW list:
+//! [`NumberingDefinitions::start_new_list`] mints a fresh `<w:num>` over
+//! the stock `<w:abstractNum>` (appended once, then reused — repeated
+//! toggles never inflate the abstract definitions). Every choice is made
+//! in sorted-id order, never `HashMap` order, so a replay picks the same
+//! ids.
 //!
 //! Reader-side parsing lives in `crates/format-docx/src/parts/numbering.rs`;
 //! that crate converts its `NumberingDefinitions` into this engine
@@ -47,7 +49,7 @@ pub enum NumFmt {
 }
 
 /// One `<w:lvl>` entry inside an `<w:abstractNum>`.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct LvlDef {
     pub ilvl: u8,
@@ -108,7 +110,7 @@ impl NumInstance {
 }
 
 /// Sprint 13 (#12) — discriminator used by
-/// [`NumberingDefinitions::synth_list_definition`] to pick which stock
+/// [`NumberingDefinitions::start_new_list`] to pick which stock
 /// hierarchy to reuse or append. `Off` is handled by the caller; this
 /// enum covers only the two synthesisable kinds.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,12 +126,11 @@ pub struct NumberingDefinitions {
     pub abstract_nums: HashMap<u32, AbstractNum>,
     #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
     pub num_instances: HashMap<u32, NumInstance>,
-    /// Sprint 13 (#12) — flips to `true` on the first
-    /// synth_list_definition call that materially mutates the store
-    /// (a fresh AbstractNum or Num appended). When `false` the
-    /// writer keeps the OPC passthrough byte-identical;
-    /// `synth_list_definition` calls that reuse an existing template
-    /// leave this `false`.
+    /// Sprint 13 (#12) — flips to `true` when the engine appends a
+    /// definition ([`Self::start_new_list`]: a fresh `Num`, and an
+    /// `AbstractNum` when no stock one exists). When `false` the writer
+    /// keeps the OPC passthrough byte-identical; a toggle that joins an
+    /// existing list leaves the store (and this flag) untouched.
     pub dirty: bool,
 }
 
@@ -184,67 +185,60 @@ impl NumberingDefinitions {
         self.level_for(num_id, ilvl).map(|l| l.start)
     }
 
-    /// Sprint 13 (#12) — locate (or append) a numId whose binding
-    /// matches the standard stock hierarchy for `kind`.
+    /// Issue #689 — the list kind `num_id` renders as: its abstract
+    /// definition's level 0 is a bullet ([`ListSynthesisKind::Bullet`])
+    /// or a decimal counter ([`ListSynthesisKind::Number`]); `None` for
+    /// an unknown num or any other format (letters, roman, none, …).
+    /// This is what "the adjacent paragraph is in a list of the same
+    /// kind" means for a list toggle.
+    pub fn list_kind_of(&self, num_id: u32) -> Option<ListSynthesisKind> {
+        let num = self.num_instances.get(&num_id)?;
+        let abs = self.abstract_nums.get(&num.abstract_num_id)?;
+        [ListSynthesisKind::Bullet, ListSynthesisKind::Number]
+            .into_iter()
+            .find(|kind| abstract_matches_kind(abs, *kind))
+    }
+
+    /// Issue #689 — mint a fresh `<w:num>` that starts a NEW list of
+    /// `kind` (Word's rule: a list toggled on paragraphs that do not
+    /// continue an adjacent list of the same kind starts its own count —
+    /// numbering counters are kept per `numId`, so sharing one numId
+    /// would continue another list's count).
     ///
-    /// ### Idempotency mandate
-    ///
-    /// Repeated Bullet↔Number↔Bullet toggles must NEVER inflate
-    /// `numbering.xml`. The algorithm is:
-    ///
-    /// 1. Scan every existing `NumInstance` whose target `AbstractNum`
-    ///    matches the stock template for `kind` (level 0's `numFmt`
-    ///    is `Bullet` for bullet lists, `Decimal` for number lists).
-    ///    First match wins → return its `num_id`.
-    /// 2. Else, scan every existing `AbstractNum` for a matching
-    ///    stock template. If found, mint only a fresh `Num` pointing
-    ///    at it (no new AbstractNum).
-    /// 3. Else, mint a fresh `AbstractNum` AND a fresh `Num`.
-    ///
-    /// Returns the resulting `num_id`. Sets `self.dirty = true` only
-    /// when (2) or (3) materially adds new entries.
-    pub fn synth_list_definition(&mut self, kind: ListSynthesisKind) -> u32 {
-        /* Step 1 — look for a NumInstance whose abstract matches. */
-        for (num_id, num) in &self.num_instances {
-            if let Some(abs) = self.abstract_nums.get(&num.abstract_num_id)
-                && abstract_matches_kind(abs, kind)
-            {
-                return *num_id;
-            }
-        }
-        /* Step 2 — abstract exists, but no NumInstance references it.
-        Mint a Num. */
-        if let Some(abs_id) = self
+    /// The num references the lowest-id `AbstractNum` whose levels ARE
+    /// the stock hierarchy for `kind` (exact equality — an opened
+    /// document's custom decimal list, with its own `lvlText`, indents or
+    /// start values, is never borrowed), so repeated toggles never
+    /// inflate the abstract definitions; only when none exists is a stock
+    /// `AbstractNum` appended. The new num carries no overrides. Ids are
+    /// chosen in sorted order (never by `HashMap` iteration), so the same
+    /// command picks the same ids in the live session and in a recovery
+    /// replay of it. Always sets `self.dirty`.
+    pub fn start_new_list(&mut self, kind: ListSynthesisKind) -> u32 {
+        let stock = stock_levels_for(kind);
+        let abs_id = self
             .abstract_nums
             .iter()
-            .find(|(_, a)| abstract_matches_kind(a, kind))
+            .filter(|(_, a)| a.levels == stock)
             .map(|(id, _)| *id)
-        {
-            let new_num_id = self.next_num_id();
-            self.num_instances.insert(
-                new_num_id,
-                NumInstance {
-                    num_id: new_num_id,
-                    abstract_num_id: abs_id,
-                    overrides: Vec::new(),
-                },
-            );
-            self.dirty = true;
-            return new_num_id;
-        }
-        /* Step 3 — mint both. */
-        let new_abs_id = self.next_abstract_id();
-        let new_abs = AbstractNum {
-            id: new_abs_id,
-            levels: stock_levels_for(kind),
-        };
-        self.abstract_nums.insert(new_abs_id, new_abs);
+            .min()
+            .unwrap_or_else(|| {
+                let id = self.next_abstract_id();
+                self.abstract_nums.insert(
+                    id,
+                    AbstractNum {
+                        id,
+                        levels: stock.clone(),
+                    },
+                );
+                id
+            });
         let new_num_id = self.next_num_id();
         self.num_instances.insert(
             new_num_id,
             NumInstance {
                 num_id: new_num_id,
-                abstract_num_id: new_abs_id,
+                abstract_num_id: abs_id,
                 overrides: Vec::new(),
             },
         );
@@ -273,12 +267,12 @@ impl NumberingDefinitions {
     }
 }
 
-/// True when `abs` looks like the stock Bullet (level 0 = `Bullet`) or
-/// the stock Number (level 0 = `Decimal`) template. Sprint 13 keeps
-/// this match crude — any prior synth-or-imported abstract whose
-/// level-0 numFmt is the right shape counts as a reuse candidate.
-/// Heading-numbering, multi-style numFmts, and per-level overrides
-/// still hit the "fresh AbstractNum" path.
+/// True when `abs` lists as `kind`: level 0 is a `Bullet` (bullet
+/// lists) or a `Decimal` counter (numbered lists). Issue #689 — this is
+/// only the list's KIND ([`NumberingDefinitions::list_kind_of`], "is the
+/// adjacent paragraph's list a numbered one?"); which abstract a NEW
+/// list borrows is decided by exact equality with the stock levels
+/// ([`NumberingDefinitions::start_new_list`]).
 fn abstract_matches_kind(abs: &AbstractNum, kind: ListSynthesisKind) -> bool {
     let Some(lvl0) = abs.level(0) else {
         return false;
@@ -538,43 +532,98 @@ mod tests {
     use super::*;
 
     #[test]
-    fn synth_bullet_creates_then_reuses() {
+    fn start_new_list_mints_a_num_and_reuses_the_stock_abstract() {
         let mut defs = NumberingDefinitions::default();
-        let n1 = defs.synth_list_definition(ListSynthesisKind::Bullet);
+        let n1 = defs.start_new_list(ListSynthesisKind::Bullet);
         assert!(defs.dirty);
+        assert_eq!((defs.abstract_nums.len(), defs.num_instances.len()), (1, 1));
+        defs.dirty = false;
+        /* Issue #689 — a second list is a second count: a NEW num ... */
+        let n2 = defs.start_new_list(ListSynthesisKind::Bullet);
+        assert_ne!(n1, n2, "a new list must not share the first list's numId");
+        assert!(defs.dirty, "minting a num marks numbering dirty");
+        /* ... over the SAME stock abstract (no abstract inflation). */
         assert_eq!(defs.abstract_nums.len(), 1);
-        assert_eq!(defs.num_instances.len(), 1);
-        defs.dirty = false; // reset; subsequent reuse must not flip it
-        let n2 = defs.synth_list_definition(ListSynthesisKind::Bullet);
-        assert_eq!(n1, n2, "second bullet call must REUSE the same numId");
-        assert!(!defs.dirty, "reuse must not mark numbering dirty");
-        assert_eq!(defs.abstract_nums.len(), 1);
-        assert_eq!(defs.num_instances.len(), 1);
+        assert_eq!(
+            defs.num_instances[&n1].abstract_num_id,
+            defs.num_instances[&n2].abstract_num_id
+        );
+        assert_eq!(defs.list_kind_of(n2), Some(ListSynthesisKind::Bullet));
     }
 
     #[test]
-    fn synth_number_creates_then_reuses_independently_of_bullet() {
+    fn bullet_and_number_lists_use_their_own_stock_abstracts() {
         let mut defs = NumberingDefinitions::default();
-        let bullet_id = defs.synth_list_definition(ListSynthesisKind::Bullet);
-        let number_id = defs.synth_list_definition(ListSynthesisKind::Number);
+        let bullet_id = defs.start_new_list(ListSynthesisKind::Bullet);
+        let number_id = defs.start_new_list(ListSynthesisKind::Number);
         assert_ne!(bullet_id, number_id);
         assert_eq!(defs.abstract_nums.len(), 2);
-        assert_eq!(defs.num_instances.len(), 2);
-        defs.dirty = false;
-        let n2 = defs.synth_list_definition(ListSynthesisKind::Number);
-        assert_eq!(number_id, n2);
-        assert!(!defs.dirty);
+        assert_eq!(
+            defs.list_kind_of(bullet_id),
+            Some(ListSynthesisKind::Bullet)
+        );
+        assert_eq!(
+            defs.list_kind_of(number_id),
+            Some(ListSynthesisKind::Number)
+        );
+        assert_eq!(defs.list_kind_of(99), None);
     }
 
     #[test]
-    fn repeated_toggles_never_inflate() {
+    fn repeated_new_lists_never_inflate_the_abstracts() {
         let mut defs = NumberingDefinitions::default();
         for _ in 0..20 {
-            defs.synth_list_definition(ListSynthesisKind::Bullet);
-            defs.synth_list_definition(ListSynthesisKind::Number);
+            defs.start_new_list(ListSynthesisKind::Bullet);
+            defs.start_new_list(ListSynthesisKind::Number);
         }
         assert_eq!(defs.abstract_nums.len(), 2);
-        assert_eq!(defs.num_instances.len(), 2);
+        assert_eq!(defs.num_instances.len(), 40);
+    }
+
+    /// Issue #689 — an opened document's decimal list with its own
+    /// formatting (here `(1)` markers starting at 5) is never borrowed by a
+    /// new list, and among several stock abstracts the LOWEST id wins,
+    /// whatever order the `HashMap` iterates in.
+    #[test]
+    fn a_new_list_borrows_only_an_exact_stock_abstract_lowest_id_first() {
+        let mut defs = NumberingDefinitions::default();
+        let mut custom = stock_number_levels();
+        custom[0].lvl_text = "(%1)".into();
+        custom[0].start = 5;
+        defs.abstract_nums.insert(
+            0,
+            AbstractNum {
+                id: 0,
+                levels: custom,
+            },
+        );
+        defs.num_instances.insert(
+            1,
+            NumInstance {
+                num_id: 1,
+                abstract_num_id: 0,
+                overrides: Vec::new(),
+            },
+        );
+        let fresh = defs.start_new_list(ListSynthesisKind::Number);
+        assert_ne!(fresh, 1, "the custom list's numId must not be reused");
+        let abs = defs.num_instances[&fresh].abstract_num_id;
+        assert_ne!(abs, 0, "the custom abstract must not be borrowed");
+        assert_eq!(defs.abstract_nums[&abs].levels, stock_number_levels());
+
+        for id in [9u32, 3, 7] {
+            defs.abstract_nums.insert(
+                id,
+                AbstractNum {
+                    id,
+                    levels: stock_bullet_levels(),
+                },
+            );
+        }
+        for _ in 0..5 {
+            let n = defs.start_new_list(ListSynthesisKind::Bullet);
+            assert_eq!(defs.num_instances[&n].abstract_num_id, 3);
+        }
     }
 
     #[test]
@@ -588,7 +637,7 @@ mod tests {
     #[test]
     fn render_marker_decimal_substitutes() {
         let mut defs = NumberingDefinitions::default();
-        defs.synth_list_definition(ListSynthesisKind::Number);
+        defs.start_new_list(ListSynthesisKind::Number);
         let mut counters: HashMap<(u32, u8), i32> = HashMap::new();
         counters.insert((1, 0), 7);
         let m = render_marker(&defs, 1, 0, &counters).unwrap();
@@ -598,7 +647,7 @@ mod tests {
     #[test]
     fn render_marker_bullet_yields_glyph() {
         let mut defs = NumberingDefinitions::default();
-        defs.synth_list_definition(ListSynthesisKind::Bullet);
+        defs.start_new_list(ListSynthesisKind::Bullet);
         let counters: HashMap<(u32, u8), i32> = HashMap::new();
         let m = render_marker(&defs, 1, 0, &counters).unwrap();
         assert_eq!(m, "•");

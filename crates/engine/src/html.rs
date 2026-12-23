@@ -1415,7 +1415,7 @@ impl<'a> HtmlMedia<'a> {
 ///   is kept where the target defines it with the same kind at that level
 ///   (a paste back into the same document continues its list); otherwise
 ///   the target gets a list of the item's kind through
-///   [`crate::numbering::NumberingDefinitions::synth_list_definition`] —
+///   [`crate::numbering::NumberingDefinitions::start_new_list`] —
 ///   the definition the Bullets / Numbering commands use — once per list
 ///   of the fragment;
 /// - paragraph formatting: every parsed paragraph's resolved `props` are
@@ -1519,7 +1519,7 @@ impl<'a> HtmlTarget<'a> {
                     Some(id) => id,
                     None => {
                         let before = numbering.num_instances.len();
-                        let id = numbering.synth_list_definition(if ordered {
+                        let id = numbering.start_new_list(if ordered {
                             crate::numbering::ListSynthesisKind::Number
                         } else {
                             crate::numbering::ListSynthesisKind::Bullet
@@ -3629,10 +3629,10 @@ mod tests {
         let mut source = crate::DocumentTree::from_blocks(Vec::new());
         let bullets = source
             .numbering
-            .synth_list_definition(crate::numbering::ListSynthesisKind::Bullet);
+            .start_new_list(crate::numbering::ListSynthesisKind::Bullet);
         let numbers = source
             .numbering
-            .synth_list_definition(crate::numbering::ListSynthesisKind::Number);
+            .start_new_list(crate::numbering::ListSynthesisKind::Number);
         let mut heading = plain_para("Title");
         heading.style_id = Some("Heading2".into());
         let mut one = plain_para("one");
@@ -3700,7 +3700,7 @@ mod tests {
         let mut source = crate::DocumentTree::from_blocks(Vec::new());
         let bullets = source
             .numbering
-            .synth_list_definition(crate::numbering::ListSynthesisKind::Bullet);
+            .start_new_list(crate::numbering::ListSynthesisKind::Bullet);
         let mut one = plain_para("one");
         one.list_item = Some(ListItem {
             num_id: bullets,
@@ -3795,7 +3795,7 @@ mod tests {
         let mut target = crate::DocumentTree::from_blocks(Vec::new());
         let numbered = target
             .numbering
-            .synth_list_definition(crate::numbering::ListSynthesisKind::Number);
+            .start_new_list(crate::numbering::ListSynthesisKind::Number);
         target.styles.insert(
             "ListNumber".into(),
             crate::ParagraphStyle {

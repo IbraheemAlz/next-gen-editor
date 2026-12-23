@@ -437,10 +437,9 @@ pub enum Event {
         /// refetch-on-every-caret-move.
         undo_depth: u32,
         /// Issue #42 — `<w:numPr><w:ilvl>` of the paragraph under the
-        /// caret. `None` when the paragraph is not a list item. Lets the
-        /// shell's Tab-key handler decide, without a round-trip, whether
-        /// to demote/promote a list level or fall back to its existing
-        /// tab-char/cell-navigation behavior.
+        /// caret. `None` when the paragraph is not a list item. A
+        /// read-back for the UI only: the Tab key is decided by the engine
+        /// itself (`Command::TabKey`, issue #664), never from this mirror.
         list_ilvl: Option<u8>,
         /// Issue #41 — the caret paragraph's `<w:pPr><w:pBdr>` per-edge
         /// borders, or `None` when the paragraph has no border set. Lets
