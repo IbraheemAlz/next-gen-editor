@@ -7,7 +7,7 @@ use engine::numbering::ListSynthesisKind::{self, Bullet, Number};
 use engine::{BlockPath, DocumentTree, LogicalPos, PageNumFormat};
 use format_docx::test_fixtures::{
     RICH_NUMBERING_XML, SHARED_ABSTRACT_ITEMS, docx_with_body, list_document, rich_numbering_docx,
-    shared_abstract_docx, web_numbering_docx, web_numbering_xml,
+    shared_abstract_docx, symbol_bullets_docx, web_numbering_docx, web_numbering_xml,
 };
 use format_docx::{DocxArchive, save_docx, write_docx};
 
@@ -160,6 +160,7 @@ pub(super) fn run_shared_abstract_roundtrip() -> Result<()> {
 /// a. A new list is a pure insertion of one definition and one num.
 /// b. "Restart at 1" is a pure insertion of one num.
 /// c. Moving a list changes the `w:left` of its levels and nothing else.
+/// d. A new list beside bullets in a symbol face leaves theirs alone.
 pub(super) fn run_numbering_patch_roundtrip() -> Result<()> {
     for (spelling, package, source, after_nums) in [
         (
@@ -237,6 +238,15 @@ pub(super) fn run_numbering_patch_roundtrip() -> Result<()> {
             bail!("step 107c: {spelling}: more than the indents changed\n{part}");
         }
     }
+    /* Issue #730's document: bullets that are codes of a symbol face. */
+    let archive = read_docx(&symbol_bullets_docx()).context("step 107d: read")?;
+    let source = entry_bytes(&archive, NUMBERING).context("step 107d: its part")?;
+    let source = String::from_utf8(source.to_vec())?;
+    let numbered = toggled(&archive.document, 6, Number);
+    let part = saved(&archive, &numbered).context("step 107d")?.1;
+    let part = part.context("step 107d: a numbering part")?;
+    added(&source, &part, "<w:num ", "</w:numbering>")
+        .with_context(|| format!("step 107d:\n{part}"))?;
     println!(
         "[roundtrip] step 107 OK — a list edit adds to Word's numbering part, or moves its indents"
     );
