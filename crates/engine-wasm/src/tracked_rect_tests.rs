@@ -353,15 +353,37 @@ fn a_rectangle_in_a_header_marks_its_cells() {
         ok(&mut e, Command::InsertText { at: None, text });
     }
     toggle(&mut e, true);
-    drag(&mut e, home, other);
+    let header = engine::StoryRef::of(engine::StoryRoot::Header(rid.clone()));
+    let marked = |e: &Engine| -> Vec<(bool, RevisionKind)> {
+        let doc = e.undo.current();
+        let entries = doc.revision_entries();
+        assert!(entries.iter().all(|r| r.at.story == header));
+        entries
+            .iter()
+            .map(|r| {
+                let row = matches!(r.at.slot, engine::RevisionSlot::Row { .. });
+                (row, r.revision.kind)
+            })
+            .collect()
+    };
+    drag(&mut e, home.clone(), other.clone());
     key(&mut e, true);
-    let marked: Vec<(engine::StoryRef, RevisionKind)> = e
-        .undo
-        .current()
-        .revision_entries()
-        .iter()
-        .map(|r| (r.at.story.clone(), r.revision.kind))
-        .collect();
-    let header = engine::StoryRef::of(engine::StoryRoot::Header(rid));
-    assert_eq!(marked, vec![(header, RevisionKind::Delete); 2]);
+    assert_eq!(marked(&e), vec![(false, RevisionKind::Delete); 2]);
+    ok(&mut e, Command::Undo);
+
+    /* These are ALL its cells: Backspace is the table's (#757), recorded
+    there as in the body - the row, then its cells' text. */
+    drag(&mut e, home, other);
+    key(&mut e, false);
+    assert_eq!(
+        marked(&e),
+        vec![
+            (true, RevisionKind::Delete),
+            (false, RevisionKind::Delete),
+            (false, RevisionKind::Delete)
+        ]
+    );
+    ok(&mut e, Command::AcceptAllRevisions);
+    let left = &e.undo.current().headers[&rid];
+    assert!(left.iter().all(|b| b.as_paragraph().is_some()), "no table");
 }
