@@ -57,15 +57,11 @@ pub(crate) fn border_size_eighth_pt(e: &BytesStart, style: &BorderStyle, default
 /// stroke (an explicit "no border"); a missing `w:val` (malformed) is
 /// `None` — the edge is ignored.
 pub(crate) fn parse_pbdr_stroke(e: &BytesStart) -> Option<BorderStroke> {
-    let val = attr_val(e, b"w:val")?.trim().to_ascii_lowercase();
-    let style = match val.as_str() {
-        "none" | "nil" => BorderStyle::None,
-        "single" => BorderStyle::Single,
-        "double" => BorderStyle::Double,
-        "dotted" => BorderStyle::Dotted,
-        "dashed" => BorderStyle::Dashed,
-        other => BorderStyle::Other(other.to_string()),
-    };
+    /* Issue #487 — ONE token table (`engine::border_line`): a line
+    style is stored in its canonical `ST_Border` spelling, an artwork
+    name as written (it used to be lowercased, which the writer then
+    emitted as an invalid `w:val`). */
+    let style = BorderStyle::from_token(&attr_val(e, b"w:val")?);
     let none = matches!(style, BorderStyle::None);
     let size_eighth_pt = border_size_eighth_pt(e, &style, if none { 0 } else { 4 });
     let color = attr_val(e, b"w:color").and_then(|v| {
@@ -194,6 +190,49 @@ mod tests {
             (s.size_eighth_pt, s.color),
             (8, Some([0x4F, 0x81, 0xBD, 255]))
         );
+    }
+
+    /// Issue #487 — a line style reads in its canonical `ST_Border`
+    /// spelling and an artwork name exactly as written (both used to be
+    /// lowercased, and a regenerated edge wrote the lowercased token —
+    /// not a valid `ST_Border` value — back).
+    #[test]
+    fn border_tokens_keep_a_valid_spelling_and_write_it_back() {
+        for (xml_val, model, written) in [
+            (
+                "thinThickSmallGap",
+                "thinThickSmallGap",
+                "thinThickSmallGap",
+            ),
+            (
+                "THINTHICKSMALLGAP",
+                "thinThickSmallGap",
+                "thinThickSmallGap",
+            ),
+            ("dashSmallGap", "dashSmallGap", "dashSmallGap"),
+            ("babyPacifier", "babyPacifier", "babyPacifier"),
+        ] {
+            let s = parse_pbdr_stroke(&start_tag(&format!(
+                r#"<w:top w:val="{xml_val}" w:sz="12"/>"#
+            )))
+            .expect("a set edge");
+            assert_eq!(s.style, BorderStyle::Other(model.into()), "{xml_val}");
+            let mut out = String::new();
+            crate::writer::emit_border_edge("w:top", &Some(s), &mut out);
+            assert!(
+                out.contains(&format!("w:val=\"{written}\"")),
+                "{xml_val}: {out}"
+            );
+        }
+        /* A pre-#487 snapshot's lowercased token writes canonically. */
+        let old = BorderStroke {
+            style: BorderStyle::Other("thickthinlargegap".into()),
+            size_eighth_pt: 12,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        crate::writer::emit_border_edge("w:top", &Some(old), &mut out);
+        assert!(out.contains("w:val=\"thickThinLargeGap\""), "{out}");
     }
 
     #[test]
