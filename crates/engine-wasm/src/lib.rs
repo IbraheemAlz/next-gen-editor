@@ -10669,7 +10669,7 @@ impl Engine {
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
-        let burst = undo_burst::burst_kind(&cmd, self.selection.as_ref());
+        let burst = self.burst_for(&cmd);
         let continued = burst.is_some_and(|k| self.burst_continues(k));
         if continued {
             self.undo.coalesce_next_push();

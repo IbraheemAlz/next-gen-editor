@@ -142,6 +142,21 @@ test.describe('Backspace at the start of a list item (#752, oracle C4 / C5)', ()
 
         await page.keyboard.press('Backspace');
         await expect.poll(() => documentText(page)).toBe('a1a2\na3');
+
+        /* Each press undoes alone: the formatting steps are never part of
+           a Backspace burst (#774 groups the presses that DELETE). */
+        await page.locator(INPUT).focus();
+        await page.keyboard.press('Control+z');
+        await expect.poll(() => documentText(page)).toBe('a1\na2\na3');
+        expect((await caretAt(page, top(1), 0)).paragraph_indent.start_pt).toBe(0);
+        await page.keyboard.press('Control+z');
+        await settle(page);
+        back = await caretAt(page, top(1), 0);
+        expect(back.paragraph_indent.start_pt).toBe(36);
+        expect(back.list_ilvl ?? null).toBeNull();
+        await page.keyboard.press('Control+z');
+        await settle(page);
+        expect((await caretAt(page, top(1), 0)).list_ilvl).toBe(0);
     });
 
     test('a level-2 item keeps its indent, then steps it back a level', async ({ page }) => {

@@ -118,11 +118,17 @@ fn backspace_at_an_items_start_removes_the_bullet_then_the_indent_then_joins() {
     assert_eq!(start_indent(&e, 1), 0, "press 2 removes the indent");
     backspace(&mut e);
     assert_eq!(texts(&e), ["a1a2", "a3"], "press 3 joins");
-    /* Each press is one undo step. */
+    /* Each press is one undo step: a press that takes formatting back is
+    never part of a delete burst (#774 groups consecutive Backspaces that
+    DELETE). */
     apply(&mut e, Command::Undo);
+    assert_eq!(texts(&e), ["a1", "a2", "a3"], "undo 1: the join");
+    assert_eq!(start_indent(&e, 1), 0);
     apply(&mut e, Command::Undo);
+    assert_eq!(start_indent(&e, 1), 720, "undo 2: the indent");
+    assert_eq!(markers(&e), ["•", "", "◦"]);
     apply(&mut e, Command::Undo);
-    assert_eq!(markers(&e), ["•", "•", "◦"]);
+    assert_eq!(markers(&e), ["•", "•", "◦"], "undo 3: the bullet");
 }
 
 /// Oracle C5 — the level-2 item: the bullet goes and the text stays at
