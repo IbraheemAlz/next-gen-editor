@@ -5601,10 +5601,13 @@ pub struct RowProperties {
     pub height: Option<RowHeight>,
     /// `<w:cantSplit/>` — row cannot break across pages. Phase 5a
     /// treats this as implicit-on for every row (no mid-row pagination
-    /// yet). Carried verbatim for round-trip.
+    /// yet). Carried verbatim for round-trip. Issue #735 — `CT_OnOff`:
+    /// `w:val="0"` / `"false"` / `"off"` reads `false`, exactly like an
+    /// absent element (the writer re-spells a source's explicit OFF).
     pub cant_split: bool,
     /// `<w:tblHeader/>` — row repeats at the top of every page after
-    /// a break. Phase 5a captures but does not honour.
+    /// a break. Phase 5a captures but does not honour. Issue #735 — read
+    /// like [`Self::cant_split`].
     pub header: bool,
     /// Issue #84 — unmodeled `<w:trPr>` children, verbatim. See
     /// [`GrabBag`].

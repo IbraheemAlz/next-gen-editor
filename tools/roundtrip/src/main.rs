@@ -51,6 +51,7 @@ mod settings_toggles;
 mod styles_patch;
 mod table_markup;
 mod table_merge;
+mod table_toggles;
 mod theme;
 mod tracked_coverage;
 mod tracked_format;
@@ -423,6 +424,11 @@ fn run_default() -> Result<()> {
     tracked numbering change; command borders survive a restyle (66 / 67
     are #489's / #558's, 68 / 69 the tracked-format branch's). */
     list_style::run_list_style_roundtrip()?;
+    /* Step 71 — issues #735 / #736: cantSplit / tblHeader read every
+    ST_OnOff spelling and a regenerated trPr keeps an explicit OFF; a
+    regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
+    #630's lists). */
+    table_toggles::run_table_toggles_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
