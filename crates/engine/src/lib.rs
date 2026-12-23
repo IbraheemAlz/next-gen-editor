@@ -66,6 +66,12 @@ pub use emu_bounds::{
     MAX_DRAWING_EMU, clamp_extent_emu, clamp_offset_emu, first_image_beyond_bound,
     fit_extent_within_bound,
 };
+/// Issue #720 - a picture's natural size (declared density) and the
+/// scale-down-only fit into the text area it lands in.
+mod image_natural;
+pub use image_natural::{
+    DEFAULT_IMAGE_DPI, EmuPerPixel, TextArea, declared_density, natural_extent_emu, shrink_to_fit,
+};
 /// Issue #503 - Word's bounds for the page / paragraph point fields
 /// (margins, indents, gutters, tab stops, line-spacing multiples).
 mod point_bounds;

@@ -20550,9 +20550,18 @@ impl Engine {
 
     /// Sprint 3 (UI Edition) — insert an inline image at `at` (or at
     /// the active caret when `at` lands on a no-longer-resolvable
-    /// path). Width/height are computed from the bridge `ImageBlob`
-    /// pixel dimensions + the requested `ImageFit` mode, then passed
-    /// to the engine in EMU (914_400 / inch).
+    /// path), sized in EMU (914_400 / inch).
+    ///
+    /// Issue #720 — Word's rule, never a fixed width: the picture lands at
+    /// its NATURAL size ([`engine::natural_extent_emu`]: the pixel size at
+    /// 96 dpi, or at the density a PNG `pHYs` / JPEG JFIF header declares)
+    /// and is only ever scaled DOWN, keeping its aspect ratio, to fit the
+    /// text area at the insertion point ([`engine::DocumentTree::text_area_at`]
+    /// — the ONE "available width at this position": the section's column
+    /// width, or the content width of the table cell it lands in).
+    /// `ImageFit::Original` keeps the natural size whatever the room;
+    /// `FitWidth` shrinks to the width; `FitPage` also to the page's
+    /// content height.
     ///
     /// **Renderer note.** The blob lands in `DocumentTree.media`; the
     /// renderer paints a placeholder rect until the worker decodes
@@ -20567,41 +20576,6 @@ impl Engine {
         image: BridgeImageBlob,
         fit: ImageFit,
     ) -> Event {
-        const EMU_PER_PX: i64 = 9525; // 914_400 EMU/inch ÷ 96 px/inch
-        const FIT_WIDTH_EMU: i64 = 5_486_400; // 6 inches — Word stock
-        const FIT_PAGE_EMU: i64 = 4_572_000; // 5 inches — slightly inset
-
-        let natural_w_emu = i64::from(image.width).saturating_mul(EMU_PER_PX);
-        let natural_h_emu = i64::from(image.height).saturating_mul(EMU_PER_PX);
-        let (w_emu, h_emu) = match fit {
-            ImageFit::Original => (natural_w_emu, natural_h_emu),
-            ImageFit::FitWidth | ImageFit::FitPage => {
-                let target = if matches!(fit, ImageFit::FitWidth) {
-                    FIT_WIDTH_EMU
-                } else {
-                    FIT_PAGE_EMU
-                };
-                /* Preserve aspect ratio. Guard against zero-sized
-                 * blobs the decoder may report. */
-                if natural_w_emu <= 0 {
-                    (target, target)
-                } else {
-                    let h = (natural_h_emu as i128 * target as i128 / natural_w_emu as i128) as i64;
-                    (target, h.max(1))
-                }
-            }
-        };
-
-        /* Issue #459 - a natural size (`Original`, a decoder-reported
-        `u32` px count) or an extreme aspect under `FitWidth` can still
-        pass Word's 22 in: scale it down, keeping the aspect ratio, so no
-        picture the engine authors is wider or taller than the reader
-        would accept. */
-        let (w_emu, h_emu) = engine::fit_extent_within_bound(w_emu, h_emu);
-        let engine_blob = engine::ImageBlob {
-            content_type: image.mime,
-            data: image.bytes,
-        };
         /* Issue #117 (fuzz-found) — resolve where the sentinel actually
         lands, mirroring `insert_inline_image_at`: `at.path` when it
         names a paragraph, else the last top-level paragraph; offset
@@ -20610,7 +20584,7 @@ impl Engine {
         at/after the insertion point in that paragraph would end up
         INSIDE the sentinel scalar. (InsertImage is story-gated, so the
         selection always addresses the body here.) */
-        let (ins_path, ins_off) = {
+        let (ins_epath, ins_off) = {
             let doc = self.undo.current();
             let epath = bridge_to_engine_path(at.path.clone());
             let path = if doc.paragraph_at_path(&epath).is_some() {
@@ -20622,7 +20596,31 @@ impl Engine {
             let off = doc
                 .paragraph_at_path(&path)
                 .map_or(0, |p| p.snap_offset(at.offset));
-            (engine_to_bridge_path(path), off)
+            (path, off)
+        };
+        let ins_path = engine_to_bridge_path(ins_epath.clone());
+
+        let (natural_w, natural_h) =
+            engine::natural_extent_emu(&image.bytes, image.width, image.height);
+        let (w_emu, h_emu) = match fit {
+            ImageFit::Original => (natural_w, natural_h),
+            ImageFit::FitWidth | ImageFit::FitPage => {
+                let room = self.undo.current().text_area_at(&ins_epath);
+                let max_height = matches!(fit, ImageFit::FitPage)
+                    .then_some(room.page_height_emu)
+                    .flatten();
+                engine::shrink_to_fit(natural_w, natural_h, room.width_emu, max_height)
+            }
+        };
+
+        /* Issue #459 - a natural size (`Original`, a decoder-reported
+        `u32` px count) or an extreme aspect can still pass Word's 22 in:
+        scale it down, keeping the aspect ratio, so no picture the engine
+        authors is wider or taller than the reader would accept. */
+        let (w_emu, h_emu) = engine::fit_extent_within_bound(w_emu, h_emu);
+        let engine_blob = engine::ImageBlob {
+            content_type: image.mime,
+            data: image.bytes,
         };
         let new_doc = self.undo.current().insert_inline_image_at(
             to_engine_pos(at),
@@ -32763,6 +32761,11 @@ mod image_rtl_tests;
 /// on a text-box picture entering its box).
 #[cfg(test)]
 mod image_object_selection_tests;
+
+/// Issue #720 - `InsertImage` sizes a picture at its natural size (declared
+/// density included) and only scales it DOWN to the column / cell it lands in.
+#[cfg(test)]
+mod image_fit_tests;
 
 /// Issue #573 - the pictures of the header / footer being edited are
 /// objects: listed by `GetImageRects` only then, addressed by the image
