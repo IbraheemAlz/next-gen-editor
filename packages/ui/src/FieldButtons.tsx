@@ -31,9 +31,10 @@
  * from the current headings and pagination). Real engine behaviour end
  * to end — no "Engine pending" gate.
  *
- * When the selection addresses a field (`state.fieldAtCaret()` — a
- * click inside a field selects it whole, issue #77), a chip names its
- * keyword and opens the **field-code editor**: a plain `<input>`
+ * When the selection addresses a field (`state.fieldAtCaret()` — the
+ * field selected whole, or a caret inside its result or at its edge:
+ * issue #570, fields are atomic for selection, not for the caret), a chip
+ * names its keyword and opens the **field-code editor**: a plain `<input>`
  * prefilled with the instruction; Apply dispatches
  * `Command::SetFieldInstruction` against the field's own position (the
  * cached result stays until the next update — Word parity).
@@ -50,6 +51,7 @@ import {
     createEditorState,
     type FieldKind,
 } from '@nge/core';
+import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { protectionGate } from './protectionGate';
 import './FieldButtons.css';
@@ -95,7 +97,8 @@ const FIELDS: FieldEntry[] = [
 export const FieldButtons: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [open, setOpen] = createSignal(false);
+    /* Issue #682 - the shared menu primitive (focus, arrows, Escape, dismissal). */
+    const fieldsMenu = createMenu();
     const [editing, setEditing] = createSignal(false);
     const [draft, setDraft] = createSignal('');
 
@@ -133,28 +136,28 @@ export const FieldButtons: Component = () => {
     });
 
     const insert = async (kind: FieldKind) => {
-        setOpen(false);
+        fieldsMenu.close();
         if (!canInsert()) return;
         await cmd.insertField(kind);
         focusEditorInput();
     };
 
     const insertToc = async () => {
-        setOpen(false);
+        fieldsMenu.close();
         if (!canInsertToc()) return;
         await cmd.insertToc();
         focusEditorInput();
     };
 
     const update = async () => {
-        setOpen(false);
+        fieldsMenu.close();
         if (!ready() || updateGate.locked()) return;
         await cmd.updateFields();
         focusEditorInput();
     };
 
     const toggleCodes = async () => {
-        setOpen(false);
+        fieldsMenu.close();
         if (!ready()) return;
         await cmd.setFieldCodeView(!codes());
         focusEditorInput();
@@ -182,11 +185,9 @@ export const FieldButtons: Component = () => {
             <button
                 class="nge-btn nge-fields__trigger"
                 type="button"
-                aria-haspopup="menu"
-                aria-expanded={open()}
                 disabled={!ready()}
                 title="Insert a dynamic field, update fields (F9), or show field codes (Alt+F9)"
-                onClick={() => setOpen((v) => !v)}
+                {...fieldsMenu.trigger}
             >
                 <span aria-hidden="true">⧉</span>
                 <span>Field</span>
@@ -235,13 +236,8 @@ export const FieldButtons: Component = () => {
                     </span>
                 )}
             </Show>
-            <Show when={open()}>
-                <ul
-                    class="nge-fields__menu"
-                    role="menu"
-                    aria-label="Field kinds"
-                    onMouseLeave={() => setOpen(false)}
-                >
+            <Show when={fieldsMenu.open()}>
+                <ul class="nge-fields__menu" {...fieldsMenu.list}>
                     {FIELDS.map((f) => (
                         <li role="none">
                             <button

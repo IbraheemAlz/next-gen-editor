@@ -296,6 +296,8 @@ pub(crate) fn paragraph_layout_key(
         suppress_auto_hyphens,
         // Issue #487 — a page decoration's switch, not a layout input.
         suppress_line_numbers: _,
+        // Issue #382 — a tracked change's record, not a layout input.
+        change: _,
     } = props;
     engine_align_disc(*alignment).hash(&mut h);
     /* Phase 9c — paragraph base direction is part of the layout contract

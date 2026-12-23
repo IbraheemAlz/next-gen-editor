@@ -147,7 +147,9 @@ fn scan_paragraph(para: &crate::Paragraph, depth: u32) -> Option<String> {
     if let Some(why) = para.mark_style.as_deref().and_then(scan_style) {
         return Some(format!("paragraph mark: {why}"));
     }
-    for rev in &para.revisions {
+    /* Issue #372 — a mark formatting change records the mark's
+    formatting too. */
+    for rev in para.revisions.iter().chain(&para.mark_revisions) {
         if let Some(why) = rev.prev_attrs.as_ref().and_then(scan_style) {
             return Some(format!("tracked format change: {why}"));
         }

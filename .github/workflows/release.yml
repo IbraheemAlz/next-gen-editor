@@ -2,7 +2,9 @@ name: release
 
 # Tag-triggered release pipeline — Phase 5 D5.8
 # (PHASE_5_HARDENING_RELEASE.md §12). Pushing a `v*` tag builds the versioned
-# WASM artifact, the static site and an SBOM, then publishes a GitHub Release.
+# WASM artifact, the static site and an SBOM, then publishes a GitHub Release
+# - but only after the `ci` job (ci.yml's blocking gates, run on the tagged
+# commit through `workflow_call`, issue #691) has passed.
 on:
   push:
     tags:
@@ -13,8 +15,28 @@ permissions:
   contents: write
 
 jobs:
+  # Issue #691 - a `v*` tag used to build and publish with no test at all: a
+  # tag on a commit whose `rust-native` / `wasm` / `e2e` jobs were red, still
+  # running, or never ran (a tag off `main`) produced a Release anyway. The
+  # tagged commit now runs the SAME blocking gates as a push to `main` - this
+  # reuses ci.yml through `workflow_call`, so there is no second hand-kept
+  # copy of the gate list to drift - and `release` waits on it (`needs`): any
+  # red blocking job there fails the run before a single artifact is built.
+  # (`qa-harness` is `continue-on-error` in ci.yml, so it stays advisory here
+  # exactly as it is on `main`.)
+  ci:
+    name: Blocking CI gates on the tagged commit
+    # A called workflow cannot be granted more than its caller job: ci.yml's
+    # `rust-native` asks for `issues: read` (the parity step's `gh` lookups),
+    # so the caller job must offer it. No write scope is needed to test.
+    permissions:
+      contents: read
+      issues: read
+    uses: ./.github/workflows/ci.yml
+
   release:
     name: Build artifact + GitHub Release
+    needs: ci
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -78,7 +100,8 @@ jobs:
 
       # The §12 visual-diff Tier-A and PDF/A-1b gates need a running dev server
       # (the harnesses drive a browser). They run in ci.yml's non-blocking
-      # qa-harness job rather than blocking the release here.
+      # qa-harness job (called by the `ci` job above, issue #691) rather than
+      # blocking the release here.
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3

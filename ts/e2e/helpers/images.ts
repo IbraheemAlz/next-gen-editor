@@ -19,6 +19,9 @@ export interface Img {
     rect: { x: number; y: number; w: number; h: number };
     media_key: string;
     story_rid?: string;
+    /** The picture's display extent (`<wp:extent>`), EMU. */
+    width_emu: number;
+    height_emu: number;
 }
 
 export const dispatch = (page: Page, cmd: unknown): Promise<any> =>
@@ -30,29 +33,74 @@ export async function images(page: Page): Promise<Img[]> {
     return evt.images as Img[];
 }
 
+/** What `insertPng` can vary about the PNG it feeds in. */
+export interface PngOptions {
+    /** Pixel size (default 160 x 100). */
+    width?: number;
+    height?: number;
+    /** Declare a physical density: a `pHYs` chunk of this many pixels per
+     *  metre (11811 = 300 dpi), spliced in after `IHDR`. */
+    pixelsPerMeter?: number;
+}
+
 /** Feed a PNG filled with `color` through the toolbar's real file input: a
  *  `File` built from a canvas `toBlob`, put on the input with a
  *  `DataTransfer`, then the `change` event `InsertImageButton` listens for. */
-export async function insertPng(page: Page, color: string): Promise<void> {
-    await page.evaluate(async (fill) => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 160;
-        canvas.height = 100;
-        const g = canvas.getContext('2d')!;
-        g.fillStyle = fill;
-        g.fillRect(0, 0, 160, 100);
-        const blob: Blob = await new Promise((resolve, reject) =>
-            canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob'))), 'image/png'),
-        );
-        const input = document.querySelector<HTMLInputElement>(
-            'input[type=file][accept*="image/png"]',
-        );
-        if (!input) throw new Error('Insert image file input missing');
-        const dt = new DataTransfer();
-        dt.items.add(new File([blob], 'picture.png', { type: 'image/png' }));
-        input.files = dt.files;
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-    }, color);
+export async function insertPng(
+    page: Page,
+    color: string,
+    options: PngOptions = {},
+): Promise<void> {
+    await page.evaluate(
+        async ({ fill, width, height, ppm }) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const g = canvas.getContext('2d')!;
+            g.fillStyle = fill;
+            g.fillRect(0, 0, width, height);
+            let blob: Blob = await new Promise((resolve, reject) =>
+                canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob'))), 'image/png'),
+            );
+            if (ppm !== undefined) {
+                /* A `pHYs` chunk (x ppm, y ppm, unit 1 = metre) right after
+                   IHDR (8-byte signature + 25-byte IHDR chunk). */
+                const src = new Uint8Array(await blob.arrayBuffer());
+                const chunk = new Uint8Array(21);
+                const dv = new DataView(chunk.buffer);
+                dv.setUint32(0, 9);
+                chunk.set([0x70, 0x48, 0x59, 0x73], 4); /* "pHYs" */
+                dv.setUint32(8, ppm);
+                dv.setUint32(12, ppm);
+                chunk[16] = 1;
+                let crc = 0xffffffff;
+                for (let i = 4; i < 17; i++) {
+                    crc ^= chunk[i]!;
+                    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+                }
+                dv.setUint32(17, (crc ^ 0xffffffff) >>> 0);
+                const out = new Uint8Array(src.length + chunk.length);
+                out.set(src.subarray(0, 33), 0);
+                out.set(chunk, 33);
+                out.set(src.subarray(33), 33 + chunk.length);
+                blob = new Blob([out], { type: 'image/png' });
+            }
+            const input = document.querySelector<HTMLInputElement>(
+                'input[type=file][accept*="image/png"]',
+            );
+            if (!input) throw new Error('Insert image file input missing');
+            const dt = new DataTransfer();
+            dt.items.add(new File([blob], 'picture.png', { type: 'image/png' }));
+            input.files = dt.files;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        },
+        {
+            fill: color,
+            width: options.width ?? 160,
+            height: options.height ?? 100,
+            ppm: options.pixelsPerMeter,
+        },
+    );
 }
 
 /** Wait until exactly `n` pictures are listed and return them. */

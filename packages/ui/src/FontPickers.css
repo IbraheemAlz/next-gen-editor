@@ -14,7 +14,7 @@
  * font's bytes are being fetched + pushed to the engine. */
 .nge-font__spinner {
     position: absolute;
-    right: 22px;
+    inset-inline-end: 22px;
     width: 12px;
     height: 12px;
     border: 2px solid var(--nge-color-border-strong);

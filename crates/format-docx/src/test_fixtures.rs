@@ -1569,6 +1569,16 @@ pub use settings::*;
 mod table_style;
 pub use table_style::*;
 
+/// Issue #382 — a paragraph centred by a tracked change whose
+/// `<w:pPrChange>` (`w:id="7"`, by Ann) records it right-aligned, then a
+/// plain paragraph. No styles part.
+pub fn tracked_paragraph_change_docx() -> Vec<u8> {
+    docx_with_body(concat!(
+        r#"<w:p><w:pPr><w:jc w:val="center"/><w:pPrChange w:id="7" w:author="Ann" w:date="2026-03-01T00:00:00Z"><w:pPr><w:jc w:val="right"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>changed</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>plain</w:t></w:r></w:p>"#,
+    ))
+}
+
 /* Issue #460 — uneven text columns, LTR with the line between and RTL. */
 #[path = "test_fixtures_columns.rs"]
 mod columns;

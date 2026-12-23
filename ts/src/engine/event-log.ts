@@ -394,12 +394,24 @@ export async function inspectActiveLog(name: string = activeDbName): Promise<Act
     };
 }
 
+/** Issue #649 - options of `archiveLog`. */
+export interface ArchiveLogOptions {
+    /** The entry a session restore is about to swap in (and so drop from
+     *  the ring): never evicted to make room, and not counted against
+     *  `ARCHIVE_RING_SIZE` - the session it replaces takes its place. */
+    leaving?: string;
+}
+
 /** Issue #426 - copy the log of database `source` (default: this
  *  context's active one) into a NEW entry of the `archive` ring, which
  *  lives in the primary database whichever tab it came from. Resolves
- *  once committed, so the caller may then let `INIT` clear the source (or
- *  delete it). A full ring evicts per `ARCHIVE_RING_SIZE`. */
-export async function archiveLog(source: string = activeDbName): Promise<void> {
+ *  with the new entry's id once committed, so the caller may then let
+ *  `INIT` clear the source (or delete it). A full ring evicts per
+ *  `ARCHIVE_RING_SIZE`, never `opts.leaving`. */
+export async function archiveLog(
+    source: string = activeDbName,
+    opts: ArchiveLogOptions = {},
+): Promise<string> {
     const db = await getDb(source);
     const read = db.transaction(['commands', 'snapshots', 'packages', 'meta'], 'readonly');
     const cmdReq = read.objectStore('commands').getAll();
@@ -429,10 +441,11 @@ export async function archiveLog(source: string = activeDbName): Promise<void> {
     const all = store.getAll();
     all.onsuccess = () => {
         const rows = all.result as ArchiveRow[];
-        let over = rows.length - ARCHIVE_RING_SIZE;
+        const leaving = rows.some((r) => r.id === opts.leaving) ? 1 : 0;
+        let over = rows.length - leaving - ARCHIVE_RING_SIZE;
         const order = (r: ArchiveRow): number => (r.decision === 'seen' ? 0 : 1);
         const victims = [...rows]
-            .filter((r) => r.id !== row.id)
+            .filter((r) => r.id !== row.id && r.id !== opts.leaving)
             .sort((x, y) => order(x) - order(y) || x.archivedAt - y.archivedAt);
         while (over-- > 0 && victims.length > 0) {
             const v = victims.shift()!;
@@ -444,6 +457,7 @@ export async function archiveLog(source: string = activeDbName): Promise<void> {
         }
     };
     await txDone(write);
+    return row.id;
 }
 
 /** The archived previous sessions waiting for a decision, newest first. */
