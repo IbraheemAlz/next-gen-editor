@@ -30,7 +30,10 @@ export type RecoveryNoticeKind =
     /* Issue #646 - the previous unsaved session was reopened in place. */
     | 'session-kept'
     /* Issue #485 - a save that was repaired (`DOCUMENT_SAVED.notes`). */
-    | 'save-notes';
+    | 'save-notes'
+    /* Issue #616 - a paste that left pictures behind
+       (`SELECTION_CHANGED.pictures_not_pasted`). */
+    | 'paste-notes';
 
 export interface RecoveryNotice {
     kind: RecoveryNoticeKind;

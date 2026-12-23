@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, documentText, settle } from './helpers/editor';
-import { readZipEntry } from './helpers/docx';
+import { savedMarkers } from './helpers/lists';
 
 /* Lists, the Tab key and comments through the REAL shell:
  *
@@ -8,8 +8,8 @@ import { readZipEntry } from './helpers/docx';
  *   resolved against its live selection). The shell used to pick the
  *   command and its range from its mirror of the last SELECTION_CHANGED,
  *   which lags the queue. Each race is ONE synchronous `burst` (CLAUDE.md
- *   #310): Enter then Tab must demote the NEW item; a click into a list
- *   item then Tab must demote it (not insert a tab); a click into a table
+ *   #310): Enter then Tab must demote the NEW item; a click at a list
+ *   item's start then Tab must demote it (not insert a tab); a click into a table
  *   cell then Tab must move to the next cell. Shown to fail against the
  *   pre-#664 `HiddenInput` Tab branch (mirror `caretLogical()` /
  *   `listIlvl()`).
@@ -130,16 +130,22 @@ test.describe('Tab is decided by the engine (#664)', () => {
         expect(await levels(page, 3)).toEqual([0, 1, 0]);
     });
 
-    test('a click into a list item then Tab demotes it (no tab character)', async ({ page }) => {
-        await openText(page, 'plain\nitem');
-        await park(page, top(1), 0);
+    /* Issue #768 — only a Tab at the item's START changes its level (a
+       Tab inside its text is a tab character: list-edit-keys.spec.ts). */
+    test("a click at a list item's start then Tab demotes it (no tab character)", async ({ page }) => {
+        await openText(page, 'plain\nitem\nnext');
+        await select(page, 1, 2, 4);
         await toolbar(page, 'Bulleted list');
-        const target = inside((await park(page, top(1), 2)).caret);
+        /* `next`, not the list's first item (Tab there moves the whole
+           list, issue #768). */
+        const r = (await park(page, top(2), 0)).caret as Rect;
+        /* Left of the first glyph (in the marker's gutter): the line start. */
+        const target = { x: r.x - 6, y: r.y + r.h / 2 };
         await park(page, top(0), 0);
         await page.locator(INPUT).focus();
         await burst(page, [{ pointerdown: target }, { pointerup: true }, { key: 'Tab' }]);
-        expect(await levels(page, 2)).toEqual([null, 1]);
-        expect(await documentText(page)).toBe('plain\nitem');
+        expect(await levels(page, 3)).toEqual([null, 0, 1]);
+        expect(await documentText(page)).toBe('plain\nitem\nnext');
     });
 
     test('a click into a table cell then Tab moves to the next cell', async ({ page }) => {
@@ -251,49 +257,6 @@ test.describe('a list or comment command that changes nothing takes no undo step
         await expect.poll(comments).toBe(1);
     });
 });
-
-/** Read-back: save the document and resolve each body paragraph's
- *  level-0 marker from the saved package itself — the counter per `numId`
- *  (Word keeps one per `<w:num>`), starting at the num's `startOverride`
- *  or its abstract's level-0 `start`, spelled with the level's `lvlText`.
- *  Enough for decimal / bullet level-0 lists, which is all this file makes;
- *  `marker` is `null` for a paragraph in no list. */
-async function savedMarkers(page: Page): Promise<{ text: string; marker: string | null }[]> {
-    await settle(page);
-    const saved = await page.evaluate(async () => {
-        const evt = await (window as any).__dispatch({ type: 'SAVE_DOCX' });
-        return Array.from(evt.bytes as Uint8Array);
-    });
-    const zip = new Uint8Array(saved);
-    const doc = readZipEntry(zip, 'word/document.xml');
-    const numbering = readZipEntry(zip, 'word/numbering.xml');
-    const attr = (xml: string, re: RegExp): string | undefined => re.exec(xml)?.[1];
-    const level0 = new Map<string, { start: number; text: string }>();
-    for (const m of numbering.matchAll(/<w:abstractNum [^>]*w:abstractNumId="(\d+)"[\s\S]*?<\/w:abstractNum>/g)) {
-        const lvl = /<w:lvl [^>]*w:ilvl="0"[\s\S]*?<\/w:lvl>/.exec(m[0])?.[0] ?? '';
-        level0.set(m[1]!, {
-            start: Number(attr(lvl, /<w:start w:val="(-?\d+)"/) ?? 1),
-            text: attr(lvl, /<w:lvlText w:val="([^"]*)"/) ?? '',
-        });
-    }
-    const nums = new Map<string, { start: number; text: string }>();
-    for (const m of numbering.matchAll(/<w:num [^>]*w:numId="(\d+)"[\s\S]*?<\/w:num>/g)) {
-        const lvl = level0.get(attr(m[0], /<w:abstractNumId w:val="(\d+)"/) ?? '');
-        if (!lvl) continue;
-        const override = attr(m[0], /<w:startOverride w:val="(-?\d+)"/);
-        nums.set(m[1]!, { start: override === undefined ? lvl.start : Number(override), text: lvl.text });
-    }
-    const counters = new Map<string, number>();
-    return [...doc.matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)].map((m) => {
-        const text = [...m[0].matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((t) => t[1]).join('');
-        const numId = attr(m[0], /<w:numId w:val="(\d+)"/);
-        const num = numId === undefined ? undefined : nums.get(numId);
-        if (numId === undefined || !num) return { text, marker: null };
-        const n = counters.has(numId) ? counters.get(numId)! + 1 : num.start;
-        counters.set(numId, n);
-        return { text, marker: num.text.replace('%1', String(n)) };
-    });
-}
 
 test.describe('Numbered list continues an adjacent list or starts a new one (#689)', () => {
     test.beforeEach(async ({ page }) => {
