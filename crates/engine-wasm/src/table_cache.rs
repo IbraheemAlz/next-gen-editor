@@ -327,6 +327,10 @@ pub(crate) fn table_content_key(
         zoom: _,
     } = tl.cfg;
     tl.scale.to_bits().hash(&mut h);
+    /* Issue #826 — how the cells stack neighbouring paragraphs is the
+    document's (`<w:doNotUseHTMLParagraphAutoSpacing/>`), and this cache
+    outlives a document. */
+    (tl.sctx.gap_rule() as u8).hash(&mut h);
     font_id.hash(&mut h);
     matches!(base_direction, ShapingDirection::Rtl).hash(&mut h);
     px_size.to_bits().hash(&mut h);

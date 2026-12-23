@@ -21,8 +21,8 @@
 //! paginator itself only knows about overflow.
 
 use crate::boxes::{
-    ColumnRegion, FootnoteEntry, HeaderFooterBox, LayoutBlock, LineBox, NoteBand, PageBox,
-    PageDecor, ParaFlow, ParagraphBox, Point, Size, TableBox, TableRowBox,
+    ColumnRegion, FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LineBox, NoteBand, PageBox,
+    PageDecor, ParaFlow, ParagraphBox, Point, Size, StackCursor, TableBox, TableRowBox,
 };
 use crate::column_flow::{ColumnReflow, refit_fragment};
 use crate::page::Margins;
@@ -298,6 +298,13 @@ pub struct Paginator<'r> {
     /// pt (0.0 at the top of the content rect). Reset on every column
     /// advance + page flush.
     cur_y: f32,
+    /// Issue #826 — how much of `cur_y` is the space-after of the block(s)
+    /// above it (the cursor minus the content's bottom edge): the next
+    /// block's space-before adds only what [`GapRule`] lets it. `0.0` at a
+    /// column's top.
+    cur_below: f32,
+    /// Issue #826 — how neighbouring paragraphs' spacing combines.
+    gap_rule: GapRule,
     /// Finished pages.
     pages: Vec<PageBox>,
     /// Issue #80 — pre-laid-out note bodies keyed by `(kind, w:id)`.
@@ -402,6 +409,8 @@ impl<'r> Paginator<'r> {
             cur_blocks: Vec::new(),
             cur_section_start_idx: 0,
             cur_y: 0.0,
+            cur_below: 0.0,
+            gap_rule: GapRule::default(),
             pages: Vec::new(),
             note_bodies: HashMap::new(),
             continuation_notice: None,
@@ -425,7 +434,7 @@ impl<'r> Paginator<'r> {
         };
         /* Issue #71 (design review B3) — page 1 opens BELOW its
         header band when the band is taller than the top margin. */
-        p.cur_y = p.opening_cur_y();
+        p.open_column();
         p
     }
 
@@ -435,6 +444,14 @@ impl<'r> Paginator<'r> {
     /// document without the setting lays out exactly as before.
     pub fn with_mirror_margins(mut self, on: bool) -> Self {
         self.mirror_margins = on;
+        self
+    }
+
+    /// Issue #826 — how the space after a paragraph and the space before the
+    /// next one combine in this document ([`GapRule`]; Word's default: the
+    /// larger of the two).
+    pub fn with_gap_rule(mut self, rule: GapRule) -> Self {
+        self.gap_rule = rule;
         self
     }
 
@@ -616,10 +633,11 @@ impl<'r> Paginator<'r> {
     ///
     /// Issue #669 — the pass keeps what the flow guaranteed:
     ///
-    /// * **Spacing.** Blocks are re-stacked with the gaps the flow placed
-    ///   them with (`space_after` of a block plus `space_before` of the
-    ///   next, [`ParaFlow`]); a block opening a column takes no space
-    ///   before, as in the flow. The target counts the gaps too.
+    /// * **Spacing.** Blocks are re-stacked with the gaps the flow places
+    ///   them with ([`GapRule::between`] the `space_after` of a block and
+    ///   the `space_before` of the next, [`ParaFlow`]); a block opening a
+    ///   column takes no space before, as in the flow. The target counts
+    ///   the gaps too.
     /// * **The page.** No column may run past the room the page has (the
     ///   body bottom above the footnote band and the footer). When the
     ///   greedy at the target would, the smallest column height that
@@ -659,11 +677,12 @@ impl<'r> Paginator<'r> {
         let section_top_y = blocks[0].origin().y;
         let gaps: Vec<(f32, f32)> = blocks.iter().map(stored_gaps).collect();
         /* The gap ABOVE each block when it does not open a column. */
+        let rule = self.gap_rule;
         let gap_above = |j: usize| -> f32 {
             if j == 0 {
                 0.0
             } else {
-                gaps[j - 1].1 + gaps[j].0
+                rule.between(gaps[j - 1].1, gaps[j].0)
             }
         };
 
@@ -750,13 +769,16 @@ impl<'r> Paginator<'r> {
                     let page = self.cur_page_index();
                     self.watchdog
                         .note(DegradeReason::ColumnBalanceFallback, page);
+                    let bottom = |b: &LayoutBlock| b.origin().y + b.size().height;
+                    let lowest = blocks.iter().map(bottom).fold(0.0_f32, f32::max);
                     let deepest = blocks
                         .iter()
                         .zip(&gaps)
-                        .map(|(b, &(_, after))| b.origin().y + b.size().height + after)
+                        .map(|(b, &(_, after))| bottom(b) + after)
                         .fold(self.cur_y, f32::max);
                     self.cur_blocks.extend(blocks);
                     self.cur_y = deepest;
+                    self.cur_below = deepest - lowest;
                     self.cur_section_start_idx = self.cur_blocks.len();
                     return;
                 }
@@ -781,8 +803,11 @@ impl<'r> Paginator<'r> {
         }
         /* Cursor handoff: next section begins below the LONGEST
         column's bottom edge (and its space after) so no block overlaps
-        the new flow. */
+        the new flow. Issue #826 — what of the cursor is that space: the
+        next block lands `max` over the columns of (bottom + the gap to
+        it). */
         self.cur_y = section_top_y + plan.max_tail;
+        self.cur_below = plan.max_tail - plan.max_bottom;
         /* Section boundary stamp — subsequent push_blocks belong to
         the NEW section. `set_section_cursor` + `set_columns` run
         after this call. */
@@ -832,7 +857,7 @@ impl<'r> Paginator<'r> {
         for (j, &(before, after)) in gaps.iter().enumerate() {
             let mut h = height(j, col);
             let mut top = if y_in_col > 0.0 {
-                y_in_col + prev_after + before
+                y_in_col + self.gap_rule.between(prev_after, before)
             } else {
                 0.0
             };
@@ -1014,6 +1039,21 @@ impl<'r> Paginator<'r> {
         self.header_intrusion(self.page_role())
     }
 
+    /// Put the cursor at the top of the column / page being opened: no
+    /// block is above it, so no space-after is pending (issue #826).
+    fn open_column(&mut self) {
+        self.cur_y = self.opening_cur_y();
+        self.cur_below = 0.0;
+    }
+
+    /// Move the cursor past `height` of content and the `after` gap below
+    /// it, which the next block's space-before is weighed against (issue
+    /// #826).
+    fn advance_past(&mut self, height: f32, after: f32) {
+        self.cur_y += height + after;
+        self.cur_below = after;
+    }
+
     /// Issue #80 — install the per-document note body table. The
     /// paginator looks each reference anchor up here when it places
     /// the line carrying it and grows the footnote band before
@@ -1157,7 +1197,7 @@ impl<'r> Paginator<'r> {
             self.cur_column_index += 1;
             /* Same page → same role → same header intrusion: every
             column starts below the band (issue #71). */
-            self.cur_y = self.opening_cur_y();
+            self.open_column();
             false
         } else {
             self.flush_page();
@@ -1197,7 +1237,7 @@ impl<'r> Paginator<'r> {
             .set_walk_threshold(Watchdog::DEFAULT_WALK_THRESHOLD);
         /* The flush above seeded `cur_y` from the OLD section's bands;
         the new section's first page opens under its own (issue #71). */
-        self.cur_y = self.opening_cur_y();
+        self.open_column();
     }
 
     /// Update the document-wide `even_and_odd_headers` toggle mid-flow.
@@ -1322,8 +1362,10 @@ impl<'r> Paginator<'r> {
         self.seed_band_notes();
         /* Apply the paragraph's `<w:spacing w:before>` first — the engine
         layer already had this concept; we keep it here so the paginator
-        owns every Y-coordinate. */
-        self.cur_y += before;
+        owns every Y-coordinate. Issue #826 — the cursor already stands the
+        previous block's space-after below it: only what the gap rule adds
+        to that. */
+        self.cur_y += self.gap_rule.added_before(self.cur_below, before);
 
         /* Issue #87 stage (c) — past the page cap nothing breaks pages
         any more: append atomically and accept the state. */
@@ -1553,7 +1595,7 @@ impl<'r> Paginator<'r> {
                 }
                 let budget = avail - used - notice_h;
                 let (mut head, mut tail, mut tail_first) = if budget > 0.0 {
-                    split_note_blocks(&blocks, budget)
+                    split_note_blocks(&blocks, budget, self.gap_rule)
                 } else {
                     (Vec::new(), blocks.clone(), 0)
                 };
@@ -1562,7 +1604,7 @@ impl<'r> Paginator<'r> {
                         /* First line of a fresh page: nothing later could
                         ever host it either. Clip the note's first slice
                         under the line and say so. */
-                        let (h0, t0, f0) = first_note_slice(&blocks);
+                        let (h0, t0, f0) = first_note_slice(&blocks, self.gap_rule);
                         head = h0;
                         tail = t0;
                         tail_first = f0;
@@ -1755,12 +1797,12 @@ impl<'r> Paginator<'r> {
             }
             let split_budget = allowance - used - notice_h;
             let (mut head, mut tail, mut tail_first) = if split_budget > 0.0 {
-                split_note_blocks(&blocks, split_budget)
+                split_note_blocks(&blocks, split_budget, self.gap_rule)
             } else {
                 (Vec::new(), blocks.clone(), 0)
             };
             if head.is_empty() {
-                let (h0, t0, f0) = first_note_slice(&blocks);
+                let (h0, t0, f0) = first_note_slice(&blocks, self.gap_rule);
                 head = h0;
                 tail = t0;
                 tail_first = f0;
@@ -1843,12 +1885,12 @@ impl<'r> Paginator<'r> {
             }
             let split_budget = allowance - used - notice_h;
             let (mut head, mut tail, mut tail_first) = if split_budget > 0.0 {
-                split_note_blocks(&c.blocks, split_budget)
+                split_note_blocks(&c.blocks, split_budget, self.gap_rule)
             } else {
                 (Vec::new(), c.blocks.clone(), 0)
             };
             if head.is_empty() {
-                let (h0, t0, f0) = first_note_slice(&c.blocks);
+                let (h0, t0, f0) = first_note_slice(&c.blocks, self.gap_rule);
                 head = h0;
                 tail = t0;
                 tail_first = f0;
@@ -1902,6 +1944,7 @@ impl<'r> Paginator<'r> {
                 .map(|b| b.origin().y + b.size().height)
                 .fold(0.0_f32, f32::max);
             self.cur_y = self.cur_y.max(deepest);
+            self.cur_below = 0.0;
             self.cur_column_index = 0;
         }
         let notice_h = self
@@ -1937,7 +1980,7 @@ impl<'r> Paginator<'r> {
             }
             let split_budget = remaining - notice_h;
             let (mut head, mut tail, mut tail_first) = if split_budget > 0.0 {
-                split_note_blocks(&c.blocks, split_budget)
+                split_note_blocks(&c.blocks, split_budget, self.gap_rule)
             } else {
                 (Vec::new(), c.blocks.clone(), 0)
             };
@@ -1950,7 +1993,7 @@ impl<'r> Paginator<'r> {
                     self.flush_page();
                     continue;
                 }
-                let (h0, t0, f0) = first_note_slice(&c.blocks);
+                let (h0, t0, f0) = first_note_slice(&c.blocks, self.gap_rule);
                 head = h0;
                 tail = t0;
                 tail_first = f0;
@@ -2002,7 +2045,7 @@ impl<'r> Paginator<'r> {
             continued_from_previous: c.continued,
             continues_on_next: continues,
         });
-        self.cur_y += height;
+        self.advance_past(height, 0.0);
     }
 
     /// Place `block` at the cursor in the current column, whatever its
@@ -2016,7 +2059,7 @@ impl<'r> Paginator<'r> {
         origin.x = self.current_column_origin_x() + block.placement_dx();
         origin.y = self.cur_y;
         block.set_origin(origin);
-        self.cur_y += h + after;
+        self.advance_past(h, after);
         self.cur_blocks.push(block);
     }
 
@@ -2333,7 +2376,7 @@ impl<'r> Paginator<'r> {
                     x: self.current_column_origin_x(),
                     y: self.cur_y,
                 };
-                self.cur_y += h;
+                self.advance_past(h, 0.0);
                 self.cur_blocks.push(LayoutBlock::Paragraph(head));
                 if let Some(tail) = tail {
                     /* Audit gap A.H2 — column-aware tail routing. The
@@ -2347,7 +2390,7 @@ impl<'r> Paginator<'r> {
                         after,
                     })
                 } else {
-                    self.cur_y += after;
+                    self.advance_past(0.0, after);
                     None
                 }
             }
@@ -2792,10 +2835,10 @@ impl<'r> Paginator<'r> {
             outer_borders: outer_borders.clone(),
             placement_dx,
         };
-        self.cur_y += head_h;
+        self.advance_past(head_h, 0.0);
         self.cur_blocks.push(LayoutBlock::Table(head));
         if tail_is_empty {
-            self.cur_y += after;
+            self.advance_past(0.0, after);
             return None;
         }
         let first_body = repeat.len();
@@ -3108,7 +3151,7 @@ impl<'r> Paginator<'r> {
         /* Design review B3 — NOW the next page's role is computable
         (pages.len() bumped, pending flag settled): open below its own
         header band. */
-        self.cur_y = self.opening_cur_y();
+        self.open_column();
         /* Issue #87 stage (c) — the page cap. From here on every block
         is appended to the current page without a break; the layout is
         accepted as final rather than risking an unbounded flow. */
@@ -3233,25 +3276,36 @@ fn blocks_height(blocks: &[LayoutBlock]) -> f32 {
 }
 
 /// Re-stack `blocks` from `y = 0` at `x = 0` (plus a table's placement
-/// offset, issue #173); returns the total height.
-fn restack_blocks(blocks: &mut [LayoutBlock]) -> f32 {
-    let mut y = 0.0_f32;
-    for b in blocks.iter_mut() {
-        let x = b.placement_dx();
-        b.set_origin(Point { x, y });
-        y += b.size().height;
+/// offset, issue #173), each with the spacing stamped on its box; the
+/// first one opens the slice without its space-before (the page-top rule).
+/// Issue #826 — a note cut at a page boundary used to lose every gap.
+fn restack_blocks(blocks: &mut [LayoutBlock], rule: GapRule) {
+    let mut at = StackCursor::new(rule);
+    for (i, b) in blocks.iter_mut().enumerate() {
+        stack_note_block(b, &mut at, i == 0);
     }
-    y
+}
+
+/// Place one block of a note slice at `at` ([`restack_blocks`]).
+fn stack_note_block(b: &mut LayoutBlock, at: &mut StackCursor, opens: bool) {
+    let (before, after) = stored_gaps(b);
+    b.set_origin(Point {
+        x: b.placement_dx(),
+        y: 0.0,
+    });
+    at.place(b, if opens { 0.0 } else { before }, after);
 }
 
 /// Append `extra` (cloned) below `head`, stacked.
 fn append_stacked(head: &mut Vec<LayoutBlock>, extra: &[LayoutBlock]) {
-    let mut y = blocks_height(head);
+    let y = blocks_height(head);
     for b in extra {
         let mut c = b.clone();
         let x = c.placement_dx();
-        c.set_origin(Point { x, y });
-        y += c.size().height;
+        c.set_origin(Point {
+            x,
+            y: y + c.origin().y,
+        });
         head.push(c);
     }
 }
@@ -3266,53 +3320,45 @@ fn append_stacked(head: &mut Vec<LayoutBlock>, extra: &[LayoutBlock]) {
 fn split_note_blocks(
     blocks: &[LayoutBlock],
     budget: f32,
+    rule: GapRule,
 ) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, u32) {
     let mut head: Vec<LayoutBlock> = Vec::new();
     let mut tail: Vec<LayoutBlock> = Vec::new();
-    let mut y = 0.0_f32;
+    let mut at = StackCursor::new(rule);
     let mut tail_first = 0u32;
     let mut iter = blocks.iter().enumerate();
     for (idx, b) in iter.by_ref() {
-        let h = b.size().height;
+        let y = at.top_for(stored_gaps(b).0);
         tail_first = idx as u32;
-        if y + h <= budget {
+        if y + b.size().height <= budget {
             let mut c = b.clone();
-            let x = c.placement_dx();
-            c.set_origin(Point { x, y });
+            stack_note_block(&mut c, &mut at, false);
             head.push(c);
-            y += h;
             tail_first = idx as u32 + 1;
             continue;
         }
-        match b {
+        let (hd, tl) = match b {
             LayoutBlock::Paragraph(p) => {
                 let (hd, tl) = split_paragraph_at_line(p, budget - y);
-                if let Some(mut hd) = hd {
-                    hd.origin = Point { x: 0.0, y };
-                    head.push(LayoutBlock::Paragraph(hd));
-                }
-                if let Some(tl) = tl {
-                    tail.push(LayoutBlock::Paragraph(tl));
-                }
+                (
+                    hd.map(LayoutBlock::Paragraph),
+                    tl.map(LayoutBlock::Paragraph),
+                )
             }
             LayoutBlock::Table(t) => {
                 let (hd, tl) = split_table_rows(t, budget - y);
-                if let Some(mut hd) = hd {
-                    hd.origin = Point {
-                        x: hd.placement_dx,
-                        y,
-                    };
-                    head.push(LayoutBlock::Table(hd));
-                }
-                if let Some(tl) = tl {
-                    tail.push(LayoutBlock::Table(tl));
-                }
+                (hd.map(LayoutBlock::Table), tl.map(LayoutBlock::Table))
             }
+        };
+        if let Some(mut hd) = hd {
+            stack_note_block(&mut hd, &mut at, false);
+            head.push(hd);
         }
+        tail.extend(tl);
         break;
     }
     tail.extend(iter.map(|(_, b)| b.clone()));
-    restack_blocks(&mut tail);
+    restack_blocks(&mut tail, rule);
     (head, tail, tail_first)
 }
 
@@ -3321,7 +3367,10 @@ fn split_note_blocks(
 /// whole first block when it cannot be split). The progress guarantee
 /// of every carry-over loop. The third value is the tail's first block
 /// index (0 when the first block was cut, 1 when it went whole).
-fn first_note_slice(blocks: &[LayoutBlock]) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, u32) {
+fn first_note_slice(
+    blocks: &[LayoutBlock],
+    rule: GapRule,
+) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, u32) {
     let Some(first) = blocks.first() else {
         return (Vec::new(), Vec::new(), 0);
     };
@@ -3346,8 +3395,8 @@ fn first_note_slice(blocks: &[LayoutBlock]) -> (Vec<LayoutBlock>, Vec<LayoutBloc
     }
     let tail_first = if tail.is_empty() { 1 } else { 0 };
     tail.extend(blocks[1..].iter().cloned());
-    restack_blocks(&mut head);
-    restack_blocks(&mut tail);
+    restack_blocks(&mut head, rule);
+    restack_blocks(&mut tail, rule);
     (head, tail, tail_first)
 }
 
@@ -3793,6 +3842,10 @@ fn split_page_breaks(orig: &[usize], split_idx: usize) -> (Vec<usize>, Vec<usize
 #[cfg(test)]
 #[path = "paginate_audit_tests.rs"]
 mod audit_tests;
+
+#[cfg(test)]
+#[path = "gap_rule_tests.rs"]
+mod gap_rule_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5752,7 +5805,10 @@ mod tests {
     type PinnedFixture = (&'static str, u64, &'static [(DegradeReason, u32)]);
     const PINNED_FINGERPRINTS: &[PinnedFixture] = &[
         ("split80", 0xfdd9dbb6fafb7a42, &[]),
-        ("short_with_spacing", 0xa4a5aeb949abca0c, &[]),
+        /* Re-pinned by issue #826 (was 0xa4a5aeb949abca0c): the gap between
+        two spaced paragraphs is the larger of after and before, no longer
+        their sum. */
+        ("short_with_spacing", 0x7c39132d14614b25, &[]),
         (
             "oversize_line",
             0x5fcdbcf7ef8bf095,
@@ -6011,7 +6067,7 @@ mod tests {
         let geom = a4_geometry();
         let (b1, a1, b2, a2, bf, af) = (6.0, 4.0, 8.0, 5.0, 10.0, 3.0);
         let mut pag = Paginator::with_default_bands(geom, None, None);
-        /* 640 pt anchor + (6+16+4) + (8+16+5) = 695; the follower's
+        /* 640 pt anchor + 6 + 16 + max(4, 8) + 16 = 686; the follower's
         10 pt gap leaves no room for its first line. */
         pag.push_block(LayoutBlock::Paragraph(fake_paragraph(40, 16.0)), 0.0, 0.0);
         pag.push_block(LayoutBlock::Paragraph(keep_para(1, 16.0)), b1, a1);
@@ -6033,8 +6089,8 @@ mod tests {
             p.blocks.iter().map(|b| (b.origin(), b.size())).collect()
         };
         assert_eq!(geom_of(&pages[1]), geom_of(&reference[0]));
-        let y2 = 16.0 + a1 + b2;
-        let y3 = y2 + 16.0 + a2 + bf;
+        let y2 = 16.0 + a1.max(b2);
+        let y3 = y2 + 16.0 + a2.max(bf);
         let ys: Vec<f32> = pages[1].blocks.iter().map(|b| b.origin().y).collect();
         assert_eq!(ys, vec![0.0, y2, y3, y3 + 80.0 + af]);
     }

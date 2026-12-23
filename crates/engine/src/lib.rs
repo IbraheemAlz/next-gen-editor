@@ -1238,6 +1238,14 @@ pub struct DocumentSettings {
     /// yet); absent from snapshots while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #826 — `<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>`
+    /// (§17.15.3.21; Word's "Don't use HTML paragraph auto spacing"): the
+    /// space after a paragraph and the space before the next one ADD UP
+    /// instead of the larger winning, and an automatic gap is a fixed 5 pt
+    /// before / 10 pt after. Read-only ingest; absent from snapshots while
+    /// off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_html_auto_spacing: bool,
 }
 
 impl DocumentSettings {
@@ -1265,6 +1273,7 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            no_html_auto_spacing: false,
         }
     }
 }

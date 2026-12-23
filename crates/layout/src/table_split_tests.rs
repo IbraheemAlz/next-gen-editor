@@ -5,8 +5,8 @@
 //! hold.
 
 use crate::boxes::{
-    LayoutBlock, LineBox, LineHyphen, ParaFlow, ParagraphBox, Point, Size, TableCellBox,
-    TableRowBox, stacked_height,
+    LayoutBlock, LineBox, LineHyphen, ParaFlow, ParagraphBox, Point, Size, StackCursor,
+    TableCellBox, TableRowBox, stacked_height,
 };
 use crate::table_split::{SplitRule, split_row_in_cells};
 
@@ -52,14 +52,14 @@ fn paragraph(n: usize) -> LayoutBlock {
 /// A cell stacking `(lines, before, after)` paragraphs, pushed down by a
 /// `vAlign` offset of `shift`.
 fn cell(paras: &[(usize, f32, f32)], shift: f32) -> TableCellBox {
-    let mut y = 0.0;
+    let mut at = StackCursor::default();
     let mut content = Vec::new();
     for &(n, before, after) in paras {
         let mut b = paragraph(n);
-        b.stack_at(&mut y, before, after);
+        at.place(&mut b, before, after);
         content.push(b);
     }
-    assert_eq!(stacked_height(&content), y);
+    assert_eq!(stacked_height(&content), at.top_for(0.0));
     for b in &mut content {
         let mut o = b.origin();
         o.y += shift;
@@ -107,22 +107,22 @@ fn tops(c: &TableCellBox) -> Vec<f32> {
     c.content.iter().map(|b| b.origin().y).collect()
 }
 
-/// Cut between two paragraphs: 6 + 16 | gap | 16 + 12 + 6 + 16 + 12.
+/// Cut between two paragraphs: 6 + 16 | gap | 16 + max(12, 6) + 16 + 12.
 #[test]
 fn a_cut_between_paragraphs_swallows_the_gap() {
     let p = (1usize, 6.0, 12.0);
     let r = row(vec![cell(&[p, p, p], 0.0)]);
-    assert_eq!(r.size.height, 3.0 * 34.0 + 5.0);
+    assert_eq!(r.size.height, 6.0 + 3.0 * 28.0 + 5.0);
     /* Room for the first paragraph and its space-after, not for the next. */
     let split = split_row_in_cells(&r, 50.0, SplitRule::EveryCell).expect("cut");
     let tail = split.tail.expect("continues");
     assert_eq!(tops(&split.head.cells[0]), vec![6.0]);
     assert_eq!(split.head.size.height, 6.0 + 16.0 + 5.0, "text only");
     assert_eq!(tail.cells[0].content_offset, 1);
-    assert_eq!(tops(&tail.cells[0]), vec![0.0, 34.0], "opens at its top");
+    assert_eq!(tops(&tail.cells[0]), vec![0.0, 28.0], "opens at its top");
     assert_eq!(
         tail.size.height,
-        34.0 + 16.0 + 12.0 + 5.0,
+        28.0 + 16.0 + 12.0 + 5.0,
         "the last after counts"
     );
     /* The continuation is itself cut the same way on the next page. */

@@ -3631,6 +3631,17 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// Issue #826 — how two neighbouring paragraphs' spacing combines in
+    /// this document (every flow's [`layout::StackCursor`] and the body
+    /// paginator take it from here).
+    fn gap_rule(&self) -> layout::GapRule {
+        if self.settings.is_some_and(|s| s.no_html_auto_spacing) {
+            layout::GapRule::Sum
+        } else {
+            layout::GapRule::Larger
+        }
+    }
+
     /// Issue #355 — the layout font ids for a cascade-merged run style:
     /// `(Latin slot, complex-script slot)`, theme bindings resolved
     /// through the document theme (`SpanStyle::resolve_font`). The Latin
@@ -4364,7 +4375,7 @@ fn layout_story_blocks_cut(
     plan: &layout::WrapPlan,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
-    let mut y = 0.0_f32;
+    let mut stack = layout::StackCursor::new(sctx.gap_rule());
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
@@ -4432,15 +4443,12 @@ fn layout_story_blocks_cut(
                 cache,
             )),
         };
-        let (before, after) = match block {
-            engine::Block::Paragraph(p) => paragraph_spacing_px(p, scale),
-            engine::Block::Table(_) => (0.0, 0.0),
-        };
+        let (before, after) = block_spacing_px(block, scale);
         /* Issue #173 — a table keeps its jc / tblInd offset. */
         let mut o = lb.origin();
         o.x = lb.placement_dx();
         lb.set_origin(o);
-        lb.stack_at(&mut y, before, after);
+        stack.place(&mut lb, before, after);
         out.push(lb);
     }
     out
@@ -5132,7 +5140,7 @@ fn lay_out_header_footer_box(
     composition: Option<&CompositionState>,
 ) -> layout::HeaderFooterBox {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
-    let mut y = 0.0_f32;
+    let mut stack = layout::StackCursor::new(sctx.gap_rule());
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
@@ -5267,10 +5275,12 @@ fn lay_out_header_footer_box(
                 cache,
             )),
         };
-        let mut o = lb.origin();
-        o.y = y;
-        lb.set_origin(o);
-        y += lb.size().height;
+        /* Issue #816 — a band's paragraphs keep their spacing like every
+        other flow's; the last one's space-after counts in the band's
+        height (`HeaderFooterBox::content_height`), so it takes the same
+        room from the body as in a cell. */
+        let (before, after) = block_spacing_px(block, scale);
+        stack.place(&mut lb, before, after);
         out.push(lb);
     }
     layout::HeaderFooterBox {
@@ -7241,7 +7251,9 @@ fn cached_paragraph_is_consistent(
 
 /// Issue #623 — `para`'s resolved `<w:spacing>` in layout px, `(before,
 /// after)`: the ONE read of it for the body loop, the note / text-box
-/// story loop and the table cells. A cell passes the paragraph as it lays
+/// story loop, the header / footer bands (#816) and the table cells. What
+/// it says is the paragraph's OWN spacing; how two neighbours' combine is
+/// `layout::GapRule` (#826). A cell passes the paragraph as it lays
 /// out ([`StyleContext::cell_paragraph`]), so its table style's spacing
 /// (Word's "Table Grid": after = 0) decides, not the model's `props`.
 fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
@@ -7249,6 +7261,15 @@ fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
         twips_to_layout_px(para.props.spacing.before_twips, scale),
         twips_to_layout_px(para.props.spacing.after_twips, scale),
     )
+}
+
+/// [`paragraph_spacing_px`] of a block of a story that is not a cell; a
+/// table has none of its own.
+fn block_spacing_px(block: &engine::Block, scale: f32) -> (f32, f32) {
+    match block {
+        engine::Block::Paragraph(p) => paragraph_spacing_px(p, scale),
+        engine::Block::Table(_) => (0.0, 0.0),
+    }
 }
 
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
@@ -7262,7 +7283,7 @@ fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
 /// the paragraphs a table past the cap flattens to).
 ///
 /// Issue #623 — the paragraphs keep their space-before / space-after like
-/// the body's ([`LayoutBlock::stack_at`]), the first one's before and the
+/// the body's ([`layout::StackCursor`]), the first one's before and the
 /// last one's after included: the content is `layout::stacked_height`
 /// tall, which is what the row and `<w:vAlign>` measure.
 fn layout_cell_blocks(
@@ -7273,9 +7294,9 @@ fn layout_cell_blocks(
     layer: Option<&engine::TableCellLayer>,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
-    let mut y = 0.0_f32;
+    let mut at = layout::StackCursor::new(tl.sctx.gap_rule());
     let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
-        lb.stack_at(&mut y, before, after);
+        at.place(&mut lb, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -13591,6 +13612,7 @@ impl Engine {
                 /* Issue #354 — even-numbered pages swap the inside /
                 outside margins under `<w:mirrorMargins/>`. */
                 .with_mirror_margins(doc.settings.mirror_margins)
+                .with_gap_rule(sctx.gap_rule())
                 /* Issue #278 — a header / footer note an earlier
                 section's pages already carry is not placed again. */
                 .with_placed_band_notes(emitted_pages.iter().flat_map(|p| {
@@ -36148,6 +36170,11 @@ mod table_row_toggle_tests;
 /// read from the layered cell paragraph.
 #[cfg(test)]
 mod cell_spacing_tests;
+
+/// Issues #826 / #816 — the gap between two paragraphs is the larger of
+/// after and before, in every flow of a document (bands included).
+#[cfg(test)]
+mod paragraph_gap_tests;
 
 /// Issue #607 — a nested table stays inside its host cell at every level.
 #[cfg(test)]
