@@ -877,6 +877,82 @@ test('#330 crash overlay "Reload engine" recovers in place and keeps the documen
     expect(await docText(page)).toBe(`KEEPME${SEED}`);
 });
 
+/* Issue #683 - the overlay is `role="alertdialog" aria-modal="true"`, so it
+   must behave like the modal it announces: take focus (on the safest action,
+   "Reload engine"), keep Tab inside the card, never bind Escape, and give
+   focus back to the editor once recovery closes it. Before, focus stayed in
+   the editor's hidden textarea behind it and Tab walked the whole toolbar.
+   Everything is a real key press; the setup is `typeThenTrapWithOverlay`. */
+test('#683 crash overlay takes focus on "Reload engine", traps Tab, ignores Escape, hands focus back', async ({
+    page,
+}) => {
+    test.setTimeout(60_000);
+    await typeThenTrapWithOverlay(page, 'FOCUSME');
+    const overlay = page.locator('.nge-trap');
+    const reload = page.getByRole('button', { name: 'Reload engine' });
+    const insideOverlay = () =>
+        page.evaluate(() => !!document.activeElement?.closest('.nge-trap'));
+
+    /* Focus moved into the card the moment it mounted, onto the safe action. */
+    await expect(reload).toBeFocused();
+    await expect(overlay).toHaveAttribute('aria-modal', 'true');
+    await expect(overlay).toHaveAttribute('aria-describedby', 'nge-trap-lede');
+    await expect(page.locator('#nge-trap-lede')).toContainText('IndexedDB event log');
+
+    /* Tab wraps from the last control to the first and never leaves the card. */
+    const region = page.getByRole('region', { name: 'Stack trace' });
+    await page.keyboard.press('Tab');
+    await expect(region).toBeFocused();
+    expect(await insideOverlay()).toBe(true);
+    /* Shift+Tab wraps back to the last control. */
+    await page.keyboard.press('Shift+Tab');
+    await expect(reload).toBeFocused();
+    for (let i = 0; i < 12; i++) {
+        await page.keyboard.press('Tab');
+        expect(await insideOverlay(), `Tab #${i + 1} left the overlay`).toBe(true);
+    }
+    for (let i = 0; i < 12; i++) {
+        await page.keyboard.press('Shift+Tab');
+        expect(await insideOverlay(), `Shift+Tab #${i + 1} left the overlay`).toBe(true);
+    }
+
+    /* A focus that strayed outside (a click on the page behind) is pulled back
+       in by the next Tab. */
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(await insideOverlay()).toBe(false);
+    await page.keyboard.press('Tab');
+    expect(await insideOverlay()).toBe(true);
+
+    /* Escape binds nothing: the overlay stays and no recovery starts. */
+    await page.keyboard.press('Escape');
+    await expect(overlay).toBeVisible();
+    expect(await page.evaluate(() => (window as any).__recovered)).not.toBe(true);
+
+    /* Arming "Discard document" from the keyboard puts focus back on the
+       safe action, so a held-down Enter cannot run through the two-step
+       confirmation. */
+    await reload.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Shift+Tab');
+    const discard = page.getByRole('button', { name: 'Discard document' });
+    await expect(discard).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: /Confirm: discard/ })).toBeVisible();
+    await expect(reload).toBeFocused();
+    expect(await page.evaluate(() => (window as any).__survivedMarker)).toBe('same-page');
+
+    /* Enter on "Reload engine" recovers in place; focus returns to the editor. */
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => (window as any).__releaseRecover());
+    await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
+        timeout: 15_000,
+    });
+    await expect(overlay).toHaveCount(0);
+    await expect(page.locator('textarea[data-nge-hidden-input]')).toBeFocused();
+    expect(await docText(page)).toBe(`FOCUSME${SEED}`);
+});
+
 test('#330 crash overlay "Reload page" carries the document across the reload', async ({
     page,
 }) => {

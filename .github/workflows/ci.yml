@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Issue #691 - `release.yml` runs this whole workflow on the tagged commit
+  # (its `ci` job) and publishes only when every blocking job here is green.
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
@@ -285,6 +288,15 @@ jobs:
     # Non-blocking (Phase 5 D5.1/D5.2): golden pixel-reproducibility on the
     # GitHub runner's Chrome is not yet proven, so a mismatch must surface
     # without breaking main. Promote to a required check once verified.
+    #
+    # Issue #698 - non-blocking must not mean invisible: `continue-on-error`
+    # leaves the WORKFLOW green whatever the harnesses find, and nothing
+    # consumed the red job. So each harness step below is itself
+    # `continue-on-error` (a visual-diff failure no longer skips pdf-validate),
+    # reports its failure as a red ANNOTATION + a job-summary section
+    # (`tools/lib/ci-report.mjs`; visual-diff also writes its per-case table),
+    # and the closing "QA verdict" step fails the job with one headline naming
+    # every harness that failed. The job still never blocks the workflow.
     continue-on-error: true
     # Bound the runtime — visual-diff alone runs in ~1 min on a clean
     # runner, pdf-validate (issue #258) under 15 s more (measured ~9 s
@@ -336,6 +348,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run visual-diff harness
+        id: visual-diff
+        # Step-level continue-on-error (issue #698): a failure here must not
+        # skip the pdf-validate steps; the "QA verdict" step at the end turns
+        # every failed harness into one red job + annotation.
+        continue-on-error: true
         # Issues #470 / #486 - no dev server is started here: the harness
         # resolves the origin like Playwright does (URL > PW_PORT > a port
         # hashed from the checkout path, `tools/lib/port.mjs`), boots
@@ -344,23 +361,40 @@ jobs:
         # and stops it on exit. The boot time is therefore inside the
         # `timeout` below.
         run: |
-          set -uo pipefail
-          # Visual-diff alone runs every push — 7 tier-A cases × ~3 s on
-          # the runner ≈ 21 s real, capped at 3 min by `timeout`.
-          # `timeout` exits 124 on the cap; `continue-on-error: true`
-          # catches it so a flake never breaks main.
-          #
-          # Memory-profile + perf are excluded from per-push CI: on the
+          # +e: both exit codes are read, the step decides at the end.
+          set +e -u -o pipefail
+          LOG="$RUNNER_TEMP/visual-diff.log"
+          : > "$LOG"
+          # Issue #698 - golden PRESENCE for every renderer first (no browser:
+          # the 4 Vello goldens cannot be diffed here, no GPU, but a deleted
+          # or mis-sized one must still fail), against
+          # tools/visual-diff/expected-cases.json.
+          node tools/visual-diff/run.mjs --check-manifest 2>&1 | tee -a "$LOG"
+          MF=${PIPESTATUS[0]}
+          # The farm: every golden at tier A. `timeout` exits 124 on the cap.
+          # (Memory-profile + perf are excluded from per-push CI: on the
           # shared GitHub runner the 100p/250p/500p `<docs>` consistently
-          # blew the 3-min cap (Playwright `page.evaluate` browser-context
-          # crash after ~77 s on the 50p fixture alone). Run them locally
-          # with `node tools/memory-profile/run.mjs --budgets` /
-          # `node tools/perf/run.mjs --strict` or wire a nightly schedule
-          # against a dedicated runner.
-          timeout 180 node tools/visual-diff/run.mjs --tier A
-          VD=$?
-          echo "visual-diff exit=$VD"
-          [ "$VD" -eq 0 ]
+          # blew the 3-min cap. Run them locally with `node
+          # tools/memory-profile/run.mjs --budgets` / `node tools/perf/run.mjs
+          # --strict` or wire a nightly schedule against a dedicated runner.)
+          timeout 180 node tools/visual-diff/run.mjs --tier A 2>&1 | tee -a "$LOG"
+          VD=${PIPESTATUS[0]}
+          echo "visual-diff manifest exit=$MF, farm exit=$VD"
+          if [ "$MF" -ne 0 ] || [ "$VD" -ne 0 ]; then
+            node tools/lib/ci-report.mjs failed visual-diff "manifest check exit $MF, farm exit $VD" "$LOG"
+            exit 1
+          fi
+
+      - name: Upload visual-diff diffs on failure
+        # The diff and the actual capture of every failing case (the harness
+        # writes them to /tmp/visual-diff) - enough to judge the change and,
+        # when intended, to seed the new golden after eyeballing it.
+        if: ${{ !cancelled() && steps.visual-diff.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-diff-failures
+          path: /tmp/visual-diff
+          if-no-files-found: ignore
 
       # Issue #393 (resolves the open half of #322) — veraPDF on the runner,
       # so both pdf-validate steps run the REAL PDF/A conformance checks
@@ -410,6 +444,8 @@ jobs:
           "$HOME/verapdf/verapdf" --version
 
       - name: Run pdf-validate harness
+        id: pdf-validate
+        continue-on-error: true
         # Issue #258 — the tier-a corpus (6 documents: TOC leaders, inline
         # images, a bordered/shaded table, justified Arabic Kashida,
         # footnotes + endnotes, a text box) exported through the real
@@ -417,17 +453,24 @@ jobs:
         # `crates/format-pdf` must emit, then (issue #393) validated by
         # the real veraPDF installed above - `--strict` makes a missing
         # veraPDF a failure instead of a silent skip. The job stays
-        # non-blocking regardless (see the job header).
+        # non-blocking regardless (see the job header); issue #698 makes a
+        # failure loud (annotation + summary) and the harness itself refuses
+        # to fall back to the seeded document when `CI` is set and the
+        # corpus directory holds no fixtures.
         #
         # Issues #470 / #486 - see the visual-diff step: the harness boots
         # (and stops) its own Vite through `ensureDevServer`; no server or
         # `URL` pin here, and the boot is inside the 60 s `timeout`.
         run: |
-          set -uo pipefail
-          timeout 60 node tools/pdf-validate/run.mjs --corpus tier-a --profile 1b --strict
-          PV=$?
+          set +e -u -o pipefail
+          LOG="$RUNNER_TEMP/pdf-validate.log"
+          timeout 60 node tools/pdf-validate/run.mjs --corpus tier-a --profile 1b --strict 2>&1 | tee "$LOG"
+          PV=${PIPESTATUS[0]}
           echo "pdf-validate exit=$PV"
-          [ "$PV" -eq 0 ]
+          if [ "$PV" -ne 0 ]; then
+            node tools/lib/ci-report.mjs failed pdf-validate "tier-a / PDF/A-1b exit $PV" "$LOG"
+            exit 1
+          fi
 
       # Issue #393 - the browserless `--native` pass (#361): Latin + Arabic
       # fixtures in CFF-flavoured OpenType and TrueType, exported straight
@@ -439,6 +482,39 @@ jobs:
         run: cargo test -p format-pdf --lib --no-run
 
       - name: Run pdf-validate harness (native, no browser)
+        id: pdf-validate-native
+        continue-on-error: true
         run: |
-          set -uo pipefail
-          timeout 120 node tools/pdf-validate/run.mjs --native --strict
+          set +e -u -o pipefail
+          LOG="$RUNNER_TEMP/pdf-validate-native.log"
+          timeout 120 node tools/pdf-validate/run.mjs --native --strict 2>&1 | tee "$LOG"
+          PN=${PIPESTATUS[0]}
+          echo "pdf-validate native exit=$PN"
+          if [ "$PN" -ne 0 ]; then
+            node tools/lib/ci-report.mjs failed pdf-validate-native "native CFF / TrueType export exit $PN" "$LOG"
+            exit 1
+          fi
+
+      - name: QA verdict
+        # Issue #698 - one headline for the whole job. Every harness above is
+        # `continue-on-error`, so this is where a failure becomes a red job
+        # and a red annotation naming the harnesses; the workflow itself
+        # stays green (the job is non-blocking), so this annotation and the
+        # job summary are the signal.
+        if: ${{ !cancelled() }}
+        env:
+          VISUAL_DIFF: ${{ steps.visual-diff.outcome }}
+          PDF_VALIDATE: ${{ steps.pdf-validate.outcome }}
+          PDF_VALIDATE_NATIVE: ${{ steps.pdf-validate-native.outcome }}
+        run: |
+          set -u
+          bad=()
+          [ "$VISUAL_DIFF" = failure ] && bad+=(visual-diff)
+          [ "$PDF_VALIDATE" = failure ] && bad+=(pdf-validate)
+          [ "$PDF_VALIDATE_NATIVE" = failure ] && bad+=(pdf-validate-native)
+          echo "visual-diff=$VISUAL_DIFF pdf-validate=$PDF_VALIDATE pdf-validate-native=$PDF_VALIDATE_NATIVE"
+          if [ "${#bad[@]}" -gt 0 ]; then
+            node tools/lib/ci-report.mjs verdict "${bad[@]}"
+            exit 1
+          fi
+

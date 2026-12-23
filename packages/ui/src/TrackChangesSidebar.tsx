@@ -26,44 +26,12 @@ import {
     type RevisionSnapshot,
 } from '@nge/core';
 import { protectionGate } from './protectionGate';
-import { locationLabel } from './revisionLocation';
+import { kindLabel, locationLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
 
 export interface TrackChangesSidebarProps {
     /** Optional title override. */
     title?: string;
-}
-
-/** Issue #247 — the row label of a revision kind (issue #262: a
- *  paragraph-mark revision reads as a paragraph split / merge; issue
- *  #365: a table-row revision as a row insertion / deletion). */
-function kindLabel(rev: RevisionSnapshot): string {
-    if (rev.row !== undefined) {
-        return rev.kind === 'delete' || rev.kind === 'move-from'
-            ? 'Table row deleted'
-            : 'Table row inserted';
-    }
-    if (rev.mark) {
-        switch (rev.kind) {
-            case 'insert':
-            case 'move-to':
-                return 'Paragraph split';
-            default:
-                return 'Paragraphs merged';
-        }
-    }
-    switch (rev.kind) {
-        case 'insert':
-            return 'Inserted';
-        case 'delete':
-            return 'Deleted';
-        case 'format':
-            return 'Formatted';
-        case 'move-from':
-            return 'Moved from';
-        case 'move-to':
-            return 'Moved to';
-    }
 }
 
 function fmtDate(iso: string): string {
