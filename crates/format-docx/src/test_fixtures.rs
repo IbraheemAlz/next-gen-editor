@@ -1568,3 +1568,8 @@ pub use settings::*;
 #[path = "test_fixtures_columns.rs"]
 mod columns;
 pub use columns::*;
+
+/* Issues #630 / #451 / #432 — styles that bind lists and draw borders. */
+#[path = "test_fixtures_list_style.rs"]
+mod list_style;
+pub use list_style::*;
