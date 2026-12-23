@@ -3888,7 +3888,7 @@ fn composition_layout_spans(
     /* Issue #355 — the preview shapes in the face the committed text
     around it resolves to (cascade + theme). */
     let (font_family, font_family_cs) = sctx.run_font_ids(
-        &sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(&st)),
+        &sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st)),
         /* The preview's own text is not in `para.text`. */
         "",
     );
