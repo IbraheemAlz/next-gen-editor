@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RevisionSnapshot } from '@nge/core';
-import { locationLabel } from './revisionLocation';
+import { kindLabel, locationLabel } from './revisionLocation';
 
 const rev = (extra: Partial<RevisionSnapshot>): RevisionSnapshot => ({
     block: 2,
@@ -27,5 +27,27 @@ describe('locationLabel (issue #440)', () => {
     it('names the nesting depth of a change in a nested table', () => {
         expect(locationLabel(rev({ depth: 3 }))).toBe('block 2 · table depth 3 · 3–7');
         expect(locationLabel(rev({ depth: 2, row: 1 }))).toBe('block 2 · table depth 2 · row 2');
+    });
+});
+
+describe('kindLabel', () => {
+    it('names text, mark and row changes', () => {
+        expect(kindLabel(rev({}))).toBe('Inserted');
+        expect(kindLabel(rev({ kind: 'format' }))).toBe('Formatted');
+        expect(kindLabel(rev({ mark: true }))).toBe('Paragraph split');
+        expect(kindLabel(rev({ kind: 'delete', row: 0 }))).toBe('Table row deleted');
+    });
+
+    it('reads a mark formatting change as a formatted mark (issue #372)', () => {
+        expect(kindLabel(rev({ kind: 'format', mark: true, start: 9, end: 9 }))).toBe(
+            'Paragraph mark formatted',
+        );
+        expect(kindLabel(rev({ kind: 'delete', mark: true }))).toBe('Paragraphs merged');
+    });
+
+    it('reads a paragraph-property change as a formatted paragraph (issue #382)', () => {
+        expect(kindLabel(rev({ kind: 'format', para_props: true, start: 0, end: 9 }))).toBe(
+            'Paragraph formatted',
+        );
     });
 });

@@ -1296,6 +1296,32 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         artifact_end(&mut content, res);
     }
 
+    /* Issue #460 — `<w:cols w:sep>`: the line between columns, from the
+    page's column regions (the SAME rules scene.rs paints); a layout
+    artifact, never content. Nothing is written without a separator. */
+    let column_rules: Vec<(f32, f32, f32)> = page
+        .decor
+        .columns
+        .iter()
+        .flat_map(|r| r.separator_rules())
+        .collect();
+    if !column_rules.is_empty() {
+        artifact_begin(&mut content, res, ArtifactKind::Layout);
+        content.save_state();
+        content.set_fill_rgb(0.0, 0.0, 0.0);
+        for (x, y0, y1) in column_rules {
+            content.rect(
+                content_x + x - layout::COLUMN_RULE_WIDTH / 2.0,
+                page_h - (content_y + y1),
+                layout::COLUMN_RULE_WIDTH,
+                y1 - y0,
+            );
+        }
+        content.fill_nonzero();
+        content.restore_state();
+        artifact_end(&mut content, res);
+    }
+
     /* Issue #80 — note bands at the paginator's `NoteBand::y` (the
     SAME placement scene.rs paints): separator rule (30 % of the content
     width, full width for a continuation) + every entry's blocks. */

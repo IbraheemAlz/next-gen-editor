@@ -213,6 +213,23 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         for block in &page.blocks {
             paint_block(block, content_x, content_y, &mut cmds);
         }
+        /* Issue #460 — `<w:cols w:sep>`: a line down the middle of every
+        gap between columns, over each column region's height (the
+        paginator stamps the regions; PDF paints the same rules). */
+        for region in &page.decor.columns {
+            for (x, y0, y1) in region.separator_rules() {
+                let x0 = content_x + x - layout::COLUMN_RULE_WIDTH / 2.0;
+                cmds.push(DisplayCmd::FillRect {
+                    rect: Rect::new(
+                        x0 as f64,
+                        (content_y + y0) as f64,
+                        (x0 + layout::COLUMN_RULE_WIDTH) as f64,
+                        (content_y + y1) as f64,
+                    ),
+                    paint: Paint::solid(Color::from_rgba8(0, 0, 0, 0xff)),
+                });
+            }
+        }
         /* Issue #328 — line numbers (page-relative gutter runs). */
         for n in &page.decor.line_numbers {
             paint_marker(n, 0.0, top, &mut cmds);
