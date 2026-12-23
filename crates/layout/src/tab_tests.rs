@@ -1246,7 +1246,7 @@ fn assert_no_early_wrap(
         let lead = rest.len() - rest.trim_start_matches('\t').len();
         let lead = lead.min(1);
         let word = rest[lead..]
-            .find(|c: char| matches!(c, ' ' | '\t' | '\u{2028}'))
+            .find([' ', '\t', '\u{2028}'])
             .map_or(rest.len(), |n| lead + n);
         let upto = line.start..next.start + word.max(1);
         let spans = [span(text.len(), k.px)];
