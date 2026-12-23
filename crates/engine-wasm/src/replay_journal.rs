@@ -272,7 +272,10 @@ impl Engine {
     /// a readable one is validated exactly like a restored snapshot's
     /// selection ([`Engine::revalidate_selection_session`]: a story that no
     /// longer resolves exits to the body, every position is clamped) and
-    /// its sticky style held to Word's size bounds (#503).
+    /// its sticky style held to Word's size bounds (#503). A session in
+    /// another story than the live one is a story SWITCH: an open IME
+    /// composition is committed into its own story first, as every live
+    /// switch does (issue #728, `flush_composition_for_story_switch`).
     pub(crate) fn do_restore_selection(&mut self, state: &[u8]) -> Event {
         let mut session = match engine::snapshot::decode::<SelectionSession>(state) {
             Ok(decoded) => decoded.payload,
@@ -285,6 +288,16 @@ impl Engine {
         };
         if let Some(pending) = session.pending_format.as_mut() {
             engine::repair_span_style_sizes(pending);
+        }
+        /* Issue #728 — the live command switched the edited story while a
+        composition was open (a click into a text box / note band or back
+        out of it): it committed the composition into ITS OWN story first,
+        as one undo step, and left the `composition_flushed` tombstone for
+        the trailing `EndComposition`. The journal replays the same switch
+        through the same rule, after the envelope was found readable (a
+        refused restore changes nothing, #341). */
+        if self.composition.is_some() && session.active_story.part() != self.active_story.part() {
+            self.flush_composition_for_story_switch();
         }
         self.selection = session.selection;
         self.stashed_body_selection = session.stashed_body_selection;

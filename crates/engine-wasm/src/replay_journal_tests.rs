@@ -652,3 +652,62 @@ fn the_tab_key_replays_exactly_without_layout() {
         "the recovered engine equals the live one"
     );
 }
+
+/// Issues #708 / #728 — a click that SWITCHES the edited story while an IME
+/// composition is open (here: into a text box, then back to the body)
+/// commits the composition into its own story first, as one undo step, and
+/// the trailing `EndComposition` is inert. The click is journalled as a
+/// `RestoreSelection` in another story, which replays the same switch rule:
+/// the recovered document, selection, story and undo depth equal the live
+/// ones.
+#[test]
+fn a_story_switching_click_during_a_composition_replays_the_flush() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("Alpha body text"));
+    s.run(Command::InsertTextBox {
+        at: bpos_top(0, 5),
+        width_emu: 1_371_600,
+        height_emu: 685_800,
+    });
+    s.run(Command::ExitHeaderFooter);
+    let at = point_at(&s.e, &top(0), 2);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(Command::BeginComposition { at: None });
+    s.run(Command::UpdateComposition {
+        text: "日本".to_string(),
+        target_range: None,
+    });
+    let rect = {
+        let _ = s.e.document_geometry().expect("layout");
+        let snap_cell = s.e.layout_snapshot.borrow();
+        let snap = snap_cell.as_ref().expect("snapshot");
+        let f = snap.pages[0]
+            .floats
+            .iter()
+            .find(|f| f.text_box.is_some())
+            .expect("a text box on page 0");
+        (f.origin.x, f.origin.y, f.size.width, f.size.height)
+    };
+    let inside = BridgePoint {
+        x: rect.0 + rect.2 / 2.0,
+        y: rect.1 + rect.3 / 3.0,
+    };
+    s.run(Command::PlaceCaretAtPoint {
+        page: 0,
+        at: inside,
+    });
+    assert!(s.e.story_active(), "the click entered the box");
+    s.run(Command::EndComposition { commit: true });
+    s.run(type_text("box"));
+    s.run(Command::ExitHeaderFooter);
+    s.run(type_text("!"));
+    let live = s.text();
+    assert!(live.contains("日本"), "{live:?}");
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert_eq!(counts(&evt).2, 0, "nothing layout-dependent: {evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
