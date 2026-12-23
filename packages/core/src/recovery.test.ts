@@ -54,6 +54,19 @@ describe('recoveryNotices (#315)', () => {
         expect(recoveryDegraded(r)).toBe(false);
     });
 
+    it('session-kept (#646): a previous unsaved session reopened in place says so, first', () => {
+        const r = report({ cause: 'session-kept', packageLost: true });
+        const [n, ...rest] = recoveryNotices(r);
+        expect(n).toMatchObject({ kind: 'session-kept', title: 'Your unsaved changes were reopened' });
+        expect(n!.detail).toMatch(/could not set them aside/);
+        expect(rest.map((x) => x.kind)).toEqual(['package-lost']);
+        expect(recoveryDegraded(report({ cause: 'session-kept' }))).toBe(true);
+        /* Every other cause adds nothing on its own. */
+        for (const cause of ['trap', 'renderer-retry', 'engine-reload', 'page-reload', 'session-restore'] as const) {
+            expect(kinds(report({ cause }))).toEqual([]);
+        }
+    });
+
     it('log-truncated: the document is gone', () => {
         const [n, ...rest] = recoveryNotices(report({ restored: false, logTruncated: true }));
         expect(rest).toEqual([]);
