@@ -447,6 +447,34 @@ paths:
   `tools/corpus-native`'s `unstyled_runs` / `default_char_style_formats`
   columns; e2e `default-character-style.spec.ts`.
 
+- **Table styles are read, resolved and never written (issue #356).**
+  `parts::styles` reads every `<w:style w:type="table">` into
+  `engine::TableStyle` (`StyleDef::table`): its BASE `<w:pPr>` / `<w:rPr>`
+  / `<w:tcPr>` (shading fill, `<w:tcBorders>`) as the whole-table part
+  with `<w:tblStylePr w:type="wholeTable">` on top, its base `<w:tblPr>`
+  `<w:tblBorders>` and band sizes, and every other `<w:tblStylePr>`'s
+  `<w:pPr>` / `<w:rPr>` / `<w:tcPr>` (an unknown `w:type` is dropped, a
+  part never leaks into the base); the archive mirrors them into
+  `DocumentTree::table_styles` (the last `w:default="1"` table style is
+  `is_default`). `<w:tblLook>` (hex mask and attributes, an attribute
+  winning) and the table's own band sizes are typed READ-ONLY views
+  (`TableProperties::look` / `row_band_size` / `col_band_size`, read by
+  `ct_tbl::read_tbl_pr_view`) of bytes that stay in the table's grab bag;
+  `<w:cnfStyle>` is transported, never read (conditions come from the
+  live position). The resolver (`engine::resolve_table_format`, see
+  `render.md`) folds them at layout; nothing inherited is ever
+  materialised, so a zero-edit save is byte-identical and an edited
+  styled cell regenerates to source + insert (`writer_table_style_tests`).
+  Word for the web's "Table Grid" (base borders + base pPr, no part) is
+  the most common case. Issue #725 — a cell the editor mints into an
+  EXISTING table (a new row / column, the cells a split restores) is
+  formatted like its neighbour (`cell_formatted_like`: borders, shading,
+  vertical alignment, margins — never span / merge / width), so a styled
+  table's new cells carry no direct `<w:tcBorders>`; only a table the
+  editor inserts gives its cells `default_word_borders`. Fixtures `banded_table_style.docx`,
+  `table_grid.docx` (built in code, `test_fixtures_table_style.rs`); e2e
+  `table-style-conditional.spec.ts`.
+
 ## Round-trip diff bounds
 The `tools/roundtrip/` harness asserts:
 1. **Sibling entries byte-identical** — zero drift on non-`document.xml` entries.
@@ -921,7 +949,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   paths; untouched source rows re-emit byte for byte. Harness:
   `tools/roundtrip` step 63.
 - **Nested tables (issue #440).** Every revision walker reaches every
-  nesting depth down to `engine::MAX_REVISION_TABLE_DEPTH` (64, the
+  nesting depth down to `engine::MAX_TABLE_NESTING` (64, the
   reader's `MAX_TABLE_NESTING_DEPTH`; the #378 bound): the resolver's
   text pass / `has_revisions` / the move-marker sweep walk
   `engine::for_each_paragraph_nested` (NOT `fields::for_each_paragraph_deep`,
@@ -1063,9 +1091,11 @@ and the unmodeled children of the styles it kept). With a source part
 Only the LAST source element of an id is compared (the parsed table's).
 `build_styles_xml` remains the path for a package without `styles.xml`
 (`build_minimal_docx`, an engine-authored tree). Character / table /
-numbering styles are not mirrored into the engine model: the part's own
-bytes are the source of truth, and format-docx's `StyleTable` already
-models their id / name / type / `basedOn` for the read-time cascade.
+numbering styles are not mirrored into the engine's PARAGRAPH-style model:
+the part's own bytes are the source of truth, and format-docx's
+`StyleTable` already models their id / name / type / `basedOn` for the
+read-time cascade. Table styles are mirrored READ-ONLY (issue #356, below);
+the patch never writes them.
 Harness: `tools/roundtrip` step 58 (`styles_patch.docx`);
 `tools/corpus-native`'s `style_check` (bold toggled on `Heading1` or the
 first paragraph style: only that element of `styles.xml` may change).
@@ -1250,8 +1280,8 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   (`family_from_docx`), so layout substitutes it like a `<w:rFonts>` name.
   Ids: built-in `sti` -> Word's id (`Heading1`; always for Normal and the
   headings), others from the name, unique. TABLE styles (`stk` 3, a row's
-  `sprmTIstd`) are not imported: the engine has no table-style model, so a
-  table takes only its direct TAP. A damaged sheet / table never refuses the
+  `sprmTIstd`) are not imported into the engine's table-style model
+  (#356), so a table takes only its direct TAP. A damaged sheet / table never refuses the
   document: what it holds is used and `LegacyContent::Styles` reports the
   damage.
 - **Borrowed code.** Parts of `format-doc` are modified from WordCraft

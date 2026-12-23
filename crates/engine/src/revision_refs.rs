@@ -314,7 +314,7 @@ fn move_of(r: &Revision) -> Option<&str> {
 
 /// Every paragraph the resolver walks — the body and, issue #440, the
 /// cells of tables at every nesting depth down to
-/// [`crate::MAX_REVISION_TABLE_DEPTH`] (`revisions::for_each_paragraph_nested`'s
+/// [`crate::MAX_TABLE_NESTING`] (`nesting::for_each_paragraph_nested`'s
 /// reach) — with its path, in document order.
 fn paragraphs_deep(blocks: &im::Vector<Block>) -> Vec<(BlockPath, &Paragraph)> {
     items_deep(blocks)
@@ -359,7 +359,7 @@ fn items_in<'a>(
                 },
                 p,
             )),
-            Block::Table(t) if depth < crate::MAX_REVISION_TABLE_DEPTH => {
+            Block::Table(t) if depth < crate::MAX_TABLE_NESTING => {
                 let table = BlockPath {
                     steps: steps.clone(),
                 };

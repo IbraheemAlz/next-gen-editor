@@ -447,7 +447,7 @@ struct CompositionState {
 /// selection moved while composing: a click ends a composition by blurring
 /// the hidden textarea, so its `PlaceCaretAtPoint` reaches the engine
 /// before the `EndComposition` the browser's `compositionend` posts. See
-/// [`Engine::commit_composition`].
+/// [`Engine::commit_composition_with`].
 #[derive(Clone, Default)]
 struct CompositionOrigin {
     /// The live selection when the composition began (`None`: there was
@@ -829,6 +829,7 @@ fn bridge_reason(reason: layout::DegradeReason) -> LayoutDegradeReason {
         R::NestingCapped => LayoutDegradeReason::NestingCapped,
         R::TableCacheMismatch => LayoutDegradeReason::TableCacheMismatch,
         R::FloatWrapCapped => LayoutDegradeReason::FloatWrapCapped,
+        R::ColumnBalanceFallback => LayoutDegradeReason::ColumnBalanceFallback,
     }
 }
 
@@ -1300,6 +1301,12 @@ pub struct Engine {
     dirty: DirtyTracker,
     selection: Option<SelectionState>,
     composition: Option<CompositionState>,
+    /// Issue #728 — a story switch committed the live composition
+    /// ([`Engine::flush_composition_for_story_switch`]): the trailing
+    /// `UpdateComposition` / `EndComposition` the browser's
+    /// `compositionend` still posts for it are no-ops. Cleared by that
+    /// `EndComposition` or the next `BeginComposition`.
+    composition_flushed: bool,
     /// Sticky / pending formatting (Backlog #11). Armed when the toolbar
     /// dispatches `ApplyFormatting` over a collapsed caret; the next
     /// interactive `InsertText` overlays it onto the typed text. It persists
@@ -1463,6 +1470,15 @@ pub struct Engine {
     /// whether to broadcast an accessibility delta + synthetic `Painted`,
     /// replacing a hand-kept per-command allowlist; `Event::Painted`
     /// carries it too.
+    ///
+    /// Issue #742 — it is also THE answer to "did this command change what
+    /// a save would write?": the worker reports whether it moved across a
+    /// client command (`documentChanged` on the reply), and the shell's
+    /// unsaved-changes fold (`ts/src/engine/clean-state.ts`) reads only
+    /// that, never the command's class. Anything a save writes must
+    /// therefore move it: history steps do through the undo revision, and
+    /// the one saved switch that sits outside history (Track Changes,
+    /// [`Engine::do_toggle_track_changes`]) bumps it itself.
     mutation_seq: u64,
     /// Issue #239 — a `SetZoom` sent before the first `RenderPage` has no
     /// `layout_cfg` to fold into and no selection either (`render_page`
@@ -1552,6 +1568,7 @@ fn assemble_engine(
         dirty: DirtyTracker::new(),
         selection: None,
         composition: None,
+        composition_flushed: false,
         pending_format: None,
         layout_cache: new_layout_cache(),
         layout_snapshot: RefCell::new(None),
@@ -3567,6 +3584,12 @@ struct StyleContext<'a> {
     /// Issue #326 — the document's hyphenation settings (`None`: a
     /// layout outside a document — automatic hyphenation off).
     settings: Option<&'a engine::DocumentSettings>,
+    /// Issue #356 — the document's table styles (the table-style
+    /// resolver's input, `engine::resolve_table_format`).
+    table_styles: &'a HashMap<String, engine::TableStyle>,
+    /// Issue #356 — the document's `<w:pPrDefault>`: the base of a cell
+    /// paragraph's layered properties (`StyleCascade::cell_props`).
+    para_defaults: &'a engine::ParaProperties,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3574,6 +3597,8 @@ impl<'a> StyleContext<'a> {
         let theme = doc.theme.as_deref();
         StyleContext {
             settings: Some(&doc.settings),
+            table_styles: &doc.table_styles,
+            para_defaults: &doc.style_defaults,
             cascade: doc.style_cascade(),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
@@ -3647,6 +3672,37 @@ impl<'a> StyleContext<'a> {
         own: Option<&engine::SpanStyle>,
     ) -> engine::SpanStyle {
         self.cascade.text_style(base, own)
+    }
+
+    /// Issue #356 — this context for the paragraphs of a table cell whose
+    /// table style gives them `layer` (`engine::TableFormat::layer`): the
+    /// cascade carries it, so `run_base` (span materialization, the
+    /// paragraph mark, hyphenation, the layout key) folds it in.
+    fn in_cell<'b>(self, layer: Option<&'b engine::TableCellLayer>) -> StyleContext<'b>
+    where
+        'a: 'b,
+    {
+        let base: StyleContext<'b> = self;
+        StyleContext {
+            cascade: base.cascade.in_table_cell(layer),
+            ..base
+        }
+    }
+
+    /// Issue #356 — `para` as it lays out under this context's cell
+    /// layer: its properties with what the table style changes
+    /// (`StyleCascade::cell_props`); borrowed when it changes nothing.
+    fn cell_paragraph<'p>(
+        &self,
+        para: &'p engine::Paragraph,
+    ) -> std::borrow::Cow<'p, engine::Paragraph> {
+        match self.cascade.cell_props(para, self.para_defaults) {
+            Some(props) => std::borrow::Cow::Owned(engine::Paragraph {
+                props,
+                ..para.clone()
+            }),
+            None => std::borrow::Cow::Borrowed(para),
+        }
     }
 
     /// Issue #80 — thread the paint's resolved note markers.
@@ -5661,9 +5717,10 @@ Phase 5 PR 2 — table layout
 /// far beyond any human-authored document (the deepest in the real-world
 /// corpus is four) yet keeps every box-tree walker downstream (paginator,
 /// renderer, PDF export, hit-testing) inside a bounded recursion; the
-/// reader keeps typed nesting up to `MAX_TABLE_NESTING_DEPTH` (64) and a
-/// command- or fuzz-built tree is not bounded at all.
+/// model holds typed nesting up to `engine::MAX_TABLE_NESTING` (64 cells,
+/// issue #378 — every door keeps it); `InsertTable` stops at this depth.
 const MAX_TABLE_LAYOUT_DEPTH: u32 = 32;
+const _: () = assert!(MAX_TABLE_LAYOUT_DEPTH <= engine::MAX_TABLE_NESTING);
 
 /// Issue #318 — ONE top-level table layout: the inputs every nested call
 /// shares, plus the memo that lays each inner table out once per width.
@@ -5935,12 +5992,17 @@ fn layout_table_box_uncached(
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(table.rows.len());
     let mut y = 0.0_f32;
     let table_width = table_width_of(&columns, available_width_px);
-    for row in &table.rows {
+    /* Issue #356 — the ONE table-style resolver: each cell's shading,
+    borders (the table perimeter folded in) and the layer its paragraphs
+    lay out with. */
+    let format = engine::resolve_table_format(table, tl.sctx.table_styles);
+    for (ri, row) in table.rows.iter().enumerate() {
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
         let mut x = 0.0_f32;
         let mut row_height = 0.0_f32;
         let mut col_cursor: usize = 0;
-        for cell in &row.cells {
+        for (ci, cell) in row.cells.iter().enumerate() {
+            let styled = format.cell(ri, ci);
             let span = cell.props.grid_span.max(1) as usize;
             let cell_width: f32 = if columns.is_empty() {
                 /* No grid info — give every cell an equal share. */
@@ -5963,7 +6025,13 @@ fn layout_table_box_uncached(
             let pad_left = twips_to_layout_px(eff.left_twips, scale);
             let pad_right = twips_to_layout_px(eff.right_twips, scale);
             let content_width = (cell_width - pad_left - pad_right).max(0.0);
-            let inner_blocks = layout_cell_blocks(tl, &cell.blocks, content_width, depth + 1);
+            let inner_blocks = layout_cell_blocks(
+                tl,
+                &cell.blocks,
+                content_width,
+                depth + 1,
+                format.layer(ri, ci),
+            );
             let content_height: f32 = inner_blocks.iter().map(|b| b.size().height).sum();
             /* `VMergeRole::Continue` cells contribute zero — the matching
             `Restart` cell visually owns the merged region. */
@@ -5982,8 +6050,8 @@ fn layout_table_box_uncached(
                 },
                 grid_span: cell.props.grid_span.max(1),
                 v_merge: cell.props.v_merge,
-                borders: cell.props.borders.clone().unwrap_or_default(),
-                shading: cell.props.shading,
+                borders: styled.map(|f| f.borders.clone()).unwrap_or_default(),
+                shading: styled.and_then(|f| f.shading),
                 content: inner_blocks,
                 padding_left: pad_left,
                 padding_top: pad_top,
@@ -6082,7 +6150,10 @@ fn layout_table_box_uncached(
         },
         columns,
         rows: rows_out,
-        outer_borders: table.props.borders.clone().unwrap_or_default(),
+        /* Issue #356 — the table perimeter is folded into the perimeter
+        cells (`engine::resolve_table_format`), so a region's or a cell's
+        own edge beats the table border there; nothing paints over them. */
+        outer_borders: engine::CellBorders::default(),
         placement_dx: 0.0,
     };
     /* Issue #79 — `<w:bidiVisual>`: everything above is the LTR layout
@@ -6167,9 +6238,12 @@ fn autofit_distribute_uncached(
 
     let mut col_natural: Vec<f32> = vec![MIN_COL_WIDTH_PT * scale; n_cols];
     let mut col_min_content: Vec<f32> = vec![0.0_f32; n_cols];
-    for row in &table.rows {
+    /* Issue #356 — each cell is measured with its table-style layer (a
+    bold header row is wider), as it will be laid out. */
+    let styled = engine::resolve_table_layers(table, tl.sctx.table_styles);
+    for (ri, row) in table.rows.iter().enumerate() {
         let mut col_cursor: usize = 0;
-        for cell in &row.cells {
+        for (ci, cell) in row.cells.iter().enumerate() {
             let span = cell.props.grid_span.max(1) as usize;
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 col_cursor += span;
@@ -6186,7 +6260,13 @@ fn autofit_distribute_uncached(
             let pad = twips_to_layout_px(eff.left_twips + eff.right_twips, scale);
             /* Lay out at the probe width — max line width across all
             paragraphs is the natural fit. */
-            let natural_content_w = cell_natural_width(tl, &cell.blocks, probe_width, depth + 1);
+            let natural_content_w = cell_natural_width(
+                tl,
+                &cell.blocks,
+                probe_width,
+                depth + 1,
+                styled.layer(ri, ci),
+            );
             let cell_natural = natural_content_w + pad;
             let share = cell_natural / span as f32;
             for i in 0..span {
@@ -6554,23 +6634,29 @@ fn cell_natural_width(
     blocks: &[engine::Block],
     probe_width: f32,
     depth: u32,
+    layer: Option<&engine::TableCellLayer>,
 ) -> f32 {
     let mut widest = 0.0_f32;
     for b in blocks {
         let width = match b {
-            engine::Block::Paragraph(p) => layout_paragraph_cached(
-                p,
-                tl.fonts,
-                tl.cfg,
-                tl.scale,
-                probe_width.max(1.0),
-                tl.sctx,
-                tl.cache,
-            )
-            .lines
-            .iter()
-            .map(|l| l.width)
-            .fold(0.0_f32, f32::max),
+            /* Issue #356 — measured as `layout_cell_blocks` lays it out. */
+            engine::Block::Paragraph(p) => {
+                let sctx = tl.sctx.in_cell(layer);
+                let p = sctx.cell_paragraph(p);
+                layout_paragraph_cached(
+                    &p,
+                    tl.fonts,
+                    tl.cfg,
+                    tl.scale,
+                    probe_width.max(1.0),
+                    sctx,
+                    tl.cache,
+                )
+                .lines
+                .iter()
+                .map(|l| l.width)
+                .fold(0.0_f32, f32::max)
+            }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 let (min_content, max_content) = flattened_intrinsic_width(tl, t);
@@ -7024,12 +7110,17 @@ fn cached_paragraph_is_consistent(
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
 /// [`TableLayout`] memo, and one at [`MAX_TABLE_LAYOUT_DEPTH`] or deeper
-/// is flattened to its paragraphs (issue #318).
+/// is flattened to its paragraphs (issue #318). Issue #356 — `layer` is
+/// the cell's table-style layer (`engine::TableFormat::layer`): its
+/// paragraphs lay out with it (`StyleContext::in_cell`); a nested table
+/// resolves its own style, so the layer does not reach into it (nor into
+/// the paragraphs a table past the cap flattens to).
 fn layout_cell_blocks(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
     content_width_px: f32,
     depth: u32,
+    layer: Option<&engine::TableCellLayer>,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
@@ -7042,30 +7133,35 @@ fn layout_cell_blocks(
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
     a body / story one (it used to render bare). The paragraph LRU holds
-    the undecorated box, so the stamp never reaches that cache. */
-    let cell_paragraph = |tl: &mut TableLayout<'_, '_>, p: &engine::Paragraph| {
+    the undecorated box, so the stamp never reaches that cache. Issue
+    #356 — laid out (and stamped) as the cell's table style formats it. */
+    let cell_paragraph = |tl: &mut TableLayout<'_, '_>,
+                          p: &engine::Paragraph,
+                          layer: Option<&engine::TableCellLayer>| {
+        let sctx = tl.sctx.in_cell(layer);
+        let p = sctx.cell_paragraph(p);
         let mut pb = layout_paragraph_cached(
-            p,
+            &p,
             tl.fonts,
             tl.cfg,
             tl.scale,
             content_width_px.max(1.0),
-            tl.sctx,
+            sctx,
             tl.cache,
         );
-        paragraph_decor::stamp_paragraph_decor(&mut pb, p);
+        paragraph_decor::stamp_paragraph_decor(&mut pb, &p);
         LayoutBlock::Paragraph(pb)
     };
     for b in blocks {
         match b {
             engine::Block::Paragraph(p) => {
-                let lb = cell_paragraph(tl, p);
+                let lb = cell_paragraph(tl, p, layer);
                 stack(lb, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let lb = cell_paragraph(tl, p);
+                    let lb = cell_paragraph(tl, p, None);
                     stack(lb, &mut out);
                 }
             }
@@ -9679,7 +9775,23 @@ fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyl
 /// [`A11ySentinelMark::object`]) and its `note_ref` / `object`, styled
 /// like the span it sits in. Without `subs` the output is exactly the
 /// pre-#203 run list.
-fn a11y_runs(para: &engine::Paragraph, subs: &[A11ySentinelMark]) -> Vec<A11yRun> {
+///
+/// Issue #356 — with a style context the flags are the run's EFFECTIVE
+/// formatting, through the ONE text-style fold the renderer paints with
+/// (`StyleContext::run_base` — document defaults, a table cell's style
+/// layer, the paragraph style chain — then `StyleContext::text_style`,
+/// #558): a header-row cell a table style bolds reads bold, like a
+/// Heading 1. Without one, direct formatting.
+fn a11y_runs(
+    para: &engine::Paragraph,
+    subs: &[A11ySentinelMark],
+    sctx: Option<StyleContext>,
+) -> Vec<A11yRun> {
+    let run_base = sctx.map(|s| s.run_base(para.style_id.as_deref()));
+    let effective = |own: Option<&SpanStyle>| match (sctx, run_base.as_ref()) {
+        (Some(s), Some(b)) => s.text_style(b, own),
+        _ => own.cloned().unwrap_or_default(),
+    };
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
     let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
@@ -9701,13 +9813,14 @@ fn a11y_runs(para: &engine::Paragraph, subs: &[A11ySentinelMark]) -> Vec<A11yRun
         }
         push_run(runs, &para.text, cursor, e, style);
     };
+    let gap = effective(None);
     let mut cursor = 0_u32;
     for sr in &para.spans {
-        push(&mut runs, cursor, sr.start, SpanStyle::default());
-        push(&mut runs, sr.start, sr.end, sr.style.clone());
+        push(&mut runs, cursor, sr.start, gap.clone());
+        push(&mut runs, sr.start, sr.end, effective(Some(&sr.style)));
         cursor = sr.end;
     }
-    push(&mut runs, cursor, len, SpanStyle::default());
+    push(&mut runs, cursor, len, gap);
     runs
 }
 
@@ -9882,6 +9995,7 @@ fn build_a11y_note(
         A11yScope {
             id_prefix: &id_prefix,
             self_marker: Some(marker),
+            sctx: Some(StyleContext::of(doc)),
             ..A11yScope::BODY
         },
     );
@@ -9922,6 +10036,10 @@ struct A11yScope<'a> {
     depth: u32,
     notes: Option<&'a A11yNotes<'a>>,
     self_marker: Option<&'a str>,
+    /// Issue #356 — the style context runs read their formatting
+    /// through (the cascade the renderer folds, a table cell's style
+    /// layer included); `None` reads direct span formatting only.
+    sctx: Option<StyleContext<'a>>,
 }
 
 impl A11yScope<'static> {
@@ -9931,6 +10049,7 @@ impl A11yScope<'static> {
         depth: 0,
         notes: None,
         self_marker: None,
+        sctx: None,
     };
 }
 
@@ -10058,7 +10177,7 @@ fn push_a11y_paragraph(
     out.push(A11yNode::Paragraph(A11yParagraph {
         direction: dirs.document,
         resolved_direction,
-        runs: a11y_runs(p, &a11y_inline_marks(p, scope, path)),
+        runs: a11y_runs(p, &a11y_inline_marks(p, scope, path), scope.sctx),
     }));
     push_a11y_text_boxes(out, p, dirs, scope, path);
     /* Issue #203 — the footnotes FIRST referenced in this paragraph
@@ -10121,6 +10240,7 @@ fn push_a11y_text_boxes(
                 footnote regions follow the story paragraph. */
                 notes: scope.notes,
                 self_marker: None,
+                sctx: scope.sctx,
             },
         );
         out.push(A11yNode::TextBox(bridge::A11yTextBox {
@@ -10139,6 +10259,10 @@ fn build_a11y_table(
     scope: A11yScope<'_>,
     path: &str,
 ) -> A11yTable {
+    /* Issue #356 — each cell's paragraphs read their table-style layer. */
+    let styled = scope
+        .sctx
+        .map(|s| engine::resolve_table_layers(t, s.table_styles));
     /* Issue #484 — every cell's region on the GRID (`Table::cell_region`):
     a Restart cell's row span is its vMerge run, matched by grid column
     (a cell index drifts once a row holds a `gridSpan` cell), and `col` is
@@ -10169,7 +10293,18 @@ fn build_a11y_table(
             for (j, b) in cell.blocks.iter().enumerate() {
                 if let engine::Block::Paragraph(p) = b {
                     let cell_path = format!("{path}.{r}x{c}.{j}");
-                    push_a11y_paragraph(&mut nodes, p, dirs, scope, &cell_path);
+                    let layer = styled.as_ref().and_then(|f| f.layer(r, c));
+                    let cell_scope = A11yScope {
+                        sctx: scope.sctx.map(|s| s.in_cell(layer)),
+                        ..scope
+                    };
+                    /* Issue #356 × #731 — the cell paragraph's direction
+                    reads its table-style layer too. */
+                    let cell_dirs = A11yDirs {
+                        styles: dirs.styles.in_table_cell(layer),
+                        ..dirs
+                    };
+                    push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &cell_path);
                 }
             }
             out_cells.push(A11yCell {
@@ -10456,14 +10591,7 @@ impl Engine {
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
         let step_before = self.undo.current_step();
-        /* Issue #663 — an IME commit's step starts where the composition
-        started (memo §10), even when the selection moved while composing. */
-        let selection_before = match (&cmd, &self.composition) {
-            (Command::EndComposition { commit: true }, Some(c)) => self
-                .composition_commit_selection(c)
-                .or_else(|| self.selection.clone()),
-            _ => self.selection.clone(),
-        };
+        let selection_before = self.step_selection_before(&cmd);
         let story_before = self.active_story.clone();
         /* Issue #469 - the ONE place an error reply is attributed to the
         command it answers (finite guard, story / protection gates and
@@ -10505,6 +10633,19 @@ impl Engine {
             *reveal_caret = reveals_caret;
         }
         evt
+    }
+
+    /// Epic #555 row 35 — the selection before `cmd`, for the undo step it
+    /// may push. Issue #663 — an IME commit's step starts where the
+    /// composition started (memo §10), even when the selection moved while
+    /// composing.
+    fn step_selection_before(&self, cmd: &Command) -> Option<SelectionState> {
+        match (cmd, &self.composition) {
+            (Command::EndComposition { commit: true }, Some(c)) => self
+                .composition_commit_selection(c)
+                .or_else(|| self.selection.clone()),
+            _ => self.selection.clone(),
+        }
     }
 
     /// Epic #555 row 35 (cursor memo §10) — after a command: when it
@@ -11261,6 +11402,7 @@ impl Engine {
         legacy append contract. */
         self.selection = None;
         self.composition = None;
+        self.composition_flushed = false;
         /* New document + config — drop every cached paragraph layout.
         The fresh stack restarts revision at 0, so the memo must drop
         explicitly too. */
@@ -11669,6 +11811,7 @@ impl Engine {
         self.pending_base_scale = None;
         self.selection = None;
         self.composition = None;
+        self.composition_flushed = false;
         self.pending_format = None;
         self.layout_cache = new_layout_cache();
         self.invalidate_layout_snapshot();
@@ -11814,6 +11957,7 @@ impl Engine {
         /* Replay side effects the user must not see twice: an IME preview
         cannot survive a worker, and 200 replayed edits must not narrate. */
         self.composition = None;
+        self.composition_flushed = false;
         self.pending_announcements.clear();
         self.a11y_cache = None;
         self.layout_cache.get_mut().clear();
@@ -12040,6 +12184,16 @@ impl Engine {
     ) -> Result<(u8, RestoreReport), SnapshotError> {
         let decoded = engine::snapshot::decode::<EngineSnapshotV1>(bytes)?;
         let mut state = decoded.payload;
+        /* Issue #378 — the restore door of the nesting bound: a document
+        nested past it (current or any undo step) is refused before any
+        recursive walker sees it. The decode itself is bounded BEFORE it
+        recurses by `MAX_PAYLOAD_DEPTH` (issue #694: 72 table levels, sized
+        from the wasm stack the decoder measurably spends), so this check is
+        what holds the band in between (65..=72 levels; text boxes past
+        two). */
+        if let Some(excess) = state.doc_history.iter().find_map(|d| d.nesting_excess()) {
+            return Err(SnapshotError::NestingTooDeep(excess));
+        }
         state.apply_version_defaults(decoded.version);
         let report = self.restore_snapshot(state, package);
         Ok((decoded.version, report))
@@ -12202,6 +12356,7 @@ impl Engine {
         self.review_date = s.review_date;
         self.document_name = s.document_name;
         self.composition = None;
+        self.composition_flushed = false;
         /* The fresh stack restarts its revision counter at 0 — every
         revision-keyed memo must go. */
         self.layout_cache.get_mut().clear();
@@ -15686,10 +15841,13 @@ impl Engine {
                     .as_ref()
             };
             let para = tree.and_then(|t| t.paragraph_at_path(&epath));
-            /* Issue #554 — the paragraph's effective base direction. */
+            /* Issue #554 — the paragraph's effective base direction (issue
+            #356: a table cell's style layer included). */
+            let layer = tree.and_then(|t| t.table_layer_at(&epath));
+            let cell_styles = styles.in_table_cell(layer.as_ref());
             im.rtl = !im.floating
                 && para.is_some_and(|p| {
-                    paragraph_base_direction(p, &styles, fallback_dir) == ShapingDirection::Rtl
+                    paragraph_base_direction(p, &cell_styles, fallback_dir) == ShapingDirection::Rtl
                 });
             let io = para.and_then(|p| p.inline_objects.iter().find(|io| io.at == im.at));
             if let Some(io) = io
@@ -17032,7 +17190,8 @@ impl Engine {
             let Some(p) = doc.paragraph_at_path(&t.path) else {
                 continue;
             };
-            let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
+            /* Issue #356 — a table cell's style layer included. */
+            let base = doc.run_cascade_at(&t.path, p.style_id.as_deref());
             sample_paragraph_segments(p, t.lo, t.hi, &mut |raw, complex| {
                 let full = styles.text_style(&base, Some(&raw));
                 samples.push(if complex {
@@ -17161,8 +17320,10 @@ impl Engine {
         let styles = self.undo.current().style_cascade();
         let base = self.layout_base_direction();
         self.with_selection_doc(|d| {
+            /* Issue #356 — a table cell's style layer feeds the cascade. */
+            let layer = d.table_layer_at(&engine_path);
             d.paragraph_at_path(&engine_path)
-                .map(|p| paragraph_base_direction(p, &styles, base))
+                .map(|p| paragraph_base_direction(p, &styles.in_table_cell(layer.as_ref()), base))
         })
         .unwrap_or_else(|| self.document_direction())
     }
@@ -17263,6 +17424,11 @@ impl Engine {
         let engine_path = bridge_to_engine_path(path.clone());
         self.with_selection_doc(|doc| {
             let para = doc.paragraph_at_path(&engine_path)?;
+            /* Issue #356 — an empty styled cell's mark takes its layer,
+            and so does its direction (#731: the layer feeds the cascade's
+            `direction`). */
+            let layer = doc.table_layer_at(&engine_path);
+            let sctx = sctx.in_cell(layer.as_ref());
             let direction = resolve_base_direction(para, &cfg, sctx);
             mark_caret_extents(para, &cfg, scale, sctx, &fonts, direction)
         })
@@ -17284,8 +17450,13 @@ impl Engine {
                         p.style_at(pos.offset)
                     };
                     (
-                        /* Issue #558 — with the default character style. */
-                        doc.resolve_text_style(p.style_id.as_deref(), Some(&direct)),
+                        /* Issue #558 — with the default character style;
+                        issue #356 — and a table cell's style layer. */
+                        doc.resolve_text_style_at(
+                            &engine_path,
+                            p.style_id.as_deref(),
+                            Some(&direct),
+                        ),
                         direct,
                         reads_complex_script(p, pos.offset, collapsed),
                         caret_script_tag(p, pos.offset),
@@ -17938,13 +18109,27 @@ impl Engine {
         }
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         self.ensure_layout_snapshot(self.scale(), false, target_y)?;
-        match self.note_entry_at(page_idx, at) {
+        let mut target = self.note_entry_at(page_idx, at);
+        let is_active = |e: &Self, anchor: engine::NoteAnchor| {
+            matches!(
+                &e.active_story,
+                StoryTarget::Note { kind, id, .. }
+                    if *kind == anchor.kind && i32::try_from(anchor.id) == Ok(*id)
+            )
+        };
+        let switches = match target {
+            Some(anchor) => !is_active(self, anchor),
+            None => matches!(self.active_story, StoryTarget::Note { .. }),
+        };
+        /* Issue #728 — as for a text box (`route_text_box_click`). */
+        if switches && self.composition.is_some() {
+            self.flush_composition_for_story_switch();
+            self.ensure_layout_snapshot(self.scale(), false, target_y)?;
+            target = self.note_entry_at(page_idx, at);
+        }
+        match target {
             Some(anchor) => {
-                let already = matches!(
-                    &self.active_story,
-                    StoryTarget::Note { kind, id, .. }
-                        if *kind == anchor.kind && i32::try_from(anchor.id) == Ok(*id)
-                );
+                let already = is_active(self, anchor);
                 if !already {
                     let section_block = self.note_reference_block(anchor);
                     self.enter_note_story(anchor, page_idx, section_block);
@@ -18099,6 +18284,11 @@ impl Engine {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
+        /* Issue #728 — a live composition commits in the body before the
+        note is entered: where it was composed, so the reference follows
+        the composed text, and the caret shifts past it with the text. */
+        self.flush_composition_for_story_switch();
+        let caret = self.selection.as_ref().map_or(caret, |s| s.caret.clone());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -18269,14 +18459,30 @@ impl Engine {
         }
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         self.ensure_layout_snapshot(self.scale(), false, target_y)?;
-        match self.text_box_at_point(page_idx, at) {
-            Some((host, box_at, inner)) => {
-                let already = matches!(
-                    &self.active_story,
-                    StoryTarget::TextBox { host: h, at: a, inner: i, .. }
-                        if *h == host && *a == box_at && *i == inner
-                );
-                if !already {
+        let mut target = self.text_box_at_point(page_idx, at);
+        let is_active = |e: &Self, (host, box_at, inner): &TextBoxAddr| {
+            matches!(
+                &e.active_story,
+                StoryTarget::TextBox { host: h, at: a, inner: i, .. }
+                    if h == host && a == box_at && i == inner
+            )
+        };
+        let switches = match &target {
+            Some(t) => !is_active(self, t),
+            None => matches!(self.active_story, StoryTarget::TextBox { .. }),
+        };
+        /* Issue #728 — commit a live composition in its own story first,
+        then route the press on the committed layout (the one the user
+        saw: the preview laid the composed text out in place). */
+        if switches && self.composition.is_some() {
+            self.flush_composition_for_story_switch();
+            self.ensure_layout_snapshot(self.scale(), false, target_y)?;
+            target = self.text_box_at_point(page_idx, at);
+        }
+        match target {
+            Some(t) => {
+                if !is_active(self, &t) {
+                    let (host, box_at, inner) = t;
                     let section_block = host.steps.first().map_or(0, |s| match s {
                         EnginePathStep::Block(i) => *i,
                         EnginePathStep::Cell { .. } => 0,
@@ -18411,7 +18617,7 @@ impl Engine {
                 "Insert text box: the caret does not address a paragraph",
             );
         }
-        let (new_doc, host, box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
+        let (new_doc, host, mut box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
         self.undo.push(new_doc);
         self.invalidate_layout_snapshot();
         /* The body caret lands right after the anchor so leaving the box
@@ -18431,6 +18637,30 @@ impl Engine {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
+        /* Issue #728 — a live composition commits in the body before the
+        box is entered (as for a note, `do_insert_note`); composed text in
+        front of the anchor moves it. */
+        if let Some(c) = &self.composition {
+            let from = self
+                .composition_commit_selection(c)
+                .map(|s| ordered(s.anchor, s.caret).0);
+            let host_len = |e: &Self| {
+                e.undo
+                    .current()
+                    .paragraph_at_path(&host)
+                    .map_or(0, |p| p.text.len() as i64)
+            };
+            let len_before = host_len(self);
+            self.flush_composition_for_story_switch();
+            if let Some(from) = from
+                && bridge_to_engine_path(from.path) == host
+                && from.offset <= box_at
+            {
+                box_at = u32::try_from(i64::from(box_at) + host_len(self) - len_before)
+                    .unwrap_or(box_at);
+            }
+        }
+        let caret = self.selection.as_ref().map_or(caret, |s| s.caret.clone());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -18591,7 +18821,11 @@ impl Engine {
         let role = self.page_hf_role(page);
         let section_idx = self.section_index_of_block(section_block);
         let section = self.section_for_block_cached(section_block);
-        let rid = match self.resolved_hf_rid(section_idx, is_header, role) {
+        let resolved = self.resolved_hf_rid(section_idx, is_header, role);
+        /* Issue #728 — past every refusal: a live composition commits in
+        its own story before the band is materialized and entered. */
+        self.flush_composition_for_story_switch();
+        let rid = match resolved {
             Some((rid, _linked)) => rid,
             None => {
                 /* Blank chain → materialize on the edited section. */
@@ -18676,6 +18910,8 @@ impl Engine {
         if !self.story_active() {
             return self.selection_changed();
         }
+        /* Issue #728 — a live composition commits in the story first. */
+        self.flush_composition_for_story_switch();
         self.exit_story_to_body();
         self.announce(AnnouncementPriority::Polite, "Returned to document body");
         self.selection_changed()
@@ -19815,6 +20051,9 @@ impl Engine {
             Some(at) => (at, None),
             None => self.composition_anchor(),
         };
+        /* Issue #728 — a new composition: whatever a story switch flushed
+        is over. */
+        self.composition_flushed = false;
         self.composition = Some(CompositionState {
             at: at.clone(),
             text: String::new(),
@@ -19838,6 +20077,12 @@ impl Engine {
         text: String,
         target_range: Option<BridgeLogicalRange>,
     ) -> Event {
+        /* Issue #728 — the final text of a composition a story switch
+        already committed: it must not start a new one in the story the
+        switch entered (its `EndComposition` would commit it there too). */
+        if self.composition_flushed {
+            return self.selection_changed();
+        }
         let (at, replaces, origin) = match self.composition.take() {
             Some(c) => (c.at, c.replaces, c.origin),
             None => {
@@ -19907,7 +20152,7 @@ impl Engine {
     /// there was none), clamped into the tree it addresses. `None` when
     /// the composition's story is no longer the edited one: its paths
     /// address another tree, so the commit is dropped. The ONE answer for
-    /// the commit ([`Self::commit_composition`]) and the protection gate.
+    /// the commit ([`Self::commit_composition_with`]) and the protection gate.
     fn composition_commit_selection(&self, c: &CompositionState) -> Option<SelectionState> {
         if c.origin.story.part() != self.active_story.part() {
             return None;
@@ -19971,12 +20216,68 @@ impl Engine {
         }
     }
 
+    /// The ONE way a composition ends (issue #727): take it and drop the
+    /// layout memo — the preview lives outside the document, so the memo's
+    /// revision key cannot see it go — BEFORE whatever commits or refuses
+    /// it repaints. The handler, the protection gate's refusal and the
+    /// edits the gate performs itself all end it here.
+    fn take_composition(&mut self) -> Option<CompositionState> {
+        let c = self.composition.take();
+        if c.is_some() {
+            self.invalidate_layout_snapshot();
+        }
+        c
+    }
+
+    /// Issue #728 (clean-room cursor memo §10: the composition works
+    /// inside the run at the caret) — a command that switches the edited
+    /// story while a composition is live commits it first, into ITS OWN
+    /// story, exactly as `EndComposition { commit: true }` would (the
+    /// protection gate included), as one undo step whose carets are
+    /// recorded in that story; then the switch proceeds. A click ends a
+    /// composition by blurring the hidden textarea, so the browser's
+    /// `compositionend` reaches the engine after the click's command: its
+    /// trailing `UpdateComposition` / `EndComposition` find
+    /// `composition_flushed` and change nothing (the text would otherwise
+    /// be dropped — its positions address another tree — or committed a
+    /// second time in the story the switch entered).
+    ///
+    /// Call it right before the switch, after everything that can refuse
+    /// the command: a refused command must change nothing (issue #341).
+    fn flush_composition_for_story_switch(&mut self) {
+        if self.composition.is_none() {
+            return;
+        }
+        let cmd = Command::EndComposition { commit: true };
+        let step_before = self.undo.current_step();
+        let revision_before = self.undo.revision();
+        let selection_before = self.step_selection_before(&cmd);
+        let story_before = self.active_story.clone();
+        let _ = match self.protection_gate(&cmd) {
+            Some(handled) => handled,
+            None => self.do_end_composition(true),
+        };
+        self.record_undo_carets(step_before, selection_before, story_before, revision_before);
+        /* Whatever the commit answered, the composition is over. */
+        if self.take_composition().is_some() {
+            let _ = self.render_document(None);
+        }
+        self.composition_flushed = true;
+    }
+
     /// `Command::EndComposition` — commit the tracked composed text (when
-    /// `commit`) where the composition started ([`Self::commit_composition`]).
+    /// `commit`) where the composition started ([`Self::commit_composition_with`]).
     fn do_end_composition(&mut self, commit: bool) -> Event {
-        self.invalidate_layout_snapshot();
-        match self.composition.take() {
-            Some(c) if commit && !c.text.is_empty() => self.commit_composition(c),
+        /* Issue #728 — the end of a composition a story switch already
+        committed: nothing left to do. */
+        if std::mem::take(&mut self.composition_flushed) {
+            return self.selection_changed();
+        }
+        match self.take_composition() {
+            Some(c) if commit && !c.text.is_empty() => {
+                let (at, text) = (c.at.clone(), c.text.clone());
+                self.commit_composition_with(c, move |e| e.do_insert_text_interactive(at, text))
+            }
             _ => {
                 /* Cancelled or empty — drop the preview and repaint the
                 committed document so the canvas no longer shows it. */
@@ -19997,10 +20298,21 @@ impl Engine {
     /// shifted past the committed text when it lies after it in the same
     /// paragraph. (A commit that joins paragraphs renumbers the ones after
     /// it: the caret then stays after the committed text.) A composition
-    /// whose story is no longer the edited one is dropped.
-    fn commit_composition(&mut self, c: CompositionState) -> Event {
+    /// whose story is no longer the edited one is dropped (issue #728: a
+    /// story switch commits the composition first,
+    /// [`Self::flush_composition_for_story_switch`]).
+    ///
+    /// `edit` performs the commit over the selection the composition
+    /// started with: the interactive insert, or (issue #727) the edit the
+    /// forms-protection gate performs itself for a text form field or a
+    /// run-level content control.
+    fn commit_composition_with(
+        &mut self,
+        c: CompositionState,
+        edit: impl FnOnce(&mut Self) -> Event,
+    ) -> Event {
         if !self.composition_moved(&c) {
-            return self.do_insert_text_interactive(c.at, c.text);
+            return edit(self);
         }
         let live = self.selection.clone();
         let Some(origin) = self.composition_commit_selection(&c) else {
@@ -20018,7 +20330,7 @@ impl Engine {
         let len_before = para_len(self);
         self.selection = Some(origin);
         self.pending_format = c.origin.pending;
-        let committed = self.do_insert_text_interactive(c.at, c.text);
+        let committed = edit(self);
         /* The caret left the run the formatting was armed in. */
         self.pending_format = None;
         let Some(live) = live else {
@@ -20131,11 +20443,14 @@ impl Engine {
             },
             emitted: RefCell::new(std::collections::HashSet::new()),
         };
+        /* Issue #356 — runs read the formatting the renderer paints. */
+        let sctx = StyleContext::of(doc);
         let mut nodes = build_a11y_nodes_of(
             doc.blocks.iter(),
             direction,
             A11yScope {
                 notes: Some(&notes),
+                sctx: Some(sctx),
                 ..A11yScope::BODY
             },
         );
@@ -20159,6 +20474,7 @@ impl Engine {
                         mirrored after a body reference gets its region
                         after the band paragraph. */
                         notes: Some(&notes),
+                        sctx: Some(sctx),
                         ..A11yScope::BODY
                     },
                 ),
@@ -20596,7 +20912,15 @@ impl Engine {
     /// `ToggleTrackChanges` issued from any path (UI, macro, undo)
     /// stays in sync.
     fn do_toggle_track_changes(&mut self, enabled: bool) -> Event {
-        self.tracking_changes = enabled;
+        /* Issue #742 — the review switch is saved with the file
+        (`<w:trackRevisions/>`, #354) yet lives outside the undo stack, so
+        no history step moves `mutation_seq` for it: a REAL flip moves it
+        here (the shell's unsaved-changes fold reads that counter), and
+        selecting the mode it is already in changes nothing. */
+        if self.tracking_changes != enabled {
+            self.tracking_changes = enabled;
+            self.mutation_seq += 1;
+        }
         self.announce(
             AnnouncementPriority::Polite,
             if enabled {
@@ -21327,6 +21651,7 @@ impl Engine {
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT.max(self.lazy_layout.viewport_h),
         };
         self.composition = None;
+        self.composition_flushed = false;
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.a11y_cache = None;
@@ -22907,6 +23232,12 @@ impl Engine {
         and the comment anchors) inside its paragraph, on char
         boundaries. */
         engine::check_text_offsets(self.undo.current())?;
+        /* Issue #378 — no door let a story nest tables / text boxes past
+        the model's bound (a missed door is a fuzz finding, not a stack
+        overflow in some later walker). */
+        if let Some(excess) = self.undo.current().nesting_excess() {
+            return Err(format!("the document breaks the nesting bound: {excess}"));
+        }
         Ok(())
     }
 
@@ -22914,9 +23245,11 @@ impl Engine {
     /// entry, not only the current document's: an Undo after a restore
     /// installs an entry only the restore repair touched. Each entry holds
     /// [`engine::check_text_offsets`], the font-size, point-field and
-    /// picture bounds. Kept apart from [`Self::check_invariants_for_fuzzing`]
-    /// (it walks the whole window): `snapshot_decode` asserts it right
-    /// after a restore. `Err` names the entry and the first violation.
+    /// picture bounds, and (issue #378, the restore door refuses a
+    /// snapshot any of whose entries breaks it) the model nesting bound.
+    /// Kept apart from [`Self::check_invariants_for_fuzzing`] (it walks the
+    /// whole window): `snapshot_decode` asserts it right after a restore.
+    /// `Err` names the entry and the first violation.
     pub fn check_history_for_fuzzing(&self) -> Result<(), String> {
         let (entries, _) = self.undo.history_window(usize::MAX);
         for (i, doc) in entries.iter().enumerate() {
@@ -22924,7 +23257,8 @@ impl Engine {
                 .err()
                 .or_else(|| engine::first_font_size_beyond_bound(doc))
                 .or_else(|| engine::first_point_field_beyond_bound(doc))
-                .or_else(|| engine::first_image_beyond_bound(doc));
+                .or_else(|| engine::first_image_beyond_bound(doc))
+                .or_else(|| doc.nesting_excess().map(|e| e.to_string()));
             if let Some(why) = why {
                 return Err(format!("undo entry {i}: {why}"));
             }
@@ -23405,6 +23739,7 @@ mod tests {
             dirty: DirtyTracker::new(),
             selection: None,
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24295,6 +24630,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24361,6 +24697,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24418,6 +24755,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24557,6 +24895,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24614,6 +24953,8 @@ mod tests {
             theme: None,
             theme_key: 0,
             settings: None,
+            table_styles: Box::leak(Box::default()),
+            para_defaults: Box::leak(Box::default()),
         }
     }
 
@@ -24649,6 +24990,8 @@ mod tests {
             theme: None,
             theme_key: 0,
             settings: None,
+            table_styles: Box::leak(Box::default()),
+            para_defaults: Box::leak(Box::default()),
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -24715,6 +25058,8 @@ mod tests {
             theme,
             theme_key: key,
             settings: None,
+            table_styles: Box::leak(Box::default()),
+            para_defaults: Box::leak(Box::default()),
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
@@ -25221,6 +25566,7 @@ mod tests {
                 dirty: DirtyTracker::new(),
                 selection: None,
                 composition: None,
+                composition_flushed: false,
                 pending_format: None,
                 layout_cache: new_layout_cache(),
                 layout_snapshot: RefCell::new(None),
@@ -28984,6 +29330,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -34255,6 +34602,10 @@ mod typed_direction_tests;
 #[cfg(test)]
 mod cell_paragraph_decor_tests;
 
+/// Issue #356 — conditional table-style formatting in layout and paint.
+#[cfg(test)]
+mod table_style_layout_tests;
+
 /// Issue #504 — the field reshape keeps a paragraph's decorations.
 #[cfg(test)]
 mod field_reshape_decor_tests;
@@ -34400,6 +34751,11 @@ mod font_substitution_tests;
 /// taller than its page.
 #[cfg(test)]
 mod oversize_line_tests;
+/// Issues #665 / #666 / #669 — the paginator end to end: blocks of a
+/// thousand pages, a page-tall line clipped alone, a balanced section that
+/// stays on its page.
+#[cfg(test)]
+mod paginator_audit_tests;
 /// Issue #467 — control characters / noncharacters at the input boundary.
 #[cfg(test)]
 mod text_input_tests;
@@ -35453,6 +35809,11 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issue #378 — the doors of the model nesting bound: restore, paste, and a
+/// document at the bound through every whole-document walker.
+#[cfg(test)]
+mod nesting_door_tests;
 
 /// Issue #735 — `<w:tblHeader w:val="0"/>` / `<w:cantSplit w:val="0"/>`
 /// read as OFF and lay out as ordinary rows.
