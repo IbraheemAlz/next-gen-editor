@@ -204,7 +204,7 @@ test('tracked-changes: formatting and comments stay enabled, structure is locked
     );
 });
 
-test('tracked-changes: inside a header every edit control locks (stories are never recorded)', async ({
+test('tracked-changes: inside a header formatting and typing are recorded, comments lock (#368)', async ({
     page,
 }) => {
     test.setTimeout(60_000);
@@ -215,13 +215,22 @@ test('tracked-changes: inside a header every edit control locks (stories are nev
     await page.getByRole('button', { name: 'Edit header', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Close header/footer editing' })).toBeVisible();
 
-    await expect(bold(page)).toBeDisabled();
-    await expect(bold(page)).toHaveAttribute(
-        'title',
-        'Not available: headers, footers, notes and text boxes cannot be edited in a protected document (tracked changes only)',
-    );
-    await expect(sizeBox(page)).toBeDisabled();
+    await expect(bold(page)).toBeEnabled();
+    await expect(sizeBox(page)).toBeEnabled();
     await expect(newComment(page)).toBeDisabled();
+    await expect(newComment(page)).toHaveAttribute(
+        'title',
+        'Not available inside headers, footers, notes and text boxes: this document is protected (tracked changes only)',
+    );
+
+    /* What is typed there is a tracked change of the header. */
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    await page.keyboard.type('Draft');
+    const rows = page
+        .getByRole('complementary', { name: 'Track changes' })
+        .locator('.nge-tc__row[data-story="Header"]');
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('Inserted');
 
     /* Closing the band hands the controls back. */
     await page.getByRole('button', { name: 'Close header/footer editing' }).click();

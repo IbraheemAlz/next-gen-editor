@@ -154,15 +154,15 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_PARAGRAPH_INDENT: { variant: 'SetParagraphIndent', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
     SET_LINE_SPACING: { variant: 'SetLineSpacing', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
     SET_PARAGRAPH_SHADING: { variant: 'SetParagraphShading', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
-    TOGGLE_TRACK_CHANGES: { variant: 'ToggleTrackChanges', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'review_toggle' },
-    ACCEPT_REVISION: { variant: 'AcceptRevision', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'other' },
-    REJECT_REVISION: { variant: 'RejectRevision', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'other' },
-    ACCEPT_ALL_REVISIONS: { variant: 'AcceptAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'other' },
-    REJECT_ALL_REVISIONS: { variant: 'RejectAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'other' },
+    TOGGLE_TRACK_CHANGES: { variant: 'ToggleTrackChanges', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'review_toggle' },
+    ACCEPT_REVISION: { variant: 'AcceptRevision', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
+    REJECT_REVISION: { variant: 'RejectRevision', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
+    ACCEPT_ALL_REVISIONS: { variant: 'AcceptAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
+    REJECT_ALL_REVISIONS: { variant: 'RejectAllRevisions', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
     INSERT_COMMENT: { variant: 'InsertComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment' },
     DELETE_COMMENT: { variant: 'DeleteComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment' },
     SET_TAB_STOPS: { variant: 'SetTabStops', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
-    SET_REVIEW_IDENTITY: { variant: 'SetReviewIdentity', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'exempt' },
+    SET_REVIEW_IDENTITY: { variant: 'SetReviewIdentity', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt' },
     APPLY_STYLE: { variant: 'ApplyStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
     RESOLVE_COMMENT: { variant: 'ResolveComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment' },
     REPLY_TO_COMMENT: { variant: 'ReplyToComment', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'comment' },
@@ -184,6 +184,15 @@ export const PROTECTION_ADMITS: { readonly [mode: string]: readonly ProtectionCl
     comments: ['exempt', 'comment'],
     trackedChanges: ['exempt', 'comment', 'text', 'formatting', 'review_toggle'],
     forms: ['exempt', 'text'],
+};
+
+/** Issue #368 — the same while a header, footer, note or text box is
+ *  being edited (`bridge::ProtectionClass::admitted_in_story_by`). */
+export const PROTECTION_ADMITS_IN_STORY: { readonly [mode: string]: readonly ProtectionClass[] } = {
+    readOnly: ['exempt'],
+    comments: ['exempt'],
+    trackedChanges: ['exempt', 'text', 'formatting', 'review_toggle'],
+    forms: ['exempt'],
 };
 
 /** A conservative stand-in for a type the table does not know (a
@@ -211,10 +220,15 @@ export function commandMeta(type: string): CommandMeta {
 
 /** Issue #345 — whether an enforced protection `mode` (the
  *  `SELECTION_CHANGED.protection` value) can admit command `type` at
- *  all; `true` for an unprotected document. A `true` for a `text` /
+ *  all (`inStory`: while a header, footer, note or text box is being
+ *  edited); `true` for an unprotected document. A `true` for a `text` /
  *  `review_toggle` command is not a promise: the engine refines it. */
-export function protectionAdmits(mode: string | undefined, type: string): boolean {
+export function protectionAdmits(
+    mode: string | undefined,
+    type: string,
+    inStory = false,
+): boolean {
     if (mode === undefined) return true;
-    const admitted = PROTECTION_ADMITS[mode];
+    const admitted = (inStory ? PROTECTION_ADMITS_IN_STORY : PROTECTION_ADMITS)[mode];
     return admitted === undefined || admitted.includes(commandMeta(type).protection);
 }
