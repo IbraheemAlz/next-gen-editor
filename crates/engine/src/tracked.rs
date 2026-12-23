@@ -865,6 +865,47 @@ impl DocumentTree {
         out.with_list_markers_refreshed()
     }
 
+    /// Issue #757 — [`Self::delete_whole_table`] with review mode on: every
+    /// row of the table at `table` is marked deleted with its contents
+    /// ([`Self::mark_rows_deleted`], the #365 path), so accepting removes
+    /// the table and rejecting restores it. The ends come back as the
+    /// table's first and last positions. A table whose every row `author`
+    /// inserted was never in the original: it goes outright, both ends
+    /// where the untracked deletion puts the caret. `None` when `table`
+    /// addresses no table.
+    pub fn tracked_delete_whole_table(
+        &self,
+        table: &BlockPath,
+        author: &str,
+        date: &str,
+    ) -> Option<TrackedDeletion> {
+        let t = self.table_at_path(table)?;
+        let last = (t.rows.len() as u32).checked_sub(1)?;
+        let own = t.rows.iter().all(|r| {
+            r.props
+                .revisions
+                .iter()
+                .any(|x| x.kind == RevisionKind::Insert && x.author == author)
+        });
+        if own {
+            let (doc, caret) = self.delete_whole_table(table)?;
+            return Some(TrackedDeletion {
+                doc,
+                start: caret.clone(),
+                end: caret,
+            });
+        }
+        let mut out = self.clone();
+        out.mark_rows_deleted(table, 0, last, author, date);
+        let start = out.first_position_in(table)?;
+        let end = out.last_position_in(table)?;
+        Some(TrackedDeletion {
+            doc: out.with_list_markers_refreshed(),
+            start,
+            end,
+        })
+    }
+
     /// [`Self::insert_table`] with review mode on (module docs above): the
     /// table lands at the same block position as the untracked insert —
     /// in the body or, issue #563, in a table cell at any depth

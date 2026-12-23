@@ -1,6 +1,6 @@
 //! Issue #662 — every paragraph-level command made with review mode on
 //! records the paragraph's `<w:pPrChange>` (the ONE recorder,
-//! `DocumentTree::paragraph_command`, reached through `fold_pieces`), the
+//! `DocumentTree::paragraph_command`, reached through `fold_changed_pieces`), the
 //! record survives `SaveDocx` + reopen, accepting keeps the change and
 //! rejecting gives the paragraph back. Issue #677 — Enter typed in an
 //! empty heading records the next-style switch, so Reject All restores the
