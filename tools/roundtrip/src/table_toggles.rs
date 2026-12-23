@@ -158,7 +158,7 @@ pub(crate) fn run_table_toggles_roundtrip() -> Result<()> {
     };
     let typed = doc.insert_text(cell(0, 2), "!");
     for (xml, reread) in save("step 71b", &archive, &typed)? {
-        if !xml.contains(&format!(">a1!<"))
+        if !xml.contains(">a1!<")
             || !TR_PR[..2].iter().all(|t| xml.contains(t))
             || !xml.contains(&format!(r#"<w:tblStyle w:val="{STYLE_SOURCE}"/>"#))
             || flags(&reread) != want
