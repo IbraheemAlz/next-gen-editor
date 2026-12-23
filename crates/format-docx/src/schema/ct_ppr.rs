@@ -156,6 +156,23 @@ fn apply_spacing(e: &BytesStart, spacing: &mut Spacing, line_height: &mut Option
     }
 }
 
+/// Issue #668 — what ONE `<w:pPr>` child says to the model: `xml` (a
+/// single empty element) folded by [`apply_ppr`] into the default
+/// properties. `None` for anything else. The writer's source-twin
+/// adoption compares a twin's reading with the regenerated child's.
+pub(crate) fn fold_ppr_child(xml: &[u8]) -> Option<ParaProperties> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::reader::Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    let mut props = ParaProperties::default();
+    match reader.read_event_into(&mut buf).ok()? {
+        Event::Empty(e) => apply_ppr(e.name().as_ref(), &e, &mut props),
+        _ => return None,
+    }
+    buf.clear();
+    matches!(reader.read_event_into(&mut buf).ok()?, Event::Eof).then_some(props)
+}
+
 /// Fold one `<w:pPr>` child element into `props`.
 pub fn apply_ppr(name: &[u8], e: &BytesStart, props: &mut ParaProperties) {
     match name {
