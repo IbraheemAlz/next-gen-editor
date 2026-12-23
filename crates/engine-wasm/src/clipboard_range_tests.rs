@@ -716,6 +716,7 @@ fn stories_are_sources_too() {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     ok(
