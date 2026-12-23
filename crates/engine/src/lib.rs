@@ -92,7 +92,15 @@ pub use font_size_bounds::{
     MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, clamp_font_size_pt, first_font_size_beyond_bound,
     font_size_in_bound,
 };
+/// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
+mod direct_borders;
+#[cfg(test)]
+mod direct_borders_tests;
 pub mod fields;
+/// Issue #630 — the list a paragraph is in: its own `<w:numPr>`, else
+/// its style's.
+#[cfg(test)]
+mod list_binding_tests;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
@@ -3875,11 +3883,13 @@ pub struct ParaProperties {
     /// grid the line builder uses. Position is layout pt at scale=1
     /// (1 twip = 1/20 pt; reader converts at parse time).
     pub tab_stops: Vec<TabStop>,
-    /// Audit gap A.M17 — `<w:pPr><w:numPr>` numbering binding inherited
-    /// via the pStyle chain. Carries the resolved (num_id, ilvl) when
-    /// the paragraph's style cascade specifies a list binding. The
-    /// document parser folds this into `Paragraph.list_item` when no
-    /// direct `<w:pPr><w:numPr>` appears on the paragraph itself.
+    /// Audit gap A.M17 — `<w:pPr><w:numPr>` numbering binding. On a style
+    /// definition / the docDefaults: the binding that level spells. On a
+    /// paragraph's `direct_overrides`: the paragraph's OWN `<w:numPr>`
+    /// (issue #630; `num_id` 0 is Word's explicit "no list", removing an
+    /// inherited one). On the resolved `props`: the cascade's answer
+    /// (direct wins over the style chain), which
+    /// [`Paragraph::list_item`] mirrors through [`Self::list_binding`].
     pub list_item: Option<ListItem>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd w:fill>` paragraph
     /// background fill. `None` ⇒ transparent (the implicit default).
@@ -3938,6 +3948,16 @@ pub struct ParaProperties {
 }
 
 impl ParaProperties {
+    /// Issue #630 — the list a paragraph with these RESOLVED properties is
+    /// in: the cascade's `<w:numPr>` binding, `None` for none or for Word's
+    /// explicit removal (`num_id` 0, ECMA-376 §17.9.18). The ONE rule the
+    /// reader (`parts::document`) and every engine cascade
+    /// ([`StyleCascade::recompute`], [`StyleCascade::bind_list`]) derive
+    /// [`Paragraph::list_item`] with.
+    pub fn list_binding(&self) -> Option<ListItem> {
+        self.list_item.filter(|li| li.num_id != 0)
+    }
+
     /// Issue #95 / #179 — the effective widow / orphan control. `default_on`
     /// is [`DocumentSettings::widow_control_default`] (Word's own default:
     /// on) — read from the *document* the paragraph belongs to, since
@@ -4198,8 +4218,12 @@ pub struct Paragraph {
     /// Paragraph-level properties (`<w:pPr>`). Default = inherit everything
     /// from the render config / document defaults.
     pub props: ParaProperties,
-    /// Phase 4 list membership. `Some` when the paragraph carries a
-    /// `<w:numPr>` reference; resolved marker is in [`Self::resolved_marker`].
+    /// Phase 4 list membership: the list the paragraph is IN, whether its
+    /// own `<w:numPr>` or its style's binds it (issue #630) — always
+    /// `props.list_binding()` ([`ParaProperties::list_binding`]); the
+    /// paragraph's own binding is `direct_overrides.list_item`
+    /// ([`Self::direct_list_binding`]). Resolved marker is in
+    /// [`Self::resolved_marker`].
     pub list_item: Option<ListItem>,
     /// Phase 4 cached list marker (`"1."`, `"a)"`, `"•"`, `"1.1.2."`).
     /// Populated by the numbering resolver after `parse_document_xml` returns,
@@ -4417,6 +4441,27 @@ pub struct Bookmark {
 }
 
 impl Paragraph {
+    /// Issue #630 — the `<w:numPr>` this paragraph spells ITSELF (what
+    /// the `.docx` writer emits; a binding only its style gives stays on
+    /// `styles.xml`): its recorded direct binding
+    /// (`direct_overrides.list_item`, `num_id` 0 = "no list" over an
+    /// inherited one), else whatever its list membership says beyond
+    /// what the cascade gives it — a paragraph built with a `list_item`
+    /// and no direct record (a hand-built tree, a pre-#630 snapshot) still
+    /// writes its binding, and one taken out of an inherited list writes
+    /// the removal.
+    pub fn direct_list_binding(&self) -> Option<ListItem> {
+        if self.direct_overrides.list_item.is_some() {
+            return self.direct_overrides.list_item;
+        }
+        match (self.list_item, self.props.list_binding()) {
+            (own, inherited) if own == inherited => None,
+            (Some(own), _) => Some(own),
+            (None, Some(_)) => Some(ListItem { num_id: 0, ilvl: 0 }),
+            (None, None) => None,
+        }
+    }
+
     /// Issue #262 — the (first) tracked change on the paragraph mark; see
     /// [`Self::mark_revisions`] for a mark carrying several (issue #303).
     pub fn mark_revision(&self) -> Option<&Revision> {
@@ -7661,13 +7706,15 @@ impl DocumentTree {
         it or typing lands in a phantom trailing paragraph. */
         let count = self.paragraph_count();
         if count == 0 && self.path_to_first_paragraph_deep().is_none() {
-            /* Issue #560 — the minted paragraph takes the cascade. */
+            /* Issue #560 — the minted paragraph takes the cascade (#630:
+            its style's list too, stamped below). */
+            let minted = self.new_paragraph();
             blocks.push_back(Block::Paragraph(Paragraph {
                 text: text.to_owned(),
                 dirty: true,
-                ..self.new_paragraph()
+                ..minted.clone()
             }));
-            return Self {
+            let out = Self {
                 blocks,
                 body_section: self.body_section.clone(),
                 headers: self.headers.clone(),
@@ -7697,6 +7744,7 @@ impl DocumentTree {
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
             };
+            return out.with_minted_list_markers(Some(&minted));
         }
         let target = if self.paragraph_at_path(&at.path).is_some() {
             at.path.clone()
@@ -8836,12 +8884,34 @@ impl DocumentTree {
         table_cell_holding(self.new_paragraph())
     }
 
+    /// Issue #630 — `self` after a structural edit that minted `minted`
+    /// ([`Self::new_paragraph`]): when the cascade made it a list item
+    /// (a default paragraph style carrying a `<w:numPr>`), the markers are
+    /// re-stamped so it shows its marker at once, numbered in document
+    /// order with the rest — as it will after save + reopen. A minted
+    /// paragraph in no list moves no counter: nothing to do.
+    fn with_minted_list_markers(self, minted: Option<&Paragraph>) -> Self {
+        if minted.is_some_and(|p| p.list_item.is_some()) {
+            self.with_list_markers_refreshed()
+        } else {
+            self
+        }
+    }
+
+    /// The paragraph a [`Self::new_table_cell`] holds.
+    fn minted_in_cell(cell: &TableCell) -> Option<&Paragraph> {
+        cell.blocks.first().and_then(Block::as_paragraph)
+    }
+
     /// Sprint 12 (#11) — apply `style_id` to every paragraph the range
     /// spans. The user's pre-existing `direct_overrides` are
     /// preserved; only `props` (the resolved view) is recomputed so
     /// downstream rendering picks up the cascade. Empty `style_id`
     /// detaches the paragraph from any style (resolved view falls
-    /// back to `style_defaults ∪ direct_overrides`).
+    /// back to `style_defaults ∪ direct_overrides`). Issue #630 — the
+    /// list membership follows the new cascade too (a paragraph's own
+    /// `<w:numPr>` stays; a binding only the old style gave goes), and
+    /// the markers are re-stamped.
     pub fn set_paragraph_style(
         &self,
         start: LogicalPos,
@@ -8887,6 +8957,10 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
         }
+        /* Issue #630 — a style that binds a list (`List Bullet`, a
+        numbered heading) makes its paragraphs list items now: their
+        markers are stamped with the rest of the document's. */
+        .with_list_markers_refreshed()
     }
 
     /// Issue #21 — mutate an existing style definition in-place and
@@ -8999,6 +9073,9 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
         }
+        /* Issue #630 — a re-cascade can bind / unbind lists (a style's
+        `<w:numPr>`): re-stamp the markers. */
+        .with_list_markers_refreshed()
     }
 
     /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
@@ -9278,8 +9355,15 @@ impl DocumentTree {
         let mut next_numbering = self.numbering.clone();
         let num_id = next_numbering.synth_list_definition(kind);
         let mut blocks = self.blocks.clone();
+        /* Issue #630 — the binding is the paragraph's own (direct)
+        `<w:numPr>`, so a later restyle keeps it. */
+        let cascade = self.style_cascade();
         let apply = |para: &mut Paragraph| {
-            para.list_item = Some(ListItem { num_id, ilvl: 0 });
+            cascade.bind_list(
+                para,
+                &self.style_defaults,
+                Some(ListItem { num_id, ilvl: 0 }),
+            );
             /* resolved_marker is re-stamped by the document-wide
             resolver below — clearing now keeps it consistent if the
             resolver bails on a malformed cascade. */
@@ -9339,9 +9423,14 @@ impl DocumentTree {
     ) -> Self {
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
+        /* Issue #630 — a level change is direct formatting (Word writes
+        the paragraph's own `<w:numPr>` for it), whether the list came
+        from the paragraph or from its style. */
+        let cascade = self.style_cascade();
         let apply = |para: &mut Paragraph| {
-            if let Some(item) = para.list_item.as_mut() {
-                item.ilvl = (i16::from(item.ilvl) + i16::from(delta)).clamp(0, 8) as u8;
+            if let Some(item) = para.list_item {
+                let ilvl = (i16::from(item.ilvl) + i16::from(delta)).clamp(0, 8) as u8;
+                cascade.bind_list(para, &self.style_defaults, Some(ListItem { ilvl, ..item }));
                 /* resolved_marker is re-stamped by the document-wide
                 resolver below — clearing now keeps it consistent if the
                 resolver bails on a malformed cascade. */
@@ -9390,8 +9479,13 @@ impl DocumentTree {
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         let paths = self.range_paragraph_paths(&start, &end);
+        /* Issue #630 — out of the list for good: a binding the
+        paragraph's style gives it is removed with a direct `numId` 0
+        (`StyleCascade::bind_list`), or it comes back on the next restyle
+        and on save + reopen. */
+        let cascade = self.style_cascade();
         mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
-            para.list_item = None;
+            cascade.bind_list(para, &self.style_defaults, None);
             para.resolved_marker = None;
             para.resolved_list_indent = None;
         });
@@ -9894,8 +9988,12 @@ impl DocumentTree {
     }
 
     /// Sprint 2 (UI Edition) — set `<w:pPr><w:pBdr>` on every
-    /// paragraph the range spans. Mirrors [`Self::set_alignment`] but
-    /// writes `props.borders`. Pass `None` to clear the borders.
+    /// paragraph the range spans: `borders` is what each paragraph shows
+    /// afterwards on its four outer sides (`None` = no border). Issue
+    /// #432 — stored as the paragraph's DIRECT borders
+    /// ([`StyleCascade::set_direct_borders`]), like
+    /// [`Self::set_alignment`] stores its value, so an `ApplyStyle` /
+    /// `ModifyStyle` re-cascade keeps them and a save writes them.
     pub fn set_paragraph_borders(
         &self,
         start: LogicalPos,
@@ -9905,8 +10003,9 @@ impl DocumentTree {
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         let paths = self.range_paragraph_paths(&start, &end);
+        let cascade = self.style_cascade();
         mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
-            para.props.borders = borders.clone();
+            cascade.set_direct_borders(para, &self.style_defaults, borders.as_ref());
         });
         Self {
             blocks,
@@ -10240,8 +10339,10 @@ impl DocumentTree {
         of a paragraph gives the NEW paragraph its style's `<w:next>`
         (Heading 1 → Normal); a split anywhere else keeps the style on
         both halves (`split_at`). An unknown / absent next keeps the
-        same style. The direct paragraph formatting and the list binding
-        survive the switch, exactly as `set_paragraph_style` keeps them. */
+        same style. The direct paragraph formatting and the paragraph's
+        OWN list binding survive the switch, exactly as
+        `set_paragraph_style` keeps them; a list only the old style bound
+        (a numbered heading) is left behind (issue #630), as in Word. */
         if p.snap_offset(at.offset) as usize == p.text.len()
             && let Some(next) = self.next_style_after(right.style_id.as_deref())
         {
@@ -10961,7 +11062,7 @@ impl DocumentTree {
             0,
             1 + u32::from(needs_trailing),
         );
-        out
+        out.with_minted_list_markers(Some(&escape))
     }
 
     /// Issue #563 — the cell `cell` addresses (a path ending in its `Cell`
@@ -11099,6 +11200,7 @@ impl DocumentTree {
             let insert_at = at.min(t.rows.len());
             t.rows.insert(insert_at, new_row);
         })
+        .with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
     }
 
     pub fn delete_row(&self, table_path: BlockPath, row: u32) -> Self {
@@ -11197,6 +11299,7 @@ impl DocumentTree {
                 row.cells.insert(cell_at, fresh_cell.clone());
             }
         })
+        .with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
     }
 
     pub fn delete_column(&self, table_path: BlockPath, col: u32) -> Self {
@@ -11508,7 +11611,9 @@ impl DocumentTree {
                 _ => CellMove::Keep,
             });
         }
-        out
+        /* A restored continuation cell shows its (minted) placeholder
+        paragraph again: the same cascade as `fresh_cell`'s. */
+        out.with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
     }
 
     pub fn set_cell_shading(
@@ -11841,18 +11946,73 @@ impl<'a> StyleCascade<'a> {
         }
     }
 
-    /// Recompute `para.props` from its style cascade ∪ its
-    /// `direct_overrides`: `style_defaults → chain → direct` in ONE
-    /// direction-aware cascade (issue #395 — the logical border edges of
-    /// every level land on the side the paragraph's final direction
-    /// names).
-    pub fn recompute(&self, para: &mut Paragraph, style_defaults: &ParaProperties) {
-        let chain = self.chain(para.style_id.as_deref());
-        para.props = ParaProperties::cascade(
+    /// `style_defaults → applied style chain → direct` (`direct`: a
+    /// paragraph's `direct_overrides`) in ONE direction-aware cascade
+    /// (issue #395 — the logical border edges of every level land on the
+    /// side the paragraph's final direction names).
+    pub fn resolve(
+        &self,
+        style_defaults: &ParaProperties,
+        style_id: Option<&str>,
+        direct: &ParaProperties,
+    ) -> ParaProperties {
+        let chain = self.chain(style_id);
+        ParaProperties::cascade(
             std::iter::once(style_defaults)
                 .chain(chain.iter().rev().map(|d| &d.para))
-                .chain(std::iter::once(&para.direct_overrides)),
+                .chain(std::iter::once(direct)),
+        )
+    }
+
+    /// Recompute `para.props` from its style cascade ∪ its
+    /// `direct_overrides` ([`Self::resolve`]) — and, issue #630, the list
+    /// the paragraph is in: its own `<w:numPr>` else its style chain's
+    /// ([`ParaProperties::list_binding`]), so a style that carries a
+    /// `<w:numPr>` (`List Bullet`, a numbered heading) makes the paragraph
+    /// a list item the moment it is applied or minted, as the reader does
+    /// on open. Callers re-stamp the markers
+    /// (`DocumentTree::with_list_markers_refreshed`): they are derived
+    /// state of the whole document order.
+    pub fn recompute(&self, para: &mut Paragraph, style_defaults: &ParaProperties) {
+        /* A paragraph holding a binding its record does not explain (built
+        by hand, a pre-#630 snapshot) keeps it as its own. A no-op on a
+        paragraph whose `list_item` already is its cascade's. */
+        para.direct_overrides.list_item = para.direct_list_binding();
+        para.props = self.resolve(
+            style_defaults,
+            para.style_id.as_deref(),
+            &para.direct_overrides,
         );
+        para.list_item = para.props.list_binding();
+    }
+
+    /// Issue #630 — put `para` in the list `want` (`None`: in no list)
+    /// through its DIRECT formatting, the way Word's list buttons do: the
+    /// binding becomes the paragraph's own `<w:numPr>`
+    /// (`direct_overrides.list_item`), so a later style change keeps it;
+    /// leaving a list its style binds it to records Word's explicit
+    /// removal (`num_id` 0) — dropping the direct binding alone would
+    /// bring the style's list back (on the next restyle, and on save +
+    /// reopen). `props.list_item` / `list_item` are re-derived from the
+    /// cascade; the caller re-stamps the markers.
+    pub fn bind_list(
+        &self,
+        para: &mut Paragraph,
+        style_defaults: &ParaProperties,
+        want: Option<ListItem>,
+    ) {
+        let inherited = self
+            .para(style_defaults, para.style_id.as_deref())
+            .list_item;
+        para.direct_overrides.list_item = match want {
+            Some(item) => Some(item),
+            None if inherited.is_some_and(|li| li.num_id != 0) => {
+                Some(ListItem { num_id: 0, ilvl: 0 })
+            }
+            None => None,
+        };
+        para.props.list_item = para.direct_overrides.list_item.or(inherited);
+        para.list_item = para.props.list_binding();
     }
 
     /// Issue #560 — a paragraph the ENGINE creates (a table's cells and

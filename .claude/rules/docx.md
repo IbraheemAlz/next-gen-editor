@@ -159,6 +159,33 @@ paths:
   section), seeds `fuzz/corpus/docx_roundtrip/repro_564_*.docx`
   (`fuzz::cell_placement_docx_seeds`, written by `examples/regen-seeds`),
   e2e `open-damaged.spec.ts`.
+- **A run's content needs an open paragraph (issue #719).** The
+  paragraph-content half of the placement rule: a `<w:r>` that CARRIES
+  content (text, a break / tab, a symbol, a picture or note-reference
+  anchor — i.e. a non-empty `run_text` at its `</w:r>`) with no `<w:p>` open
+  — between blocks, before / after `<w:body>`, directly in a header / footer
+  root or a block-level `<w:sdtContent>`, inside the body's `<w:sectPr>` —
+  is refused by `parts::document::misplaced_run` (`DocxError::MalformedXml`,
+  "a run at byte N stands outside a paragraph / inside section properties,
+  where no run may stand"; the same refusal path as a misplaced block: main
+  part = `DocumentUnreadable`, header / footer / note = absent, text box =
+  opaque object). Its text used to fall into the paragraph accumulator and
+  land on the NEXT paragraph that closed, while the writer replays no bytes
+  for a run between blocks (body-level markup is only the
+  `is_block_level_marker` elements), so a zero-edit save lost it. NOT
+  refused: a run with no content (`<w:r/>`, properties only, field
+  characters only — #358 reports those as `StrayFieldChar` and they add no
+  text), and a run inside `<w:pPr>` (its text is read into the paragraph and
+  a regenerating save hoists the run into the paragraph's content, so
+  nothing is lost or doubled — measured). The table walker reads no text
+  from a run outside a cell paragraph, so it needs no rule. Same family:
+  `<w:footnoteReference>` / `<w:endnoteReference>` / `<w:footnoteRef/>` /
+  `<w:endnoteRef/>` are run content (`in_run`), like `<w:t>` (#482) —
+  outside a run they are ignored, never an inline object with no U+FFFC.
+  Tests `reader_block_placement_tests` (#719 section, fixture
+  `tests/fixtures/malformed/issue_719.docx`), seed
+  `fuzz/corpus/docx_roundtrip/repro_719` (pinned by the fuzz crate's
+  `the_536_cluster_reproducers_open_as_document_unreadable`).
 - **Measures (issue #349).** Page geometry, `<w:ind>`, `<w:spacing>` and
   table widths go through `schema::measure` (`attr_measure*`): integer or
   decimal twips, ECMA universal-measure units (`in` / `cm` / `mm` / `pt` /
@@ -294,6 +321,38 @@ paths:
   paragraph's FINAL direction (`oriented_borders`) before folding, so a
   style's `<w:start>` lands where the paragraph's (cascaded) `<w:bidi>`
   says. Never fold paragraph properties with a bare `merged_with` loop.
+  Issue #432 — `SetParagraphBorders` stores the borders it sets as the
+  paragraph's DIRECT `<w:pBdr>` (`direct_overrides.borders`,
+  `engine::StyleCascade::set_direct_borders`): an edge left as shown keeps
+  what the paragraph had (its stroke with `w:space` / `w:shadow` /
+  `w:frame`, or inheritance), an edge set to the style's inherits, a
+  cleared style edge is Word's explicit `w:val="none"`, `<w:between>`
+  stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
+  `ModifyStyle` keep them and the writer has them; the picker's read-back
+  reports painted edges only.
+- **List bindings (issues #630 / #451).** The list a paragraph is in is
+  ONE rule, `ParaProperties::list_binding` over the cascade: its own
+  `<w:numPr>` (`direct_overrides.list_item`, which the reader fills;
+  `numId` 0 = Word's removal), else its style chain's. `Paragraph::list_item`
+  mirrors it — the reader, `StyleCascade::recompute` (ApplyStyle, the
+  `w:next` split, ModifyStyle, every minted paragraph) and the list
+  commands (`StyleCascade::bind_list`: ToggleList / ChangeListLevel /
+  list off are DIRECT formatting; leaving a style's list writes `numId` 0)
+  — and the callers re-stamp the markers (`with_list_markers_refreshed`;
+  a structural edit that mints a paragraph the cascade made a list item —
+  a default style carrying a `<w:numPr>` — through
+  `with_minted_list_markers`: table / row / column insert, split cell,
+  typing into an empty body).
+  The writer spells only the paragraph's own binding
+  (`Paragraph::direct_list_binding`: an inherited list stays on
+  `styles.xml`; a hand-built `list_item` with no direct record still
+  writes), `SourcePPr::list_item` records the direct one, and a changed
+  `<w:numPr>` splices child by child (`ppr_splice`): `<w:ilvl>` /
+  `<w:numId>` re-written, `<w:numberingChange>` / the tracked `<w:ins>`
+  kept. A style's binding is its `<w:numPr>` on every style writer
+  (`styles_patch` splice, an appended style, `build_styles_xml`,
+  docDefaults). Harness: `tools/roundtrip` step 70
+  (`list_style_numbering.docx`).
 - **The default paragraph style (issue #556).** `<w:style w:type=
   "paragraph" w:default="1">` (`Normal`, `a`, `Standard`, … — the LAST
   claimant in the part, §17.7.4.17; a self-closing `<w:style/>` is a
@@ -322,7 +381,8 @@ paths:
   empty container — comes from `DocumentTree::new_paragraph` /
   `new_paragraph_in_style` / `new_table_cell`
   (`StyleCascade::new_paragraph`: `props` = the cascade, nothing
-  direct), exactly what the reader builds for a `<w:p>` with no
+  direct; issue #630: its style's list binding too, with its marker),
+  exactly what the reader builds for a `<w:p>` with no
   `<w:pPr>`, so it lays out now as it does after save + reopen. Never
   mint an engine paragraph from `Paragraph::default()` (the bare
   `default_table_cell()` is for trees without a style table); Enter keeps
