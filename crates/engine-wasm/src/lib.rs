@@ -829,6 +829,7 @@ fn bridge_reason(reason: layout::DegradeReason) -> LayoutDegradeReason {
         R::NestingCapped => LayoutDegradeReason::NestingCapped,
         R::TableCacheMismatch => LayoutDegradeReason::TableCacheMismatch,
         R::FloatWrapCapped => LayoutDegradeReason::FloatWrapCapped,
+        R::ColumnBalanceFallback => LayoutDegradeReason::ColumnBalanceFallback,
     }
 }
 
@@ -34832,6 +34833,11 @@ mod font_substitution_tests;
 /// taller than its page.
 #[cfg(test)]
 mod oversize_line_tests;
+/// Issues #665 / #666 / #669 — the paginator end to end: blocks of a
+/// thousand pages, a page-tall line clipped alone, a balanced section that
+/// stays on its page.
+#[cfg(test)]
+mod paginator_audit_tests;
 /// Issue #467 — control characters / noncharacters at the input boundary.
 #[cfg(test)]
 mod text_input_tests;
