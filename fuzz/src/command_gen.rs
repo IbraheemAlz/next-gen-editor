@@ -1019,10 +1019,10 @@ impl Scenario {
                         area: HeaderFooterArea::Footer,
                     },
                     Command::ApplyStyle {
-                        range: range(
+                        range: Some(range(
                             at(vec![4_277_599_998], 875_770_417),
                             at(vec![252_643_897], 0),
-                        ),
+                        )),
                         style_id: None,
                     },
                     Command::ExitHeaderFooter,
@@ -1057,10 +1057,10 @@ impl Scenario {
                     },
                     // #411 (a004c4360de0).
                     Command::ApplyStyle {
-                        range: range(
+                        range: Some(range(
                             at(vec![134_744_072], 2_399_207_250),
                             at(vec![793_988_896], 3_093_530_771),
-                        ),
+                        )),
                         style_id: None,
                     },
                     // #411 (c8514169): the same inside a header.
@@ -1933,6 +1933,7 @@ classify_variants! {
     SetFontPriority { .. } => false,
     SelectUnitsInPage { .. } => false,
     TabKey { .. } => false,
+    InsertTableAtCaret { .. } => false,
 }
 
 thread_local! {
@@ -2731,7 +2732,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 110;
+        const EXPECTED_VARIANT_COUNT: usize = 111;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

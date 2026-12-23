@@ -132,6 +132,12 @@ const TEXT: Record<string, string> = {
  *  rows' first two cells with the real keyboard (Tab between cells). */
 async function tableWithText(page: Page): Promise<number> {
     await boot(page);
+    /* Issue #600 - Insert Table goes where the caret is: at the END of the
+       seeded paragraph the table lands after it (at its start it would go
+       above it). */
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    await page.keyboard.press('Control+End');
+    await settle(page);
     await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
     await settle(page);
     /* The table landed after the seeded paragraph: block 1. Type with the

@@ -110,12 +110,12 @@ test.describe('inserted picture size (#720)', () => {
             );
         });
         expect(inCell).toBe(true);
-        /* The default 1 x 8 grid: 6 765 / 8 = 845 twips a column, less the
-           stock 108 + 108 twip cell margins = 629 twips of content. (6 765
-           is `InsertTable`'s seed grid, itself stale - issue #754; if that is
-           fixed, derive this from the new grid. The engine test
-           `image_fit_tests` reads the grid from the model instead.) */
-        expect(img!.width_emu).toBe(629 * 635);
+        /* Issue #754 - the 1 x 8 table spans the text column, so each grid
+           column is an eighth of it (A4: 9 026 / 8 = 1 128 twips), less the
+           stock 108 + 108 twip cell margins of content. (It used to be a
+           hard-coded 629 twips from the stale 6 765-twip seed grid.) */
+        const cellContentTwips = Math.floor(Math.floor(column / 635) / 8) - 216;
+        expect(img!.width_emu).toBe(cellContentTwips * 635);
         expect(img!.width_emu).toBeLessThan(column / 8);
         expect(Math.abs(img!.height_emu * 2 - img!.width_emu)).toBeLessThanOrEqual(2);
     });
