@@ -830,6 +830,41 @@ pub(crate) fn misplaced_block(block: &str, at: usize, place: BlockPlace) -> Docx
     ))
 }
 
+/// Issue #719 — the placement rule for a run, the paragraph-content half of
+/// [`misplaced_block`]. A `<w:r>` is paragraph content: the text it carries
+/// (a `<w:t>`, a `<w:br/>`, a tab, a picture or note-reference anchor) joins
+/// the open paragraph. A run that CARRIES such content with no paragraph open
+/// — between blocks, before / after `<w:body>`, directly in a header / footer
+/// root or a block-level `<w:sdtContent>`, inside the body's `<w:sectPr>` —
+/// used to put it into the paragraph accumulator all the same, where it
+/// landed on the NEXT paragraph that closed, while the writer replays no
+/// bytes for a run between blocks (the body-level markup it replays is only
+/// the [`is_block_level_marker`] elements), so a zero-edit save lost the text
+/// and `docx_roundtrip` read back a different document (#719). Word reports
+/// such a part as unreadable and there is no faithful repair (which paragraph
+/// did the producer mean the run to belong to?), so — like the misplaced
+/// blocks — the part is refused with `DocxError::MalformedXml` (the typed
+/// `DocumentUnreadable` for the main part; a header / footer / note part
+/// reads as absent, a text-box story stays an opaque object). The message
+/// names the offset (the run's start tag) and the class only, never document
+/// bytes.
+///
+/// Not refused: a run with NO content (self-closing, properties only, field
+/// characters only — #358 reports the latter as `StrayFieldChar` and hides
+/// nothing: it adds no text to any paragraph), and a run inside `<w:pPr>`
+/// (its text is read into the paragraph and a regenerating save hoists the
+/// run into the paragraph's content, so nothing is lost or doubled there).
+pub(crate) fn misplaced_run(at: usize, in_sect_pr: bool) -> DocxError {
+    let place = if in_sect_pr {
+        "inside section properties"
+    } else {
+        "outside a paragraph"
+    };
+    DocxError::MalformedXml(format!(
+        "a run at byte {at} stands {place}, where no run may stand (no faithful repair)"
+    ))
+}
+
 /// Issue #112 — `true` when `tail` is exactly what may follow the last
 /// body child of a `word/document.xml`: `</w:body>`, `</w:document>` and
 /// whitespace around them, to EOF. Anything else means the reader's
@@ -2713,7 +2748,12 @@ pub(crate) fn parse_document_xml_with_events(
                         };
                         run_text.push(ch);
                     }
-                    b"w:footnoteReference" | b"w:endnoteReference" => {
+                    /* Issue #719 — like text (#482), a note reference lives
+                    only in a RUN (`CT_R`). One outside every run used to
+                    queue an inline object whose U+FFFC the next `<w:r>`
+                    cleared (or, between blocks, that landed on the next
+                    paragraph), so a zero-edit save changed the text. */
+                    b"w:footnoteReference" | b"w:endnoteReference" if in_run => {
                         /* Phase 8a / issue #80 — inject U+FFFC at the
                         run's current byte offset and queue the reference
                         inline object. The displayed number is derived at
@@ -2750,7 +2790,7 @@ pub(crate) fn parse_document_xml_with_events(
                             });
                         }
                     }
-                    b"w:footnoteRef" | b"w:endnoteRef" => {
+                    b"w:footnoteRef" | b"w:endnoteRef" if in_run => {
                         /* Issue #80 — the self-mark at the head of a note
                         body (only ever seen while parsing a note story).
                         Anchored like a reference so the body paints its
@@ -3441,6 +3481,11 @@ pub(crate) fn parse_document_xml_with_events(
                         }
                     }
                     b"w:r" => {
+                        /* Issue #719 — a run with content and no open
+                        paragraph (see `misplaced_run`). */
+                        if p_start_byte.is_none() && !run_text.is_empty() {
+                            return Err(misplaced_run(run_start_byte, in_sect_pr));
+                        }
                         in_run = false;
                         field_sources.run_closed(
                             &mut field_stack,
