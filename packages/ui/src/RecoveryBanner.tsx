@@ -51,17 +51,26 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
        (the session stays archived: the next boot offers it again). */
     const [previousDismissed, setPreviousDismissed] = createSignal(false);
     const [busy, setBusy] = createSignal(false);
+    /* Issue #649 - a Recover / Discard that failed says why (Recover refuses
+       when the current session's unsaved edits cannot be set aside). */
+    const [decisionError, setDecisionError] = createSignal<string | undefined>(undefined);
     createEffect(() => {
         if (state.previousSession() === undefined) setPreviousDismissed(false);
     });
     const decide = async (action: 'recover' | 'discard', id?: string): Promise<void> => {
         if (busy()) return;
         setBusy(true);
+        setDecisionError(undefined);
         try {
             if (action === 'recover') await engine.recoverPreviousSession?.(id);
             else await engine.discardPreviousSession?.(id);
         } catch (e: unknown) {
             console.error(`[recovery] previous session ${action} failed`, e);
+            setDecisionError(
+                e instanceof Error && e.message
+                    ? e.message
+                    : `The previous session could not be ${action === 'recover' ? 'recovered' : 'discarded'}.`,
+            );
         } finally {
             setBusy(false);
         }
@@ -163,6 +172,13 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                             </div>
                                         )}
                                     </For>
+                                    <Show when={decisionError()}>
+                                        {(message) => (
+                                            <p class="nge-recovery-banner__error" role="status">
+                                                {message()}
+                                            </p>
+                                        )}
+                                    </Show>
                                 </Show>
                             </section>
                         )}
