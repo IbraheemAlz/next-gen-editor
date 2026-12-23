@@ -4187,12 +4187,14 @@ impl ParaProperties {
             list_item,
             shading,
             shading_pattern,
-            // Style levels carry no grab bag: always the paragraph's own.
+            // Style levels carry no grab bag and no tracked change (#382,
+            // an attachment of the direct level): always the paragraph's own.
             grab_bag: _,
             outline_level,
             widow_control,
             suppress_auto_hyphens,
             suppress_line_numbers,
+            change: _,
         } = layered;
         let own = self;
         macro_rules! pick {
@@ -4228,6 +4230,7 @@ impl ParaProperties {
             shading,
             shading_pattern,
             grab_bag: own.grab_bag,
+            change: own.change,
             outline_level: pick!(outline_level),
             widow_control: pick!(widow_control),
             suppress_auto_hyphens: pick!(suppress_auto_hyphens),
@@ -6414,6 +6417,13 @@ impl Table {
     ) -> Vec<TableCell> {
         let width = self.grid_width().max(1);
         let below = at.checked_sub(1).and_then(|_| self.rows.get(at));
+        /* Issue #725 — the row the new cells are formatted like: the one
+        above the insert point (the row Insert Below was issued from), the
+        first row for an insert at the top. */
+        let donor_row = at
+            .checked_sub(1)
+            .and_then(|r| self.rows.get(r))
+            .or_else(|| self.rows.get(at));
         let mut cells = Vec::with_capacity(width);
         let mut g = 0usize;
         while g < width {
@@ -6432,7 +6442,10 @@ impl Table {
                     g += cell_span(cont);
                 }
                 None => {
-                    cells.push(fresh.clone());
+                    cells.push(cell_formatted_like(
+                        fresh,
+                        donor_row.and_then(|row| cell_covering(row, g)),
+                    ));
                     g += 1;
                 }
             }
@@ -6646,6 +6659,45 @@ fn cell_starting_at(row: &TableRow, grid_col: usize) -> Option<usize> {
         .take_while(|&(_, start, _)| start <= grid_col)
         .find(|&(_, start, _)| start == grid_col)
         .map(|(i, ..)| i)
+}
+
+/// Issue #725 — the cell of `row` covering grid column `grid_col`.
+fn cell_covering(row: &TableRow, grid_col: usize) -> Option<&TableCell> {
+    row_extents(row)
+        .find(|&(_, start, span)| start <= grid_col && grid_col < start + span)
+        .map(|(i, ..)| &row.cells[i])
+}
+
+/// Issue #725 — a cell minted into an EXISTING table (a new row or
+/// column, the cells a split restores) is formatted like `donor`, the
+/// cell beside it, as Word copies the neighbour's cell formatting: its
+/// borders, shading, vertical alignment and margins are the donor's —
+/// none where the donor has none, so a table STYLE keeps formatting the
+/// new cell (#356) instead of the black `default_word_borders` a fresh
+/// table's cells get. Its span, merge role, width and content stay
+/// `fresh`'s (the document's cascade, #560). Without a donor: `fresh`.
+fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCell {
+    let mut cell = fresh.clone();
+    if let Some(donor) = donor {
+        let CellProperties {
+            // The new cell's own geometry, never the neighbour's.
+            grid_span: _,
+            v_merge: _,
+            width: _,
+            borders,
+            shading,
+            v_align,
+            cell_margins,
+            // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:noWrap>`,
+            // …) stay with the cell they were read on.
+            grab_bag: _,
+        } = &donor.props;
+        cell.props.borders = borders.clone();
+        cell.props.shading = *shading;
+        cell.props.v_align = *v_align;
+        cell.props.cell_margins = *cell_margins;
+    }
+    cell
 }
 
 /// Issue #484 - what inserting a grid column at `boundary` does to one row.
@@ -12125,10 +12177,19 @@ impl DocumentTree {
             t.grid.insert(boundary.min(t.grid.len()), share);
             /* The donor column's NEW grid index. */
             let donor_at = if donor < boundary { donor } else { donor + 1 };
+            /* Issue #725 — and its grid column in the rows as they are
+            before the fresh cell lands (`None`: an empty table). */
+            let donor_col = width.checked_sub(1).map(|last| donor.min(last));
             for row in &mut t.rows {
                 match column_insert_in_row(row, boundary) {
                     ColumnInsert::Insert(i) => {
-                        row.cells.insert(i, fresh_cell.clone());
+                        /* Issue #725 — formatted like the cell of the
+                        column it was inserted beside. */
+                        let cell = cell_formatted_like(
+                            &fresh_cell,
+                            donor_col.and_then(|d| cell_covering(row, d)),
+                        );
+                        row.cells.insert(i, cell);
                         give_column_share(row, i, donor_at, share);
                     }
                     /* A cell straddling the boundary spans the donor column
@@ -12489,8 +12550,11 @@ impl DocumentTree {
         fn restore_row(row: &mut TableRow, idx: usize, span: usize, fresh: &TableCell) {
             row.cells[idx].props.grid_span = 1;
             row.cells[idx].props.v_merge = VMergeRole::None;
+            /* Issue #725 — the restored cells are formatted like the cell
+            they were split from. */
+            let restored = cell_formatted_like(fresh, Some(&row.cells[idx]));
             for k in 0..span.saturating_sub(1) {
-                row.cells.insert(idx + 1 + k, fresh.clone());
+                row.cells.insert(idx + 1 + k, restored.clone());
             }
         }
         /* Issue #560 — the restored cells take the document's cascade. */

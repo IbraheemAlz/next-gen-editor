@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText, settle } from './helpers/editor';
+import { readZipEntry } from './helpers/docx';
 
 /* Issue #356 — conditional table-style formatting. A table naming a
  * "Grid Table 4"-shaped style (`<w:tblStyle>`) with `<w:tblLook>` first
@@ -244,4 +245,76 @@ test('a Table Grid table draws its whole grid and single-spaces its cells', asyn
     /* Single-spaced cells: the row pitch is one single line (the text's
        height plus the face's line gap), not the docDefaults' 1.08. */
     expect((a2.y - a1.y) / a1.h).toBeLessThan(1.07);
+});
+
+/* Issue #725 — a row inserted into a table formatted by a table style
+ * takes the style like the rows around it. The new cells used to get
+ * Word's default grid as DIRECT borders (black), which beat the style's
+ * light-blue edges on the page and were written into the file. The
+ * insert goes through the real context menu (a right-click on the page
+ * canvas); the evidence is the painted page (worker-side pixel read-back
+ * of the new row's column line) and the saved `word/document.xml` (a
+ * read-only `SAVE_DOCX`). */
+test('a row inserted into a styled table takes the style, not direct black borders', async ({
+    page,
+}) => {
+    test.setTimeout(60_000);
+    await boot(page);
+
+    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+        name: 'banded_table_style.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        buffer: readFileSync(FIXTURE),
+    });
+    await expect
+        .poll(() => documentText(page), { timeout: 15_000 })
+        .toContain('Source: the regional offices.');
+    await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(15);
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+
+    /* Right-click in the body cell "30" (row 2, column 1) -> Insert row below. */
+    const target = await caretRect(page, cellPath(2, 1), 1);
+    const home = [{ kind: 'BLOCK', idx: 0 }];
+    await caretRect(page, home);
+    const canvas = page.locator('.editor-page[data-page-index="0"] canvas').first();
+    await canvas.scrollIntoViewIfNeeded();
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('page canvas has no box');
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const pt = { x: box.x + target.x / dpr, y: box.y + (target.y + target.h / 2) / dpr };
+    /* The menu acts on the cell the caret is in: click into it first. */
+    await page.mouse.click(pt.x, pt.y);
+    await settle(page);
+    await page.mouse.click(pt.x, pt.y, { button: 'right' });
+    await page.getByRole('menuitem', { name: 'Insert row below' }).click();
+    await settle(page);
+    await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(18);
+
+    /* The new row (row 3): its column line between cells 0 and 1 is the
+       style's light blue (8EAADB), never black. */
+    const a = await caretRect(page, cellPath(3, 0));
+    const b = await caretRect(page, cellPath(3, 1));
+    const scale = (await caretRect(page, home)).x / 72;
+    const mid = a.y + a.h / 2;
+    const line = scan(b.x - 10 * scale, mid, b.x - 1, mid);
+    const px: Array<number[] | null> = await page.evaluate(
+        (pts) => (window as any).__engineClient.probePagePixels(0, pts),
+        line,
+    );
+    /* Darker than the band fill (D9E2F3) the new row also takes: the line. */
+    const inked = px.filter((p): p is number[] => !!p && p[3] === 255 && p[0]! < 200);
+    expect(inked.length, 'the new row has a column line').toBeGreaterThan(0);
+    for (const p of inked) {
+        expect(p[2]! - p[0]!, `bluish, not black: ${p.join(',')}`).toBeGreaterThan(30);
+    }
+
+    /* The file: no direct cell borders or shading were minted. */
+    const saved = await page.evaluate(async () => {
+        const evt = await window.__dispatch({ type: 'SAVE_DOCX' });
+        return evt.type === 'DOCUMENT_SAVED' ? Array.from(evt.bytes as Uint8Array) : null;
+    });
+    expect(saved, 'SAVE_DOCX succeeds').not.toBeNull();
+    const xml = readZipEntry(new Uint8Array(saved as number[]), 'word/document.xml');
+    expect(xml.split('<w:tr>').length - 1).toBe(6);
+    expect(xml).not.toContain('<w:tcBorders>');
 });

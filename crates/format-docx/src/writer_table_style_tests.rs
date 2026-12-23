@@ -244,3 +244,34 @@ fn table_grid_formats_through_its_base_properties() {
         entry(&source, "word/document.xml")
     );
 }
+
+/// Issue #725 — a row and a column inserted into the banded table are
+/// written with no `<w:tcBorders>` / `<w:shd>`: like the cells around
+/// them, they take the table style's formatting, and a re-read resolves
+/// the new row's edges to the style's grid colour.
+#[test]
+fn inserted_rows_and_columns_write_no_direct_cell_formatting() {
+    use crate::test_fixtures::BANDED_GRID_COLOR;
+    let archive = open();
+    let table = BlockPath::top(1);
+    let edited = archive
+        .document
+        .insert_row(table.clone(), 3)
+        .insert_column_beside(table, 1, true);
+    let bytes = write_docx(&archive, &edited).expect("write");
+    let xml = entry(&bytes, "word/document.xml");
+    assert!(!xml.contains("<w:tcBorders>"), "no direct cell borders");
+    assert!(!xml.contains("<w:shd "), "no direct cell shading");
+    let reread = read_docx(&bytes).expect("re-read");
+    let t = reread.document.blocks[1].as_table().expect("table");
+    assert_eq!(t.rows.len(), BANDED_TABLE_ROWS.len() + 1);
+    let f = reread.document.table_format(t);
+    for c in 0..4 {
+        let b = &f.cell(3, c).expect("new row").borders;
+        assert_eq!(
+            b.left.as_ref().and_then(|s| s.color),
+            Some(BANDED_GRID_COLOR),
+            "new row, cell {c}"
+        );
+    }
+}

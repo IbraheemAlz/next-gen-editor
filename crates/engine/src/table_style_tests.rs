@@ -642,3 +642,126 @@ fn table_region_names_parse() {
     }
     assert_eq!(TableRegion::from_ooxml("diagonal"), None);
 }
+
+/* ---- Issue #725: cells minted into an existing table ------------------ */
+
+/// A body document holding `table` at block 0.
+fn doc_with(table: Table) -> DocumentTree {
+    DocumentTree::from_blocks([Block::Table(table)])
+}
+
+fn table_at(doc: &DocumentTree) -> &Table {
+    doc.blocks[0].as_table().expect("the table")
+}
+
+/// Issue #725 — a row, a column inserted into a table formatted by a
+/// table STYLE (its cells carry no `<w:tcBorders>`) take no direct
+/// borders: the style formats them like their neighbours. Before, every
+/// new cell got `default_word_borders` (black, direct), which beat the
+/// style's edges and was written on save.
+#[test]
+fn new_cells_in_a_styled_table_take_no_direct_borders() {
+    let mut style = every_region_style();
+    style.table_borders = Some(CellBorders {
+        top: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
+        left: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
+        bottom: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
+        right: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
+        inside_h: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
+        inside_v: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
+    });
+    let mut doc = doc_with(grid_table(3, 2, Some("All"), all_on()));
+    doc.table_styles = styles(vec![style]);
+    let path = BlockPath::top(0);
+
+    let rows = doc.insert_row(path.clone(), 2);
+    let t = table_at(&rows);
+    assert_eq!(t.rows.len(), 4);
+    for cell in &t.rows[2].cells {
+        assert_eq!(cell.props.borders, None, "no direct borders");
+        assert_eq!(cell.props.shading, None);
+    }
+    /* The resolver gives the new row the style's edges. */
+    let f = rows.table_format(t);
+    for c in 0..2 {
+        let edge = f.cell(2, c).unwrap().borders.left.as_ref().unwrap();
+        assert_eq!(edge.color, Some([0x8E, 0xAA, 0xDB, 255]), "cell (2,{c})");
+    }
+
+    let cols = doc.insert_column_beside(path, 0, true);
+    let t = table_at(&cols);
+    for row in &t.rows {
+        assert_eq!(row.cells.len(), 3);
+        assert_eq!(row.cells[1].props.borders, None, "no direct borders");
+    }
+}
+
+/// Issue #725 — where the neighbour DOES carry direct cell formatting,
+/// the new cell copies it (Word copies the row / column it inserts
+/// beside): borders, shading, vertical alignment and margins — never its
+/// span, merge role or width. A split restores cells formatted like the
+/// cell it split. A table the editor inserts still gets Word's default
+/// grid on every cell.
+#[test]
+fn new_cells_copy_their_neighbours_direct_cell_formatting() {
+    let red = CellBorders {
+        top: Some(stroke(8, [255, 0, 0, 255])),
+        left: Some(stroke(8, [255, 0, 0, 255])),
+        bottom: Some(stroke(8, [255, 0, 0, 255])),
+        right: Some(stroke(8, [255, 0, 0, 255])),
+        inside_h: None,
+        inside_v: None,
+    };
+    let mut table = grid_table(2, 2, None, TableLook::default());
+    for row in &mut table.rows {
+        for cell in &mut row.cells {
+            cell.props.borders = Some(red.clone());
+            cell.props.shading = Some([0xEE, 0xEE, 0xEE, 255]);
+            cell.props.v_align = VerticalAlign::Center;
+            cell.props.width = Some(CellWidth::Dxa(1440));
+        }
+    }
+    let doc = doc_with(table);
+    let path = BlockPath::top(0);
+
+    let rows = doc.insert_row(path.clone(), 2);
+    let new = &table_at(&rows).rows[2].cells[0];
+    assert_eq!(new.props.borders.as_ref(), Some(&red));
+    assert_eq!(new.props.shading, Some([0xEE, 0xEE, 0xEE, 255]));
+    assert_eq!(new.props.v_align, VerticalAlign::Center);
+    assert_eq!(new.props.width, None, "its own width");
+
+    let cols = doc.insert_column_beside(path.clone(), 1, true);
+    let new = &table_at(&cols).rows[0].cells[2];
+    assert_eq!(new.props.borders.as_ref(), Some(&red));
+    assert_eq!(new.props.grid_span.max(1), 1, "one grid column");
+
+    let merged = doc.merge_cells(path.clone(), 0, 0, 0, 1);
+    let split = merged.split_cell(path.clone(), 0, 0);
+    let row = &table_at(&split).rows[0];
+    assert_eq!(row.cells.len(), 2);
+    assert_eq!(
+        row.cells[1].props.borders.as_ref(),
+        Some(&red),
+        "like the split cell"
+    );
+    assert_eq!(row.cells[1].props.v_merge, VMergeRole::None);
+
+    let fresh = DocumentTree::from_blocks([Block::Paragraph(Paragraph::default())]).insert_table(
+        BlockPath::top(0),
+        2,
+        2,
+    );
+    let at = fresh
+        .blocks
+        .iter()
+        .position(|b| b.as_table().is_some())
+        .expect("the inserted table");
+    let grown = fresh.insert_row(BlockPath::top(at as u32), 2);
+    let t = grown.blocks[at].as_table().unwrap();
+    assert_eq!(
+        t.rows[2].cells[0].props.borders,
+        Some(default_word_borders()),
+        "a new row of an editor-made table keeps Word's default grid"
+    );
+}

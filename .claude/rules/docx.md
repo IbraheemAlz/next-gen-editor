@@ -428,7 +428,12 @@ paths:
   materialised, so a zero-edit save is byte-identical and an edited
   styled cell regenerates to source + insert (`writer_table_style_tests`).
   Word for the web's "Table Grid" (base borders + base pPr, no part) is
-  the most common case. Fixtures `banded_table_style.docx`,
+  the most common case. Issue #725 — a cell the editor mints into an
+  EXISTING table (a new row / column, the cells a split restores) is
+  formatted like its neighbour (`cell_formatted_like`: borders, shading,
+  vertical alignment, margins — never span / merge / width), so a styled
+  table's new cells carry no direct `<w:tcBorders>`; only a table the
+  editor inserts gives its cells `default_word_borders`. Fixtures `banded_table_style.docx`,
   `table_grid.docx` (built in code, `test_fixtures_table_style.rs`); e2e
   `table-style-conditional.spec.ts`.
 
