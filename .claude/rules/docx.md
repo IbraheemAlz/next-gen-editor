@@ -10,6 +10,7 @@ paths:
 ## Archive handling
 - The reader (`crates/format-docx/src/reader.rs`) stashes **every** non-`word/document.xml` archive entry verbatim in `DocxArchive.other_entries`. The writer (`crates/format-docx/src/writer.rs`) emits those entries byte-identical.
 - Don't re-serialize `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`, or any media/headers/footers. Pass-through only.
+- **A new row in either goes through ONE helper, `opc::rows` (issue #636).** `add_relationships(part, xml, &[NewRel])` / `add_content_types(xml, &[NewType])` insert before the root's REAL end tag (tokenized: a self-closing root is opened up, a prefixed one — `<rel:Relationships>`, `<ct:Types>` — gives the new rows its prefix, `</Relationships >` / a comment naming the end tag are no trap); every source byte stays. No readable root = `DocxError::MalformedXml` naming the part, the save refused — never the part unchanged (the body then named an id nothing declared, a new part nothing reached). A row is "already there" by its PARSED value: a relationship the content names (`NewRel::named` — picture, link, header / footer) by its id, an implicit one (comments, notes, settings, styles, numbering) by type + target. Fresh ids come from one `RelIds` counter (never overflows, never repeats). Both parsers read by LOCAL name. A part the save CREATES needs both rows — `write_docx_raw`'s `implicit_parts` is the list; `styles.xml` / `numbering.xml` minted for a package without one used to get neither (only our reader's fixed-name fallback found them). A new picture never takes a media name some row already points at (its part missing). Harness: `tools/roundtrip` step 72; `docx_roundtrip`'s `check_inserted_picture` + seeds `repro_636_*`; e2e `package-rows.spec.ts`.
 - Use `zip = "2"` with `default-features = false, features = ["deflate"]`. Compression method: `Deflated`.
 
 ## XML serialization
@@ -134,7 +135,7 @@ paths:
   `fuzz/corpus/docx_roundtrip/repro_{491,492,511,530,536}`.
   **Cell blocks obey the same rule (issue #564).** The table walker
   (`parts::table`) asks the SAME function for each of its own blocks
-  (`refuse_misplaced_block` -> `parts::document::misplaced_block`, place
+  (`refuse_misplaced` -> `parts::document::misplaced_block`, place
   `BlockPlace`): a `<w:p>` / nested `<w:tbl>` is a cell block only inside a
   `<w:tc>`, outside an open cell paragraph and outside `<w:tcPr>`; a `<w:p>`
   inside a cell paragraph (it used to overwrite the paragraph's start offset:
@@ -153,12 +154,21 @@ paths:
   a `<w:p>` in a paragraph-level `mc:AlternateContent` branch — now returns
   `Result`; its refusal names the cell paragraph's offset, the re-rooted
   parse's own offsets are not part-relative). Keep new per-level work out of
-  line (`push_cell_paragraph`, `refuse_misplaced_block`): the walk's frame
+  line (`push_cell_paragraph`, `refuse_misplaced`): the walk's frame
   recurses once per nesting level and `sixty_nested_tables_still_read` runs
   on a 2 MiB debug stack. Tests: `reader_block_placement_tests` (#564
   section), seeds `fuzz/corpus/docx_roundtrip/repro_564_*.docx`
   (`fuzz::cell_placement_docx_seeds`, written by `examples/regen-seeds`),
   e2e `open-damaged.spec.ts`.
+  **So do a table's rows and cells (issue #620).** `refuse_misplaced` also
+  holds a `<w:tr>` to the table (not in a row, a cell, a paragraph, a
+  property element) and a `<w:tc>` to a row: the walk opened one on every
+  start tag, so a nested one REPLACED the one being read — its text left the
+  model silently, and the first edit of the table left it out of the file.
+  Wrappers around rows / cells (`<w:sdt>`, `<w:customXml>`, an
+  `mc:AlternateContent` branch) are transparent; a self-closing `<w:tr/>` /
+  `<w:tc/>` carries nothing and is not refused. Harness: `tools/roundtrip`
+  step 73; seeds `repro_620_*`.
 - **A run's content needs an open paragraph (issue #719).** The
   paragraph-content half of the placement rule: a `<w:r>` that CARRIES
   content (text, a break / tab, a symbol, a picture or note-reference
@@ -310,7 +320,7 @@ paths:
   levels + `Paragraph::resolved_list_indent`). Not bounded, by design:
   `grid_span` (every consumer reads `.max(1)`), the equal-width column count
   (every door takes 1..=255 — #729; #460 holds only the explicit `<w:col>`
-  list to `MAX_COLUMNS`, repaired + scanned with its widths / spaces), `pgNumType w:start` (#732), a drop cap (derived from
+  list to `MAX_COLUMNS`, repaired + scanned with its widths / spaces), `pgNumType w:start` (#732: any `u32`; `PageNumType::number`, the ONE page-number rule, saturates and letters past `MAX_LETTER_COUNTER` are decimal), a drop cap (derived from
   the grab bag, clamped there). `snapshot_decode` asserts the picture scan
   after a restore and `Engine::check_history_for_fuzzing` (every undo-window
   entry holds every scan) right after it.
@@ -368,6 +378,16 @@ paths:
   stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
   `ModifyStyle` keep them and the writer has them; the picker's read-back
   reports painted edges only.
+- **Paragraph spacing cascades per gap, zeros included (issue #623).**
+  `w:before` / `w:after` each come from the last level that NAMES them
+  (§17.3.1.33), and an explicit `"0"` names one: the reader records it
+  (`ParaProperties::set_space_before` / `set_space_after` →
+  `spacing_zero`, serialized only when set), `merged_with` folds each gap
+  on its own, the writer spells a named zero, `without_inherited` leaves
+  each inherited gap out on its own. "Table Grid", "No Spacing" and every
+  Word heading rely on it. Set a gap through the setters, never by
+  assigning `spacing.after_twips = 0`. `<w:ind>` is still folded whole
+  (#819).
 - **List bindings (issues #630 / #451).** The list a paragraph is in is
   ONE rule, `ParaProperties::list_binding` over the cascade: its own
   `<w:numPr>` (`direct_overrides.list_item`, which the reader fills;
@@ -391,6 +411,15 @@ paths:
   (`styles_patch` splice, an appended style, `build_styles_xml`,
   docDefaults). Harness: `tools/roundtrip` step 70
   (`list_style_numbering.docx`).
+  **Its two halves cascade apart (issue #651).** What a level SPELLS is an
+  `engine::NumPr { num_id, ilvl }`, both optional (`ParaProperties::
+  list_item`, `SourcePPr::list_item`), folded half by half
+  (`NumPr::merged`); the paragraph is in the resolved `ListItem`. A
+  `<w:numPr>` holding only `<w:ilvl>` — a paragraph's or a style's — moves
+  within the list the chain names (it bound nothing on a paragraph, and read
+  as `numId` 0, "no list", on a style), and every writer spells only the
+  halves the level has; a level change of such a paragraph keeps it a level
+  alone (`bind_list`). Harness: step 75 (`test_fixtures::list_level_docx`).
 - **The default paragraph style (issue #556).** `<w:style w:type=
   "paragraph" w:default="1">` (`Normal`, `a`, `Standard`, … — the LAST
   claimant in the part, §17.7.4.17; a self-closing `<w:style/>` is a
@@ -503,8 +532,20 @@ The `tools/roundtrip/` harness asserts:
   plain runs). Issue #293 — its modeled children are `Paragraph::mark_style`
   (`schema::ct_rpr::mark_rpr_style`; `None` = not modeled, the bag is the
   truth): typing into an empty paragraph inherits it, `split_at` gives an
-  EMPTY half the insertion formatting at the split point, `concat` keeps
-  the surviving paragraph's. The writer re-emits the bag fragment while
+  EMPTY half the insertion formatting at the split point (Enter at the end
+  of a bold / italic run types bold / italic in the new paragraph — Word
+  for the web, checked live), `concat` keeps the surviving paragraph's.
+  Issue #777 — Enter resets ONLY `vertAlign`: the new paragraph's mark
+  after Enter at a paragraph's end (`Paragraph::enter_mark`) and the
+  formatting armed for typing (engine-wasm `pending_after_enter`) drop
+  superscript / subscript and keep everything else. Applying a paragraph style — `ApplyStyle`, or Enter's `<w:next>` switch —
+  resets the text to it (issue #747, `Paragraph::reset_direct_formatting_for_style`:
+  a direct property more than half the characters carry, the mark counted
+  as one, goes from every run and the mark; highlight, language, the grab
+  bag and character-style runs stay), and a Word built-in style the table
+  lacks (`Heading1`–`9`, `Title`, `Subtitle`, `Normal`) is materialized from
+  Word's definition first (issue #785, `engine::builtin_styles`,
+  `styles_dirty`). The writer re-emits the bag fragment while
   `mark_rpr_style(fragment) == mark_style` (also a condition of the
   verified pPr passthrough), else regenerates it from `mark_style` keeping
   the fragment's unmodeled children (`unmodeled_rpr_children`) and the
@@ -956,8 +997,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   nesting depth down to `engine::MAX_TABLE_NESTING` (64, the
   reader's `MAX_TABLE_NESTING_DEPTH`; the #378 bound): the resolver's
   text pass / `has_revisions` / the move-marker sweep walk
-  `engine::for_each_paragraph_nested` (NOT `fields::for_each_paragraph_deep`,
-  which stops after one level), the mark / row walk (`resolve_marks_in`)
+  `engine::for_each_paragraph_nested` (`fields::for_each_paragraph_deep` is
+  the same walk since issue #697), the mark / row walk (`resolve_marks_in`)
   recurses with the same bound, `revision_entries` lists rows and cell
   paragraphs of nested tables (so `AcceptRevision` / `RejectRevision`
   by `revision_id` reach them), and a tracked row deletion records the
@@ -979,6 +1020,25 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   equals `FieldSource::instruction` and outside a `<w:del>`; a
   `<w:fldSimple>` only while its element nests with every regenerated
   wrapper (`simple_field_nests`), else the complex form.
+- **Field results are replaced, never their neighbours (issues #695 /
+  #696 / #697).** DATE / TIME pictures render through ONE renderer,
+  `fields::render_date_time_picture` (ECMA-376 §17.16.4.1: `d`…`dddd`,
+  `M`…`MMMM`, `yy` / `yyyy`, `h` / `H`, `m`, `s` / `ss`, `am/pm`,
+  `'quoted'` literals; English names, #782); a picture whose input is
+  absent evaluates to `None` — the cached result stands, never a
+  half-rendered one. A result splice takes `fields::field_splice_order`
+  (disjoint ranges, a nested result goes with the outer one), and the
+  restamp / code view / `has_any_fields` reach every table depth. TOC
+  regeneration (`DocumentTree::regenerate_tocs`) replaces the RESULT
+  only: text before the `begin` is split off with its overlays
+  (`split_at` / `concat`), a Tail paragraph whose content follows the
+  `end` (`TocRegion::tail_kept` — the `end` at the start of the paragraph
+  after the result, Word's shape once the empty closing paragraph was
+  deleted, or text after it) stays its own paragraph and is collected as
+  a heading, bookmarks inside the old result move to its start, and the
+  Head / Tail keep their `FieldSource`. `SetFieldInstruction` goes through
+  `Field::normalized_code` (`{ CODE }` unwrapped; a local field cannot
+  become a TOC, a TOC cannot become another kind).
 - **Field phases (issue #350).** Text (`<w:t>`, `<w:delText>`, tabs,
   breaks) never enters the visible paragraph while any open field is in
   its instruction part (`field_code_hidden`) — a nested field's RESULT
@@ -1149,6 +1209,21 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   top-level child of the source `<w:trPr>`, replayed at its rank) — the
   override of a table style's value is the document's statement, but a row
   that never said anything gets nothing. Turning a flag ON writes it bare.
+- **`<w:bidiVisual>` has three states (issue #786).** ON is
+  `TableProperties::bidi_visual`, an explicit OFF `bidi_visual_off` (written
+  back in the source's spelling, `explicit_off_twin`; `w:val="0"` when the
+  editor made it), absent = the table style's (`TableStyle::bidi_visual`,
+  folded over `basedOn`). Ask `TableProperties::is_bidi_visual(styles)` /
+  `DocumentTree::table_is_bidi_visual` whether a table IS right to left —
+  layout, the cache check, cell navigation, the read-back and both HTML
+  writers do — never `props.bidi_visual` alone. Turning it off a table whose
+  style turns it on records the OFF. Harness: step 74.
+- **An unchanged property child keeps its source spelling (issue #441).**
+  `adopt_source_children` takes the source twin whenever the container's
+  reader reads the SAME value from both (and reads something): a bare
+  `<w:trHeight w:val>` never gains `w:hRule="atLeast"`, `w:val="1"` stays, a
+  cell's `pct25` pattern survives an alignment edit. The attribute-superset
+  test is only for children the reader takes nothing from.
 - **Document text in a regenerated table attribute is escaped (issue #736).**
   The `<w:tblStyle>` id and an artwork border name (`BorderStyle::Other`,
   every `emit_border_edge` caller: `<w:tblBorders>`, `<w:tcBorders>`,

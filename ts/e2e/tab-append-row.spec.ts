@@ -38,7 +38,11 @@ const toast = (page: Page) => page.locator('.nge-toast__message');
 async function open(page: Page, edit?: Parameters<typeof protectionSettingsXml>[0]): Promise<void> {
     await boot(page);
     const bytes = Array.from(
-        storedDocx(documentXml(BODY), edit === undefined ? undefined : protectionSettingsXml(edit)),
+        storedDocx(
+            documentXml(BODY),
+            undefined,
+            edit === undefined ? undefined : protectionSettingsXml(edit),
+        ),
     );
     const loaded = await page.evaluate(async (arr: number[]) => {
         (window as any).__engineClient.subscribe((e: any) => {

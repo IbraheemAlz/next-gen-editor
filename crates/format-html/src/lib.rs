@@ -126,6 +126,8 @@ fn emit_document_body(
 struct Media<'a> {
     blobs: &'a HashMap<String, engine::ImageBlob>,
     markers: &'a HashMap<engine::NoteAnchor, String>,
+    /// Issue #786 — a table's direction may come from its table style.
+    table_styles: &'a HashMap<String, engine::TableStyle>,
 }
 
 impl<'a> Media<'a> {
@@ -133,6 +135,7 @@ impl<'a> Media<'a> {
         Self {
             blobs: &doc.media,
             markers,
+            table_styles: &doc.table_styles,
         }
     }
 }
@@ -562,7 +565,7 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
     // Word does. Recursing through `emit_blocks` for cell contents means a
     // nested table (its own `Block::Table`) picks up its own `bidi_visual`
     // independently here — no separate nested-table handling needed.
-    if t.props.bidi_visual {
+    if t.props.is_bidi_visual(media.table_styles) {
         out.push_str(" dir=\"rtl\"");
     }
     out.push_str(" style=\"border-collapse:collapse;\">");

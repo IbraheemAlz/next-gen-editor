@@ -388,10 +388,10 @@ fn style_inherited_bidi_survives_edits_and_apply_style() {
     let evt = apply(
         &mut e,
         Command::ApplyStyle {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(3, 0),
                 end: bpos_top(3, 0),
-            },
+            }),
             style_id: Some("RtlBody".into()),
         },
     );

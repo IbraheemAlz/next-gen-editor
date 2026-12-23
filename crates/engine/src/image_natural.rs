@@ -15,7 +15,8 @@
 //!   a picture have here?": the position's section's column width (page
 //!   width minus margins, split by the section's columns) or, inside a
 //!   table cell, the cell's content width - the same width `InsertTable`
-//!   gives a table nested in that cell (issue #563).
+//!   gives a table nested in that cell (issue #563), and the width a new
+//!   table spans (issue #754, [`TextArea::width_twips`]).
 //!
 //! The command path then applies [`crate::fit_extent_within_bound`] (issue
 //! #459) to whatever these produce.
@@ -135,6 +136,16 @@ pub struct TextArea {
     /// The section's page content height (page height minus the top and
     /// bottom margins), the bound `ImageFit::FitPage` adds. `None` as above.
     pub page_height_emu: Option<i64>,
+}
+
+impl TextArea {
+    /// Issue #754 - [`Self::width_emu`] in twips (the unit of a table's
+    /// `<w:tblGrid>`): the width a table inserted here spans.
+    pub fn width_twips(&self) -> Option<i32> {
+        self.width_emu
+            .map(|emu| i32::try_from(emu / EMU_PER_TWIP).unwrap_or(i32::MAX))
+            .filter(|twips| *twips > 0)
+    }
 }
 
 fn emu_from_pt(pt: f32) -> Option<i64> {

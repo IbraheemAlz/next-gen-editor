@@ -8,6 +8,13 @@ use crate::error::WriteNote;
 #[cfg(test)]
 use crate::opc::archive::{DOC_XML, RELS_XML};
 use crate::opc::archive::{DocxArchive, root_attributes};
+use crate::opc::rows::{
+    CONTENT_TYPES_PART, EMPTY_RELS_XML, NewRel, NewType, RelIds, add_content_types,
+    add_relationships,
+};
+use crate::opc::splice::{
+    NUMBERING_CONTENT_TYPE, NUMBERING_REL_TYPE, STYLES_CONTENT_TYPE, STYLES_REL_TYPE,
+};
 use crate::parts::comments::{
     build_comments_extended_xml, build_comments_extended_xml_with_overrides, build_comments_xml,
 };
@@ -279,10 +286,14 @@ impl PrChildren {
 
     /// Issue #106 — let each regenerated empty child adopt its source twin
     /// from `source` (the raw element this set regenerates) when the twin
-    /// only adds attributes the model does not read — issue #668: when
-    /// `fold`, the container's reader applied to one child, reads the
-    /// twin as the regenerated child ([`adopt_source_children`]).
-    fn adopt<T: PartialEq>(&mut self, source: Option<&[u8]>, fold: impl Fn(&[u8]) -> Option<T>) {
+    /// says the same — issues #668 / #441: when `fold`, the container's
+    /// reader applied to one child, reads the twin as the regenerated child
+    /// ([`adopt_source_children`]).
+    fn adopt<T: PartialEq + Default>(
+        &mut self,
+        source: Option<&[u8]>,
+        fold: impl Fn(&[u8]) -> Option<T>,
+    ) {
         if let Some(src) = source {
             adopt_source_children(&mut self.items, src, fold);
         }
@@ -779,7 +790,7 @@ fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String
 fn emit_ppr(
     props: &ParaProperties,
     style_id: Option<&str>,
-    list_item: Option<engine::ListItem>,
+    list_item: Option<engine::NumPr>,
     section_end: Option<&engine::SectionProps>,
     source: Option<&[u8]>,
     out: &mut String,
@@ -803,7 +814,7 @@ fn emit_ppr(
 fn ppr_children(
     props: &ParaProperties,
     style_id: Option<&str>,
-    list_item: Option<engine::ListItem>,
+    list_item: Option<engine::NumPr>,
     section_end: Option<&engine::SectionProps>,
 ) -> PrChildren {
     /* Issue #84 — children are collected with their CT_PPrBase rank and
@@ -849,14 +860,17 @@ fn ppr_children(
     /* Sprint 13 (#12) — `<w:numPr>` carries list membership. CT_PPrBase
     places numPr directly after pageBreakBefore (framePr/widowControl,
     which we don't model, sit between — and now ride the grab bag). */
-    if let Some(li) = list_item {
-        ch.push(
-            rank(b"w:numPr"),
-            format!(
-                "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{}\"/></w:numPr>",
-                li.ilvl, li.num_id
-            ),
-        );
+    if let Some(engine::NumPr { num_id, ilvl }) = list_item {
+        /* Issue #651 — only the halves this level spells. */
+        let mut s = String::from("<w:numPr>");
+        if let Some(v) = ilvl {
+            s.push_str(&format!("<w:ilvl w:val=\"{v}\"/>"));
+        }
+        if let Some(v) = num_id {
+            s.push_str(&format!("<w:numId w:val=\"{v}\"/>"));
+        }
+        s.push_str("</w:numPr>");
+        ch.push(rank(b"w:numPr"), s);
     }
     /* Audit gap A.M4 — `<w:pBdr>` paragraph borders. Each edge with a
     populated stroke emits as a child; absent edges silently omit. */
@@ -961,14 +975,15 @@ fn ppr_children(
         ch.push(rank(b"w:bidi"), s.into());
     }
     /* `<w:spacing>` carries both before/after gaps and the line rule. We
-    omit the element entirely when none of its attributes are set. */
-    let has_gap = props.spacing.before_twips != 0 || props.spacing.after_twips != 0;
-    if has_gap || props.line_height.is_some() {
+    omit the element entirely when none of its attributes are set. Issue
+    #623 — an explicit zero IS set: it holds an inherited gap off. */
+    let (before, after) = (props.names_space_before(), props.names_space_after());
+    if before || after || props.line_height.is_some() {
         let mut s = String::from("<w:spacing");
-        if props.spacing.before_twips != 0 {
+        if before {
             s.push_str(&format!(" w:before=\"{}\"", props.spacing.before_twips));
         }
-        if props.spacing.after_twips != 0 {
+        if after {
             s.push_str(&format!(" w:after=\"{}\"", props.spacing.after_twips));
         }
         if let Some(lh) = props.line_height {
@@ -1430,6 +1445,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             alignment: _,
             indent: _,
             spacing: _,
+            spacing_zero: _,
             line_height: _,
             keep_next: _,
             keep_lines: _,
@@ -1456,7 +1472,18 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         } = props;
         omit!(alignment; direct.alignment.is_none());
         omit!(indent; direct.indent == engine::Indent::default());
-        omit!(spacing; direct.spacing == engine::Spacing::default());
+        /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
+        is left out on its own. */
+        if !direct.names_space_before()
+            && p.spacing.before_twips == inherited.spacing.before_twips
+        {
+            p.spacing.before_twips = 0;
+            p.spacing_zero.before = false;
+        }
+        if !direct.names_space_after() && p.spacing.after_twips == inherited.spacing.after_twips {
+            p.spacing.after_twips = 0;
+            p.spacing_zero.after = false;
+        }
         omit!(line_height; direct.line_height.is_none());
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
@@ -3644,6 +3671,7 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         || props.table_style_id.is_some()
         || props.grab_bag.is_some()
         || props.bidi_visual
+        || props.bidi_visual_off
         || has_margins
         || has_layout_override;
     if !has_content {
@@ -3664,10 +3692,17 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         s.push_str("\"/>");
         ch.push(rank(b"w:tblStyle"), s);
     }
-    /* Issue #79 — the RTL-table flag; absent ⇔ off, so only the on
-    state is written. */
+    /* Issue #79 — the RTL-table flag. Issue #786 — an explicit OFF (the
+    override of a table style that turns it on) keeps the source's spelling
+    ([`explicit_off_twin`], the #735 rule), or is written `w:val="0"` when
+    the editor made it; a table that says neither writes nothing. */
     if props.bidi_visual {
         ch.push(rank(b"w:bidiVisual"), "<w:bidiVisual/>".into());
+    } else if props.bidi_visual_off {
+        let off = source
+            .and_then(|src| explicit_off_twin(src, b"w:bidiVisual"))
+            .unwrap_or_else(|| "<w:bidiVisual w:val=\"0\"/>".into());
+        ch.push(rank(b"w:bidiVisual"), off);
     }
     if let Some(w) = props.width {
         let mut s = String::new();
@@ -4912,51 +4947,91 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
             .iter()
             .any(|(n, _)| n == names.numbering.as_str());
 
-        /* L1.2 (#18) — when comments.xml or commentsExtended.xml is
-        being synthesized on a fresh document, splice the matching
-        `<Override>` / `<Relationship>` rows into the passthrough OPC
-        entries additively. Both helpers are no-ops when the row is
-        already present, so untouched documents stay byte-identical. */
         let synth_comments = !comments_already_present && comments_bytes.is_some();
         let synth_extended = !extended_already_present && extended_bytes.is_some();
+        let synth_styles = !styles_already_present && styles_bytes.is_some();
+        let synth_numbering = !numbering_already_present && numbering_bytes.is_some();
 
-        /* Issue #60 — resolve every dirty paragraph's hyperlinks to an
-        `r:id`, reserving the id range `synth_comments`/`synth_extended`
-        are about to consume from the SAME rels part so neither minting
-        pass can collide with the other. */
         let rels_entry = archive
             .other_entries
             .iter()
-            .find(|(n, _)| n == names.main_rels.as_str());
-        let rels_already_present = rels_entry.is_some();
-        let existing_rels_str: Option<&str> =
-            rels_entry.and_then(|(_, b)| std::str::from_utf8(b).ok());
-        let existing_rels = existing_rels_str
-            .and_then(|xml| crate::opc::relationships::parse_relationships(xml.as_bytes()).ok())
+            .find(|(n, _)| n == names.main_rels.as_str())
+            .map(|(_, b)| b.as_slice());
+        let existing_rels = rels_entry
+            .and_then(|xml| crate::opc::relationships::parse_relationships(xml).ok())
             .unwrap_or_default();
-        let mut hyperlink_next = existing_rels_str.map(next_rel_id).unwrap_or(1);
-        /* Issue #135 — new media ids sit above every rels part's `rIdN`. */
-        if !media_plan.is_empty() {
-            hyperlink_next = hyperlink_next.max(media_plan.next_free_rid);
-        }
-        if synth_comments {
-            hyperlink_next += 1;
-        }
-        if synth_extended {
-            hyperlink_next += 1;
-        }
-        if synth_settings {
-            hyperlink_next += 1;
-        }
-        if synth_footnotes {
-            hyperlink_next += 1;
-        }
-        if synth_endnotes {
-            hyperlink_next += 1;
-        }
+        /* Every id this save mints for the main part's rels comes from one
+        counter, above the source's ids and the new pictures' (issue #135):
+        the parts below, then the links. */
+        let mut rel_ids = RelIds::new(
+            existing_rels
+                .items
+                .iter()
+                .map(|r| r.id.clone())
+                .chain(media_plan.new_media.iter().map(|m| m.rel_id.clone())),
+        );
+        /* Issue #636 — the parts this save creates that the main part
+        reaches by relationship TYPE (nothing in the content names their
+        id): each needs its row in the main part's rels and its content
+        type, or a consumer that follows relationships never finds it — a
+        new list's `numbering.xml` and an edited `styles.xml` were written
+        with neither, reachable only through our own reader's fixed-name
+        fallback. */
+        let implicit_parts: Vec<(String, &str, &str, &str)> = [
+            (
+                synth_comments,
+                names.comments.as_str(),
+                COMMENTS_REL_TYPE,
+                COMMENTS_CONTENT_TYPE,
+            ),
+            (
+                synth_extended,
+                names.comments_extended.as_str(),
+                COMMENTS_EXT_REL_TYPE,
+                COMMENTS_EXT_CONTENT_TYPE,
+            ),
+            /* Issue #74 (design review M2) / #354. */
+            (
+                synth_settings,
+                names.settings.as_str(),
+                SETTINGS_REL_TYPE,
+                SETTINGS_CONTENT_TYPE,
+            ),
+            /* Issue #80. */
+            (
+                synth_footnotes,
+                names.footnotes.as_str(),
+                FOOTNOTES_REL_TYPE,
+                FOOTNOTES_CONTENT_TYPE,
+            ),
+            (
+                synth_endnotes,
+                names.endnotes.as_str(),
+                ENDNOTES_REL_TYPE,
+                ENDNOTES_CONTENT_TYPE,
+            ),
+            (
+                synth_styles,
+                names.styles.as_str(),
+                STYLES_REL_TYPE,
+                STYLES_CONTENT_TYPE,
+            ),
+            (
+                synth_numbering,
+                names.numbering.as_str(),
+                NUMBERING_REL_TYPE,
+                NUMBERING_CONTENT_TYPE,
+            ),
+        ]
+        .into_iter()
+        .filter(|(new, ..)| *new)
+        .map(|(_, part, rel_type, content_type)| (rel_ids.mint(), part, rel_type, content_type))
+        .collect();
+
+        /* Issue #60 — resolve every dirty paragraph's hyperlinks to an
+        `r:id`. */
         let (hyperlink_rid_by_target, new_hyperlink_rel_entries) =
-            hyperlink_rel_map(doc, &existing_rels, hyperlink_next);
-        let needs_hyperlink_rels_splice = !new_hyperlink_rel_entries.is_empty();
+            hyperlink_rel_map(doc, &existing_rels, &mut rel_ids);
 
         /* Phase 3 (#39) — regenerate every DIRTY header/footer part.
         A dirty rid with an existing rels entry replaces that part's
@@ -5002,7 +5077,8 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
             let mut plan = |rid: &String,
                             blocks: &Vec<Block>,
                             header: bool,
-                            planned: &mut Vec<String>| {
+                            planned: &mut Vec<String>|
+             -> Result<(), DocxError> {
                 /* Resolve the part's archive name first — its rels
                 file name derives from it. */
                 let (part_name, exists) = match existing_rels.items.iter().find(|r| &r.id == rid) {
@@ -5053,18 +5129,10 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
                         .iter()
                         .find(|(n, _)| n == &rels_name)
                         .map(|(_, b)| b.as_slice());
-                    let existing_str = existing_bytes
-                        .and_then(|b| std::str::from_utf8(b).ok())
-                        .map(str::to_string);
                     let parsed = existing_bytes
                         .and_then(|b| crate::opc::relationships::parse_relationships(b).ok())
                         .unwrap_or_default();
-                    let mut rels_xml = existing_str.unwrap_or_else(|| {
-                            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-                             <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n\
-                             </Relationships>"
-                                .to_string()
-                        });
+                    let mut rows: Vec<NewRel<'_>> = Vec::new();
                     let mut minted = 0u32;
                     for h in &links {
                         /* Issue #242 — a still-valid source `r:id` stays. */
@@ -5074,30 +5142,22 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
                             continue;
                         }
                         let target = &h.target;
-                        if let Some(existing) = parsed.items.iter().find(|r| &r.target == target) {
+                        if let Some(existing) = link_row(&parsed, target) {
                             link_map.insert(target.clone(), existing.id.clone());
                             continue;
                         }
                         minted += 1;
                         let mut id = format!("ngeL{minted}");
-                        while parsed.items.iter().any(|r| r.id == id)
-                            || link_map.values().any(|v| v == &id)
-                        {
+                        while parsed.items.iter().any(|r| r.id == id) {
                             minted += 1;
                             id = format!("ngeL{minted}");
                         }
-                        rels_xml = inject_doc_rel(
-                            &rels_xml,
-                            &id,
-                            HYPERLINK_REL_TYPE,
-                            target,
-                            Some("External"),
-                        )
-                        .into_owned();
+                        rows.push(new_link(id.clone(), target.clone()));
                         link_map.insert(target.clone(), id);
                     }
-                    let rels_bytes = rels_xml.into_bytes();
-                    if archive.other_entries.iter().any(|(n, _)| n == &rels_name) {
+                    let base = existing_bytes.unwrap_or(EMPTY_RELS_XML.as_bytes());
+                    let rels_bytes = add_relationships(&rels_name, base, &rows)?.into_owned();
+                    if existing_bytes.is_some() {
                         hf_rels_replacements.insert(rels_name, rels_bytes);
                     } else {
                         hf_rels_new.push((rels_name, rels_bytes));
@@ -5114,28 +5174,27 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
                     };
                     hf_new_parts.push((rid.clone(), part_name, bytes, rel_type, content_type));
                 }
+                Ok(())
             };
             for rid in &doc.hf_dirty.headers {
                 if referenced.contains(&rid.as_str())
                     && let Some(blocks) = doc.headers.get(rid)
                 {
-                    plan(rid, blocks, true, &mut planned);
+                    plan(rid, blocks, true, &mut planned)?;
                 }
             }
             for rid in &doc.hf_dirty.footers {
                 if referenced.contains(&rid.as_str())
                     && let Some(blocks) = doc.footers.get(rid)
                 {
-                    plan(rid, blocks, false, &mut planned);
+                    plan(rid, blocks, false, &mut planned)?;
                 }
             }
         }
-        let synth_hf = !hf_new_parts.is_empty();
-
         /* Issue #135 — one image `<Relationship>` row per (new picture,
         referencing part), keyed by the part's rels entry name, plus one
         `<Default Extension>` per extension the package does not type. */
-        let mut media_rels_rows: BTreeMap<String, Vec<(&str, &str)>> = BTreeMap::new();
+        let mut media_rels_rows: BTreeMap<String, Vec<NewRel<'_>>> = BTreeMap::new();
         for m in &media_plan.new_media {
             for part in &m.parts {
                 use crate::media_plan::StoryPart;
@@ -5159,23 +5218,17 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
                     StoryPart::Endnotes => Some(hf_part_rels_name(names.endnotes.as_str())),
                 };
                 if let Some(rels_name) = rels_name {
-                    media_rels_rows
-                        .entry(rels_name)
-                        .or_default()
-                        .push((m.rel_id.as_str(), m.target.as_str()));
+                    media_rels_rows.entry(rels_name).or_default().push(NewRel {
+                        id: m.rel_id.as_str().into(),
+                        rel_type: fam(crate::media_plan::IMAGE_REL_TYPE),
+                        target: m.target.as_str().into(),
+                        external: false,
+                        named: true,
+                    });
                 }
             }
         }
-        let mut media_ct_defaults: Vec<(&str, &str)> = Vec::new();
-        for m in &media_plan.new_media {
-            if !media_ct_defaults.iter().any(|(e, _)| *e == m.extension) {
-                media_ct_defaults.push((m.extension, m.default_content_type));
-            }
-        }
-        let body_media_rows = media_rels_rows
-            .get(names.main_rels.as_str())
-            .cloned()
-            .unwrap_or_default();
+
         let mut media_rels_written: Vec<String> = Vec::new();
 
         /* Issue #295 — build the body now (it is still written last) and
@@ -5221,6 +5274,70 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
             revision_ids::finalize(&mut parts, &reserved);
         }
 
+        /* Issue #636 — the main part's new relationships and the package's
+        new content types, each spliced once through the ONE row helper
+        (`opc::rows`), whatever the source calls the root. */
+        let rel_target = |part: &str| -> String {
+            match part.strip_prefix(main_dir_prefix.as_str()) {
+                Some(below) => below.to_string(),
+                None => format!("/{part}"),
+            }
+        };
+        let mut main_rows: Vec<NewRel<'_>> = media_rels_rows
+            .remove(names.main_rels.as_str())
+            .unwrap_or_default();
+        main_rows.extend(implicit_parts.iter().map(|(id, part, rel_type, _)| NewRel {
+            id: id.as_str().into(),
+            rel_type: fam(rel_type),
+            target: rel_target(part).into(),
+            external: false,
+            named: false,
+        }));
+        main_rows.extend(
+            new_hyperlink_rel_entries
+                .into_iter()
+                .map(|(id, target)| new_link(id, target)),
+        );
+        /* Phase 3 (#39) — a fresh header / footer part carries the ENGINE's
+        rid verbatim (`ngeHfN` — collision-proof against Word's `rIdN`
+        sequence by prefix). */
+        main_rows.extend(
+            hf_new_parts
+                .iter()
+                .map(|(rid, part_name, _, rel_type, _)| NewRel {
+                    id: rid.as_str().into(),
+                    rel_type: fam(rel_type),
+                    target: rel_target(part_name).into(),
+                    external: false,
+                    named: true,
+                }),
+        );
+        let main_rels = add_relationships(
+            &names.main_rels,
+            rels_entry.unwrap_or(EMPTY_RELS_XML.as_bytes()),
+            &main_rows,
+        )?;
+        let mut type_rows: Vec<NewType<'_>> = Vec::new();
+        /* Issue #135 — one `<Default>` per new picture's extension. */
+        for m in &media_plan.new_media {
+            type_rows.push(NewType::Default {
+                extension: m.extension,
+                content_type: m.default_content_type,
+            });
+        }
+        let new_parts = implicit_parts
+            .iter()
+            .map(|&(_, part, _, content_type)| (part, content_type))
+            .chain(
+                hf_new_parts
+                    .iter()
+                    .map(|(_, part, _, _, content_type)| (part.as_str(), *content_type)),
+            );
+        type_rows.extend(new_parts.map(|(part, content_type)| NewType::Override {
+            part: part.into(),
+            content_type,
+        }));
+
         /* Write sibling entries verbatim, in original order — except
         for parts we have a regenerated copy for (replace in-place).
         `[Content_Types].xml` and `word/_rels/document.xml.rels` may
@@ -5261,9 +5378,7 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
             } else if let Some(new_bytes) = hf_replacements.get(name.as_str()) {
                 /* Phase 3 (#39) — an edited imported header/footer part. */
                 zip.write_all(new_bytes)?;
-            } else if name != names.main_rels.as_str()
-                && let Some(rows) = media_rels_rows.get(name.as_str())
-            {
+            } else if let Some(rows) = media_rels_rows.get(name.as_str()) {
                 /* Issue #135 — a header / footer / note part's rels gains
                 the rows of the new pictures it references (on top of a
                 hyperlink splice when the part was regenerated). */
@@ -5271,7 +5386,7 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
                     .get(name.as_str())
                     .map(Vec::as_slice)
                     .unwrap_or(bytes.as_slice());
-                zip.write_all(splice_image_rels(std::str::from_utf8(base)?, rows).as_bytes())?;
+                zip.write_all(&add_relationships(name, base, rows)?)?;
                 media_rels_written.push(name.clone());
             } else if let Some(new_bytes) = hf_rels_replacements.get(name.as_str()) {
                 /* Issue #72 — a regenerated part's rels file (additive
@@ -5282,220 +5397,37 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
             {
                 /* Issue #74 — patched-in-place settings.xml. */
                 zip.write_all(new_bytes)?;
-            } else if name == "[Content_Types].xml"
-                && (synth_comments
-                    || synth_extended
-                    || synth_hf
-                    || synth_settings
-                    || synth_footnotes
-                    || synth_endnotes
-                    || !media_ct_defaults.is_empty())
-            {
-                let raw = std::str::from_utf8(bytes)?;
-                let mut patched: Cow<'_, str> = Cow::Borrowed(raw);
-                /* Issue #135 — `<Default>` rows for new media extensions. */
-                for (ext, content_type) in &media_ct_defaults {
-                    if let Some(s) =
-                        crate::media_plan::inject_content_type_default(&patched, ext, content_type)
-                    {
-                        patched = Cow::Owned(s);
-                    }
-                }
-                if synth_comments {
-                    patched = match inject_content_type_override(
-                        &patched,
-                        format!("/{}", names.comments.as_str()).as_str(),
-                        COMMENTS_CONTENT_TYPE,
-                    ) {
-                        Cow::Borrowed(_) => patched,
-                        Cow::Owned(s) => Cow::Owned(s),
-                    };
-                }
-                if synth_extended {
-                    patched = match inject_content_type_override(
-                        &patched,
-                        format!("/{}", names.comments_extended.as_str()).as_str(),
-                        COMMENTS_EXT_CONTENT_TYPE,
-                    ) {
-                        Cow::Borrowed(_) => patched,
-                        Cow::Owned(s) => Cow::Owned(s),
-                    };
-                }
-                if synth_settings {
-                    patched = match inject_content_type_override(
-                        &patched,
-                        format!("/{}", names.settings.as_str()).as_str(),
-                        SETTINGS_CONTENT_TYPE,
-                    ) {
-                        Cow::Borrowed(_) => patched,
-                        Cow::Owned(v) => Cow::Owned(v),
-                    };
-                }
-                /* Phase 3 (#39) — one Override per fresh header/footer
-                part (part names carry the leading slash per OPC). */
-                for (_, part_name, _, _, content_type) in &hf_new_parts {
-                    let with_slash = format!("/{part_name}");
-                    patched =
-                        match inject_content_type_override(&patched, &with_slash, content_type) {
-                            Cow::Borrowed(_) => patched,
-                            Cow::Owned(s) => Cow::Owned(s),
-                        };
-                }
-                /* Issue #80 — fresh note parts. */
-                for (on, part_name, content_type) in [
-                    (
-                        synth_footnotes,
-                        format!("/{}", names.footnotes.as_str()).as_str(),
-                        FOOTNOTES_CONTENT_TYPE,
-                    ),
-                    (
-                        synth_endnotes,
-                        format!("/{}", names.endnotes.as_str()).as_str(),
-                        ENDNOTES_CONTENT_TYPE,
-                    ),
-                ] {
-                    if !on {
-                        continue;
-                    }
-                    patched = match inject_content_type_override(&patched, part_name, content_type)
-                    {
-                        Cow::Borrowed(_) => patched,
-                        Cow::Owned(s) => Cow::Owned(s),
-                    };
-                }
-                zip.write_all(patched.as_bytes())?;
-            } else if name == names.main_rels.as_str()
-                && (synth_comments
-                    || synth_extended
-                    || needs_hyperlink_rels_splice
-                    || synth_hf
-                    || synth_settings
-                    || synth_footnotes
-                    || synth_endnotes
-                    || !body_media_rows.is_empty())
-            {
-                let raw = std::str::from_utf8(bytes)?;
-                /* Issue #135 — body picture rows first, so the sequential
-                synth ids below start above them. */
-                let mut patched: Cow<'_, str> = if body_media_rows.is_empty() {
-                    Cow::Borrowed(raw)
-                } else {
-                    Cow::Owned(splice_image_rels(raw, &body_media_rows))
-                };
-                let mut next = next_rel_id(&patched);
-                if synth_comments {
-                    let rid = format!("rId{next}");
-                    let new = inject_doc_rel(
-                        &patched,
-                        &rid,
-                        COMMENTS_REL_TYPE,
-                        COMMENTS_REL_TARGET,
-                        None,
-                    );
-                    if let Cow::Owned(s) = new {
-                        patched = Cow::Owned(s);
-                        next += 1;
-                    }
-                }
-                if synth_extended {
-                    let rid = format!("rId{next}");
-                    let new = inject_doc_rel(
-                        &patched,
-                        &rid,
-                        COMMENTS_EXT_REL_TYPE,
-                        COMMENTS_EXT_REL_TARGET,
-                        None,
-                    );
-                    if let Cow::Owned(s) = new {
-                        patched = Cow::Owned(s);
-                        next += 1;
-                    }
-                }
-                if synth_settings {
-                    /* Issue #74 (design review M2) — a synthesized
-                    settings.xml is unreachable without its
-                    document-level Relationship row. */
-                    let rid = format!("rId{next}");
-                    let new =
-                        inject_doc_rel(&patched, &rid, SETTINGS_REL_TYPE, "settings.xml", None);
-                    if let Cow::Owned(s) = new {
-                        patched = Cow::Owned(s);
-                        next += 1;
-                    }
-                }
-                /* Issue #80 — one Relationship per fresh note part. */
-                for (on, rel_type, target) in [
-                    (synth_footnotes, FOOTNOTES_REL_TYPE, "footnotes.xml"),
-                    (synth_endnotes, ENDNOTES_REL_TYPE, "endnotes.xml"),
-                ] {
-                    if !on {
-                        continue;
-                    }
-                    let rid = format!("rId{next}");
-                    let new = inject_doc_rel(&patched, &rid, rel_type, target, None);
-                    if let Cow::Owned(s) = new {
-                        patched = Cow::Owned(s);
-                        next += 1;
-                    }
-                }
-                /* Issue #60 — splice one `<Relationship TargetMode="External">`
-                row per freshly-minted hyperlink target. `hyperlink_rel_map`
-                already excluded targets that matched an existing rels entry,
-                so every pair here is genuinely new. */
-                for (rid, target) in &new_hyperlink_rel_entries {
-                    let new =
-                        inject_doc_rel(&patched, rid, HYPERLINK_REL_TYPE, target, Some("External"));
-                    if let Cow::Owned(s) = new {
-                        patched = Cow::Owned(s);
-                    }
-                }
-                /* Phase 3 (#39) — one Relationship per fresh header/footer
-                part, carrying the ENGINE's rid verbatim (`ngeHfN` —
-                collision-proof against Word's `rIdN` sequence by
-                prefix). Targets are `word/`-relative. */
-                for (rid, part_name, _, rel_type, _) in &hf_new_parts {
-                    let target = part_name
-                        .strip_prefix(main_dir_prefix.as_str())
-                        .unwrap_or(part_name);
-                    let new = inject_doc_rel(&patched, rid, rel_type, target, None);
-                    if let Cow::Owned(s) = new {
-                        patched = Cow::Owned(s);
-                    }
-                }
-                zip.write_all(patched.as_bytes())?;
+            } else if name == CONTENT_TYPES_PART {
+                zip.write_all(&add_content_types(bytes, &type_rows)?)?;
+            } else if name == names.main_rels.as_str() {
+                zip.write_all(&main_rels)?;
             } else {
                 zip.write_all(bytes)?;
             }
         }
-        /* Sprint 13 (#12) — append numbering.xml if synthesized fresh
-        on a document that never had one. Per Sprint 13 v1, no
-        Content_Types Override / rels synth; Word tolerates this. */
-        /* Issue #21 — styles.xml is effectively always present in real
-        documents; when a ModifyStyle ran on a synthesized doc that
-        never had one, append it (same Sprint-13-v1 no-OPC-synth
-        stance as numbering: Word tolerates the missing Override). */
-        if !styles_already_present && let Some(new_bytes) = styles_bytes.as_deref() {
+        /* The parts this save creates (their content types and
+        relationship rows were spliced above, issue #636): styles.xml
+        (issue #21, a ModifyStyle on a document that never had one) and
+        numbering.xml (Sprint 13 #12, its first list). */
+        if synth_styles && let Some(new_bytes) = styles_bytes.as_deref() {
             zip.start_file(names.styles.as_str(), opts)?;
             zip.write_all(new_bytes)?;
         }
-        if !numbering_already_present && let Some(new_bytes) = numbering_bytes.as_deref() {
+        if synth_numbering && let Some(new_bytes) = numbering_bytes.as_deref() {
             zip.start_file(names.numbering.as_str(), opts)?;
             zip.write_all(new_bytes)?;
         }
-        /* L1.2 (#18) — append comments.xml when synthesized fresh.
-        Content_Types + rels were patched in the write loop above. */
+        /* L1.2 (#18) — append comments.xml when synthesized fresh. */
         if synth_comments && let Some(new_bytes) = comments_bytes.as_deref() {
             zip.start_file(names.comments.as_str(), opts)?;
             zip.write_all(new_bytes)?;
         }
-        /* Append `commentsExtended.xml` when synthesized fresh.
-        Content_Types + rels were patched in the write loop above. */
-        if !extended_already_present && let Some(new_bytes) = extended_bytes.as_deref() {
+        /* Append `commentsExtended.xml` when synthesized fresh. */
+        if synth_extended && let Some(new_bytes) = extended_bytes.as_deref() {
             zip.start_file(names.comments_extended.as_str(), opts)?;
             zip.write_all(new_bytes)?;
         }
-        /* Issue #80 — append fresh note parts. Content_Types + rels were
-        patched in the write loop above. */
+        /* Issue #80 — append fresh note parts. */
         if synth_footnotes && let Some(new_bytes) = footnotes_bytes.as_deref() {
             zip.start_file(names.footnotes.as_str(), opts)?;
             zip.write_all(new_bytes)?;
@@ -5504,63 +5436,16 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
             zip.start_file(names.endnotes.as_str(), opts)?;
             zip.write_all(new_bytes)?;
         }
-        /* Issue #60 — a document with zero prior relationships (no
-        `word/_rels/document.xml.rels` archive entry at all) but a fresh
-        dirty hyperlink needs the part created from scratch; the entries
-        loop above only patches an EXISTING part. Same no-OPC-synth
-        stance as numbering/styles above: no `[Content_Types].xml`
-        Override is needed for a `.rels` part itself (it rides the
-        `Default Extension="rels"` catch-all every archive already
-        carries). */
-        if !rels_already_present
-            && (needs_hyperlink_rels_splice
-                || synth_hf
-                || synth_settings
-                || !body_media_rows.is_empty())
-        {
-            let mut fresh = String::with_capacity(256);
-            fresh.push_str(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-                 <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n",
-            );
-            /* Issue #135 — new body pictures. */
-            for (rid, target) in &body_media_rows {
-                fresh.push_str(&format!(
-                    "<Relationship Id=\"{rid}\" Type=\"{}\" Target=\"{target}\"/>\n",
-                    fam(crate::media_plan::IMAGE_REL_TYPE)
-                ));
-            }
-            for (rid, target) in &new_hyperlink_rel_entries {
-                fresh.push_str(&format!(
-                    "<Relationship Id=\"{rid}\" Type=\"{}\" Target=\"{target}\" TargetMode=\"External\"/>\n",
-                    fam(HYPERLINK_REL_TYPE)
-                ));
-            }
-            /* Phase 3 (#39) — fresh header/footer rels on a document
-            that never had a rels part. */
-            for (rid, part_name, _, rel_type, _) in &hf_new_parts {
-                let target = part_name
-                    .strip_prefix(main_dir_prefix.as_str())
-                    .unwrap_or(part_name);
-                fresh.push_str(&format!(
-                    "<Relationship Id=\"{rid}\" Type=\"{}\" Target=\"{target}\"/>\n",
-                    fam(rel_type)
-                ));
-            }
-            if synth_settings {
-                fresh.push_str(&format!(
-                    "<Relationship Id=\"ngeSettings1\" Type=\"{}\" Target=\"settings.xml\"/>\n",
-                    fam(SETTINGS_REL_TYPE)
-                ));
-            }
-            fresh.push_str("</Relationships>");
+        /* Issue #60 — a document with no rels part at all gets one with its
+        first relationship (`.rels` rides the `Default Extension="rels"`
+        every package carries). */
+        if rels_entry.is_none() && !main_rows.is_empty() {
             zip.start_file(names.main_rels.as_str(), opts)?;
-            zip.write_all(fresh.as_bytes())?;
+            zip.write_all(&main_rels)?;
         }
 
         /* Phase 3 (#39) — append every freshly-minted header/footer
-        part. Content_Types + rels rows were spliced in the loop above
-        (or the fresh-rels branch). */
+        part. */
         for (_, part_name, bytes, _, _) in &hf_new_parts {
             zip.start_file(part_name, opts)?;
             zip.write_all(bytes)?;
@@ -5571,7 +5456,7 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
             zip.start_file(name, opts)?;
             match media_rels_rows.get(name.as_str()) {
                 Some(rows) => {
-                    zip.write_all(splice_image_rels(std::str::from_utf8(bytes)?, rows).as_bytes())?;
+                    zip.write_all(&add_relationships(name, bytes, rows)?)?;
                     media_rels_written.push(name.clone());
                 }
                 None => zip.write_all(bytes)?,
@@ -5580,11 +5465,11 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
         /* Issue #135 — a part referencing a new picture that had no rels
         file at all gets a fresh one. */
         for (name, rows) in &media_rels_rows {
-            if name == names.main_rels.as_str() || media_rels_written.contains(name) {
+            if media_rels_written.contains(name) {
                 continue;
             }
             zip.start_file(name, opts)?;
-            zip.write_all(splice_image_rels(EMPTY_RELS_XML, rows).as_bytes())?;
+            zip.write_all(&add_relationships(name, EMPTY_RELS_XML.as_bytes(), rows)?)?;
         }
         /* Issue #135 — the new media parts themselves. */
         for m in &media_plan.new_media {
@@ -5912,8 +5797,6 @@ const COMMENTS_EXT_REL_TYPE: &str =
 /// Issue #60 — rel-type IRI for an external `<w:hyperlink r:id>` target.
 const HYPERLINK_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-const COMMENTS_REL_TARGET: &str = "comments.xml";
-const COMMENTS_EXT_REL_TARGET: &str = "commentsExtended.xml";
 
 /* Phase 3 (#39) — OPC plumbing for header/footer parts. */
 const HEADER_CONTENT_TYPE: &str =
@@ -6176,107 +6059,26 @@ fn next_hf_part_name(
     }
 }
 
-/// L1.2 (#18) — additive-or-noop splice of a `<Override>` row into an
-/// existing `[Content_Types].xml`. Returns `Cow::Borrowed` when the
-/// part name is already present, preserving the source bytes
-/// byte-identical (no whitespace / attribute-order drift).
-fn inject_content_type_override<'a>(
-    xml: &'a str,
-    part_name: &str,
-    content_type: &str,
-) -> Cow<'a, str> {
-    let needle = format!("PartName=\"{part_name}\"");
-    if xml.contains(&needle) {
-        return Cow::Borrowed(xml);
+/// Issue #60 — the `<Relationship TargetMode="External">` row of a new link.
+fn new_link(id: String, target: String) -> NewRel<'static> {
+    NewRel {
+        id: id.into(),
+        rel_type: fam(HYPERLINK_REL_TYPE).into_owned().into(),
+        target: target.into(),
+        external: true,
+        named: true,
     }
-    let Some(close_idx) = xml.find("</Types>") else {
-        /* Malformed — leave it alone rather than corrupt further. */
-        return Cow::Borrowed(xml);
-    };
-    let mut out = String::with_capacity(xml.len() + 192);
-    out.push_str(&xml[..close_idx]);
-    out.push_str(&format!(
-        "<Override PartName=\"{part_name}\" ContentType=\"{content_type}\"/>\n"
-    ));
-    out.push_str(&xml[close_idx..]);
-    Cow::Owned(out)
 }
 
-/// Issue #135 — an empty relationships part, the base a fresh part-local
-/// rels file grows from.
-const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-     <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n\
-     </Relationships>";
-
-/// Issue #135 — splice one image `<Relationship>` per `(id, target)` row
-/// into `rels_xml` (additive: existing rows stay byte-identical; a row
-/// whose target is already declared is skipped).
-fn splice_image_rels(rels_xml: &str, rows: &[(&str, &str)]) -> String {
-    let mut patched: Cow<'_, str> = Cow::Borrowed(rels_xml);
-    for (rid, target) in rows {
-        if let Cow::Owned(s) = inject_doc_rel(
-            &patched,
-            rid,
-            crate::media_plan::IMAGE_REL_TYPE,
-            target,
-            None,
-        ) {
-            patched = Cow::Owned(s);
-        }
-    }
-    patched.into_owned()
-}
-
-/// L1.2 (#18) — pick a fresh `rId` that does not collide with any
-/// existing `Id="rIdN"` value in `rels_xml`. Returns the next sequence
-/// number (so `rId{n}` is unused).
-fn next_rel_id(rels_xml: &str) -> u32 {
-    let mut max = 0u32;
-    let mut rest = rels_xml;
-    while let Some(idx) = rest.find("Id=\"rId") {
-        rest = &rest[idx + 7..];
-        let end = rest.find('"').unwrap_or(rest.len());
-        if let Ok(n) = rest[..end].parse::<u32>() {
-            max = max.max(n);
-        }
-        rest = &rest[end..];
-    }
-    max + 1
-}
-
-/// L1.2 (#18) — additive-or-noop splice of a `<Relationship>` row into
-/// `word/_rels/document.xml.rels`. Skips when any existing row already
-/// points at `target` (regardless of its rId). Returns the rId actually
-/// used (caller-allocated when injected, the existing one otherwise).
-/// `target_mode`: `Some("External")` for issue #60's hyperlink rows
-/// (an absolute URL target, not an internal part); `None` for internal
-/// targets (comments, commentsExtended) that omit the attribute entirely.
-fn inject_doc_rel<'a>(
-    rels_xml: &'a str,
-    rel_id: &str,
-    rel_type: &str,
+/// The hyperlink row of `rels` that already points at `target`, if any (a
+/// row of another type — a picture that shares the path — is no link).
+fn link_row<'r>(
+    rels: &'r crate::opc::relationships::Relationships,
     target: &str,
-    target_mode: Option<&str>,
-) -> Cow<'a, str> {
-    let target_needle = format!("Target=\"{target}\"");
-    if rels_xml.contains(&target_needle) {
-        return Cow::Borrowed(rels_xml);
-    }
-    let rel_type = fam(rel_type);
-    let Some(close_idx) = rels_xml.find("</Relationships>") else {
-        return Cow::Borrowed(rels_xml);
-    };
-    let mut out = String::with_capacity(rels_xml.len() + 256);
-    out.push_str(&rels_xml[..close_idx]);
-    out.push_str(&format!(
-        "<Relationship Id=\"{rel_id}\" Type=\"{rel_type}\" Target=\"{target}\""
-    ));
-    if let Some(mode) = target_mode {
-        out.push_str(&format!(" TargetMode=\"{mode}\""));
-    }
-    out.push_str("/>\n");
-    out.push_str(&rels_xml[close_idx..]);
-    Cow::Owned(out)
+) -> Option<&'r crate::opc::relationships::Relationship> {
+    rels.items
+        .iter()
+        .find(|r| r.target == target && r.rel_type.ends_with("/hyperlink"))
 }
 
 /// Issue #242 — the lookup key under which [`hyperlink_rel_map`] records a
@@ -6461,17 +6263,15 @@ fn note_verified_source_rid(
 /// link whose source `r:id` is still valid keeps it (issue #242 — before
 /// that, links sharing one URL all collapsed onto the first matching
 /// row). Otherwise reuse an existing rels entry whose `Target` already
-/// matches (mirrors `inject_doc_rel`'s own dedup-by-target), else mint the
-/// next unused sequential id starting from `next` (the caller has already
-/// reserved whatever ids `synth_comments`/`synth_extended` are about to
-/// consume from the same rels part, so minting here can never collide
-/// with theirs). Returns the full lookup map (fed to `build_document_xml`
+/// matches, else mint a fresh one from `rel_ids`, the one counter of the
+/// main part's rels, so it can never collide with the parts this save
+/// creates. Returns the full lookup map (fed to `build_document_xml`
 /// for emission) plus the subset of `(rid, target)` pairs that are
 /// genuinely NEW and must be spliced into the rels part.
 fn hyperlink_rel_map(
     doc: &DocumentTree,
     existing: &crate::opc::relationships::Relationships,
-    mut next: u32,
+    rel_ids: &mut RelIds,
 ) -> (HashMap<String, String>, Vec<(String, String)>) {
     let mut map: HashMap<String, String> = HashMap::new();
     let mut new_entries: Vec<(String, String)> = Vec::new();
@@ -6480,16 +6280,10 @@ fn hyperlink_rel_map(
             continue;
         }
         let target = h.target.clone();
-        if let Some(rid) = existing
-            .items
-            .iter()
-            .find(|r| r.target == target)
-            .map(|r| r.id.clone())
-        {
-            map.insert(target, rid);
+        if let Some(row) = link_row(existing, &target) {
+            map.insert(target, row.id.clone());
         } else {
-            let rid = format!("rId{next}");
-            next += 1;
+            let rid = rel_ids.mint();
             new_entries.push((rid.clone(), target.clone()));
             map.insert(target, rid);
         }
@@ -7198,7 +6992,10 @@ mod tests {
                 .find_map(|b| b.as_table())
                 .unwrap();
             assert!(!t.props.bidi_visual, "{off} reads as off");
-            assert!(!xml.contains("bidiVisual"), "off ⇔ absent: {xml}");
+            /* Issue #786 — an explicit OFF is a statement (it overrides a
+            table style's ON), never dropped. */
+            assert!(xml.contains(off), "{off} kept: {xml}");
+            assert_eq!(xml.matches("<w:bidiVisual").count(), 1, "{xml}");
         }
     }
 
@@ -8908,6 +8705,7 @@ mod tests {
                 before_twips: 120,
                 after_twips: 240,
             },
+            spacing_zero: Default::default(),
             line_height: Some(LineHeight::Auto { twips: 360 }),
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
@@ -10237,45 +10035,6 @@ mod tests {
         );
     }
 
-    /// L1.2 (#18) — `inject_content_type_override` and `inject_doc_rel`
-    /// must be no-ops when the target row is already present, even if
-    /// the rId or attribute order differs. Guards against duplicate
-    /// emission on docs that hand-roll their own rels.
-    #[test]
-    fn opc_inject_helpers_are_idempotent_when_target_present() {
-        let ct = "<?xml version=\"1.0\"?>\n\
-            <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
-            <Override PartName=\"/word/comments.xml\" ContentType=\"foo\"/>\
-            </Types>";
-        let after = inject_content_type_override(ct, "/word/comments.xml", COMMENTS_CONTENT_TYPE);
-        assert!(matches!(after, Cow::Borrowed(_)), "no-op when present");
-
-        let rels = "<?xml version=\"1.0\"?>\n\
-            <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-            <Relationship Id=\"rId99\" Type=\"foo\" Target=\"comments.xml\"/>\
-            </Relationships>";
-        let after = inject_doc_rel(rels, "rId500", COMMENTS_REL_TYPE, COMMENTS_REL_TARGET, None);
-        assert!(
-            matches!(after, Cow::Borrowed(_)),
-            "no-op when target present"
-        );
-    }
-
-    /// L1.2 (#18) — `next_rel_id` must skip over the highest existing
-    /// `rIdN` so the new row never collides.
-    #[test]
-    fn next_rel_id_picks_unused_value() {
-        let rels = "<Relationships>\
-            <Relationship Id=\"rId1\" .../>\
-            <Relationship Id=\"rId7\" .../>\
-            <Relationship Id=\"rId42\" .../>\
-            </Relationships>";
-        assert_eq!(next_rel_id(rels), 43);
-
-        let no_rids = "<Relationships></Relationships>";
-        assert_eq!(next_rel_id(no_rids), 1);
-    }
-
     /// Sprint 13 (#12) — repeated `Bullet ↔ Number ↔ Bullet`
     /// toggles on the same paragraph must NOT inflate the abstract
     /// definitions: every toggle reuses the stock AbstractNum of its
@@ -10989,12 +10748,16 @@ mod tests {
         let last_end = xml.rfind("w:fldCharType=\"end\"").unwrap();
         assert!(last_end > last_link_close, "TOC end follows the last link");
         crate::opc::archive::check_document_xml_well_formed(&bytes).expect("well-formed");
-        /* Re-read: the same TOC region and entries. */
+        /* Re-read: the same TOC region and entries. Issue #696 — Word's
+        closing paragraph (the `end` alone at its start) is not result:
+        F9 keeps it, so the region still ends there. */
         let again = read_docx(&bytes).expect("re-read");
         let d2 = &again.document;
         let regions = d2.toc_regions();
         assert_eq!(regions.len(), 1);
-        assert_eq!((regions[0].first, regions[0].last), (0, 1));
+        assert_eq!((regions[0].first, regions[0].last), (0, 2));
+        assert_eq!(d2.nth_paragraph(2).unwrap().text, "");
+        assert!(regions[0].tail_kept);
         assert_eq!(d2.nth_paragraph(0).unwrap().text, "Alpha\t3");
         assert_eq!(d2.nth_paragraph(1).unwrap().text, "BetaTwo\t4");
         assert_eq!(
@@ -11004,6 +10767,70 @@ mod tests {
         /* A second regeneration with the same numbers is a no-op. */
         let (_, changed) = d2.regenerate_tocs(&|ord| Some((ord + 3).to_string()));
         assert!(!changed, "a read-back regenerated TOC is already current");
+    }
+
+    /// Issue #696 — Word's TOC after the empty closing paragraph was
+    /// deleted: the `end` opens the first heading's paragraph. A user
+    /// bookmark (`_Ref5`, a REF target) sits inside the old result. F9 +
+    /// save keeps the heading paragraph whole (style, bookmark, text), the
+    /// bold lead text before the TOC, and the user bookmark; the saved
+    /// file reads back as the same live TOC.
+    const WORD_TOC_END_ON_HEADING_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Lead </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:hyperlink w:anchor="_Toc111" w:history="1"><w:r><w:t>Old</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>9</w:t></w:r></w:hyperlink></w:p>
+<w:p><w:pPr><w:pStyle w:val="TOC2"/></w:pPr><w:bookmarkStart w:id="5" w:name="_Ref5"/><w:r><w:t>Stale</w:t></w:r><w:bookmarkEnd w:id="5"/></w:p>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkStart w:id="0" w:name="_Toc111"/><w:r><w:t>Alpha</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>
+<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Beta</w:t></w:r></w:p>
+<w:sectPr/>
+</w:body>
+</w:document>"#;
+
+    #[test]
+    fn regenerated_toc_keeps_the_heading_holding_the_end_and_inner_bookmarks_issue_696() {
+        let parsed = read_docx_from_parts(&[("word/document.xml", WORD_TOC_END_ON_HEADING_XML)]);
+        let doc = &parsed.document;
+        let r = &doc.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 2, true));
+        let (doc, changed) = doc.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(changed);
+        let texts: Vec<String> = (0..doc.blocks.len() as u32)
+            .map(|i| doc.nth_paragraph(i).unwrap().text.clone())
+            .collect();
+        assert_eq!(texts, vec!["Lead Alpha\t1", "Beta\t2", "Alpha", "Beta"]);
+        let bytes = write_docx(&parsed, &doc).expect("write");
+        crate::opc::archive::check_document_xml_well_formed(&bytes).expect("well-formed");
+        let xml = written_document_xml(&bytes);
+        /* The heading paragraph is written whole, as read. */
+        assert!(
+            xml.contains(r#"<w:pStyle w:val="Heading1"/></w:pPr><w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkStart w:id="0" w:name="_Toc111"/><w:r><w:t>Alpha</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>"#),
+            "{xml}"
+        );
+        /* The user bookmark from inside the old result survives, both ends. */
+        assert!(
+            xml.contains(r#"<w:bookmarkStart w:id="5" w:name="_Ref5"/>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<w:bookmarkEnd w:id="5"/>"#), "{xml}");
+        assert!(!xml.contains("Stale"));
+        /* The lead text keeps its bold run before the field's begin. */
+        let lead = xml
+            .find(r#"<w:t xml:space="preserve">Lead </w:t>"#)
+            .expect("lead");
+        let begin = xml.find(r#"w:fldCharType="begin""#).expect("begin");
+        assert!(lead < begin);
+        assert!(xml[..lead].rfind("<w:b/>").is_some());
+        /* Reads back as the same live TOC, already current. */
+        let again = read_docx(&bytes).expect("re-read");
+        let d2 = &again.document;
+        let r = &d2.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 2, true));
+        assert_eq!(
+            d2.nth_paragraph(2).unwrap().style_id.as_deref(),
+            Some("Heading1")
+        );
+        let (_, again_changed) = d2.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(!again_changed, "the saved TOC is current");
     }
 
     #[test]
@@ -12169,3 +11996,13 @@ mod ppr_change_tests;
 #[cfg(test)]
 #[path = "writer_list_style_tests.rs"]
 mod list_style_tests;
+
+/// Issue #636 — the rows a save adds to the content types and the rels.
+#[cfg(test)]
+#[path = "writer_opc_rows_tests.rs"]
+mod opc_rows_tests;
+
+/// Issue #623 — an explicit zero paragraph spacing is read and written.
+#[cfg(test)]
+#[path = "writer_spacing_zero_tests.rs"]
+mod spacing_zero_tests;

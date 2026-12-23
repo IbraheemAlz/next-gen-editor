@@ -151,14 +151,17 @@ export async function settle(page: Page): Promise<void> {
  *  - `{ pointerup }`: releases it
  *  - `{ key }`: a keydown of `key` (a `KeyboardEvent.key`, e.g.
  *    `'ArrowDown'`, `'End'`, `'PageDown'`) on the hidden textarea, with
- *    optional Shift / Ctrl(Cmd on macOS) — the shell's real key handler
- *    (and, issue #678, Alt, the `AltGraph` modifier state and the physical
- *    `code`). With `types`, the `beforeinput` that inserts that text follows
- *    unless a handler cancelled the keydown - the browser's own order
+ *    optional Shift / Ctrl(Cmd on macOS) / Alt, the `AltGraph` modifier
+ *    state (issue #678) and the physical `code` (`'Digit1'` — issue #748's
+ *    Ctrl+Alt+1) — the shell's real key handler. With `types`, the
+ *    `beforeinput` that inserts that text follows unless a handler cancelled
+ *    the keydown - the browser's own order
  *  - `{ wheel }`: a user wheel flick over `.editor-viewport` (issue #486):
  *    the real `wheel` event, then the scroll it would have performed
  *    (`scrollTop += dy`) - a synthetic wheel event has no default action
  *    of its own
+ *  - `{ click }`: a `click()` on the element the CSS selector `click`
+ *    matches (a toolbar button — its real handler), issue #600
  *  - any other string: an `insertText` beforeinput carrying that text */
 export type BurstStep =
     | string
@@ -173,7 +176,8 @@ export type BurstStep =
           altGraph?: boolean;
           types?: string;
       }
-    | { wheel: { dy: number } };
+    | { wheel: { dy: number } }
+    | { click: string };
 
 /** Fire `steps` as ONE synchronous burst on the main thread (see the file
  *  header). Resolves once the burst has been POSTED; read results through
@@ -233,7 +237,11 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
         };
         for (const s of steps) {
             if (typeof s !== 'string') {
-                if ('wheel' in s) {
+                if ('click' in s) {
+                    const el = document.querySelector<HTMLElement>(s.click);
+                    if (!el) throw new Error(`burst click target ${s.click} missing`);
+                    el.click();
+                } else if ('wheel' in s) {
                     const v = document.querySelector<HTMLElement>('.editor-viewport');
                     if (!v) throw new Error('editor viewport missing');
                     v.dispatchEvent(

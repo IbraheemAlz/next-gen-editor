@@ -552,6 +552,8 @@ command_meta! {
     // gates); the class applies only to the unresolved form, the no-op
     // Shift+Tab in body text, which the engine answers before the gates.
     TabKey { .. } => M::EDIT.protection(P::Text) ; (),
+    // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
+    InsertTableAtCaret { .. } => M::EDIT ; (),
 }
 
 impl CommandKind {
@@ -793,7 +795,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 110;
+    const EXPECTED_VARIANT_COUNT: usize = 111;
 
     #[test]
     fn command_meta_is_exhaustive() {
