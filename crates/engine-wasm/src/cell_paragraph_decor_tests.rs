@@ -427,5 +427,7 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
 }
 
 /// Pinned with the fixture (A4, 72 pt margins, the 16 px test face at
-/// scale 1, Word's font-derived line pitch).
-const PINNED_FINGERPRINT: &str = "0x2dffac664ee433f6";
+/// scale 1, Word's font-derived line pitch). Issue #702 — a word that
+/// fits only without its trailing space no longer wraps; was
+/// `0x2dffac664ee433f6`.
+const PINNED_FINGERPRINT: &str = "0x811551f768142d47";

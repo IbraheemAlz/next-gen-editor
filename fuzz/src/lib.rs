@@ -672,6 +672,30 @@ fn restore_and_check(
         if let Err(why) = engine.check_point_fields_for_fuzzing() {
             panic!("snapshot_decode: right after a successful restore: {why}");
         }
+        /* Issue #679 - the drawing measures too (`repair_bounds`). */
+        if let Err(why) = engine.check_image_bounds_for_fuzzing() {
+            panic!("snapshot_decode: right after a successful restore: {why}");
+        }
+        /* Issue #687 (item 3) - and every undo-window entry, not only the
+        current document: an Undo installs one only the restore repaired. */
+        if let Err(why) = engine.check_history_for_fuzzing() {
+            panic!("snapshot_decode: right after a successful restore: {why}");
+        }
+        /* Issue #686 - the restored document copies: the clipboard
+        serializer slices the text by every span / object offset (a span
+        past its text used to trap here, and recovery restored it again). */
+        let _ = engine.apply_sync(bridge::Command::SelectAll);
+        let copied = engine.apply_sync(bridge::Command::GetSelectionAsClipboard {
+            include_docx: Some(true),
+        });
+        assert!(
+            matches!(
+                copied,
+                bridge::Event::ClipboardPayload { .. } | bridge::Event::Error { .. }
+            ),
+            "snapshot_decode: copying the restored document answered {}",
+            format!("{copied:?}").chars().take(160).collect::<String>()
+        );
         for cmd in commands(tail) {
             let name = variant_name(&cmd);
             let _ = engine.apply_sync(cmd);
@@ -707,6 +731,9 @@ fn restore_and_check(
         panic!("snapshot_decode: after Command::Recover: {why}");
     }
     if let Err(why) = recovering.check_point_fields_for_fuzzing() {
+        panic!("snapshot_decode: after Command::Recover: {why}");
+    }
+    if let Err(why) = recovering.check_image_bounds_for_fuzzing() {
         panic!("snapshot_decode: after Command::Recover: {why}");
     }
     outcome
@@ -1571,6 +1598,27 @@ mod tests {
                 .any(|h| name.contains(h));
             assert_eq!(got.is_err(), hostile, "{name}: {got:?}");
         }
+    }
+
+    /// Issues #686 / #687 / #679 — the `repro_686_offsets` seed really
+    /// carries what the restore must repair (so its committed run through
+    /// `run_snapshot_decode` exercises the repair, the copy round and the
+    /// history check, not a clean document).
+    #[test]
+    fn the_offsets_seed_is_hostile() {
+        let doc = snapshot_gen::hostile_offsets_document();
+        assert!(engine::check_text_offsets(&doc).is_err());
+        assert!(engine::first_image_beyond_bound(&doc).is_some());
+        assert!(engine::first_point_field_beyond_bound(&doc).is_some());
+        let (_, seed) = snapshot_gen::snapshot_seeds()
+            .into_iter()
+            .find(|(n, _)| *n == "repro_686_offsets")
+            .expect("seed");
+        let (snapshot, _) = snapshot_gen::parse_seed(&seed).expect("container");
+        let mut e = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
+        e.restore_for_fuzzing(snapshot, None).expect("restores");
+        e.check_invariants_for_fuzzing().expect("repaired");
+        e.check_history_for_fuzzing().expect("every entry repaired");
     }
 
     /// Issue #341 — the v1 seed really is a format-1 envelope naming an FNV
