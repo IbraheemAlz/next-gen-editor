@@ -95,14 +95,30 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> Self {
+        self.try_tracked_apply_style_targets(targets, patch, author, date)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::tracked_apply_style_targets`], `None` when the
+    /// patch changes no character and no mark of the targets. A format
+    /// change that changes nothing records nothing: the record taken
+    /// before the patch is dropped again by the restored-look rule, so the
+    /// paragraph compares equal and nothing is pushed.
+    pub fn try_tracked_apply_style_targets(
+        &self,
+        targets: &[RangeTarget],
+        patch: SpanStyle,
+        author: &str,
+        date: &str,
+    ) -> Option<Self> {
         let live: Vec<&RangeTarget> = targets.iter().filter(|t| t.lo < t.hi || t.mark).collect();
         if live.is_empty() {
-            return self.clone();
+            return None;
         }
         let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
-        crate::mutate_paragraphs_in_top(&mut blocks, &paths, |k, para| {
+        let changed = crate::mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
             let look = Look::new(&cascade, &self.style_run_defaults, para.style_id.as_deref());
             let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
@@ -118,7 +134,7 @@ impl DocumentTree {
                 para.drop_restored_mark_change(&look);
             }
         });
-        self.with_blocks(blocks)
+        changed.then(|| self.with_blocks(blocks))
     }
 }
 
