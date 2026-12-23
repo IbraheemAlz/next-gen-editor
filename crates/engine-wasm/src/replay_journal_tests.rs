@@ -602,3 +602,53 @@ fn a_click_during_a_composition_replays_its_commit_at_the_origin() {
         "the recovered engine equals the live one"
     );
 }
+
+/// Issues #708 / #664 — the Tab key is journalled as sent (`TabKey`): the
+/// engine resolves it against the selection, which the journal replays
+/// faithfully, into a cell step (`NextCell` / `PrevCell`, logical; Tab past
+/// the last cell appends a row), a list level change or a tab character —
+/// none of which reads the layout. The replay equals the live session.
+#[test]
+fn the_tab_key_replays_exactly_without_layout() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("intro\noutro"));
+    s.run(Command::InsertTable {
+        at: top(1),
+        rows: 1,
+        cols: 2,
+    });
+    let cell = BridgeBlockPath {
+        steps: vec![
+            BridgePathStep::Block { idx: 1 },
+            BridgePathStep::Cell { row: 0, col: 0 },
+            BridgePathStep::Block { idx: 0 },
+        ],
+    };
+    let at = cell_point(&s.e, &cell);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(type_text("a"));
+    for (shift, text) in [(false, "b"), (false, "c"), (true, "B")] {
+        let evt = s.run(Command::TabKey { shift });
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        s.run(type_text(text));
+    }
+    let at = point_at(&s.e, &top(0), 5);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(Command::TabKey { shift: false });
+    s.run(type_text("!"));
+    let live = s.text();
+    assert!(live.contains("intro\t!"), "{live:?}");
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    let (applied, refused, layout_dependent, skipped) = counts(&evt);
+    assert_eq!(
+        (refused, layout_dependent, skipped),
+        (0, 0, 0),
+        "a clean replay: {evt:?}"
+    );
+    assert_eq!(applied as usize, s.journal.len());
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
