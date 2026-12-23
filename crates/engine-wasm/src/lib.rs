@@ -2138,6 +2138,32 @@ fn engine_to_bridge_path(p: EngineBlockPath) -> BridgeBlockPath {
 
 /// Wire-shape constructor for the document-empty fallback used by
 /// crash recovery and the empty-document caret seed.
+/// Phase 3 (#39) / issue #715 — the top-level block whose section owns
+/// the header / footer band of page `page`: the first laid-out block on
+/// (or after) that page, so a blank section-lead page (an odd / even
+/// filler) falls through to the next page's first block. `None` past the
+/// last laid-out block. The ONE page → section resolution of the story
+/// entry and the post-history re-anchor.
+fn band_owner_block(page_paths: &[Vec<EngineBlockPath>], page: usize) -> Option<u32> {
+    page_paths
+        .iter()
+        .skip(page)
+        .find_map(|paths| paths.first())
+        .and_then(|path| match path.steps.first()? {
+            engine::PathStep::Block(n) => Some(*n),
+            engine::PathStep::Cell { .. } => None,
+        })
+}
+
+/// The slot a laid-out page's band shows, in the model's terms.
+fn hf_role_of(role: layout::HeaderRole) -> engine::HeaderFooterRole {
+    match role {
+        layout::HeaderRole::Default => engine::HeaderFooterRole::Default,
+        layout::HeaderRole::First => engine::HeaderFooterRole::First,
+        layout::HeaderRole::Even => engine::HeaderFooterRole::Even,
+    }
+}
+
 fn bpos_top(para: u32, offset: u32) -> BridgeLogicalPos {
     BridgeLogicalPos {
         path: BridgeBlockPath::top(para),
@@ -10995,6 +11021,9 @@ impl Engine {
     }
 
     fn do_undo(&mut self) -> Event {
+        /* Issue #715 — the open band's section, read off the tree the
+        step is taken from. */
+        let history = self.story_history_sections();
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
@@ -11007,7 +11036,7 @@ impl Engine {
         laid out under the same content and misses the rest. Pinned by
         `paragraph_cache_key_tests::undo_and_redo_of_a_tab_kind_change_…`;
         a stale entry after undo means a field missing from the key. */
-        self.story_validity_guard();
+        self.story_validity_guard(history.as_deref());
         /* Issue #117 — re-clamp BEFORE repainting: the tree has already
         been swapped, so a failing repaint (early return below) must not
         leave the selection pointing into the previous tree. */
@@ -11019,6 +11048,18 @@ impl Engine {
         self.after_history_change()
     }
 
+    /// Issue #715 — the sections of the tree an Undo / Redo is about to
+    /// leave, while a header / footer story is open: the guard maps the
+    /// story's section through the step ([`Self::story_validity_guard`]).
+    /// `None` in every other story state (nothing to map).
+    fn story_history_sections(&self) -> Option<Vec<engine::Section>> {
+        matches!(
+            self.active_story,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
+        )
+        .then(|| self.with_cached_sections(<[engine::Section]>::to_vec))
+    }
+
     /// Phase 3 (#39) / design review B4 — undo/redo can invalidate the
     /// active story THREE ways: the part vanished (undo past
     /// materialize), the paragraph list shrank under the selection, or
@@ -11028,13 +11069,25 @@ impl Engine {
     /// case silently write keystrokes into a part the screen no longer
     /// shows. Re-resolve and re-anchor; exit to body when the chain
     /// resolves to nothing.
-    fn story_validity_guard(&mut self) {
+    ///
+    /// Issue #715 — the undo stack is shared with the body, so the step
+    /// may also be a body edit made before the story was entered: blocks
+    /// and section breaks in front of the story's section move, and its
+    /// stored `section_block` then names a block of ANOTHER section. With
+    /// `history` (the sections of the tree the step left) the section is
+    /// re-addressed through the step
+    /// ([`engine::section_after_history_step`]) and its band anchor
+    /// (page, role, block) re-derived from the new layout
+    /// ([`Self::band_anchor_in_section`], issue #717 item 3: the stored
+    /// page could name another section's page or none at all). A note
+    /// story's reference block is re-read from the note itself. `None`
+    /// (a restored snapshot: story and tree were stored together) only
+    /// re-validates.
+    fn story_validity_guard(&mut self, history: Option<&[engine::Section]>) {
         if !self.story_active() {
             return;
         }
-        /* Invalidate the sections memo (the undo/redo just swapped the
-        tree) then re-run the SAME resolution enter used. */
-        let (is_header, section_block, role) = match &self.active_story {
+        let (is_header, section_block, page, role) = match &self.active_story {
             StoryTarget::Body => return,
             StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
                 /* Issue #80 / #83 — the note (text box) either still
@@ -11042,7 +11095,19 @@ impl Engine {
                 away (exit). */
                 if self.story_blocks().is_none() {
                     self.exit_story_to_body();
-                } else if let Some(sel) = self.selection.clone() {
+                    return;
+                }
+                /* Issue #715 — the reference paragraph may have moved
+                under an undone body edit: re-read it from the note. */
+                if let StoryTarget::Note { kind, id, .. } = &self.active_story
+                    && let Ok(id) = u32::try_from(*id)
+                {
+                    let block = self.note_reference_block(engine::NoteAnchor { kind: *kind, id });
+                    if let StoryTarget::Note { section_block, .. } = &mut self.active_story {
+                        *section_block = block;
+                    }
+                }
+                if let Some(sel) = self.selection.clone() {
                     let clamped = self.with_selection_doc(|d| SelectionState {
                         anchor: clamp_pos(d, sel.anchor),
                         caret: clamp_pos(d, sel.caret),
@@ -11055,38 +11120,62 @@ impl Engine {
             }
             StoryTarget::Header {
                 section_block,
+                page,
                 role,
                 ..
-            } => (true, *section_block, *role),
+            } => (true, *section_block, *page, *role),
             StoryTarget::Footer {
                 section_block,
+                page,
                 role,
                 ..
-            } => (false, *section_block, *role),
+            } => (false, *section_block, *page, *role),
         };
-        let block_count = self.undo.current().block_count();
-        let section_block = section_block.min(block_count.saturating_sub(1));
-        let section_idx = self.section_index_of_block(section_block);
+        let (section_idx, page, role, section_block) = match history {
+            Some(before) => {
+                let old = before
+                    .iter()
+                    .position(|s| s.start_block <= section_block && section_block < s.end_block)
+                    .unwrap_or(before.len().saturating_sub(1));
+                let section_idx = self.with_cached_sections(|after| {
+                    engine::section_after_history_step(before, after, old)
+                });
+                let (page, role, block) = self.band_anchor_in_section(section_idx, page, role);
+                (section_idx, page, role, block)
+            }
+            None => {
+                let block_count = self.undo.current().block_count();
+                let section_block = section_block.min(block_count.saturating_sub(1));
+                (
+                    self.section_index_of_block(section_block),
+                    page,
+                    role,
+                    section_block,
+                )
+            }
+        };
         match self.resolved_hf_rid(section_idx, is_header, role) {
             None => self.exit_story_to_body(),
             Some((resolved, _linked)) => {
-                let stale = match &self.active_story {
-                    StoryTarget::Header { rid, .. } | StoryTarget::Footer { rid, .. } => {
-                        rid != &resolved
+                match &mut self.active_story {
+                    StoryTarget::Header {
+                        rid,
+                        page: p,
+                        section_block: b,
+                        role: r,
                     }
-                    StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
-                        false
+                    | StoryTarget::Footer {
+                        rid,
+                        page: p,
+                        section_block: b,
+                        role: r,
+                    } => {
+                        *rid = resolved;
+                        *p = page;
+                        *b = section_block;
+                        *r = role;
                     }
-                };
-                if stale {
-                    match &mut self.active_story {
-                        StoryTarget::Header { rid, .. } | StoryTarget::Footer { rid, .. } => {
-                            *rid = resolved;
-                        }
-                        StoryTarget::Body
-                        | StoryTarget::Note { .. }
-                        | StoryTarget::TextBox { .. } => {}
-                    }
+                    StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {}
                 }
                 if self.story_blocks().is_none() {
                     /* Resolved rid has no part content (defensive —
@@ -11668,8 +11757,10 @@ impl Engine {
         self.dirty.invalidate(full_page_rect(self.scale()));
         /* Positions are untrusted input once they have been through
         IndexedDB: re-resolve the story (exits to the body when its part
-        no longer exists) and clamp every caret into its document. */
-        self.story_validity_guard();
+        no longer exists) and clamp every caret into its document. The
+        snapshot stored the story with the tree it addresses: no history
+        step lies between them. */
+        self.story_validity_guard(None);
         if let Some(sel) = self.selection.clone() {
             let clamped = self.with_selection_doc(|d| SelectionState {
                 anchor: clamp_pos(d, sel.anchor),
@@ -11700,12 +11791,14 @@ impl Engine {
     }
 
     fn do_redo(&mut self) -> Event {
+        /* Issue #715 — see `do_undo`. */
+        let history = self.story_history_sections();
         /* Epic #555 row 35 — Redo restores the caret the step left. */
         if self.undo.redo() {
             self.restore_undo_caret(self.undo.current_step(), true);
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
-        self.story_validity_guard();
+        self.story_validity_guard(history.as_deref());
         /* Issue #117 — re-clamp BEFORE repainting: the tree has already
         been swapped, so a failing repaint (early return below) must not
         leave the selection pointing into the previous tree. */
@@ -17720,10 +17813,59 @@ impl Engine {
             .and_then(|snap| snap.pages.get(page as usize))
             .map(|p| p.hf_role)
             .unwrap_or(layout::HeaderRole::Default);
-        match role {
-            layout::HeaderRole::Default => engine::HeaderFooterRole::Default,
-            layout::HeaderRole::First => engine::HeaderFooterRole::First,
-            layout::HeaderRole::Even => engine::HeaderFooterRole::Even,
+        hf_role_of(role)
+    }
+
+    /// Issues #715 / #717 — where a header / footer story of section
+    /// `section_idx` shows its band once a history step re-laid the
+    /// document: `(page, role, section_block)`. The stored `page` is kept
+    /// while it still shows that section's `role` slot; otherwise the
+    /// first page of the section that shows it; when no laid-out page of
+    /// the section shows the role any more (an undone "Different first
+    /// page" / "Different odd & even"), the section's first page with the
+    /// role it now shows — the band the screen paints there. Page
+    /// ownership is [`band_owner_block`], the entry's own resolution. No
+    /// layout (headless) or no laid-out page of the section (past the lazy
+    /// band) keeps `page` and `role`.
+    fn band_anchor_in_section(
+        &self,
+        section_idx: usize,
+        page: u32,
+        role: engine::HeaderFooterRole,
+    ) -> (u32, engine::HeaderFooterRole, u32) {
+        let section = self.with_cached_sections(|sections| {
+            sections
+                .get(section_idx)
+                .or_else(|| sections.last())
+                .cloned()
+                .unwrap_or_default()
+        });
+        let fallback = (page, role, section.start_block);
+        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
+        if self
+            .ensure_layout_snapshot(self.scale(), false, target_y)
+            .is_err()
+        {
+            return fallback;
+        }
+        let snap_cell = self.layout_snapshot.borrow();
+        let Some(snap) = snap_cell.as_ref() else {
+            return fallback;
+        };
+        let owner = |p: usize| {
+            band_owner_block(&snap.page_paths, p)
+                .filter(|b| section.start_block <= *b && *b < section.end_block)
+        };
+        let role_of = |p: usize| snap.pages.get(p).map(|pg| hf_role_of(pg.hf_role));
+        let pages = 0..snap.pages.len();
+        let shows_role = |p: &usize| role_of(*p) == Some(role) && owner(*p).is_some();
+        let pick = Some(page as usize)
+            .filter(shows_role)
+            .or_else(|| pages.clone().find(shows_role))
+            .or_else(|| pages.clone().find(|p| owner(*p).is_some()));
+        match pick.and_then(|p| Some((p, owner(p)?, role_of(p)?))) {
+            Some((p, block, shown)) => (p as u32, shown, block),
+            None => fallback,
         }
     }
 
@@ -17774,12 +17916,7 @@ impl Engine {
             let snap = snap_cell
                 .as_ref()
                 .expect("ensure_layout_snapshot populated the memo");
-            snap.page_paths
-                .iter()
-                .skip(page as usize)
-                .find_map(|paths| paths.first())
-                .and_then(|p| p.last_block_index())
-                .unwrap_or(0)
+            band_owner_block(&snap.page_paths, page as usize).unwrap_or(0)
         };
         let role = self.page_hf_role(page);
         let section_idx = self.section_index_of_block(section_block);
@@ -32936,6 +33073,10 @@ mod revision_address_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;
+
+/// Issue #715 — Undo / Redo inside an open header keep its section.
+#[cfg(test)]
+mod hf_story_history_tests;
 #[cfg(test)]
 mod story_tab_tests;
 

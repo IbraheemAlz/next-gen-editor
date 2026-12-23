@@ -95,6 +95,9 @@ pub use font_size_bounds::{
 pub mod fields;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+/// Issue #717 — the counts reach nested tables, text boxes and notes.
+#[cfg(test)]
+mod count_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]
@@ -114,6 +117,9 @@ mod range_target_tests;
 #[cfg(test)]
 mod revision_tests;
 mod revisions;
+/// Issue #715 — a section re-addressed across one Undo / Redo.
+mod section_history;
+pub use section_history::section_after_history_step;
 #[cfg(test)]
 mod section_mark_tests;
 #[cfg(test)]
@@ -7233,15 +7239,16 @@ impl DocumentTree {
     /// them) count too: the image-geometry query lists them, so a document
     /// whose only pictures live in a box must still trigger the refresh.
     /// The walk is bounded by the tree's own (finite) story nesting.
+    ///
+    /// Issue #717 — every rendered paragraph is walked, nested tables
+    /// included ([`walk_paragraphs`]).
     pub fn count_inline_images(&self) -> u32 {
         fn count(p: &Paragraph, n: &mut u32) {
             for io in &p.inline_objects {
                 match &io.kind {
                     InlineKind::Image { .. } => *n = n.saturating_add(1),
                     InlineKind::TextBox { story, .. } => {
-                        for b in &story.body {
-                            walk_block(b, &mut |sp: &Paragraph| count(sp, n));
-                        }
+                        walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
                     }
                     _ => {}
                 }
@@ -7253,23 +7260,22 @@ impl DocumentTree {
     }
 
     /// Sprint 8 (UI Edition) — total character count across every
-    /// paragraph in the document, including paragraphs nested in
-    /// table cells. Counts Unicode scalars (`char`s), not bytes —
-    /// matches Word's "Characters (no spaces)" minus the no-space
-    /// filter. Cheap O(n) walk.
+    /// paragraph the document counts ([`Self::for_each_counted_paragraph`]).
+    /// Counts Unicode scalars (`char`s), not bytes — matches Word's
+    /// "Characters (with spaces)". Cheap O(n) walk.
     ///
-    /// Issue #73 — includes REFERENCED header/footer stories (typing
-    /// in a band raises the StatusBar count; shared parts count once).
+    /// Issue #717 — the inline-object sentinel `U+FFFC` (a picture, a text
+    /// box anchor, a note reference or a note's own mark) is an object,
+    /// not a character: it does not count; a text box's TEXT does.
     pub fn character_count(&self) -> u32 {
         let mut n = 0u32;
-        let mut count = |p: &Paragraph| {
-            n = n.saturating_add(p.text.chars().count() as u32);
-        };
-        walk_paragraphs(&self.blocks, &mut count);
-        self.for_each_referenced_story(&mut |_, _, blocks| {
-            for b in blocks {
-                walk_block(b, &mut count);
-            }
+        self.for_each_counted_paragraph(&mut |p| {
+            let chars = p
+                .text
+                .chars()
+                .filter(|c| *c != text_input::OBJECT_SENTINEL)
+                .count();
+            n = n.saturating_add(u32::try_from(chars).unwrap_or(u32::MAX));
         });
         n
     }
@@ -7286,23 +7292,69 @@ impl DocumentTree {
     /// punctuation and inter-word whitespace runs don't count as
     /// words.
     ///
-    /// Issue #73 — includes REFERENCED header/footer stories, like
-    /// [`Self::character_count`]. `count_inline_images` deliberately
+    /// Covers the paragraphs [`Self::for_each_counted_paragraph`] visits,
+    /// like [`Self::character_count`]. `count_inline_images` deliberately
     /// stays body-only (body + text-box stories, issue #206): the shell's
     /// image-rect/selection pipeline is body-scoped, and the count gates
     /// exactly that pipeline.
     pub fn word_count(&self) -> u32 {
         let mut n = 0u32;
-        let mut count = |p: &Paragraph| {
-            n = n.saturating_add(count_uax_words(&p.text) as u32);
-        };
-        walk_paragraphs(&self.blocks, &mut count);
-        self.for_each_referenced_story(&mut |_, _, blocks| {
-            for b in blocks {
-                walk_block(b, &mut count);
-            }
+        self.for_each_counted_paragraph(&mut |p| {
+            n = n.saturating_add(u32::try_from(count_uax_words(&p.text)).unwrap_or(u32::MAX));
         });
         n
+    }
+
+    /// Issues #73 / #717 — the paragraphs the status-bar counts cover,
+    /// each visited once: the body, every header / footer part a section
+    /// REFERENCES ([`Self::for_each_referenced_story`]; shared parts once,
+    /// orphans never — they do not render), the footnote / endnote stories
+    /// the document references ([`Self::note_references`]; the separator
+    /// notes are never referenced), and the text-box stories anchored in
+    /// any of those paragraphs (nested boxes too). Tables at any depth
+    /// ([`walk_paragraphs`]).
+    ///
+    /// Word counts text boxes, footnotes and endnotes by default (its
+    /// "Include textboxes, footnotes and endnotes" option); headers and
+    /// footers are counted here since issue #73 (typing in a band moves
+    /// the count), where Word leaves them out.
+    fn for_each_counted_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
+        /* A text box nests at most two deep in practice (the reader /
+        layout cap); the bound only keeps a hostile snapshot finite. */
+        fn visit<'a, F: FnMut(&Paragraph)>(
+            blocks: impl IntoIterator<Item = &'a Block>,
+            depth: u32,
+            f: &mut F,
+        ) {
+            walk_paragraphs(blocks, &mut |p: &'a Paragraph| {
+                f(p);
+                if depth >= MAX_REVISION_TABLE_DEPTH {
+                    return;
+                }
+                for io in &p.inline_objects {
+                    if let InlineKind::TextBox { story, .. } = &io.kind {
+                        visit(&story.body, depth + 1, f);
+                    }
+                }
+            });
+        }
+        visit(&self.blocks, 0, f);
+        self.for_each_referenced_story(&mut |_, _, blocks| visit(blocks, 0, f));
+        let mut seen = std::collections::HashSet::new();
+        for r in self.note_references() {
+            if !seen.insert(r.anchor) {
+                continue;
+            }
+            let stories = match r.anchor.kind {
+                NoteKind::Footnote => &self.footnote_stories,
+                NoteKind::Endnote => &self.endnote_stories,
+            };
+            if let Ok(id) = i32::try_from(r.anchor.id)
+                && let Some(story) = stories.get(&id)
+            {
+                visit(&story.body, 0, f);
+            }
+        }
     }
 
     /// Issue #73 — every header/footer part REFERENCED by some
@@ -12057,53 +12109,19 @@ fn last_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     None
 }
 
-/// Issue #73 — single-block twin of [`walk_paragraphs`] for
-/// slice-backed header/footer parts (which are `Vec<Block>`, not
-/// `im::Vector`). Same one-cell-level descent.
-fn walk_block<F: FnMut(&Paragraph)>(block: &Block, f: &mut F) {
-    match block {
-        Block::Paragraph(p) => f(p),
-        Block::Table(t) => {
-            for row in &t.rows {
-                for cell in &row.cells {
-                    for nested in &cell.blocks {
-                        if let Block::Paragraph(p) = nested {
-                            f(p);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Sprint 8 (UI Edition) helper — depth-first walk over every
-/// `Block::Paragraph` in the tree, including paragraphs nested
-/// inside `Block::Table` cells. Used by the count-style helpers
-/// that need to visit every text-bearing node regardless of
-/// container.
-fn walk_paragraphs<F: FnMut(&Paragraph)>(blocks: &Vector<Block>, f: &mut F) {
-    for b in blocks.iter() {
-        match b {
-            Block::Paragraph(p) => f(p),
-            Block::Table(t) => {
-                for row in &t.rows {
-                    for cell in &row.cells {
-                        for nested in &cell.blocks {
-                            match nested {
-                                Block::Paragraph(p) => f(p),
-                                Block::Table(_) => {
-                                    /* Nested tables — uncommon;
-                                     * defer until a real corpus
-                                     * exercises them. */
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+/// Sprint 8 (UI Edition) / issue #717 — every RENDERED paragraph of
+/// `blocks` (a body, a header / footer part, a note or text-box story), in
+/// document order: top-level paragraphs and the paragraphs of table cells
+/// at ANY nesting depth, through the one deep walk
+/// [`visit_rendered_paragraphs`] (a vertically merged continuation cell
+/// paints nothing and is skipped). The count helpers used a one-cell-level
+/// walk that dropped every paragraph of a nested table — a picture there
+/// got no image rect, its words no count.
+fn walk_paragraphs<'a, F: FnMut(&'a Paragraph)>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    f: &mut F,
+) {
+    visit_rendered_paragraphs(blocks, &mut Vec::new(), 0, &mut |_, p| f(p));
 }
 
 /// Phase 3 (#40) — clipboard fragments are never section-marker
