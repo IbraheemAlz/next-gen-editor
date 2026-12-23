@@ -12,10 +12,17 @@
 //! way a browser would. That is enough for our own `to_html` output and for
 //! the well-formed HTML Google Docs / Word place on the clipboard.
 
+use std::collections::HashMap;
+
+use crate::media::{
+    MAX_CLIPBOARD_MEDIA_BYTES, decode_image_data_uri, embeddable_image_type, media_fingerprint,
+    mint_media_key,
+};
 use crate::{
-    Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily, InlineKind,
-    InlineObject, ParaProperties, Paragraph, RowProperties, SpanStyle, StyleRun, Table, TableCell,
-    TableProperties, TableRow, TextDirection,
+    Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily,
+    Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph,
+    RowProperties, SpanStyle, StyleRun, Table, TableCell, TableProperties, TableRow, TextDirection,
+    VMergeRole,
 };
 
 /// `<w:sz>` is in eighths of a point. CSS borders are typed in CSS px;
@@ -125,7 +132,8 @@ fn parse_css_color(v: &str) -> Option<[u8; 4]> {
 /* Serialization — Paragraph -> HTML                                       */
 /* ======================================================================= */
 
-fn escape_into(text: &str, out: &mut String) {
+/// Escape `text` for HTML text content: `&`, `<`, `>`.
+pub fn escape_text_into(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -134,6 +142,34 @@ fn escape_into(text: &str, out: &mut String) {
             _ => out.push(c),
         }
     }
+}
+
+/// Issue #713 — escape `value` for a quoted HTML attribute value: `&`,
+/// `<`, `>`, `"` and `'`. The ONE attribute escaper: every attribute the
+/// HTML writers emit with a value the document controls (a media key, a
+/// symbol font, a style id, a link target, a CSS declaration list) goes
+/// through it, so no value can close its attribute and inject another
+/// (`x" onerror="…`). `format-html` uses it too.
+pub fn escape_attr_into(value: &str, out: &mut String) {
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+/// Write ` name="value"` with `value` through [`escape_attr_into`].
+fn push_attr(out: &mut String, name: &str, value: &str) {
+    out.push(' ');
+    out.push_str(name);
+    out.push_str("=\"");
+    escape_attr_into(value, out);
+    out.push('"');
 }
 
 /// `style="..."` declarations for the non-flag attributes, or `None` when the
@@ -152,19 +188,18 @@ fn style_attr(s: &SpanStyle) -> Option<String> {
             FontFamily::Amiri | FontFamily::LiberationSans | FontFamily::NotoNaskhArabic => {
                 css.push_str(&format!("font-family:{};", family_name(f)));
             }
-            /* Issue #23 — a Custom face's display is an arbitrary author string;
-            quote + escape attribute-significant chars so it can't break out of
-            the `style="..."` attribute. */
+            /* Issue #23 — a Custom face's display is an arbitrary author
+            string: a quoted CSS string (its `"` / `\` CSS-escaped). Issue
+            #713 — the whole declaration list is attribute-escaped where it
+            is written ([`push_attr`]), so nothing here can leave the
+            `style="..."` attribute. */
             FontFamily::Custom { .. } => {
                 css.push_str("font-family:\"");
                 for c in family_name(f).chars() {
-                    match c {
-                        '&' => css.push_str("&amp;"),
-                        '<' => css.push_str("&lt;"),
-                        '>' => css.push_str("&gt;"),
-                        '"' => css.push_str("&quot;"),
-                        _ => css.push(c),
+                    if matches!(c, '"' | '\\') {
+                        css.push('\\');
                     }
+                    css.push(c);
                 }
                 css.push_str("\";");
             }
@@ -181,9 +216,9 @@ fn style_attr(s: &SpanStyle) -> Option<String> {
 fn emit_run(text: &str, s: &SpanStyle, out: &mut String) {
     let span = style_attr(s);
     if let Some(css) = &span {
-        out.push_str("<span style=\"");
-        out.push_str(css);
-        out.push_str("\">");
+        out.push_str("<span");
+        push_attr(out, "style", css);
+        out.push('>');
     }
     let flags: [(bool, &str); 4] = [
         (s.bold == Some(true), "b"),
@@ -201,7 +236,7 @@ fn emit_run(text: &str, s: &SpanStyle, out: &mut String) {
             out.push('>');
         }
     }
-    escape_into(text, out);
+    escape_text_into(text, out);
     for (on, tag) in flags.iter().rev() {
         if *on {
             out.push_str("</");
@@ -226,46 +261,158 @@ fn css_px_to_emu(px: i64) -> i64 {
     px.saturating_mul(9525)
 }
 
-/// Emit a `<p>` paragraph with inline-image anchor support. Inline
-/// objects at byte offset `at` interrupt the text walk: the segment up
-/// to `at` emits with its current style; the object emits as an
-/// `<img>` (or footnote ref marker); the walk resumes from the
-/// OBJECT REPLACEMENT CHARACTER's end.
-fn emit_paragraph(p: &Paragraph, out: &mut String) {
-    out.push_str("<p>");
+/// Issue #714 — the paragraph-level attributes a paragraph element
+/// carries, so a paste (ours, or another application's) keeps what the
+/// paragraph IS, not only its text: `dir` (the paragraph's direction),
+/// `style="text-align:…"` (logical `start` / `end`, so an RTL paragraph's
+/// alignment means the same edge after the paste) and `data-nge-style` (the
+/// paragraph style id, which [`from_html`] restores).
+fn push_paragraph_attrs(p: &Paragraph, out: &mut String) {
+    match p.props.direction {
+        Some(TextDirection::Rtl) => out.push_str(" dir=\"rtl\""),
+        Some(TextDirection::Ltr) => out.push_str(" dir=\"ltr\""),
+        None => {}
+    }
+    if let Some(a) = p.props.alignment {
+        let token = match a {
+            crate::Alignment::Start => "start",
+            crate::Alignment::End => "end",
+            crate::Alignment::Center => "center",
+            crate::Alignment::Justify => "justify",
+        };
+        push_attr(out, "style", &format!("text-align:{token}"));
+    }
+    if let Some(id) = &p.style_id {
+        push_attr(out, "data-nge-style", id);
+    }
+}
+
+/// The element a (non-list) paragraph is written as: `h1`…`h6` for a
+/// heading of outline level 1–6 ([`crate::DocumentTree::
+/// outline_heading_level`], issue #714 — other applications see a
+/// heading), else `p`.
+fn paragraph_tag(p: &Paragraph, w: &Writer<'_>) -> &'static str {
+    const HEADINGS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+    w.source
+        .and_then(|d| d.outline_heading_level(p))
+        .and_then(|lvl| HEADINGS.get(usize::from(lvl).checked_sub(1)?).copied())
+        .unwrap_or("p")
+}
+
+/// Emit a paragraph as its element (`<p>` / `<hN>`) with inline-image
+/// anchor support. Inline objects at byte offset `at` interrupt the text
+/// walk: the segment up to `at` emits with its current style; the object
+/// emits as an `<img>` (or footnote ref marker); the walk resumes from
+/// the OBJECT REPLACEMENT CHARACTER's end.
+fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
+    let tag = paragraph_tag(p, w);
+    out.push('<');
+    out.push_str(tag);
+    push_paragraph_attrs(p, out);
+    out.push('>');
+    emit_paragraph_content(p, w, out);
+    out.push_str("</");
+    out.push_str(tag);
+    out.push('>');
+}
+
+/// A paragraph's runs, inline objects and (issue #714) hyperlinks: the
+/// text is cut at every style-run and link boundary; each piece is
+/// written with its run's style, inside an `<a href>` while a link (whose
+/// target [`safe_link_target`] admits) covers it.
+fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let len = p.text.len();
-    let mut cursor = 0usize;
-    /* Index inline_objects by byte offset for the walk. Sorted by `at`
-    per the engine invariant. */
+    let snap = |o: u32| p.snap_offset(o) as usize;
+    let links: Vec<(usize, usize, &str)> = p
+        .hyperlinks
+        .iter()
+        .filter_map(|h| Some((snap(h.start), snap(h.end), safe_link_target(&h.target)?)))
+        .filter(|(s, e, _)| s < e)
+        .collect();
+    let mut cuts: Vec<usize> = vec![0, len];
+    for r in &p.spans {
+        cuts.extend([snap(r.start), snap(r.end)]);
+    }
+    for (s, e, _) in &links {
+        cuts.extend([*s, *e]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let default = SpanStyle::default();
     let mut next_obj_idx = 0;
-    for run in &p.spans {
-        let (rs, re) = (run.start as usize, run.end as usize);
-        if rs > cursor {
-            emit_styled_text_with_objects(
-                p,
-                &mut next_obj_idx,
-                cursor,
-                rs,
-                &SpanStyle::default(),
-                out,
-            );
+    let mut run_idx = 0;
+    let mut open: Option<usize> = None;
+    for piece in cuts.windows(2) {
+        let (lo, hi) = (piece[0], piece[1]);
+        if lo >= hi {
+            continue;
         }
-        if re > rs {
-            emit_styled_text_with_objects(p, &mut next_obj_idx, rs, re, &run.style, out);
+        /* Runs are sorted and disjoint: advance past the ones ending at
+        or before this piece. */
+        while p.spans.get(run_idx).is_some_and(|r| snap(r.end) <= lo) {
+            run_idx += 1;
         }
-        cursor = re;
+        let style = p
+            .spans
+            .get(run_idx)
+            .filter(|r| snap(r.start) <= lo)
+            .map_or(&default, |r| &r.style);
+        let link = links.iter().position(|&(s, e, _)| s <= lo && lo < e);
+        if link != open {
+            if open.is_some() {
+                out.push_str("</a>");
+            }
+            if let Some(i) = link {
+                out.push_str("<a");
+                push_attr(out, "href", links[i].2);
+                out.push('>');
+            }
+            open = link;
+        }
+        emit_styled_text_with_objects(p, &mut next_obj_idx, (lo, hi), style, w, out);
     }
-    if cursor < len {
-        emit_styled_text_with_objects(
-            p,
-            &mut next_obj_idx,
-            cursor,
-            len,
-            &SpanStyle::default(),
-            out,
-        );
+    if open.is_some() {
+        out.push_str("</a>");
     }
-    out.push_str("</p>");
+}
+
+/// Issue #714 — the link target an `<a href>` may carry, written and read
+/// alike: an internal `#bookmark`, a relative reference, or an absolute URL
+/// whose scheme is `http`, `https`, `mailto`, `ftp` or `tel`. Anything else
+/// (`javascript:`, `data:`, `vbscript:`, …) is no link at all — the text
+/// survives, the target does not. Leading spaces / C0 controls are ignored
+/// (as a browser's URL parser ignores them); a target holding any other
+/// control character is refused outright — a browser drops tabs and line
+/// breaks from a URL, so `java\nscript:` would otherwise pass as a
+/// relative reference and run as `javascript:`.
+pub fn safe_link_target(target: &str) -> Option<&str> {
+    const SCHEMES: [&str; 5] = ["http", "https", "mailto", "ftp", "tel"];
+    let t = target.trim_start_matches(|c: char| c <= ' ');
+    if t.is_empty() || t.contains(['\t', '\n', '\r']) || t.chars().any(char::is_control) {
+        return None;
+    }
+    match t.find([':', '/', '?', '#']) {
+        Some(i) if t.as_bytes()[i] == b':' => {
+            let scheme = &t[..i];
+            SCHEMES
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(scheme))
+                .then_some(t)
+        }
+        _ => Some(t),
+    }
+}
+
+/// `text[lo..hi]`, both ends clamped to the text and snapped down to a
+/// char boundary (an inverted range reads as empty). Issue #686 — the
+/// serializer's second line: span / object offsets are held to the text on
+/// every door (`check_text_offsets`; a restored snapshot by
+/// `DocumentTree::repair_text_offsets`), but a clipboard copy must never
+/// slice out of bounds or inside a character if one slips through.
+fn text_slice(text: &str, lo: usize, hi: usize) -> &str {
+    let snap = |o: usize| crate::snap_offset(text, u32::try_from(o).unwrap_or(u32::MAX)) as usize;
+    let (lo, hi) = (snap(lo), snap(hi));
+    text.get(lo..hi.max(lo)).unwrap_or("")
 }
 
 /// Walk `text[lo..hi]` segment by inline-object anchor. Each anchor
@@ -274,9 +421,9 @@ fn emit_paragraph(p: &Paragraph, out: &mut String) {
 fn emit_styled_text_with_objects(
     p: &Paragraph,
     next_obj_idx: &mut usize,
-    lo: usize,
-    hi: usize,
+    (lo, hi): (usize, usize),
     style: &SpanStyle,
+    w: &mut Writer<'_>,
     out: &mut String,
 ) {
     let mut start = lo;
@@ -291,20 +438,20 @@ fn emit_styled_text_with_objects(
             break;
         }
         if at > start {
-            emit_run(&p.text[start..at], style, out);
+            emit_run(text_slice(&p.text, start, at), style, out);
         }
-        emit_inline_object(obj, out);
+        emit_inline_object(obj, w, out);
         /* Skip the OBJECT REPLACEMENT CHARACTER (U+FFFC, 3 UTF-8 bytes). */
         let after = at.saturating_add(3).min(hi);
         start = after;
         *next_obj_idx += 1;
     }
     if start < hi {
-        emit_run(&p.text[start..hi], style, out);
+        emit_run(text_slice(&p.text, start, hi), style, out);
     }
 }
 
-fn emit_inline_object(obj: &InlineObject, out: &mut String) {
+fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) {
     match &obj.kind {
         InlineKind::Image {
             rel_id,
@@ -314,24 +461,27 @@ fn emit_inline_object(obj: &InlineObject, out: &mut String) {
         } => {
             let w_px = emu_to_css_px(*width_emu);
             let h_px = emu_to_css_px(*height_emu);
-            // `data-rel-id` lets the engine resolve the image back to
-            // its word/media archive blob on same-document paste — the
-            // rich HTML keeps the document-local pointer. The data-emu
-            // attributes carry the exact OOXML extents so the engine
-            // round-trips lossless without depending on the px↔EMU
-            // rounding. `src` is empty for now (data URI emission ships
-            // in a follow-up); the attributes are enough for engine
-            // round-trip.
-            out.push_str("<img src=\"\" data-rel-id=\"");
-            escape_into(rel_id, out);
+            /* Issue #579 — `src` carries the picture's bytes as a `data:`
+            URI (the clipboard writer; [`to_clipboard_html`]), so another
+            document or application gets the picture itself. `data-rel-id`
+            / `data-media-key` keep the document-local pointer: a
+            same-document paste resolves the image back to its blob
+            without a second copy. The data-emu attributes carry the exact
+            OOXML extents so the engine round-trips lossless without
+            depending on the px↔EMU rounding. Issue #713 — the pointers
+            are document-controlled strings: attribute-escaped. */
+            out.push_str("<img src=\"");
+            let embedded = w.embed_into(media_key.as_deref().unwrap_or(rel_id), out);
+            out.push('"');
+            push_attr(out, "data-rel-id", rel_id);
             /* Issue #188 — `rel_id` is part-scoped; the media key is what
             the pasted copy paints from. */
             if let Some(key) = media_key {
-                out.push_str("\" data-media-key=\"");
-                escape_into(key, out);
+                push_attr(out, "data-media-key", key);
             }
+            embedded.write_attrs(out);
             out.push_str(&format!(
-                "\" data-width-emu=\"{width_emu}\" data-height-emu=\"{height_emu}\" width=\"{w_px}\" height=\"{h_px}\"/>"
+                " data-width-emu=\"{width_emu}\" data-height-emu=\"{height_emu}\" width=\"{w_px}\" height=\"{h_px}\"/>"
             ));
         }
         InlineKind::FootnoteRef { id, .. } | InlineKind::EndnoteRef { id, .. } => {
@@ -365,7 +515,7 @@ fn emit_inline_object(obj: &InlineObject, out: &mut String) {
                     if i > 0 {
                         out.push_str("<br/>");
                     }
-                    escape_into(&sp.text.replace('\u{FFFC}', ""), out);
+                    escape_text_into(&sp.text.replace('\u{FFFC}', ""), out);
                 }
             }
             out.push_str("</span>");
@@ -373,13 +523,12 @@ fn emit_inline_object(obj: &InlineObject, out: &mut String) {
         InlineKind::Symbol { font, char } => {
             /* Issue #357 — a symbol copies as its Unicode equivalent (a
             paste reads the character); the source font and code ride
-            along as data attributes. */
-            out.push_str("<span data-nge-sym-font=\"");
-            escape_into(font, out);
-            out.push_str("\" data-nge-sym-char=\"");
-            escape_into(char, out);
-            out.push_str("\">");
-            escape_into(
+            along as data attributes (issue #713: attribute-escaped). */
+            out.push_str("<span");
+            push_attr(out, "data-nge-sym-font", font);
+            push_attr(out, "data-nge-sym-char", char);
+            out.push('>');
+            escape_text_into(
                 &crate::run_content::symbol_char(font, char).to_string(),
                 out,
             );
@@ -390,17 +539,19 @@ fn emit_inline_object(obj: &InlineObject, out: &mut String) {
     }
 }
 
-/// Render styled paragraphs as semantic HTML — one `<p>` per paragraph.
+/// Render styled paragraphs as semantic HTML — one element per paragraph.
 pub fn to_html(paras: &[Paragraph]) -> String {
     let mut out = String::new();
+    let mut w = Writer::pointers_only();
     for p in paras {
-        emit_paragraph(p, &mut out);
+        emit_paragraph(p, &mut w, &mut out);
     }
     out
 }
 
-/// CSS declarations for a cell's shading + per-edge borders. Returns
-/// `None` when the cell carries no styling (avoid an empty `style=""`).
+/// CSS declarations for a cell's shading + per-edge borders, its vertical
+/// alignment and (issue #716) a fixed width. Returns `None` when the cell
+/// carries no styling (avoid an empty `style=""`).
 fn cell_style_attr(props: &CellProperties) -> Option<String> {
     let mut css = String::new();
     if let Some(shade) = props.shading {
@@ -432,36 +583,70 @@ fn cell_style_attr(props: &CellProperties) -> Option<String> {
             }
         }
     }
+    match props.v_align {
+        crate::VerticalAlign::Top => {}
+        crate::VerticalAlign::Center => css.push_str("vertical-align:middle;"),
+        crate::VerticalAlign::Bottom => css.push_str("vertical-align:bottom;"),
+    }
+    if let Some(crate::CellWidth::Dxa(tw)) = props.width {
+        css.push_str(&format!("width:{};", twips_to_css_pt(tw)));
+    }
     if css.is_empty() { None } else { Some(css) }
 }
 
-fn emit_table(t: &Table, out: &mut String) {
+/// Twips as an exact CSS `pt` length (1 pt = 20 twips): `4513` →
+/// `225.65pt`, read back by [`css_length_to_twips`] to the same twips.
+fn twips_to_css_pt(tw: i32) -> String {
+    let (whole, frac) = (tw / 20, (tw % 20).abs() * 5);
+    if frac == 0 {
+        format!("{whole}pt")
+    } else {
+        let sign = if tw < 0 && whole == 0 { "-" } else { "" };
+        format!("{sign}{whole}.{frac:02}pt")
+    }
+}
+
+/// Issue #716 — a table with its column grid (`<colgroup>`, exact
+/// widths), every merge (`colspan` from `gridSpan`, `rowspan` from a
+/// vertical merge — [`Table::row_spans`]; the cells a merge covers are
+/// not written, as HTML wants) and its cells' styling.
+fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
     /* Outer style: collapse borders so cell borders abut without
     doubling. Word's default. */
-    out.push_str("<table style=\"border-collapse:collapse;\">");
-    for row in &t.rows {
+    out.push_str("<table");
+    if t.props.bidi_visual {
+        out.push_str(" dir=\"rtl\"");
+    }
+    out.push_str(" style=\"border-collapse:collapse;\">");
+    if !t.grid.is_empty() {
+        out.push_str("<colgroup>");
+        for tw in &t.grid {
+            out.push_str("<col");
+            push_attr(out, "style", &format!("width:{}", twips_to_css_pt(*tw)));
+            out.push('>');
+        }
+        out.push_str("</colgroup>");
+    }
+    let spans = t.row_spans();
+    for (row, row_spans) in t.rows.iter().zip(&spans) {
         out.push_str("<tr>");
-        for cell in &row.cells {
-            if cell.props.v_merge == crate::VMergeRole::Continue {
-                /* Continue cells are not emitted; the visual span is
-                owned by the Restart cell. Skipping them keeps the HTML
-                table rectangular without a `rowspan` (Phase 5 PR 3
-                tracks merges via VMerge, not via OOXML rowSpan). */
+        for (cell, &rowspan) in row.cells.iter().zip(row_spans) {
+            if rowspan == 0 {
+                /* Covered by the merge's first cell above. */
                 continue;
             }
             out.push_str("<td");
+            if cell.props.grid_span > 1 {
+                out.push_str(&format!(" colspan=\"{}\"", cell.props.grid_span));
+            }
+            if rowspan > 1 {
+                out.push_str(&format!(" rowspan=\"{rowspan}\""));
+            }
             if let Some(css) = cell_style_attr(&cell.props) {
-                out.push_str(" style=\"");
-                out.push_str(&css);
-                out.push('"');
+                push_attr(out, "style", &css);
             }
             out.push('>');
-            for inner in &cell.blocks {
-                match inner {
-                    Block::Paragraph(p) => emit_paragraph(p, out),
-                    Block::Table(nested) => emit_table(nested, out),
-                }
-            }
+            emit_blocks_into(&cell.blocks, w, out);
             out.push_str("</td>");
         }
         out.push_str("</tr>");
@@ -472,18 +657,224 @@ fn emit_table(t: &Table, out: &mut String) {
 /// Render a block sequence as semantic HTML — paragraphs become `<p>`,
 /// tables become `<table>` with inline CSS for shading + borders so
 /// the engine round-trips cell styling losslessly through the
-/// clipboard. Inline images emit as `<img data-rel-id=... width=H
-/// height=W>` for same-document round-trip; `data-width-emu` /
-/// `data-height-emu` carry the exact OOXML extents.
+/// clipboard. Inline images emit as `<img src="" data-rel-id=... width=H
+/// height=W>` — the document-local pointer only; `data-width-emu` /
+/// `data-height-emu` carry the exact OOXML extents. The clipboard uses
+/// [`to_clipboard_html`], which also embeds the pictures' bytes and knows
+/// the source document (list kinds, heading levels).
 pub fn to_html_blocks(blocks: &[Block]) -> String {
     let mut out = String::new();
+    emit_blocks_into(blocks, &mut Writer::pointers_only(), &mut out);
+    out
+}
+
+/// One list open while [`emit_blocks_into`] writes a run of list
+/// paragraphs: its element, its `numId` and the level it holds.
+struct OpenList {
+    tag: &'static str,
+    num_id: u32,
+    ilvl: u8,
+}
+
+/// Issue #714 — paragraphs and tables in order, consecutive list
+/// paragraphs as nested lists: `<ul>` / `<ol>` (the level's number format
+/// — a bullet level is `ul`) carrying `data-nge-list="<numId>"`, one `<li>`
+/// per paragraph, one list element per level, so the NESTING depth is the
+/// level (a level skipped on the way down opens an unmarked `<li>`
+/// holding the deeper list). Every open list holds exactly one open `<li>`.
+fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
+    let mut lists: Vec<OpenList> = Vec::new();
+    let close = |lists: &mut Vec<OpenList>, out: &mut String| {
+        if let Some(l) = lists.pop() {
+            out.push_str("</li></");
+            out.push_str(l.tag);
+            out.push('>');
+        }
+    };
     for b in blocks {
-        match b {
-            Block::Paragraph(p) => emit_paragraph(p, &mut out),
-            Block::Table(t) => emit_table(t, &mut out),
+        let item = match b {
+            Block::Paragraph(p) => p.list_item.map(|it| (p, it)),
+            Block::Table(_) => None,
+        };
+        let Some((p, item)) = item else {
+            while !lists.is_empty() {
+                close(&mut lists, out);
+            }
+            match b {
+                Block::Paragraph(p) => emit_paragraph(p, w, out),
+                Block::Table(t) => emit_table(t, w, out),
+            }
+            continue;
+        };
+        let ilvl = item.ilvl.min(8);
+        let tag = w.list_tag(item.num_id, ilvl);
+        while lists.last().is_some_and(|top| {
+            top.ilvl > ilvl || (top.ilvl == ilvl && (top.num_id != item.num_id || top.tag != tag))
+        }) {
+            close(&mut lists, out);
+        }
+        if lists.last().is_some_and(|top| top.ilvl == ilvl) {
+            out.push_str("</li>");
+        } else {
+            let from = lists.last().map_or(0, |top| top.ilvl + 1);
+            for lvl in from..=ilvl {
+                out.push('<');
+                out.push_str(tag);
+                out.push_str(&format!(" data-nge-list=\"{}\">", item.num_id));
+                lists.push(OpenList {
+                    tag,
+                    num_id: item.num_id,
+                    ilvl: lvl,
+                });
+                if lvl < ilvl {
+                    out.push_str("<li style=\"list-style-type:none\">");
+                }
+            }
+        }
+        out.push_str("<li");
+        push_paragraph_attrs(p, out);
+        out.push('>');
+        emit_paragraph_content(p, w, out);
+    }
+    while !lists.is_empty() {
+        close(&mut lists, out);
+    }
+}
+
+/// Issue #579 — the clipboard's HTML flavour plus the picture blobs it
+/// embeds.
+#[derive(Debug, Clone, Default)]
+pub struct ClipboardHtml {
+    /// [`to_html_blocks`]'s markup, every picture's `src` a `data:` URI of
+    /// its bytes while they fit the payload's budget.
+    pub html: String,
+    /// `(media key, blob)` of every picture embedded in `html`, once per
+    /// key, in document order — what the shell may put on the clipboard
+    /// as a picture flavour of its own.
+    pub media: Vec<(String, ImageBlob)>,
+}
+
+/// Issue #579 — [`to_html_blocks`] for the clipboard: each picture's
+/// bytes ride its `<img src="data:…">`, looked up in `source`'s media (the
+/// document the blocks were copied from — the REAL tree, whose blobs a
+/// story's synthetic tree does not hold), so a paste into another
+/// document or application gets the picture, not a key that names nothing
+/// there. The payload embeds at most [`MAX_CLIPBOARD_MEDIA_BYTES`] of
+/// picture bytes in all; a picture past that budget, one whose format is
+/// not [`crate::media::EMBEDDABLE_IMAGE_TYPES`], or one with no blob is
+/// copied by its key only and says why (`data-nge-media="too-large"` /
+/// `"unsupported"` / `"missing"`), with `data-nge-media-fp` — the blob's
+/// [`media_fingerprint`] — so a paste elsewhere can tell when the key names
+/// another picture there. Issue #714 — `source` also says which lists are
+/// bulleted (`<ul>`) or numbered (`<ol>`) and which paragraphs are
+/// headings (`<h1>`…`<h6>`).
+pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> ClipboardHtml {
+    let mut w = Writer {
+        source: Some(source),
+        embed: true,
+        budget: MAX_CLIPBOARD_MEDIA_BYTES,
+        embedded: Vec::new(),
+    };
+    let mut html = String::new();
+    emit_blocks_into(blocks, &mut w, &mut html);
+    ClipboardHtml {
+        html,
+        media: w.embedded,
+    }
+}
+
+/// What the HTML writer knows of the document it writes from: the
+/// source tree (issue #579: picture bytes; issue #714: list formats,
+/// heading levels) and how many picture bytes it may still embed.
+struct Writer<'a> {
+    /// `None` writes pointers only (the pre-#579 `src=""` form), lists
+    /// as `<ul>` and no heading elements.
+    source: Option<&'a crate::DocumentTree>,
+    /// Embed picture bytes (the clipboard writer).
+    embed: bool,
+    /// Picture bytes the payload may still embed.
+    budget: usize,
+    /// Every embedded `(key, blob)`, once per key.
+    embedded: Vec<(String, ImageBlob)>,
+}
+
+/// What [`Writer::embed_into`] wrote for one picture.
+enum Embedded {
+    /// Pointers only were asked for.
+    PointerOnly,
+    /// `src` is the picture's `data:` URI.
+    Inline,
+    /// The key names no blob (or an empty one).
+    Missing,
+    /// Copied by key only: the format is not embeddable.
+    Unsupported(u64),
+    /// Copied by key only: past the payload's budget.
+    TooLarge(u64),
+}
+
+impl Writer<'_> {
+    fn pointers_only() -> Self {
+        Writer {
+            source: None,
+            embed: false,
+            budget: 0,
+            embedded: Vec::new(),
         }
     }
-    out
+
+    /// `ul` for a bullet level of list `num_id`, else `ol` (a numbered
+    /// level, or a list the source does not define).
+    fn list_tag(&self, num_id: u32, ilvl: u8) -> &'static str {
+        let bullet = self
+            .source
+            .and_then(|d| d.numbering.level_for(num_id, ilvl))
+            .is_none_or(|lvl| matches!(lvl.num_fmt, crate::numbering::NumFmt::Bullet));
+        if bullet { "ul" } else { "ol" }
+    }
+
+    /// Write the `src` value for the picture `key` names.
+    fn embed_into(&mut self, key: &str, out: &mut String) -> Embedded {
+        let Some(media) = self.source.filter(|_| self.embed).map(|d| &d.media) else {
+            return Embedded::PointerOnly;
+        };
+        let Some(blob) = media.get(key).filter(|b| !b.data.is_empty()) else {
+            return Embedded::Missing;
+        };
+        let fp = media_fingerprint(&blob.data);
+        let Some(mime) = embeddable_image_type(&blob.content_type) else {
+            return Embedded::Unsupported(fp);
+        };
+        if blob.data.len() > self.budget {
+            return Embedded::TooLarge(fp);
+        }
+        self.budget -= blob.data.len();
+        out.push_str("data:");
+        out.push_str(mime);
+        out.push_str(";base64,");
+        crate::base64::encode_into(&blob.data, out);
+        if !self.embedded.iter().any(|(k, _)| k == key) {
+            self.embedded.push((key.to_string(), blob.clone()));
+        }
+        Embedded::Inline
+    }
+}
+
+impl Embedded {
+    /// The attributes saying why a picture travels by key only.
+    fn write_attrs(&self, out: &mut String) {
+        let (why, fp) = match self {
+            Embedded::PointerOnly | Embedded::Inline => return,
+            Embedded::Missing => ("missing", None),
+            Embedded::Unsupported(fp) => ("unsupported", Some(fp)),
+            Embedded::TooLarge(fp) => ("too-large", Some(fp)),
+        };
+        out.push_str(" data-nge-media=\"");
+        out.push_str(why);
+        out.push('"');
+        if let Some(fp) = fp {
+            out.push_str(&format!(" data-nge-media-fp=\"{fp:016x}\""));
+        }
+    }
 }
 
 /* ======================================================================= */
@@ -567,11 +958,22 @@ fn collapse_ws(s: &str) -> String {
 
 /// Value of attribute `name` in a start-tag body (`span style="..."`),
 /// quoted with `"` or `'`, or unquoted (`p dir=RTL` — Word's clipboard
-/// HTML), in which case it runs to the next whitespace.
+/// HTML), in which case it runs to the next whitespace. Character
+/// references in the value are decoded (issue #713: the writer escapes
+/// every attribute value, so `&quot;` / `&amp;` must read back as `"` /
+/// `&` — a link's `?a=1&amp;b=2` is `?a=1&b=2`).
 fn extract_attr(body: &str, name: &str) -> Option<String> {
-    let lower = body.to_ascii_lowercase();
+    extract_attr_raw(body, name).map(decode_entities)
+}
+
+/// [`extract_attr`] without the character-reference decoding.
+fn extract_attr_raw<'b>(body: &'b str, name: &str) -> Option<&'b str> {
+    /* Issue #579 - matched in place ([`find_ci`]), never on a lowered
+    copy of the whole tag: an `<img>` body carries its picture's megabytes
+    of base64 and is searched once per attribute. `name` is a lower-case
+    ASCII literal, so a match starts and ends on char boundaries. */
     let mut from = 0;
-    while let Some(rel) = lower[from..].find(name) {
+    while let Some(rel) = find_ci(&body[from..], name) {
         let at = from + rel;
         let after = at + name.len();
         let pre_ok = at == 0 || body.as_bytes()[at - 1].is_ascii_whitespace();
@@ -581,11 +983,11 @@ fn extract_attr(body: &str, name: &str) -> Option<String> {
             let quote = v.chars().next()?;
             if quote == '"' || quote == '\'' {
                 let end = v[1..].find(quote)?;
-                return Some(v[1..1 + end].to_string());
+                return Some(&v[1..1 + end]);
             }
             let end = v.find(|c: char| c.is_ascii_whitespace()).unwrap_or(v.len());
             if end > 0 {
-                return Some(v[..end].to_string());
+                return Some(&v[..end]);
             }
         }
         from = after;
@@ -740,31 +1142,186 @@ fn declared_direction(body: &str) -> Option<Option<TextDirection>> {
     })
 }
 
-/// One open block container that declared a direction.
-struct DirFrame {
+/// One open block container (`p`, `li`, `h1`, `div`, `ul`, `td`, …) and
+/// what it declares for the paragraphs inside it. Every container is
+/// pushed — declaring something or not — so its end tag pops exactly it.
+#[derive(Default)]
+struct BlockFrame {
     tag: String,
-    dir: Option<TextDirection>,
+    /// `dir` / CSS `direction` (issue #339): `Some(None)` is `dir="auto"`.
+    dir: Option<Option<TextDirection>>,
+    /// Issue #714 — CSS `text-align` (or the legacy `align` attribute).
+    align: Option<CssAlign>,
+    /// Issue #714 — the paragraph style: `data-nge-style`, else a heading
+    /// element's `HeadingN`.
+    style: Option<String>,
+    /// Issue #714 — a `<ul>` / `<ol>`: numbered?, and the source list
+    /// (`data-nge-list`, our own clipboard).
+    list: Option<(bool, Option<u32>)>,
 }
 
-/// Bake the current paragraph, stamping the innermost declared direction
-/// as an explicit, DIRECT paragraph direction (so `ApplyStyle` keeps it —
-/// issue #218 — and the `.docx` writer emits `<w:bidi>`).
-fn finish_paragraph(cur: &mut ParaBuilder, dirs: &[DirFrame]) -> Option<Paragraph> {
+impl BlockFrame {
+    /// The frame a start tag `name` (body `body`) opens.
+    fn open(name: &str, body: &str) -> Self {
+        let heading = match name.as_bytes() {
+            [b'h', d @ b'1'..=b'6'] => Some(format!("Heading{}", char::from(*d))),
+            _ => None,
+        };
+        let style = extract_attr(body, "data-nge-style")
+            .filter(|s| !s.is_empty())
+            .or(heading);
+        let list = matches!(name, "ul" | "ol").then(|| {
+            let source = extract_attr(body, "data-nge-list").and_then(|v| v.trim().parse().ok());
+            (name == "ol", source)
+        });
+        BlockFrame {
+            tag: name.to_string(),
+            dir: declared_direction(body),
+            align: declared_alignment(body),
+            style,
+            list,
+        }
+    }
+}
+
+/// A CSS `text-align` value: logical (`start` / `end`), physical (`left`
+/// / `right`, resolved against the paragraph's direction) or neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CssAlign {
+    Start,
+    End,
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
+/// The alignment a start tag declares: CSS `text-align`, else the legacy
+/// `align` attribute (`<p align=center>`, Word's clipboard HTML).
+fn declared_alignment(body: &str) -> Option<CssAlign> {
+    let parse = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
+        "start" => Some(CssAlign::Start),
+        "end" => Some(CssAlign::End),
+        "left" => Some(CssAlign::Left),
+        "right" => Some(CssAlign::Right),
+        "center" | "middle" => Some(CssAlign::Center),
+        "justify" => Some(CssAlign::Justify),
+        _ => None,
+    };
+    extract_attr(body, "style")
+        .and_then(|css| {
+            css.split(';').find_map(|decl| {
+                let (k, v) = decl.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("text-align")
+                    .then(|| parse(v))?
+            })
+        })
+        .or_else(|| extract_attr(body, "align").and_then(|v| parse(&v)))
+}
+
+/// Issue #714 — the first strong direction of `text`, for reading a
+/// physical `text-align: left / right` on a paragraph that declares no
+/// direction (Google Docs writes `right` on an Arabic paragraph): a
+/// character of the Hebrew / Arabic / Syriac / Thaana / NKo blocks (and
+/// their presentation forms) is right-to-left, any other letter
+/// left-to-right. A reading of foreign markup only — never a paragraph's
+/// layout direction (that is the bidi pipeline's, `.claude/rules/render.md`).
+fn first_strong_is_rtl(text: &str) -> bool {
+    text.chars()
+        .find_map(|c| {
+            let rtl = matches!(u32::from(c),
+                0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x1_0800..=0x1_0FFF | 0x1_E800..=0x1_EFFF);
+            (rtl || c.is_alphabetic()).then_some(rtl)
+        })
+        .unwrap_or(false)
+}
+
+/// Bake the current paragraph with what its open containers declare
+/// (innermost first): its direction (issue #339 — an explicit, DIRECT
+/// direction, so `ApplyStyle` keeps it, issue #218, and the `.docx`
+/// writer emits `<w:bidi>`), and, issue #714, its alignment (direct), its
+/// paragraph style, and — inside a list item — its list membership at the
+/// list's nesting depth. The target's style cascade then re-derives the
+/// resolved properties ([`HtmlTarget::cascade`]).
+fn finish_paragraph(
+    cur: &mut ParaBuilder,
+    frames: &[BlockFrame],
+    target: &mut HtmlTarget<'_>,
+) -> Option<Paragraph> {
     let mut p = cur.finish()?;
-    if let Some(d) = dirs.last().and_then(|f| f.dir) {
+    let declared = frames.iter().rev().find_map(|f| f.dir).flatten();
+    if let Some(d) = declared {
         p.props.direction = Some(d);
         p.direct_overrides.direction = Some(d);
     }
+    if let Some(align) = frames.iter().rev().find_map(|f| f.align) {
+        let rtl =
+            declared.map_or_else(|| first_strong_is_rtl(&p.text), |d| d == TextDirection::Rtl);
+        let a = match align {
+            CssAlign::Start => Alignment::Start,
+            CssAlign::End => Alignment::End,
+            CssAlign::Center => Alignment::Center,
+            CssAlign::Justify => Alignment::Justify,
+            CssAlign::Left if rtl => Alignment::End,
+            CssAlign::Left => Alignment::Start,
+            CssAlign::Right if rtl => Alignment::Start,
+            CssAlign::Right => Alignment::End,
+        };
+        p.props.alignment = Some(a);
+        p.direct_overrides.alignment = Some(a);
+    }
+    p.style_id = frames.iter().rev().find_map(|f| f.style.clone());
+    /* A list item: an `<li>` open inside the innermost list. Its level is
+    the list nesting depth. */
+    let item_or_list = frames
+        .iter()
+        .rev()
+        .find(|f| f.tag == "li" || f.list.is_some());
+    let mut list = None;
+    if item_or_list.is_some_and(|f| f.tag == "li")
+        && let Some((ordered, source)) = frames.iter().rev().find_map(|f| f.list)
+    {
+        let depth = frames.iter().filter(|f| f.list.is_some()).count();
+        let level = depth.saturating_sub(1).min(8) as u8;
+        list = target.list_item(ordered, level, source);
+    }
+    target.cascade(&mut p, list);
     Some(p)
+}
+
+/// Byte offset of the first ASCII-case-insensitive occurrence of `needle`
+/// (a lower-case ASCII literal) in `hay`: `hay.to_ascii_lowercase()
+/// .find(needle)` without the copy. Issue #579 - a pasted fragment carries
+/// its pictures' megabytes of base64, and the table walk searches the rest
+/// of the markup once per table / row / cell.
+fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return Some(0);
+    }
+    hay.as_bytes()
+        .windows(n.len())
+        .position(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// [`find_ci`] from the end (`rfind`).
+fn rfind_ci(hay: &str, needle: &str) -> Option<usize> {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return Some(hay.len());
+    }
+    hay.as_bytes()
+        .windows(n.len())
+        .rposition(|w| w.eq_ignore_ascii_case(n))
 }
 
 /// Byte index just past the first case-insensitive `</name ...>` at or
 /// after `from`, or `None` when the element is never closed.
 fn skip_past_close(html: &str, from: usize, name: &str) -> Option<usize> {
-    let lower = html[from..].to_ascii_lowercase();
-    let needle = format!("</{name}");
-    let at = lower.find(&needle)?;
-    let gt = lower[at..].find('>')?;
+    let rest = &html[from..];
+    let at = find_ci(rest, &format!("</{name}"))?;
+    let gt = rest[at..].find('>')?;
     Some(from + at + gt + 1)
 }
 
@@ -772,14 +1329,243 @@ fn skip_past_close(html: &str, from: usize, name: &str) -> Option<usize> {
 /// object inside a paragraph's `text`. Mirrors `engine::OBJECT_REPLACE`.
 const OBJECT_REPLACE: char = '\u{FFFC}';
 
+/// Issue #579 — where the pictures an HTML fragment carries land: the
+/// TARGET document's media map plus the blobs this parse registers in it.
+/// A picture's `src="data:…"` (our own clipboard, Word, a browser, another
+/// editor) is decoded through [`decode_image_data_uri`] and registered
+/// under a key minted in the target ([`mint_media_key`]) — unless the
+/// fragment's own key still names those very bytes there (a paste back
+/// into the document it was copied from keeps its pointer, no second
+/// copy). A picture with no usable `src` keeps its key (`data-rel-id` /
+/// `data-media-key`, the pre-#579 form, also what a picture over the
+/// clipboard's size budget travels as) where that key names a blob in the
+/// target — and, when its `data-nge-media-fp` says which blob, that very
+/// one; otherwise it is dropped rather than left as a picture with no
+/// bytes (or painted as another one).
+struct HtmlMedia<'a> {
+    /// The target's media; `None` resolves keys only (no `data:` decode).
+    existing: Option<&'a HashMap<String, ImageBlob>>,
+    /// Blobs this parse registered, under their new keys, in document
+    /// order (one entry per distinct picture).
+    added: Vec<(String, ImageBlob)>,
+}
+
+impl<'a> HtmlMedia<'a> {
+    /// `(rel_id, media_key)` for the picture an `<img>` body describes, or
+    /// `None` when it names no picture this document can hold.
+    fn resolve(&mut self, body: &str) -> Option<(String, Option<String>)> {
+        let rel = extract_attr(body, "data-rel-id");
+        let key = extract_attr(body, "data-media-key");
+        let Some(existing) = self.existing else {
+            return Some((rel?, key));
+        };
+        let named = key
+            .as_deref()
+            .or(rel.as_deref())
+            .and_then(|k| existing.get(k));
+        if let Some(blob) = extract_attr(body, "src")
+            .as_deref()
+            .and_then(decode_image_data_uri)
+        {
+            if let Some(rel) = rel
+                && named.is_some_and(|here| here.data == blob.data)
+            {
+                return Some((rel, key));
+            }
+            return Some((self.register(blob), None));
+        }
+        /* Key only: the pointer is good only where it names a blob (a
+        picture with none would paint as the placeholder for ever and save
+        as an `r:embed` no relationship resolves) — and the SAME blob, when
+        the source stamped its fingerprint. */
+        let rel = rel?;
+        let here = named?;
+        let fingerprint = extract_attr(body, "data-nge-media-fp")
+            .and_then(|v| u64::from_str_radix(v.trim(), 16).ok());
+        if fingerprint.is_some_and(|fp| media_fingerprint(&here.data) != fp) {
+            return None;
+        }
+        Some((rel, key))
+    }
+
+    /// Register `blob` under a fresh key (one key per distinct picture of
+    /// the fragment).
+    fn register(&mut self, blob: ImageBlob) -> String {
+        if let Some((k, _)) = self.added.iter().find(|(_, b)| b.data == blob.data) {
+            return k.clone();
+        }
+        let existing = self.existing;
+        let added = &self.added;
+        let key = mint_media_key(existing.map_or(0, HashMap::len) + added.len(), |k| {
+            existing.is_some_and(|m| m.contains_key(k)) || added.iter().any(|(a, _)| a == k)
+        });
+        self.added.push((key.clone(), blob));
+        key
+    }
+}
+
+/// Issue #714 — the document an HTML fragment is adopted INTO (a paste
+/// target, or the fresh document a `.html` file opens as), and what the
+/// adoption adds to it:
+///
+/// - pictures (issue #579): a `data:` picture is registered under a key
+///   minted in the target;
+/// - lists: a `<ul>` / `<ol>` item becomes a list paragraph at its nesting
+///   depth. The list a fragment names (`data-nge-list`, our own clipboard)
+///   is kept where the target defines it with the same kind at that level
+///   (a paste back into the same document continues its list); otherwise
+///   the target gets a list of the item's kind through
+///   [`crate::numbering::NumberingDefinitions::start_new_list`] —
+///   the definition the Bullets / Numbering commands use — once per list
+///   of the fragment;
+/// - paragraph formatting: every parsed paragraph's resolved `props` are
+///   re-derived through the target's style cascade (its style id — a
+///   heading's `HeadingN` — then what the markup set directly), as for any
+///   paragraph the engine mints (#560).
+///
+/// A target-less parse ([`from_html`], [`from_html_blocks`]) keeps picture
+/// pointers only and makes no list paragraphs (there is no numbering to
+/// name).
+pub struct HtmlTarget<'a> {
+    media: HtmlMedia<'a>,
+    /// The document adopted into: its styles cascade the parsed paragraphs.
+    doc: Option<&'a crate::DocumentTree>,
+    /// The target's numbering, as list adoption grows it; `None`: no lists.
+    numbering: Option<crate::numbering::NumberingDefinitions>,
+    /// `(fragment list, ordered) -> target numId`, one per fragment list.
+    lists: Vec<((Option<u32>, bool), u32)>,
+    /// A list adoption added a definition to `numbering`.
+    numbering_grew: bool,
+}
+
+/// What [`HtmlTarget::finish`] hands back for the target document.
+#[derive(Debug, Default)]
+pub struct HtmlAdoption {
+    /// The blobs to add to the target's media map, keyed as the parsed
+    /// pictures name them (issue #579).
+    pub media: Vec<(String, ImageBlob)>,
+    /// The target's numbering with the lists the fragment needed — `None`
+    /// when it needed none the target lacked.
+    pub numbering: Option<crate::numbering::NumberingDefinitions>,
+}
+
+impl<'a> HtmlTarget<'a> {
+    /// Adopt into `doc`: its media, numbering and style cascade.
+    pub fn new(doc: &'a crate::DocumentTree) -> Self {
+        HtmlTarget {
+            media: HtmlMedia {
+                existing: Some(&doc.media),
+                added: Vec::new(),
+            },
+            doc: Some(doc),
+            numbering: Some(doc.numbering.clone()),
+            lists: Vec::new(),
+            numbering_grew: false,
+        }
+    }
+
+    /// Adopt pictures only, into a document whose media map is `existing`
+    /// (no lists, no style cascade).
+    pub fn media_only(existing: &'a HashMap<String, ImageBlob>) -> Self {
+        HtmlTarget {
+            media: HtmlMedia {
+                existing: Some(existing),
+                added: Vec::new(),
+            },
+            doc: None,
+            numbering: None,
+            lists: Vec::new(),
+            numbering_grew: false,
+        }
+    }
+
+    /// Keys only — the pre-#579 parse ([`from_html`], [`from_html_blocks`]).
+    fn pointers_only() -> Self {
+        HtmlTarget {
+            media: HtmlMedia {
+                existing: None,
+                added: Vec::new(),
+            },
+            doc: None,
+            numbering: None,
+            lists: Vec::new(),
+            numbering_grew: false,
+        }
+    }
+
+    /// What the target must take on before the parsed blocks are spliced
+    /// in.
+    pub fn finish(self) -> HtmlAdoption {
+        HtmlAdoption {
+            media: self.media.added,
+            numbering: self.numbering.filter(|_| self.numbering_grew),
+        }
+    }
+
+    /// The target list item for an item of an `ordered` (`<ol>`) or
+    /// bulleted list at `level`, whose fragment list is `source`.
+    fn list_item(&mut self, ordered: bool, level: u8, source: Option<u32>) -> Option<ListItem> {
+        let numbering = self.numbering.as_mut()?;
+        let key = (source, ordered);
+        let num_id = match self.lists.iter().find(|(k, _)| *k == key) {
+            Some(&(_, id)) => id,
+            None => {
+                let same_kind = |id: u32| {
+                    numbering.level_for(id, level).is_some_and(|lvl| {
+                        matches!(lvl.num_fmt, crate::numbering::NumFmt::Bullet) != ordered
+                    })
+                };
+                let id = match source.filter(|&id| same_kind(id)) {
+                    Some(id) => id,
+                    None => {
+                        let before = numbering.num_instances.len();
+                        let id = numbering.start_new_list(if ordered {
+                            crate::numbering::ListSynthesisKind::Number
+                        } else {
+                            crate::numbering::ListSynthesisKind::Bullet
+                        });
+                        self.numbering_grew |= numbering.num_instances.len() != before;
+                        id
+                    }
+                };
+                self.lists.push((key, id));
+                id
+            }
+        };
+        Some(ListItem {
+            num_id,
+            ilvl: level.min(8),
+        })
+    }
+
+    /// Re-derive `p`'s resolved paragraph properties through the target's
+    /// style cascade (#560): its style, then what the markup set directly;
+    /// and put it in `list` — or, `None`, in no list — the way the list
+    /// commands do (issue #630, [`crate::StyleCascade::bind_list`]): the
+    /// markup says whether the paragraph is a list item, so a style that
+    /// binds a list does not make a pasted non-item one (its explicit
+    /// removal is recorded), and an item keeps its list whatever its style.
+    fn cascade(&self, p: &mut Paragraph, list: Option<ListItem>) {
+        match self.doc {
+            Some(doc) => {
+                let cascade = doc.style_cascade();
+                cascade.recompute(p, &doc.style_defaults);
+                cascade.bind_list(p, &doc.style_defaults, list);
+            }
+            None => p.list_item = list,
+        }
+    }
+}
+
 /// Parse an `<img>` body's attributes into an `InlineObject` carrying
-/// the image's archive rel-id (via `data-rel-id`) and EMU extents (via
-/// `data-width-emu` / `data-height-emu`, else inferred from `width` /
-/// `height` CSS px). Returns `None` when no rel-id is present — an
-/// inline image without an archive target can't round-trip through the
-/// paragraph's `inline_objects` list.
-fn parse_img(body: &str) -> Option<InlineObject> {
-    let rel_id = extract_attr(body, "data-rel-id")?;
+/// the image's media pointer (issue #579: a `data:` picture registered
+/// through `media`, else `data-rel-id` / `data-media-key`) and EMU extents
+/// (via `data-width-emu` / `data-height-emu`, else inferred from `width` /
+/// `height` CSS px). Returns `None` when the picture resolves to nothing —
+/// an inline image without a blob or an archive target can't round-trip
+/// through the paragraph's `inline_objects` list.
+fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
+    let (rel_id, media_key) = target.media.resolve(body)?;
     /* EMU is the engine's canonical extent unit; the px-derived
     fallback covers HTML pasted from other editors that emit only
     `width` / `height`. */
@@ -811,7 +1597,7 @@ fn parse_img(body: &str) -> Option<InlineObject> {
             rel_id,
             width_emu,
             height_emu,
-            media_key: extract_attr(body, "data-media-key"),
+            media_key,
         },
         anchor: None,
         source_xml: None,
@@ -854,10 +1640,10 @@ fn parse_border_shorthand(v: &str) -> Option<BorderStroke> {
     })
 }
 
-/// Parse a `<td>`'s `style` attribute into `CellProperties` (shading +
-/// per-edge borders). The pure-text fields are left at their defaults;
-/// `grid_span`, `v_merge`, `v_align`, `width` aren't expressible in
-/// inline CSS without bespoke `data-*` extensions.
+/// Parse a `<td>`'s `style` attribute into `CellProperties`: shading,
+/// per-edge borders, (issue #716) `vertical-align` and a fixed `width`.
+/// The merge fields come from the cell's `colspan` / `rowspan` attributes
+/// ([`parse_table_html`]).
 fn parse_cell_style(css: &str) -> CellProperties {
     let mut props = CellProperties::default();
     let mut borders = CellBorders::default();
@@ -898,6 +1684,16 @@ fn parse_cell_style(css: &str) -> CellProperties {
                 borders.right = stroke;
                 any_border = true;
             }
+            "vertical-align" => {
+                if let Some(a) = vertical_align_from(v) {
+                    props.v_align = a;
+                }
+            }
+            "width" => {
+                if let Some(tw) = css_length_to_twips(v) {
+                    props.width = Some(crate::CellWidth::Dxa(tw));
+                }
+            }
             _ => {}
         }
     }
@@ -907,18 +1703,51 @@ fn parse_cell_style(css: &str) -> CellProperties {
     props
 }
 
+/// A CSS `vertical-align` / HTML `valign` value as a cell's vertical
+/// alignment.
+fn vertical_align_from(v: &str) -> Option<crate::VerticalAlign> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "top" | "baseline" => Some(crate::VerticalAlign::Top),
+        "middle" | "center" => Some(crate::VerticalAlign::Center),
+        "bottom" => Some(crate::VerticalAlign::Bottom),
+        _ => None,
+    }
+}
+
+/// Issue #716 — a CSS length (`pt`, `px`, `in`, `cm`, `mm`; a bare number
+/// is px, as HTML's `width` attribute means) in twips, bounded to a page
+/// width Word can hold (22 in); `None` for anything else (`%`, `auto`, a
+/// non-finite or negative number).
+fn css_length_to_twips(v: &str) -> Option<i32> {
+    let v = v.trim().to_ascii_lowercase();
+    let (num, per) = [
+        ("pt", 20.0),
+        ("px", 15.0),
+        ("in", 1440.0),
+        ("cm", 1440.0 / 2.54),
+        ("mm", 144.0 / 2.54),
+    ]
+    .iter()
+    .find_map(|&(unit, per)| v.strip_suffix(unit).map(|n| (n.trim().to_string(), per)))
+    .unwrap_or((v.clone(), 15.0));
+    let n: f64 = num
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite() && *n >= 0.0)?;
+    Some((n * per).round().min(22.0 * 1440.0) as i32)
+}
+
 /// Find the first `<table` opening tag in `s` (case-insensitive),
 /// returning its start byte index or `None`.
 fn find_open_tag(s: &str, name: &str) -> Option<usize> {
-    let lower = s.to_ascii_lowercase();
     let needle_full = format!("<{name}");
     let mut from = 0;
-    while let Some(rel) = lower[from..].find(&needle_full) {
+    while let Some(rel) = find_ci(&s[from..], &needle_full) {
         let at = from + rel;
         let after = at + needle_full.len();
         /* Reject tag-name prefix collisions: `<table` must end at `>`,
         whitespace, or `/`. */
-        match lower.as_bytes().get(after) {
+        match s.as_bytes().get(after) {
             None => return Some(at),
             Some(&b) if b == b'>' || b == b'/' || b.is_ascii_whitespace() => return Some(at),
             _ => from = after,
@@ -931,13 +1760,12 @@ fn find_open_tag(s: &str, name: &str) -> Option<usize> {
 /// Returns `(close_start, after_close)` byte offsets. Tolerates nested
 /// tables by counting depth.
 fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
-    let lower = s.to_ascii_lowercase();
     let mut depth: u32 = 1;
     let mut i = from + "<table".len();
     while i < s.len() {
         if let Some(open_rel) = find_open_tag(&s[i..], "table") {
             let abs_open = i + open_rel;
-            if let Some(close_rel) = lower[i..].find("</table>") {
+            if let Some(close_rel) = find_ci(&s[i..], "</table>") {
                 let abs_close = i + close_rel;
                 if abs_open < abs_close {
                     depth += 1;
@@ -953,7 +1781,7 @@ fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
             }
             return None;
         }
-        if let Some(close_rel) = lower[i..].find("</table>") {
+        if let Some(close_rel) = find_ci(&s[i..], "</table>") {
             let abs_close = i + close_rel;
             depth -= 1;
             if depth == 0 {
@@ -967,93 +1795,271 @@ fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// Carve `<tr>...</tr>` substrings out of a `<table>` body. Tolerant
-/// of malformed input: unclosed rows are treated as ending at the
-/// table's end.
+/// Byte offset of the first case-insensitive `<name` start tag (or, with
+/// `close`, `</name`) in `s` at or after `from` that is not inside a
+/// nested `<table>` — a row of the table being split, never a row of a
+/// table inside one of its cells. The tag name must end there (`<th` is
+/// not `<thead`).
+fn find_tag_outside_tables(s: &str, from: usize, name: &str, close: bool) -> Option<usize> {
+    let needle = if close {
+        format!("</{name}")
+    } else {
+        format!("<{name}")
+    };
+    let mut i = from;
+    loop {
+        let mut j = i;
+        let hit = loop {
+            let at = j + find_ci(&s[j..], &needle)?;
+            let after = at + needle.len();
+            match s.as_bytes().get(after) {
+                Some(&b) if b == b'>' || b == b'/' || b.is_ascii_whitespace() => break at,
+                None => break at,
+                _ => j = after,
+            }
+        };
+        match find_open_tag(&s[i..hit], "table") {
+            /* A nested table opens before the hit: skip past it. */
+            Some(rel) => match find_close_table(s, i + rel) {
+                Some((_, after)) => i = after,
+                None => return None,
+            },
+            None => return Some(hit),
+        }
+    }
+}
+
+/// Carve the rows out of a `<table>` body: each `<tr>`'s start-tag body
+/// and content. Rows of a table nested in a cell stay inside that cell.
+/// Tolerant of malformed input: an unclosed row ends at the next row or
+/// the table's end.
 fn split_rows(table_body: &str) -> Vec<&str> {
     let mut rows: Vec<&str> = Vec::new();
-    let lower = table_body.to_ascii_lowercase();
     let mut from = 0;
-    while let Some(open_rel) = lower[from..].find("<tr") {
-        let open_at = from + open_rel;
+    while let Some(open_at) = find_tag_outside_tables(table_body, from, "tr", false) {
         /* Skip to the end of the `<tr ...>` opening tag. */
         let body_start = match table_body[open_at..].find('>') {
             Some(rel) => open_at + rel + 1,
             None => break,
         };
-        let close_at = lower[body_start..]
-            .find("</tr>")
-            .map(|rel| body_start + rel)
-            .unwrap_or(table_body.len());
+        let next_row = find_tag_outside_tables(table_body, body_start, "tr", false);
+        let close = find_tag_outside_tables(table_body, body_start, "tr", true)
+            .filter(|&c| next_row.is_none_or(|n| c < n));
+        let close_at = close.or(next_row).unwrap_or(table_body.len());
         rows.push(&table_body[body_start..close_at]);
-        from = close_at + "</tr>".len().min(table_body.len() - close_at);
+        from = match close {
+            Some(c) => table_body[c..]
+                .find('>')
+                .map_or(table_body.len(), |gt| c + gt + 1),
+            None => close_at,
+        };
     }
     rows
 }
 
-/// Split a `<tr>` body into its `<td>` cells. Returns each cell as
-/// `(style_attr_value, inner_html)` so the caller can parse styles
-/// separately. Tolerant of unclosed cells.
-fn split_cells(row_body: &str) -> Vec<(Option<String>, &str)> {
-    let mut cells: Vec<(Option<String>, &str)> = Vec::new();
-    let lower = row_body.to_ascii_lowercase();
+/// Split a `<tr>` body into its cells — `<td>` and (issue #716) `<th>`,
+/// in order — as `(start-tag body, content)`. A cell of a table nested in
+/// a cell stays inside that cell. Tolerant of unclosed cells (a cell ends
+/// at the next one).
+fn split_cells(row_body: &str) -> Vec<(&str, &str)> {
+    let next_cell = |from: usize| -> Option<(usize, usize)> {
+        let td = find_tag_outside_tables(row_body, from, "td", false);
+        let th = find_tag_outside_tables(row_body, from, "th", false);
+        match (td, th) {
+            (Some(a), Some(b)) => Some((a.min(b), 3)),
+            (Some(a), None) | (None, Some(a)) => Some((a, 3)),
+            (None, None) => None,
+        }
+    };
+    let mut cells: Vec<(&str, &str)> = Vec::new();
     let mut from = 0;
-    while let Some(open_rel) = lower[from..].find("<td") {
-        let open_at = from + open_rel;
+    while let Some((open_at, name_len)) = next_cell(from) {
         let tag_end = match row_body[open_at..].find('>') {
             Some(rel) => open_at + rel,
             None => break,
         };
-        let tag_body = &row_body[open_at + 3..tag_end];
-        let style = extract_attr(tag_body, "style");
+        let tag_body = row_body[open_at + name_len..tag_end].trim_end_matches('/');
         let body_start = tag_end + 1;
-        let close_at = lower[body_start..]
-            .find("</td>")
-            .map(|rel| body_start + rel)
-            .unwrap_or(row_body.len());
-        cells.push((style, &row_body[body_start..close_at]));
-        from = close_at + "</td>".len().min(row_body.len() - close_at);
+        let next = next_cell(body_start).map(|(at, _)| at);
+        let close = [
+            find_tag_outside_tables(row_body, body_start, "td", true),
+            find_tag_outside_tables(row_body, body_start, "th", true),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .filter(|&c| next.is_none_or(|n| c < n));
+        let close_at = close.or(next).unwrap_or(row_body.len());
+        cells.push((tag_body, &row_body[body_start..close_at]));
+        from = match close {
+            Some(c) => row_body[c..]
+                .find('>')
+                .map_or(row_body.len(), |gt| c + gt + 1),
+            None => close_at,
+        };
     }
     cells
 }
 
-/// Parse a `<table>...</table>` substring (excluding the outer tags
-/// for inner scan, but accepting the full thing) into a `Table`.
-fn parse_table_html(table_str: &str) -> Option<Table> {
+/// Issue #716 — the column widths a table's `<col>` elements declare, in
+/// twips, one per grid column (`span` repeats one), or `None` when any
+/// width is missing or unreadable.
+fn parse_col_widths(table_body: &str) -> Option<Vec<i32>> {
+    let mut widths = Vec::new();
+    let first_row = find_tag_outside_tables(table_body, 0, "tr", false).unwrap_or(table_body.len());
+    let head = &table_body[..first_row];
+    let mut from = 0;
+    while let Some(at) = find_tag_outside_tables(head, from, "col", false) {
+        let end = head[at..].find('>').map_or(head.len(), |gt| at + gt);
+        let body = &head[at + 4..end];
+        let width = extract_attr(body, "style")
+            .and_then(|css| {
+                css.split(';').find_map(|decl| {
+                    let (k, v) = decl.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("width")
+                        .then(|| css_length_to_twips(v))?
+                })
+            })
+            .or_else(|| extract_attr(body, "width").and_then(|v| css_length_to_twips(&v)))?;
+        let span = extract_attr(body, "span")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(1)
+            .clamp(1, crate::MAX_TABLE_COLS as usize);
+        widths.extend(std::iter::repeat_n(width, span));
+        if widths.len() > crate::MAX_TABLE_COLS as usize {
+            return None;
+        }
+        from = end;
+    }
+    (!widths.is_empty()).then_some(widths)
+}
+
+/// A merge started by a `rowspan` cell, still covering rows below.
+struct OpenRowSpan {
+    /// Rows still to cover (`usize::MAX`: `rowspan="0"`, to the end).
+    rows_left: usize,
+    /// Grid columns the merge is wide.
+    span: u8,
+    /// The merge's first cell's properties, for the cells it covers.
+    props: CellProperties,
+}
+
+/// Parse a `<table>...</table>` substring into a `Table`. Issue #716 —
+/// cells are placed on the column grid the HTML table model describes:
+/// a `colspan` cell spans grid columns (`grid_span`), a `rowspan` cell
+/// starts a vertical merge (`Restart`) and the rows below it get a
+/// covered `Continue` cell at its grid column (HTML writes none there).
+/// Spans are bounded by Word's 63 columns (a cell past them is dropped
+/// with its content folded into the row's last cell — never lost) and by
+/// the rows the table has.
+fn parse_table_html(table_str: &str, target: &mut HtmlTarget<'_>) -> Option<Table> {
+    const MAX_COLS: usize = crate::MAX_TABLE_COLS as usize;
     /* Skip past the opening `<table ...>`. */
     let open_end = table_str.find('>')?;
+    let table_attrs = &table_str[..open_end];
     let body = &table_str[open_end + 1..];
     /* Trim a trailing `</table>` if present. */
-    let lower = body.to_ascii_lowercase();
-    let inner = match lower.rfind("</table>") {
+    let inner = match rfind_ci(body, "</table>") {
         Some(at) => &body[..at],
         None => body,
     };
+    let empty_cell = |props: CellProperties| TableCell {
+        props,
+        blocks: vec![Block::Paragraph(Paragraph::default())],
+        source_markup: None,
+    };
     let mut rows: Vec<TableRow> = Vec::new();
-    let mut max_cells: usize = 0;
+    let mut open: Vec<Option<OpenRowSpan>> = Vec::new();
+    let mut max_cols: usize = 0;
     for row_inner in split_rows(inner) {
         let mut cells_out: Vec<TableCell> = Vec::new();
-        for (style, cell_inner) in split_cells(row_inner) {
-            let props = style.as_deref().map(parse_cell_style).unwrap_or_default();
+        let mut g = 0usize;
+        /* Cover the grid columns a merge from above still holds, from
+        `g` on: a `Continue` cell as wide as its merge. */
+        let cover =
+            |g: &mut usize, cells_out: &mut Vec<TableCell>, open: &mut Vec<Option<OpenRowSpan>>| {
+                while let Some(Some(m)) = open.get_mut(*g) {
+                    let span = m.span;
+                    let mut props = m.props.clone();
+                    props.v_merge = VMergeRole::Continue;
+                    m.rows_left = m.rows_left.saturating_sub(1);
+                    if m.rows_left == 0 {
+                        open[*g] = None;
+                    }
+                    cells_out.push(empty_cell(props));
+                    *g += usize::from(span);
+                }
+            };
+        for (tag_body, cell_inner) in split_cells(row_inner) {
+            cover(&mut g, &mut cells_out, &mut open);
             /* Cell contents — recursive descent: parse nested
             paragraphs (and tables) into Block via `from_html_blocks`
             for full nesting support. */
-            let blocks = from_html_blocks(cell_inner);
-            let final_blocks = if blocks.is_empty() {
-                vec![Block::Paragraph(Paragraph::default())]
-            } else {
-                blocks
-            };
+            let blocks = from_html_blocks_in(cell_inner, target);
+            if g >= MAX_COLS {
+                /* Past Word's column limit: the content joins the row's
+                last cell. */
+                if let Some(last) = cells_out.last_mut() {
+                    last.blocks.extend(blocks);
+                }
+                continue;
+            }
+            let mut props = extract_attr(tag_body, "style")
+                .as_deref()
+                .map(parse_cell_style)
+                .unwrap_or_default();
+            if let Some(a) = extract_attr(tag_body, "valign").and_then(|v| vertical_align_from(&v))
+            {
+                props.v_align = a;
+            }
+            let colspan = extract_attr(tag_body, "colspan")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(1)
+                .clamp(1, MAX_COLS - g);
+            let rowspan = extract_attr(tag_body, "rowspan")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(1);
+            props.grid_span = colspan as u8;
+            if rowspan != 1 {
+                props.v_merge = VMergeRole::Restart;
+                if open.len() < g + 1 {
+                    open.resize_with(g + 1, || None);
+                }
+                open[g] = Some(OpenRowSpan {
+                    rows_left: if rowspan == 0 {
+                        usize::MAX
+                    } else {
+                        rowspan - 1
+                    },
+                    span: colspan as u8,
+                    props: props.clone(),
+                });
+            }
             cells_out.push(TableCell {
                 props,
-                blocks: final_blocks,
+                blocks: if blocks.is_empty() {
+                    vec![Block::Paragraph(Paragraph::default())]
+                } else {
+                    blocks
+                },
                 source_markup: None,
             });
+            g += colspan;
+        }
+        /* Merges reaching past the row's last cell: fill the gap with
+        plain cells, then cover them. */
+        while let Some(next) = (g..open.len()).find(|&c| open[c].is_some()) {
+            while g < next {
+                cells_out.push(empty_cell(CellProperties::default()));
+                g += 1;
+            }
+            cover(&mut g, &mut cells_out, &mut open);
         }
         if cells_out.is_empty() {
             continue;
         }
-        max_cells = max_cells.max(cells_out.len());
+        max_cols = max_cols.max(g);
         rows.push(TableRow {
             props: RowProperties::default(),
             cells: cells_out,
@@ -1063,14 +2069,25 @@ fn parse_table_html(table_str: &str) -> Option<Table> {
     if rows.is_empty() {
         return None;
     }
-    /* Even column grid — caller can adjust if widths are supplied via
-    `data-grid` or `<col>` extensions. Twips per column = A4 content
-    width / max_cells (matches `insert_table`'s default). */
-    let per_col = (crate::DEFAULT_A4_CONTENT_TWIPS / max_cells.max(1) as i32).max(720);
-    let grid = vec![per_col; max_cells];
+    /* The `<col>` widths when they describe this grid; else an even
+    grid — twips per column = A4 content width / columns (matches
+    `insert_table`'s default). */
+    let grid = parse_col_widths(inner)
+        .filter(|w| w.len() == max_cols)
+        .unwrap_or_else(|| {
+            let per_col = (crate::DEFAULT_A4_CONTENT_TWIPS / max_cols.max(1) as i32).max(720);
+            vec![per_col; max_cols]
+        });
+    let bidi_visual = matches!(
+        declared_direction(table_attrs),
+        Some(Some(TextDirection::Rtl))
+    );
     Some(Table {
         grid,
-        props: TableProperties::default(),
+        props: TableProperties {
+            bidi_visual,
+            ..TableProperties::default()
+        },
         rows,
         /* Pasted tables are engine-synthesised — no source bytes. */
         dirty: true,
@@ -1087,20 +2104,34 @@ fn parse_table_html(table_str: &str) -> Option<Table> {
 /// path — they are picked up by the inner `from_html`'s `<img>`
 /// handling (which fills in `inline_objects` on each Paragraph).
 pub fn from_html_blocks(html: &str) -> Vec<Block> {
+    from_html_blocks_in(html, &mut HtmlTarget::pointers_only())
+}
+
+/// Issue #579 / #714 — [`from_html_blocks`] for a paste (or a `.html`
+/// open): the fragment is adopted into `target` ([`HtmlTarget`]) — a
+/// `data:` picture is registered there instead of being dropped, a list
+/// item names a list the target has (or will have), every paragraph is
+/// formatted through the target's style cascade. The caller applies
+/// [`HtmlTarget::finish`] to the target before it splices the blocks in.
+pub fn from_html_blocks_into(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Block> {
+    from_html_blocks_in(html, target)
+}
+
+fn from_html_blocks_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {
         match find_open_tag(rest, "table") {
             Some(idx) => {
                 if idx > 0 {
-                    for p in from_html(&rest[..idx]) {
+                    for p in from_html_in(&rest[..idx], target) {
                         out.push(Block::Paragraph(p));
                     }
                 }
                 match find_close_table(rest, idx) {
                     Some((_close_start, after_close)) => {
                         let table_str = &rest[idx..after_close];
-                        if let Some(t) = parse_table_html(table_str) {
+                        if let Some(t) = parse_table_html(table_str, target) {
                             out.push(Block::Table(t));
                         }
                         rest = &rest[after_close..];
@@ -1108,7 +2139,7 @@ pub fn from_html_blocks(html: &str) -> Vec<Block> {
                     None => {
                         /* Unclosed table — fall back to paragraph
                         parsing on the remainder so we don't lose data. */
-                        for p in from_html(&rest[idx..]) {
+                        for p in from_html_in(&rest[idx..], target) {
                             out.push(Block::Paragraph(p));
                         }
                         break;
@@ -1116,7 +2147,7 @@ pub fn from_html_blocks(html: &str) -> Vec<Block> {
                 }
             }
             None => {
-                for p in from_html(rest) {
+                for p in from_html_in(rest, target) {
                     out.push(Block::Paragraph(p));
                 }
                 break;
@@ -1133,9 +2164,10 @@ struct Frame {
 }
 
 /// One emit-event the parser feeds to the paragraph builder. `Text` is
-/// styled UTF-8; `Object` is an inline anchor (image, footnote ref).
+/// styled UTF-8 and the link target (issue #714) covering it; `Object` is
+/// an inline anchor (image, footnote ref).
 enum BuilderEvent {
-    Text(String, SpanStyle),
+    Text(String, SpanStyle, Option<String>),
     Object(InlineObject),
 }
 
@@ -1147,14 +2179,17 @@ struct ParaBuilder {
 }
 
 impl ParaBuilder {
-    fn push_text(&mut self, text: &str, style: SpanStyle) {
+    fn push_text(&mut self, text: &str, style: SpanStyle, link: Option<&str>) {
         /* Issue #467 — an entity (`&#1;`) or a raw control character in
         pasted / opened markup must not reach the model: repaired, never
         refused (the user cannot retype a decoded entity). */
         let text = crate::text_input::sanitize_input_text_lossy(text);
         if !text.is_empty() {
-            self.events
-                .push(BuilderEvent::Text(text.into_owned(), style));
+            self.events.push(BuilderEvent::Text(
+                text.into_owned(),
+                style,
+                link.map(str::to_string),
+            ));
         }
     }
 
@@ -1168,7 +2203,7 @@ impl ParaBuilder {
             paragraph holding only `&nbsp;` is a blank line the author wrote
             (Word's clipboard HTML spells every empty paragraph that way),
             and `str::trim` would drop it as Unicode white space. */
-            BuilderEvent::Text(t, _) => {
+            BuilderEvent::Text(t, ..) => {
                 t.trim_matches(|c: char| c.is_ascii_whitespace()).is_empty()
             }
             BuilderEvent::Object(_) => false,
@@ -1185,12 +2220,26 @@ impl ParaBuilder {
         let mut text = String::new();
         let mut spans: Vec<StyleRun> = Vec::new();
         let mut inline_objects: Vec<InlineObject> = Vec::new();
+        let mut hyperlinks: Vec<Hyperlink> = Vec::new();
         for ev in self.events.drain(..) {
             match ev {
-                BuilderEvent::Text(chunk, style) => {
+                BuilderEvent::Text(chunk, style, link) => {
                     let start = text.len() as u32;
                     text.push_str(&chunk);
                     let end = text.len() as u32;
+                    /* Issue #714 — a link covers its text; adjacent pieces
+                    of one link (a style change inside it) are one. */
+                    if let Some(target) = link.filter(|_| start < end) {
+                        match hyperlinks.last_mut() {
+                            Some(h) if h.end == start && h.target == target => h.end = end,
+                            _ => hyperlinks.push(Hyperlink {
+                                start,
+                                end,
+                                target,
+                                ..Hyperlink::default()
+                            }),
+                        }
+                    }
                     if style == SpanStyle::default() || start == end {
                         continue;
                     }
@@ -1219,7 +2268,7 @@ impl ParaBuilder {
             dirty: false,
             source_xml: None,
             inline_objects,
-            hyperlinks: Vec::new(),
+            hyperlinks,
             revisions: Vec::new(),
             fields: Vec::new(),
             style_id: None,
@@ -1237,11 +2286,19 @@ impl ParaBuilder {
 /// Parse an HTML string into styled paragraphs. Tolerant of unknown and
 /// unclosed tags; returns an empty vec when there is no text content.
 pub fn from_html(html: &str) -> Vec<Paragraph> {
+    from_html_in(html, &mut HtmlTarget::pointers_only())
+}
+
+fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
     let mut paras: Vec<Paragraph> = Vec::new();
     let mut cur = ParaBuilder::default();
     let mut stack: Vec<Frame> = Vec::new();
-    /* Issue #339 — open block containers that declared a direction. */
-    let mut dirs: Vec<DirFrame> = Vec::new();
+    /* Issue #339 / #714 — the open block containers and what they declare
+    (direction, alignment, style, list). */
+    let mut frames: Vec<BlockFrame> = Vec::new();
+    /* Issue #714 — the open `<a>` elements' link targets (`None`: an
+    anchor with no admissible `href`). */
+    let mut links: Vec<Option<String>> = Vec::new();
     let bytes = html.as_bytes();
     let mut i = 0;
 
@@ -1251,6 +2308,7 @@ pub fn from_html(html: &str) -> Vec<Paragraph> {
             acc.merged_with(f.style.clone())
         })
     };
+    let link = |links: &[Option<String>]| links.last().cloned().flatten();
 
     while i < bytes.len() {
         if bytes[i] == b'<' {
@@ -1288,7 +2346,7 @@ pub fn from_html(html: &str) -> Vec<Paragraph> {
 
             if is_end {
                 if is_block(&name) {
-                    if let Some(p) = finish_paragraph(&mut cur, &dirs) {
+                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
                 }
@@ -1296,13 +2354,17 @@ pub fn from_html(html: &str) -> Vec<Paragraph> {
                 if let Some(pos) = stack.iter().rposition(|f| f.tag == name) {
                     stack.truncate(pos);
                 }
-                if let Some(pos) = dirs.iter().rposition(|f| f.tag == name) {
+                if name == "a" {
+                    links.pop();
+                }
+                if let Some(pos) = frames.iter().rposition(|f| f.tag == name) {
                     /* A container closing ends its paragraph even when it
-                    is not a paragraph-breaking block itself (`</body>`). */
-                    if let Some(p) = finish_paragraph(&mut cur, &dirs) {
+                    is not a paragraph-breaking block itself (`</body>`,
+                    `</ul>`). */
+                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
-                    dirs.truncate(pos);
+                    frames.truncate(pos);
                 }
             } else {
                 if SKIPPED_ELEMENTS.contains(&name.as_str()) && !raw.ends_with('/') {
@@ -1315,12 +2377,12 @@ pub fn from_html(html: &str) -> Vec<Paragraph> {
                     }
                 }
                 if is_block(&name) {
-                    if let Some(p) = finish_paragraph(&mut cur, &dirs) {
+                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
                 }
                 if name == "img" {
-                    if let Some(obj) = parse_img(tag_body) {
+                    if let Some(obj) = parse_img(tag_body, target) {
                         cur.push_object(obj);
                     }
                     continue;
@@ -1328,19 +2390,38 @@ pub fn from_html(html: &str) -> Vec<Paragraph> {
                 if VOID_TAGS.contains(&name.as_str()) {
                     continue;
                 }
-                if is_dir_container(&name)
-                    && !raw.ends_with('/')
-                    && let Some(dir) = declared_direction(tag_body)
-                {
+                if name == "a" && !raw.ends_with('/') {
+                    links.push(
+                        extract_attr(tag_body, "href")
+                            .as_deref()
+                            .and_then(safe_link_target)
+                            .map(str::to_string),
+                    );
+                }
+                if is_dir_container(&name) && !raw.ends_with('/') {
                     /* The new container's content starts a fresh
-                    paragraph under its own direction. */
-                    if let Some(p) = finish_paragraph(&mut cur, &dirs) {
+                    paragraph under what it declares. */
+                    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
-                    dirs.push(DirFrame {
-                        tag: name.clone(),
-                        dir,
-                    });
+                    /* Implied end tags (HTML's rule for the common case):
+                    a `<p>` closes an open `<p>`, an `<li>` closes the
+                    previous item of its list. */
+                    let implied = match name.as_str() {
+                        "li" => frames
+                            .iter()
+                            .rposition(|f| f.tag == "li" || f.list.is_some())
+                            .filter(|&pos| frames[pos].tag == "li"),
+                        "p" => frames
+                            .len()
+                            .checked_sub(1)
+                            .filter(|&top| frames[top].tag == "p"),
+                        _ => None,
+                    };
+                    if let Some(pos) = implied {
+                        frames.truncate(pos);
+                    }
+                    frames.push(BlockFrame::open(&name, tag_body));
                 }
                 if let Some(style) = tag_style(&name, tag_body) {
                     stack.push(Frame { tag: name, style });
@@ -1349,15 +2430,15 @@ pub fn from_html(html: &str) -> Vec<Paragraph> {
         } else {
             let Some(next_rel) = html[i..].find('<') else {
                 let chunk = collapse_ws(&decode_entities(&html[i..]));
-                cur.push_text(&chunk, resolved(&stack));
+                cur.push_text(&chunk, resolved(&stack), link(&links).as_deref());
                 break;
             };
             let chunk = collapse_ws(&decode_entities(&html[i..i + next_rel]));
-            cur.push_text(&chunk, resolved(&stack));
+            cur.push_text(&chunk, resolved(&stack), link(&links).as_deref());
             i += next_rel;
         }
     }
-    if let Some(p) = finish_paragraph(&mut cur, &dirs) {
+    if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
         paras.push(p);
     }
     paras
@@ -1372,6 +2453,14 @@ pub struct HtmlDocument {
     /// The base direction `<body dir>` (else `<html dir>`) declares;
     /// `None` when neither does (or says `auto`).
     pub direction: Option<TextDirection>,
+    /// Issue #579 — the `data:` pictures the file embeds, under the keys
+    /// `blocks` name them by (minted for a fresh, empty media map): the
+    /// opened document's [`crate::DocumentTree::media`].
+    pub media: Vec<(String, ImageBlob)>,
+    /// Issue #714 — the list definitions the file's `<ul>` / `<ol>` items
+    /// name (minted for an empty numbering): the opened document's
+    /// [`crate::DocumentTree::numbering`].
+    pub numbering: crate::numbering::NumberingDefinitions,
 }
 
 /// Issue #339 — parse a complete `.html` file: the `<body>` content when
@@ -1392,19 +2481,26 @@ pub fn from_html_document(html: &str) -> HtmlDocument {
     let body = match find_open_tag(html, "body") {
         Some(at) => {
             let start = html[at..].find('>').map_or(html.len(), |gt| at + gt + 1);
-            let lower = html[start..].to_ascii_lowercase();
-            let end = lower.rfind("</body").map_or(html.len(), |e| start + e);
+            let end = rfind_ci(&html[start..], "</body").map_or(html.len(), |e| start + e);
             &html[start..end]
         }
         None => html,
     };
-    let mut blocks = from_html_blocks(body);
+    let empty = crate::DocumentTree::from_blocks(Vec::new());
+    let mut target = HtmlTarget::new(&empty);
+    let mut blocks = from_html_blocks_in(body, &mut target);
     if let Some(d) = direction {
         for b in &mut blocks {
             inherit_direction(b, d);
         }
     }
-    HtmlDocument { blocks, direction }
+    let adopted = target.finish();
+    HtmlDocument {
+        blocks,
+        direction,
+        media: adopted.media,
+        numbering: adopted.numbering.unwrap_or_default(),
+    }
 }
 
 /// Give every paragraph in `block` (recursively through table cells) that
@@ -1435,6 +2531,39 @@ mod tests {
 
     fn red() -> [u8; 4] {
         [255, 0, 0, 255]
+    }
+
+    /// Issue #686 — the serializer's second line: span / object offsets
+    /// past the text or inside a character (which no door lets through any
+    /// more) slice a snapped range instead of panicking.
+    #[test]
+    fn hostile_offsets_never_slice_out_of_bounds() {
+        let span = |start, end| StyleRun {
+            start,
+            end,
+            style: SpanStyle {
+                bold: Some(true),
+                ..Default::default()
+            },
+        };
+        let object = |at| InlineObject {
+            at,
+            kind: InlineKind::FootnoteRef {
+                id: 1,
+                custom_mark_follows: false,
+            },
+            anchor: None,
+            source_xml: None,
+        };
+        let p = Paragraph {
+            text: "aéb".into(),
+            spans: vec![span(0, 2), span(2, 4_000_000_000)],
+            inline_objects: vec![object(1)],
+            ..Default::default()
+        };
+        let html = to_html_blocks(&[Block::Paragraph(p)]);
+        assert!(html.starts_with("<p>"), "{html}");
+        assert!(html.contains('a') && html.contains('b'), "{html}");
     }
 
     #[test]
@@ -2058,6 +3187,201 @@ mod tests {
         }
     }
 
+    /// `a<picture>b` where the picture names `key`.
+    fn para_with_picture(key: &str) -> Paragraph {
+        let mut p = Paragraph {
+            text: "a\u{FFFC}b".into(),
+            ..Paragraph::default()
+        };
+        p.inline_objects.push(InlineObject {
+            at: 1,
+            kind: InlineKind::Image {
+                rel_id: key.into(),
+                width_emu: 9525 * 40,
+                height_emu: 9525 * 20,
+                media_key: None,
+            },
+            anchor: None,
+            source_xml: None,
+        });
+        p
+    }
+
+    /// A document holding `media` (the clipboard writer's source).
+    fn doc_with_media(media: HashMap<String, ImageBlob>) -> crate::DocumentTree {
+        let mut d = crate::DocumentTree::from_blocks(Vec::new());
+        d.media = media;
+        d
+    }
+
+    fn png_blob(fill: u8) -> ImageBlob {
+        let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+        data.extend([fill; 24]);
+        ImageBlob {
+            content_type: "image/png".into(),
+            data,
+        }
+    }
+
+    fn image_key(p: &Paragraph) -> (String, Option<String>) {
+        match &p.inline_objects[0].kind {
+            InlineKind::Image {
+                rel_id, media_key, ..
+            } => (rel_id.clone(), media_key.clone()),
+            other => panic!("expected an image, got {other:?}"),
+        }
+    }
+
+    /// Issue #579 — the clipboard writer embeds the picture's bytes; the
+    /// pointer-only writers (`to_html` / `to_html_blocks`) keep `src=""`.
+    #[test]
+    fn the_clipboard_html_embeds_a_picture_by_its_bytes() {
+        let blob = png_blob(3);
+        let media = HashMap::from([("nge_img_1".to_string(), blob.clone())]);
+        let blocks = [Block::Paragraph(para_with_picture("nge_img_1"))];
+        let clip = to_clipboard_html(&blocks, &doc_with_media(media.clone()));
+        assert!(
+            clip.html.contains(&format!(
+                "<img src=\"data:image/png;base64,{}\" data-rel-id=\"nge_img_1\" data-width-emu",
+                crate::base64::encode(&blob.data)
+            )),
+            "{}",
+            clip.html
+        );
+        assert!(!clip.html.contains("data-nge-media"), "{}", clip.html);
+        assert_eq!(clip.media.len(), 1);
+        assert_eq!(clip.media[0].0, "nge_img_1");
+        assert_eq!(clip.media[0].1.data, blob.data);
+        assert!(to_html_blocks(&blocks).contains("<img src=\"\" data-rel-id=\"nge_img_1\""));
+
+        /* No blob, or a format the paste side would refuse: key only, and
+        the HTML says why. */
+        let missing = to_clipboard_html(&blocks, &doc_with_media(HashMap::new()));
+        assert!(missing.html.contains("src=\"\""), "{}", missing.html);
+        assert!(missing.html.contains("data-nge-media=\"missing\""));
+        let emf = HashMap::from([(
+            "nge_img_1".to_string(),
+            ImageBlob {
+                content_type: "image/x-emf".into(),
+                data: vec![1, 2, 3],
+            },
+        )]);
+        let unsupported = to_clipboard_html(&blocks, &doc_with_media(emf.clone()));
+        assert!(unsupported.html.contains("data-nge-media=\"unsupported\""));
+        assert!(unsupported.html.contains(&format!(
+            "data-nge-media-fp=\"{:016x}\"",
+            media_fingerprint(&[1, 2, 3])
+        )));
+        assert!(unsupported.media.is_empty());
+    }
+
+    /// Issue #579 — the paste side registers a `data:` picture under a key
+    /// minted in the TARGET (past every key it already holds), keeps the
+    /// pointer where the key still names the same bytes, and drops a
+    /// key-only picture whose fingerprint says the key names another one.
+    #[test]
+    fn a_pasted_data_picture_is_adopted_under_a_target_key() {
+        let red = png_blob(1);
+        let source = HashMap::from([("nge_img_1".to_string(), red.clone())]);
+        let blocks = [Block::Paragraph(para_with_picture("nge_img_1"))];
+        let html = to_clipboard_html(&blocks, &doc_with_media(source.clone())).html;
+
+        /* Another document: its own picture owns `nge_img_1`. */
+        let target = HashMap::from([("nge_img_1".to_string(), png_blob(2))]);
+        let mut media = HtmlTarget::media_only(&target);
+        let parsed = from_html_blocks_into(&html, &mut media);
+        let added = media.finish().media;
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].0, "nge_img_2");
+        assert_eq!(added[0].1.data, red.data);
+        let Block::Paragraph(p) = &parsed[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(image_key(p), ("nge_img_2".to_string(), None));
+
+        /* The same document: the pointer stays, nothing is added. */
+        let mut same = HtmlTarget::media_only(&source);
+        let parsed = from_html_blocks_into(&html, &mut same);
+        assert!(same.finish().media.is_empty());
+        let Block::Paragraph(p) = &parsed[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(image_key(p), ("nge_img_1".to_string(), None));
+
+        /* Two copies of one picture in one paste share one new key. */
+        let twice = format!("{html}{html}");
+        let mut empty_target = HtmlTarget::media_only(&target);
+        from_html_blocks_into(&twice, &mut empty_target);
+        assert_eq!(empty_target.finish().media.len(), 1);
+
+        /* Key only (an oversize copy): a fingerprint that disagrees with
+        what the key names here drops the picture, never borrows it. */
+        let fp = media_fingerprint(&red.data);
+        let key_only = format!(
+            "<p>a<img src=\"\" data-rel-id=\"nge_img_1\" data-nge-media=\"too-large\" \
+             data-nge-media-fp=\"{fp:016x}\">b</p>"
+        );
+        let mut other = HtmlTarget::media_only(&target);
+        let parsed = from_html_blocks_into(&key_only, &mut other);
+        let Block::Paragraph(p) = &parsed[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(p.text, "ab");
+        assert!(p.inline_objects.is_empty());
+        let mut own = HtmlTarget::media_only(&source);
+        let parsed = from_html_blocks_into(&key_only, &mut own);
+        let Block::Paragraph(p) = &parsed[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(image_key(p), ("nge_img_1".to_string(), None));
+        /* A key that names nothing in the target is no picture there. */
+        let nothing = HashMap::new();
+        for html in [key_only.as_str(), "<p>a<img data-rel-id=\"rId7\">b</p>"] {
+            let mut none = HtmlTarget::media_only(&nothing);
+            let parsed = from_html_blocks_into(html, &mut none);
+            let Block::Paragraph(p) = &parsed[0] else {
+                panic!("expected a paragraph");
+            };
+            assert_eq!(p.text, "ab", "{html}");
+            assert!(p.inline_objects.is_empty(), "{html}");
+        }
+
+        /* The pointer-only parse is the pre-#579 one: a `data:` picture
+        with no key is dropped, a key is taken as it is. */
+        assert!(from_html("<p><img src=\"data:image/png;base64,AAAA\"></p>").is_empty());
+        let legacy = from_html(&html);
+        assert_eq!(image_key(&legacy[0]), ("nge_img_1".to_string(), None));
+    }
+
+    /// Issue #579 — the clipboard's plain text leaves a picture's sentinel
+    /// out and keeps every other object's.
+    #[test]
+    fn clipboard_plain_text_has_no_picture_sentinel() {
+        let mut p = para_with_picture("nge_img_1");
+        p.text.push('\u{FFFC}');
+        p.inline_objects.push(InlineObject {
+            at: 5,
+            kind: InlineKind::PositionalTab {
+                alignment: Default::default(),
+                relative_to: Default::default(),
+                leader: Default::default(),
+            },
+            anchor: None,
+            source_xml: None,
+        });
+        let doc = crate::DocumentTree::from_rich_paragraphs([p, para_with_picture("k")]);
+        let at = |b: u32, o: u32| crate::LogicalPos {
+            path: crate::BlockPath::top(b),
+            offset: o,
+        };
+        let plain = |s: crate::LogicalPos, e: crate::LogicalPos| {
+            doc.targets_plain_text(&doc.range_targets(&s, &e))
+        };
+        assert_eq!(plain(at(0, 0), at(1, 5)), "ab\u{FFFC}\nab");
+        assert_eq!(doc.text_range(at(0, 0), at(0, 4)), "a\u{FFFC}");
+        assert_eq!(plain(at(0, 1), at(0, 4)), "");
+    }
+
     /// Issue #459 - a pasted `<img>` never carries an extent past Word's
     /// 22 in (or a negative one), whichever attribute spelled it.
     #[test]
@@ -2192,5 +3516,543 @@ mod tests {
         let plain = from_html_document("<p>no envelope</p>");
         assert_eq!(plain.direction, None);
         assert_eq!(plain.blocks.len(), 1);
+    }
+
+    fn plain_para(text: &str) -> Paragraph {
+        Paragraph {
+            text: text.into(),
+            ..Paragraph::default()
+        }
+    }
+
+    fn para_of(b: &Block) -> &Paragraph {
+        match b {
+            Block::Paragraph(p) => p,
+            Block::Table(_) => panic!("expected a paragraph, got a table"),
+        }
+    }
+
+    /// Issue #713 — every attribute value the writer takes from the
+    /// document (a picture's pointers, a symbol's font and code, a style
+    /// id, a link target) is attribute-escaped: a `"` cannot close its
+    /// attribute and inject another, and each value reads back as written.
+    #[test]
+    fn every_document_attribute_value_is_escaped() {
+        let hostile = "x\" onerror=\"alert(1)\" a='<b>&amp;";
+        let escaped = "x&quot; onerror=&quot;alert(1)&quot; a=&#39;&lt;b&gt;&amp;amp;";
+        let mut p = para_with_picture(hostile);
+        if let InlineKind::Image { media_key, .. } = &mut p.inline_objects[0].kind {
+            *media_key = Some(hostile.into());
+        }
+        p.text.push('\u{FFFC}');
+        p.inline_objects.push(InlineObject {
+            at: 5,
+            kind: InlineKind::Symbol {
+                font: hostile.into(),
+                char: hostile.into(),
+            },
+            anchor: None,
+            source_xml: None,
+        });
+        p.style_id = Some(hostile.into());
+        let link = format!("https://example.com/?q={hostile}");
+        p.hyperlinks.push(Hyperlink {
+            start: 0,
+            end: 1,
+            target: link.clone(),
+            ..Hyperlink::default()
+        });
+        let html = to_html_blocks(&[Block::Paragraph(p.clone())]);
+        assert!(
+            !html.contains("onerror=\""),
+            "an attribute was injected: {html}"
+        );
+        for attr in [
+            "data-rel-id",
+            "data-media-key",
+            "data-nge-sym-font",
+            "data-nge-sym-char",
+            "data-nge-style",
+        ] {
+            assert!(
+                html.contains(&format!("{attr}=\"{escaped}\"")),
+                "{attr} not escaped: {html}"
+            );
+        }
+        assert!(html.contains(&format!("href=\"https://example.com/?q={escaped}\"")));
+        /* The clipboard writer (picture bytes, `ul` / heading lookups)
+        escapes alike. */
+        let clip = to_clipboard_html(&[Block::Paragraph(p)], &doc_with_media(HashMap::new()));
+        assert!(!clip.html.contains("onerror=\""), "{}", clip.html);
+
+        let back = from_html_blocks(&html);
+        let q = para_of(&back[0]);
+        assert_eq!(
+            image_key(q),
+            (hostile.to_string(), Some(hostile.to_string()))
+        );
+        assert_eq!(q.style_id.as_deref(), Some(hostile));
+        assert_eq!(q.hyperlinks.len(), 1);
+        assert_eq!(q.hyperlinks[0].target, link);
+    }
+
+    /// Issue #713 — a Custom font family is a CSS string inside an
+    /// attribute-escaped `style`: neither its quotes nor `<` / `&` escape.
+    #[test]
+    fn a_custom_font_family_stays_inside_its_style_attribute() {
+        let family = FontFamily::from_display_name("A\"B<'&").expect("a family");
+        let p = Paragraph {
+            text: "x".into(),
+            spans: vec![StyleRun {
+                start: 0,
+                end: 1,
+                style: SpanStyle {
+                    font_family: Some(family),
+                    ..SpanStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        };
+        let html = to_html(&[p]);
+        assert_eq!(
+            html,
+            "<p><span style=\"font-family:&quot;A\\&quot;B&lt;&#39;&amp;&quot;;\">x</span></p>"
+        );
+    }
+
+    /// Issue #714 — the paragraph-level attributes: `dir`, logical
+    /// `text-align`, the style id; a heading of the source document as
+    /// `<hN>`; lists nested by level in `<ul>` / `<ol>` by number format;
+    /// links as `<a href>` (an inadmissible scheme is no link).
+    #[test]
+    fn the_clipboard_writes_what_a_paragraph_is() {
+        let mut source = crate::DocumentTree::from_blocks(Vec::new());
+        let bullets = source
+            .numbering
+            .start_new_list(crate::numbering::ListSynthesisKind::Bullet);
+        let numbers = source
+            .numbering
+            .start_new_list(crate::numbering::ListSynthesisKind::Number);
+        let mut heading = plain_para("Title");
+        heading.style_id = Some("Heading2".into());
+        let mut one = plain_para("one");
+        one.list_item = Some(ListItem {
+            num_id: bullets,
+            ilvl: 0,
+        });
+        one.props.direction = Some(TextDirection::Rtl);
+        one.props.alignment = Some(Alignment::Center);
+        let mut deep = plain_para("deep");
+        deep.list_item = Some(ListItem {
+            num_id: bullets,
+            ilvl: 2,
+        });
+        let mut two = plain_para("two");
+        two.list_item = Some(ListItem {
+            num_id: bullets,
+            ilvl: 0,
+        });
+        let mut n1 = plain_para("n1");
+        n1.list_item = Some(ListItem {
+            num_id: numbers,
+            ilvl: 0,
+        });
+        let mut linked = plain_para("go bad");
+        linked.hyperlinks = vec![
+            Hyperlink {
+                start: 0,
+                end: 2,
+                target: "https://example.com/a?b=1&c=2".into(),
+                ..Hyperlink::default()
+            },
+            Hyperlink {
+                start: 3,
+                end: 6,
+                target: "javascript:alert(1)".into(),
+                ..Hyperlink::default()
+            },
+        ];
+        let blocks: Vec<Block> = [heading, one, deep, two, n1, linked]
+            .into_iter()
+            .map(Block::Paragraph)
+            .collect();
+        let html = to_clipboard_html(&blocks, &source).html;
+        assert_eq!(
+            html,
+            format!(
+                "<h2 data-nge-style=\"Heading2\">Title</h2>\
+                 <ul data-nge-list=\"{bullets}\"><li dir=\"rtl\" style=\"text-align:center\">one\
+                 <ul data-nge-list=\"{bullets}\"><li style=\"list-style-type:none\">\
+                 <ul data-nge-list=\"{bullets}\"><li>deep</li></ul></li></ul>\
+                 </li><li>two</li></ul>\
+                 <ol data-nge-list=\"{numbers}\"><li>n1</li></ol>\
+                 <p><a href=\"https://example.com/a?b=1&amp;c=2\">go</a> bad</p>"
+            )
+        );
+    }
+
+    /// Issue #714 — the paste side reads all of it back into the target:
+    /// direction, alignment, style, list membership + level (the source's
+    /// list kept where the target defines it alike, else a new one of the
+    /// item's kind), links.
+    #[test]
+    fn a_pasted_fragment_keeps_what_its_paragraphs_are() {
+        let mut source = crate::DocumentTree::from_blocks(Vec::new());
+        let bullets = source
+            .numbering
+            .start_new_list(crate::numbering::ListSynthesisKind::Bullet);
+        let mut one = plain_para("one");
+        one.list_item = Some(ListItem {
+            num_id: bullets,
+            ilvl: 0,
+        });
+        one.props.direction = Some(TextDirection::Rtl);
+        one.props.alignment = Some(Alignment::End);
+        one.style_id = Some("Quote".into());
+        let mut deep = plain_para("deep");
+        deep.list_item = Some(ListItem {
+            num_id: bullets,
+            ilvl: 2,
+        });
+        let mut linked = plain_para("go");
+        linked.hyperlinks.push(Hyperlink {
+            start: 0,
+            end: 2,
+            target: "https://example.com/a?b=1&c=2".into(),
+            ..Hyperlink::default()
+        });
+        let blocks: Vec<Block> = [one, deep, linked]
+            .into_iter()
+            .map(Block::Paragraph)
+            .collect();
+        let html = to_clipboard_html(&blocks, &source).html;
+
+        /* Another document, with no list: a bullet list is minted there. */
+        let target = crate::DocumentTree::from_blocks(Vec::new());
+        let mut adopt = HtmlTarget::new(&target);
+        let parsed = from_html_blocks_into(&html, &mut adopt);
+        let numbering = adopt.finish().numbering.expect("a list was added");
+        assert_eq!(parsed.len(), 3, "{parsed:?}");
+        let (one, deep, linked) = (
+            para_of(&parsed[0]),
+            para_of(&parsed[1]),
+            para_of(&parsed[2]),
+        );
+        assert_eq!(one.text, "one");
+        assert_eq!(one.props.direction, Some(TextDirection::Rtl));
+        assert_eq!(one.direct_overrides.direction, Some(TextDirection::Rtl));
+        assert_eq!(one.props.alignment, Some(Alignment::End));
+        assert_eq!(one.style_id.as_deref(), Some("Quote"));
+        let item = one.list_item.expect("a list item");
+        assert_eq!(item.ilvl, 0);
+        assert!(matches!(
+            numbering.level_for(item.num_id, 0).map(|l| &l.num_fmt),
+            Some(crate::numbering::NumFmt::Bullet)
+        ));
+        assert_eq!(
+            deep.list_item,
+            Some(ListItem {
+                num_id: item.num_id,
+                ilvl: 2
+            })
+        );
+        assert_eq!(linked.list_item, None);
+        assert_eq!(linked.hyperlinks.len(), 1);
+        assert_eq!(linked.hyperlinks[0].target, "https://example.com/a?b=1&c=2");
+        assert_eq!(
+            (linked.hyperlinks[0].start, linked.hyperlinks[0].end),
+            (0, 2)
+        );
+
+        /* The source document itself: its own list continues, nothing is
+        added. */
+        let mut same = HtmlTarget::new(&source);
+        let parsed = from_html_blocks_into(&html, &mut same);
+        assert!(same.finish().numbering.is_none());
+        assert_eq!(
+            para_of(&parsed[0]).list_item,
+            Some(ListItem {
+                num_id: bullets,
+                ilvl: 0
+            })
+        );
+
+        /* Target-less parse: no numbering to name, no list paragraph. */
+        assert!(
+            from_html_blocks(&html)
+                .iter()
+                .all(|b| para_of(b).list_item.is_none())
+        );
+    }
+
+    /// Issues #714 x #630 — the markup decides list membership: a pasted
+    /// paragraph whose style binds a list is NOT made a list item when the
+    /// markup does not say so (its explicit removal is recorded, as the
+    /// list commands record it), and an `<li>` keeps the list the fragment
+    /// names whatever its style.
+    #[test]
+    fn a_pasted_paragraph_is_a_list_item_only_when_the_markup_says_so() {
+        let mut target = crate::DocumentTree::from_blocks(Vec::new());
+        let numbered = target
+            .numbering
+            .start_new_list(crate::numbering::ListSynthesisKind::Number);
+        target.styles.insert(
+            "ListNumber".into(),
+            crate::ParagraphStyle {
+                id: "ListNumber".into(),
+                name: "List Number".into(),
+                para: ParaProperties {
+                    list_item: Some(ListItem {
+                        num_id: numbered,
+                        ilvl: 0,
+                    }),
+                    ..ParaProperties::default()
+                },
+                ..crate::ParagraphStyle::default()
+            },
+        );
+        let mut adopt = HtmlTarget::new(&target);
+        let parsed = from_html_blocks_into(
+            "<p data-nge-style=\"ListNumber\">plain</p>\
+             <ul><li data-nge-style=\"ListNumber\">bullet</li></ul>",
+            &mut adopt,
+        );
+        let numbering = adopt.finish().numbering.expect("a bullet list was added");
+        let plain = para_of(&parsed[0]);
+        assert_eq!(plain.style_id.as_deref(), Some("ListNumber"));
+        assert_eq!(plain.list_item, None, "not an item: the markup said so");
+        assert_eq!(
+            plain.direct_overrides.list_item,
+            Some(ListItem { num_id: 0, ilvl: 0 }),
+            "the style's list explicitly removed"
+        );
+        let bullet = para_of(&parsed[1]).list_item.expect("an item");
+        assert_ne!(bullet.num_id, numbered);
+        assert!(matches!(
+            numbering.level_for(bullet.num_id, 0).map(|l| &l.num_fmt),
+            Some(crate::numbering::NumFmt::Bullet)
+        ));
+    }
+
+    /// Issue #714 — another application's markup: `<h1>`, nested
+    /// `<ol>` / `<ul>` with `<p>` inside `<li>`, a physical `text-align`
+    /// read against the paragraph's direction (declared, else its first
+    /// strong letter), the legacy `align`, links with an inadmissible
+    /// scheme dropped.
+    #[test]
+    fn foreign_headings_lists_alignment_and_links_paste() {
+        let target = crate::DocumentTree::from_blocks(Vec::new());
+        let mut adopt = HtmlTarget::new(&target);
+        let parsed = from_html_blocks_into(
+            "<h1>Title</h1>\
+             <ol><li><p dir=\"rtl\" style=\"text-align:right\">\u{645}\u{631}\u{62d}\u{628}\u{627}</p></li>\
+             <li>b<ul><li>c</li></ul></li><li>d</ol>\
+             <p style=\"text-align: right\">\u{645}\u{631}\u{62d}\u{628}\u{627}</p>\
+             <p style=\"text-align:right\">latin</p><p align=center>mid</p>\
+             <p><a href=\"javascript:alert(1)\">x</a> <a href=\" java\nscript:alert(1)\">z</a> \
+             <a href=\"#here\">y</a></p>",
+            &mut adopt,
+        );
+        let numbering = adopt.finish().numbering.expect("lists were added");
+        let texts: Vec<&str> = parsed.iter().map(|b| para_of(b).text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Title",
+                "\u{645}\u{631}\u{62d}\u{628}\u{627}",
+                "b",
+                "c",
+                "d",
+                "\u{645}\u{631}\u{62d}\u{628}\u{627}",
+                "latin",
+                "mid",
+                "x z y"
+            ]
+        );
+        let p = |i: usize| para_of(&parsed[i]);
+        assert_eq!(p(0).style_id.as_deref(), Some("Heading1"));
+        assert_eq!(p(1).props.direction, Some(TextDirection::Rtl));
+        assert_eq!(p(1).props.alignment, Some(Alignment::Start), "right in RTL");
+        let ordered = p(1).list_item.expect("an item");
+        assert!(matches!(
+            numbering.level_for(ordered.num_id, 0).map(|l| &l.num_fmt),
+            Some(crate::numbering::NumFmt::Decimal)
+        ));
+        assert_eq!(p(2).list_item, Some(ordered));
+        let bullet = p(3).list_item.expect("a nested item");
+        assert_eq!(bullet.ilvl, 1);
+        assert_ne!(bullet.num_id, ordered.num_id, "a <ul> inside an <ol>");
+        assert_eq!(p(4).list_item, Some(ordered), "an unclosed <li>");
+        assert_eq!(p(5).list_item, None);
+        assert_eq!(p(5).props.direction, None);
+        assert_eq!(p(5).props.alignment, Some(Alignment::Start), "Arabic text");
+        assert_eq!(p(6).props.alignment, Some(Alignment::End), "Latin text");
+        assert_eq!(p(7).props.alignment, Some(Alignment::Center));
+        let links: Vec<&str> = p(8).hyperlinks.iter().map(|h| h.target.as_str()).collect();
+        assert_eq!(links, ["#here"]);
+    }
+
+    /// A table whose second row starts with a two-column cell, then a
+    /// cell that starts a vertical merge over the rows below — at grid
+    /// column 2, cell index 1.
+    fn merged_table() -> Table {
+        let cell = |text: &str, span: u8, v: VMergeRole| TableCell {
+            props: CellProperties {
+                grid_span: span,
+                v_merge: v,
+                v_align: if v == VMergeRole::Restart {
+                    crate::VerticalAlign::Center
+                } else {
+                    crate::VerticalAlign::Top
+                },
+                ..CellProperties::default()
+            },
+            blocks: vec![Block::Paragraph(plain_para(text))],
+            source_markup: None,
+        };
+        let row = |cells: Vec<TableCell>| TableRow {
+            props: RowProperties::default(),
+            cells,
+            source_markup: None,
+        };
+        Table {
+            grid: vec![1440, 2000, 4513],
+            props: TableProperties::default(),
+            rows: vec![
+                row(vec![
+                    cell("a", 1, VMergeRole::None),
+                    cell("b", 1, VMergeRole::None),
+                    cell("c", 1, VMergeRole::None),
+                ]),
+                row(vec![
+                    cell("wide", 2, VMergeRole::None),
+                    cell("tall", 1, VMergeRole::Restart),
+                ]),
+                row(vec![
+                    cell("d", 1, VMergeRole::None),
+                    cell("e", 1, VMergeRole::None),
+                    cell("", 1, VMergeRole::Continue),
+                ]),
+                row(vec![
+                    cell("f", 2, VMergeRole::None),
+                    cell("", 1, VMergeRole::Continue),
+                ]),
+            ],
+            dirty: true,
+            source_xml: None,
+            body_xml: None,
+            source_markup: None,
+        }
+    }
+
+    fn shape(t: &Table) -> Vec<Vec<(u8, VMergeRole, String)>> {
+        t.rows
+            .iter()
+            .map(|r| {
+                r.cells
+                    .iter()
+                    .map(|c| {
+                        let text = c
+                            .blocks
+                            .iter()
+                            .map(|b| match b {
+                                Block::Paragraph(p) => p.text.clone(),
+                                Block::Table(_) => "<nested>".to_string(),
+                            })
+                            .collect::<String>();
+                        (c.props.grid_span.max(1), c.props.v_merge, text)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Issue #716 — merges by grid column: the vertical merge two rows
+    /// down from a cell that sits at index 1 but grid column 2.
+    #[test]
+    fn row_spans_read_merges_by_grid_column() {
+        assert_eq!(
+            merged_table().row_spans(),
+            vec![vec![1, 1, 1], vec![1, 3], vec![1, 1, 0], vec![1, 0]]
+        );
+    }
+
+    /// Issue #716 — a table's merges cross the clipboard: `colspan` /
+    /// `rowspan` out (no cell where a merge covers one), back into
+    /// `gridSpan` / `vMerge` at the right grid column; the column grid
+    /// (exact twips) and a cell's vertical alignment ride along.
+    #[test]
+    fn a_merged_table_round_trips_through_html() {
+        let t = merged_table();
+        let html = to_html_blocks(&[Block::Table(t.clone())]);
+        assert!(html.contains("<td colspan=\"2\">"), "{html}");
+        assert!(
+            html.contains("<td rowspan=\"3\" style=\"vertical-align:middle;\">"),
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("<td").count(),
+            8,
+            "covered cells are not written: {html}"
+        );
+        assert!(html.contains("<col style=\"width:225.65pt\">"), "{html}");
+        let back = from_html_blocks(&html);
+        let Block::Table(u) = &back[0] else {
+            panic!("a table");
+        };
+        assert_eq!(shape(u), shape(&t));
+        assert_eq!(u.grid, t.grid);
+        assert_eq!(
+            u.rows[1].cells[1].props.v_align,
+            crate::VerticalAlign::Center
+        );
+    }
+
+    /// Issue #716 — another application's table: `<th>` cells, a
+    /// `rowspan` / `colspan`, a row shorter than its merges, a nested table
+    /// whose rows and cells stay in their cell.
+    #[test]
+    fn a_foreign_table_with_spans_and_header_cells_pastes() {
+        let parsed = from_html_blocks(
+            "<table><thead><tr><th>A</th><th colspan=\"2\">B</th></tr></thead>\
+             <tbody><tr><td rowspan=\"2\">x</td><td>y</td>\
+             <td><table><tr><td>n1</td><td>n2</td></tr><tr><td>n3</td></tr></table></td></tr>\
+             <tr><td>z</td></tr>\
+             <tr><td colspan=3 rowspan=0>all</td></tr><tr></tr></tbody></table>",
+        );
+        let Block::Table(t) = &parsed[0] else {
+            panic!("a table: {parsed:?}");
+        };
+        let none = VMergeRole::None;
+        let s = |span: u8, v: VMergeRole, text: &str| (span, v, text.to_string());
+        let got = shape(t);
+        /* The nested table is the third cell's block. */
+        let nested = match &t.rows[1].cells[2].blocks[0] {
+            Block::Table(n) => shape(n),
+            Block::Paragraph(p) => panic!("expected the nested table, got {p:?}"),
+        };
+        assert_eq!(
+            nested,
+            vec![
+                vec![s(1, none, "n1"), s(1, none, "n2")],
+                vec![s(1, none, "n3")]
+            ]
+        );
+        assert_eq!(
+            got,
+            vec![
+                vec![s(1, none, "A"), s(2, none, "B")],
+                vec![
+                    s(1, VMergeRole::Restart, "x"),
+                    s(1, none, "y"),
+                    s(1, none, "<nested>")
+                ],
+                vec![s(1, VMergeRole::Continue, ""), s(1, none, "z")],
+                vec![s(3, VMergeRole::Restart, "all")],
+                /* An empty row a `rowspan="0"` merge runs through. */
+                vec![s(3, VMergeRole::Continue, "")],
+            ]
+        );
+        assert_eq!(t.grid.len(), 3);
     }
 }

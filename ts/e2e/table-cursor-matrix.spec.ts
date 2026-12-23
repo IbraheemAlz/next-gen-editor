@@ -23,7 +23,8 @@ import { documentXml, storedDocx } from './helpers/docx';
  * the selection). Selection state is the engine's own `SELECTION_CHANGED`
  * stream, observed through `__engineClient.subscribe`; the cell structure
  * is the accessibility mirror (`.a11y-mirror`, one `<td data-row data-col>`
- * per cell), both valid under headless Chrome. */
+ * per cell, `data-col` its first grid column), both valid under headless
+ * Chrome. */
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -349,6 +350,8 @@ test('row 25: Left/Right skip a vertical merge continuation and cross a horizont
         if (i > 0) await press(page, 'Tab');
         await page.keyboard.type(label);
     }
+    /* The mirror keys a cell by its first GRID column (#484): G follows the
+       two-column F, so it sits in grid column 2. */
     const m = await mirror(page);
     expect(m.cells).toEqual({
         '0,0': 'A',
@@ -357,7 +360,7 @@ test('row 25: Left/Right skip a vertical merge continuation and cross a horizont
         '1,0': 'D',
         '1,2': 'E',
         '2,0': 'F',
-        '2,1': 'G',
+        '2,2': 'G',
     });
 
     /* Right from the end of `Intro`: every visible cell once, in logical

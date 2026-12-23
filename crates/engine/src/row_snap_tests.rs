@@ -431,3 +431,49 @@ fn tracked_delete_marks_the_cells_text_and_backspace_the_rows() {
         r#"["c1" | "c2" | "c3"]"#
     );
 }
+
+/// The row snap never leaves a malformed table (`table_shape_defects`, the
+/// fuzz invariant): removing rows that start a vertical merge heals the
+/// continuation below (`Table::heal_orphan_continuations`), clearing skips
+/// continuations, and a table left with no rows goes.
+#[test]
+fn snapped_row_edits_keep_the_table_well_formed() {
+    let mut restart = TableCell {
+        blocks: vec![para("m")],
+        ..Default::default()
+    };
+    restart.props.v_merge = crate::VMergeRole::Restart;
+    let mut cont = TableCell {
+        blocks: vec![para("")],
+        ..Default::default()
+    };
+    cont.props.v_merge = crate::VMergeRole::Continue;
+    let d = doc_of(vec![
+        para("Before"),
+        table(vec![
+            vec![cell(vec![para("a1")]), cell(vec![para("a2")])],
+            vec![restart, cell(vec![para("b2")])],
+            vec![cont, cell(vec![para("c2")])],
+        ]),
+        para("After"),
+    ]);
+    assert_eq!(d.table_shape_defects(), 0);
+    for rows in [RowDelete::Clear, RowDelete::Remove] {
+        /* Into row 2 (the merge's first row): rows 1-2 are entered. */
+        let (out, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 1, 1), rows);
+        assert_eq!(out.table_shape_defects(), 0, "{rows:?}: {}", shape(&out));
+        /* Every row entered. */
+        let (out, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(2, 1, 1), rows);
+        assert_eq!(out.table_shape_defects(), 0, "{rows:?}: {}", shape(&out));
+    }
+    let (out, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 1, 1), RowDelete::Remove);
+    let Some(Block::Table(t)) = out.blocks.front() else {
+        panic!("the table leads: {}", shape(&out));
+    };
+    assert_eq!(t.rows.len(), 1, "row 3 is left");
+    assert_eq!(
+        t.rows[0].cells[0].props.v_merge,
+        crate::VMergeRole::Restart,
+        "the orphaned continuation restarts"
+    );
+}

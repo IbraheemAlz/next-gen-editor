@@ -369,10 +369,12 @@ pub fn run_rpc_command(data: &[u8]) {
         /* Issue #341 — "error => no mutation": the document, selection,
         active story and undo depth before the command. */
         let before = engine.state_fingerprint_for_fuzzing();
-        /* Issue #471 - rows whose spans miss the grid width, before. Only
-        measured for a command that is meant to keep tables square. */
-        let ragged_before =
-            keeps_tables_square(&keep).then(|| engine.ragged_table_rows_for_fuzzing());
+        /* Issues #471 / #634 / #635 - table shape defects (rows whose
+        spans miss the grid width, orphan vMerge continuations, cell-less
+        rows, row-less tables), before. Only measured for a command that
+        is meant to keep tables square. */
+        let defects_before =
+            keeps_tables_square(&keep).then(|| engine.table_shape_defects_for_fuzzing());
         let started = trace.then(std::time::Instant::now);
         let evt = engine.apply_sync(cmd);
         if let Some(t) = started {
@@ -436,14 +438,18 @@ pub fn run_rpc_command(data: &[u8]) {
         /* Issue #471 - a table command (merge included: a rectangle that
         only partly covers a merged region is refused, one that encloses
         regions absorbs them) leaves every row's span sum equal to the
-        grid width. A count, not a flag, so a ragged row an opened `.docx`
-        carries is not blamed on the command. */
-        if let Some(ragged_before) = ragged_before {
-            let ragged_after = engine.ragged_table_rows_for_fuzzing();
+        grid width. Issues #634 / #635 - and it never orphans a vertical
+        merge's continuations (a row insert inside a run extends it, a
+        deleted restart row hands the merge down) or leaves a row without
+        a cell / a table without a row (the last one takes the table). A
+        count, not a flag, so a defect an opened `.docx` carries is not
+        blamed on the command. */
+        if let Some(defects_before) = defects_before {
+            let defects_after = engine.table_shape_defects_for_fuzzing();
             assert!(
-                ragged_after <= ragged_before,
-                "{} left {ragged_after} table row(s) whose spans do not sum to the grid width \
-                 (was {ragged_before}): {}",
+                defects_after <= defects_before,
+                "{} left {defects_after} table shape defect(s) (ragged rows, orphan \
+                 continuations, empty rows / tables; was {defects_before}): {}",
                 variant_name(&keep),
                 format!("{evt:?}").chars().take(160).collect::<String>()
             );
@@ -586,11 +592,9 @@ fn assert_no_forbidden_character(bytes: &[u8], after: &str) {
 }
 
 /// Issue #471 - the table commands that must keep every row's span sum
-/// equal to the grid width. `DeleteColumn` is NOT among them yet: it removes
-/// the cell at a physical index in every row, so on a table that already
-/// holds a `gridSpan` cell it deletes a whole merged cell (or the wrong
-/// one) and leaves the row short of the grid. That is a separate gap in the
-/// column commands, not in `MergeCells`; add it here when it is grid-aware.
+/// equal to the grid width. Issue #484 - every one of them, `DeleteColumn`
+/// included: the column commands address GRID columns and narrow / widen a
+/// merged cell instead of deleting or skipping it by its cell index.
 fn keeps_tables_square(cmd: &bridge::Command) -> bool {
     use bridge::Command as C;
     matches!(
@@ -600,6 +604,7 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
             | C::InsertRow { .. }
             | C::DeleteRow { .. }
             | C::InsertColumn { .. }
+            | C::DeleteColumn { .. }
             | C::InsertTable { .. }
             | C::DeleteTable { .. }
             | C::SetCellShading { .. }
@@ -667,6 +672,30 @@ fn restore_and_check(
         if let Err(why) = engine.check_point_fields_for_fuzzing() {
             panic!("snapshot_decode: right after a successful restore: {why}");
         }
+        /* Issue #679 - the drawing measures too (`repair_bounds`). */
+        if let Err(why) = engine.check_image_bounds_for_fuzzing() {
+            panic!("snapshot_decode: right after a successful restore: {why}");
+        }
+        /* Issue #687 (item 3) - and every undo-window entry, not only the
+        current document: an Undo installs one only the restore repaired. */
+        if let Err(why) = engine.check_history_for_fuzzing() {
+            panic!("snapshot_decode: right after a successful restore: {why}");
+        }
+        /* Issue #686 - the restored document copies: the clipboard
+        serializer slices the text by every span / object offset (a span
+        past its text used to trap here, and recovery restored it again). */
+        let _ = engine.apply_sync(bridge::Command::SelectAll);
+        let copied = engine.apply_sync(bridge::Command::GetSelectionAsClipboard {
+            include_docx: Some(true),
+        });
+        assert!(
+            matches!(
+                copied,
+                bridge::Event::ClipboardPayload { .. } | bridge::Event::Error { .. }
+            ),
+            "snapshot_decode: copying the restored document answered {}",
+            format!("{copied:?}").chars().take(160).collect::<String>()
+        );
         for cmd in commands(tail) {
             let name = variant_name(&cmd);
             let _ = engine.apply_sync(cmd);
@@ -702,6 +731,9 @@ fn restore_and_check(
         panic!("snapshot_decode: after Command::Recover: {why}");
     }
     if let Err(why) = recovering.check_point_fields_for_fuzzing() {
+        panic!("snapshot_decode: after Command::Recover: {why}");
+    }
+    if let Err(why) = recovering.check_image_bounds_for_fuzzing() {
         panic!("snapshot_decode: after Command::Recover: {why}");
     }
     outcome
@@ -1566,6 +1598,27 @@ mod tests {
                 .any(|h| name.contains(h));
             assert_eq!(got.is_err(), hostile, "{name}: {got:?}");
         }
+    }
+
+    /// Issues #686 / #687 / #679 — the `repro_686_offsets` seed really
+    /// carries what the restore must repair (so its committed run through
+    /// `run_snapshot_decode` exercises the repair, the copy round and the
+    /// history check, not a clean document).
+    #[test]
+    fn the_offsets_seed_is_hostile() {
+        let doc = snapshot_gen::hostile_offsets_document();
+        assert!(engine::check_text_offsets(&doc).is_err());
+        assert!(engine::first_image_beyond_bound(&doc).is_some());
+        assert!(engine::first_point_field_beyond_bound(&doc).is_some());
+        let (_, seed) = snapshot_gen::snapshot_seeds()
+            .into_iter()
+            .find(|(n, _)| *n == "repro_686_offsets")
+            .expect("seed");
+        let (snapshot, _) = snapshot_gen::parse_seed(&seed).expect("container");
+        let mut e = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
+        e.restore_for_fuzzing(snapshot, None).expect("restores");
+        e.check_invariants_for_fuzzing().expect("repaired");
+        e.check_history_for_fuzzing().expect("every entry repaired");
     }
 
     /// Issue #341 — the v1 seed really is a format-1 envelope naming an FNV

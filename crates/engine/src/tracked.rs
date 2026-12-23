@@ -808,7 +808,9 @@ impl DocumentTree {
         }
         let mut out = self.clone();
         out.mark_rows_deleted(&table_path, row, row, author, date);
-        out
+        /* Issue #741 — the reviewer's own inserted row goes outright: list
+        items after it renumber at once. */
+        out.with_list_markers_refreshed()
     }
 
     /// [`Self::insert_table`] with review mode on (module docs above): the
