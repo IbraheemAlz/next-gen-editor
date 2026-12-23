@@ -58,9 +58,39 @@ fn fragments(page: &PageBox) -> Vec<(f32, f32, &ParagraphBox)> {
         .collect()
 }
 
+/// Physical right edge of a line's INK, in its fragment's frame: the white
+/// space a wrapped line ends with hangs past the column (issue #702), so
+/// its glyphs are left out.
+fn ink_right(engine: &Engine, p: &ParagraphBox, l: &LineBox) -> f32 {
+    let doc = engine.undo.current();
+    let text = &doc
+        .nth_paragraph(p.source_paragraph_id)
+        .expect("source paragraph")
+        .text;
+    let start = l.source_start as usize;
+    let end = l
+        .runs
+        .iter()
+        .map(|r| r.source_range.end as usize)
+        .max()
+        .unwrap_or(start);
+    let ink_end = start + text[start..end].trim_end_matches(' ').len();
+    let mut pen = l.origin.x;
+    let mut right = l.origin.x;
+    for run in &l.runs {
+        for g in &run.glyphs {
+            if ((run.source_range.start + g.cluster) as usize) < ink_end {
+                right = right.max(pen + g.x_advance);
+            }
+            pen += g.x_advance;
+        }
+    }
+    right
+}
+
 /// Every fragment sits at a column's x, laid out at that column's width,
-/// and no line runs past its column.
-fn assert_in_columns(page: &PageBox, want: &[(f32, f32)]) -> Vec<usize> {
+/// and no line's ink runs past its column.
+fn assert_in_columns(engine: &Engine, page: &PageBox, want: &[(f32, f32)]) -> Vec<usize> {
     let mut used = Vec::new();
     for (x, w, p) in fragments(page) {
         let col = want
@@ -69,7 +99,7 @@ fn assert_in_columns(page: &PageBox, want: &[(f32, f32)]) -> Vec<usize> {
             .unwrap_or_else(|| panic!("fragment at ({x}, {w}) is in no column of {want:?}"));
         for l in &p.lines {
             assert!(
-                l.origin.x + l.width <= w + 0.5,
+                ink_right(engine, p, l) <= w + 0.5,
                 "a line of width {} at {} overruns its {w} pt column",
                 l.width,
                 l.origin.x
@@ -92,11 +122,11 @@ fn every_fragment_takes_its_own_column_in_both_sections() {
     assert!(sections[1].bidi);
     let pages = pages_of(&engine);
     assert_eq!(pages.len(), 2, "one page per section");
-    let used = assert_in_columns(&pages[0], &PAGE_1);
+    let used = assert_in_columns(&engine, &pages[0], &PAGE_1);
     for col in 0..3 {
         assert!(used.contains(&col), "page 1 reaches column {col}: {used:?}");
     }
-    let used = assert_in_columns(&pages[1], &PAGE_2);
+    let used = assert_in_columns(&engine, &pages[1], &PAGE_2);
     assert_eq!(used[0], 0, "the RTL section opens in its RIGHT column");
     assert!(used.contains(&1), "and flows into the left one: {used:?}");
     /* The section's first paragraph is laid out in the 271.3 pt column. */
@@ -119,15 +149,25 @@ fn every_fragment_takes_its_own_column_in_both_sections() {
 /// line the narrow column can hold.
 #[test]
 fn a_paragraph_continuing_into_a_wider_column_rewraps_to_it() {
-    let pages = pages_of(&columns_engine());
+    let engine = columns_engine();
+    let pages = pages_of(&engine);
     let frags = fragments(&pages[0]);
     let mut seen_split = false;
     for pair in frags.windows(2) {
         let ((x0, _, a), (x1, _, b)) = (pair[0], pair[1]);
         if a.source_paragraph_id == b.source_paragraph_id && approx(x0, 0.0) && approx(x1, 108.0) {
             seen_split = true;
-            let widest_narrow = a.lines.iter().map(|l| l.width).fold(0.0, f32::max);
-            let widest_tail = b.lines.iter().map(|l| l.width).fold(0.0, f32::max);
+            /* Ink widths: a wrapped line's trailing space hangs (#702). */
+            let widest_narrow = a
+                .lines
+                .iter()
+                .map(|l| ink_right(&engine, a, l) - l.origin.x)
+                .fold(0.0, f32::max);
+            let widest_tail = b
+                .lines
+                .iter()
+                .map(|l| ink_right(&engine, b, l) - l.origin.x)
+                .fold(0.0, f32::max);
             assert!(widest_narrow <= 90.0);
             assert!(
                 widest_tail > 120.0,
@@ -191,8 +231,8 @@ fn mirrored_margins_carry_the_columns_with_the_text_area() {
         approx(pages[1].margins.left, outer),
         "page 2 is even: swapped"
     );
-    assert_in_columns(&pages[0], &PAGE_1);
-    assert_in_columns(&pages[1], &PAGE_2);
+    assert_in_columns(&engine, &pages[0], &PAGE_1);
+    assert_in_columns(&engine, &pages[1], &PAGE_2);
     let geom = engine.document_geometry().expect("geometry");
     for (margin, cols) in [(inner, &PAGE_1[..]), (outer, &PAGE_2[..])] {
         for &(cx, cw) in cols {

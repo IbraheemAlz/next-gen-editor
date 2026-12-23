@@ -28,7 +28,8 @@
 //! area; indents, spacing and tab positions at most 22 in (1584 pt).
 
 use crate::{
-    Block, DocumentTree, LineHeight, PageGeometry, ParaProperties, Paragraph, SectionProps,
+    Block, CellMargins, CellWidth, DocumentTree, Indent, LineHeight, PageGeometry, ParaProperties,
+    Paragraph, RowHeight, SectionProps, Table,
 };
 
 /// Word's longest page side, indent, paragraph spacing, margin, tab
@@ -173,19 +174,35 @@ fn unsigned_twips_in_bound(t: i32) -> bool {
     (0..=MAX_POINT_FIELD_TWIPS).contains(&t)
 }
 
-fn scan_props(p: &ParaProperties) -> Option<String> {
-    let i = &p.indent;
-    for (name, t) in [
-        ("indent.start_twips", i.start_twips),
-        ("indent.end_twips", i.end_twips),
-    ] {
+/// An indent's start / end (signed) and first line / hanging (unsigned)
+/// within 22 in; `what` names it (`indent`, `resolved_list_indent`, a
+/// list level).
+fn scan_indent(what: &str, i: &Indent) -> Option<String> {
+    for (name, t) in [("start_twips", i.start_twips), ("end_twips", i.end_twips)] {
         if !twips_in_bound(t) {
-            return Some(format!("{name} {t} is outside +-{MAX_POINT_FIELD_TWIPS}"));
+            return Some(format!(
+                "{what}.{name} {t} is outside +-{MAX_POINT_FIELD_TWIPS}"
+            ));
         }
     }
     for (name, t) in [
-        ("indent.first_line_twips", i.first_line_twips),
-        ("indent.hanging_twips", i.hanging_twips),
+        ("first_line_twips", i.first_line_twips),
+        ("hanging_twips", i.hanging_twips),
+    ] {
+        if !unsigned_twips_in_bound(t) {
+            return Some(format!(
+                "{what}.{name} {t} is outside 0..={MAX_POINT_FIELD_TWIPS}"
+            ));
+        }
+    }
+    None
+}
+
+fn scan_props(p: &ParaProperties) -> Option<String> {
+    if let Some(why) = scan_indent("indent", &p.indent) {
+        return Some(why);
+    }
+    for (name, t) in [
         ("spacing.before_twips", p.spacing.before_twips),
         ("spacing.after_twips", p.spacing.after_twips),
     ] {
@@ -288,6 +305,109 @@ fn scan_section(s: &SectionProps) -> Option<String> {
             crate::MAX_COLUMNS
         ));
     }
+    /* Issue #679 — the line-number distance (the reader's `w:distance`
+    is `TWIPS`; `None` is automatic). */
+    if let Some(d) = s.line_numbering.and_then(|n| n.distance_pt)
+        && !(0.0..=MAX_POINT_FIELD_PT).contains(&d)
+    {
+        return Some(format!(
+            "line-number distance {d} is outside 0..={MAX_POINT_FIELD_PT}"
+        ));
+    }
+    None
+}
+
+fn scan_cell_margins(what: &str, m: &CellMargins) -> Option<String> {
+    [
+        ("top", m.top_twips),
+        ("left", m.left_twips),
+        ("bottom", m.bottom_twips),
+        ("right", m.right_twips),
+    ]
+    .into_iter()
+    .find_map(|(edge, t)| {
+        t.filter(|t| !unsigned_twips_in_bound(*t)).map(|t| {
+            format!("{what} margin {edge} {t} twips is outside 0..={MAX_POINT_FIELD_TWIPS}")
+        })
+    })
+}
+
+fn scan_width(what: &str, w: Option<CellWidth>) -> Option<String> {
+    match w {
+        Some(CellWidth::Dxa(t)) if !unsigned_twips_in_bound(t) => Some(format!(
+            "{what} width {t} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
+        )),
+        _ => None,
+    }
+}
+
+/// Issue #679 — one table's own measures: grid columns, preferred
+/// widths, cell margins and row heights unsigned, the indent signed, all
+/// within 22 in (the `.docx` reader's `TWIPS` / `SIGNED_TWIPS`).
+fn scan_table(t: &Table) -> Option<String> {
+    if let Some(w) = t.grid.iter().find(|w| !unsigned_twips_in_bound(**w)) {
+        return Some(format!(
+            "table grid column {w} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
+        ));
+    }
+    if !twips_in_bound(t.props.indent_twips) {
+        return Some(format!(
+            "table indent {} twips is outside +-{MAX_POINT_FIELD_TWIPS}",
+            t.props.indent_twips
+        ));
+    }
+    if let Some(why) = scan_width("table", t.props.width)
+        .or_else(|| scan_cell_margins("table cell", &t.props.cell_margins))
+    {
+        return Some(why);
+    }
+    for row in &t.rows {
+        if let Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) = row.props.height
+            && !unsigned_twips_in_bound(twips)
+        {
+            return Some(format!(
+                "row height {twips} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
+            ));
+        }
+        for cell in &row.cells {
+            if let Some(why) = scan_width("cell", cell.props.width).or_else(|| {
+                cell.props
+                    .cell_margins
+                    .as_ref()
+                    .and_then(|m| scan_cell_margins("cell", m))
+            }) {
+                return Some(why);
+            }
+        }
+    }
+    None
+}
+
+/// [`scan_table`] over every table reachable from `roots` (cells and text
+/// boxes at any depth; an explicit worklist).
+fn scan_tables<'a>(roots: impl IntoIterator<Item = &'a Block>) -> Option<String> {
+    let mut stack: Vec<&Block> = roots.into_iter().collect();
+    while let Some(block) = stack.pop() {
+        match block {
+            Block::Paragraph(p) => {
+                for io in &p.inline_objects {
+                    if let crate::InlineKind::TextBox { story, .. } = &io.kind {
+                        stack.extend(story.body.iter());
+                    }
+                }
+            }
+            Block::Table(t) => {
+                if let Some(why) = scan_table(t) {
+                    return Some(why);
+                }
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        stack.extend(cell.blocks.iter());
+                    }
+                }
+            }
+        }
+    }
     None
 }
 
@@ -308,6 +428,13 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
         && let Some(why) = scan_section(section)
     {
         return Some(format!("section break: {why}"));
+    }
+    if let Some(why) = para
+        .resolved_list_indent
+        .as_ref()
+        .and_then(|i| scan_indent("resolved_list_indent", i))
+    {
+        return Some(why);
     }
     for io in &para.inline_objects {
         if let crate::InlineKind::TextBox { story, .. } = &io.kind
@@ -336,7 +463,10 @@ fn scan_blocks<'a>(blocks: impl IntoIterator<Item = &'a Block>, depth: u32) -> O
 /// command may leave a page size, margin, column gutter, indent, spacing,
 /// line height or tab stop Word cannot hold. Walks the body (tables at
 /// every depth, text boxes), header / footer / note stories, every
-/// section's geometry and the style table.
+/// section's geometry and the style table. Issue #679 — also every table
+/// measure (grid, indent, preferred widths, cell margins, row heights),
+/// the line-number distance and the list indents (numbering levels and
+/// the ones stamped on paragraphs): what `repair_bounds` repairs.
 pub fn first_point_field_beyond_bound(doc: &DocumentTree) -> Option<String> {
     if let Some(why) = scan_section(&doc.body_section) {
         return Some(format!("body section: {why}"));
@@ -354,13 +484,25 @@ pub fn first_point_field_beyond_bound(doc: &DocumentTree) -> Option<String> {
     if let Some(why) = scan_blocks(doc.blocks.iter(), 0) {
         return Some(why);
     }
+    if let Some(why) = scan_tables(doc.blocks.iter()) {
+        return Some(format!("body: {why}"));
+    }
     let mut stories: Vec<(&String, &Vec<Block>)> =
         doc.headers.iter().chain(doc.footers.iter()).collect();
     stories.sort_by(|a, b| a.0.cmp(b.0));
     for (id, blocks) in stories {
-        if let Some(why) = scan_blocks(blocks.iter(), 0) {
+        if let Some(why) = scan_blocks(blocks.iter(), 0).or_else(|| scan_tables(blocks.iter())) {
             return Some(format!("story {id}: {why}"));
         }
+    }
+    /* Issue #679 — a list level's indent is what the marker resolver
+    stamps on its paragraphs. */
+    if let Some(why) = doc
+        .numbering
+        .levels()
+        .find_map(|l| scan_indent("list level indent", &l.indent))
+    {
+        return Some(why);
     }
     let mut notes: Vec<_> = doc
         .footnote_stories
@@ -369,7 +511,9 @@ pub fn first_point_field_beyond_bound(doc: &DocumentTree) -> Option<String> {
         .collect();
     notes.sort_by_key(|(id, _)| **id);
     for (id, note) in notes {
-        if let Some(why) = scan_blocks(note.body.iter(), 0) {
+        if let Some(why) =
+            scan_blocks(note.body.iter(), 0).or_else(|| scan_tables(note.body.iter()))
+        {
             return Some(format!("note {id}: {why}"));
         }
     }
