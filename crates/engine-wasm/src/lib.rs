@@ -9328,11 +9328,11 @@ fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
         .is_some_and(|p| p.text.is_empty())
 }
 
-/// Issue #777 — formatting armed for typing rides Enter into the new
-/// paragraph (Word for the web: Ctrl+B, Enter, typing is bold) EXCEPT
-/// superscript / subscript, which Enter resets — as it does for the new
-/// paragraph's mark (`Paragraph::split_at`). `None` when nothing else
-/// stays armed.
+/// Issue #777 — Enter resets superscript / subscript only (Word for the
+/// web): it drops them from the formatting armed for typing, as
+/// `Paragraph::split_at` does from the new paragraph's mark, and the rest
+/// of the armed formatting keeps riding into the new paragraph (as before
+/// #777). `None` when nothing else stays armed.
 fn pending_after_enter(pending: Option<SpanStyle>) -> Option<SpanStyle> {
     pending
         .map(|p| SpanStyle {

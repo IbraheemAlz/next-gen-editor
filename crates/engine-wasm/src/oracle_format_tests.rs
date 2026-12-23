@@ -209,10 +209,10 @@ fn armed_superscript_does_not_ride_the_enter_but_bold_does() {
     assert_eq!(q.bold, Some(true), "q is bold");
 }
 
-/// #777 — Word for the web, checked live: `abc ` + Ctrl+B + `def` + Enter
-/// + `ghi` → `ghi` is BOLD; `p ` + Ctrl+I + `q` + Enter + `r` → `r` is
-/// ITALIC (oracle rows D5 / M1). The new paragraph's mark carries it too,
-/// so the toolbar previews it before the first keystroke.
+/// #777 — Word for the web, checked live: `abc `, Ctrl+B, `def`, Enter,
+/// `ghi` → `ghi` is BOLD; `p `, Ctrl+I, `q`, Enter, `r` → `r` is ITALIC
+/// (oracle rows D5 / M1). The new paragraph's mark carries it too, so the
+/// toolbar previews it before the first keystroke.
 #[test]
 fn enter_after_bold_or_italic_text_carries_it() {
     for (attr, lead, run, next) in [
