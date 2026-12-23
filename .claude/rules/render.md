@@ -500,7 +500,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
 - **The gap between two paragraphs has ONE rule, in every flow (issues
-  #826 / #623 / #816 / #818 / #842).** Word leaves the LARGER of the space after
+  #826 / #623 / #816 / #818 / #821 / #842).** Word leaves the LARGER of the space after
   the first and the space before the second (measured in Word for the web):
   `layout::GapRule`, asked by the paginator (`Paginator::with_gap_rule`:
   body, column balance, keep chains, a cut note's slices) and by
@@ -530,10 +530,14 @@ hard failure so CI catches a new loop instead of a silent recovery.
   cell's / band's top, the last one's space-after above a cell's bottom
   padding and in a band's height (`layout::stacked_height`, never a sum of
   block heights). A block that MOVED to a fresh page or column opens it
-  without its space-before; a row cut at a page boundary swallows the gap it
-  lands in (#821 is the open oracle check of these edges). The #379 table
-  key hashes the resolved gaps and the rule, and the verified hit checks
-  them.
+  without its space-before. A table row cut BETWEEN two paragraphs shares
+  their gap instead (Word's page: 10 after, 20 before): the space-after stays
+  above the break (`RowSplit::keep_space_after`, as far as the page has room:
+  the text alone decides where the row is cut and which notes come along) and
+  the continued cell opens with the rest, `GapRule::added_before`. A row whose
+  text fits and whose last space-after does not moves whole. #879 lists the
+  edges Word has not been measured at. The #379 table key hashes the resolved
+  gaps and the rule, and the verified hit checks them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
   its first line behind the marker (`paragraph::with_marker_room`: a first-line

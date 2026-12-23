@@ -660,6 +660,110 @@ fn a_drop_cap_is_stepped_over() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Issue #821 — a row the page cuts between two paragraphs. */
+
+/// A one-cell row of `cell`, in 20 pt lines, on a page with `room` pt left for
+/// it: its part on each page as `(height, where its first text starts)`.
+fn cut_row(room: f32, sum: bool, cell: Vec<engine::Paragraph>) -> Vec<Option<(f32, f32)>> {
+    let exact = |mut p: engine::Paragraph, pt: f32| {
+        let twips = (pt * 20.0).round() as i32;
+        p.props.line_height = Some(engine::LineHeight::Exact { twips });
+        p
+    };
+    let blank = &pages(DocumentTree::new())[0];
+    let content = blank.size.height - blank.margins.top - blank.margins.bottom;
+    let mut d = DocumentTree::new();
+    d.settings.no_html_auto_spacing = sum;
+    d.blocks = vec![
+        engine::Block::Paragraph(exact(spaced("above", 0, 0), content - room)),
+        engine::Block::Table(engine::Table {
+            rows: vec![engine::TableRow {
+                cells: vec![engine::TableCell {
+                    blocks: blocks(cell.into_iter().map(|p| exact(p, 20.0)).collect()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            dirty: true,
+            ..Default::default()
+        }),
+    ]
+    .into();
+    pages(d)
+        .iter()
+        .map(|page| {
+            let row = &page.blocks.iter().find_map(LayoutBlock::as_table)?.rows[0];
+            let first = row.cells[0].content.first().expect("content");
+            Some((row.size.height, first.origin().y))
+        })
+        .collect()
+}
+
+/// Word's own page: 40 pt of text with 10 after, then a paragraph with 20 before,
+/// and 60 pt of the page left. The 10 stay above the break, the other 10 open the
+/// continued cell. A row whose text fits and whose last space-after does not
+/// moves whole.
+#[test]
+fn a_row_cut_between_paragraphs_shares_the_gap() {
+    let near = |got: Vec<Option<(f32, f32)>>, want: Vec<Option<(f32, f32)>>, what: &str| {
+        assert_eq!(got.len(), want.len(), "{what}: {got:?}");
+        for (g, w) in got.iter().zip(&want) {
+            let same = match (g, w) {
+                (Some(g), Some(w)) => (g.0 - w.0).abs() < 0.05 && (g.1 - w.1).abs() < 0.05,
+                (g, w) => g == w,
+            };
+            assert!(same, "{what}: {got:?}, not {want:?}");
+        }
+    };
+    let two = |after, before| {
+        vec![
+            spaced("a 1\u{2028}a 2", 0, after),
+            spaced("b 1\u{2028}b 2\u{2028}b 3", before, 0),
+        ]
+    };
+    let measured = vec![Some((50.0, 0.0)), Some((70.0, 10.0))];
+    near(cut_row(60.0, false, two(10, 20)), measured, "Word's page");
+    let whole = vec![None, Some((40.0, 0.0))];
+    let one = vec![spaced("A", 0, 20)];
+    near(
+        cut_row(39.5, false, one),
+        whole,
+        "only the last after overruns",
+    );
+
+    for (room, sum, gap, want) in [
+        (60.0, false, (20, 10), [(60.0, 0.0), (60.0, 0.0)]),
+        (60.0, false, (0, 20), [(40.0, 0.0), (80.0, 20.0)]),
+        (60.0, true, (10, 20), [(50.0, 0.0), (80.0, 20.0)]),
+        /* No room for all of the space-after: the part ends with the page. */
+        (45.0, false, (10, 20), [(45.0, 0.0), (70.0, 10.0)]),
+        /* A cut inside a paragraph has no gap to share. */
+        (85.0, false, (10, 20), [(80.0, 0.0), (40.0, 0.0)]),
+    ] {
+        let got = cut_row(room, sum, two(gap.0, gap.1));
+        let what = format!("{room} pt left, {gap:?}, added {sum}");
+        near(got, want.map(Some).to_vec(), &what);
+    }
+}
+
+/// A space-before no page can hold gives way: the text opens a page of its own
+/// instead of ending up past the bottom of one.
+#[test]
+fn a_gap_taller_than_the_page_never_takes_a_cells_text_with_it() {
+    for (cell, want) in [
+        (vec![spaced("b", 800, 0)], vec![None, Some(0.0)]),
+        (
+            vec![spaced("a", 0, 0), spaced("b", 800, 0)],
+            vec![Some(0.0), Some(0.0)],
+        ),
+    ] {
+        let parts = cut_row(60.0, false, cell);
+        let tops: Vec<Option<f32>> = parts.iter().map(|p| p.map(|(_, top)| top)).collect();
+        assert_eq!(tops, want);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* The committed fixture, read from its `.docx` and laid out. */
 
 /// `paragraph_spacing.docx`: Word's default template with a heading, "List

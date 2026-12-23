@@ -28,7 +28,7 @@ use crate::column_flow::{ColumnReflow, refit_fragment};
 use crate::page::Margins;
 use crate::para_border::{self, BorderJoin};
 use crate::table_split::{
-    SplitRule, recompute_vmerge_spans, restack_rows, restub_continuation, row_cut_points,
+    RowSplit, SplitRule, recompute_vmerge_spans, restack_rows, restub_continuation, row_cut_points,
     row_units, split_row_in_cells,
 };
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
@@ -2606,15 +2606,17 @@ impl<'r> Paginator<'r> {
         let by_height = items.iter().take_while(|it| it.bottom <= budget).count();
         let first_out = plan.count.min(by_height);
         if first_out < units.len()
-            && let Some((cut, head_part, tail_row, cut_plan)) =
+            && let Some((s, mut split, cut_plan)) =
                 self.negotiate_row_split(&table, &units, &items, &plan, first_out, budget, fresh)
         {
             self.commit_plan(cut_plan);
+            let above: f32 = table.rows[..s].iter().map(|r| r.size.height).sum();
+            split.keep_space_after(self.body_budget() - above);
             let repeat = table.rows[..lead_headers].to_vec();
             return self.emit_table_fragments(
                 table,
-                cut,
-                Some((head_part, Some(tail_row))),
+                s + 1,
+                Some((split.head, split.tail)),
                 repeat,
                 false,
                 after,
@@ -2648,9 +2650,9 @@ impl<'r> Paginator<'r> {
     /// single splittable body row (not `<w:cantSplit>`, not a header, not
     /// part of a vertical-merge group — groups move as units, #91), cut at
     /// a line boundary so its first lines stay on this page. Returns the
-    /// exclusive cut row index, the cut row's head part (every row before
-    /// it stays whole), its tail part and the note plan to commit — or
-    /// `None` for "move the row whole" (the caller's pre-#155 paths).
+    /// cut row's index (every row before it stays whole), its two parts and
+    /// the note plan to commit — or `None` for "move the row whole" (the
+    /// caller's pre-#155 paths).
     ///
     /// The part left here is negotiated against the footnote band before
     /// the cut is chosen (#160): the deepest cut whose note references,
@@ -2680,7 +2682,7 @@ impl<'r> Paginator<'r> {
         k: usize,
         budget: f32,
         fresh: bool,
-    ) -> Option<(usize, TableRowBox, TableRowBox, FitPlan)> {
+    ) -> Option<(usize, RowSplit, FitPlan)> {
         let (s, e) = units[k];
         let row = &table.rows[s];
         let lead_headers = table.rows.iter().take_while(|r| r.header).count();
@@ -2710,8 +2712,8 @@ impl<'r> Paginator<'r> {
             if avail <= 0.0 {
                 return None;
             }
-            let split = split_row_in_cells(row, avail, SplitRule::EveryCell)?;
-            let tail = split.tail?;
+            let split = split_row_in_cells(row, avail, SplitRule::EveryCell, self.gap_rule)?;
+            split.tail.as_ref()?;
             let head_h = split.head.size.height;
             if head_h <= 0.0 {
                 return None;
@@ -2729,7 +2731,7 @@ impl<'r> Paginator<'r> {
             });
             let cut_plan = self.fit_items(&fit, budget, waive);
             if cut_plan.count == fit.len() {
-                return Some((s + 1, split.head, tail, cut_plan));
+                return Some((s, split, cut_plan));
             }
             /* The part's notes do not fit: one line shorter. */
             avail = head_h - ROW_PART_SHRINK_PT;
@@ -2829,11 +2831,16 @@ impl<'r> Paginator<'r> {
         rows: continue it inside its cells. */
         let row = &table.rows[s];
         if !row.cant_split
-            && let Some(split) = split_row_in_cells(row, avail, SplitRule::AnyCell)
+            && let Some(mut split) =
+                split_row_in_cells(row, avail, SplitRule::AnyCell, self.gap_rule)
         {
-            let head_rows = || table.rows[..s].iter().chain(std::iter::once(&split.head));
-            let head_h: f32 = head_rows().map(|r| r.size.height).sum();
-            self.commit_forced_rows(head_rows(), head_h, budget);
+            let above: f32 = table.rows[..s].iter().map(|r| r.size.height).sum();
+            self.commit_forced_rows(
+                table.rows[..s].iter().chain(std::iter::once(&split.head)),
+                above + split.head.size.height,
+                budget,
+            );
+            split.keep_space_after(self.body_budget() - above);
             return self.emit_table_fragments(
                 table,
                 s + 1,

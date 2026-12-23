@@ -13,6 +13,7 @@ import { block, caretRectAt, client, drag, openDocx, selectionBoxes } from './he
  * - #818: "List Paragraph" items (`<w:contextualSpacing/>`) sit together;
  *   automatic gaps are 14 pt.
  * - #842: automatic gaps as Word's own page has them.
+ * - #821: a table row the page cuts between two paragraphs.
  * - #819: `<w:ind w:left="0"/>` takes a style's indent back, the rest stays.
  * - #815: the Before / After boxes of the paragraph shelf, and the same two
  *   fields in the style dialog.
@@ -169,6 +170,56 @@ for (const off of [false, true]) {
         );
     });
 }
+
+test('a row cut between two paragraphs opens the next page with the rest of their gap', async ({
+    page,
+}) => {
+    /* Word's own page: 300 x 200 pt, 20 pt margins and lines. Five lines, then a
+       row with two more (10 pt after) and three that ask for 20 pt before. */
+    test.setTimeout(60_000);
+    const lines = (n: number, name: string, spacing = ''): string =>
+        `<w:p><w:pPr><w:spacing ${spacing} w:line="400" w:lineRule="exact"/></w:pPr><w:r>` +
+        Array.from({ length: n }, (_, i) => `<w:t>${name} ${i + 1}</w:t>`).join('<w:br/>') +
+        '</w:r></w:p>';
+    const docx = docxPackage({
+        body:
+            lines(5, 'line') +
+            '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr>' +
+            '<w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc>' +
+            '<w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>' +
+            lines(2, 'above', 'w:after="200"') +
+            lines(3, 'below', 'w:before="400"') +
+            '</w:tc></w:tr></w:tbl><w:p/>' +
+            '<w:sectPr><w:pgSz w:w="6000" w:h="4000"/><w:pgMar w:top="400" w:right="400" ' +
+            'w:bottom="400" w:left="400" w:header="200" w:footer="200" w:gutter="0"/></w:sectPr>',
+    });
+    await boot(page);
+    await openDocx(page, 'cut-row.docx', docx);
+    await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('below 3');
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const ptPx = (await caretRectAt(page, block(0))).x / dpr / 20;
+    await page.keyboard.press('ControlOrMeta+a');
+    await settle(page);
+    const tops = await page.evaluate(() =>
+        ['0', '1'].map((i) => {
+            const sheet = document.querySelector(`.editor-page[data-page-index="${i}"]`)!;
+            const paper = sheet.querySelector('canvas')!.getBoundingClientRect().top;
+            return [...sheet.querySelectorAll('.selection-rect')]
+                .map((el) => el.getBoundingClientRect().top - paper)
+                .sort((a, b) => a - b);
+        }),
+    );
+    expectAll(
+        tops[0]!.map((px) => px / ptPx),
+        [20, 40, 60, 80, 100, 120, 140],
+        'first page',
+    );
+    expectAll(
+        tops[1]!.slice(0, 3).map((px) => px / ptPx),
+        [30, 50, 70],
+        'second page',
+    );
+});
 
 test('the Before / After boxes read and set the selected paragraphs', async ({ page }) => {
     test.setTimeout(60_000);

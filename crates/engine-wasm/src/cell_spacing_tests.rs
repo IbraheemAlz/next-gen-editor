@@ -316,8 +316,9 @@ fn the_table_style_layer_decides_the_cell_spacing() {
 
 /// A row cut at a page boundary: the parts keep every gap between two
 /// paragraphs that stay together, the continuation opens at the cell's
-/// top (no space-before of the block it opens with — the body's page-top
-/// rule), and nothing crosses the page's content box.
+/// top (the 12 pt after above the break are more than the 6 before its first
+/// paragraph asks for, issue #821), and nothing crosses the page's content
+/// box.
 #[test]
 fn a_spaced_row_splits_across_pages_like_the_body() {
     let n = 60usize;
