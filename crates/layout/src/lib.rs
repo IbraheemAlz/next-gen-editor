@@ -6,8 +6,13 @@
 
 pub mod border_paint;
 pub mod boxes;
+pub mod column_flow;
+#[cfg(test)]
+mod column_flow_tests;
 pub mod decor;
 pub mod floats;
+#[cfg(test)]
+mod fragment_layout_tests;
 pub mod hyphen;
 pub mod mark;
 #[cfg(test)]
@@ -26,14 +31,16 @@ mod wrap_fixtures;
 
 pub use border_paint::{BorderPiece, BorderSide, BorderUnits, border_pieces, table_cell_sides};
 pub use boxes::{
-    CellAnchorRef, ComplexScriptAttrs, FloatAnchorRef, FloatBox, FloatGlyph, FloatOffsetPx,
-    FloatSpec, FloatWrap, FontId, FootnoteEntry, HeaderFooterBox, LayoutBlock, LayoutField,
-    LineBox, LineHyphen, LineSegment, MarkerBox, NoteBand, PageBorderBox, PageBox, PageDecor,
-    ParaFlow, ParagraphBox, Point, PositionedGlyph, Size, SpanFace, StyleSpan, TabLeaderKind,
-    TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun,
-    WrapSide,
+    COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
+    FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, HeaderFooterBox,
+    LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox, NoteBand, PageBorderBox,
+    PageBox, PageDecor, ParaFlow, ParagraphBox, Point, PositionedGlyph, Size, SpanFace, StyleSpan,
+    TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
+    VisualRun, WrapSide,
 };
-pub use floats::{ColumnLayout, resolve_page_floats, story_frame_page};
+pub use column_flow::{ColumnReflow, refit_fragment};
+pub use engine::{ColumnBand, ColumnLayout};
+pub use floats::{resolve_page_floats, story_frame_page};
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use page::{A4Page, Margins};
 pub use paginate::{
@@ -43,7 +50,8 @@ pub use paginate::{
 };
 pub use paragraph::{
     FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
-    layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap, wrap_band_cap,
+    layout_paragraph_fragment, layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap,
+    wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, pattern_tile_bound};
 pub use table_bidi::mirror_bidi_visual;
