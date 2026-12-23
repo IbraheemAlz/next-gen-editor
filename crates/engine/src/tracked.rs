@@ -20,7 +20,7 @@ use std::fmt;
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, Revision, RevisionKind,
-    bump_last_block_index, mutate_paragraph_in_top, order_positions,
+    RowDelete, bump_last_block_index, mutate_paragraph_in_top, order_positions,
 };
 
 /// Issue #298 — why a tracked deletion could not be recorded. The editor
@@ -199,6 +199,11 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> (Self, LogicalPos) {
+        /* Issue #378 — fitted to the nesting bound FIRST (as
+        `insert_rich_blocks` would), so the marks counted below are the
+        blocks actually pasted. */
+        let fitted = crate::nesting::fit_fragment_at(blocks_in, &at.path);
+        let blocks_in: &[Block] = &fitted;
         let stamped: Vec<Block> = blocks_in
             .iter()
             .map(|b| stamp_inserted(b, author, date))
@@ -275,6 +280,26 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> Result<TrackedDeletion, TrackedEditError> {
+        self.try_tracked_delete_range_rows(start, end, author, date, RowDelete::Remove)
+    }
+
+    /// Issue #615 — [`Self::try_tracked_delete_range`] with the key's
+    /// intent for the rows of a table the range ENTERS from outside (one
+    /// end inside it): [`RowDelete::Remove`] (Backspace, Cut, a replace)
+    /// marks those rows deleted (the #365 rule); [`RowDelete::Clear`]
+    /// (Delete) marks the CONTENTS of every cell of those rows deleted
+    /// instead and leaves the rows alone, so accepting it clears the cells
+    /// exactly as the untracked Delete does (`range_delete.rs`). Rows of a
+    /// table the range brackets, and rows inside one table, are marked
+    /// deleted either way.
+    pub fn try_tracked_delete_range_rows(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        author: &str,
+        date: &str,
+        rows: RowDelete,
+    ) -> Result<TrackedDeletion, TrackedEditError> {
         let (start, end) = order_positions(start, end);
         if self.paragraph_at_path(&start.path).is_none()
             || self.paragraph_at_path(&end.path).is_none()
@@ -282,7 +307,7 @@ impl DocumentTree {
             return Err(TrackedEditError::NoParagraph);
         }
         let mut out = self.clone();
-        let (start, end) = out.tracked_delete_between(&start, &end, author, date)?;
+        let (start, end) = out.tracked_delete_between(&start, &end, author, date, rows)?;
         let (start, end) = (out.settle_pos(start), out.settle_pos(end));
         Ok(TrackedDeletion {
             doc: out.with_list_markers_refreshed(),
@@ -300,6 +325,7 @@ impl DocumentTree {
         end: &LogicalPos,
         author: &str,
         date: &str,
+        rows: RowDelete,
     ) -> Result<(LogicalPos, LogicalPos), TrackedEditError> {
         let (ss, es) = (&start.path.steps, &end.path.steps);
         let common = ss.iter().zip(es).take_while(|(a, b)| a == b).count();
@@ -307,14 +333,14 @@ impl DocumentTree {
             /* One paragraph. */
             (None, None) => match ss.split_last() {
                 Some((PathStep::Block(i), container)) => {
-                    Ok(self.tracked_delete_in(container, *i, *i, start, end, author, date))
+                    Ok(self.tracked_delete_in(container, (*i, *i), start, end, author, date, rows))
                 }
                 _ => Err(TrackedEditError::NoParagraph),
             },
             /* Blocks `s ..= e` of one container (either end may lie in a
             table among them). */
             (Some(PathStep::Block(s)), Some(PathStep::Block(e))) => {
-                Ok(self.tracked_delete_in(&ss[..common], *s, *e, start, end, author, date))
+                Ok(self.tracked_delete_in(&ss[..common], (*s, *e), start, end, author, date, rows))
             }
             /* Different cells of the table at `ss[..common]`. */
             (
@@ -369,7 +395,9 @@ impl DocumentTree {
             };
             let from = if c == c1 { start.clone() } else { first };
             let to = if c == *c2 { end.clone() } else { last };
-            let (_, landed) = self.tracked_delete_between(&from, &to, author, date)?;
+            /* Inside one table: the #365 rules, whatever the key. */
+            let (_, landed) =
+                self.tracked_delete_between(&from, &to, author, date, RowDelete::Remove)?;
             if c == *c2 {
                 end_at = landed;
             }
@@ -400,17 +428,20 @@ impl DocumentTree {
     /// inside a table there — and `end` in block `e`. Text, swallowed
     /// marks and whole rows are recorded from the back, so a merge or a
     /// removed table never shifts a block still to visit. Returns where
-    /// the ends landed (`start` never moves).
+    /// the ends landed (`start` never moves). Issue #615 — with
+    /// [`RowDelete::Clear`] the rows of a table the range enters (one end
+    /// inside it) keep their place and their cells' contents are recorded
+    /// as deleted ([`Self::tracked_clear_rows`]).
     #[allow(clippy::too_many_arguments)]
     fn tracked_delete_in(
         &mut self,
         container: &[PathStep],
-        s: u32,
-        e: u32,
+        (s, e): (u32, u32),
         start: &LogicalPos,
         end: &LogicalPos,
         author: &str,
         date: &str,
+        rows: RowDelete,
     ) -> (LogicalPos, LogicalPos) {
         let d = container.len();
         let row_of = |pos: &LogicalPos| match pos.path.steps.get(d + 1) {
@@ -487,7 +518,11 @@ impl DocumentTree {
                     } else {
                         last
                     };
-                    if self.mark_rows_deleted(&at(i), from, to, author, date) && end_idx > i {
+                    let entered = (i == s && start_row.is_some()) || (i == e && end_row.is_some());
+                    if rows == RowDelete::Clear && entered {
+                        self.tracked_clear_rows(&at(i), from, to, author, date);
+                    } else if self.mark_rows_deleted(&at(i), from, to, author, date) && end_idx > i
+                    {
                         end_idx -= 1;
                     }
                 }
@@ -568,7 +603,7 @@ impl DocumentTree {
     /// recorded as deleted — every paragraph of its cells like text (the
     /// reviewer's own insertions removed), every mark but each cell's
     /// last swallowed, a nested table's rows (and, issue #440, its text)
-    /// deleted the same way, down to [`crate::MAX_REVISION_TABLE_DEPTH`]
+    /// deleted the same way, down to [`crate::MAX_TABLE_NESTING`]
     /// levels. A row `author` inserted is removed outright. `true` when
     /// the table itself left its container (every row was such a row).
     pub(crate) fn mark_rows_deleted(
@@ -610,37 +645,79 @@ impl DocumentTree {
         self.blocks = top;
         /* The contents of every marked row, cell by cell (issue #440 —
         at every depth the revision walkers reach). */
-        let inner_depth = crate::revisions::table_depth(&table.steps) + 1;
         for (r, cells) in marked {
             for c in 0..cells {
-                let cell = child_cell(table, r, c);
-                let Some(blocks) = crate::parent_container_snapshot(self, &child(&cell.steps, 0))
-                else {
-                    continue;
-                };
-                let n = blocks.len() as u32;
-                for k in (0..n).rev() {
-                    let path = child(&cell.steps, k);
-                    match &blocks[k as usize] {
-                        Block::Paragraph(p) => {
-                            let len = p.text.len() as u32;
-                            self.tracked_delete_text(&path, 0, len, author, date);
-                            if k + 1 < n {
-                                self.delete_mark(&cell.steps, k, author, date);
-                            }
-                        }
-                        Block::Table(inner) if inner_depth < crate::MAX_REVISION_TABLE_DEPTH => {
-                            let rows = inner.rows.len() as u32;
-                            if rows > 0 {
-                                self.mark_rows_deleted(&path, 0, rows - 1, author, date);
-                            }
-                        }
-                        Block::Table(_) => {}
-                    }
-                }
+                self.tracked_delete_cell_content(table, r, c, author, date);
             }
         }
         self.remove_table_rows(table, &own)
+    }
+
+    /// Issue #615 — the tracked Delete over rows `from ..= to` of the table
+    /// at `table`, which a range entered from outside: the rows stay
+    /// (nothing marks them deleted) and the content of every cell of them
+    /// is recorded as deleted ([`Self::tracked_delete_cell_content`]), so
+    /// accepting the deletion leaves each cell one empty paragraph — the
+    /// untracked Delete's clear.
+    fn tracked_clear_rows(
+        &mut self,
+        table: &BlockPath,
+        from: u32,
+        to: u32,
+        author: &str,
+        date: &str,
+    ) {
+        let Some(t) = self.table_at_path(table) else {
+            return;
+        };
+        let widths: Vec<(u32, u32)> = (from..=to)
+            .filter_map(|r| Some((r, t.rows.get(r as usize)?.cells.len() as u32)))
+            .collect();
+        for (r, cells) in widths {
+            for c in 0..cells {
+                self.tracked_delete_cell_content(table, r, c, author, date);
+            }
+        }
+    }
+
+    /// Record the content of cell `(r, c)` of the table at `table` as
+    /// deleted: every paragraph like text (the reviewer's own insertions
+    /// removed), every mark but the cell's last swallowed, a nested
+    /// table's rows marked deleted ([`Self::mark_rows_deleted`]) down to
+    /// [`crate::MAX_TABLE_NESTING`] levels (issue #440).
+    fn tracked_delete_cell_content(
+        &mut self,
+        table: &BlockPath,
+        r: u32,
+        c: u32,
+        author: &str,
+        date: &str,
+    ) {
+        let inner_depth = crate::revisions::table_depth(&table.steps) + 1;
+        let cell = child_cell(table, r, c);
+        let Some(blocks) = crate::parent_container_snapshot(self, &child(&cell.steps, 0)) else {
+            return;
+        };
+        let n = blocks.len() as u32;
+        for k in (0..n).rev() {
+            let path = child(&cell.steps, k);
+            match &blocks[k as usize] {
+                Block::Paragraph(p) => {
+                    let len = p.text.len() as u32;
+                    self.tracked_delete_text(&path, 0, len, author, date);
+                    if k + 1 < n {
+                        self.delete_mark(&cell.steps, k, author, date);
+                    }
+                }
+                Block::Table(inner) if inner_depth < crate::MAX_TABLE_NESTING => {
+                    let rows = inner.rows.len() as u32;
+                    if rows > 0 {
+                        self.mark_rows_deleted(&path, 0, rows - 1, author, date);
+                    }
+                }
+                Block::Table(_) => {}
+            }
+        }
     }
 
     /// `pos` if it still addresses a paragraph (offset snapped), else the
