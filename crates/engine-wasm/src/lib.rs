@@ -35232,3 +35232,8 @@ mod click_hit_tests;
 /// document at the bound through every whole-document walker.
 #[cfg(test)]
 mod nesting_door_tests;
+
+/// Issue #735 — `<w:tblHeader w:val="0"/>` / `<w:cantSplit w:val="0"/>`
+/// read as OFF and lay out as ordinary rows.
+#[cfg(test)]
+mod table_row_toggle_tests;

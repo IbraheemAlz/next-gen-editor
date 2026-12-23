@@ -1427,8 +1427,12 @@ fn handle_property_inner(
                     });
                 }
             }
-            b"w:cantSplit" => row.props.cant_split = true,
-            b"w:tblHeader" => row.props.header = true,
+            /* Issue #735 — `CT_OnOff`: a bare element is on, `w:val`
+            `0` / `false` / `off` is OFF (the override of a table
+            style's value). The ONE toggle parser the run properties
+            use, like `<w:bidiVisual>` below. */
+            b"w:cantSplit" => row.props.cant_split = toggle_on(e),
+            b"w:tblHeader" => row.props.header = toggle_on(e),
             /* Issue #365 — a tracked row insertion / deletion. */
             b"w:ins" | b"w:del" => {
                 let kind = if name == b"w:ins" {
