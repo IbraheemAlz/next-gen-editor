@@ -27,10 +27,10 @@ use crate::schema::source_markup::{
 };
 use crate::schema::wp_anchor::emit_anchor_open;
 use engine::{
-    Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellWidth, DocumentTree, Field,
-    FontFamily, Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph,
-    PathStep, Revision, RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
-    Table, TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
+    Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
+    Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
+    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, Table, TableCell,
+    TableRow, TextDirection, UnderlineStyle, VMergeRole,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -3930,16 +3930,11 @@ fn emit_cell_borders(elem: &str, b: &CellBorders, out: &mut String) {
     out.push_str(&format!("</{elem}>"));
 }
 
-fn emit_border_edge(elem: &str, edge: &Option<BorderStroke>, out: &mut String) {
+pub(crate) fn emit_border_edge(elem: &str, edge: &Option<BorderStroke>, out: &mut String) {
     let Some(s) = edge else { return };
-    let val = match &s.style {
-        BorderStyle::Single => "single",
-        BorderStyle::Double => "double",
-        BorderStyle::Dotted => "dotted",
-        BorderStyle::Dashed => "dashed",
-        BorderStyle::None => "none",
-        BorderStyle::Other(o) => o.as_str(),
-    };
+    /* Issue #487 — a line style in its canonical `ST_Border` spelling
+    (a pre-#487 read stored some lowercased), an artwork name verbatim. */
+    let val = s.style.token();
     let mut attrs = format!(" w:val=\"{val}\" w:sz=\"{}\"", s.size_eighth_pt);
     /* Issue #419 — Word's attribute order: val, sz, space, color, …,
     shadow, frame. */

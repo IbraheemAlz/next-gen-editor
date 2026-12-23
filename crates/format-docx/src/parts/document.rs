@@ -966,40 +966,6 @@ fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
     }
 }
 
-/// Issue #328 — the `ST_Border` values that are line styles; every
-/// other value of a page-border edge is an artwork preset (`apples`,
-/// `celticKnotwork`, …), painted as a plain line.
-fn is_line_border_style(v: &str) -> bool {
-    matches!(
-        v,
-        "single"
-            | "thick"
-            | "double"
-            | "dotted"
-            | "dashed"
-            | "dotdash"
-            | "dotdotdash"
-            | "triple"
-            | "thinthicksmallgap"
-            | "thickthinsmallgap"
-            | "thinthickthinsmallgap"
-            | "thinthickmediumgap"
-            | "thickthinmediumgap"
-            | "thinthickthinmediumgap"
-            | "thinthicklargegap"
-            | "thickthinlargegap"
-            | "thinthickthinlargegap"
-            | "wave"
-            | "doublewave"
-            | "dashsmallgap"
-            | "dashdotstroked"
-            | "threedemboss"
-            | "threedengrave"
-            | "outset"
-            | "inset"
-    )
-}
-
 /// Audit gap A.M3 — parse one `<w:tab w:val w:pos/>` child.
 /// `w:val` defaults to `left`; `w:pos` is `ST_SignedTwipsMeasure`.
 /// Returns `None` for malformed entries (missing or unusable pos) so they
@@ -1072,9 +1038,12 @@ impl SectPrAccum {
             };
             if let Some(slot) = slot {
                 let stroke = crate::schema::ct_pbdr::parse_pbdr_stroke(e);
-                if let Some(st) = &stroke
-                    && let engine::BorderStyle::Other(v) = &st.style
-                    && !is_line_border_style(v)
+                /* Issue #487 — an edge whose `w:val` is no line style
+                (`engine::BorderLine::Art`) is an artwork preset
+                (`apples`, `celticKnotwork`, …), painted as a plain line. */
+                if stroke
+                    .as_ref()
+                    .is_some_and(|st| st.style.line() == engine::BorderLine::Art)
                 {
                     borders.has_art = true;
                 }
