@@ -7,8 +7,8 @@ use crate::command::{
     BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
 };
 use crate::common::{
-    Alignment, Color, Direction, DocFormat, FontPriority, ImageRect, LogicalPos, LogicalRange,
-    Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, Color, Direction, DocFormat, FontPriority, ImageRect, LogicalPos,
+    LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -432,10 +432,9 @@ pub enum Event {
         /// refetch-on-every-caret-move.
         undo_depth: u32,
         /// Issue #42 — `<w:numPr><w:ilvl>` of the paragraph under the
-        /// caret. `None` when the paragraph is not a list item. Lets the
-        /// shell's Tab-key handler decide, without a round-trip, whether
-        /// to demote/promote a list level or fall back to its existing
-        /// tab-char/cell-navigation behavior.
+        /// caret. `None` when the paragraph is not a list item. A
+        /// read-back for the UI only: the Tab key is decided by the engine
+        /// itself (`Command::TabKey`, issue #664), never from this mirror.
         list_ilvl: Option<u8>,
         /// Issue #41 — the caret paragraph's `<w:pPr><w:pBdr>` per-edge
         /// borders, or `None` when the paragraph has no border set. Lets
@@ -636,12 +635,28 @@ pub enum Event {
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
+    ///
+    /// Issue #579 — a picture travels by its BYTES: `html` writes each
+    /// picture's `<img src="data:…">` (plus the document-local
+    /// `data-rel-id` / `data-media-key` a same-document paste resolves),
+    /// and `plain` leaves the picture out (no U+FFFC). A selection that is
+    /// only pictures therefore has an empty `plain` and a non-empty `html`.
     ClipboardPayload {
         plain: String,
         html: String,
         #[serde(with = "serde_bytes")]
         #[tsify(type = "Uint8Array")]
         docx_fragment: Vec<u8>,
+        /// Issue #579 — the picture blobs `html` embeds, once per media
+        /// key in document order, for a clipboard flavour of their own
+        /// (the shell writes a lone PNG as `image/png`). Bounded with the
+        /// HTML's `data:` URIs by `engine::media::MAX_CLIPBOARD_MEDIA_BYTES`
+        /// in all; a picture past it travels by key only. Additive: skipped
+        /// on the wire when empty (every text-only copy keeps the pre-#579
+        /// shape), and a pre-#579 payload decodes with none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        media: Vec<ClipboardMedia>,
         /// Issue #650 — the range this payload was copied from, as an
         /// explicit [`crate::Command::DeleteRange`] addresses it: the
         /// ordered selection, present only for a non-empty LINEAR
@@ -998,6 +1013,18 @@ pub enum ReadWarningKind {
     LegacyContentNotImported,
 }
 
+/// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:
+/// the source document's media key, the picture's MIME type and its
+/// encoded bytes (the same bytes its `<img src="data:…">` holds).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardMedia {
+    pub key: String,
+    pub content_type: String,
+    #[serde(with = "serde_bytes")]
+    #[tsify(type = "Uint8Array")]
+    pub data: Vec<u8>,
+}
+
 /// Issue #485 - one coalesced write decision on
 /// [`Event::DocumentSaved::notes`]: the bridge mirror of
 /// `format_docx::WriteNote`, one entry per kind (the engine sums the
@@ -1221,11 +1248,36 @@ pub struct BridgeSectionGeometry {
 pub struct BridgeCellProperties {
     pub shading: Option<Color>,
     pub borders: BridgeCellBorders,
-    /// Issue #79 — `<w:bidiVisual>` of the top-level table the caret is
-    /// in (the table `Command::SetTableProperties` / the table context
-    /// menu address): `true` ⇒ right-to-left visual column order.
+    /// Issue #79 — `<w:bidiVisual>` of the table the caret is in (the
+    /// table `Command::SetTableProperties` / the table context menu
+    /// address): `true` ⇒ right-to-left visual column order. Issue #175 —
+    /// the INNERMOST table, like [`Self::address`].
     #[serde(default)]
     pub table_bidi_visual: bool,
+    /// Issues #484 / #175 — the active cell in table-command coordinates:
+    /// what a table command for "this cell" must carry. Always present
+    /// when the engine reports cell properties (optional on the wire only
+    /// so an older producer still decodes). Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub address: Option<TableCellAddress>,
+}
+
+/// Issues #484 / #175 — where a table cell sits, in the coordinates every
+/// table command takes: the table's own path (the INNERMOST table holding
+/// the cell, at any depth) and the cell's region on that table's logical
+/// GRID — never the per-row cell index a `PathStep::Cell` counts. A merged
+/// cell is one region: `col` is its first grid column and `col_span` its
+/// `gridSpan`; `row` is the first row of its `vMerge` run and `row_span`
+/// the run's length.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableCellAddress {
+    pub table_path: BlockPath,
+    pub row: u32,
+    /// First GRID column of the cell.
+    pub col: u32,
+    pub row_span: u32,
+    pub col_span: u32,
 }
 
 /// Per-flag "this attribute is mixed across the selection" bitmap that
@@ -1719,6 +1771,9 @@ pub struct A11yRow {
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct A11yCell {
     pub row: u32,
+    /// Issue #484 — the cell's first GRID column (the column table
+    /// commands address), not its index in the row: a row after a
+    /// `gridSpan` cell, or beside a `vMerge` run, skips columns.
     pub col: u32,
     pub row_span: u32,
     pub col_span: u32,
@@ -1959,6 +2014,47 @@ mod a11y_note_wire_tests {
         assert_eq!(notes.len(), 3);
         assert_eq!(notes[0].kind(), SaveNoteKind::ForbiddenCharactersReplaced);
         assert_eq!(notes[1].count(), 1);
+    }
+
+    /// Issue #579 - `ClipboardPayload.media` is additive: a text-only copy
+    /// keeps the pre-#579 shape, an old payload decodes with no media.
+    #[test]
+    fn clipboard_media_is_additive_on_the_wire() {
+        let text = serde_json::to_value(Event::ClipboardPayload {
+            plain: "a".into(),
+            html: "<p>a</p>".into(),
+            docx_fragment: vec![],
+            media: vec![],
+            range: None,
+        })
+        .unwrap();
+        assert!(text.get("media").is_none(), "{text}");
+        let old: Event = serde_json::from_value(serde_json::json!({
+            "type": "CLIPBOARD_PAYLOAD",
+            "plain": "a",
+            "html": "<p>a</p>",
+            "docx_fragment": [],
+        }))
+        .unwrap();
+        assert!(matches!(old, Event::ClipboardPayload { media, .. } if media.is_empty()));
+        let picture = serde_json::to_value(Event::ClipboardPayload {
+            plain: String::new(),
+            html: "<p><img/></p>".into(),
+            docx_fragment: vec![],
+            media: vec![ClipboardMedia {
+                key: "nge_img_1".into(),
+                content_type: "image/png".into(),
+                data: vec![0x89, b'P'],
+            }],
+            range: None,
+        })
+        .unwrap();
+        assert_eq!(
+            picture["media"],
+            serde_json::json!([{ "key": "nge_img_1", "content_type": "image/png", "data": [137, 80] }])
+        );
+        let back: Event = serde_json::from_value(picture).unwrap();
+        assert!(matches!(back, Event::ClipboardPayload { media, .. } if media.len() == 1));
     }
 
     /// Issue #364 - the tracked-deletion refusal is a typed error kind.
