@@ -3,8 +3,11 @@
  * Rich clipboard round-trip over the async `navigator.clipboard` API. Copy
  * and cut push the selection as both `text/plain` and `text/html` in one
  * `ClipboardItem`; paste prefers `text/html` (parsed into styled paragraphs
- * by the engine) and falls back to `text/plain`. The engine owns the
- * document — these functions only move content across the boundary.
+ * by the engine) and falls back to `text/plain` — and, issue #613, pastes a
+ * picture-only clipboard as a picture (`planPaste`, `paste-plan.ts`), read
+ * from the `paste` event's own `clipboardData` when there is one. The
+ * engine owns the document — these functions only move content across the
+ * boundary.
  *
  * The engine also generates a `.docx` fragment (`ClipboardPayload.docx_fragment`),
  * but a ZIP blob under a custom MIME has poor cross-browser clipboard support,
@@ -28,7 +31,8 @@
  * the clipboard as `image/png` (`pictureFlavour`) for applications that
  * take an image but no HTML. */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
-import type { ClipboardMedia, LogicalRange } from '../engine/types';
+import { topBlockPath, type ClipboardMedia, type LogicalPos, type LogicalRange } from '../engine/types';
+import { planPaste, type PasteFlavours } from './paste-plan';
 
 /** What `copy()` / `cut()` need from the engine client. */
 type ClipboardClient = Pick<EngineClient, 'dispatch' | 'sentWrites'>;
@@ -260,36 +264,141 @@ export async function cut(client: ClipboardClient): Promise<void> {
     if (deleted.type === 'ERROR') throw new CutNotDeletedError();
 }
 
-/** Paste the system clipboard at the caret — HTML when present, else plain.
- *  When `forcePlain` is true (Ctrl/Cmd+Shift+V, UX_BEHAVIOR_SPEC §V.2),
- *  the HTML path is bypassed entirely so the engine never sees any
- *  rich markup — Word's "Paste Special → Unformatted Text". */
-export async function paste(client: EngineClient, forcePlain = false): Promise<void> {
-    /* The typed `read()` exposes every MIME so a `text/html` payload routes
-       to the rich PasteHtml path. It is unavailable or permission-blocked in
-       some browsers — fall back to plain-text `readText()`. */
+/** What `paste()` needs from the engine client: the dispatch, and the
+ *  optional report of pictures a shell-handled paste could not bring in
+ *  (issue #616 — `EngineClient.reportPasteNotes`). */
+export type PasteClient = Pick<EngineClient, 'dispatch'> &
+    Partial<Pick<EngineClient, 'reportPasteNotes'>>;
+
+export interface PasteOptions {
+    /** Ctrl/Cmd+Shift+V — Paste Special: Unformatted Text. */
+    forcePlain?: boolean;
+    /** The `paste` event's `clipboardData` (issue #613): read synchronously
+     *  inside the event, every flavour — the raw HTML (Word's `<style>`
+     *  list definitions included, #749, which the async API's sanitizer
+     *  drops) and the picture files a screenshot puts there. `null` /
+     *  absent (or empty): the async `navigator.clipboard` read. */
+    data?: DataTransfer | null;
+    /** The engine caret a pasted picture is inserted at (the shell's
+     *  mirror; an insert aimed at the live selection replaces it). */
+    caret?: () => LogicalPos | null | undefined;
+}
+
+/** The flavours of a `paste` event's `DataTransfer`, read synchronously
+ *  (the items are only readable inside the event); `null` when it holds
+ *  nothing. */
+export function readTransferFlavours(
+    data: DataTransfer | null | undefined,
+): (PasteFlavours & { files: Blob[] }) | null {
+    if (!data || data.types.length === 0) return null;
+    const files: Blob[] = [];
+    for (const item of Array.from(data.items)) {
+        if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+        const file = item.getAsFile();
+        if (file) files.push(file);
+    }
+    return {
+        html: data.types.includes('text/html') ? data.getData('text/html') : '',
+        plain: data.types.includes('text/plain') ? data.getData('text/plain') : '',
+        images: files.map((f) => ({ type: f.type, size: f.size })),
+        files,
+    };
+}
+
+/** The flavours of the async clipboard (`navigator.clipboard.read()`). */
+async function readAsyncFlavours(): Promise<PasteFlavours & { files: Blob[] }> {
+    const out: PasteFlavours & { files: Blob[] } = { html: '', plain: '', images: [], files: [] };
+    for (const item of await navigator.clipboard.read()) {
+        for (const type of item.types) {
+            if (type === 'text/html' && out.html === '') {
+                out.html = await (await item.getType(type)).text();
+            } else if (type === 'text/plain' && out.plain === '') {
+                out.plain = await (await item.getType(type)).text();
+            } else if (type.startsWith('image/')) {
+                const blob = await item.getType(type);
+                out.files.push(blob);
+            }
+        }
+    }
+    out.images = out.files.map((f) => ({ type: f.type, size: f.size }));
+    return out;
+}
+
+/** Issue #613 — a picture's pixel size, or `null` when it does not decode. */
+async function pictureSize(blob: Blob): Promise<{ width: number; height: number } | null> {
     try {
-        const items = await navigator.clipboard.read();
-        if (!forcePlain) {
-            for (const item of items) {
-                if (item.types.includes('text/html')) {
-                    const html = await (await item.getType('text/html')).text();
-                    if (html) {
-                        await client.dispatch({ type: 'PASTE_HTML', html });
-                        return;
-                    }
-                }
-            }
-        }
-        for (const item of items) {
-            if (item.types.includes('text/plain')) {
-                const text = await (await item.getType('text/plain')).text();
-                if (text) await client.dispatch({ type: 'PASTE_PLAIN', text });
-                return;
-            }
-        }
+        const bmp = await createImageBitmap(blob);
+        const size = { width: bmp.width, height: bmp.height };
+        bmp.close();
+        return size;
     } catch {
-        const text = await navigator.clipboard.readText();
-        if (text) await client.dispatch({ type: 'PASTE_PLAIN', text });
+        return null;
+    }
+}
+
+/** Issue #613 — insert a clipboard picture at the caret, through the
+ *  insert-image path (`INSERT_IMAGE`, natural size shrunk to the text
+ *  column: `FitWidth`, the toolbar's default). One that does not decode is
+ *  reported, never inserted as a placeholder. */
+async function pastePicture(client: PasteClient, blob: Blob, opts: PasteOptions): Promise<void> {
+    const size = await pictureSize(blob);
+    if (!size || size.width <= 0 || size.height <= 0) {
+        client.reportPasteNotes?.([{ reason: 'UNSUPPORTED_FORMAT', count: 1 }]);
+        return;
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const mime = blob.type.toLowerCase() === 'image/jpg' ? 'image/jpeg' : blob.type.toLowerCase();
+    const at = opts.caret?.() ?? { path: topBlockPath(0), offset: 0 };
+    await client.dispatch(
+        {
+            type: 'INSERT_IMAGE',
+            at,
+            image: { bytes, mime, width: size.width, height: size.height },
+            fit: 'FitWidth',
+        },
+        [bytes.buffer],
+    );
+}
+
+/** Paste the system clipboard at the caret: a picture-only clipboard as a
+ *  picture (issue #613), else HTML when present, else plain
+ *  (`planPaste`). When `forcePlain` is true (Ctrl/Cmd+Shift+V,
+ *  UX_BEHAVIOR_SPEC §V.2), the HTML path is bypassed entirely so the
+ *  engine never sees any rich markup — Word's "Paste Special →
+ *  Unformatted Text". */
+export async function paste(client: PasteClient, opts: PasteOptions = {}): Promise<void> {
+    /* The `paste` event's own data first (synchronous, every flavour);
+       else the typed async `read()`, which exposes every MIME too but is
+       unavailable or permission-blocked in some browsers — fall back to
+       plain-text `readText()`. */
+    let flavours = readTransferFlavours(opts.data);
+    if (!flavours) {
+        try {
+            flavours = await readAsyncFlavours();
+        } catch {
+            const text = await navigator.clipboard.readText();
+            if (text) await client.dispatch({ type: 'PASTE_PLAIN', text });
+            return;
+        }
+    }
+    const plan = planPaste(flavours, opts.forcePlain === true);
+    switch (plan.kind) {
+        case 'html':
+            await client.dispatch({ type: 'PASTE_HTML', html: plan.html });
+            return;
+        case 'plain':
+            await client.dispatch({ type: 'PASTE_PLAIN', text: plan.text });
+            return;
+        case 'image': {
+            const blob = flavours.files[plan.index];
+            if (blob) await pastePicture(client, blob, opts);
+            return;
+        }
+        case 'refuse-image':
+            /* Issue #616 — said, never silently nothing. */
+            client.reportPasteNotes?.([{ reason: plan.reason, count: 1 }]);
+            return;
+        case 'none':
+            return;
     }
 }

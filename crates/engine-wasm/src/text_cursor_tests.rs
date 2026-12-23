@@ -577,6 +577,7 @@ fn a_composition_over_a_header_selection_replaces_it_in_the_band() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     apply(
@@ -841,6 +842,7 @@ fn entering_the_header_while_composing_commits_in_the_body_first() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     let Event::SelectionChanged { editing_story, .. } = &evt else {
@@ -885,7 +887,14 @@ fn leaving_the_header_while_composing_commits_in_the_header_first() {
     let mut e = engine_for("Body text");
     caret_at(&mut e, 2);
     let enter = |e: &mut Engine, area| {
-        apply(e, Command::EnterHeaderFooter { page: 0, area });
+        apply(
+            e,
+            Command::EnterHeaderFooter {
+                page: 0,
+                area,
+                slot: None,
+            },
+        );
     };
     enter(&mut e, bridge::HeaderFooterArea::Header);
     apply(

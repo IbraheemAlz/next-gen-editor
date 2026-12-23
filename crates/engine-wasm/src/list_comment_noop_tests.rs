@@ -178,6 +178,7 @@ fn shift_tab_on_a_header_list_item_takes_no_undo_step() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert!(
