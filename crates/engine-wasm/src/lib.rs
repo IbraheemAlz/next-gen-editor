@@ -82,6 +82,9 @@ mod table_cache;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #774 — a typing / deleting burst is ONE undo step.
+mod undo_burst;
+use undo_burst::OpenBurst;
 
 #[wasm_bindgen(start)]
 pub fn boot() {
@@ -346,6 +349,15 @@ struct EngineSnapshotV1 {
     /// selection (and in pre-#489 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #774 — the selection around each `doc_history` entry's undo
+    /// step (`Engine::undo_carets`, index-aligned; `None` where none was
+    /// recorded), with the typing burst the CURRENT step still collects:
+    /// a recovered session undoes to the same carets and continues a burst
+    /// exactly as the live one would have (a replayed keystroke amends the
+    /// restored step instead of pushing one). Empty when no entry has
+    /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    undo_carets: Vec<Option<UndoCarets>>,
 }
 
 /// Issue #212 — the cached detached package (see `Engine::detached_package`).
@@ -410,8 +422,9 @@ struct SelectionState {
 }
 
 /// Epic #555 row 35 — the selection around one undo step
-/// (`Engine::undo_carets`).
-#[derive(Clone)]
+/// (`Engine::undo_carets`). Issue #774 — persisted with the snapshot's
+/// undo window (`EngineSnapshotV1::undo_carets`).
+#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
 struct UndoCarets {
     /// Before the command that pushed the step: what Undo restores.
     before: SelectionState,
@@ -420,6 +433,11 @@ struct UndoCarets {
     after: SelectionState,
     /// The story both were expressed in.
     story: StoryTarget,
+    /// Issue #774 — the typing / deleting burst the step still collects
+    /// (`undo_burst`): the next keystroke of the same kind at `after`
+    /// amends this step instead of pushing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    burst: Option<OpenBurst>,
 }
 
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
@@ -667,7 +685,11 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
 /// Issue #81 — carry a top-level body position across a TOC
 /// regeneration (`old` → `new` differ only inside TOC regions, region
 /// for region): positions after a region shift by its size change, a
-/// position inside a region lands on the region's first paragraph.
+/// position inside a region's result lands on the region's first
+/// paragraph. Issue #696 — a position in a kept Tail paragraph's content
+/// (after the field `end`, [`engine::toc::TocRegion::tail_kept`]) stays
+/// on that content, which regeneration keeps as the region's last
+/// paragraph.
 fn shift_pos_across_tocs(
     old: &DocumentTree,
     new: &DocumentTree,
@@ -684,6 +706,13 @@ fn shift_pos_across_tocs(
     for (o, n) in ro.iter().zip(&rn) {
         if b > o.last {
             delta += (n.last - n.first) as i64 - (o.last - o.first) as i64;
+        } else if b == o.last && o.tail_kept && n.tail_kept && pos.offset >= o.tail_end {
+            let mut steps = pos.path.steps.clone();
+            steps[0] = bridge::PathStep::Block { idx: n.last };
+            return BridgeLogicalPos {
+                path: BridgeBlockPath { steps },
+                offset: pos.offset - o.tail_end + n.tail_end,
+            };
         } else if b >= o.first {
             return BridgeLogicalPos {
                 path: BridgeBlockPath::top((n.first as i64 + delta).max(0) as u32),
@@ -1351,9 +1380,10 @@ pub struct Engine {
     /// engine core never reads a wall clock.
     render_date: Option<(i32, u32, u32)>,
     /// Issue #77 — the shell-injected `(hour 0–23, minute)` TIME fields
-    /// resolve against (the optional clock half of `SetRenderDate`).
-    /// `None` keeps cached TIME text.
-    render_clock: Option<(u32, u32)>,
+    /// resolve against (the optional clock half of `SetRenderDate`), plus
+    /// (issue #695) its seconds when the shell sent them. `None` keeps
+    /// cached TIME text.
+    render_clock: Option<(u32, u32, Option<u32>)>,
     /// Issue #77 — the document's file name as opened
     /// (`OpenDocument.name`, directory components stripped); what a
     /// FILENAME field resolves to. `None` (a document never opened from
@@ -5042,7 +5072,7 @@ fn splice_resolved_fields_into(
     source: &engine::Paragraph,
     fields: &[layout::LayoutField],
 ) -> engine::Paragraph {
-    let mut subs: Vec<(u32, u32, &str)> = fields
+    let subs: Vec<(u32, u32, &str)> = fields
         .iter()
         .filter_map(|f| {
             f.evaluated_text
@@ -5050,7 +5080,10 @@ fn splice_resolved_fields_into(
                 .map(|t| (f.byte_range.start, f.byte_range.end, t))
         })
         .collect();
-    subs.sort_by_key(|(start, ..)| std::cmp::Reverse(*start));
+    /* Issue #697 — one splice-order rule with the F9 / save restamp:
+    disjoint ranges, highest start first (a nested result goes with the
+    outer one). */
+    let subs = engine::fields::field_splice_order(subs);
     let mut para = source.clone();
     for (fs, fe, txt) in subs {
         if para.text.get(fs as usize..fe as usize) == Some(txt) {
@@ -10789,20 +10822,39 @@ impl Engine {
         let step_before = self.undo.current_step();
         let selection_before = self.step_selection_before(&cmd);
         let story_before = self.active_story.clone();
+        /* Issue #774 — a keystroke that continues the burst the current
+        step collects amends that step instead of pushing one. */
+        let meta = cmd.meta();
+        let burst = undo_burst::burst_kind(&cmd, self.selection.as_ref());
+        let continued = burst.is_some_and(|k| self.burst_continues(k));
+        if continued {
+            self.undo.coalesce_next_push();
+        }
         /* Issue #469 - the ONE place an error reply is attributed to the
         command it answers (finite guard, story / protection gates and
         every handler refusal all return through here). */
         let mut evt = error_reply::stamp(self.apply_command(cmd).await, cmd_kind);
+        self.undo.end_coalesce();
         if matches!(evt, Event::Error { .. }) {
             /* A refused command leaves the caret where it was drawn. */
             self.caret_line_hint = hint_before;
         }
-        if !matches!(
-            cmd_kind,
-            bridge::CommandKind::Undo | bridge::CommandKind::Redo
-        ) {
+        /* An unlogged command (`Recover`) installs a whole session — the
+        carets and bursts its replay recorded stay as they are. */
+        if meta.logged
+            && !matches!(
+                cmd_kind,
+                bridge::CommandKind::Undo | bridge::CommandKind::Redo
+            )
+        {
             self.record_undo_carets(step_before, selection_before, story_before, revision_before);
         }
+        self.settle_burst(
+            burst,
+            continued,
+            step_before,
+            meta.logged && (meta.mutates_doc || meta.moves_selection),
+        );
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
         }
@@ -10871,6 +10923,7 @@ impl Engine {
                         before,
                         after,
                         story: story_before,
+                        burst: None,
                     },
                 );
             }
@@ -11360,7 +11413,8 @@ impl Engine {
                 day,
                 hour,
                 minute,
-            } => self.do_set_render_date(year, month, day, hour, minute),
+                second,
+            } => self.do_set_render_date(year, month, day, hour, minute, second),
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
             Command::SetFieldInstruction { at, instruction } => {
@@ -12287,7 +12341,9 @@ impl Engine {
     /// snapshot, #212) skips building the media-deduplicated inline
     /// package — the caller replaces it with a key anyway.
     fn capture_snapshot_with(&self, inline_package: bool) -> EngineSnapshotV1 {
-        let (mut doc_history, undo_cursor) = self.undo.history_window(self.snapshot_undo_entries());
+        let window = self.snapshot_undo_entries();
+        let (mut doc_history, undo_cursor) = self.undo.history_window(window);
+        let undo_carets = self.window_undo_carets(window);
         /* Issue #134 — the package rides the envelope once, not once per
         undo entry (the entries share one `Arc`). */
         let current = doc_history.get(undo_cursor);
@@ -12338,6 +12394,56 @@ impl Engine {
             package_hash: None,
             theme,
             mark_selection: self.live_mark_selection().cloned(),
+            undo_carets,
+        }
+    }
+
+    /// Issue #774 — [`EngineSnapshotV1::undo_carets`] for an undo window
+    /// of `window` entries: each entry's recorded carets, the burst kept
+    /// only on the current step and only while it is live.
+    fn window_undo_carets(&self, window: usize) -> Vec<Option<UndoCarets>> {
+        let current = self.undo.current_step();
+        let revision = self.undo.revision();
+        let carets: Vec<Option<UndoCarets>> = self
+            .undo
+            .history_window_steps(window)
+            .into_iter()
+            .map(|id| {
+                let mut entry = self.undo_carets.get(&id?)?.clone();
+                if id != current || entry.burst.is_some_and(|b| b.revision != revision) {
+                    entry.burst = None;
+                }
+                Some(entry)
+            })
+            .collect();
+        if carets.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        carets
+    }
+
+    /// Issue #774 — re-key the persisted undo carets onto the stack the
+    /// restore just installed (fresh step ids): `window_len` is how many
+    /// history entries the snapshot carried (`UndoStack::from_history`
+    /// trims the oldest past its cap). The current step's burst is bound
+    /// to the fresh stack's revision; any other entry's is dropped.
+    /// Positions stay untrusted: Undo / Redo re-clamp the selection they
+    /// restore (`reclamp_selection`), and a burst continues only from a
+    /// caret equal to the live (clamped) one.
+    fn restore_undo_carets(&mut self, carets: Vec<Option<UndoCarets>>, window_len: usize) {
+        self.undo_carets.clear();
+        let offset = window_len.saturating_sub(self.undo.depth() as usize);
+        let current = self.undo.current_step();
+        let revision = self.undo.revision();
+        for (i, entry) in carets.into_iter().skip(offset).enumerate() {
+            let (Some(mut entry), Some(id)) = (entry, self.undo.step_at(i)) else {
+                continue;
+            };
+            match entry.burst.as_mut() {
+                Some(b) if Some(id) == current => b.revision = revision,
+                _ => entry.burst = None,
+            }
+            self.undo_carets.insert(id, entry);
         }
     }
 
@@ -12532,11 +12638,13 @@ impl Engine {
                 }
             }
         }
+        let window_len = s.doc_history.len();
         self.install_undo_stack(UndoStack::from_history(
             s.doc_history,
             s.undo_cursor as usize,
             UNDO_CAP,
         ));
+        self.restore_undo_carets(std::mem::take(&mut s.undo_carets), window_len);
         self.layout_cfg = s.layout_cfg.and_then(LayoutCfgSnapshot::restore);
         self.active_story = s.active_story;
         self.selection = s.selection;
@@ -14921,7 +15029,8 @@ impl Engine {
         engine::FieldEnv {
             page: None,
             date: self.render_date,
-            clock: self.render_clock,
+            clock: self.render_clock.map(|(h, m, _)| (h, m)),
+            second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.undo.current().settings.author.clone(),
         }
@@ -15223,23 +15332,38 @@ impl Engine {
     /// (Word keeps the stale result until the next update); the
     /// selection is preserved. Body or story.
     fn do_set_field_instruction(&mut self, at: BridgeLogicalPos, instruction: String) -> Event {
-        let instruction = instruction.trim().to_string();
-        if instruction.is_empty() {
+        if instruction.trim().is_empty() {
             return Event::error_kind(
                 bridge::ErrorKind::EmptyInput,
                 "SetFieldInstruction: the field code is empty",
             );
         }
         let epath = bridge_to_engine_path(at.path.clone());
-        let index = self.with_selection_doc(|d| {
-            d.paragraph_at_path(&epath)
-                .and_then(|p| p.field_index_at(at.offset))
+        let field = self.with_selection_doc(|d| {
+            d.paragraph_at_path(&epath).and_then(|p| {
+                p.field_index_at(at.offset)
+                    .map(|i| (i, p.fields[i].clone()))
+            })
         });
-        let Some(index) = index else {
+        let Some((index, field)) = field else {
             return Event::error_kind(
                 bridge::ErrorKind::NoFieldAtCaret,
                 "SetFieldInstruction: no field at the caret",
             );
+        };
+        /* Issue #697 — `{ CODE }` (the code-view spelling) is unwrapped,
+        and a kind the field's structure cannot serve is refused: a local
+        field cannot become a TOC, a TOC cannot become another kind. */
+        let instruction = match field.normalized_code(&instruction) {
+            Ok(code) => code,
+            Err(refusal) => {
+                let kind = match refusal {
+                    engine::FieldCodeRefusal::Empty => bridge::ErrorKind::EmptyInput,
+                    engine::FieldCodeRefusal::TocNeedsItsOwnParagraphs
+                    | engine::FieldCodeRefusal::TocStaysToc => bridge::ErrorKind::UnsupportedHere,
+                };
+                return Event::error_kind(kind, format!("SetFieldInstruction: {refusal}"));
+            }
         };
         if self.story_active() {
             let Some(temp) = self.story_doc() else {
@@ -15364,7 +15488,10 @@ impl Engine {
         let page_values = self.page_field_values_of(doc);
         let mut changed = toc_changed;
         let new_doc = doc.restamp_fields(&mut |site| {
-            let value = match site.field.typed() {
+            /* Issue #697 — dispatch the keyword once (the evaluator takes
+            the typed field, no second tokenization). */
+            let typed = site.field.typed();
+            let value = match typed {
                 engine::TypedField::Page | engine::TypedField::NumPages => {
                     let story = story_key(&site.story);
                     page_values
@@ -15372,7 +15499,7 @@ impl Engine {
                         .find(|(s, p, i, _)| *s == story && p == site.path && *i == site.index)
                         .map(|(.., v)| v.clone())
                 }
-                _ => site.field.evaluate_in(&env),
+                _ => typed.evaluate_in(&env),
             };
             if let Some(v) = value.as_deref()
                 && site
@@ -15421,11 +15548,11 @@ impl Engine {
                 let Some(v) = lf.evaluated_text.as_deref() else {
                     continue;
                 };
-                let Some(index) = sp
-                    .fields
-                    .iter()
-                    .position(|f| f.is_local() && f.start == lf.byte_range.start)
-                else {
+                let Some(index) = sp.fields.iter().position(|f| {
+                    /* Issue #697 — by the whole range: two fields can
+                    start at one byte (a nested one, an empty one). */
+                    f.is_local() && f.start == lf.byte_range.start && f.end == lf.byte_range.end
+                }) else {
                     continue;
                 };
                 let seen = out
@@ -19502,12 +19629,11 @@ impl Engine {
             evaluates fields. */
             bridge::FieldKind::Time => (
                 "TIME \\@ \"h:mm am/pm\"".to_string(),
-                match self.render_clock {
-                    Some(clock) => {
-                        engine::render_date_time_picture("h:mm am/pm", None, Some(clock))
-                    }
-                    None => "12:00 am".to_string(),
-                },
+                self.render_clock
+                    .and_then(|(h, m, _)| {
+                        engine::render_date_time_picture("h:mm am/pm", None, Some((h, m)), None)
+                    })
+                    .unwrap_or_else(|| "12:00 am".to_string()),
             ),
             bridge::FieldKind::FileName => (
                 "FILENAME".to_string(),
@@ -22446,15 +22572,16 @@ impl Engine {
         day: u32,
         hour: Option<u32>,
         minute: Option<u32>,
+        second: Option<u32>,
     ) -> Event {
-        if let Err(e) = engine::validate_render_date(year, month, day, hour, minute) {
+        if let Err(e) = engine::validate_render_date(year, month, day, hour, minute, second) {
             return Event::error_kind(bridge::ErrorKind::OutOfRange, format!("SetRenderDate: {e}"));
         }
         self.render_date = Some((year, month, day));
         /* Issue #77 — the clock half is optional; both parts or nothing
         (a half-clock keeps TIME cached). */
         self.render_clock = match (hour, minute) {
-            (Some(h), Some(m)) => Some((h, m)),
+            (Some(h), Some(m)) => Some((h, m, second)),
             _ => None,
         };
         self.invalidate_layout_snapshot();
@@ -30584,7 +30711,7 @@ mod tests {
     fn set_render_date_rejects_out_of_range_calendar_fields() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("x"));
         // The #187 repro itself: a fuzzer-sent `month: 960_639_140`.
-        let evt = engine.do_set_render_date(2026, 960_639_140, 5, None, None);
+        let evt = engine.do_set_render_date(2026, 960_639_140, 5, None, None, None);
         assert!(matches!(evt, Event::Error { .. }));
         assert_eq!(engine.render_date, None, "rejected date never cached");
 
@@ -30597,7 +30724,7 @@ mod tests {
             (2026, 7, 5, Some(24), Some(0)),
             (2026, 7, 5, Some(0), Some(60)),
         ] {
-            let evt = engine.do_set_render_date(y, m, d, h, min);
+            let evt = engine.do_set_render_date(y, m, d, h, min, None);
             assert!(
                 matches!(evt, Event::Error { .. }),
                 "{y}-{m}-{d} {h:?}:{min:?} should be rejected"
@@ -30607,10 +30734,14 @@ mod tests {
         }
 
         // A valid date (leap-year Feb 29 included) is accepted and cached.
-        let evt = engine.do_set_render_date(2024, 2, 29, Some(23), Some(59));
+        let evt = engine.do_set_render_date(2024, 2, 29, Some(23), Some(59), Some(30));
         assert!(matches!(evt, Event::Pong));
         assert_eq!(engine.render_date, Some((2024, 2, 29)));
-        assert_eq!(engine.render_clock, Some((23, 59)));
+        assert_eq!(engine.render_clock, Some((23, 59, Some(30))));
+        /* Issue #695 — an out-of-range second is refused too. */
+        let evt = engine.do_set_render_date(2024, 2, 29, Some(1), Some(2), Some(60));
+        assert!(matches!(evt, Event::Error { .. }));
+        assert_eq!(engine.render_clock, Some((23, 59, Some(30))));
     }
 
     /* ================================================================
@@ -31120,7 +31251,7 @@ mod tests {
     #[test]
     fn insert_field_new_kinds_and_environment() {
         let mut engine = two_field_engine();
-        engine.render_clock = Some((14, 5));
+        engine.render_clock = Some((14, 5, None));
         engine.document_name = Some("notes.docx".into());
         engine.do_set_selection(
             BridgeLogicalRange {
@@ -33232,6 +33363,81 @@ mod tests {
                 .any(|n| n.reason == LayoutDegradeReason::PageRefCap),
             "a stable document converges without the cap"
         );
+    }
+
+    /// Issue #696 — F9 through the real command on Word's shape after the
+    /// TOC's empty closing paragraph was deleted: the field `end` opens the
+    /// first heading's paragraph. The heading stays a heading of its own
+    /// (it used to be glued after the last entry's page number and
+    /// restyled `TOC N`), is listed with the page it lands on, and a caret
+    /// in it stays where it was.
+    #[test]
+    fn update_fields_keeps_the_heading_that_holds_the_toc_end_issue_696() {
+        let mut engine = test_engine_with_doc(five_heading_doc());
+        engine.do_insert_toc(bpos_top(0, 0), bridge::TocSwitches::default());
+        let mut doc = engine.undo.current().clone();
+        let r = doc.toc_regions()[0].clone();
+        assert_eq!((r.first, r.last), (0, 4));
+        /* Move the Tail from the last entry to the start of the heading
+        after it (what deleting Word's closing paragraph leaves). */
+        let mut last = doc
+            .paragraph_at_path(&EngineBlockPath::top(4))
+            .unwrap()
+            .clone();
+        last.fields
+            .retain(|f| f.span != Some(engine::FieldSpan::Tail));
+        let mut intro = doc
+            .paragraph_at_path(&EngineBlockPath::top(5))
+            .unwrap()
+            .clone();
+        assert_eq!(intro.text, "Introduction");
+        intro.fields.push(engine::Field {
+            start: 0,
+            end: 0,
+            instruction: String::new(),
+            span: Some(engine::FieldSpan::Tail),
+            source: None,
+        });
+        doc.blocks.set(4, engine::Block::Paragraph(last));
+        doc.blocks.set(5, engine::Block::Paragraph(intro));
+        /* A stale entry, so F9 has something to do. */
+        let doc = doc.insert_text(EnginePos::new(EngineBlockPath::top(1), 0), "Old ");
+        engine.undo.push(doc);
+        engine.do_set_selection(
+            BridgeLogicalRange {
+                start: bpos_top(5, 5),
+                end: bpos_top(5, 5),
+            },
+            bpos_top(5, 5),
+        );
+        let evt = engine.do_update_fields();
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        let doc = engine.undo.current();
+        let texts: Vec<String> = (0..doc.blocks.len() as u32)
+            .map(|b| {
+                doc.paragraph_at_path(&EngineBlockPath::top(b))
+                    .unwrap()
+                    .text
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            texts[..6].to_vec(),
+            vec![
+                "Introduction\t1",
+                "Background\t2",
+                "Details\t2",
+                "Method\t3",
+                "Results\t3",
+                "Introduction",
+            ]
+        );
+        let heading = doc.paragraph_at_path(&EngineBlockPath::top(5)).unwrap();
+        assert_eq!(heading.style_id.as_deref(), Some("Heading1"));
+        let r = &doc.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 5, true));
+        let sel = engine.selection.clone().unwrap();
+        assert_eq!(sel.caret, bpos_top(5, 5), "the caret stays in the heading");
     }
 
     #[test]
@@ -36258,6 +36464,10 @@ mod word_select_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+
+/// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
+#[cfg(test)]
+mod undo_burst_tests;
 
 /// Epic #555 — the TEXT rows of the cursor matrix (grapheme caret stops,
 /// word-move classes, the empty IME commit).

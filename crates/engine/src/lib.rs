@@ -125,6 +125,10 @@ pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+/// Issue #697 — the field audit notes (restamp depth, overlapping
+/// results, field-code kinds, the instruction tokenizer, `_Toc` names).
+#[cfg(test)]
+mod field_audit_tests;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
@@ -236,8 +240,8 @@ pub mod toc;
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
 pub use fields::{
-    FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext, TocSwitches,
-    TypedField, render_date_time_picture,
+    FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
+    TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use protection::{DocumentProtection, FormEdit, FormRegion, ProtectionEdit};
@@ -3629,13 +3633,12 @@ impl Field {
 }
 
 /// Issue #43 — render `(year, month, day)` through Word's date-picture
-/// language: `yyyy`, `yy`, `MM`, `M`, `dd`, `d` (longest-match,
-/// case-sensitive per Word: `M` = month, `d` = day). Unrecognized
-/// characters (and time tokens — no clock here) pass through verbatim.
+/// language (`fields::render_date_time_picture`, issue #695: month /
+/// weekday names, quoted literals). A picture that also needs the clock
+/// (no clock here) comes back verbatim.
 pub fn render_date_picture(picture: &str, year: i32, month: u32, day: u32) -> String {
-    /* Issue #77 — date-only shim over the shared date/time renderer
-    (`fields::render_date_time_picture`); time tokens pass through. */
-    render_date_time_picture(picture, Some((year, month, day)), None)
+    render_date_time_picture(picture, Some((year, month, day)), None, None)
+        .unwrap_or_else(|| picture.to_string())
 }
 
 /// Phase 8b — kind of tracked-change revision.
@@ -6261,6 +6264,10 @@ pub enum DateError {
     MinuteOutOfRange {
         minute: u32,
     },
+    /// Issue #695 — the clock's seconds.
+    SecondOutOfRange {
+        second: u32,
+    },
 }
 
 impl std::fmt::Display for DateError {
@@ -6283,6 +6290,9 @@ impl std::fmt::Display for DateError {
             }
             DateError::MinuteOutOfRange { minute } => {
                 write!(f, "minute {minute} is out of range (must be 0..=59)")
+            }
+            DateError::SecondOutOfRange { second } => {
+                write!(f, "second {second} is out of range (must be 0..=59)")
             }
         }
     }
@@ -6315,9 +6325,9 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 }
 
 /// Validate a `Command::SetRenderDate` payload — issue #187. `hour` /
-/// `minute` are the optional TIME half (`SetRenderDate`'s "both or
-/// neither" contract is enforced by the caller, not here); when
-/// present each is range-checked independently. Order matches the
+/// `minute` (and, issue #695, `second`) are the optional TIME half
+/// (`SetRenderDate`'s "both or neither" contract is enforced by the
+/// caller, not here); when present each is range-checked independently. Order matches the
 /// field order a fuzzer / UI is most likely to get wrong first (year,
 /// then month, since `day` validity depends on both).
 pub fn validate_render_date(
@@ -6326,6 +6336,7 @@ pub fn validate_render_date(
     day: u32,
     hour: Option<u32>,
     minute: Option<u32>,
+    second: Option<u32>,
 ) -> Result<(), DateError> {
     if !(1..=9999).contains(&year) {
         return Err(DateError::YearOutOfRange { year });
@@ -6345,6 +6356,11 @@ pub fn validate_render_date(
         && m > 59
     {
         return Err(DateError::MinuteOutOfRange { minute: m });
+    }
+    if let Some(sec) = second
+        && sec > 59
+    {
+        return Err(DateError::SecondOutOfRange { second: sec });
     }
     Ok(())
 }
@@ -14994,6 +15010,13 @@ fn delete_block_in_vec(blocks: &mut Vec<Block>, steps: &[PathStep]) -> Option<()
 
 /// Bounded undo/redo snapshot stack. Pushing a new snapshot truncates the
 /// redo branch (standard editor semantics).
+///
+/// Issue #774 — one entry is one undo STEP, not one command: a typing (or
+/// deleting) burst collects into the step its first keystroke pushed. The
+/// engine decides what continues a burst (`engine-wasm` `apply`) and asks
+/// for it with [`UndoStack::coalesce_next_push`]; the stack only amends
+/// the current step in place, so `cap` bounds steps, and a burst can never
+/// push older edits out of the history one character at a time.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UndoStack {
     /// Each element is a complete document snapshot. `im::Vector` clones in O(1)
@@ -15022,6 +15045,12 @@ pub struct UndoStack {
     /// rebuilt stack gets fresh ids.
     #[serde(skip)]
     step_ids: Vec<u64>,
+    /// Issue #774 — the next [`UndoStack::push`] amends the current step
+    /// instead of adding one ([`UndoStack::coalesce_next_push`]). Armed
+    /// for exactly one command: that push or [`UndoStack::end_coalesce`]
+    /// disarms it. Transient, never persisted.
+    #[serde(skip)]
+    coalesce: bool,
 }
 
 /// Epic #555 row 35 — a process-wide fresh [`UndoStack`] step id.
@@ -15039,6 +15068,7 @@ impl UndoStack {
             cap,
             revision: 0,
             step_ids: vec![next_undo_step_id()],
+            coalesce: false,
         }
     }
 
@@ -15071,6 +15101,21 @@ impl UndoStack {
         self.revision += 1;
     }
 
+    /// Issue #774 — make the next [`Self::push`] (within the same
+    /// command) amend the current step instead of adding a new one: the
+    /// keystroke continues the burst that step is. The stack's bottom
+    /// entry is the state before any step, so it is never amended (a
+    /// push at the bottom stays a push).
+    pub fn coalesce_next_push(&mut self) {
+        self.coalesce = true;
+    }
+
+    /// Issue #774 — disarm [`Self::coalesce_next_push`] when the command
+    /// that armed it did not push (refused, or a no-op).
+    pub fn end_coalesce(&mut self) {
+        self.coalesce = false;
+    }
+
     /// Issues #690 / #672 — the ONE commit for a mutation that may
     /// change nothing: `Some(doc)` is pushed like [`Self::push`] (one undo
     /// step, the redo branch dropped); `None` — the command left the
@@ -15091,6 +15136,16 @@ impl UndoStack {
         /* Issue #250 — test builds: no committed mutation may leave a
         paragraph's source markup out of step with its text. */
         text_remap::debug_assert_tree_in_step(&doc);
+        /* Issue #774 — a continued burst amends its step: the id (and the
+        engine's caret-before keyed on it) stays, the redo branch goes. */
+        if std::mem::take(&mut self.coalesce) && self.cursor > 0 {
+            self.snapshots.truncate(self.cursor + 1);
+            self.step_ids
+                .resize_with(self.snapshots.len(), next_undo_step_id);
+            self.snapshots[self.cursor] = doc;
+            self.revision += 1;
+            return;
+        }
         /* Truncate any redo branch. */
         if self.cursor + 1 < self.snapshots.len() {
             self.snapshots.truncate(self.cursor + 1);
@@ -15152,10 +15207,32 @@ impl UndoStack {
     /// even when a long redo branch would otherwise push it out; entries
     /// older than the window are the ones recovery forgets.
     pub fn history_window(&self, max_entries: usize) -> (Vec<DocumentTree>, usize) {
-        let max_entries = max_entries.max(1);
-        let len = self.snapshots.len();
-        let lo = len.saturating_sub(max_entries).min(self.cursor);
+        let lo = self.window_start(max_entries);
         (self.snapshots[lo..].to_vec(), self.cursor - lo)
+    }
+
+    /// Issue #774 — the step ids of [`Self::history_window`]'s entries
+    /// (same length, same order), so a caller can persist side data keyed
+    /// on them beside the window. `None` only for a stack deserialized
+    /// without ids.
+    pub fn history_window_steps(&self, max_entries: usize) -> Vec<Option<u64>> {
+        let lo = self.window_start(max_entries);
+        (lo..self.snapshots.len())
+            .map(|i| self.step_ids.get(i).copied())
+            .collect()
+    }
+
+    /// Issue #774 — the id of the step at `index` (oldest first), for
+    /// re-keying persisted side data onto a stack [`Self::from_history`]
+    /// rebuilt with fresh ids.
+    pub fn step_at(&self, index: usize) -> Option<u64> {
+        self.step_ids.get(index).copied()
+    }
+
+    /// The first entry [`Self::history_window`] keeps.
+    fn window_start(&self, max_entries: usize) -> usize {
+        let len = self.snapshots.len();
+        len.saturating_sub(max_entries.max(1)).min(self.cursor)
     }
 
     /// Issue #687 — the index, in a persisted window of `len` entries
@@ -15192,6 +15269,7 @@ impl UndoStack {
             cap,
             revision: 0,
             step_ids,
+            coalesce: false,
         }
     }
 }
@@ -19946,6 +20024,52 @@ mod undo_history_tests {
         );
     }
 
+    /// Issue #774 — an armed push amends the current step: same id, same
+    /// depth, the redo branch dropped, the revision bumped; the cap counts
+    /// steps; the bottom entry is never amended; disarming without a push
+    /// leaves the next push a plain one.
+    #[test]
+    fn a_coalesced_push_amends_the_current_step() {
+        let mut s = stack_with(1, 3); /* "0" "1" */
+        let one = s.current_step().unwrap();
+        let rev = s.revision();
+        s.coalesce_next_push();
+        s.push(DocumentTree::from_text("1b"));
+        assert_eq!(s.current_step(), Some(one), "the burst keeps its step");
+        assert_eq!(s.depth(), 2);
+        assert_eq!(text(s.current()), "1b");
+        assert_eq!(s.revision(), rev + 1);
+        assert!(s.undo());
+        assert_eq!(text(s.current()), "0", "one undo takes the whole burst");
+        assert!(s.redo());
+        assert_eq!(text(s.current()), "1b");
+        /* Armed for one push only. */
+        s.coalesce_next_push();
+        s.push(DocumentTree::from_text("1c"));
+        s.push(DocumentTree::from_text("2"));
+        assert_eq!(s.depth(), 3);
+        assert_ne!(s.current_step(), Some(one));
+        /* Disarmed by `end_coalesce`. */
+        s.coalesce_next_push();
+        s.end_coalesce();
+        s.push(DocumentTree::from_text("3")); /* cap 3: "0" falls out */
+        assert_eq!(s.depth(), 3);
+        assert_eq!(text(s.current()), "3");
+        /* Never the bottom entry. */
+        let mut b = UndoStack::new(DocumentTree::from_text("base"), 3);
+        b.coalesce_next_push();
+        b.push(DocumentTree::from_text("x"));
+        assert_eq!(b.depth(), 2, "the base state stays undoable-to");
+        assert!(b.undo());
+        assert_eq!(text(b.current()), "base");
+        /* A window's step ids are aligned with its entries. */
+        let (win, _) = s.history_window(2);
+        let ids = s.history_window_steps(2);
+        assert_eq!(win.len(), ids.len());
+        assert_eq!(ids.last().copied().flatten(), s.current_step());
+        assert_eq!(s.step_at(s.depth() as usize - 1), s.current_step());
+    }
+
     #[test]
     fn history_window_keeps_the_newest_entries_and_remaps_the_cursor() {
         let s = stack_with(9, 100); /* entries "0".."9", cursor 9 */
@@ -20341,52 +20465,60 @@ mod wire_validation_tests {
     fn validate_render_date_enforces_calendar_bounds() {
         // The #187 repro: a fuzzer-sent `month: 960_639_140`.
         assert!(matches!(
-            validate_render_date(2026, 960_639_140, 5, None, None),
+            validate_render_date(2026, 960_639_140, 5, None, None, None),
             Err(DateError::MonthOutOfRange { .. })
         ));
         assert!(matches!(
-            validate_render_date(0, 1, 1, None, None),
+            validate_render_date(0, 1, 1, None, None, None),
             Err(DateError::YearOutOfRange { year: 0 })
         ));
         assert!(matches!(
-            validate_render_date(10_000, 1, 1, None, None),
+            validate_render_date(10_000, 1, 1, None, None, None),
             Err(DateError::YearOutOfRange { year: 10_000 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 0, 1, None, None),
+            validate_render_date(2026, 0, 1, None, None, None),
             Err(DateError::MonthOutOfRange { month: 0 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 13, 1, None, None),
+            validate_render_date(2026, 13, 1, None, None, None),
             Err(DateError::MonthOutOfRange { month: 13 })
         ));
         // April has 30 days.
         assert!(matches!(
-            validate_render_date(2026, 4, 31, None, None),
+            validate_render_date(2026, 4, 31, None, None, None),
             Err(DateError::DayOutOfRange { .. })
         ));
         // 2026 is not a leap year; 2024 is.
         assert!(matches!(
-            validate_render_date(2026, 2, 29, None, None),
+            validate_render_date(2026, 2, 29, None, None, None),
             Err(DateError::DayOutOfRange { .. })
         ));
-        assert_eq!(validate_render_date(2024, 2, 29, None, None), Ok(()));
+        assert_eq!(validate_render_date(2024, 2, 29, None, None, None), Ok(()));
         assert!(matches!(
-            validate_render_date(2026, 1, 0, None, None),
+            validate_render_date(2026, 1, 0, None, None, None),
             Err(DateError::DayOutOfRange { day: 0, .. })
         ));
         assert!(matches!(
-            validate_render_date(2026, 7, 5, Some(24), Some(0)),
+            validate_render_date(2026, 7, 5, Some(24), Some(0), None),
             Err(DateError::HourOutOfRange { hour: 24 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 7, 5, Some(0), Some(60)),
+            validate_render_date(2026, 7, 5, Some(0), Some(60), None),
             Err(DateError::MinuteOutOfRange { minute: 60 })
         ));
-        assert_eq!(validate_render_date(2026, 7, 5, Some(23), Some(59)), Ok(()));
-        assert_eq!(validate_render_date(2026, 7, 5, None, None), Ok(()));
-        assert_eq!(validate_render_date(1, 1, 1, None, None), Ok(()));
-        assert_eq!(validate_render_date(9999, 12, 31, None, None), Ok(()));
+        assert_eq!(
+            validate_render_date(2026, 7, 5, Some(23), Some(59), Some(59)),
+            Ok(())
+        );
+        /* Issue #695 — the seconds. */
+        assert!(matches!(
+            validate_render_date(2026, 7, 5, Some(0), Some(0), Some(60)),
+            Err(DateError::SecondOutOfRange { second: 60 })
+        ));
+        assert_eq!(validate_render_date(2026, 7, 5, None, None, None), Ok(()));
+        assert_eq!(validate_render_date(1, 1, 1, None, None, None), Ok(()));
+        assert_eq!(validate_render_date(9999, 12, 31, None, None, None), Ok(()));
     }
 
     #[test]
