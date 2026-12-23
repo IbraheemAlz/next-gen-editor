@@ -486,7 +486,7 @@ fn rejecting_list_off_gives_back_the_styles_list_not_a_direct_one() {
             id: "ListBullet".into(),
             name: "List Bullet".into(),
             para: ParaProperties {
-                list_item: Some(item),
+                list_item: Some(item.into()),
                 ..ParaProperties::default()
             },
             ..ParagraphStyle::default()
