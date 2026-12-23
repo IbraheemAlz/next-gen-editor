@@ -20,6 +20,7 @@ import type {
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
+import { clockFor } from './render-clock';
 import {
     PRIMARY_DB,
     archiveLog,
@@ -1476,7 +1477,10 @@ export class EngineClient {
         if (write) this.pendingWrites += 1;
         let r: WorkerReply;
         try {
-            r = await this.send({ cmd }, transfer, write);
+            /* Issues #793 / #751 - a command that evaluates DATE / TIME
+               fields is stamped with the time it is issued. */
+            const clock = clockFor(cmd);
+            r = await this.send(clock === undefined ? { cmd } : { cmd, clock }, transfer, write);
         } finally {
             if (write) this.pendingWrites -= 1;
         }
