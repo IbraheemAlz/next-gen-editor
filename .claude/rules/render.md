@@ -99,8 +99,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   a file, set on the toolbar, copied by Enter) is never flipped; Latin
   text decides nothing. `.txt` / `.html` opens stamp every paragraph
   (`stamp_auto_directions`, #339); a `.doc` never (its paragraphs say
-  their direction). The HTML writer spells an explicit direction as
-  `dir`, so a copied RTL paragraph pastes RTL.
+  their direction). The HTML writer (#714 `push_paragraph_attrs`) spells
+  the RESOLVED direction as `dir` once per paragraph element (own, else
+  the applied style's — never the text's), so a copied RTL paragraph
+  pastes RTL; pasted HTML without `dir` follows the target's cascade
+  (#714 `HtmlTarget`) and only the paragraph the paste lands in takes the
+  typed rule.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
   `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`,
