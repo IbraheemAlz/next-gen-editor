@@ -186,3 +186,132 @@ fn a_split_section_paragraph_keeps_one_section_marker() {
             .is_some()
     );
 }
+
+/* ---- Issue #668 — adoption outside the splice never restores a cleared value ---- */
+
+const ADOPT_STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#;
+
+/// Four paragraphs with the same direct spacing and indent; `lead` goes
+/// first inside each `<w:pPr>` (a comment keeps the #419 splice from
+/// splitting the element).
+fn spacing_and_indent_body(lead: &str) -> String {
+    let p = format!(
+        r#"<w:p><w:pPr>{lead}<w:spacing w:before="240" w:after="120" w:line="360" w:lineRule="auto"/><w:ind w:start="720" w:end="360" w:hanging="360"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#
+    );
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{p}{p}{p}{p}<w:sectPr/></w:body></w:document>"#
+    )
+}
+
+/// `doc` with paragraph `block`'s direct properties changed by `f`.
+fn edit_props(
+    doc: &engine::DocumentTree,
+    block: usize,
+    f: impl Fn(&mut engine::ParaProperties),
+) -> engine::DocumentTree {
+    let mut out = doc.clone();
+    let mut blocks = out.blocks.clone();
+    let Some(engine::Block::Paragraph(p)) = blocks.get_mut(block) else {
+        panic!("paragraph {block}");
+    };
+    f(&mut p.props);
+    f(&mut p.direct_overrides);
+    p.dirty = true;
+    out.blocks = blocks;
+    out
+}
+
+/// Clear space before (0), the line spacing (1), space after (2), and the
+/// end + hanging indents (3).
+fn clear_owned_values(doc: &engine::DocumentTree) -> engine::DocumentTree {
+    let doc = edit_props(doc, 0, |p| p.spacing.before_twips = 0);
+    let doc = edit_props(&doc, 1, |p| p.line_height = None);
+    let doc = edit_props(&doc, 2, |p| p.spacing.after_twips = 0);
+    edit_props(&doc, 3, |p| {
+        p.indent.end_twips = 0;
+        p.indent.hanging_twips = 0;
+    })
+}
+
+fn assert_cleared(saved: &[u8]) {
+    crate::check_document_xml_well_formed(saved).expect("well-formed");
+    let back = read_docx(saved).expect("re-read");
+    let props = |i: u32| back.document.nth_paragraph(i).unwrap().props.clone();
+    let spacing = |i: u32| {
+        let p = props(i);
+        (p.spacing.before_twips, p.spacing.after_twips, p.line_height)
+    };
+    let auto360 = Some(engine::LineHeight::Auto { twips: 360 });
+    let ind = props(3).indent;
+    let got = (
+        spacing(0),
+        spacing(1),
+        spacing(2),
+        (
+            ind.start_twips,
+            ind.end_twips,
+            ind.first_line_twips,
+            ind.hanging_twips,
+        ),
+    );
+    let want = (
+        /* Space before cleared. */
+        (0, 120, auto360),
+        /* Line spacing cleared. */
+        (240, 120, None),
+        /* Space after cleared. */
+        (240, 0, auto360),
+        /* End + hanging indent cleared. */
+        (720, 0, 0, 0),
+    );
+    assert_eq!(got, want, "{}", document_xml_of(saved));
+}
+
+/// Issue #668 — a comment inside `<w:pPr>` makes the #419 splice refuse
+/// the element, so the regenerated pPr adopts source twins
+/// (`adopt_source_children`): a twin whose extra attribute is the value
+/// the user cleared must not be adopted.
+#[test]
+fn a_cleared_value_stays_cleared_when_the_splice_refuses_the_ppr() {
+    let docx = super::tests::build_docx_with_styles(
+        ADOPT_STYLES_XML,
+        &spacing_and_indent_body("<!-- x -->"),
+    );
+    let archive = read_docx(&docx).expect("read");
+    let edited = clear_owned_values(&archive.document);
+    assert_cleared(&write_docx(&archive, &edited).expect("write"));
+}
+
+/// Issue #668 — `build_minimal_docx` (the package-lost fallback, the
+/// clipboard fragment) never trusts recorded source bytes, so every
+/// recorded pPr regenerates through the same adoption.
+#[test]
+fn a_cleared_value_stays_cleared_in_a_minimal_package() {
+    let docx = super::tests::build_docx_with_styles(ADOPT_STYLES_XML, &spacing_and_indent_body(""));
+    let archive = read_docx(&docx).expect("read");
+    let edited = clear_owned_values(&archive.document);
+    assert_cleared(&build_minimal_docx(&edited).expect("minimal write"));
+}
+
+/// Adoption still keeps what reads the same: an explicit `w:after="0"`
+/// (the model's default, which the regenerated child leaves out) and an
+/// unread `w:afterLines` keep their source spelling when only the indent
+/// changed.
+#[test]
+fn a_twin_that_reads_the_same_is_still_adopted() {
+    let spacing = r#"<w:spacing w:after="0" w:afterLines="10" w:line="240" w:lineRule="auto"/>"#;
+    let body = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><!-- x -->{spacing}<w:ind w:start="720"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+    );
+    let docx = super::tests::build_docx_with_styles(ADOPT_STYLES_XML, &body);
+    let archive = read_docx(&docx).expect("read");
+    let edited = archive
+        .document
+        .set_paragraph_indent(at(0, 0), at(0, 0), 72.0, 0.0, 0.0);
+    let out = save(&archive, &edited);
+    assert!(out.contains(spacing), "{out}");
+    assert!(out.contains(r#"<w:ind w:start="1440"/>"#), "{out}");
+}
