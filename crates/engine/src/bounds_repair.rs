@@ -189,6 +189,8 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
         widow_control: _,
         suppress_auto_hyphens: _,
         suppress_line_numbers: _,
+        /* Issue #382 — the `<w:pPrChange>` record, repaired below. */
+        change,
     } = p;
     let mut n = repair_indent(indent);
     n += clamp_i32(before_twips, 0, MAX_TWIPS);
@@ -200,7 +202,36 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
         n += clamp_i32(twips, -MAX_TWIPS, MAX_TWIPS);
     }
     n += border_bounds::repair_cell_borders(borders);
-    n + repair_tab_stops(tab_stops)
+    n += repair_tab_stops(tab_stops);
+    /* Issue #382 — a rejected property change makes its recorded
+    properties live (one level: a recorded `<w:pPr>` holds no change). */
+    if let Some(c) = change.as_deref_mut() {
+        n += repair_props_change(c);
+    }
+    n
+}
+
+/// A `<w:pPrChange>` record (issue #382): only its recorded properties
+/// hold measures.
+fn repair_props_change(c: &mut crate::ParaPropsChange) -> u32 {
+    let crate::ParaPropsChange {
+        /* A property change's revision: `start` / `end` unused (it is no
+        text range), no recorded run formatting. */
+        revision: _,
+        style_id: _,
+        list_item: _,
+        props,
+    } = c;
+    repair_recorded_props(props)
+}
+
+/// [`repair_para_props`] of a [`crate::ParaPropsChange`]'s recorded
+/// properties, without descending into their (never read) change.
+fn repair_recorded_props(p: &mut ParaProperties) -> u32 {
+    let nested = p.change.take();
+    let n = repair_para_props(p);
+    p.change = nested;
+    n
 }
 
 fn repair_geometry(g: &mut PageGeometry) -> u32 {
@@ -484,8 +515,9 @@ fn repair_paragraph<'a>(para: &'a mut Paragraph, children: &mut Vec<&'a mut Bloc
         /* Run / marker offsets the writer re-checks (char boundaries,
         `offsets_valid`) before it cuts at them. */
         source_markup: _,
-        /* `start` / `end` unused on a mark (issue #262). */
-        mark_revisions: _,
+        /* Its `start` / `end` are unused on a mark (issue #262); a mark
+        formatting change's recorded `prev_attrs` (#372) is repaired below. */
+        mark_revisions,
         mark_style,
     } = para;
     let mut n = repair_para_props(props) + repair_para_props(direct_overrides);
@@ -495,7 +527,8 @@ fn repair_paragraph<'a>(para: &'a mut Paragraph, children: &mut Vec<&'a mut Bloc
     if let Some(mark) = mark_style.as_deref_mut() {
         n += repair_span_style_sizes(mark);
     }
-    for rev in revisions.iter_mut() {
+    /* Issue #372 — a mark formatting change's record too. */
+    for rev in revisions.iter_mut().chain(mark_revisions.iter_mut()) {
         if let Some(prev) = rev.prev_attrs.as_mut() {
             n += repair_span_style_sizes(prev);
         }
