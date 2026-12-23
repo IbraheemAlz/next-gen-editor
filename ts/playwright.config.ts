@@ -68,6 +68,11 @@ export default defineConfig({
      * failure — a genuine regression fails the retry too. Local runs stay
      * retry-free so a flaky spec is loud, not silently green on attempt 2. */
     retries: process.env.CI ? 1 : 0,
+    /* Issue #688 - a committed `test.only` / `describe.only` makes Playwright
+     * run just the focused tests and still exit 0, so the blocking `e2e` job
+     * would read green on one test instead of the whole suite. Under CI the
+     * run fails outright when any focus marker is present. */
+    forbidOnly: !!process.env.CI,
     reporter: 'list',
     use: {
         baseURL: BASE_URL,

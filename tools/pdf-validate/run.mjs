@@ -260,6 +260,14 @@ async function exportViaBrowser() {
         ? fixtures.map((f) => ({ name: basename(f, '.docx'), docx: join(corpusDir, f) }))
         : [{ name: 'seeded-default', docx: null }];
     if (!fixtures.length) {
+        /* Issue #698 - the fallback is a local convenience. On CI an emptied
+           or misplaced corpus directory would otherwise validate ONE seeded
+           document and pass: the run shrinks from the 6 tier-a fixtures to
+           1 and nothing says so. */
+        if (process.env.CI) {
+            console.error(`[pdf-validate] FAIL: no .docx fixtures in ${corpusDir} (CI never falls back)`);
+            process.exit(1);
+        }
         console.warn(`[pdf-validate] no .docx fixtures in ${corpusDir}`);
         console.warn("[pdf-validate] falling back to the editor's seeded document");
     }
