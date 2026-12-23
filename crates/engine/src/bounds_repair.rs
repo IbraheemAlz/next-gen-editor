@@ -93,7 +93,22 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
         n += clamp_i32(twips, -max, max);
     }
     n += border_bounds::repair_cell_borders(&mut p.borders);
-    n + repair_tab_stops(&mut p.tab_stops)
+    n += repair_tab_stops(&mut p.tab_stops);
+    /* Issue #382 — a rejected property change makes its recorded
+    properties live (one level: a recorded `<w:pPr>` holds no change). */
+    if let Some(c) = p.change.as_deref_mut() {
+        n += repair_recorded_props(&mut c.props);
+    }
+    n
+}
+
+/// [`repair_para_props`] of a [`crate::ParaPropsChange`]'s recorded
+/// properties, without descending into their (never read) change.
+fn repair_recorded_props(p: &mut ParaProperties) -> u32 {
+    let nested = p.change.take();
+    let n = repair_para_props(p);
+    p.change = nested;
+    n
 }
 
 fn repair_geometry(g: &mut PageGeometry) -> u32 {

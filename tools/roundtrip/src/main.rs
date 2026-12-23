@@ -52,6 +52,7 @@ mod table_markup;
 mod table_merge;
 mod theme;
 mod tracked_coverage;
+mod tracked_format;
 mod tracked_nesting;
 mod tracked_structure;
 
@@ -408,6 +409,12 @@ fn run_default() -> Result<()> {
     naming none; the writer never spells it as direct formatting (66 is
     #489's). */
     default_char_style::run_default_char_style_roundtrip()?;
+    /* Step 68 — issue #381: a formatting change made in review mode is
+    written as the run's `<w:rPrChange>` and reopens as the same revision. */
+    tracked_format::run_tracked_format_roundtrip()?;
+    /* Step 69 — issue #382: a paragraph's tracked property change
+    (`<w:pPrChange>`) is listed, accepted and rejected. */
+    tracked_format::run_paragraph_change_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

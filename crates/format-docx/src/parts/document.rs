@@ -2420,6 +2420,14 @@ pub(crate) fn parse_document_xml_with_events(
                         /* Issue #84 — unmodeled `<w:pPr>` container child
                         (`<w:pPrChange>`, `<w:framePr>` with content, …). */
                         if let Some(frag) = capture_subtree(xml, prev_pos, &mut reader, &e)? {
+                            /* Issue #382 — a tracked paragraph-property
+                            change is also modeled, for review. */
+                            if n == b"w:pPrChange" {
+                                direct_ppr.change = crate::parts::format_change::para_props_change(
+                                    &e, &frag, &ns, resolver,
+                                )
+                                .map(Box::new);
+                            }
                             stash(&mut direct_ppr.grab_bag, frag, &ns);
                         }
                     }

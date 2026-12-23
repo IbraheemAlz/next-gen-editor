@@ -53,6 +53,10 @@ mod ppr_splice;
 #[path = "writer_styles_patch.rs"]
 mod styles_patch;
 
+/// Issue #381 — engine-made tracked formatting changes as `<w:rPrChange>`.
+#[path = "writer_format_change.rs"]
+mod format_change;
+
 /// Issue #354 — the settings toggles patched into the source part.
 #[path = "writer_settings_patch.rs"]
 mod settings_patch;
@@ -242,6 +246,11 @@ impl PrChildren {
 
     fn push(&mut self, rank: u16, xml: String) {
         self.items.push((rank, xml));
+    }
+
+    /// `true` when no child was pushed.
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 
     /// Append every grab-bag fragment at its element's schema rank.
@@ -1421,6 +1430,9 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             list_item: _,
             // Direct only: style definitions carry no bag (issue #84).
             grab_bag: _,
+            // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
+            // element itself rides `grab_bag`.
+            change: _,
             // Read-only, cleared by `serialize_paragraph_body`.
             outline_level: _,
             widow_control: _,
@@ -1881,12 +1893,17 @@ fn emit_styled_runs_with_objects(
         .map(|o| (o.at as usize, o))
         .collect();
 
+    /* Issue #381 — a segment an engine-made tracked formatting change
+    covers carries its `<w:rPrChange>` (`format_change`). The cut set
+    already splits at every revision boundary. */
     let style_at = |off: usize| -> SpanStyle {
-        para.spans
+        let style = para
+            .spans
             .iter()
             .find(|s| off >= s.start as usize && off < s.end as usize)
             .map(|s| s.style.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        format_change::with_format_change(style, para, off)
     };
 
     let mut rev_stack: Vec<&Revision> = Vec::new();
@@ -8784,6 +8801,7 @@ mod tests {
             widow_control: None,
             suppress_auto_hyphens: None,
             suppress_line_numbers: None,
+            change: None,
         };
         let para = Paragraph {
             text: "hello world".into(),
@@ -11998,3 +12016,13 @@ mod default_char_style_tests;
 #[cfg(test)]
 #[path = "writer_minted_paragraph_tests.rs"]
 mod minted_paragraph_tests;
+
+/// Issue #381 — engine-made tracked formatting changes as `<w:rPrChange>`.
+#[cfg(test)]
+#[path = "writer_format_change_tests.rs"]
+mod format_change_tests;
+
+/// Issue #382 — tracked paragraph-property changes (`<w:pPrChange>`).
+#[cfg(test)]
+#[path = "writer_ppr_change_tests.rs"]
+mod ppr_change_tests;

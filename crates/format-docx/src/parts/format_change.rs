@@ -11,6 +11,11 @@
 //! (the nested `<w:rPr>`), resolved like a live run's. Accepting drops the
 //! bag element (`SpanStyle::for_typing`); rejecting restores
 //! `prev_attrs`.
+//!
+//! Issue #382 — a paragraph's tracked property change (`<w:pPrChange>`)
+//! likewise: the element rides the `<w:pPr>` grab bag, and
+//! [`para_props_change`] models it as `engine::ParaPropsChange` on the
+//! paragraph's direct properties (`ParaProperties::change`).
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -101,4 +106,91 @@ fn recorded_rpr(frag: &[u8], ns: &NamespaceScope) -> (SpanStyle, Option<String>)
         buf.clear();
     }
     (style, r_style)
+}
+
+thread_local! {
+    /// Issue #382 — set while a `<w:pPrChange>`'s recorded `<w:pPr>` is
+    /// being read: a recorded `<w:pPr>` holds no change record, so one
+    /// nested inside it (hostile input) is left in the bag, never read —
+    /// the nested parse cannot recurse.
+    static READING_RECORDED_PPR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Issue #382 — the `<w:pPrChange>` start tag `e` whose whole element is
+/// `frag`, as the paragraph-property change it records: author / date /
+/// `w:id`, and the recorded `<w:pPr>` read like a live paragraph's
+/// (through the body parser itself — `pStyle`, `numPr`, borders, tabs and
+/// every other child exactly as a live `<w:pPr>` reads; unmodeled children
+/// in the grab bag). `None` for an element with no recorded `<w:pPr>`, or
+/// one met while a recorded `<w:pPr>` is being read.
+pub(crate) fn para_props_change(
+    e: &BytesStart<'_>,
+    frag: &[u8],
+    ns: &NamespaceScope,
+    resolver: &StyleResolver<'_>,
+) -> Option<engine::ParaPropsChange> {
+    if READING_RECORDED_PPR.get() {
+        return None;
+    }
+    let recorded = recorded_ppr_element(frag)?;
+    let mut paragraph = Vec::with_capacity(recorded.len() + 16);
+    paragraph.extend_from_slice(b"<w:p>");
+    paragraph.extend_from_slice(&recorded);
+    paragraph.extend_from_slice(b"</w:p>");
+    let wrapped = crate::parts::table::reroot_in_body(&paragraph, ns);
+    READING_RECORDED_PPR.set(true);
+    let parsed = crate::parts::document::parse_document_xml_with_events(
+        &wrapped,
+        resolver,
+        &mut Vec::new(),
+        engine::PageGeometry::default(),
+    );
+    READING_RECORDED_PPR.set(false);
+    let tree = parsed.ok()?.0;
+    let p = tree.blocks.front()?.as_paragraph()?;
+    let mut props = p.direct_overrides.clone();
+    props.change = None;
+    Some(engine::ParaPropsChange {
+        revision: engine::Revision {
+            start: 0,
+            end: 0,
+            kind: engine::RevisionKind::FormatChange,
+            author: attr_val(e, b"w:author").unwrap_or_default(),
+            date: attr_val(e, b"w:date").unwrap_or_default(),
+            id: attr_val(e, b"w:id").and_then(|v| v.trim().parse().ok()),
+            prev_attrs: None,
+            move_name: None,
+        },
+        style_id: p.style_id.clone(),
+        props,
+        list_item: p.list_item,
+    })
+}
+
+/// The `<w:pPr>` child of the `<w:pPrChange>` element `frag` (self-closing
+/// or not), as bytes.
+fn recorded_ppr_element(frag: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = Reader::from_reader(frag);
+    reader.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut depth = 0u32;
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(c)) if depth == 1 && c.name().as_ref() == b"w:pPr" => {
+                let end = c.to_end().into_owned();
+                let mut skip = Vec::new();
+                reader.read_to_end_into(end.name(), &mut skip).ok()?;
+                return slice_fragment(frag, start, reader.buffer_position() as usize);
+            }
+            Ok(Event::Empty(c)) if depth == 1 && c.name().as_ref() == b"w:pPr" => {
+                return slice_fragment(frag, start, reader.buffer_position() as usize);
+            }
+            Ok(Event::Start(_)) => depth += 1,
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
 }
