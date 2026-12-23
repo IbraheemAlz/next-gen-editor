@@ -4,6 +4,7 @@ import type { Command, Event } from '../engine/types';
 import {
     caretAtEdge,
     isModifierOnly,
+    isTextKey,
     pictureHittable,
     pictureSelection,
     planImageKey,
@@ -127,9 +128,32 @@ describe('planImageKey (#554)', () => {
         });
     });
 
-    it('typing, Enter, Tab, Home / End and IME keys put the caret before the picture and go on', () => {
-        for (const k of ['a', 'A', 'ي', 'Enter', 'Tab', 'Home', 'End', 'PageDown', 'Process', 'Dead']) {
-            expect(planImageKey(key(k, { shiftKey: k === 'A' }), LTR), k).toEqual({
+    it('typing, Enter and IME keys put the caret AFTER the picture and go on (#780: Word acts behind it)', () => {
+        /* A letter, a capital, an Arabic letter, a digit, a space, a
+           supplementary-plane character (one scalar, two UTF-16 units), the
+           Enter key, and the placeholders an input method reports. */
+        for (const k of ['a', 'A', 'ي', '7', ' ', '\u{1F600}', 'Enter', 'Process', 'Dead', 'Unidentified']) {
+            for (const img of [LTR, RTL]) {
+                /* LOGICAL end whatever the direction: the character is
+                   inserted behind the picture's sentinel. */
+                expect(planImageKey(key(k, { shiftKey: k === 'A' }), img), k).toEqual({
+                    kind: 'caret',
+                    edge: 'after',
+                    consume: false,
+                });
+            }
+        }
+        /* Shift+Enter (a line break) is still Enter. */
+        expect(planImageKey(key('Enter', { shiftKey: true }), LTR)).toEqual({
+            kind: 'caret',
+            edge: 'after',
+            consume: false,
+        });
+    });
+
+    it('Tab, Home / End, PageUp / PageDown and the other named keys keep the caret BEFORE the picture (not part of #780)', () => {
+        for (const k of ['Tab', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'ContextMenu']) {
+            expect(planImageKey(key(k), LTR), k).toEqual({
                 kind: 'caret',
                 edge: 'before',
                 consume: false,
@@ -137,9 +161,19 @@ describe('planImageKey (#554)', () => {
         }
     });
 
-    it('AltGr (Ctrl+Alt) types a character, so it is typing', () => {
-        expect(planImageKey(key('@', { ctrlKey: true, altKey: true }), LTR)).toMatchObject({
+    it('isTextKey: one scalar or an input-method placeholder, never a named key', () => {
+        for (const k of ['a', 'Z', 'ي', '1', ' ', '@', '\u{1F600}', 'Process', 'Dead', 'Unidentified']) {
+            expect(isTextKey(k), k).toBe(true);
+        }
+        for (const k of ['Enter', 'Tab', 'Home', 'F1', 'ArrowLeft', 'Escape', 'Delete', '']) {
+            expect(isTextKey(k), k).toBe(false);
+        }
+    });
+
+    it('AltGr (Ctrl+Alt) types a character, so it is typing: after the picture', () => {
+        expect(planImageKey(key('@', { ctrlKey: true, altKey: true }), LTR)).toEqual({
             kind: 'caret',
+            edge: 'after',
             consume: false,
         });
     });
@@ -317,12 +351,37 @@ describe('runImageKey (#554)', () => {
         await vi.waitFor(() => expect(settled).toBe(true));
     });
 
-    it('typing places the caret before the picture and lets the key go on', () => {
+    it('typing and Enter place the caret AFTER the sentinel (at + 3) and let the key go on (#780)', () => {
+        for (const k of ['x', 'Enter']) {
+            const c = fakeClient();
+            const res = runImageKey(planImageKey(key(k), LTR), body(), c, undefined);
+            expect(res.outcome, k).toBe('continue');
+            expect(res.keepObject, k).toBe(false);
+            expect(c.sent, k).toEqual([caretAtEdge(body(), 'after')]);
+            /* The sentinel is at 5..8: the caret is past it, at 8. */
+            expect(c.sent[0], k).toMatchObject({ caret: { offset: 8 } });
+        }
+    });
+
+    it('Tab still places the caret before the picture and lets the key go on', () => {
         const c = fakeClient();
-        const res = runImageKey(planImageKey(key('x'), LTR), body(), c, undefined);
+        const res = runImageKey(planImageKey(key('Tab'), LTR), body(), c, undefined);
         expect(res.outcome).toBe('continue');
-        expect(res.keepObject).toBe(false);
         expect(c.sent).toEqual([caretAtEdge(body(), 'before')]);
+        expect(c.sent[0]).toMatchObject({ caret: { offset: 5 } });
+    });
+
+    it('typing in a story the engine is not editing posts nothing (the key goes on at the engine caret)', () => {
+        const c = fakeClient();
+        expect(runImageKey(planImageKey(key('x'), LTR), boxed, c, undefined).outcome).toBe('continue');
+        expect(c.sent).toEqual([]);
+    });
+
+    it('typing in a box the engine IS editing places the caret after the sentinel in that box', () => {
+        const c = fakeClient();
+        runImageKey(planImageKey(key('x'), LTR), boxed, c, { area: 'TextBox', rid: '1@0' });
+        expect(c.sent).toEqual([caretAtEdge(boxed, 'after')]);
+        expect(c.sent[0]).toMatchObject({ caret: { path: boxed.path, offset: 8 } });
     });
 
     it('a chord the picture does not own posts nothing and holds no caret', () => {
@@ -477,6 +536,13 @@ describe('header / footer pictures (#573)', () => {
         const c = fakeClient();
         expect(runImageKey(planImageKey(key('Delete'), LTR), inHeader, c, undefined).outcome).toBe('consumed');
         expect(c.sent).toEqual([]);
+    });
+
+    it('typing with a header picture selected places the caret after the sentinel in the part', () => {
+        const c = fakeClient();
+        runImageKey(planImageKey(key('x'), LTR), inHeader, c, HEADER);
+        expect(c.sent).toEqual([caretAtEdge(inHeader, 'after')]);
+        expect(c.sent[0]).toMatchObject({ caret: { offset: 10 } });
     });
 
     it('the first Escape only drops the object selection: the caret goes before the picture IN the part', () => {
