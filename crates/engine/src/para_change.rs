@@ -260,12 +260,28 @@ impl DocumentTree {
         paths: &[BlockPath],
         review: Option<ReviewStamp<'_>>,
     ) -> Self {
+        /* Only the paragraphs with something to settle are visited (a
+        mutation pass clones each top-level block it enters — a big table
+        formatted cell by cell must not pay it for nothing). */
+        let work: Vec<(BlockPath, &Paragraph)> = paths
+            .iter()
+            .filter_map(|path| {
+                let now = self.paragraph_at_path(path)?;
+                let was = before.paragraph_at_path(path)?;
+                ((review.is_some() || now.props_change().is_some())
+                    && now.props_state() != was.props_state())
+                .then(|| (path.clone(), was))
+            })
+            .collect();
+        if work.is_empty() {
+            return self.clone();
+        }
+        let work_paths: Vec<BlockPath> = work.iter().map(|(p, _)| p.clone()).collect();
         let mut blocks = self.blocks.clone();
-        let changed = crate::mutate_changed_paragraphs_in_top(&mut blocks, paths, |k, para| {
-            before
-                .paragraph_at_path(&paths[k])
-                .is_some_and(|was| para.settle_props_change(was, review))
-        });
+        let changed =
+            crate::mutate_changed_paragraphs_in_top(&mut blocks, &work_paths, |k, para| {
+                para.settle_props_change(work[k].1, review)
+            });
         if changed {
             self.with_blocks(blocks)
         } else {
