@@ -19,8 +19,9 @@ import { boot, burst, documentText, settle } from './helpers/editor';
  *  - a `KeyboardEvent` with the `AltGraph` modifier state (`burst` fires the
  *    `beforeinput` only when no handler cancelled the keydown).
  *
- * The editor's state is read off the engine: the document's text, its undo
- * depth and the attributes at the caret. */
+ * The editor's state is read off the engine: the document's text, its
+ * revision (one step per typed character, none for a refused or a selection
+ * command) and the attributes at the caret. */
 
 const CTRL_ALT = 2 | 1; /* CDP modifier bits: Alt 1, Ctrl 2, Shift 8 */
 const CTRL = 2;
@@ -37,7 +38,8 @@ const KEYS = [
 ] as const;
 
 interface Seen {
-    depth: number;
+    /** Moves once per command that changed the document. */
+    revision: number;
     collapsed: boolean;
     bold: boolean;
     italic: boolean;
@@ -50,7 +52,7 @@ async function seen(page: Page): Promise<Seen> {
     return page.evaluate(() => {
         const e = (window as any).__lastSel;
         return {
-            depth: e.undo_depth,
+            revision: e.document_revision,
             collapsed: JSON.stringify(e.range.start) === JSON.stringify(e.range.end),
             bold: e.attrs_at_caret.bold,
             italic: e.attrs_at_caret.italic,
@@ -73,7 +75,7 @@ async function openWithText(page: Page): Promise<Seen> {
     await page.keyboard.type('base ');
     const s = await seen(page);
     expect(s).toMatchObject({ collapsed: true, bold: false, italic: false, underlined: false });
-    expect(s.depth).toBeGreaterThan(0);
+    expect(s.revision).toBeGreaterThan(0);
     return s;
 }
 
@@ -121,9 +123,9 @@ for (const k of KEYS) {
 
         /* The trusted Ctrl+Alt press, with and without Shift (`Ż`, …). */
         await pressCdp(cdp, k, CTRL_ALT, k.text, k.text);
-        expect(await seen(page)).toEqual({ ...before, depth: before.depth + 1 });
+        expect(await seen(page)).toEqual({ ...before, revision: before.revision + 1 });
         await pressCdp(cdp, k, CTRL_ALT | 8, k.text, k.text);
-        expect(await seen(page)).toEqual({ ...before, depth: before.depth + 2 });
+        expect(await seen(page)).toEqual({ ...before, revision: before.revision + 2 });
 
         /* The same press as a browser with the AltGraph state reports it:
            alone, or beside the Ctrl+Alt it came from. */
@@ -132,7 +134,7 @@ for (const k of KEYS) {
             { key: k.text, code: k.code, altGraph: true, ctrl: true, alt: true, types: k.text },
         ]);
         const after = await seen(page);
-        expect(after).toEqual({ ...before, depth: before.depth + 4 });
+        expect(after).toEqual({ ...before, revision: before.revision + 4 });
         expect(await documentText(page)).toBe(`base ${k.text.repeat(4)}`);
     });
 }
