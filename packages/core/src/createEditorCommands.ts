@@ -300,6 +300,15 @@ export interface EditorCommands {
      *  part): their `story` is empty, and so is the address they take. */
     getImageRects(): Promise<Event>;
 
+    /** Issues #850 / #846 — every heading of the document in order (path,
+     *  level, text, number) and every bookmark Word would list. Resolve the
+     *  `Event` and read `headings` / `bookmarks` when it is a
+     *  `DOCUMENT_OUTLINE` reply; `setSelection` to a heading's
+     *  `{ path, offset: 0 }` goes to it. A pure read that does not need the
+     *  document laid out: ask again when
+     *  `SELECTION_CHANGED.document_revision` moves. */
+    getDocumentOutline(): Promise<Event>;
+
     /* Tables — every method maps 1:1 onto a `Command` variant in
      * `crates/bridge/src/command.rs`. Issue #175 — `tablePath` addresses a
      * table at any depth (a nested table by its own path). Issue #484 —
@@ -800,6 +809,7 @@ function build(
         setImageWrap: (path, at, wrap, story) =>
             dispatch({ type: 'SET_IMAGE_WRAP', path, at, wrap, story: story ?? [] }),
         getImageRects: () => dispatch({ type: 'GET_IMAGE_RECTS' }),
+        getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),
 
         insertTable: (at, rows, cols) =>
             dispatch({ type: 'INSERT_TABLE', at, rows, cols }),

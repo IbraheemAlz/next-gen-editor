@@ -282,49 +282,12 @@ pub(crate) fn default_lang(doc: &engine::DocumentTree, key: &str) -> Option<Stri
     run_lang(&doc.style_run_defaults.grab_bag, key)
 }
 
-/// Every bookmark name anchored in `p`: the modeled `_Toc*` bookmarks
-/// (issue #81), the `<w:bookmarkStart>` markers riding the paragraph's
-/// source markup (issues #199 / #106 — every other in-paragraph bookmark),
-/// and the block-level ones just before it (issue #120). A bookmark that
-/// opens mid-paragraph still resolves to the paragraph's top — a PDF
-/// `/Dest` is a page position, and the paragraph top is where a reader
-/// jumping to it wants to land.
+/// Every bookmark name anchored in `p` ([`engine::Paragraph::bookmarks_at`]).
+/// A bookmark that opens mid-paragraph still resolves to the paragraph's
+/// top — a PDF `/Dest` is a page position, and the paragraph top is where a
+/// reader jumping to it wants to land.
 pub(crate) fn bookmark_names(p: &engine::Paragraph) -> Vec<String> {
-    let mut out: Vec<String> = p.bookmarks.iter().map(|b| b.name.clone()).collect();
-    if let Some(m) = p.source_markup.as_deref() {
-        for marker in &m.markers {
-            bookmark_names_in(&marker.xml, &mut out);
-        }
-    }
-    if let Some(body) = p.body_xml.as_deref() {
-        for frag in &body.before {
-            if let engine::BodyFragment::Verbatim { xml } = frag {
-                bookmark_names_in(xml, &mut out);
-            }
-        }
-    }
-    out.dedup();
-    out
-}
-
-/// Append the `w:name` of every `<w:bookmarkStart …>` in `xml`.
-fn bookmark_names_in(xml: &[u8], out: &mut Vec<String>) {
-    const OPEN: &[u8] = b"<w:bookmarkStart";
-    let mut from = 0;
-    while let Some(rel) = xml[from..].windows(OPEN.len()).position(|w| w == OPEN) {
-        let start = from + rel + OPEN.len();
-        let Some(end) = xml[start..].iter().position(|&b| b == b'>') else {
-            return;
-        };
-        let tag = String::from_utf8_lossy(&xml[start..start + end]);
-        if let Some(name) = attr(&tag, "w:name")
-            && !name.is_empty()
-            && !out.contains(&name)
-        {
-            out.push(name);
-        }
-        from = start + end;
-    }
+    p.bookmarks_at().into_iter().map(|(name, _)| name).collect()
 }
 
 /// The unescaped value of attribute `key` in a start tag's attribute text.
@@ -347,7 +310,7 @@ fn attr(tag: &str, key: &str) -> Option<String> {
     None
 }
 
-/// The five predefined XML entities (attribute values in a bookmark name).
+/// The five predefined XML entities (attribute values).
 fn unescape(s: &str) -> String {
     s.replace("&lt;", "<")
         .replace("&gt;", ">")

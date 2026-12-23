@@ -610,6 +610,8 @@ command_meta! {
     GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
     InsertTableAtCaret { .. } => M::EDIT ; (),
+    // Issues #850 / #846 - headings + bookmarks, in document order.
+    GetDocumentOutline => M::QUERY ; (),
 }
 
 impl CommandKind {
@@ -868,7 +870,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 115;
+    const EXPECTED_VARIANT_COUNT: usize = 116;
 
     #[test]
     fn command_meta_is_exhaustive() {

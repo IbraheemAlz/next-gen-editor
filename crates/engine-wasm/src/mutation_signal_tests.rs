@@ -597,6 +597,7 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::GetStyleGallery,
         ),
+        case("outline", text_doc, vec![], Command::GetDocumentOutline),
         /* Issue #742 — selecting the review mode the engine is already in
         changes nothing a save would write. (A real flip is a mutation:
         see `mutating_cases` and `track_changes_flip_is_a_saved_change`.) */

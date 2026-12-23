@@ -173,6 +173,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     TAB_KEY: { variant: 'TabKey', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text' },
     GET_STYLE_GALLERY: { variant: 'GetStyleGallery', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt' },
     INSERT_TABLE_AT_CARET: { variant: 'InsertTableAtCaret', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other' },
+    GET_DOCUMENT_OUTLINE: { variant: 'GetDocumentOutline', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt' },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

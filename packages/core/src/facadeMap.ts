@@ -161,6 +161,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     RESTORE_SELECTION: 'internal', // event-log journal form of a resolved selection move (#708)
     TAB_KEY: 'internal', // HiddenInput Tab / Shift+Tab, resolved by the engine (#664)
     GET_STYLE_GALLERY: 'getStyleGallery',
+    GET_DOCUMENT_OUTLINE: 'getDocumentOutline', // headings + bookmarks (#850 / #846)
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -214,6 +215,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         moveImage: ['MOVE_IMAGE'],
         setImageWrap: ['SET_IMAGE_WRAP'],
         getImageRects: ['GET_IMAGE_RECTS'],
+        getDocumentOutline: ['GET_DOCUMENT_OUTLINE'],
         insertTable: ['INSERT_TABLE'],
         insertTableAtCaret: ['INSERT_TABLE_AT_CARET'],
         deleteTable: ['DELETE_TABLE'],
