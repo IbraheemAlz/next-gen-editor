@@ -33,6 +33,7 @@ mod comments;
 mod complex_script;
 mod default_char_style;
 mod default_style;
+mod field_updates;
 mod inline_spans;
 mod list_style;
 mod malformed;
@@ -448,6 +449,12 @@ fn run_default() -> Result<()> {
     /* Step 76 — issue #732: a page-number restart at the top of its range
     survives every save. */
     reader_hardening::run_page_number_range_roundtrip()?;
+    /* Step 80 — issue #782: DATE / TIME results saved in the language of
+    their run (72 .. 79 belong to other branches). */
+    field_updates::run_field_language_roundtrip()?;
+    /* Step 81 — issue #126: PAGE / NUMPAGES in header and nested table
+    cells update; a field inserted in a cell is written as one. */
+    field_updates::run_cell_fields_roundtrip()?;
     /* Steps 85-87 — issues #368 / #618 / #804 — tracked changes in a header, a
     footnote and a text box; over a cell rectangle; of a picture. */
     tracked_stories::run_tracked_stories_roundtrip()?;

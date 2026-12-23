@@ -1099,7 +1099,11 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   #696 / #697).** DATE / TIME pictures render through ONE renderer,
   `fields::render_date_time_picture` (ECMA-376 §17.16.4.1: `d`…`dddd`,
   `M`…`MMMM`, `yy` / `yyyy`, `h` / `H`, `m`, `s` / `ss`, `am/pm`,
-  `'quoted'` literals; English names, #782); a picture whose input is
+  `'quoted'` literals); month / day / am-pm names are in the result run's
+  language (`engine::DateLanguage`, resolved only by
+  `StyleCascade::field_language`: `w:bidi` for Arabic text, else `w:val`,
+  else the document default; digits stay ASCII, a calendar switch keeps the
+  stored result, #782 / #827); a picture whose input is
   absent evaluates to `None` — the cached result stands, never a
   half-rendered one. A result splice takes `fields::field_splice_order`
   (disjoint ranges, a nested result goes with the outer one), and the
