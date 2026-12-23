@@ -1,0 +1,239 @@
+//! Issue #579 - the document's picture blobs across the clipboard boundary.
+//!
+//! A picture is an `InlineKind::Image` naming a key of
+//! [`crate::DocumentTree::media`]. A key only means something inside the
+//! document that minted it (every editor document starts its own count at
+//! `nge_img_1`), so the clipboard carries the BYTES (an `<img src="data:…">`
+//! in its HTML flavour) and the paste registers them under a key of the
+//! target document. This module holds the rules both sides share: the ONE
+//! key-minting rule ([`mint_media_key`], also `insert_inline_image_at`'s),
+//! the size bound ([`MAX_CLIPBOARD_MEDIA_BYTES`]), the content fingerprint
+//! ([`media_fingerprint`], also the shell's bitmap registry's), and the
+//! untrusted-input gate for a `data:` URI ([`decode_image_data_uri`]).
+
+use crate::ImageBlob;
+
+/// The raw picture bytes ONE clipboard payload embeds, summed over every
+/// `<img>` it writes a `data:` URI for (16 MiB; ~21 MiB of base64). A
+/// picture that no longer fits is copied by its media key only, marked
+/// `data-nge-media="too-large"` - it still pastes into the document it
+/// came from, never into another one. The paste side refuses a single
+/// `data:` picture above the same bound.
+pub const MAX_CLIPBOARD_MEDIA_BYTES: usize = 16 * 1024 * 1024;
+
+/// The picture formats a pasted / opened `data:` URI may carry: what the
+/// Insert Picture dialog accepts and every browser decodes
+/// (`createImageBitmap`).
+pub const EMBEDDABLE_IMAGE_TYPES: [&str; 4] =
+    ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// A fresh engine-owned media key: `nge_img_<n>`, counting up from
+/// `len + 1` past every key `taken` names, so removal-then-insert cycles
+/// never collide. The ONE minting rule (insert, paste, open).
+pub fn mint_media_key(len: usize, taken: impl Fn(&str) -> bool) -> String {
+    let mut counter = (len as u64).saturating_add(1);
+    loop {
+        let candidate = format!("nge_img_{counter}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        counter = counter.saturating_add(1);
+    }
+}
+
+/// Bytes sampled by [`media_fingerprint`] (spread evenly over the blob).
+const FINGERPRINT_SAMPLES: usize = 256;
+
+/// A cheap content fingerprint of a blob: its length plus FNV-1a over up
+/// to 256 bytes spread evenly across it. O(1) in the blob size on purpose:
+/// the shell's bitmap registry asks after every mutating command, and the
+/// clipboard stamps it on every picture it copies by key only. Sampling the
+/// MIDDLE matters: every PNG starts with the same 8 signature bytes and
+/// ends with the same `IEND` chunk, so a head / tail hash would call any
+/// two equally long PNGs the same.
+pub fn media_fingerprint(data: &[u8]) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut h = FNV_OFFSET ^ (data.len() as u64);
+    h = h.wrapping_mul(FNV_PRIME);
+    let Some(&last) = data.last() else {
+        return h;
+    };
+    let step = (data.len() / FINGERPRINT_SAMPLES).max(1);
+    for &b in data.iter().step_by(step).take(FINGERPRINT_SAMPLES) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    /* The last byte always counts, whatever the stride landed on. */
+    h ^= u64::from(last);
+    h.wrapping_mul(FNV_PRIME)
+}
+
+/// The canonical [`EMBEDDABLE_IMAGE_TYPES`] entry `content_type` names
+/// (any case; `image/jpg` / `image/pjpeg` read as `image/jpeg`), or `None`
+/// for every other type. Both clipboard sides go through it: the writer
+/// embeds only these, the paste accepts only these.
+pub fn embeddable_image_type(content_type: &str) -> Option<&'static str> {
+    let lower = content_type.trim().to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "image/jpg" | "image/pjpeg" => "image/jpeg",
+        other => other,
+    };
+    EMBEDDABLE_IMAGE_TYPES
+        .iter()
+        .copied()
+        .find(|&t| t == canonical)
+}
+
+/// The embeddable type whose file signature `data` starts with.
+fn sniff_image_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Decode a pasted / opened `<img src>` that is a base64 `data:` URI into a
+/// blob, through the untrusted-input rules (pasted markup is as untrusted
+/// as a command, #467): the declared type must be one of
+/// [`EMBEDDABLE_IMAGE_TYPES`] (`image/jpg` read as `image/jpeg`), the bytes
+/// must carry that format's signature, and the picture must be at most
+/// [`MAX_CLIPBOARD_MEDIA_BYTES`] - checked on the encoded length BEFORE
+/// anything is decoded. `None` for anything else (a URL, a percent-encoded
+/// URI, an SVG, a truncated or oversize payload).
+pub fn decode_image_data_uri(src: &str) -> Option<ImageBlob> {
+    let src = src.trim();
+    let head = src.get(..5)?;
+    if !head.eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    let (meta, payload) = src[5..].split_once(',')?;
+    let mut params = meta.split(';').map(str::trim);
+    let declared = embeddable_image_type(params.next()?)?;
+    if !params.any(|p| p.eq_ignore_ascii_case("base64")) {
+        return None;
+    }
+    /* Bound the work before allocating: 4 base64 characters per 3 bytes,
+    with room for line breaks a pretty-printer may have inserted. */
+    if payload.len() > MAX_CLIPBOARD_MEDIA_BYTES.div_ceil(3) * 4 * 2 {
+        return None;
+    }
+    let data = crate::base64::decode(payload)?;
+    if data.is_empty() || data.len() > MAX_CLIPBOARD_MEDIA_BYTES {
+        return None;
+    }
+    if sniff_image_type(&data) != Some(declared) {
+        return None;
+    }
+    Some(ImageBlob {
+        content_type: declared.to_string(),
+        data,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    fn uri(mime: &str, data: &[u8]) -> String {
+        format!("data:{mime};base64,{}", crate::base64::encode(data))
+    }
+
+    #[test]
+    fn a_png_data_uri_decodes_to_its_bytes() {
+        let blob = decode_image_data_uri(&uri("image/png", PNG)).expect("decodes");
+        assert_eq!(blob.content_type, "image/png");
+        assert_eq!(blob.data, PNG);
+        /* Case, spacing and extra parameters are syntax. */
+        let loose = format!(
+            "  DATA:Image/PNG; name=x.png ;Base64,{}",
+            crate::base64::encode(PNG)
+        );
+        assert_eq!(decode_image_data_uri(&loose).unwrap().data, PNG);
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 16];
+        assert_eq!(
+            decode_image_data_uri(&uri("image/jpg", &jpeg))
+                .unwrap()
+                .content_type,
+            "image/jpeg"
+        );
+    }
+
+    #[test]
+    fn anything_but_an_allowed_signed_base64_picture_is_refused() {
+        for src in [
+            String::new(),
+            "https://example.com/a.png".to_string(),
+            "cid:rId7".to_string(),
+            format!("data:image/png,{}", crate::base64::encode(PNG)),
+            uri("image/svg+xml", b"<svg/>"),
+            uri("text/html", b"<p>"),
+            uri("image/png", b""),
+            /* The bytes are not what the type says. */
+            uri("image/png", &[0xff, 0xd8, 0xff, 0xe0]),
+            uri("image/gif", PNG),
+            "data:image/png;base64,iVBOR*w0KGgo=".to_string(),
+        ] {
+            assert!(decode_image_data_uri(&src).is_none(), "{src:?}");
+        }
+    }
+
+    #[test]
+    fn an_oversize_payload_is_refused_before_it_is_decoded() {
+        let mut big = PNG.to_vec();
+        big.resize(MAX_CLIPBOARD_MEDIA_BYTES + 1, 0);
+        assert!(decode_image_data_uri(&uri("image/png", &big)).is_none());
+        big.truncate(MAX_CLIPBOARD_MEDIA_BYTES);
+        assert!(decode_image_data_uri(&uri("image/png", &big)).is_some());
+        /* Garbage far past the bound is refused on its length alone. */
+        let huge = format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_CLIPBOARD_MEDIA_BYTES * 3)
+        );
+        assert!(decode_image_data_uri(&huge).is_none());
+    }
+
+    #[test]
+    fn minting_skips_taken_keys() {
+        assert_eq!(mint_media_key(0, |_| false), "nge_img_1");
+        assert_eq!(
+            mint_media_key(1, |k| k == "nge_img_2" || k == "nge_img_3"),
+            "nge_img_4"
+        );
+    }
+
+    #[test]
+    fn embeddable_types_are_canonicalised() {
+        assert_eq!(embeddable_image_type("image/png"), Some("image/png"));
+        assert_eq!(embeddable_image_type(" Image/JPG "), Some("image/jpeg"));
+        assert_eq!(embeddable_image_type("image/webp"), Some("image/webp"));
+        for other in [
+            "",
+            "image/x-emf",
+            "image/svg+xml",
+            "image/bmp",
+            "image/png;q=1",
+        ] {
+            assert_eq!(embeddable_image_type(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn fingerprint_sees_the_middle_and_the_length() {
+        let a = vec![7u8; 4096];
+        let mut b = a.clone();
+        b[2048] = 8;
+        assert_ne!(media_fingerprint(&a), media_fingerprint(&b));
+        assert_ne!(media_fingerprint(&a), media_fingerprint(&a[..4095]));
+        assert_eq!(media_fingerprint(&a), media_fingerprint(&a.clone()));
+    }
+}
