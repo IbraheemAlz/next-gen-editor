@@ -2558,6 +2558,41 @@ mod tests {
         assert_eq!(to_html(&[p]), "<p>hello</p>");
     }
 
+    /// Issues #731 x #714 — the clipboard writes the direction the editor
+    /// RESOLVES: a paragraph with no direction of its own takes its
+    /// applied style's (`Normal`'s `<w:bidi/>` here), and an Arabic
+    /// paragraph nothing gives a direction says nothing (no first-strong).
+    #[test]
+    fn the_clipboard_writes_the_resolved_direction_never_the_texts() {
+        let mut doc = crate::DocumentTree::from_text("");
+        doc.styles.insert(
+            "Normal".into(),
+            crate::ParagraphStyle {
+                id: "Normal".into(),
+                name: "Normal".into(),
+                is_default: true,
+                para: ParaProperties {
+                    direction: Some(TextDirection::Rtl),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let unstyled = Paragraph {
+            text: "Latin".into(),
+            ..Default::default()
+        };
+        let html = to_clipboard_html(&[Block::Paragraph(unstyled.clone())], &doc).html;
+        assert!(html.contains("dir=\"rtl\""), "{html}");
+        let plain_doc = crate::DocumentTree::from_text("");
+        let arabic = Paragraph {
+            text: "مرحبا".into(),
+            ..Default::default()
+        };
+        let html = to_clipboard_html(&[Block::Paragraph(arabic)], &plain_doc).html;
+        assert!(!html.contains("dir="), "{html}");
+    }
+
     /// Issue #731 — a paragraph's direction is a property, never read
     /// off its text: an explicit one rides the clipboard / HTML export as
     /// `dir` and reads back as the same DIRECT direction, so an RTL
