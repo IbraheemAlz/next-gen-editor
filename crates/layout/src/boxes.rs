@@ -667,8 +667,9 @@ pub struct ParagraphBox {
     /// lines start [`Self::text_top`] below the box's top). Set through
     /// [`Self::set_borders`]; painted — one box for a run of joined
     /// paragraphs — through [`crate::paragraph_decor`]. `None` ⇒ no
-    /// border (the default).
-    pub borders: Option<crate::ParagraphBorders>,
+    /// border (the default). Boxed — few paragraphs have borders, and
+    /// every laid-out one is moved and cached.
+    pub borders: Option<Box<crate::ParagraphBorders>>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd>` paragraph shading.
     /// Painted by [`crate::paragraph_decor`] under the borders: the
     /// border box of a bordered paragraph, else the paragraph's own rect.

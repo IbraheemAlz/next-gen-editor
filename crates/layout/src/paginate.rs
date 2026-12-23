@@ -26,7 +26,7 @@ use crate::boxes::{
 };
 use crate::column_flow::{ColumnReflow, refit_fragment};
 use crate::page::Margins;
-use crate::para_border::{self, BorderJoin, ParagraphBorders};
+use crate::para_border::{self, BorderJoin};
 use crate::table_split::{
     SplitRule, recompute_vmerge_spans, restack_rows, restub_continuation, row_cut_points,
     row_units, split_row_in_cells,
@@ -3844,7 +3844,6 @@ pub fn split_paragraph_owned(
     }
     /* The text splits bare; each half then takes its border room. */
     let borders = para.borders.clone();
-    let below = borders.as_ref().map_or(0.0, |b| b.below);
     para.set_borders(None);
     let mut tail_lines = para.lines.split_off(split_idx);
     let split_y = tail_lines
@@ -3911,16 +3910,13 @@ pub fn split_paragraph_owned(
         ..para
     };
     if let Some(b) = borders {
-        head.set_borders(Some(ParagraphBorders {
-            below: b.closed_below(),
-            ..b.clone()
-        }));
-        tail.set_borders(Some(ParagraphBorders {
-            above: b.closed_above(),
-            below,
-            join: BorderJoin::None,
-            ..b
-        }));
+        let mut upper = b.clone();
+        upper.below = b.closed_below();
+        head.set_borders(Some(upper));
+        let mut lower = b;
+        lower.above = lower.closed_above();
+        lower.join = BorderJoin::None;
+        tail.set_borders(Some(lower));
     }
     (Some(head), Some(tail))
 }

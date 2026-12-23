@@ -95,7 +95,7 @@ impl ParagraphBorders {
     /// The borders of one paragraph whose text area is `inset` inside its
     /// box, closed on both sides. `None` when no edge draws anything (an
     /// empty `<w:pBdr>`, or one that only says `none`).
-    pub fn new(strokes: &CellBorders, inset: [f32; 2], scale: f32) -> Option<Self> {
+    pub fn new(strokes: &CellBorders, inset: [f32; 2], scale: f32) -> Option<Box<Self>> {
         let visible = [
             &strokes.top,
             &strokes.left,
@@ -108,14 +108,14 @@ impl ParagraphBorders {
         if !visible {
             return None;
         }
-        let mut b = Self {
+        let mut b = Box::new(Self {
             strokes: strokes.clone(),
             inset,
             scale,
             above: 0.0,
             below: 0.0,
             join: BorderJoin::None,
-        };
+        });
         b.above = b.closed_above();
         b.below = b.closed_below();
         Some(b)
@@ -130,7 +130,7 @@ impl ParagraphBorders {
         direction: ShapingDirection,
         [start, end, first_line, hanging]: [f32; 4],
         scale: f32,
-    ) -> Option<Self> {
+    ) -> Option<Box<Self>> {
         let lead = start - hanging.max(0.0) + first_line.min(0.0);
         let inset = match direction {
             ShapingDirection::Ltr => [lead, end],
@@ -188,14 +188,12 @@ impl ParagraphBox {
     /// The room a fragment of this paragraph needs under its last line to
     /// close its box.
     pub(crate) fn closing_room(&self) -> f32 {
-        self.borders
-            .as_ref()
-            .map_or(0.0, ParagraphBorders::closed_below)
+        self.borders.as_ref().map_or(0.0, |b| b.closed_below())
     }
 
     /// Give this paragraph `borders` (replacing any it has): the box grows
     /// by their room and the lines move below the upper part of it.
-    pub fn set_borders(&mut self, borders: Option<ParagraphBorders>) {
+    pub fn set_borders(&mut self, borders: Option<Box<ParagraphBorders>>) {
         let (above, below) = borders.as_ref().map_or((0.0, 0.0), |b| (b.above, b.below));
         let (had_above, had_below) = self
             .borders
@@ -219,12 +217,8 @@ impl ParagraphBox {
         if let Some(b) = &self.borders
             && (b.above, b.below, b.join) != (above, below, join)
         {
-            let borders = ParagraphBorders {
-                above,
-                below,
-                join,
-                ..b.clone()
-            };
+            let mut borders = b.clone();
+            (borders.above, borders.below, borders.join) = (above, below, join);
             self.set_borders(Some(borders));
         }
     }
