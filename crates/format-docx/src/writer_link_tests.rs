@@ -1,0 +1,479 @@
+//! Issues #285 / #164 — a link belongs to the part it is in: its address is
+//! read from that part's relationships and written back to them, whatever
+//! the story — header, footer, footnote, endnote, text box, nested table.
+
+use super::*;
+use crate::opc::archive::read_docx;
+use engine::{BlockPath, NoteKind};
+use std::io::Read;
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+
+/// The rels part of every story below: `rId3` is a link to `site`. `rId4`
+/// is a second row with the same address, `rId5` one of another type.
+fn story_rels(site: &str) -> String {
+    format!(
+        r#"<Relationships xmlns="{REL}"><Relationship Id="rId5" Type="{R}/image" Target="https://{site}/" TargetMode="External"/><Relationship Id="rId4" Type="{R}/hyperlink" Target="https://{site}/" TargetMode="External"/><Relationship Id="rId3" Type="{R}/hyperlink" Target="https://{site}/" TargetMode="External"/></Relationships>"#
+    )
+}
+
+/// `see [here] now`, the link as Word writes it (`rId3`).
+fn linked() -> String {
+    concat!(
+        r#"<w:p><w:r><w:t xml:space="preserve">see </w:t></w:r>"#,
+        r#"<w:hyperlink r:id="rId3" w:tooltip="a &amp; b" w:history="1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>here</w:t></w:r></w:hyperlink>"#,
+        r#"<w:r><w:t xml:space="preserve"> now</w:t></w:r></w:p>"#,
+    )
+    .to_string()
+}
+
+fn in_table(p: &str) -> String {
+    format!("<w:tbl><w:tblPr/><w:tr><w:tc><w:tcPr/>{p}</w:tc></w:tr></w:tbl>")
+}
+
+/// A text box whose story is `story`.
+fn text_box(story: &str) -> String {
+    format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">host </w:t></w:r><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1800000" cy="900000"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="7" name="Text Box 7"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1800000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>{story}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#
+    )
+}
+
+/// Every story of the package below that holds a link, by its rels part.
+const STORIES: [&str; 6] = [
+    "word/_rels/document.xml.rels",
+    "word/_rels/header1.xml.rels",
+    "word/_rels/footer1.xml.rels",
+    "word/_rels/footnotes.xml.rels",
+    "word/_rels/endnotes.xml.rels",
+    "text box",
+];
+
+/// A package with a paragraph `p` in the body, a table nested in a table of
+/// the header, the footer, a footnote, an endnote and a text box; `rels` says
+/// whether the story parts have rels of their own (`https://<part>/`).
+fn package(p: &str, rels: bool) -> Vec<u8> {
+    let root = format!(
+        r#"xmlns:w="{W}" xmlns:r="{R}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#
+    );
+    let part = |tag: &str, inner: String| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:{tag} {root}>{inner}</w:{tag}>"
+        )
+    };
+    let notes = |tag: &str| {
+        part(
+            &format!("{tag}s"),
+            format!(
+                r#"<w:{tag} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{tag}><w:{tag} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{tag}><w:{tag} w:id="1">{p}</w:{tag}>"#
+            ),
+        )
+    };
+    let body = format!(
+        r#"{p}<w:p><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p>{}<w:sectPr><w:headerReference w:type="default" r:id="rId10"/><w:footerReference w:type="default" r:id="rId11"/></w:sectPr>"#,
+        text_box(p)
+    );
+    let main_rels = format!(
+        r#"<Relationships xmlns="{REL}">{}<Relationship Id="rId10" Type="{R}/header" Target="header1.xml"/><Relationship Id="rId11" Type="{R}/footer" Target="footer1.xml"/><Relationship Id="rId12" Type="{R}/footnotes" Target="footnotes.xml"/><Relationship Id="rId13" Type="{R}/endnotes" Target="endnotes.xml"/></Relationships>"#,
+        if rels {
+            format!(
+                r#"<Relationship Id="rId3" Type="{R}/hyperlink" Target="https://document/" TargetMode="External"/>"#
+            )
+        } else {
+            String::new()
+        }
+    );
+    let mut types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{WML}.document.main+xml"/>"#
+    );
+    for (name, kind) in [
+        ("header1", "header"),
+        ("footer1", "footer"),
+        ("footnotes", "footnotes"),
+        ("endnotes", "endnotes"),
+    ] {
+        types.push_str(&format!(
+            r#"<Override PartName="/word/{name}.xml" ContentType="{WML}.{kind}+xml"/>"#
+        ));
+    }
+    types.push_str("</Types>");
+    let mut parts: Vec<(String, String)> = [
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", DOT_RELS_XML.to_string()),
+        (
+            "word/document.xml",
+            part("document", format!("<w:body>{body}</w:body>")),
+        ),
+        ("word/_rels/document.xml.rels", main_rels),
+        (
+            "word/header1.xml",
+            part(
+                "hdr",
+                format!("{}<w:p/>", in_table(&format!("{}<w:p/>", in_table(p)))),
+            ),
+        ),
+        ("word/footer1.xml", part("ftr", p.to_string())),
+        ("word/footnotes.xml", notes("footnote")),
+        ("word/endnotes.xml", notes("endnote")),
+    ]
+    .map(|(n, x)| (n.to_string(), x))
+    .into();
+    if rels {
+        for name in ["header1", "footer1", "footnotes", "endnotes"] {
+            parts.push((format!("word/_rels/{name}.xml.rels"), story_rels(name)));
+        }
+    }
+    let mut buf = Vec::new();
+    let mut zip = ZipWriter::new(Cursor::new(&mut buf));
+    for (name, xml) in &parts {
+        zip.start_file(name, SimpleFileOptions::default())
+            .expect("start");
+        zip.write_all(xml.as_bytes()).expect("write");
+    }
+    zip.finish().expect("finish");
+    buf
+}
+
+fn entries(bytes: &[u8]) -> Vec<(String, String)> {
+    let mut a = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    (0..a.len())
+        .map(|i| {
+            let mut f = a.by_index(i).expect("entry");
+            let mut s = String::new();
+            f.read_to_string(&mut s).expect("text");
+            (f.name().to_owned(), s)
+        })
+        .collect()
+}
+
+/// The same parts with the same bytes (a save writes the main part last).
+fn assert_same_package(saved: &[u8], src: &[u8]) {
+    let (mut saved, mut src) = (entries(saved), entries(src));
+    saved.sort();
+    src.sort();
+    let names = |all: &[(String, String)]| all.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&saved), names(&src));
+    for ((name, a), (_, b)) in saved.iter().zip(&src) {
+        assert_eq!(a, b, "{name}");
+    }
+}
+
+fn entry(bytes: &[u8], name: &str) -> String {
+    entries(bytes)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .1
+}
+
+fn first_paragraph(blocks: &[Block]) -> &Paragraph {
+    match &blocks[0] {
+        Block::Paragraph(p) => p,
+        Block::Table(t) => first_paragraph(&t.rows[0].cells[0].blocks),
+    }
+}
+
+fn text_box_body(doc: &DocumentTree) -> &[Block] {
+    &doc.text_box_at(&BlockPath::top(2), 5)
+        .expect("the text box")
+        .body
+}
+
+/// The linked paragraph of each of [`STORIES`].
+fn paragraphs(doc: &DocumentTree) -> Vec<Paragraph> {
+    let header = &doc.headers["rId10"];
+    let footer = &doc.footers["rId11"];
+    let body: Vec<Block> = doc.blocks.iter().cloned().collect();
+    [
+        first_paragraph(&body),
+        first_paragraph(header),
+        first_paragraph(footer),
+        first_paragraph(&doc.footnote_stories[&1].body),
+        first_paragraph(&doc.endnote_stories[&1].body),
+        first_paragraph(text_box_body(doc)),
+    ]
+    .map(Paragraph::clone)
+    .into()
+}
+
+/// `doc` with `edit` applied to the linked paragraph of every story, each
+/// story written back the way the engine does.
+fn edit_every_story(doc: &DocumentTree, edit: &dyn Fn(&mut Paragraph)) -> DocumentTree {
+    fn change(blocks: &mut [Block], edit: &dyn Fn(&mut Paragraph)) {
+        match &mut blocks[0] {
+            Block::Paragraph(p) => {
+                edit(p);
+                p.dirty = true;
+            }
+            Block::Table(t) => {
+                t.dirty = true;
+                change(&mut t.rows[0].cells[0].blocks, edit);
+            }
+        }
+    }
+    let changed = |blocks: &[Block]| {
+        let mut b = blocks.to_vec();
+        change(&mut b, edit);
+        b
+    };
+    let mut out = doc.with_updated_header_part("rId10", changed(&doc.headers["rId10"]));
+    out = out.with_updated_footer_part("rId11", changed(&doc.footers["rId11"]));
+    for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+        let body = changed(&doc.note_stories(kind)[&1].body);
+        out = out.with_updated_note_story(kind, 1, body);
+    }
+    out = out.with_updated_text_box(&BlockPath::top(2), 5, changed(text_box_body(doc)));
+    let mut body: Vec<Block> = out.blocks.iter().cloned().collect();
+    change(&mut body, edit);
+    out.blocks = body.into_iter().collect();
+    out
+}
+
+fn addresses(doc: &DocumentTree) -> Vec<Vec<(String, String)>> {
+    paragraphs(doc)
+        .iter()
+        .map(|p| {
+            p.hyperlinks
+                .iter()
+                .map(|h| {
+                    (
+                        p.text[h.start as usize..h.end as usize].to_string(),
+                        h.target.clone(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// `here` → the address its own part's rels hold, story by story.
+fn expected() -> Vec<Vec<(String, String)>> {
+    STORIES
+        .iter()
+        .map(|s| {
+            let host = match *s {
+                /* A text box belongs to the part it is anchored in. */
+                "text box" => "document",
+                s => s
+                    .trim_start_matches("word/_rels/")
+                    .trim_end_matches(".xml.rels"),
+            };
+            vec![("here".to_string(), format!("https://{host}/"))]
+        })
+        .collect()
+}
+
+/// Issue #164 — every story's link is read with its address, a text box's
+/// too (it used to keep the relationship id as if that were the address).
+#[test]
+fn a_link_is_read_with_the_address_its_own_part_gives_it() {
+    let src = package(&linked(), true);
+    let doc = read_docx(&src).expect("read").document;
+    assert_eq!(addresses(&doc), expected());
+    assert_same_package(&save_docx(&doc).expect("save"), &src);
+}
+
+/// Issue #285 — an edited story writes its link back as the source wrote it:
+/// the same `r:id`, tooltip and history, and not one byte of any rels part
+/// changes. A regenerated note used to lose the link, a header the one in its
+/// nested table, a text box its own.
+#[test]
+fn an_edited_story_keeps_its_link_and_its_relationship() {
+    let src = package(&linked(), true);
+    let doc = read_docx(&src).expect("read").document;
+    let edited = edit_every_story(&doc, &|p| {
+        p.text.push('!');
+        p.spans.last_mut().expect("a span").end += 1;
+    });
+    let saved = save_docx(&edited).expect("save");
+    for (name, xml) in entries(&src) {
+        if name.ends_with(".rels") || name == "[Content_Types].xml" {
+            assert_eq!(entry(&saved, &name), xml, "{name}");
+        }
+    }
+    for part in ["document", "header1", "footer1", "footnotes", "endnotes"] {
+        let xml = entry(&saved, &format!("word/{part}.xml"));
+        let link = r#"<w:hyperlink r:id="rId3" w:tooltip="a &amp; b" w:history="1">"#;
+        let count = if part == "document" { 2 } else { 1 };
+        assert_eq!(xml.matches(link).count(), count, "{part}: {xml}");
+        assert!(xml.contains("now!"), "{part} was regenerated: {xml}");
+    }
+    let back = read_docx(&saved).expect("reopen").document;
+    assert_eq!(addresses(&back), expected());
+}
+
+/// A link added in a story whose part has no rels part gets one, with one
+/// row per address, and the main part's rels gain only the body's.
+#[test]
+fn a_new_link_gets_a_row_in_the_part_it_is_in() {
+    let plain = r#"<w:p><w:r><w:t>see here now</w:t></w:r></w:p>"#;
+    let src = package(plain, false);
+    let doc = read_docx(&src).expect("read").document;
+    let site = "https://new.example/a?b=1&c=\"2\"";
+    let edited = edit_every_story(&doc, &|p| {
+        for (start, end, target) in [
+            (0, 3, site),
+            (4, 8, site),
+            (9, 12, "https://other.example/"),
+        ] {
+            p.hyperlinks.push(Hyperlink {
+                start,
+                end,
+                target: target.into(),
+                ..Default::default()
+            });
+        }
+    });
+    let saved = save_docx(&edited).expect("save");
+    for name in &STORIES[..5] {
+        let rels = entry(&saved, name);
+        assert_eq!(
+            rels.matches("https://new.example/a?b=1&amp;c=&quot;2&quot;")
+                .count(),
+            1,
+            "{name}: {rels}"
+        );
+        assert_eq!(rels.matches("/hyperlink\"").count(), 2, "{name}: {rels}");
+    }
+    let back = read_docx(&saved).expect("reopen").document;
+    let want = vec![
+        ("see".to_string(), site.to_string()),
+        ("here".to_string(), site.to_string()),
+        ("now".to_string(), "https://other.example/".to_string()),
+    ];
+    assert_eq!(addresses(&back), vec![want; STORIES.len()]);
+    /* A second save of the reopened package adds nothing. */
+    assert_same_package(&save_docx(&back).expect("save again"), &saved);
+}
+
+/// An added row leaves every byte of the part's rels alone, and an address
+/// the part already names is not named twice: the row of the link type is
+/// taken, never the picture's.
+#[test]
+fn a_link_reuses_the_row_that_names_its_address() {
+    let src = package(&linked(), true);
+    let doc = read_docx(&src).expect("read").document;
+    let edited = doc.with_updated_note_story(NoteKind::Footnote, 1, {
+        let mut body = doc.footnote_stories[&1].body.clone();
+        let p = body[0].as_paragraph_mut().expect("paragraph");
+        p.dirty = true;
+        for (start, end, target) in [(0, 3, "https://footnotes/"), (9, 12, "https://new/")] {
+            p.hyperlinks.push(Hyperlink {
+                start,
+                end,
+                target: target.into(),
+                ..Default::default()
+            });
+        }
+        p.hyperlinks.sort_by_key(|h| h.start);
+        body
+    });
+    let saved = save_docx(&edited).expect("save");
+    let name = "word/_rels/footnotes.xml.rels";
+    let (before, after) = (entry(&src, name), entry(&saved, name));
+    let cut = before.len() - "</Relationships>".len();
+    assert_eq!(after[..cut], before[..cut], "only added to");
+    assert_eq!(after[cut..].matches("<Relationship ").count(), 1, "{after}");
+    let xml = entry(&saved, "word/footnotes.xml");
+    assert!(xml.contains(r#"<w:hyperlink r:id="rId4">"#), "{xml}");
+    assert!(xml.contains(r#"<w:hyperlink r:id="rId3" "#), "{xml}");
+    assert!(xml.contains(r#"<w:hyperlink r:id="ngeL1">"#), "{xml}");
+}
+
+/// A paragraph made in the editor and never marked edited is written from
+/// the model too, so its link needs a row.
+#[test]
+fn a_document_made_here_keeps_its_links() {
+    let mut doc = DocumentTree::from_text("see here now");
+    let p = doc.blocks[0].as_paragraph_mut().expect("paragraph");
+    p.hyperlinks.push(Hyperlink {
+        start: 4,
+        end: 8,
+        target: "https://example.com/".into(),
+        ..Default::default()
+    });
+    assert!(!p.dirty);
+    let back = read_docx(&save_docx(&doc).expect("save"))
+        .expect("reopen")
+        .document;
+    let p = back.blocks[0].as_paragraph().expect("paragraph");
+    assert_eq!(p.hyperlinks.len(), 1);
+    assert_eq!(p.hyperlinks[0].target, "https://example.com/");
+    assert_eq!((p.hyperlinks[0].start, p.hyperlinks[0].end), (4, 8));
+}
+
+/// A tracked change that covers a link, or ends or begins inside one, is
+/// written as one wrapper on each side of the link's ends: a link never
+/// stands inside an `<w:ins>`, and the part stays well-formed.
+#[test]
+fn a_tracked_change_across_a_link_is_cut_at_its_ends() {
+    use engine::RevisionKind::{Delete, Insert, MoveFrom};
+    /* "see here now", the link over 4..8. */
+    for (kind, start, end) in [
+        (Insert, 0, 12),
+        (Delete, 2, 6),
+        (Delete, 6, 12),
+        (Insert, 4, 8),
+        (MoveFrom, 5, 7),
+        (Delete, 4, 10),
+    ] {
+        let what = format!("{kind:?} {start}..{end}");
+        let mut doc = DocumentTree::from_text("see here now");
+        let p = doc.blocks[0].as_paragraph_mut().expect("paragraph");
+        p.hyperlinks.push(Hyperlink {
+            start: 4,
+            end: 8,
+            target: "https://example.com/".into(),
+            ..Default::default()
+        });
+        p.revisions.push(Revision {
+            id: Some(3),
+            kind,
+            start,
+            end,
+            author: "A".into(),
+            date: "2026-12-24T00:00:00Z".into(),
+            prev_attrs: None,
+            move_name: None,
+        });
+        p.dirty = true;
+        let saved = save_docx(&doc).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let xml = entry(&saved, "word/document.xml");
+        let mut depth = 0i32;
+        for tag in xml.split('<').skip(1) {
+            if ["w:ins ", "w:del ", "w:moveFrom "]
+                .iter()
+                .any(|t| tag.starts_with(t))
+            {
+                depth += 1;
+            } else if ["/w:ins>", "/w:del>", "/w:moveFrom>"]
+                .iter()
+                .any(|t| tag.starts_with(t))
+            {
+                depth -= 1;
+            } else if tag.starts_with("w:hyperlink ") {
+                assert_eq!(depth, 0, "{what}: a link inside a change: {xml}");
+            }
+        }
+        let back = read_docx(&saved)
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+            .document;
+        let p = back.blocks[0].as_paragraph().expect("paragraph");
+        assert_eq!(p.text, "see here now", "{what}");
+        assert_eq!(
+            p.hyperlinks
+                .iter()
+                .map(|h| (h.start, h.end))
+                .collect::<Vec<_>>(),
+            [(4, 8)],
+            "{what}"
+        );
+        let covered: Vec<u32> = (0..12)
+            .filter(|&i| p.revisions.iter().any(|r| r.start <= i && i < r.end))
+            .collect();
+        assert_eq!(covered, (start..end).collect::<Vec<_>>(), "{what}");
+        assert!(p.revisions.iter().all(|r| r.kind == kind), "{what}");
+    }
+}

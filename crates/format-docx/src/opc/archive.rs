@@ -627,11 +627,7 @@ fn read_docx_scoped(
                 .find(|(n, _)| n == &rels_name)
                 .and_then(|(_, b)| parse_rels_xml(b).ok())
                 .unwrap_or_default();
-            *blocks = blocks
-                .iter()
-                .cloned()
-                .map(|b| resolve_hyperlinks_block(b, &part_rels))
-                .collect();
+            resolve_hyperlinks(blocks, &part_rels);
             /* Issue #188 / #78 — part-local picture rels. */
             let keys = register_part_media(&other_entries, &entry, &part_rels, &mut media);
             stamp_media_keys(blocks, &keys);
@@ -642,7 +638,7 @@ fn read_docx_scoped(
     /* Resolve hyperlink targets across every paragraph (and stamp each
     body picture's media key). Phase 3 (#40) — a straight block-list
     replacement: section markers ride the paragraphs
-    (resolve_hyperlinks_block preserves every non-hyperlink field), and
+    (resolve_hyperlinks preserves every non-hyperlink field), and
     body_section / headers / footers / comment_ranges never leave
     `document`, so the old take/rebuild/restore dance (issue #61) is
     gone. */
@@ -650,9 +646,10 @@ fn read_docx_scoped(
         .blocks
         .iter()
         .cloned()
-        .map(|b| {
-            let mut b = resolve_hyperlinks_block(b, &rels);
-            stamp_media_keys(std::slice::from_mut(&mut b), &body_media_keys);
+        .map(|mut b| {
+            let block = std::slice::from_mut(&mut b);
+            resolve_hyperlinks(block, &rels);
+            stamp_media_keys(block, &body_media_keys);
             b
         })
         .collect();
@@ -759,11 +756,7 @@ fn read_docx_scoped(
             if !numbering.num_instances.is_empty() {
                 resolve_markers_blocks(&mut story.body, &numbering);
             }
-            story.body = story
-                .body
-                .into_iter()
-                .map(|b| resolve_hyperlinks_block(b, &part_rels))
-                .collect();
+            resolve_hyperlinks(&mut story.body, &part_rels);
             stamp_media_keys(&mut story.body, &note_media_keys);
             stories.insert(story.id, story);
         }
@@ -1198,44 +1191,39 @@ pub(crate) fn resolve_in_package(
     resolve_target(target)
 }
 
-/// Walk a block, rewriting every paragraph's hyperlink `target` from the
-/// parser's rId placeholder to the URL the rels table holds. Hyperlinks
-/// whose rId is missing from rels are dropped (defensive — a hyperlink
-/// without a target is not useful).
-fn resolve_hyperlinks_block(
-    block: engine::Block,
+/// Rewrite every link of `blocks` from the parser's relationship id to the
+/// address `rels` — the rels of the part the blocks are in — holds for it: in
+/// table cells and, issue #164, in the stories of text boxes, which belong to
+/// the part they are anchored in. A link whose id has no row is dropped
+/// (defensive — a link without an address is not useful); one to a place in
+/// the document (issue #81, `#name`) has none.
+fn resolve_hyperlinks(
+    blocks: &mut [engine::Block],
     rels: &std::collections::HashMap<String, String>,
-) -> engine::Block {
-    match block {
-        engine::Block::Paragraph(mut p) => {
-            p.hyperlinks = p
-                .hyperlinks
-                .into_iter()
-                .filter_map(|h| {
-                    /* Issue #81 — internal anchors carry no relationship. */
+) {
+    for block in blocks {
+        match block {
+            engine::Block::Paragraph(p) => {
+                p.hyperlinks.retain_mut(|h| {
                     if h.target.starts_with('#') {
-                        return Some(h);
+                        return true;
                     }
-                    rels.get(&h.target).map(|url| engine::Hyperlink {
-                        start: h.start,
-                        end: h.end,
-                        target: url.clone(),
-                        attrs: h.attrs,
+                    rels.get(&h.target).cloned().is_some_and(|url| {
+                        h.target = url;
+                        true
                     })
-                })
-                .collect();
-            engine::Block::Paragraph(p)
-        }
-        engine::Block::Table(mut t) => {
-            for row in t.rows.iter_mut() {
-                for cell in row.cells.iter_mut() {
-                    cell.blocks = std::mem::take(&mut cell.blocks)
-                        .into_iter()
-                        .map(|b| resolve_hyperlinks_block(b, rels))
-                        .collect();
+                });
+                for o in &mut p.inline_objects {
+                    if let engine::InlineKind::TextBox { story, .. } = &mut o.kind {
+                        resolve_hyperlinks(&mut story.body, rels);
+                    }
                 }
             }
-            engine::Block::Table(t)
+            engine::Block::Table(t) => {
+                for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                    resolve_hyperlinks(&mut cell.blocks, rels);
+                }
+            }
         }
     }
 }
