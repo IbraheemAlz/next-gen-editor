@@ -1,9 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, documentText, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 
 /* Issues #484 and #175 — the table context menu acts on the cell the user
- * clicked, through the REAL UI.
+ * clicked, through the REAL UI. Issues #641 / #642 / #634 / #635 (bottom of
+ * the file) — what those commands do to the table's shape: column widths,
+ * no-op edits, vertical merges through row commands, the last row / column.
  *
  * #484: every table command takes GRID columns (the `<w:tblGrid>` index),
  *   and the menu takes the clicked cell's grid region from the engine
@@ -373,4 +375,176 @@ test('#175: the context menu on a nested table edits the nested table', async ({
     const xml = await savedXml(page);
     expect(xml.split('<w:tbl>').length - 1, 'only the outer table is left').toBe(1);
     await expect(page.locator('.a11y-mirror > table > tbody > tr')).toHaveCount(3);
+});
+
+/* ---- #641 / #642 / #634 / #635: the shape the commands leave --------- */
+
+/** The `<w:gridCol>` widths (twips) of the saved document's first table. */
+function gridCols(xml: string): number[] {
+    const grid = xml.slice(xml.indexOf('<w:tblGrid>'), xml.indexOf('</w:tblGrid>'));
+    return [...grid.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+}
+
+const sum = (xs: number[]): number => xs.reduce((a, b) => a + b, 0);
+
+/** The labelled 3 x 3 table, unmerged, as the mirror reports it. */
+const LABELLED: Record<string, string> = {
+    '0,0': 'a1',
+    '0,1': 'b1',
+    '0,2': 'c1',
+    '1,0': 'a2',
+    '1,1': 'b2',
+    '1,2': 'c2',
+    '2,0': 'a3',
+    '2,1': 'b3',
+    '2,2': 'c3',
+};
+
+test('#641: Insert column keeps every width and takes its own from the clicked column', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    await labelledTable(page);
+    const before = gridCols(await savedXml(page));
+    expect(before).toHaveLength(3);
+
+    const b1 = await pointOf(page, [B(1), C(0, 1), B(0)], 1);
+    await click(page, b1);
+    await menu(page, b1, 'Insert column right');
+    const after = gridCols(await savedXml(page));
+    const half = Math.floor(before[1]! / 2);
+    expect(after, 'b keeps half its width, the new column takes the rest; a and c keep theirs').toEqual([
+        before[0],
+        before[1]! - half,
+        half,
+        before[2],
+    ]);
+    expect(sum(after), 'the table is as wide as before').toBe(sum(before));
+});
+
+test('#642: Split cell needs a merged cell, and an unchanged Cell Properties Apply is no undo step', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    await labelledTable(page);
+
+    /* An unmerged cell has nothing to split: the item says so. */
+    const c1 = await pointOf(page, [B(1), C(0, 2), B(0)], 1);
+    await click(page, c1);
+    await page.mouse.click(c1.x, c1.y, { button: 'right' });
+    const split = page.getByRole('menuitem', { name: 'Split cell' });
+    await expect(split).toBeDisabled();
+    await expect(split).toHaveAttribute('title', 'Only a merged cell can be split');
+    await page.keyboard.press('Escape');
+
+    await mergeA1B1(page);
+    /* Cell Properties on the merged cell, Apply without changing anything. */
+    const a1 = await pointOf(page, [B(1), C(0, 0), B(0)], 1);
+    await click(page, a1);
+    await menu(page, a1, 'Cell Properties…');
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await settle(page);
+    /* The next Ctrl+Z undoes the MERGE: Apply recorded nothing. */
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+z');
+    expect(await mirrorGrid(page)).toEqual(LABELLED);
+
+    /* On a merged cell Split cell is offered, and splits it. */
+    await mergeA1B1(page);
+    const merged = await pointOf(page, [B(1), C(0, 0), B(0)], 1);
+    await click(page, merged);
+    await page.mouse.click(merged.x, merged.y, { button: 'right' });
+    await expect(split).toBeEnabled();
+    await split.click();
+    await settle(page);
+    expect(await mirrorGrid(page)).toEqual({ ...LABELLED, '0,0': 'a1|b1', '0,1': '' });
+});
+
+test('#634: row commands keep a vertically merged cell whole', async ({ page }) => {
+    test.setTimeout(120_000);
+    await labelledTable(page);
+
+    /* Merge a1 and a2 vertically: click a1, shift-click a2, Merge cells. */
+    const a1 = await pointOf(page, [B(1), C(0, 0), B(0)], 1);
+    const a2 = await pointOf(page, [B(1), C(1, 0), B(0)], 1);
+    await click(page, a1);
+    await click(page, a2, true);
+    expect((await selection(page)).selection_kind).toMatchObject({
+        kind: 'TABLE_CELLS',
+        from_row: 0,
+        from_col: 0,
+        to_row: 1,
+        to_col: 0,
+    });
+    await menu(page, a2, 'Merge cells');
+    const merged: Record<string, string> = { ...LABELLED, '0,0': 'a1|a2{r2}' };
+    delete merged['1,0'];
+    expect(await mirrorGrid(page)).toEqual(merged);
+
+    /* Insert row below b1: the new row lands inside the merged cell, which
+       grows through it (it used to be cut in two). */
+    const b1 = await pointOf(page, [B(1), C(0, 1), B(0)], 1);
+    await click(page, b1);
+    await menu(page, b1, 'Insert row below');
+    expect(await mirrorGrid(page)).toEqual({
+        '0,0': 'a1|a2{r3}',
+        '0,1': 'b1',
+        '0,2': 'c1',
+        '1,1': '',
+        '1,2': '',
+        '2,1': 'b2',
+        '2,2': 'c2',
+        '3,0': 'a3',
+        '3,1': 'b3',
+        '3,2': 'c3',
+    });
+
+    /* Delete row on the merged cell (its first row): the merged cell moves
+       down a row with its text (it used to leave headless continuations). */
+    const a = await pointOf(page, [B(1), C(0, 0), B(0)], 1);
+    await click(page, a);
+    await menu(page, a, 'Delete row');
+    expect(await mirrorGrid(page)).toEqual({
+        '0,0': 'a1|a2{r2}',
+        '0,1': '',
+        '0,2': '',
+        '1,1': 'b2',
+        '1,2': 'c2',
+        '2,0': 'a3',
+        '2,1': 'b3',
+        '2,2': 'c3',
+    });
+    await expect(page.locator('.nge-toast')).toHaveText('');
+});
+
+test('#635: deleting the only column or the only row deletes the table', async ({ page }) => {
+    test.setTimeout(120_000);
+    await labelledTable(page);
+    for (const col of [2, 1]) {
+        const p = await pointOf(page, [B(1), C(0, col), B(0)], 1);
+        await click(page, p);
+        await menu(page, p, 'Delete column');
+    }
+    expect(await mirrorGrid(page)).toEqual({ '0,0': 'a1', '1,0': 'a2', '2,0': 'a3' });
+
+    /* The only column: the table goes, in one undo step. */
+    const a1 = await pointOf(page, [B(1), C(0, 0), B(0)], 1);
+    await click(page, a1);
+    await menu(page, a1, 'Delete column');
+    await expect(page.locator('.a11y-mirror table')).toHaveCount(0);
+    expect(await documentText(page)).not.toContain('a1');
+    expect(await savedXml(page)).not.toContain('<w:tbl>');
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+z');
+    expect(await mirrorGrid(page)).toEqual({ '0,0': 'a1', '1,0': 'a2', '2,0': 'a3' });
+
+    /* Rows: down to one, then the only row takes the table with it. */
+    for (const row of [2, 1, 0]) {
+        const p = await pointOf(page, [B(1), C(row, 0), B(0)], 1);
+        await click(page, p);
+        await menu(page, p, 'Delete row');
+    }
+    await expect(page.locator('.a11y-mirror table')).toHaveCount(0);
+    expect(await documentText(page)).not.toContain('a1');
+    await expect(page.locator('.nge-toast')).toHaveText('');
 });

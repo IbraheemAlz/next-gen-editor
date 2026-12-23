@@ -34,7 +34,7 @@
 //! `block_remap` — so comment anchors follow the text.
 
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, LogicalPos, Paragraph, PathStep, RangeTarget, Table,
+    Block, BlockPath, CellMove, DocumentTree, LogicalPos, Paragraph, PathStep, RangeTarget,
     VMergeRole, order_positions, replace_block_in_top, same_parent,
 };
 
@@ -433,7 +433,7 @@ impl DocumentTree {
                 table.rows.remove(r as usize);
             }
         }
-        heal_vertical_merges(&mut table);
+        table.heal_orphan_continuations();
         table.dirty = true;
         table.source_xml = None;
         let left = table.rows.len() as u32;
@@ -614,37 +614,6 @@ fn rebase_first(mut path: BlockPath, block: &BlockPath) -> BlockPath {
         *step = *own;
     }
     path
-}
-
-/// A cell becomes visible content again when the row that started its
-/// vertical merge is gone: a `Continue` cell with no merged cell starting
-/// at the same grid column in the row above restarts the merge.
-fn heal_vertical_merges(t: &mut Table) {
-    let starts = |cells: &[crate::TableCell]| -> Vec<(u32, VMergeRole)> {
-        let mut g = 0u32;
-        cells
-            .iter()
-            .map(|c| {
-                let at = g;
-                g += u32::from(c.props.grid_span.max(1));
-                (at, c.props.v_merge)
-            })
-            .collect()
-    };
-    let mut above: Vec<(u32, VMergeRole)> = Vec::new();
-    for row in &mut t.rows {
-        let cols = starts(&row.cells);
-        for (cell, (g, role)) in row.cells.iter_mut().zip(&cols) {
-            if *role == VMergeRole::Continue
-                && !above
-                    .iter()
-                    .any(|(ga, ra)| ga == g && *ra != VMergeRole::None)
-            {
-                cell.props.v_merge = VMergeRole::Restart;
-            }
-        }
-        above = starts(&row.cells);
-    }
 }
 
 /// The paragraph a removed table leaves for the caret.

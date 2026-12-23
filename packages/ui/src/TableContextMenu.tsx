@@ -16,6 +16,7 @@
  * Every column is a GRID column (what the table commands take): a merged
  * cell is a region, so "Insert column right" goes after its LAST grid
  * column and "Insert row below" after the last row of its vertical merge.
+ * "Split cell" is enabled only on a merged cell (issue #642).
  *
  * The component owns no pointer wiring of its own beyond a `contextmenu`
  * listener installed on a `target` ref (defaults to `document`). Hosts
@@ -109,6 +110,13 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
     const close = () => setOpen(false);
     const isInTable = () => ctx() !== undefined;
     const isMultiCell = () => ctx()?.multi === true;
+    /* Issue #642 — only a merged cell (a grid region wider or taller than
+     * one position) has anything to split; the engine answers any other
+     * split as a no-op, so the item says so instead of doing nothing. */
+    const canSplit = () => {
+        const c = ctx();
+        return c !== undefined && !c.multi && (c.bottom > c.top || c.right > c.left);
+    };
 
     /* Listen for contextmenu on the target; suppress browser menu only
      * when we're actually inside a table — otherwise the user keeps the
@@ -286,7 +294,17 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => void splitCellFn()}>
+                    <button
+                        class="nge-tcm__item"
+                        type="button"
+                        role="menuitem"
+                        disabled={!canSplit() || gate.locked()}
+                        title={
+                            gate.refusal()?.title ??
+                            (canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')
+                        }
+                        onClick={() => void splitCellFn()}
+                    >
                         Split cell
                     </button>
                 </li>

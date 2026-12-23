@@ -369,10 +369,12 @@ pub fn run_rpc_command(data: &[u8]) {
         /* Issue #341 — "error => no mutation": the document, selection,
         active story and undo depth before the command. */
         let before = engine.state_fingerprint_for_fuzzing();
-        /* Issue #471 - rows whose spans miss the grid width, before. Only
-        measured for a command that is meant to keep tables square. */
-        let ragged_before =
-            keeps_tables_square(&keep).then(|| engine.ragged_table_rows_for_fuzzing());
+        /* Issues #471 / #634 / #635 - table shape defects (rows whose
+        spans miss the grid width, orphan vMerge continuations, cell-less
+        rows, row-less tables), before. Only measured for a command that
+        is meant to keep tables square. */
+        let defects_before =
+            keeps_tables_square(&keep).then(|| engine.table_shape_defects_for_fuzzing());
         let started = trace.then(std::time::Instant::now);
         let evt = engine.apply_sync(cmd);
         if let Some(t) = started {
@@ -436,14 +438,18 @@ pub fn run_rpc_command(data: &[u8]) {
         /* Issue #471 - a table command (merge included: a rectangle that
         only partly covers a merged region is refused, one that encloses
         regions absorbs them) leaves every row's span sum equal to the
-        grid width. A count, not a flag, so a ragged row an opened `.docx`
-        carries is not blamed on the command. */
-        if let Some(ragged_before) = ragged_before {
-            let ragged_after = engine.ragged_table_rows_for_fuzzing();
+        grid width. Issues #634 / #635 - and it never orphans a vertical
+        merge's continuations (a row insert inside a run extends it, a
+        deleted restart row hands the merge down) or leaves a row without
+        a cell / a table without a row (the last one takes the table). A
+        count, not a flag, so a defect an opened `.docx` carries is not
+        blamed on the command. */
+        if let Some(defects_before) = defects_before {
+            let defects_after = engine.table_shape_defects_for_fuzzing();
             assert!(
-                ragged_after <= ragged_before,
-                "{} left {ragged_after} table row(s) whose spans do not sum to the grid width \
-                 (was {ragged_before}): {}",
+                defects_after <= defects_before,
+                "{} left {defects_after} table shape defect(s) (ragged rows, orphan \
+                 continuations, empty rows / tables; was {defects_before}): {}",
                 variant_name(&keep),
                 format!("{evt:?}").chars().take(160).collect::<String>()
             );

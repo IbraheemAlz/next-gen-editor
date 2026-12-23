@@ -386,6 +386,10 @@ impl DocumentTree {
         for &r in gone.iter().rev() {
             t.rows.remove(r as usize);
         }
+        /* Issue #634 — a vertical merge whose first row went restarts in
+        the next row it reaches (the accepted deletion took the merged
+        content with it), never left as orphaned continuations. */
+        t.heal_orphan_continuations();
         t.dirty = true;
         t.source_xml = None;
         let mut top = self.blocks.clone();

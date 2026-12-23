@@ -21284,6 +21284,13 @@ impl Engine {
             );
         }
         let epath = bridge_to_engine_path(path);
+        /* Issue #635 — the only row takes the table with it (untracked). */
+        let table_goes = tracked.is_none()
+            && self
+                .undo
+                .current()
+                .table_at_path(&epath)
+                .is_some_and(|t| t.rows.len() == 1);
         let new_doc = match &tracked {
             Some((author, date)) => self
                 .undo
@@ -21291,7 +21298,14 @@ impl Engine {
                 .tracked_delete_row(epath, row, author, date),
             None => self.undo.current().delete_row(epath, row),
         };
-        self.announce(AnnouncementPriority::Polite, "Row deleted");
+        self.announce(
+            AnnouncementPriority::Polite,
+            if table_goes {
+                "Table deleted"
+            } else {
+                "Row deleted"
+            },
+        );
         self.push_table_edit(new_doc, None)
     }
     fn do_insert_column(
@@ -21300,10 +21314,6 @@ impl Engine {
         col: u32,
         side: bridge::InsertSide,
     ) -> Event {
-        let at = match side {
-            bridge::InsertSide::Before => col as usize,
-            bridge::InsertSide::After => (col as usize).saturating_add(1),
-        };
         /* Issues #114/#116 — `col` must name an existing logical column
         (Word's 63-column ceiling applies to the result). */
         if let Err(e) = self.validate_table_cmd("InsertColumn", &path, None, Some(col), |t| {
@@ -21311,6 +21321,8 @@ impl Engine {
         }) {
             return *e;
         }
+        /* Issue #641 — the new column's width comes out of `col`'s. */
+        let after = matches!(side, bridge::InsertSide::After);
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
             let caret = self
@@ -21318,12 +21330,17 @@ impl Engine {
                 .as_ref()
                 .map(|s| s.caret.clone())
                 .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.insert_column(epath, at), caret, false);
+            return self.story_mutate(
+                move |d| d.insert_column_beside(epath, col as usize, after),
+                caret,
+                false,
+            );
         }
-        let new_doc = self
-            .undo
-            .current()
-            .insert_column(bridge_to_engine_path(path), at);
+        let new_doc = self.undo.current().insert_column_beside(
+            bridge_to_engine_path(path),
+            col as usize,
+            after,
+        );
         self.announce(AnnouncementPriority::Polite, "Column inserted");
         self.push_table_edit(new_doc, None)
     }
@@ -21341,11 +21358,22 @@ impl Engine {
                 .unwrap_or_else(|| bpos_top(0, 0));
             return self.story_mutate(move |d| d.delete_column(epath, col), caret, false);
         }
-        let new_doc = self
+        let epath = bridge_to_engine_path(path);
+        /* Issue #635 — the only column takes the table with it. */
+        let table_goes = self
             .undo
             .current()
-            .delete_column(bridge_to_engine_path(path), col);
-        self.announce(AnnouncementPriority::Polite, "Column deleted");
+            .table_at_path(&epath)
+            .is_some_and(|t| t.grid_width() == 1);
+        let new_doc = self.undo.current().delete_column(epath, col);
+        self.announce(
+            AnnouncementPriority::Polite,
+            if table_goes {
+                "Table deleted"
+            } else {
+                "Column deleted"
+            },
+        );
         self.push_table_edit(new_doc, None)
     }
     fn do_merge_cells(
@@ -21367,28 +21395,12 @@ impl Engine {
         }) {
             return *e;
         }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.merge_cells(epath, from_row, from_col, to_row, to_col),
-                caret,
-                true,
-            );
-        }
-        let new_doc = self.undo.current().merge_cells(
-            bridge_to_engine_path(path),
-            from_row,
-            from_col,
-            to_row,
-            to_col,
-        );
-        self.announce(AnnouncementPriority::Polite, "Cells merged");
-        self.push_table_edit(new_doc, None)
+        let epath = bridge_to_engine_path(path);
+        self.apply_table_edit(
+            |d| d.try_merge_cells(epath, from_row, from_col, to_row, to_col),
+            "Cells merged",
+            true,
+        )
     }
     fn do_split_cell(&mut self, path: bridge::BlockPath, row: u32, col: u32) -> Event {
         if let Err(e) =
@@ -21396,21 +21408,8 @@ impl Engine {
         {
             return *e;
         }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.split_cell(epath, row, col), caret, false);
-        }
-        let new_doc = self
-            .undo
-            .current()
-            .split_cell(bridge_to_engine_path(path), row, col);
-        self.announce(AnnouncementPriority::Polite, "Cell split");
-        self.push_table_edit(new_doc, None)
+        let epath = bridge_to_engine_path(path);
+        self.apply_table_edit(|d| d.try_split_cell(epath, row, col), "Cell split", false)
     }
     fn do_set_cell_shading(
         &mut self,
@@ -21425,32 +21424,16 @@ impl Engine {
         {
             return *e;
         }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.set_cell_shading(epath, row, col, rgba),
-                caret,
-                true,
-            );
-        }
-        let new_doc =
-            self.undo
-                .current()
-                .set_cell_shading(bridge_to_engine_path(path), row, col, rgba);
-        self.announce(
-            AnnouncementPriority::Polite,
+        let epath = bridge_to_engine_path(path);
+        self.apply_table_edit(
+            |d| d.try_set_cell_shading(epath, row, col, rgba),
             if rgba.is_some() {
                 "Cell shading updated"
             } else {
                 "Cell shading cleared"
             },
-        );
-        self.push_table_edit(new_doc, None)
+            true,
+        )
     }
     /// Issue #79 — apply a [`bridge::TablePropertiesPatch`]. An empty
     /// patch (or a path that is not a table) is a no-op that still
@@ -21470,31 +21453,15 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        if self.story_active() {
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.set_table_bidi_visual(epath, bidi_visual),
-                caret,
-                true,
-            );
-        }
-        let new_doc = self
-            .undo
-            .current()
-            .set_table_bidi_visual(epath, bidi_visual);
-        self.announce(
-            AnnouncementPriority::Polite,
+        self.apply_table_edit(
+            |d| d.try_set_table_bidi_visual(epath, bidi_visual),
             if bidi_visual {
                 "Table set to right-to-left"
             } else {
                 "Table set to left-to-right"
             },
-        );
-        self.push_table_edit(new_doc, None)
+            true,
+        )
     }
 
     fn do_set_cell_borders(
@@ -21509,27 +21476,41 @@ impl Engine {
         {
             return *e;
         }
+        let epath = bridge_to_engine_path(path);
+        let engine_borders = bridge_to_engine_borders(borders);
+        self.apply_table_edit(
+            |d| d.try_set_cell_borders(epath, row, col, engine_borders),
+            "Cell borders updated",
+            true,
+        )
+    }
+
+    /// Issue #642 — the tail of a table command that may change nothing
+    /// (`SplitCell` of an unmerged cell, the shading / borders / direction
+    /// a cell or table already has, a merge of one whole cell). `edit` is
+    /// the command's `try_*` engine call, run once against the tree the
+    /// selection addresses (the synthetic story tree in a story); `None`
+    /// answers the unchanged selection — no undo step (the redo branch
+    /// survives), no dirtied table (its source bytes keep the verbatim
+    /// passthrough), no announcement, no repaint.
+    fn apply_table_edit(
+        &mut self,
+        edit: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
+        announcement: &str,
+        preserve_selection: bool,
+    ) -> Event {
+        let Some(new_doc) = self.with_selection_doc(edit) else {
+            return self.selection_changed();
+        };
         if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let engine_borders = bridge_to_engine_borders(borders);
             let caret = self
                 .selection
                 .as_ref()
                 .map(|s| s.caret.clone())
                 .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.set_cell_borders(epath, row, col, engine_borders),
-                caret,
-                true,
-            );
+            return self.story_mutate(move |_| new_doc, caret, preserve_selection);
         }
-        let new_doc = self.undo.current().set_cell_borders(
-            bridge_to_engine_path(path),
-            row,
-            col,
-            bridge_to_engine_borders(borders),
-        );
-        self.announce(AnnouncementPriority::Polite, "Cell borders updated");
+        self.announce(AnnouncementPriority::Polite, announcement);
         self.push_table_edit(new_doc, None)
     }
 
@@ -21829,6 +21810,15 @@ impl Engine {
     /// rows of its own, hence a count and not a flag).
     pub fn ragged_table_rows_for_fuzzing(&self) -> usize {
         self.undo.current().ragged_table_rows()
+    }
+
+    /// Issues #634 / #635 - [`Self::ragged_table_rows_for_fuzzing`] plus
+    /// every other shape Word never writes: orphan `vMerge` continuations
+    /// (no merged cell above them), rows without a cell, tables without a
+    /// row (`DocumentTree::table_shape_defects`). `rpc_command` asserts a
+    /// table command never raises it.
+    pub fn table_shape_defects_for_fuzzing(&self) -> usize {
+        self.undo.current().table_shape_defects()
     }
 
     /// Issue #341 — a per-component fingerprint of the session state a
@@ -32724,6 +32714,10 @@ mod mutation_signal_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod table_merge_tests;
 
+/// Issues #641 / #642 / #634 / #635 - column widths on insert, no-op table
+/// edits, vertical merges through row commands, the last row / column.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod table_edit_shape_tests;
 /// Issues #484 / #175 - table commands address GRID columns, and a table
 /// nested in a cell is addressed (and edited) by its own path.
 #[cfg(all(test, feature = "fuzz-native"))]
