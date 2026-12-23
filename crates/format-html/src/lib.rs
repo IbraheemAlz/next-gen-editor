@@ -431,8 +431,10 @@ fn build_inline_style(s: &SpanStyle) -> String {
         escape_attr_into(name, &mut css);
         css.push_str("\";");
     }
-    if let Some(px) = s.font_size {
-        css.push_str(&format!("font-size:{px}px;"));
+    /* Issue #781 - the model's size is in points; `px` would be read as
+    3/4 of it by every browser and by the editor's own `.html` open. */
+    if let Some(pt) = s.font_size {
+        css.push_str(&format!("font-size:{pt}pt;"));
     }
     css
 }
@@ -751,7 +753,7 @@ mod tests {
         /* Default-styled prefix "Hello ", then styled "bold", then "!". */
         assert!(html.starts_with("<p>Hello "), "got: {html}");
         assert!(
-            html.contains("<span style=\"color:#ff0000;font-size:14px;\"><b>bold</b></span>"),
+            html.contains("<span style=\"color:#ff0000;font-size:14pt;\"><b>bold</b></span>"),
             "got: {html}"
         );
         assert!(html.ends_with("!</p>"));

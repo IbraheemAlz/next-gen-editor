@@ -146,7 +146,7 @@ async function mirrorGrid(page: Page): Promise<Record<string, string>> {
         for (const td of root.querySelectorAll<HTMLElement>(
             ':scope > table > tbody > tr > td',
         )) {
-            let text = [...td.querySelectorAll(':scope > p')]
+            let text = [...td.querySelectorAll(':scope > p, :scope > [role="list"] p')]
                 .map((p) => p.textContent ?? '')
                 .join('|');
             const cs = td.getAttribute('aria-colspan');
@@ -602,6 +602,10 @@ test('#741: Delete row renumbers every later list marker at once', async ({ page
     await menu(page, a1, 'Delete row');
     const now = await markerInk(page, [B(1), C(0, 0), B(0)]);
     expect(now, 'the marker changed (it used to stay "5.")').not.toBe(fifth);
+    /* Issue #758 - and the accessibility mirror reads the new number. */
+    await expect(
+        page.locator('.a11y-mirror td[data-row="0"][data-col="0"] .a11y-marker'),
+    ).toHaveText('2.');
 
     /* The reference: the same document saved and re-opened, its markers
        stamped fresh by the reader. */

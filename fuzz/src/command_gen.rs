@@ -1943,6 +1943,8 @@ classify_variants! {
     SetPageOrientation { .. } => false,
     ToggleList { .. } => true, // gen_targeted_command
     ChangeListLevel { .. } => false,
+    ShiftListIndent { .. } => false,
+    SetListNumbering { .. } => false,
     SetParagraphIndent { .. } => true, // gen_targeted_command
     SetLineSpacing { .. } => true,         // gen_targeted_command
     SetParagraphSpacing { .. } => true,    // gen_measure_command (#815)
@@ -2764,7 +2766,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 111;
+        const EXPECTED_VARIANT_COUNT: usize = 113;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

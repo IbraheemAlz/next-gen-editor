@@ -56,7 +56,6 @@ fn gen_para_properties(u: &mut Unstructured) -> ParaProperties {
             first_line_twips: small_i32(u, 20_000),
             hanging_twips: small_i32(u, 20_000),
             ..Default::default()
-
         },
         spacing: Spacing {
             before_twips: small_i32(u, 20_000),

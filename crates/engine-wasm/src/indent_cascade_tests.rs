@@ -38,7 +38,13 @@ fn item(style: Indent, direct: Indent, own_list: bool, level: i32) -> engine::Pa
 }
 
 fn effective(p: &engine::Paragraph) -> (i32, i32, i32, i32) {
-    effective_indent_twips(p, ShapingDirection::Ltr)
+    let i = p.shown_indent();
+    (
+        i.start_twips,
+        i.end_twips,
+        i.first_line_twips,
+        i.hanging_twips,
+    )
 }
 
 /// "List Paragraph" (0.5 in) under a second-level item (1 in): the level
@@ -109,10 +115,6 @@ fn a_flush_list_item_keeps_its_marker_clear_of_the_text() {
         );
         p.text = "word ".repeat(60);
         p.props.direction = Some(direction);
-        /* The level's leading indent lands on the end slot in an RTL
-        paragraph: hold that one off too. */
-        p.props.indent.set_end(0);
-        p.direct_overrides.indent = p.props.indent;
         let mut doc = DocumentTree::new();
         doc.blocks = vec![engine::Block::Paragraph(p)].into();
         let e = engine_with(doc);
@@ -155,7 +157,7 @@ fn a_flush_list_item_keeps_its_marker_clear_of_the_text() {
 /// where nothing is inherited.
 #[test]
 fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
-    let mut doc = DocumentTree::from_paragraphs(["styled", "plain"].map(String::from));
+    let mut doc = DocumentTree::from_paragraphs(["styled", "plain", "item"].map(String::from));
     doc.styles.insert(
         "Indented".into(),
         engine::ParagraphStyle {
@@ -179,10 +181,17 @@ fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
             style_id: Some("Indented".into()),
         },
     );
+    apply(
+        &mut e,
+        Command::ToggleList {
+            range: at(2),
+            kind: bridge::ListKind::Bullet,
+        },
+    );
     let set = |start_pt, first_line_pt| Command::SetParagraphIndent {
         range: BridgeLogicalRange {
             start: bpos_top(0, 0),
-            end: bpos_top(1, 0),
+            end: bpos_top(2, 0),
         },
         start_pt,
         end_pt: 0.0,
@@ -196,7 +205,7 @@ fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
             .expect("paragraph")
             .clone()
     };
-    let (styled, plain) = (para(0), para(1));
+    let (styled, plain, listed) = (para(0), para(1), para(2));
     assert!(styled.direct_overrides.indent.zero.start);
     assert!(styled.direct_overrides.indent.zero.first_line);
     assert!(
@@ -204,6 +213,10 @@ fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
         "nothing inherited"
     );
     assert_eq!(plain.direct_overrides.indent, Indent::default());
+    /* The stock level: text at 0.5 in, the marker hanging 0.25 in. */
+    let zero = listed.direct_overrides.indent.zero;
+    assert_eq!((zero.start, zero.end, zero.first_line), (true, false, true));
+    assert_eq!(effective(&listed), (0, 0, 0, 0), "flush");
     /* A re-cascade (a style edit, save + reopen) keeps it. */
     let doc = e.undo.current();
     let mut again = styled.clone();

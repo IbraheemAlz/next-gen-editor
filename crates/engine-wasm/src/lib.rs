@@ -49,6 +49,9 @@ use text_pipeline::{
 use wasm_bindgen::prelude::*;
 use web_sys::OffscreenCanvasRenderingContext2d;
 
+/// Issue #758 — the accessibility mirror's list items and the diff behind
+/// its deltas.
+mod a11y_delta;
 mod error_reply;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
@@ -4553,7 +4556,7 @@ fn layout_note_paragraph_with_composition(
     /* Issue #731 — previews in the direction the commit gives the
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
-    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
+    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
     layout_paragraph(ParagraphConfig {
@@ -5250,8 +5253,7 @@ fn lay_out_header_footer_box(
                     (Some(c), Some(p)) => composition_base_direction(&p.base, &c.text, cfg, sctx),
                     _ => resolve_base_direction(para, cfg, sctx),
                 };
-                let (ind_s, ind_e, ind_fl, ind_h) =
-                    effective_layout_indents(para, base_direction, scale);
+                let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
                 let (mut lh_px, lh_exact, font_line) =
                     paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
                 let (text, spans) = if let Some(p) = &preview {
@@ -5594,26 +5596,28 @@ fn composition_base_direction(
 /// Stamp a [`typed_text_direction`] answer on the paragraphs `from..=to`
 /// (one paragraph when equal) as a direct override — `set_direction`, the
 /// toolbar's own write, so `ApplyStyle` keeps it and the writer emits it.
+/// Issue #662 — with `review` (review mode on, in the body) the stamp is a
+/// paragraph-property change like the toolbar's: recorded through the ONE
+/// recorder ([`DocumentTree::paragraph_command`]), so rejecting the typing
+/// gives the paragraph its direction back too.
 fn with_typed_direction(
     doc: DocumentTree,
     from: &BridgeBlockPath,
     to: &BridgeBlockPath,
     direction: Option<engine::TextDirection>,
+    review: Option<engine::ReviewStamp<'_>>,
 ) -> DocumentTree {
-    match direction {
-        Some(d) => doc.set_direction(
-            EnginePos {
-                path: bridge_to_engine_path(from.clone()),
-                offset: 0,
-            },
-            EnginePos {
-                path: bridge_to_engine_path(to.clone()),
-                offset: 0,
-            },
-            d,
-        ),
-        None => doc,
-    }
+    let Some(d) = direction else {
+        return doc;
+    };
+    let at = |path: &BridgeBlockPath| EnginePos {
+        path: bridge_to_engine_path(path.clone()),
+        offset: 0,
+    };
+    doc.paragraph_command(at(from), at(to), review, |doc, s, e| {
+        Some(doc.set_direction(s, e, d))
+    })
+    .unwrap_or(doc)
 }
 
 /// Issue #731 — [`typed_text_direction`] for a multi-line plain paste of
@@ -5657,6 +5661,7 @@ fn seeded_document(text: &str) -> DocumentTree {
         &top,
         &top,
         typed_text_direction(true, None, text),
+        None,
     )
 }
 
@@ -5675,113 +5680,17 @@ fn block_path_plus(path: &BridgeBlockPath, by: u32) -> BridgeBlockPath {
     out
 }
 
-/// Pull the four Phase-2 indent fields off `para.props`, convert to layout
-/// px. Returned in `(indent_start, indent_end, first_line, hanging)`.
-fn props_to_layout_indents(props: &engine::ParaProperties, scale: f32) -> (f32, f32, f32, f32) {
+/// The indents that reach `layout_paragraph`, in layout px: `(start, end,
+/// first_line, hanging)` of [`engine::Paragraph::shown_indent`] — the ruler's
+/// read-back (`indent_for_caret`) reads the same, so the two cannot differ
+/// (issues #50 / #58).
+fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, f32, f32) {
+    let shown = para.shown_indent();
     (
-        twips_to_layout_px(props.indent.start_twips, scale),
-        twips_to_layout_px(props.indent.end_twips, scale),
-        twips_to_layout_px(props.indent.first_line_twips, scale),
-        twips_to_layout_px(props.indent.hanging_twips, scale),
-    )
-}
-
-/// Issue #50 / #58 — per-slot merge of a paragraph's direct `<w:ind>` over
-/// its resolved numbering-level indent (`resolved_list_indent`, stamped by
-/// the marker resolver next to `resolved_marker`), in twips. A direct
-/// `<w:ind>` attribute wins over the level's, but a PARTIAL direct indent
-/// (a ruler end-indent drag writes `{0, E, 0, 0}`; a docx pPr may carry only
-/// `w:ind w:end`) must not strip the level's start/hanging wholesale — that
-/// re-creates the issue-#50 invisible-marker collapse this fallback exists
-/// to fix. "Set" is `Indent::names_*` (issue #819: an explicit zero is set —
-/// `<w:ind w:left="0" w:firstLine="0"/>` puts a list item flush at the
-/// margin). `firstLine` / `hanging` merge as a pair (mutually exclusive in
-/// OOXML — one side being set shadows both of the level's).
-///
-/// Word applies a numbering level between the paragraph STYLE and the
-/// paragraph's own formatting when the paragraph carries the `<w:numPr>`
-/// itself (one that spells only a level within the style's list too, issue
-/// #651): "List Paragraph" indents every item by 0.5 in, and it is the
-/// level's indent that sets the second level of a list further in. A list
-/// the style binds keeps the style's own indent over the level's.
-///
-/// The level indent is authored leading-edge-relative (OOXML logical
-/// start), so for an RTL paragraph it lands on the end slot before the
-/// merge — that is the slot `layout_paragraph` reads the leading offset
-/// from when the base direction is RTL; a direct indent keeps the legacy
-/// slot convention untouched.
-///
-/// Shared by [`effective_layout_indents`] (layout, converts to px) and
-/// `indent_for_caret` (the Ruler read-back, converts to pt) so the two can
-/// never diverge again — issue #58 was exactly that divergence, where the
-/// Ruler read raw `props.indent` and reported 0 for a toggled list whose
-/// rendered text was visibly indented.
-fn effective_indent_twips(
-    para: &engine::Paragraph,
-    base_direction: ShapingDirection,
-) -> (i32, i32, i32, i32) {
-    let d = para.props.indent;
-    let Some(li) = para.resolved_list_indent else {
-        return (
-            d.start_twips,
-            d.end_twips,
-            d.first_line_twips,
-            d.hanging_twips,
-        );
-    };
-    let (li_start_slot, li_end_slot) = match base_direction {
-        ShapingDirection::Rtl => (li.end_twips, li.start_twips),
-        ShapingDirection::Ltr => (li.start_twips, li.end_twips),
-    };
-    /* What outranks the level: the paragraph's own indent, and the style's
-    when the style binds the list. */
-    let own = para.direct_overrides.indent;
-    let own_list = para.direct_overrides.list_item.is_some();
-    let over = |own: bool, any: bool, level: bool| own || (any && !(own_list && level));
-    let (li_start, li_end) = match base_direction {
-        ShapingDirection::Rtl => (li.names_end(), li.names_start()),
-        ShapingDirection::Ltr => (li.names_start(), li.names_end()),
-    };
-    let s = if over(own.names_start(), d.names_start(), li_start) {
-        d.start_twips
-    } else {
-        li_start_slot
-    };
-    let e = if over(own.names_end(), d.names_end(), li_end) {
-        d.end_twips
-    } else {
-        li_end_slot
-    };
-    let (fl, hang) = if over(
-        own.names_first_line(),
-        d.names_first_line(),
-        li.names_first_line(),
-    ) {
-        (d.first_line_twips, d.hanging_twips)
-    } else {
-        (li.first_line_twips, li.hanging_twips)
-    };
-    (s, e, fl, hang)
-}
-
-/// Issue #50 — the indents that actually reach `layout_paragraph`. Without
-/// the numbering-level fallback an interactively-toggled list lays out at
-/// indent 0, without the gutter its marker stands in (issue #50: the bullet
-/// used to be painted underneath the first text glyph there).
-fn effective_layout_indents(
-    para: &engine::Paragraph,
-    base_direction: ShapingDirection,
-    scale: f32,
-) -> (f32, f32, f32, f32) {
-    if para.resolved_list_indent.is_none() {
-        return props_to_layout_indents(&para.props, scale);
-    }
-    let (s, e, fl, hang) = effective_indent_twips(para, base_direction);
-    (
-        twips_to_layout_px(s, scale),
-        twips_to_layout_px(e, scale),
-        twips_to_layout_px(fl, scale),
-        twips_to_layout_px(hang, scale),
+        twips_to_layout_px(shown.start_twips, scale),
+        twips_to_layout_px(shown.end_twips, scale),
+        twips_to_layout_px(shown.first_line_twips, scale),
+        twips_to_layout_px(shown.hanging_twips, scale),
     )
 }
 
@@ -7187,7 +7096,7 @@ fn with_paragraph_config<R>(
     lay_out: impl FnOnce(ParagraphConfig<'_>) -> R,
 ) -> R {
     let base_direction = resolve_base_direction(para, cfg, sctx);
-    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
+    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
@@ -8678,18 +8587,27 @@ fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
 /// the list there instead of splitting the paragraph: a nested item moves
 /// up one level, a top-level item leaves the list (Word; the OnlyOffice
 /// model "loses or outdents its numbering"). `None` when the paragraph at
-/// `at` is not an empty list item, so Enter splits as usual.
-fn empty_list_item_exit(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<DocumentTree> {
+/// `at` is not an empty list item, so Enter splits as usual. Issue #662 —
+/// a list-membership change like the list buttons', so with `review` it
+/// records the paragraph's `<w:pPrChange>` (the ONE recorder,
+/// [`DocumentTree::paragraph_command`]).
+fn empty_list_item_exit(
+    doc: &DocumentTree,
+    at: &BridgeLogicalPos,
+    review: Option<engine::ReviewStamp<'_>>,
+) -> Option<DocumentTree> {
     let para = doc.paragraph_at_path(&bridge_to_engine_path(at.path.clone()))?;
     let item = para.list_item?;
     if !para.text.is_empty() {
         return None;
     }
     let pos = to_engine_pos(at.clone());
-    Some(if item.ilvl > 0 {
-        doc.change_list_level_on_range(pos.clone(), pos, -1)
-    } else {
-        doc.clear_list_item_on_range(pos.clone(), pos)
+    doc.paragraph_command(pos.clone(), pos, review, |d, s, e| {
+        Some(if item.ilvl > 0 {
+            d.change_list_level_on_range(s, e, -1)
+        } else {
+            d.clear_list_item_on_range(s, e)
+        })
     })
 }
 
@@ -8962,6 +8880,11 @@ enum CollapsedDelete {
     /// (Word for the web, 2026-12-23): nothing is deleted, the caret moves
     /// to this position, the start of the table's first cell.
     EnterNextTable(BridgeLogicalPos),
+    /// Issue #752 — Backspace at the start of the paragraph at this path,
+    /// a list item or an indented paragraph: undo one step of its list /
+    /// indent formatting ([`DocumentTree::backspace_outdent_at`]) instead
+    /// of joining it to the previous paragraph.
+    Outdent(EngineBlockPath),
 }
 
 /// Walk the document's paragraphs in linear order (depth-first into
@@ -10322,12 +10245,14 @@ fn build_a11y_note(
 /// from: the DOCUMENT's direction (every paragraph node's `direction`,
 /// [`Engine::document_direction`]) and [`paragraph_base_direction`]'s
 /// inputs (the body's style cascade — stories share the document's style
-/// table — and the layout config's base).
+/// table — and the layout config's base). Issue #628 — and its heading
+/// level, resolved from the same style table.
 #[derive(Clone, Copy)]
 struct A11yDirs<'a> {
     document: Direction,
     styles: engine::StyleCascade<'a>,
     base: ShapingDirection,
+    headings: &'a engine::toc::HeadingLevels<'a>,
 }
 
 /// Issue #165 — where a block list sits, for the text-box region ids its
@@ -10487,6 +10412,10 @@ fn push_a11y_paragraph(
     out.push(A11yNode::Paragraph(A11yParagraph {
         direction: dirs.document,
         resolved_direction,
+        /* Issue #628 — a heading by its outline level or style; issue
+        #758 — a list item with the marker the page shows. */
+        heading: dirs.headings.level(p),
+        list: a11y_delta::a11y_list_item(p),
         runs: a11y_runs(p, &a11y_inline_marks(p, scope, path), scope.sctx),
     }));
     push_a11y_text_boxes(out, p, dirs, scope, path);
@@ -10630,65 +10559,6 @@ fn build_a11y_table(
     A11yTable { block_index, rows }
 }
 
-/// Diff two accessibility node lists into the minimal patch set (Backlog
-/// #10).
-///
-/// A prefix/suffix trim: nodes equal at the front and back are skipped,
-/// leaving one changed region. Overlapping positions in that region become
-/// `Update`s; then the longer side contributes `Insert`s or `Remove`s — never
-/// both, since trimming leaves a single region that only grows or shrinks.
-/// Typing in paragraph K trims to `{K}` → one `Update`; pressing Enter in K
-/// yields `Update(K)` + `Insert(K+1)`.
-fn diff_a11y(prev: &[A11yNode], next: &[A11yNode]) -> Vec<A11yPatch> {
-    let max_common = prev.len().min(next.len());
-
-    /* Common prefix: nodes identical from the front. */
-    let mut pre = 0;
-    while pre < max_common && prev[pre] == next[pre] {
-        pre += 1;
-    }
-
-    /* Common suffix: nodes identical from the back, not overrunning the
-    prefix already matched on either side. */
-    let mut suf = 0;
-    while suf < max_common - pre && prev[prev.len() - 1 - suf] == next[next.len() - 1 - suf] {
-        suf += 1;
-    }
-
-    let old_mid = &prev[pre..prev.len() - suf];
-    let new_mid = &next[pre..next.len() - suf];
-    let overlap = old_mid.len().min(new_mid.len());
-
-    let mut patches: Vec<A11yPatch> = Vec::new();
-    /* Overlapping positions: replace where the node actually differs. */
-    for (j, (old, new)) in old_mid.iter().zip(new_mid.iter()).enumerate() {
-        if old != new {
-            patches.push(A11yPatch::Update {
-                index: (pre + j) as u32,
-                node: new.clone(),
-            });
-        }
-    }
-    /* The longer side: grow with `Insert`s or shrink with `Remove`s. */
-    if new_mid.len() > overlap {
-        for (j, node) in new_mid.iter().enumerate().skip(overlap) {
-            patches.push(A11yPatch::Insert {
-                index: (pre + j) as u32,
-                node: node.clone(),
-            });
-        }
-    } else {
-        /* Each removal shrinks the list, so the next stale node slides into
-        the same index — remove there repeatedly. */
-        for _ in overlap..old_mid.len() {
-            patches.push(A11yPatch::Remove {
-                index: (pre + overlap) as u32,
-            });
-        }
-    }
-    patches
-}
-
 /// Bridge `TextAttrsPatch` → engine `SpanStyle`. Shared by the body
 /// `ApplyFormatting` handler and the Phase 3 (#39) story twin.
 ///
@@ -10829,11 +10699,15 @@ impl Engine {
 
     /// Issue #664 — the ONE resolution of the Tab key
     /// ([`Command::TabKey`]), against the engine's own selection (the
-    /// shell's mirror lags the queue): a caret in a table cell moves to
-    /// the next / previous cell, a caret in a list item changes the level
-    /// of every list paragraph the selection covers, any other Tab inserts
-    /// a tab character at the caret. Shift+Tab outside cells and lists —
-    /// and any Tab with no selection — stays a `TabKey`, which
+    /// shell's mirror lags the queue). Issue #768 — Word's routing (oracle
+    /// E2 / E3 / M2 / M3; the full table is on [`Command::TabKey`]): a
+    /// caret at the START of a list item (or a selection from an item's
+    /// start / over several paragraphs) changes the level — or, on the
+    /// first item of its list, moves the whole list — also inside a table
+    /// cell; otherwise a caret in a cell moves to the next / previous cell;
+    /// otherwise Tab inserts a tab character (inside a list item's text
+    /// too) and Shift+Tab promotes a list item. Shift+Tab outside cells and
+    /// lists — and any Tab with no selection — stays a `TabKey`, which
     /// `apply_command` answers as a no-op. Every other command is returned
     /// unchanged.
     fn resolve_tab_key(&self, cmd: Command) -> Command {
@@ -10843,31 +10717,78 @@ impl Engine {
         let Some(sel) = self.selection.as_ref() else {
             return cmd;
         };
-        if sel
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let collapsed = start == end;
+        let in_cell = sel
             .caret
             .path
             .steps
             .iter()
-            .any(|s| matches!(s, BridgePathStep::Cell { .. }))
-        {
-            return Command::MoveCaret {
-                direction: if shift {
-                    MoveDirection::PrevCell
+            .any(|s| matches!(s, BridgePathStep::Cell { .. }));
+        let cell_span = !matches!(sel.kind, SelectionKind::Linear)
+            || (in_cell
+                && !engine::same_parent(
+                    &bridge_to_engine_path(start.path.clone()),
+                    &bridge_to_engine_path(end.path.clone()),
+                ));
+        let ilvl = self.list_ilvl_for_caret(&sel.caret.path);
+        let start_in_list = self.list_ilvl_for_caret(&start.path).is_some();
+        /* Word: only a Tab at an item's START (or over whole items)
+        changes the level; inside its text it is a tab character. */
+        let at_item_start = !cell_span
+            && ((start_in_list && start.offset == 0)
+                || (!collapsed && start.path != end.path && (start_in_list || ilvl.is_some())));
+        let level_range = BridgeLogicalRange {
+            start: start.clone(),
+            end,
+        };
+        let next_cell = Command::MoveCaret {
+            direction: if shift {
+                MoveDirection::PrevCell
+            } else {
+                MoveDirection::NextCell
+            },
+            extend: false,
+        };
+        if at_item_start {
+            if !shift {
+                let first = collapsed
+                    && self.with_selection_doc(|d| {
+                        d.is_first_list_item(&bridge_to_engine_path(start.path.clone()))
+                    });
+                return if first {
+                    Command::ShiftListIndent {
+                        at: start,
+                        delta: 1,
+                    }
                 } else {
-                    MoveDirection::NextCell
-                },
-                extend: false,
-            };
+                    Command::ChangeListLevel {
+                        range: level_range,
+                        delta: 1,
+                    }
+                };
+            }
+            /* A level-0 item in a cell has no level to give back: the
+            table takes the key. */
+            if !(in_cell && collapsed && ilvl == Some(0)) {
+                return Command::ChangeListLevel {
+                    range: level_range,
+                    delta: -1,
+                };
+            }
         }
-        if self.list_ilvl_for_caret(&sel.caret.path).is_some() {
-            let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-            return Command::ChangeListLevel {
-                range: BridgeLogicalRange { start, end },
-                delta: if shift { -1 } else { 1 },
-            };
+        if in_cell {
+            return next_cell;
         }
         if shift {
-            return cmd;
+            return if ilvl.is_some() {
+                Command::ChangeListLevel {
+                    range: level_range,
+                    delta: -1,
+                }
+            } else {
+                cmd
+            };
         }
         Command::InsertText {
             at: None,
@@ -10906,7 +10827,7 @@ impl Engine {
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
-        let burst = undo_burst::burst_kind(&cmd, self.selection.as_ref());
+        let burst = self.burst_for(&cmd);
         let continued = burst.is_some_and(|k| self.burst_continues(k));
         if continued {
             self.undo.coalesce_next_push();
@@ -11522,6 +11443,26 @@ impl Engine {
             // numbering synthesizer ships.
             Command::ToggleList { range, kind } => self.do_toggle_list(range, kind),
             Command::ChangeListLevel { range, delta } => self.do_change_list_level(range, delta),
+            Command::ShiftListIndent { at, delta } => self.list_edit_at(
+                at,
+                move |d, p| d.shift_list_indent_at(p, delta),
+                if delta < 0 {
+                    "List indent decreased"
+                } else {
+                    "List indent increased"
+                },
+            ),
+            Command::SetListNumbering { at, mode } => self.list_edit_at(
+                at,
+                move |d, p| match mode {
+                    bridge::ListNumbering::Restart => d.restart_numbering_at(p),
+                    bridge::ListNumbering::Continue => d.continue_numbering_at(p),
+                },
+                match mode {
+                    bridge::ListNumbering::Restart => "Numbering restarted",
+                    bridge::ListNumbering::Continue => "Numbering continued",
+                },
+            ),
 
             // Sprint 6 (UI Edition) — paragraph indent, line spacing,
             // shading.
@@ -11770,7 +11711,7 @@ impl Engine {
             .and_then(|p| typed_text_direction(holds_no_text(&p.text), p.props.direction, &text));
         let at_path = engine_to_bridge_path(pos.path.clone());
         let new_doc = self.undo.current().insert_text(pos, &text);
-        let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed);
+        let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed, None);
         self.undo.push(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -13975,7 +13916,7 @@ impl Engine {
                             let base_direction =
                                 composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
-                                effective_layout_indents(para, base_direction, scale);
+                                effective_layout_indents(para, scale);
                             let tab_stops_px = tab_stops_to_layout_px(&para.props.tab_stops, scale);
                             let (lh_px, lh_exact, font_line) = paragraph_line_rule(
                                 para,
@@ -15164,7 +15105,10 @@ impl Engine {
     /// engine) to the live document over `[start, end]`, once per
     /// [`Self::format_pieces`] piece, threading the result. The body
     /// path of every paragraph-formatting command goes through here, so
-    /// a `TABLE_CELLS` selection formats exactly its rectangle.
+    /// a `TABLE_CELLS` selection formats exactly its rectangle — and,
+    /// issue #662, so with review mode on every paragraph the command
+    /// changes records its `<w:pPrChange>` through the ONE recorder
+    /// ([`DocumentTree::paragraph_command`]).
     ///
     /// Issues #690 / #672 / #783 — `f` is the engine mutation's `try_*`
     /// form, which reports "nothing changed" as `None`: the fold answers
@@ -15177,13 +15121,26 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
         let mut doc: Option<DocumentTree> = None;
         for (s, e) in self.format_pieces(start, end) {
-            if let Some(next) = f(doc.as_ref().unwrap_or(self.undo.current()), s, e) {
+            let base = doc.as_ref().unwrap_or(self.undo.current());
+            if let Some(next) = base.paragraph_command(s, e, review, &mut f) {
                 doc = Some(next);
             }
         }
         doc
+    }
+
+    /// Issue #662 — who records a tracked paragraph-property change:
+    /// the review author, at `date` (the [`Self::current_review_date`] a
+    /// caller took when review mode is on — `None` when it is off).
+    fn review_stamp<'a>(&'a self, date: Option<&'a str>) -> Option<engine::ReviewStamp<'a>> {
+        date.map(|date| engine::ReviewStamp {
+            author: &self.review_author,
+            date,
+        })
     }
 
     /* ===========================================================
@@ -17346,6 +17303,8 @@ impl Engine {
             protection: self.protection_mode().map(bridge_protection_mode),
             /* Issue #387 — `apply` stamps the command's classification. */
             reveal_caret: false,
+            /* Issue #616 — set by the paste that left pictures behind. */
+            pictures_not_pasted: Vec::new(),
         }
     }
 
@@ -17384,26 +17343,24 @@ impl Engine {
     /// Issue #58 — this used to read raw `para.props.indent` directly, so
     /// a toggled list (whose indent lives in `resolved_list_indent`, not
     /// `props.indent`) read back as all-zero even though the paragraph
-    /// visibly rendered indented. Routes through the same per-slot merge
-    /// [`effective_layout_indents`] uses so the Ruler can never lie about
-    /// what was actually painted. `paragraph_direction_at` resolves the
-    /// same base-direction precedence `effective_layout_indents`' RTL
-    /// slot-swap depends on.
+    /// visibly rendered indented. Reads what layout reads
+    /// ([`engine::Paragraph::shown_indent`]) so the Ruler can never lie about
+    /// what was actually painted. Issue #778 — both are logical (`start`
+    /// is the right-hand edge of an RTL paragraph, as the Ruler draws it).
     fn indent_for_caret(&self, path: &BridgeBlockPath) -> BridgeIndent {
         let engine_path = bridge_path_to_engine(path);
-        let base_direction = self.paragraph_direction_at(path);
         self.with_selection_doc(|d| {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return BridgeIndent::default();
             };
-            let (s, e, fl, hang) = effective_indent_twips(para, base_direction);
+            let shown = para.shown_indent();
             /* twips → pt (20 twips = 1 pt). first_line/hanging are mutually
             exclusive in OOXML; at most one is non-zero, so the difference
             recovers the signed offset. */
             BridgeIndent {
-                start_pt: s as f32 / 20.0,
-                end_pt: e as f32 / 20.0,
-                first_line_pt: (fl - hang) as f32 / 20.0,
+                start_pt: shown.start_twips as f32 / 20.0,
+                end_pt: shown.end_twips as f32 / 20.0,
+                first_line_pt: (shown.first_line_twips - shown.hanging_twips) as f32 / 20.0,
             }
         })
     }
@@ -18339,7 +18296,9 @@ impl Engine {
         /* Issue #731 — as in the body. */
         let typed = typed_direction_at(&base, &start.path, &text);
         let new_doc = base.insert_text(to_engine_pos(start.clone()), &text);
-        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
+        /* A story records no tracked change (#662: the review pane
+        resolves the body only). */
+        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, None);
         let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` is the live selection's start or
         `do_insert_text_interactive`'s `clamp_pos`'d `at`, never a raw wire
@@ -18422,7 +18381,7 @@ impl Engine {
         }
         let plan = Self::collapsed_delete_plan(
             &temp,
-            sel.caret,
+            sel.caret.clone(),
             forward,
             by_word,
             self.tracking_changes,
@@ -18439,6 +18398,10 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
+            CollapsedDelete::Outdent(para) => match temp.backspace_outdent_at(&para) {
+                Some(new_doc) => self.commit_story_edit(&new_doc, sel.caret),
+                None => self.selection_changed(),
+            },
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
                 let new_doc =
@@ -18553,6 +18516,7 @@ impl Engine {
                 &block_path_plus(&start.path, line),
                 &caret.path,
                 Some(d),
+                None,
             ),
             None => new_doc,
         };
@@ -20136,7 +20100,12 @@ impl Engine {
         } else {
             base.insert_text(to_engine_pos(start.clone()), &text)
         };
-        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
+        /* Issue #662 — with review mode on the stamp is recorded. */
+        let review = tracking.then_some(engine::ReviewStamp {
+            author: &author,
+            date: &date,
+        });
+        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, review);
         /* Issue #512 audit: `start` is the live selection's start (every
         selection store is clamped) or the `clamp_pos`'d `at` above - never a
         raw wire offset - so the add cannot wrap. */
@@ -20256,13 +20225,17 @@ impl Engine {
             }
         };
         /* Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list
-        item ends the list there instead of splitting. Not while review
-        mode records: a numbering change is no tracked revision the engine
-        can write, so the tracked split stays. */
+        item ends the list there instead of splitting. Issue #662 — with
+        review mode on too, in the body: the numbering change is recorded
+        as the paragraph's `<w:pPrChange>`. A story records no tracked
+        change (the review pane resolves the body only), so there the
+        tracked split stays. */
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
         if collapsed
-            && !self.tracking_changes
-            && let Some(exited) = self.with_selection_doc(|d| empty_list_item_exit(d, &at))
+            && (review.is_none() || !self.story_active())
+            && let Some(exited) = self.with_selection_doc(|d| empty_list_item_exit(d, &at, review))
         {
             self.layout_cache.get_mut().clear();
             if self.story_active() {
@@ -20360,7 +20333,7 @@ impl Engine {
         }
         let plan = Self::collapsed_delete_plan(
             self.undo.current(),
-            sel.caret,
+            sel.caret.clone(),
             forward,
             by_word,
             self.tracking_changes,
@@ -20377,6 +20350,17 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
+            CollapsedDelete::Outdent(para) => match self.undo.current().backspace_outdent_at(&para)
+            {
+                Some(new_doc) => {
+                    /* The marker / indent moved: the layout caches key
+                    paragraphs by content, but a renumbered tail is
+                    cheaper to re-lay out whole (as the list commands do). */
+                    self.layout_cache.get_mut().clear();
+                    self.commit_edit(new_doc, sel.caret)
+                }
+                None => self.selection_changed(),
+            },
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
@@ -20679,6 +20663,15 @@ impl Engine {
         tracking: bool,
         code_view: bool,
     ) -> CollapsedDelete {
+        /* Issue #752 (Word and Google Docs, oracle C4 / C5) — Backspace at
+        a list item's start removes its number first, then its indent;
+        only a paragraph with neither joins the previous one. */
+        if !forward && caret.offset == 0 {
+            let path = bridge_to_engine_path(caret.path.clone());
+            if doc.backspace_outdents_at(&path) {
+                return CollapsedDelete::Outdent(path);
+            }
+        }
         let (start, end) = match Self::delete_target_in(doc, code_view, caret, forward, by_word) {
             None => return CollapsedDelete::Nothing,
             Some(FieldDeleteStep::Select(lo, hi)) => return CollapsedDelete::SelectField(lo, hi),
@@ -21167,7 +21160,9 @@ impl Engine {
         let doc = self.undo.current();
         /* Issues #552 / #731 — the DOCUMENT's default direction, and what
         each paragraph resolves its own from. */
+        let headings = engine::toc::HeadingLevels::of(doc);
         let direction = A11yDirs {
+            headings: &headings,
             document: match self.document_direction() {
                 ShapingDirection::Rtl => Direction::Rtl,
                 ShapingDirection::Ltr => Direction::Ltr,
@@ -21286,7 +21281,7 @@ impl Engine {
                     nodes: next.clone(),
                 },
             }],
-            Some(prev) => diff_a11y(prev, &next),
+            Some(prev) => a11y_delta::diff_a11y(prev, &next),
         };
         self.a11y_cache = Some(next);
         patches
@@ -21431,23 +21426,23 @@ impl Engine {
         let first = start.path.clone();
         /* Issue #366 — with review mode on, every pasted line is a
         tracked insertion and every newline an inserted paragraph mark. */
-        let (new_doc, caret) = if self.tracking_changes {
-            base.tracked_insert_multiline(
-                to_engine_pos(start),
-                &normalized,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.insert_multiline(to_engine_pos(start), &normalized)
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let (new_doc, caret) = match review {
+            Some(r) => {
+                base.tracked_insert_multiline(to_engine_pos(start), &normalized, r.author, r.date)
+            }
+            None => base.insert_multiline(to_engine_pos(start), &normalized),
         };
         let caret = to_bridge_pos(caret);
+        /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = match typed {
             Some((line, d)) => with_typed_direction(
                 new_doc,
                 &block_path_plus(&first, line),
                 &caret.path,
                 Some(d),
+                review,
             ),
             None => new_doc,
         };
@@ -21489,14 +21484,18 @@ impl Engine {
         of THIS document (its own list when it is still defined here,
         else a new one), and every paragraph is formatted through this
         document's style cascade. */
-        let (blocks_in, adopted) = {
+        let (blocks_in, mut adopted) = {
             let mut target = engine::html::HtmlTarget::new(self.undo.current());
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
+        /* Issue #616 — the pictures the fragment carried that did not
+        come across ride the reply (the text arrives either way), so the
+        shell can say so instead of dropping them in silence. */
+        let skipped = pictures_not_pasted(std::mem::take(&mut adopted.skipped));
         if blocks_in.is_empty() {
             /* No parseable content — leave the document untouched. */
-            return self.selection_changed();
+            return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
         let at = self
             .selection
@@ -21539,18 +21538,18 @@ impl Engine {
         let landing = start.path.clone();
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
-        let (new_doc, caret) = if self.tracking_changes {
-            base.tracked_insert_rich_blocks(
-                to_engine_pos(start),
-                &blocks_in,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.insert_rich_blocks(to_engine_pos(start), &blocks_in)
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let (new_doc, caret) = match review {
+            Some(r) => {
+                base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
+            }
+            None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
-        let new_doc = with_typed_direction(new_doc, &landing, &landing, typed);
-        self.commit_edit(new_doc, to_bridge_pos(caret))
+        /* Issue #662 — with review mode on the stamp is recorded. */
+        let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
+        let reply = self.commit_edit(new_doc, to_bridge_pos(caret));
+        with_pictures_not_pasted(reply, skipped)
     }
 
     /// `Command::SetParagraphAlign` (Backlog #9) — set the alignment of every
@@ -22393,6 +22392,35 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// Issues #768 / #744 — a list edit addressed by the paragraph at
+    /// `at` (`Command::ShiftListIndent`, `Command::SetListNumbering`), in
+    /// the body or in the edited story: `edit` answers the new tree, or
+    /// `None` when nothing changes — then no undo step, no repaint, the
+    /// selection answered (#690).
+    fn list_edit_at(
+        &mut self,
+        at: BridgeLogicalPos,
+        edit: impl FnOnce(&DocumentTree, &EngineBlockPath) -> Option<DocumentTree>,
+        announcement: &str,
+    ) -> Event {
+        let path = bridge_to_engine_path(at.path.clone());
+        if self.story_active() {
+            /* Story branches skip `announce`. */
+            return self.story_mutate_changed(move |d| edit(d, &path), at, true);
+        }
+        let new_doc = edit(self.undo.current(), &path);
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
+        self.layout_cache.get_mut().clear();
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.announce(AnnouncementPriority::Polite, announcement);
+        self.selection_changed()
+    }
+
     /// `Command::SetPageMargins` (Sprint 4 UI Edition) — set the
     /// page margins (pt) on the section containing `at`.
     fn do_set_page_margins(
@@ -22977,8 +23005,26 @@ impl Engine {
         at/after the insertion point in that paragraph would end up
         INSIDE the sentinel scalar. (InsertImage is story-gated, so the
         selection always addresses the body here.) */
+        /* Issue #613 — an insert aimed at the live selection (the shell
+        sends the caret: a pasted picture, the toolbar's Insert → Image)
+        REPLACES a non-empty selection, as a paste does (`paste_base`: the
+        range removed, or recorded as a tracked deletion in review mode),
+        and the picture lands where the range's start landed. */
+        let replaced = self
+            .selection
+            .as_ref()
+            .filter(|s| s.anchor != s.caret && (at == s.caret || at == s.anchor))
+            .map(|s| ordered(s.anchor.clone(), s.caret.clone()));
+        let replacing = replaced.is_some();
+        let (base, at) = match replaced {
+            Some((start, end)) => match self.paste_base("InsertImage", &start, end) {
+                Ok(d) => d,
+                Err(e) => return *e,
+            },
+            None => (self.undo.current().clone(), at),
+        };
         let (ins_epath, ins_off) = {
-            let doc = self.undo.current();
+            let doc = &base;
             let epath = bridge_to_engine_path(at.path.clone());
             let path = if doc.paragraph_at_path(&epath).is_some() {
                 epath
@@ -22998,7 +23044,7 @@ impl Engine {
         let (w_emu, h_emu) = match fit {
             ImageFit::Original => (natural_w, natural_h),
             ImageFit::FitWidth | ImageFit::FitPage => {
-                let room = self.undo.current().text_area_at(&ins_epath);
+                let room = base.text_area_at(&ins_epath);
                 let max_height = matches!(fit, ImageFit::FitPage)
                     .then_some(room.page_height_emu)
                     .flatten();
@@ -23015,15 +23061,22 @@ impl Engine {
             content_type: image.mime,
             data: image.bytes,
         };
-        let new_doc = self.undo.current().insert_inline_image_at(
-            to_engine_pos(at),
-            engine_blob,
-            w_emu,
-            h_emu,
-        );
+        let new_doc = base.insert_inline_image_at(to_engine_pos(at), engine_blob, w_emu, h_emu);
         self.undo.push(new_doc);
-        if let Some(sel) = self.selection.as_mut() {
-            const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
+        const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
+        if replacing {
+            /* The replaced range is gone: the caret follows the picture. */
+            let caret = BridgeLogicalPos {
+                path: ins_path,
+                offset: ins_off + SENTINEL_LEN,
+            };
+            self.selection = Some(SelectionState {
+                anchor: caret.clone(),
+                caret,
+                ideal_x: None,
+                kind: SelectionKind::Linear,
+            });
+        } else if let Some(sel) = self.selection.as_mut() {
             for p in [&mut sel.anchor, &mut sel.caret] {
                 if p.path == ins_path && p.offset >= ins_off {
                     p.offset += SENTINEL_LEN;
@@ -24636,6 +24689,7 @@ fn table_error_kind(e: &engine::TableError) -> bridge::ErrorKind {
 
 #[cfg(test)]
 mod tests {
+    use super::a11y_delta::diff_a11y;
     use super::*;
     /* Issue #213 — the clipboard fragment path now goes through
     `format_docx::build_clipboard_fragment_docx`; `build_minimal_docx`
@@ -25209,6 +25263,8 @@ mod tests {
         A11yNode::Paragraph(A11yParagraph {
             direction: Direction::Ltr,
             resolved_direction: Direction::Ltr,
+            heading: None,
+            list: None,
             runs: vec![A11yRun {
                 text: text.to_string(),
                 bold: false,
@@ -26258,9 +26314,10 @@ mod tests {
             line_height: 16.0,
             line_height_exact: false,
             alignment: Alignment::Start,
-            indent_start_px: 0.0,
-            /* leading (right) inset for RTL */
-            indent_end_px: 36.0,
+            /* Issue #778 — the LOGICAL start: the right-hand inset of an
+            RTL paragraph. */
+            indent_start_px: 36.0,
+            indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
             marker_text: Some("\u{2022}".to_string()),
@@ -26279,6 +26336,19 @@ mod tests {
         assert!(
             marker.origin.x + marker.width <= 300.0,
             "marker must stay inside the paragraph box"
+        );
+        /* Issue #778 — and clear of the text: the line ends `start` from
+        the right edge, the marker sits right of it. */
+        let line = &para.lines[0];
+        let text_right = line.origin.x + line.width;
+        assert!(
+            (text_right - (300.0 - 36.0)).abs() < 0.01,
+            "the RTL text is indented from the right: ends at {text_right}"
+        );
+        assert!(
+            marker.origin.x >= text_right,
+            "the marker ({}) must not overlap the text (ends {text_right})",
+            marker.origin.x
         );
     }
 
@@ -26413,8 +26483,8 @@ mod tests {
 
     /// Issue #50 — `effective_layout_indents`: the numbering level's
     /// indent applies only when the paragraph carries no direct `<w:ind>`,
-    /// and it is leading-edge-relative (RTL reads the leading offset from
-    /// the end slot).
+    /// and it is leading-edge-relative: issue #778 — `start` in both
+    /// directions (layout reads it as the right-hand inset of an RTL line).
     #[test]
     fn effective_indents_fall_back_to_list_level() {
         let mut para = engine::Paragraph {
@@ -26429,13 +26499,9 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
-            (36.0, 0.0, 0.0, 18.0)
-        );
-        assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Rtl, 1.0),
-            (0.0, 36.0, 0.0, 18.0),
-            "RTL reads the leading offset from the end slot"
+            effective_layout_indents(&para, 1.0),
+            (36.0, 0.0, 0.0, 18.0),
+            "the level's start is the LOGICAL start in either direction (#778)"
         );
         /* direct <w:ind> start wins per-slot; the level's hanging gutter
         survives (Word's per-attribute w:ind cascade) */
@@ -26443,10 +26509,7 @@ mod tests {
             start_twips: 1440,
             ..Default::default()
         };
-        assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
-            (72.0, 0.0, 0.0, 18.0)
-        );
+        assert_eq!(effective_layout_indents(&para, 1.0), (72.0, 0.0, 0.0, 18.0));
         /* a PARTIAL direct indent (ruler end-drag writes {0, E, 0, 0})
         must not strip the level's start indent + gutter — the issue-#50
         invisible-marker collapse */
@@ -26455,7 +26518,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
+            effective_layout_indents(&para, 1.0),
             (36.0, 36.0, 0.0, 18.0)
         );
         /* a direct hanging shadows the level's firstLine/hanging PAIR */
@@ -26463,10 +26526,7 @@ mod tests {
             hanging_twips: 240,
             ..Default::default()
         };
-        assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
-            (36.0, 0.0, 0.0, 12.0)
-        );
+        assert_eq!(effective_layout_indents(&para, 1.0), (36.0, 0.0, 0.0, 12.0));
     }
 
     /// Issue #58 — the Ruler read-back (`indent_for_caret`) must never
@@ -35506,6 +35566,40 @@ mod bounds_repair_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod insert_position_tests;
 
+/// Issue #616 — the bridge form of a paste's left-behind pictures
+/// ([`engine::html::HtmlAdoption::skipped`], one entry per reason).
+fn pictures_not_pasted(
+    skipped: Vec<(engine::html::PictureSkip, u32)>,
+) -> Vec<bridge::PictureNotPasted> {
+    use engine::html::PictureSkip;
+    skipped
+        .into_iter()
+        .map(|(why, count)| bridge::PictureNotPasted {
+            reason: match why {
+                PictureSkip::TooLarge => bridge::PictureSkipReason::TooLarge,
+                PictureSkip::UnsupportedFormat => bridge::PictureSkipReason::UnsupportedFormat,
+                PictureSkip::WebAddress => bridge::PictureSkipReason::WebAddress,
+                PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
+                PictureSkip::NoData => bridge::PictureSkipReason::NoData,
+            },
+            count,
+        })
+        .collect()
+}
+
+/// Issue #616 — `reply` (a paste's `SelectionChanged`) carrying the
+/// pictures the paste left behind; any other reply (a refusal) unchanged.
+fn with_pictures_not_pasted(mut reply: Event, skipped: Vec<bridge::PictureNotPasted>) -> Event {
+    if let Event::SelectionChanged {
+        pictures_not_pasted,
+        ..
+    } = &mut reply
+    {
+        *pictures_not_pasted = skipped;
+    }
+    reply
+}
+
 /// Issue #592 - `PasteHtml` / a `.html` open with an `&` in front of
 /// multi-byte text (`decode_entities` sliced its 12-byte window by byte
 /// index) is a document, not a trap (`fuzz-native`).
@@ -35521,6 +35615,10 @@ mod clipboard_fidelity_tests;
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
+/// why; a pasted picture replaces the selection (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_notice_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
@@ -35604,6 +35702,11 @@ mod uneven_columns_tests;
 
 #[cfg(test)]
 mod a11y_note_tests;
+
+/// Issues #758 / #628 — list items, headings and style formatting in the
+/// accessibility mirror, and the size of the deltas that carry them.
+#[cfg(test)]
+mod a11y_semantics_tests;
 
 #[cfg(test)]
 mod a11y_object_tests;
@@ -35725,6 +35828,11 @@ mod line_pitch_tests;
 #[cfg(test)]
 mod mark_format_tests;
 
+/// Issues #662 / #677 — paragraph commands with review mode on record the
+/// paragraph's `<w:pPrChange>`.
+#[cfg(test)]
+mod tracked_paragraph_tests;
+
 /// Issue #387 — comment highlights + the caret-reveal stamp.
 #[cfg(test)]
 mod comment_highlight_tests;
@@ -35767,6 +35875,10 @@ mod revision_address_tests;
 
 #[cfg(test)]
 mod list_comment_noop_tests;
+/// Issues #752 / #744 / #778 — Backspace at an item's start, Restart /
+/// Continue numbering, RTL list geometry.
+#[cfg(test)]
+mod list_edit_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;

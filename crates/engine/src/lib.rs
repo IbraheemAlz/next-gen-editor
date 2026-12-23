@@ -134,9 +134,18 @@ mod count_tests;
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
 mod field_audit_tests;
+/// Issues #781 / #749 — other word processors' clipboard HTML.
+#[cfg(test)]
+mod html_paste_tests;
+/// Issues #752 / #768 / #744 — Backspace at an item's start, Tab on a
+/// list's first item, Restart / Continue numbering.
+mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+pub use list_edit::INDENT_STOP_TWIPS;
+#[cfg(test)]
+mod list_edit_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]
@@ -206,7 +215,7 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::ParaPropsChange;
+pub use para_change::{ParaPropsChange, ReviewStamp};
 use text_remap::join_at_seam;
 pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
@@ -3904,6 +3913,16 @@ impl Indent {
         out
     }
 
+    /// `self` with its explicit zeros kept only where `beneath` indents: a
+    /// zero over nothing would only be written as a needless `w:left="0"`.
+    pub fn zeros_over(self, beneath: &Indent) -> Indent {
+        let mut out = self;
+        out.zero.start &= beneath.start_twips != 0;
+        out.zero.end &= beneath.end_twips != 0;
+        out.zero.first_line &= beneath.first_line_twips != 0 || beneath.hanging_twips != 0;
+        out
+    }
+
     /// `self` with every part left out that it only repeats from `base` and
     /// `own` does not name (what the writer leaves to the cascade).
     pub fn without_inherited(self, base: &Indent, own: &Indent) -> Indent {
@@ -4974,6 +4993,41 @@ impl Paragraph {
             (Some(own), _) => Some(own.into()),
             (None, Some(_)) => Some(NumPr::NO_LIST),
             (None, None) => None,
+        }
+    }
+
+    /// The indent this paragraph SHOWS (values in twips): THE resolution of
+    /// its own `<w:ind>`, its style's and its list level's
+    /// (`resolved_list_indent`, stamped with the marker), for layout, the
+    /// ruler's read-back (issue #58: the two used to differ) and the list
+    /// commands. Part by part, an explicit zero being a value (issue #819:
+    /// `<w:ind w:left="0" w:firstLine="0"/>` puts a list item flush at the
+    /// margin; a part nobody names comes from below, issue #50).
+    ///
+    /// Word applies a numbering level between the paragraph STYLE and the
+    /// paragraph's own formatting when the paragraph carries the `<w:numPr>`
+    /// itself (one that spells only a level within the style's list too,
+    /// issue #651): "List Paragraph" indents every item by 0.5 in, and it is
+    /// the level's indent that sets the second level of a list further in. A
+    /// list the style binds keeps the style's own indent over the level's.
+    ///
+    /// Issue #778 — every part is LOGICAL (ECMA-376 §17.3.1.12: `start` is
+    /// the leading edge, the right one in a `w:bidi` paragraph), and so are
+    /// the layout slots: nothing is swapped for an RTL paragraph.
+    pub fn shown_indent(&self) -> Indent {
+        self.direct_overrides
+            .indent
+            .over(self.indent_beneath(self.props.indent))
+    }
+
+    /// The indent that shows where the paragraph's own `<w:ind>` says
+    /// nothing: `style`'s (the cascade below the paragraph) and the list
+    /// level's, ranked as [`Self::shown_indent`] does.
+    fn indent_beneath(&self, style: Indent) -> Indent {
+        match self.resolved_list_indent {
+            None => style,
+            Some(level) if self.direct_overrides.list_item.is_some() => level.over(style),
+            Some(level) => style.over(level),
         }
     }
 
@@ -9960,21 +10014,10 @@ impl DocumentTree {
         self.try_format_range_paragraphs(start, end, |para| {
             /* Issue #819 — a zero is spelled out only where it holds an
             inherited indent off (the style's, or the list level's). */
-            let inherited = cascade
+            let style = cascade
                 .para(&self.style_defaults, para.style_id.as_deref())
                 .indent;
-            let level = para.resolved_list_indent.unwrap_or_default();
-            let mut new_ind = want;
-            new_ind.zero = IndentZero {
-                start: want.zero.start
-                    && (inherited.start_twips != 0
-                        || level.start_twips != 0
-                        || level.end_twips != 0),
-                end: want.zero.end
-                    && (inherited.end_twips != 0 || level.start_twips != 0 || level.end_twips != 0),
-                first_line: want.zero.first_line
-                    && (inherited.names_first_line() || level.names_first_line()),
-            };
+            let new_ind = want.zeros_over(&para.indent_beneath(style));
             para.props.indent = new_ind;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.indent = new_ind;

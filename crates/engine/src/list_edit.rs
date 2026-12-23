@@ -1,0 +1,209 @@
+//! List editing beyond the toggle and the level change, each the way Word
+//! does it (oracle epic #733):
+//!
+//! - Issue #752 — Backspace at the START of a paragraph first undoes its
+//!   list and indent formatting, one press at a time: a list item loses its
+//!   number but keeps its text indent (as direct `<w:ind>`), then the
+//!   indent steps back to the previous half-inch stop, and only a paragraph
+//!   with neither joins the previous one
+//!   ([`DocumentTree::backspace_outdent_at`]).
+//! - Issue #768 — Tab at the start of a list's FIRST item cannot demote it
+//!   (there is no item to nest under): the whole list moves one indent step
+//!   ([`DocumentTree::shift_list_indent_at`]).
+//! - Issue #744 — "Restart at 1" / "Continue numbering"
+//!   ([`DocumentTree::restart_numbering_at`],
+//!   [`DocumentTree::continue_numbering_at`]): the item and the rest of its
+//!   list move to a fresh `<w:num>` (with start overrides), or to the list
+//!   of the closest previous item of the same kind.
+//!
+//! Every list membership change is direct formatting through
+//! [`crate::StyleCascade::bind_list`] (issue #630) and the markers are
+//! re-stamped document-wide after it.
+
+use crate::{
+    BlockPath, DocumentTree, Indent, ListItem, mutate_changed_paragraphs_in_top,
+    visit_rendered_paragraphs,
+};
+
+/// Word's default tab stop, 0.5 in (twips): a Backspace at the start of
+/// an indented paragraph takes its start indent back to the previous
+/// multiple of it.
+pub const INDENT_STOP_TWIPS: i32 = 720;
+
+impl DocumentTree {
+    /// Every paragraph list numbering visits, in its document order
+    /// (top-level paragraphs and, depth first, table cells), with its list
+    /// binding.
+    fn rendered_list_bindings(&self) -> Vec<(BlockPath, Option<ListItem>)> {
+        let mut out = Vec::new();
+        let mut steps = Vec::new();
+        visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |steps, p| {
+            out.push((
+                BlockPath {
+                    steps: steps.to_vec(),
+                },
+                p.list_item,
+            ));
+        });
+        out
+    }
+
+    /// Issue #768 — is the paragraph at `path` the first item of its list
+    /// (the first paragraph, in numbering order, bound to its numId)?
+    /// `false` for a paragraph in no list.
+    pub fn is_first_list_item(&self, path: &BlockPath) -> bool {
+        let Some(item) = self.paragraph_at_path(path).and_then(|p| p.list_item) else {
+            return false;
+        };
+        self.rendered_list_bindings()
+            .into_iter()
+            .find(|(_, li)| li.is_some_and(|li| li.num_id == item.num_id))
+            .is_some_and(|(first, _)| &first == path)
+    }
+
+    /// Issue #752 — does a collapsed Backspace at offset 0 of the
+    /// paragraph at `path` undo formatting ([`Self::backspace_outdent_at`])
+    /// instead of joining it to the previous paragraph?
+    pub fn backspace_outdents_at(&self, path: &BlockPath) -> bool {
+        self.paragraph_at_path(path)
+            .is_some_and(|p| p.list_item.is_some() || p.direct_overrides.indent.start_twips > 0)
+    }
+
+    /// Issue #752 — Backspace at the start of the paragraph at `path`,
+    /// Word's order (Word for the web and Google Docs agree): a list item
+    /// leaves its list keeping the text indent it showed (start / end as
+    /// direct `<w:ind>`, no hanging: the text stays where it was, the
+    /// marker goes); a paragraph with a direct start indent steps it back
+    /// to the previous [`INDENT_STOP_TWIPS`] stop (a level-2 item's text
+    /// at 1080 twips goes to 720, the level-1 text position, then to the
+    /// margin). `None` when neither applies — the caller joins the
+    /// paragraph to the previous one, as before.
+    pub fn backspace_outdent_at(&self, path: &BlockPath) -> Option<Self> {
+        if !self.backspace_outdents_at(path) {
+            return None;
+        }
+        let para = self.paragraph_at_path(path)?;
+        let cascade = self.style_cascade();
+        /* Issue #819 — the style's own indent ("List Paragraph" has one):
+        a zero is spelled where it must be held off. */
+        let inherited = cascade
+            .para(&self.style_defaults, para.style_id.as_deref())
+            .indent;
+        let mut blocks = self.blocks.clone();
+        if para.list_item.is_some() {
+            /* What layout showed, without the marker's gutter. */
+            let shown = para.shown_indent();
+            let mut kept = Indent::default();
+            kept.set_start(shown.start_twips);
+            kept.set_end(shown.end_twips);
+            kept.set_first_line(0);
+            let kept = kept.zeros_over(&inherited);
+            mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, p| {
+                cascade.bind_list(p, &self.style_defaults, None);
+                p.direct_overrides.indent = kept;
+                cascade.recompute(p, &self.style_defaults);
+                p.resolved_marker = None;
+                p.resolved_list_indent = None;
+                true
+            });
+            return Some(self.with_blocks(blocks).with_list_markers_refreshed());
+        }
+        let start = para.direct_overrides.indent.start_twips;
+        let stepped = ((start - 1) / INDENT_STOP_TWIPS) * INDENT_STOP_TWIPS;
+        mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, p| {
+            let own = &mut p.direct_overrides.indent;
+            own.set_start(stepped);
+            own.zero.start &= inherited.start_twips != 0;
+            cascade.recompute(p, &self.style_defaults);
+            true
+        });
+        Some(self.with_blocks(blocks))
+    }
+
+    /// Issue #768 — move every level of the list the paragraph at `path`
+    /// is in by `delta` indent steps
+    /// ([`crate::numbering::NumberingDefinitions::shift_list_indent`]): the
+    /// whole list shifts, every item keeps its level. `None` when the
+    /// paragraph is in no list or nothing moves.
+    pub fn shift_list_indent_at(&self, path: &BlockPath, delta: i8) -> Option<Self> {
+        let item = self.paragraph_at_path(path)?.list_item?;
+        let mut numbering = self.numbering.clone();
+        if !numbering.shift_list_indent(item.num_id, item.ilvl, delta) {
+            return None;
+        }
+        let mut out = self.clone();
+        out.numbering = numbering;
+        Some(out.with_list_markers_refreshed())
+    }
+
+    /// Issue #744 — "Restart at 1" on the item at `path`: it and every
+    /// later paragraph of its list (numbering order, cells included) move
+    /// to a fresh `<w:num>` over the same definition that restarts every
+    /// level ([`crate::numbering::NumberingDefinitions::restart_list`]).
+    /// `None` when the paragraph is in no list or already starts it.
+    pub fn restart_numbering_at(&self, path: &BlockPath) -> Option<Self> {
+        let item = self.paragraph_at_path(path)?.list_item?;
+        if self.is_first_list_item(path) {
+            return None;
+        }
+        let mut numbering = self.numbering.clone();
+        let fresh = numbering.restart_list(item.num_id)?;
+        let mut out = self.rebind_list_from(path, item.num_id, fresh)?;
+        out.numbering = numbering;
+        Some(out.with_list_markers_refreshed())
+    }
+
+    /// Issue #744 — "Continue numbering" on the item at `path`: it and
+    /// every later paragraph of its list join the list of the closest
+    /// PREVIOUS item (numbering order) that is in another list of the same
+    /// kind ([`crate::numbering::NumberingDefinitions::same_list_kind`]),
+    /// each keeping its level. `None` when there is no such list.
+    pub fn continue_numbering_at(&self, path: &BlockPath) -> Option<Self> {
+        let item = self.paragraph_at_path(path)?.list_item?;
+        let bindings = self.rendered_list_bindings();
+        let at = bindings.iter().position(|(p, _)| p == path)?;
+        let target = bindings[..at].iter().rev().find_map(|(_, li)| {
+            li.filter(|li| {
+                li.num_id != item.num_id && self.numbering.same_list_kind(li.num_id, item.num_id)
+            })
+            .map(|li| li.num_id)
+        })?;
+        Some(
+            self.rebind_list_from(path, item.num_id, target)?
+                .with_list_markers_refreshed(),
+        )
+    }
+
+    /// The paragraph at `path` and every later one (numbering order) bound
+    /// to `from`, rebound to `to` at their own levels (direct `<w:numPr>`).
+    /// Markers are NOT re-stamped (the caller does, after any numbering
+    /// change). `None` when nothing is rebound.
+    fn rebind_list_from(&self, path: &BlockPath, from: u32, to: u32) -> Option<Self> {
+        let bindings = self.rendered_list_bindings();
+        let at = bindings.iter().position(|(p, _)| p == path)?;
+        let targets: Vec<BlockPath> = bindings
+            .into_iter()
+            .skip(at)
+            .filter(|(_, li)| li.is_some_and(|li| li.num_id == from))
+            .map(|(p, _)| p)
+            .collect();
+        let cascade = self.style_cascade();
+        let mut blocks = self.blocks.clone();
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &targets, |_, p| {
+            let Some(li) = p.list_item else {
+                return false;
+            };
+            cascade.bind_list(
+                p,
+                &self.style_defaults,
+                Some(ListItem {
+                    num_id: to,
+                    ilvl: li.ilvl,
+                }),
+            );
+            p.resolved_marker = None;
+            true
+        });
+        changed.then(|| self.with_blocks(blocks))
+    }
+}

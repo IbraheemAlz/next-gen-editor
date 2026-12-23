@@ -21,9 +21,22 @@
 //! change. The id is a #295 token — FRESH for an engine-made revision — so
 //! every record of a save gets a package-unique id.
 
-use engine::{Paragraph, Revision, RevisionKind, SpanStyle};
+//!
+//! Issue #662 — a paragraph-property change made in the editor
+//! (`ParaProperties::change` with no `<w:pPrChange>` riding the pPr grab
+//! bag) is written the same way, as the `<w:pPrChange>` of the paragraph's
+//! `<w:pPr>` ([`with_props_change`]): a FRESH id token, `w:author`,
+//! `w:date` and the recorded `<w:pPr>` (CT_PPrBase: style, list binding,
+//! the recorded direct properties and their unmodeled children, through
+//! the same `ppr_children` as a live `<w:pPr>`). It is handed over as one
+//! more fragment of the bag, so every pPr path — a regenerated one, the
+//! #419 splice of a source `<w:pPr>` — writes it at its rank (the last
+//! child) as a pure insertion, and the reader reads it back into the same
+//! model.
 
-use super::{fragment_qname, push_escaped_attr, revision_ids, rpr_children};
+use engine::{ParaProperties, ParaPropsChange, Paragraph, Revision, RevisionKind, SpanStyle};
+
+use super::{fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children};
 
 /// `style` (the formatting of the run segment at byte `off`) with the
 /// `<w:rPrChange>` of the first `FormatChange` covering `off`, unless the
@@ -81,4 +94,68 @@ fn push_original_rpr(prev: Option<&SpanStyle>, out: &mut String) {
     } else {
         children.finish("w:rPr", out);
     }
+}
+
+/// Issue #662 — `props` (what the paragraph's `<w:pPr>` is written from)
+/// with the `<w:pPrChange>` of an engine-made paragraph-property change
+/// added to its grab bag; `None` when the paragraph has no change or its
+/// bag already carries the element (a change read from `.docx` writes its
+/// own bytes).
+pub(super) fn with_props_change(
+    props: &ParaProperties,
+    para: &Paragraph,
+) -> Option<ParaProperties> {
+    let change = para.props_change()?;
+    let carries_one = engine::GrabBag::fragments_of(&props.grab_bag)
+        .iter()
+        .any(|f| fragment_qname(f) == b"w:pPrChange");
+    if carries_one {
+        return None;
+    }
+    let mut out = props.clone();
+    out.grab_bag
+        .get_or_insert_with(Default::default)
+        .fragments
+        .push(ppr_change_xml(change).into_bytes());
+    Some(out)
+}
+
+/// The `<w:pPrChange>` element of `change` (CT_PPrChange): a #295 id token
+/// (FRESH for an engine-made record), `w:author`, `w:date` and the
+/// recorded paragraph properties. An empty record is `<w:pPr/>`: the
+/// element is required.
+fn ppr_change_xml(change: &ParaPropsChange) -> String {
+    let rev = &change.revision;
+    let mut xml = String::from("<w:pPrChange w:id=\"");
+    xml.push_str(&revision_ids::token(rev.id));
+    xml.push_str("\" w:author=\"");
+    push_escaped_attr(&rev.author, &mut xml);
+    xml.push('"');
+    if !rev.date.is_empty() {
+        xml.push_str(" w:date=\"");
+        push_escaped_attr(&rev.date, &mut xml);
+        xml.push('"');
+    }
+    xml.push('>');
+    /* CT_PPrBase: a recorded `<w:pPr>` holds no change record, no mark
+    `<w:rPr>` and no `<w:sectPr>`. */
+    let mut recorded = change.props.clone();
+    recorded.change = None;
+    if let Some(bag) = recorded.grab_bag.as_deref_mut() {
+        bag.fragments
+            .retain(|f| !matches!(fragment_qname(f), b"w:pPrChange" | b"w:rPr" | b"w:sectPr"));
+    }
+    let children = ppr_children(
+        &recorded,
+        change.style_id.as_deref(),
+        recorded.list_item,
+        None,
+    );
+    if children.is_empty() {
+        xml.push_str("<w:pPr/>");
+    } else {
+        children.finish("w:pPr", &mut xml);
+    }
+    xml.push_str("</w:pPrChange>");
+    xml
 }

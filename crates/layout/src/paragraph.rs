@@ -616,7 +616,7 @@ fn layout_paragraph_in(
     let marker = if starts_paragraph {
         shaped_marker
             .zip(lines.first())
-            .map(|(m, first)| place_marker(&cfg, leading_off, first, m))
+            .map(|(m, first)| place_marker(&cfg, first, m))
     } else {
         None
     };
@@ -826,7 +826,7 @@ pub fn layout_paragraph_wrapped_with_cap(
 
     let marker = shaped_marker
         .zip(lines.first())
-        .map(|(m, first)| place_marker(&cfg, leading_off, first, m));
+        .map(|(m, first)| place_marker(&cfg, first, m));
     let paragraph = ParagraphBox {
         origin: Point::default(),
         size: Size {
@@ -1085,17 +1085,13 @@ fn fit_segment_line(
 /// no room at all: Word sets the marker at the margin and the text after
 /// it, it never prints one over the other.
 fn marker_overrun(cfg: &ParagraphConfig<'_>, width: f32) -> f32 {
-    let leading_off = match cfg.base_direction {
-        ShapingDirection::Rtl => cfg.indent_end_px,
-        ShapingDirection::Ltr => cfg.indent_start_px,
-    };
     let (gap, min_gap) = marker_gaps(cfg);
     let gap = if cfg.hanging_indent_px > 0.0 {
         min_gap
     } else {
         gap
     };
-    (width + gap - leading_off).max(0.0)
+    (width + gap - cfg.indent_start_px).max(0.0)
 }
 
 /// `(gap, min_gap)` between a marker and the text: without a hanging gutter
@@ -1211,12 +1207,16 @@ fn shape_marker(cfg: &ParagraphConfig<'_>) -> Option<MarkerBox> {
 }
 
 /// Position a shaped `marker` in front of the paragraph's `first` line.
-fn place_marker(
-    cfg: &ParagraphConfig<'_>,
-    leading_off: f32,
-    first: &LineBox,
-    mut marker: MarkerBox,
-) -> MarkerBox {
+///
+/// Issue #778 — the marker sits in the LEADING gutter, measured from the
+/// leading edge by the logical start indent (`indent_start_px`) in both
+/// directions: an LTR text column starts `start` from the left edge, an
+/// RTL one ends `start` from the right edge ([`layout_paragraph_in`]'s line
+/// placement), so an RTL marker is mirrored into the right-hand hanging
+/// gutter. (The RTL path used to take the END indent — the physical-left
+/// inset — so the marker landed inside the text of a list item.)
+fn place_marker(cfg: &ParagraphConfig<'_>, first: &LineBox, mut marker: MarkerBox) -> MarkerBox {
+    let leading_off = cfg.indent_start_px;
     let width = marker.width;
     /* Small visual gap between the marker and the body text — the OOXML
     `<w:suff>` element controls this in Word; Phase 4 ships a fixed

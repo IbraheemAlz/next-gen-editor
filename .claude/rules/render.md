@@ -138,6 +138,13 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   pastes RTL; pasted HTML without `dir` follows the target's cascade
   (#714 `HtmlTarget`) and only the paragraph the paste lands in takes the
   typed rule.
+- **List indents are logical (issue #778).** A numbering level's `w:ind`
+  start / end land in the layout START / END slots in both directions
+  (`Paragraph::shown_indent`, no RTL swap): `layout_paragraph` ends an RTL
+  line `indent_start_px` from the right edge, and `place_marker` measures
+  the marker gutter from `indent_start_px` too, so an RTL item is indented
+  from the right with its marker in the right-hand hanging gutter. Never
+  re-introduce a per-direction slot swap for list indents.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
   `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`,
@@ -264,7 +271,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
-  paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
+  paints the visible stand-in U+25A1 (`symbol_face`, and `shape_marker` for
   markers), never nothing — the shipped faces draw • ▪ ● ■ □ but no Dingbats
   (#763). A symbol face that IS loaded shapes the text as stored.
 - **Line pitch has ONE model (issue #475).** Every document — read from
@@ -524,8 +531,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
-  its first line behind the marker (`paragraph::marker_overrun`). Where the
-  indent comes from is `effective_indent_twips`: the paragraph's own
+  its first line behind the marker (`paragraph::with_marker_room`: a first-line
+  indent, so the line is broken in the width left). Where the
+  indent comes from is ONE resolution, `Paragraph::shown_indent` (layout, the
+  ruler's read-back, Backspace out of a list): the paragraph's own
   `<w:ind>` part by part, then the numbering level (when the paragraph names
   the list itself; a list its STYLE binds ranks below the style's indent),
   then the style.

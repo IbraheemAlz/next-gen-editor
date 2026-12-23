@@ -87,7 +87,7 @@ fn hash_indent<H: Hasher>(indent: &engine::Indent, h: &mut H) {
         first_line_twips,
         hanging_twips,
         // Issue #819 — an explicit zero holds a list level's indent off
-        // (`effective_indent_twips`).
+        // (`Paragraph::shown_indent`).
         zero:
             engine::IndentZero {
                 start: zero_start,

@@ -398,8 +398,9 @@ paths:
   `set_start` / `set_end` / `set_first_line` / `set_hanging`), `Indent::over`
   is the ONE fold (`firstLine` / `hanging` are one part, §17.3.1.12),
   `writer::ind_xml` the one writer (paragraphs, styles, numbering levels),
-  `Indent::without_inherited` leaves each inherited part out. The ruler's
-  zero is spelled only where it holds an inherited indent off.
+  `Indent::without_inherited` leaves each inherited part out. A command's
+  zero (the ruler, Backspace out of a list, a list moved to the margin) is
+  spelled only where it holds an inherited indent off (`Indent::zeros_over`).
 - **A changed `<w:spacing>` / `<w:ind>` is spliced attribute by attribute
   (issues #819 / #815, `ppr_splice::leave_to_cascade`).** What the source
   did not spell and the edit did not change stays with the cascade: a line
@@ -425,6 +426,13 @@ paths:
   writes), `SourcePPr::list_item` records the direct one, and a changed
   `<w:numPr>` splices child by child (`ppr_splice`): `<w:ilvl>` /
   `<w:numId>` re-written, `<w:numberingChange>` / the tracked `<w:ins>`
+  kept. Issue #744 — `SetListNumbering { Restart }` mints a num over the
+  item's abstract with a `<w:startOverride>` on EVERY level (Word restarts a
+  num's level only through one; #803 tracks the shared-abstract counter
+  model), `Continue` rebinds to an existing numId; issue #768 — moving a
+  whole list (`ShiftListIndent`) first gives it an abstract of its own when
+  another num shares it. A restart and a list move make `numbering.xml`
+  dirty (regenerated, #765); a continue only rebinds paragraphs.
   kept. A style's binding is its `<w:numPr>` on every style writer
   (`styles_patch` splice, an appended style, `build_styles_xml`,
   docDefaults). Harness: `tools/roundtrip` step 70
@@ -947,8 +955,35 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `resolve_revisions` accepts (drop record + element) or rejects (restore
   style / direct properties / list binding, keep the mark `<w:rPr>`,
   re-cascade). Table-level `*PrChange` / `tblGridChange` stay verbatim
-  and unresolved (#660); editor-made paragraph changes record nothing
-  yet (#662). Harness: `tools/roundtrip` step 69.
+  and unresolved (#660). Harness: `tools/roundtrip` step 69.
+- **Paragraph commands made in review mode (issue #662).** Every
+  paragraph-level command (alignment, indents, line spacing, direction,
+  style, borders, shading, tab stops, list on / off / level) goes through
+  ONE recorder, `DocumentTree::paragraph_command` (engine-wasm
+  `fold_changed_pieces`, so every body command and every `TABLE_CELLS`
+  piece): each paragraph whose `PropsState` (style + direct properties +
+  own list binding; the mark `<w:rPr>` and the change itself left out) the
+  command changed records `ParaPropsChange` (author, review date, no
+  `w:id`) unless it already has one — one record, the original — and a
+  record the change returned the paragraph to is dropped (tracked or not).
+  The other doors call the same recorder: Enter in an empty list item (now
+  allowed with review mode on, body only), the #731 typed-RTL stamp
+  (`with_typed_direction`), and the next-style switch of a tracked Enter
+  (issue #677 — the right half keeps the original mark, so its Heading 1 →
+  Normal is recorded and Reject All restores the heading). `ApplyStyle`'s
+  #747 run reset is the RUN half (`Paragraph::settle_run_changes`): the
+  `ApplyFormatting` recorders (`record_format_change` /
+  `record_mark_format_change` against the formatting the runs had, then the
+  `Look`-based drops under the new style), so only the runs the reset
+  really changed carry a `<w:rPrChange>` and Reject restores the size it
+  removed. Stories record nothing (the resolver walks the body only). The writer
+  (`writer_format_change.rs` `with_props_change`) hands an engine-made
+  record to the pPr as one more bag fragment — `<w:pPrChange w:id={FRESH}
+  w:author w:date><w:pPr>…recorded…</w:pPr></w:pPrChange>` (`<w:pPr/>` when
+  empty), through `ppr_children` — so a spliced source `<w:pPr>` gains it
+  as a pure insertion; reject re-derives `props` before the list binding so
+  a style's list is never baked in as a direct `<w:numPr>`. Harness:
+  `tools/roundtrip` step 69e; e2e `tracked-paragraph-commands.spec.ts`.
 - **Recording structural tracked changes (issues #301 / #298).** Enter
   with review mode on (`DocumentTree::tracked_split_paragraph`, engine
   `crates/engine/src/tracked.rs`) records the NEW mark — the one ending
@@ -972,7 +1007,13 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `<w:trPr><w:del/>` — plus the cells' contents as text; a nested
   table's rows marked too; the reviewer's own inserted row removed
   outright), a range across cells of ONE row deletes each cell's
-  sub-range. Only an end that addresses no paragraph is refused
+  sub-range. Issue #755 — a range from the very START of a paragraph into
+  a table also deletes the mark in front of the table (the untracked #615
+  rule, same exceptions: a section-break mark, or a table going whole with
+  no paragraph after it), and an ACCEPTED deleted mark of a paragraph left
+  empty in front of a table removes the paragraph
+  (`remove_emptied_before_table`) — accept == the untracked delete. Only an
+  end that addresses no paragraph is refused
   (`TrackedEditError::NoParagraph`, answered as `Event::Error` — never a
   silent no-op). Tracked Backspace leaves the caret at the START of what
   it marked (Word: it steps over struck text). Issue #366 — a paste with

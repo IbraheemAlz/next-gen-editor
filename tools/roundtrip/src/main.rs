@@ -5563,6 +5563,20 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issues #758 / #628 — lists (nested, interrupted, restarted,
+        right-to-left, in a cell / header / footnote / text box) and
+        headings (localized, numbered): the e2e
+        `a11y-lists-headings.spec.ts` opens it. Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "lists_and_headings.docx",
+            bytes: format_docx::test_fixtures::lists_and_headings_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::LISTS_HEADINGS_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */
         PrebuiltFixture {
