@@ -1084,6 +1084,29 @@ pub enum Command {
     TabKey {
         shift: bool,
     },
+
+    /// Issue #600 — Insert Table at the ENGINE's live caret (the toolbar's
+    /// command; [`Command::InsertTable`] stays the explicit block-position
+    /// form). The shell used to compute a block position from its mirror
+    /// of the last `SelectionChanged`, which lags the queue (a click then
+    /// the toolbar inserted at the previous caret), and could not express
+    /// Word's placement, which depends on the caret OFFSET:
+    /// - inside a paragraph's text: the paragraph is split and the table
+    ///   goes between the halves;
+    /// - at the start of a paragraph with text: above it;
+    /// - at its end (an empty paragraph included): below it.
+    ///
+    /// In a table cell the table nests there (#563). The new table spans
+    /// the text area at the caret (#754), its cells type in the insertion
+    /// point's character formatting (#771), and a right-to-left insertion
+    /// paragraph gives a right-to-left table (`<w:bidiVisual/>`, #779).
+    /// The caret moves to the start of the first cell. Replies
+    /// `SelectionChanged`; no caret, or dimensions past Word's caps, is a
+    /// typed `Event::Error`.
+    InsertTableAtCaret {
+        rows: u32,
+        cols: u32,
+    },
 }
 
 /// Issue #79 — additive patch for [`Command::SetTableProperties`]. Each
@@ -1634,6 +1657,15 @@ pub enum MoveDirection {
     /// `PageUp`: one viewport height up; the first line when the document
     /// starts sooner.
     PageUp,
+    /// Issue #739 — `Ctrl/Cmd + ArrowUp` (Word for the web): the caret to
+    /// the START of its paragraph; already there, to the start of the
+    /// previous paragraph in document order (into / out of table cells,
+    /// inside the active story). Logical — the same in an RTL paragraph.
+    ParagraphUp,
+    /// Issue #739 — `Ctrl/Cmd + ArrowDown`: the caret to the start of the
+    /// NEXT paragraph in document order; in the story's last paragraph, to
+    /// its end. With `extend` both select paragraph-wise.
+    ParagraphDown,
 }
 
 #[cfg(test)]

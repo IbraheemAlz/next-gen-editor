@@ -1475,6 +1475,8 @@ fn gen_selection_command(u: &mut Unstructured) -> Option<Command> {
                     MoveDirection::DocEnd,
                     MoveDirection::PageDown,
                     MoveDirection::PageUp,
+                    MoveDirection::ParagraphUp,
+                    MoveDirection::ParagraphDown,
                 ])
                 .ok()?,
             extend: u.ratio(1, 2).unwrap_or(false),
@@ -1933,6 +1935,7 @@ classify_variants! {
     SetFontPriority { .. } => false,
     SelectUnitsInPage { .. } => false,
     TabKey { .. } => false,
+    InsertTableAtCaret { .. } => false,
 }
 
 thread_local! {
@@ -2731,7 +2734,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 110;
+        const EXPECTED_VARIANT_COUNT: usize = 111;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

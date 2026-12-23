@@ -58,6 +58,10 @@
 use im::Vector;
 use serde::{Deserialize, Serialize};
 
+/// Issue #776 — a Backspace takes one combining mark, not its letter.
+mod backspace;
+#[cfg(test)]
+mod backspace_tests;
 mod block_remap;
 pub use block_remap::CellMove;
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
@@ -111,6 +115,12 @@ pub mod fields;
 #[cfg(test)]
 mod list_binding_tests;
 mod revision_refs;
+/// Issue #623 — paragraph spacing cascades per gap, explicit zeros included.
+#[cfg(test)]
+mod spacing_cascade_tests;
+/// Issues #637 / #638 — the first / last caret home of a story.
+#[cfg(test)]
+mod story_end_tests;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 pub mod builtin_styles;
 #[cfg(test)]
@@ -153,6 +163,10 @@ mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
 /// Issue #356 — table styles and their conditional formatting.
+mod table_insert;
+pub use table_insert::TableSeed;
+#[cfg(test)]
+mod table_insert_tests;
 mod table_style;
 #[cfg(test)]
 mod table_style_tests;
@@ -172,6 +186,9 @@ mod tracked_paste_tests;
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+/// Issue #757 — Backspace over every cell of a table deletes the table.
+#[cfg(test)]
+mod whole_table_delete_tests;
 pub use nesting::{
     MAX_TABLE_NESTING, MAX_TEXT_BOX_NESTING, NestingExcess, NestingKind, blocks_nesting_excess,
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
@@ -3773,6 +3790,25 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// Issue #623 — which gaps of a level's [`ParaProperties::spacing`] it
+/// sets to ZERO on purpose (`<w:spacing w:after="0"/>`). A flat `0` also
+/// means "this level says nothing", and a cascade has to tell the two
+/// apart: Word's "Table Grid" (after = 0 over the template's 8 pt), "No
+/// Spacing" and every built-in heading depend on it. Read only where the
+/// value beside it is 0 ([`ParaProperties::names_space_before`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SpacingZero {
+    pub before: bool,
+    pub after: bool,
+}
+
+impl SpacingZero {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Per-paragraph line-height override (`<w:spacing w:line>` /
 /// `w:lineRule>`). `None` inherits the renderer's default line height.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -3885,6 +3921,10 @@ pub struct ParaProperties {
     pub alignment: Option<Alignment>,
     pub indent: Indent,
     pub spacing: Spacing,
+    /// Issue #623 — the gaps of `spacing` set to zero explicitly (see
+    /// [`SpacingZero`]). Not serialized when default.
+    #[serde(skip_serializing_if = "SpacingZero::is_default")]
+    pub spacing_zero: SpacingZero,
     pub direction: Option<TextDirection>,
     pub line_height: Option<LineHeight>,
     /// Issue #178 — `<w:keepNext>` resolved through the style cascade.
@@ -4025,17 +4065,44 @@ impl ParaProperties {
         self.keep_lines.unwrap_or(false)
     }
 
+    /// Issue #623 — set the space above the paragraph (`<w:spacing
+    /// w:before>`) at this level, an explicit zero included.
+    pub fn set_space_before(&mut self, twips: i32) {
+        self.spacing.before_twips = twips;
+        self.spacing_zero.before = twips == 0;
+    }
+
+    /// Issue #623 — [`Self::set_space_before`] for the space below
+    /// (`<w:spacing w:after>`).
+    pub fn set_space_after(&mut self, twips: i32) {
+        self.spacing.after_twips = twips;
+        self.spacing_zero.after = twips == 0;
+    }
+
+    /// Issue #623 — this level says something about the space above the
+    /// paragraph (a value, or an explicit zero).
+    pub fn names_space_before(&self) -> bool {
+        self.spacing.before_twips != 0 || self.spacing_zero.before
+    }
+
+    /// Issue #623 — [`Self::names_space_before`] for the space below.
+    pub fn names_space_after(&self) -> bool {
+        self.spacing.after_twips != 0 || self.spacing_zero.after
+    }
+
     /// Overlay `patch` onto `self` using OOXML cascade semantics: a child
     /// style with a *set* (non-default) field overrides the parent. Used by
     /// the Phase 3 `format_docx::style_resolver` to fold a basedOn chain
     /// root → leaf and then drop direct `<w:pPr>` on top.
     ///
-    /// **Known limitation.** Engine fields are flat (`Indent`, `Spacing` are
-    /// non-`Option` structs), so we cannot distinguish "child specified 0"
-    /// from "child inherited". A child whose `<w:ind w:start="0"/>` is
-    /// intentional will lose to a parent's non-zero start. Real-world
-    /// stylesheets virtually never set 0 explicitly, so the trade-off is
-    /// acceptable for Phase 3; Phase 4+ may widen to `Option`.
+    /// Issue #623 — `<w:spacing>` cascades per ATTRIBUTE (ECMA-376
+    /// §17.3.1.33: an omitted `w:before` / `w:after` keeps what the level
+    /// below set), and an explicit zero counts as set.
+    ///
+    /// **Known limitation.** `Indent` is still flat and replaced whole, so
+    /// we cannot distinguish "child specified 0" from "child inherited": a
+    /// child whose `<w:ind w:start="0"/>` is intentional will lose to a
+    /// parent's non-zero start.
     pub fn merged_with(self, patch: ParaProperties) -> ParaProperties {
         /* Issue #395 — borders cascade PER EDGE (evaluated first: the
         struct literal below moves both sides' borders). */
@@ -4045,6 +4112,23 @@ impl ParaProperties {
             (&patch.borders, patch.border_spelling),
             rtl,
         );
+        /* Issue #623 — each gap from the last level that names it. */
+        let (before_twips, zero_before) = {
+            let from = if patch.names_space_before() {
+                &patch
+            } else {
+                &self
+            };
+            (from.spacing.before_twips, from.spacing_zero.before)
+        };
+        let (after_twips, zero_after) = {
+            let from = if patch.names_space_after() {
+                &patch
+            } else {
+                &self
+            };
+            (from.spacing.after_twips, from.spacing_zero.after)
+        };
         ParaProperties {
             /* Issue #419 — the pattern travels with the `<w:shd>` that
             set it (evaluated first: `or` below moves nothing, but the
@@ -4061,10 +4145,13 @@ impl ParaProperties {
             } else {
                 patch.indent
             },
-            spacing: if patch.spacing == Spacing::default() {
-                self.spacing
-            } else {
-                patch.spacing
+            spacing: Spacing {
+                before_twips,
+                after_twips,
+            },
+            spacing_zero: SpacingZero {
+                before: zero_before,
+                after: zero_after,
             },
             direction: patch.direction.or(self.direction),
             line_height: patch.line_height.or(self.line_height),
@@ -4196,7 +4283,8 @@ impl ParaProperties {
     /// `self`'s — so a value an engine command set on `props` alone
     /// stays wherever the layer does not reach. Exhaustive (no `..`): a
     /// new field must be classified here. Pairs that travel together
-    /// (borders + their spelling, shading + its pattern) move together.
+    /// (borders + their spelling, shading + its pattern, spacing + its
+    /// explicit zeros) move together.
     pub fn with_layer_delta(
         self,
         plain: &ParaProperties,
@@ -4206,6 +4294,7 @@ impl ParaProperties {
             alignment,
             indent,
             spacing,
+            spacing_zero,
             direction,
             line_height,
             keep_next,
@@ -4238,6 +4327,12 @@ impl ParaProperties {
             } else {
                 (own.borders, own.border_spelling)
             };
+        let (spacing, spacing_zero) =
+            if spacing != plain.spacing || spacing_zero != plain.spacing_zero {
+                (spacing, spacing_zero)
+            } else {
+                (own.spacing, own.spacing_zero)
+            };
         let (shading, shading_pattern) =
             if shading != plain.shading || shading_pattern != plain.shading_pattern {
                 (shading, shading_pattern)
@@ -4247,7 +4342,8 @@ impl ParaProperties {
         ParaProperties {
             alignment: pick!(alignment),
             indent: pick!(indent),
-            spacing: pick!(spacing),
+            spacing,
+            spacing_zero,
             direction: pick!(direction),
             line_height: pick!(line_height),
             keep_next: pick!(keep_next),
@@ -5490,8 +5586,9 @@ impl Paragraph {
     /// immediately before `o` (clamped to 0). Audit gap B.H1 — stepping
     /// by Unicode scalar (`char`) bisects Arabic harakat, Devanagari
     /// conjuncts, emoji ZWJ sequences; grapheme stepping keeps each
-    /// user-perceived character atomic so Backspace removes a whole
-    /// cluster instead of leaving an orphaned combining mark.
+    /// user-perceived character atomic, so the caret never rests between a
+    /// letter and its marks. A Backspace is finer:
+    /// [`Self::backspace_offset`].
     pub fn prev_offset(&self, o: u32) -> u32 {
         use unicode_segmentation::UnicodeSegmentation;
         let o = self.snap_offset(o) as usize;
@@ -5499,6 +5596,17 @@ impl Paragraph {
             .grapheme_indices(true)
             .next_back()
             .map_or(0, |(i, _)| i as u32)
+    }
+
+    /// Issue #776 — the byte offset ONE Backspace at `o` deletes back to:
+    /// the start of the combining mark right before `o` (a haraka, a Hebrew
+    /// point, a combining accent goes alone, its letter stays), else the
+    /// start of the grapheme cluster, like [`Self::prev_offset`]. The rule
+    /// and what stays whole (emoji, objects, …): the `backspace` module.
+    pub fn backspace_offset(&self, o: u32) -> u32 {
+        let o = self.snap_offset(o);
+        let start = self.prev_offset(o);
+        start + backspace::backspace_start(&self.text[start as usize..o as usize]) as u32
     }
 
     /// Byte offset of the UAX-#29 extended grapheme cluster boundary
@@ -6798,7 +6906,10 @@ fn cell_covering(row: &TableRow, grid_col: usize) -> Option<&TableCell> {
 /// none where the donor has none, so a table STYLE keeps formatting the
 /// new cell (#356) instead of the black `default_word_borders` a fresh
 /// table's cells get. Its span, merge role, width and content stay
-/// `fresh`'s (the document's cascade, #560). Without a donor: `fresh`.
+/// `fresh`'s (the document's cascade, #560). Issue #771 — its paragraph
+/// takes the formatting at the end of the donor's text and its direction
+/// ([`TableSeed::like_cell_end`]), so a Tab-added row of a 28 pt table
+/// types at 28 pt. Without a donor: `fresh`.
 fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCell {
     let mut cell = fresh.clone();
     if let Some(donor) = donor {
@@ -6819,6 +6930,9 @@ fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCel
         cell.props.shading = *shading;
         cell.props.v_align = *v_align;
         cell.props.cell_margins = *cell_margins;
+        if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
+            TableSeed::like_cell_end(donor).format(p);
+        }
     }
     cell
 }
@@ -8201,8 +8315,10 @@ impl DocumentTree {
         out
     }
 
+    /// The end of the document's last paragraph — inside a trailing table's
+    /// last cell when the document ends in one (issue #637).
     pub fn end_of_document(&self) -> LogicalPos {
-        let Some(path) = self.path_to_last_top_paragraph() else {
+        let Some(path) = self.path_to_last_paragraph_deep() else {
             return LogicalPos {
                 path: BlockPath::top(0),
                 offset: 0,
@@ -8258,7 +8374,7 @@ impl DocumentTree {
         let target_path = if doc.paragraph_at_path(&at.path).is_some() {
             at.path
         } else {
-            doc.path_to_last_top_paragraph()
+            doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
         let mut blocks = doc.blocks.clone();
@@ -11897,6 +12013,21 @@ impl DocumentTree {
     /// silently smaller table. A position that does not resolve is a
     /// no-op.
     pub fn insert_table(&self, at: BlockPath, rows: u32, cols: u32) -> Self {
+        self.insert_table_seeded(at, rows, cols, &TableSeed::default())
+    }
+
+    /// [`Self::insert_table`] whose new paragraphs (every cell's and the
+    /// escape paragraph) take `seed` — issues #771 / #779: the insertion
+    /// point's character formatting on their marks, and a right-to-left
+    /// table (`<w:bidiVisual/>`, `<w:bidi/>` paragraphs) from a
+    /// right-to-left paragraph ([`Self::insert_table_at_caret`]).
+    pub fn insert_table_seeded(
+        &self,
+        at: BlockPath,
+        rows: u32,
+        cols: u32,
+        seed: &TableSeed,
+    ) -> Self {
         let Ok((container, idx)) = self.resolve_block_insert(&at) else {
             return self.clone();
         };
@@ -11906,25 +12037,29 @@ impl DocumentTree {
             .min((MAX_TABLE_CELLS / cols_u32 as u64) as u32)
             .max(1);
         let cols = cols_u32 as usize;
-        /* Default column width — evenly divide A4 content width
-        (9020 twips ≈ 6.26 in) so a fresh table fits the page on
-        insert. Phase 5c will switch to `<w:tblLayout w:type="autofit"/>`
-        once auto-fit lands; until then a literal grid that matches
-        the page is the pragmatic default. Issue #563 — a table nested
-        in a cell divides that cell's content width instead (Word fits a
-        table inserted in a cell to the cell; an A4-wide grid would make
-        Word widen the outer cell to hold it). */
-        let grid: Vec<i32> = match self.cell_content_twips(&container) {
-            /* Issue #679 — a cell spanning several columns can be wider
-            than 22 in; a grid column never is (`point_bounds`). */
-            Some(content) => vec![(content / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols],
-            None => vec![(DEFAULT_A4_CONTENT_TWIPS / cols as i32).max(720); cols],
-        };
+        /* Issue #754 — the grid divides the text area the table lands in
+        evenly, so the table spans it exactly as Word's does: the column
+        of the section covering the position (page width less margins,
+        split by the section's columns) or, issue #563, the content width
+        of the cell a nested table goes in (an A4-wide grid would make
+        Word widen the outer cell to hold it). ONE resolution with a
+        picture's room ([`Self::text_area_at`], #720). Issue #679 — a
+        grid column is never wider than 22 in (`point_bounds`). */
+        let width = self
+            .text_area_at(&at)
+            .width_twips()
+            .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
+        let grid: Vec<i32> = vec![(width / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols];
         /* Issue #560 — the cells and the escape paragraph take the
         document's cascade (a nested table's too: a cell paragraph naming
-        no style reads back through `Normal` like a body one). */
-        let fresh_cell = self.new_table_cell();
-        let escape = self.new_paragraph();
+        no style reads back through `Normal` like a body one), then the
+        insertion point's mark and direction (#771 / #779). */
+        let mut fresh_cell = self.new_table_cell();
+        if let Some(Block::Paragraph(p)) = fresh_cell.blocks.first_mut() {
+            seed.format(p);
+        }
+        let mut escape = self.new_paragraph();
+        seed.format(&mut escape);
         let mut row_vec: Vec<TableRow> = Vec::with_capacity(rows as usize);
         for _ in 0..rows {
             let mut cells = Vec::with_capacity(cols);
@@ -11944,6 +12079,9 @@ impl DocumentTree {
             the user opening the borders panel. */
             props: TableProperties {
                 borders: Some(default_word_borders()),
+                /* Issue #779 — a table inserted from a right-to-left
+                paragraph is right-to-left: first cell on the right. */
+                bidi_visual: seed.rtl,
                 ..TableProperties::default()
             },
             rows: row_vec,
@@ -12335,12 +12473,12 @@ impl DocumentTree {
     fn insert_column_unmapped(&self, table_path: BlockPath, at: usize, donor: usize) -> Self {
         /* Issue #560 — the new cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
-        /* A grid-less table's width: the cell a nested table sits in, else
-        the A4 body (what `insert_table` sizes a fresh table to). */
-        let fallback_total = table_path
-            .steps
-            .split_last()
-            .and_then(|(_, container)| self.cell_content_twips(container))
+        /* A grid-less table's width: the text area it sits in (the cell a
+        nested table sits in, else its section's column) — what
+        `insert_table` sizes a fresh table to (#754). */
+        let fallback_total = self
+            .text_area_at(&table_path)
+            .width_twips()
             .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
         self.mutate_table(table_path, |t| {
             let width = t.grid_width();
@@ -13005,14 +13143,17 @@ fn top_level_block_index(path: &BlockPath) -> Option<u32> {
 /// weight; matches what `<w:tblBorders>` emits on `Normal.dotx`.
 const DEFAULT_BORDER_SIZE_EIGHTH_PT: u16 = 4;
 
-/// A4 content width in twips, sized to match the engine's layout-px
-/// universe (1 layout px ≡ 1 CSS px ≡ 15 twips at 96 DPI — the same
-/// conversion factor `twips_to_layout_px` uses). The page is 595 ×
-/// 842 layout-px with 72 layout-px margins, leaving 451 layout-px of
-/// content → 451 × 15 = 6765 twips. Used to seed a fresh table's
-/// grid so the table fits inside the page margins on insert. Phase
-/// 5c will switch to `<w:tblLayout w:type="autofit"/>`.
-const DEFAULT_A4_CONTENT_TWIPS: i32 = 6765;
+/// The text column of the default section in twips: A4's 11 906 twips
+/// less Word's 1 in (1 440 twip) left and right margins = 9 026 twips
+/// (451.3 pt, [`PageGeometry::a4`]). Issue #754 — a table the editor
+/// inserts spans the text area at its position
+/// ([`DocumentTree::text_area_at`]); this is only the fallback when that
+/// geometry leaves no positive width, and the even grid of a pasted HTML
+/// table with no `<col>` widths (whose position the importer does not
+/// know). It used to be 6 765 twips, derived from a stale "15 twips per
+/// layout px" (a layout px is a point, 20 twips), so a fresh table was
+/// three quarters of the column.
+const DEFAULT_A4_CONTENT_TWIPS: i32 = 9026;
 
 /* ---- Sprint 9 plain-text flattening helpers ------------------------- */
 
@@ -13556,6 +13697,12 @@ fn block_at_descend<'a>(block: &'a Block, steps: &[PathStep]) -> Option<&'a Bloc
 /// descending into a table's cells row by row, depth-first. The ONE
 /// "first caret home" descent: the document's, a story's and a cell's
 /// (`DocumentTree::cell_paragraph_bounds`) all go through it.
+///
+/// Issue #638 — like every other deep walk ([`visit_rendered_paragraphs`],
+/// [`DocumentTree::range_targets`]) it skips a vertically merged
+/// continuation cell, whose content is never laid out (a caret there is
+/// drawn nowhere), and goes no deeper than [`MAX_TABLE_NESTING`]
+/// tables ([`descends_into`]).
 fn first_paragraph_in_blocks<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     base: &BlockPath,
@@ -13564,14 +13711,27 @@ fn first_paragraph_in_blocks<'a>(
         let child = base.clone().push(PathStep::Block(bi as u32));
         match b {
             Block::Paragraph(_) => return Some(child),
-            Block::Table(t) => {
+            Block::Table(t) if descends_into(&child) => {
                 if let Some(p) = first_cell_paragraph_path(t, &child) {
                     return Some(p);
                 }
             }
+            Block::Table(_) => {}
         }
     }
     None
+}
+
+/// Issue #638 — whether the caret-home descent enters the table at `path`:
+/// its nesting level (the cells `path` goes through) is one the deep walks
+/// visit (below [`MAX_TABLE_NESTING`]).
+fn descends_into(path: &BlockPath) -> bool {
+    let level = path
+        .steps
+        .iter()
+        .filter(|s| matches!(s, PathStep::Cell { .. }))
+        .count();
+    (level as u32) < MAX_TABLE_NESTING
 }
 
 /// Tail twin of [`first_paragraph_in_blocks`].
@@ -13584,11 +13744,12 @@ where
         let child = base.clone().push(PathStep::Block(bi as u32));
         match b {
             Block::Paragraph(_) => return Some(child),
-            Block::Table(t) => {
+            Block::Table(t) if descends_into(&child) => {
                 if let Some(p) = last_cell_paragraph_path(t, &child) {
                     return Some(p);
                 }
             }
+            Block::Table(_) => {}
         }
     }
     None
@@ -13599,6 +13760,9 @@ where
 fn first_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     for (ri, row) in t.rows.iter().enumerate() {
         for (ci, cell) in row.cells.iter().enumerate() {
+            if cell.props.v_merge == VMergeRole::Continue {
+                continue;
+            }
             let cell_base = base.clone().push(PathStep::Cell {
                 row: ri as u32,
                 col: ci as u32,
@@ -13615,6 +13779,9 @@ fn first_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
 fn last_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     for (ri, row) in t.rows.iter().enumerate().rev() {
         for (ci, cell) in row.cells.iter().enumerate().rev() {
+            if cell.props.v_merge == VMergeRole::Continue {
+                continue;
+            }
             let cell_base = base.clone().push(PathStep::Cell {
                 row: ri as u32,
                 col: ci as u32,
@@ -17585,9 +17752,9 @@ mod tests {
     /// Audit gap B.H1 — `prev_offset` / `next_offset` step by UAX-#29
     /// extended grapheme cluster, not Unicode scalar. The Arabic letter
     /// `ي` plus FATHATAN diacritic `ً` forms one user-perceived
-    /// character (two `char`s, four UTF-8 bytes); Backspace must
-    /// remove the cluster atomically instead of leaving an orphaned
-    /// combining mark behind.
+    /// character (two `char`s, four UTF-8 bytes); the arrows and a forward
+    /// Delete step over it whole (a Backspace takes the mark alone:
+    /// `backspace_tests`).
     #[test]
     fn prev_next_offset_step_grapheme_cluster() {
         /* Byte map for "aيًb":
