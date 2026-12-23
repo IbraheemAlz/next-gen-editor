@@ -2,9 +2,9 @@
 //! §5 / §6; issue #598).
 //!
 //! A paragraph's text is cut into UNITS: UAX #29 word segments
-//! (`split_word_bound_indices` — a contraction `isn't`, a number `3.14`,
-//! one ideograph, a letter with its combining marks, an Arabic word with
-//! its tatweel and harakat all stay whole) classified as
+//! (`split_word_bound_indices` — a contraction `isn't`, one ideograph, a
+//! letter with its combining marks, an Arabic word with its tatweel and
+//! harakat all stay whole) classified as
 //!
 //! - **text** — a segment with a letter or a digit;
 //! - **punctuation** — a class of its own (symbols too);
@@ -12,6 +12,15 @@
 //! - **objects** — a non-text element, a word by itself: an inline
 //!   object's `U+FFFC` sentinel, and a line / page break (the model's
 //!   `U+2028` / `U+000C`, any UAX #29 newline).
+//!
+//! Issue #743 (epic #733 row B5: Word for the web AND Google Docs) — a
+//! FULL STOP between letters or digits ends the word, as punctuation of
+//! its own, although UAX #29 joins across it (WB6 / WB7, WB11 / WB12
+//! MidNumLet): `123.45` is `123` `.` `45`, `www.example.org` is `www` `.`
+//! `example` `.` `org` ([`is_full_stop`]). The apostrophe still joins
+//! (`don't` stays one word); a script change does not split a word
+//! (`abcعربي` is one — Google Docs agrees, only Word for the web splits it,
+//! so ours is kept by owner decision).
 //!
 //! Adjacent punctuation and adjacent separators merge into one unit each.
 //! There are no script-specific rules.
@@ -75,20 +84,59 @@ fn classify(segment: &str) -> WordClass {
     }
 }
 
+/// Issue #743 — a full stop: UAX #29 lets it join two letters / digits
+/// into one word (MidNumLet), Word and Google Docs end the word there. The
+/// ASCII full stop and its one-dot-leader / small / fullwidth forms; the
+/// other MidNumLet characters (the apostrophes `'` `’` `＇`) keep joining.
+fn is_full_stop(c: char) -> bool {
+    matches!(c, '.' | '\u{2024}' | '\u{FE52}' | '\u{FF0E}')
+}
+
+/// Issue #743 — `segment` (a UAX #29 word segment starting at byte
+/// `start`) cut around every [`is_full_stop`] cluster inside it, each a
+/// piece of its own. Cuts fall on grapheme-cluster boundaries only (a
+/// mark stays with its base), so a word stop is always a caret stop.
+/// `(start, end)` pieces, in order, covering the segment; a segment
+/// without a full stop is one piece.
+fn split_segment(start: usize, segment: &str, out: &mut Vec<(usize, usize)>) {
+    let mut piece = start;
+    for (i, cluster) in segment.grapheme_indices(true) {
+        let at = start + i;
+        if cluster.chars().next().is_some_and(is_full_stop) {
+            if at > piece {
+                out.push((piece, at));
+            }
+            out.push((at, at + cluster.len()));
+            piece = at + cluster.len();
+        }
+    }
+    if start + segment.len() > piece {
+        out.push((piece, start + segment.len()));
+    }
+}
+
 /// The units of `text`, in logical order, covering it (module docs).
 pub fn word_units(text: &str) -> Vec<WordUnit> {
     let mut units: Vec<WordUnit> = Vec::new();
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
     for (start, segment) in text.split_word_bound_indices() {
-        let class = classify(segment);
-        let end = start + segment.len();
-        match units.last_mut() {
-            Some(last)
-                if last.class == class
-                    && matches!(class, WordClass::Punctuation | WordClass::Separator) =>
-            {
-                last.end = end;
+        pieces.clear();
+        if classify(segment) == WordClass::Text {
+            split_segment(start, segment, &mut pieces);
+        } else {
+            pieces.push((start, start + segment.len()));
+        }
+        for &(start, end) in &pieces {
+            let class = classify(&text[start..end]);
+            match units.last_mut() {
+                Some(last)
+                    if last.class == class
+                        && matches!(class, WordClass::Punctuation | WordClass::Separator) =>
+                {
+                    last.end = end;
+                }
+                _ => units.push(WordUnit { start, end, class }),
             }
-            _ => units.push(WordUnit { start, end, class }),
         }
     }
     units
@@ -141,6 +189,21 @@ pub fn word_stop_backward(text: &str, off: usize) -> usize {
         .rev()
         .find(|w| w.0 < off)
         .map_or(0, |w| w.0)
+}
+
+/// Issue #738 — where the separators that `text[..end]` ends in begin:
+/// the start of the separator unit closing at `end`, or `end` itself when
+/// the character before it is not a separator. A wrapped line's End stops
+/// there (Word for the web): its trailing spaces hang past the line.
+pub fn trailing_separators_start(text: &str, end: usize) -> usize {
+    let end = end.min(text.len());
+    if !text.is_char_boundary(end) {
+        return end;
+    }
+    word_units(&text[..end])
+        .last()
+        .filter(|u| u.class == WordClass::Separator)
+        .map_or(end, |u| u.start)
 }
 
 /// Issue #598 — the end of the part of `[start, end)` that text typed over
@@ -239,6 +302,58 @@ mod tests {
         }
     }
 
+    /// Issue #743 — Word for the web and Google Docs end a word at a full
+    /// stop between letters / digits and keep the apostrophe inside (epic
+    /// #733 row B5); a script change does not end a word (row B6, Google
+    /// Docs = ours).
+    #[test]
+    fn a_full_stop_ends_a_word() {
+        let text = "123.45 four-five don't";
+        assert_eq!(selected(text, 1), "123", "a double-click on `12`");
+        assert_eq!(selected(text, 3), ".", "the full stop is punctuation");
+        assert_eq!(selected(text, 4), "45 ");
+        assert_eq!(selected(text, 8), "four");
+        assert_eq!(selected(text, 18), "don't", "the apostrophe joins");
+        assert_eq!(selected("don\u{2019}t", 1), "don\u{2019}t");
+
+        let text = "a@b.com www.example.org";
+        assert_eq!(selected(text, 2), "b", "a double-click on `b`");
+        assert_eq!(selected(text, 5), "com ");
+        assert_eq!(selected(text, 13), "example");
+        assert_eq!(
+            word_texts(text),
+            vec![
+                "a", "@", "b", ".", "com ", "www", ".", "example", ".", "org"
+            ]
+        );
+        assert_eq!(word_texts("x\u{FF0E}y"), vec!["x", "\u{FF0E}", "y"]);
+        /* Punctuation runs still merge: `e.g.` ends in one `.` unit. */
+        assert_eq!(word_texts("e.g. so"), vec!["e", ".", "g", ". ", "so"]);
+
+        /* Kept as before (owner decision: Google Docs = ours). */
+        assert_eq!(word_texts("abcعربي end"), vec!["abcعربي ", "end"]);
+        let harakat = "كَتَبَ الوَلَدُ";
+        assert_eq!(selected(harakat, 2), "كَتَبَ ", "every haraka stays inside");
+
+        /* Ctrl+Right / Ctrl+Left stop at the same edges. */
+        assert_eq!(word_stop_forward("123.45", 0), 3);
+        assert_eq!(word_stop_forward("123.45", 3), 4);
+        assert_eq!(word_stop_backward("123.45", 6), 4);
+        assert_eq!(word_stop_backward("123.45", 4), 3);
+    }
+
+    #[test]
+    fn a_line_end_stops_before_the_separators_it_ends_in() {
+        let text = "alpha beta  gamma";
+        assert_eq!(trailing_separators_start(text, 6), 5, "`alpha |`");
+        assert_eq!(trailing_separators_start(text, 12), 10, "two spaces");
+        assert_eq!(trailing_separators_start(text, 10), 10, "no separator");
+        assert_eq!(trailing_separators_start(text, 99), 17, "past the end");
+        assert_eq!(trailing_separators_start("tab\t", 4), 3);
+        assert_eq!(trailing_separators_start("   ", 3), 0);
+        assert_eq!(trailing_separators_start("", 0), 0);
+    }
+
     /// A non-text element is a word by itself: an inline object, a line
     /// break, a page break.
     #[test]
@@ -266,6 +381,7 @@ mod tests {
             "  lead in  ",
             "wait... go!",
             "isn't 3.14 done",
+            "a@b.com www.example.org 1,000",
             "a\u{FFFC}\u{FFFC}b",
             "كتـــاب، جدّيد end",
             "end\u{2028}next",

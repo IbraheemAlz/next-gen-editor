@@ -8156,13 +8156,70 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
 /// [`line_home`]: `end_byte` is the logical end of the line, which
 /// is the visually trailing edge of the line — visually rightmost
 /// for LTR, visually leftmost for RTL.
-fn line_end(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalPos> {
+///
+/// Issue #738 (Word for the web, epic #733 rows A1 / A2 / B4) — on a
+/// WRAPPED line (the paragraph's next line starts at its end) a collapsed
+/// End stops BEFORE the separators the line ends in, so text typed there
+/// joins the line's last word (`zeta |eta` → `zetaQ eta`); Shift+End
+/// (`extend`) selects THROUGH them, to the wrap point. A wrapped line
+/// with no trailing separator (a break inside a long word) and the
+/// paragraph's last line end at `end_byte`.
+fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<BridgeLogicalPos> {
     let geom = engine.document_geometry().ok()?;
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
+    let wrapped = || {
+        geom.iter().any(|l| {
+            l.path == line.path && l.start_byte == line.end_byte && l.end_byte > l.start_byte
+        })
+    };
+    let offset = if !extend && line.end_byte > line.start_byte && wrapped() {
+        engine
+            .with_selection_doc(|d| {
+                d.paragraph_at_path(&bridge_to_engine_path(caret.path.clone()))
+                    .map(|p| {
+                        engine::words::trailing_separators_start(&p.text, line.end_byte as usize)
+                            as u32
+                    })
+            })
+            .filter(|&at| at > line.start_byte)
+            .unwrap_or(line.end_byte)
+    } else {
+        line.end_byte
+    };
     Some(BridgeLogicalPos {
         path: caret.path.clone(),
-        offset: line.end_byte,
+        offset,
     })
+}
+
+/// Issue #739 — Ctrl+Up / Ctrl+Down (Word for the web): `forward` = the
+/// start of the next paragraph in document order (the doc-flat walk
+/// [`doc_paragraph_neighbor`] — into and out of table cells, inside the
+/// story `doc` is), or the end of the last one; backward = the start of
+/// the caret's paragraph, or of the previous paragraph when the caret is
+/// already there (the document start pins).
+fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> BridgeLogicalPos {
+    let engine_path = bridge_to_engine_path(pos.path.clone());
+    let Some(para) = doc.paragraph_at_path(&engine_path) else {
+        return pos;
+    };
+    let start_of = |path: EngineBlockPath| BridgeLogicalPos {
+        path: engine_to_bridge_path(path),
+        offset: 0,
+    };
+    if forward {
+        return match doc_paragraph_neighbor(doc, &engine_path, true) {
+            Some((next, _)) => start_of(next),
+            None => BridgeLogicalPos {
+                path: pos.path,
+                offset: para.text.len() as u32,
+            },
+        };
+    }
+    if pos.offset > 0 {
+        return start_of(engine_path);
+    }
+    doc_paragraph_neighbor(doc, &engine_path, false).map_or(pos, |(prev, _)| start_of(prev))
 }
 
 /// Jump one word backward in logical byte order — the engine half of
@@ -15881,9 +15938,11 @@ impl Engine {
                 None,
             ),
             MoveDirection::LineEnd => (
-                line_end(self, &sel.caret).unwrap_or(sel.caret.clone()),
+                line_end(self, &sel.caret, extend).unwrap_or(sel.caret.clone()),
                 None,
             ),
+            MoveDirection::ParagraphUp => (step_paragraph(&doc, sel.caret.clone(), false), None),
+            MoveDirection::ParagraphDown => (step_paragraph(&doc, sel.caret.clone(), true), None),
             MoveDirection::DocHome => (story_edge_pos(&doc, false), None),
             MoveDirection::DocEnd => (story_edge_pos(&doc, true), None),
             MoveDirection::NextCell | MoveDirection::PrevCell => {
@@ -16034,7 +16093,9 @@ impl Engine {
                 | MoveDirection::PageDown
                 | MoveDirection::PageUp
                 | MoveDirection::LineHome
-                | MoveDirection::LineEnd => self.snap_nearest_field_boundary(new_caret),
+                | MoveDirection::LineEnd
+                | MoveDirection::ParagraphUp
+                | MoveDirection::ParagraphDown => self.snap_nearest_field_boundary(new_caret),
                 _ => new_caret,
             }
         };
@@ -23525,13 +23586,17 @@ mod tests {
         assert_eq!(out.offset, expected, "land on 'd' of 'done'");
     }
 
-    /// `"3.14"` is ONE word — period between digits is MidNumLet/MidNum
-    /// under WB11/WB12, so WordRight from offset 0 jumps past `3.14`.
+    /// Issue #743 — a full stop ends a word even between digits (Word for
+    /// the web and Google Docs double-click `3` of `3.14` as `3`), and word
+    /// motion reads the same words: WordRight from offset 0 stops at the
+    /// `.`, then at `14`.
     #[test]
-    fn word_right_keeps_decimal_number_intact() {
+    fn word_right_stops_at_the_full_stop_of_a_decimal_number() {
         let doc = one_para_doc("3.14 pi");
         let out = step_word_right(&doc, bpos_top(0, 0));
-        assert_eq!(out.offset, "3.14 ".len() as u32, "land on 'p' of 'pi'");
+        assert_eq!(out.offset, 1, "land on the '.'");
+        let out = step_word_right(&doc, out);
+        assert_eq!(out.offset, 2, "land on '1' of '14'");
     }
 
     /* ---- Roadmap Phase 1: Home / End (§I.2, §III.4) -------------- */

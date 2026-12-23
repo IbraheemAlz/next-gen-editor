@@ -207,16 +207,17 @@ fn home_and_end_stay_on_the_line_the_caret_is_drawn_on() {
     assert_eq!(range.end.offset, l1.start_byte);
     assert!(on_line(&rect, l1));
 
-    /* End: the same line's end, drawn at the end of THAT line. */
+    /* End: the same line's end — before the space the wrapped line ends
+    in (issue #738) — drawn at the end of THAT line. */
     let (range, rect) = press(&mut e, MoveDirection::LineEnd, false);
-    assert_eq!(range.end.offset, l1.end_byte);
+    assert_eq!(range.end.offset, l1.end_byte - 1);
     assert!(
         on_line(&rect, l1),
         "End stays at the end of the second line"
     );
     /* End again stays; Home from there goes to this line's start. */
     let (range, rect) = press(&mut e, MoveDirection::LineEnd, false);
-    assert_eq!(range.end.offset, l1.end_byte);
+    assert_eq!(range.end.offset, l1.end_byte - 1);
     assert!(on_line(&rect, l1));
     let (range, rect) = press(&mut e, MoveDirection::LineHome, false);
     assert_eq!(range.end.offset, l1.start_byte);
@@ -272,6 +273,149 @@ fn home_and_end_in_an_rtl_paragraph_are_its_logical_line_edges() {
     );
     assert_eq!(home.y, end.y);
     assert!(home.x > end.x, "an RTL line starts at its RIGHT edge");
+}
+
+/// Issue #738 (Word for the web and Google Docs, epic #733 rows A1 / A2)
+/// — End on a WRAPPED line stops before the space the line ends in, so a
+/// letter typed there joins the line's last word on that line (`zetaQ eta`,
+/// not `zeta Qeta`). The paragraph's last line ends at its end. Shift+End
+/// is kept as it was (owner decision, row B4): it selects to the wrap
+/// point, through the space.
+#[test]
+fn end_on_a_wrapped_line_stops_before_its_trailing_space() {
+    let text = wrapped();
+    let mut e = engine_with(doc_of(&format!("{text}\nnext")));
+    let geom = e.document_geometry().expect("geometry");
+    let lines: Vec<&LineGeom> = geom.iter().filter(|l| l.path == top(0, 0).path).collect();
+    assert!(lines.len() >= 3, "precondition: the paragraph wraps");
+    let (l0, l1, last) = (lines[0], lines[1], lines[lines.len() - 1]);
+    assert_eq!(l0.end_byte, l1.start_byte, "precondition: a wrap point");
+    assert_eq!(
+        &text[l0.end_byte as usize - 1..l0.end_byte as usize],
+        " ",
+        "precondition: the first line ends in a space"
+    );
+
+    /* Mid first line, End: before the trailing space, drawn on line 1. */
+    park(&mut e, top(0, 7));
+    let (range, rect) = press(&mut e, MoveDirection::LineEnd, false);
+    assert_eq!(range.end, top(0, l0.end_byte - 1));
+    assert_eq!(range.start, range.end, "collapsed");
+    assert!(on_line(&rect, l0), "End is drawn on the first line");
+    /* Typing there extends the line's last word, on the first line. */
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "Q".into(),
+        },
+    );
+    let para = e
+        .undo
+        .current()
+        .nth_paragraph(0)
+        .expect("paragraph")
+        .text
+        .clone();
+    let word = &text[..l0.end_byte as usize - 1];
+    assert!(
+        para.starts_with(&format!("{word}Q ")),
+        "`{}` should start with the first line's words + Q",
+        &para[..l0.end_byte as usize + 1]
+    );
+    apply(&mut e, Command::Undo);
+
+    /* Shift+End from mid line (kept): through the space to the wrap
+    point, the caret drawn at the end of the first line. */
+    park(&mut e, top(0, 7));
+    let (range, rect) = press(&mut e, MoveDirection::LineEnd, true);
+    assert_eq!((range.start.offset, range.end.offset), (7, l0.end_byte));
+    assert!(on_line(&rect, l0), "Shift+End keeps the first line");
+    /* Shift+Home from there: the line start. */
+    let (range, _) = press(&mut e, MoveDirection::LineHome, true);
+    assert_eq!((range.start.offset, range.end.offset), (0, 7));
+
+    /* The paragraph's last line: End is the paragraph end. */
+    park(&mut e, top(0, last.start_byte + 1));
+    let (range, rect) = press(&mut e, MoveDirection::LineEnd, false);
+    assert_eq!(range.end.offset, text.len() as u32);
+    assert!(on_line(&rect, last));
+}
+
+/// Issue #738 — a wrapped line that does not end in a space (a long word
+/// broken by the line fit) keeps End at its wrap point, drawn at its own
+/// end (the `LineHint::Preceding` affinity).
+#[test]
+fn end_on_a_line_broken_inside_a_word_stays_at_the_wrap_point() {
+    let word = "x".repeat(400);
+    let mut e = engine_with(doc_of(&word));
+    let geom = e.document_geometry().expect("geometry");
+    let lines: Vec<&LineGeom> = geom.iter().filter(|l| l.path == top(0, 0).path).collect();
+    assert!(lines.len() >= 2, "precondition: the word is broken");
+    let (l0, l1) = (lines[0], lines[1]);
+    assert_eq!(l0.end_byte, l1.start_byte, "precondition: a wrap point");
+    park(&mut e, top(0, 3));
+    let (range, rect) = press(&mut e, MoveDirection::LineEnd, false);
+    assert_eq!(range.end.offset, l0.end_byte);
+    assert!(on_line(&rect, l0), "drawn at the end of the first line");
+}
+
+/// Issue #739 (Word for the web, epic #733 row A4) — Ctrl+Up goes to the
+/// start of the caret's paragraph, then to the start of the previous one;
+/// Ctrl+Down to the start of the next paragraph (the last one: its end).
+/// Shift extends paragraph-wise; the walk is logical document order, into
+/// and out of table cells.
+#[test]
+fn ctrl_up_and_down_jump_to_paragraph_starts() {
+    let row = "0123456789abcdefghij";
+    let mut e = engine_with(doc_of(&format!("{}\n{row}\nab\n{row}", wrapped())));
+    park(&mut e, top(1, 10));
+    assert_eq!(caret_after(&mut e, MoveDirection::ParagraphUp), top(1, 0));
+    assert_eq!(caret_after(&mut e, MoveDirection::ParagraphUp), top(0, 0));
+    assert_eq!(
+        caret_after(&mut e, MoveDirection::ParagraphUp),
+        top(0, 0),
+        "the document start pins"
+    );
+    park(&mut e, top(0, 3));
+    assert_eq!(caret_after(&mut e, MoveDirection::ParagraphDown), top(1, 0));
+    assert_eq!(caret_after(&mut e, MoveDirection::ParagraphDown), top(2, 0));
+    assert_eq!(caret_after(&mut e, MoveDirection::ParagraphDown), top(3, 0));
+    assert_eq!(
+        caret_after(&mut e, MoveDirection::ParagraphDown),
+        top(3, row.len() as u32),
+        "the last paragraph: its end"
+    );
+    assert_eq!(
+        caret_after(&mut e, MoveDirection::ParagraphDown),
+        top(3, row.len() as u32)
+    );
+
+    /* Shift extends from the anchor. */
+    park(&mut e, top(1, 10));
+    let (range, _) = press(&mut e, MoveDirection::ParagraphUp, true);
+    assert_eq!((range.start, range.end), (top(1, 0), top(1, 10)));
+    let sel = e.selection.as_ref().expect("selection");
+    assert_eq!(sel.caret, top(1, 0), "the caret moved to the start");
+    park(&mut e, top(1, 10));
+    let (range, _) = press(&mut e, MoveDirection::ParagraphDown, true);
+    assert_eq!((range.start, range.end), (top(1, 10), top(2, 0)));
+    let (range, _) = press(&mut e, MoveDirection::ParagraphDown, true);
+    assert_eq!((range.start, range.end), (top(1, 10), top(3, 0)));
+
+    /* Through a table: body -> its first cell -> the next cell. */
+    let mut e = table_engine();
+    park(&mut e, top(0, 5));
+    assert_eq!(
+        label(&caret_after(&mut e, MoveDirection::ParagraphDown)),
+        "c00"
+    );
+    assert_eq!(
+        label(&caret_after(&mut e, MoveDirection::ParagraphDown)),
+        "c01"
+    );
+    park(&mut e, cell(0, 0, 0));
+    assert_eq!(caret_after(&mut e, MoveDirection::ParagraphUp), top(0, 0));
 }
 
 /* ----------------------------------------------------------- row 16 */

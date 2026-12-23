@@ -248,16 +248,21 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
 
         /* Arrow keys: caret motion. Shift extends the selection
            (anchor stays put); Ctrl/Cmd promotes ArrowLeft/Right to
-           word-jump (`WordLeft`/`WordRight`). Up/Down ignore the
-           Ctrl/Cmd modifier — no paragraph-jump shortcut at this
-           tier. preventDefault stops the textarea from scrolling
-           its own (empty) viewport. */
+           word-jump (`WordLeft`/`WordRight`) and ArrowUp/Down to the
+           paragraph jump (`ParagraphUp` = this paragraph's start, else
+           the previous one's; `ParagraphDown` = the next paragraph's
+           start — issue #739, Word for the web). preventDefault stops
+           the textarea from scrolling its own (empty) viewport. */
         const wordJump = (e.ctrlKey || e.metaKey) && !e.altKey;
         const arrow: MoveDirection | undefined =
             e.key === 'ArrowUp'
-                ? 'Up'
+                ? wordJump
+                    ? 'ParagraphUp'
+                    : 'Up'
                 : e.key === 'ArrowDown'
-                  ? 'Down'
+                  ? wordJump
+                      ? 'ParagraphDown'
+                      : 'Down'
                   : e.key === 'ArrowLeft'
                     ? wordJump
                         ? 'WordLeft'
