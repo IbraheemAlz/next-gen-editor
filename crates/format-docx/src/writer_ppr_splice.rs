@@ -387,6 +387,10 @@ fn changed_child(c: &SrcChild<'_>, r: Option<&Gen>, l: &Gen) -> String {
     let container = match c.qname.as_slice() {
         b"w:pBdr" => Some((by_name as KeyFn, edge_rank as fn(&SrcChild) -> i64)),
         b"w:tabs" => Some((by_name_and_pos as KeyFn, tab_rank as fn(&SrcChild) -> i64)),
+        /* Issue #451 — a changed list binding re-writes `<w:ilvl>` /
+        `<w:numId>` only: the tracked numbering change (`<w:ins>`) and the
+        legacy `<w:numberingChange>` the model does not own stay. */
+        b"w:numPr" => Some((by_name as KeyFn, num_pr_rank as fn(&SrcChild) -> i64)),
         _ => None,
     };
     if let Some((key, rank)) = container
@@ -407,6 +411,17 @@ fn edge_rank(c: &SrcChild<'_>) -> i64 {
         b"w:between" => 4,
         b"w:bar" => 5,
         _ => 6,
+    }
+}
+
+/// CT_NumPr sequence rank of a `<w:numPr>` child.
+fn num_pr_rank(c: &SrcChild<'_>) -> i64 {
+    match c.qname.as_slice() {
+        b"w:ilvl" => 0,
+        b"w:numId" => 1,
+        b"w:numberingChange" => 2,
+        b"w:ins" => 3,
+        _ => 4,
     }
 }
 
