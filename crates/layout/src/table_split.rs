@@ -26,7 +26,7 @@
 //! here can fail to terminate; progress is the caller's contract (see
 //! the `push_table_split` docs).
 
-use crate::boxes::{LayoutBlock, Point, TableCellBox, TableRowBox};
+use crate::boxes::{LayoutBlock, Point, TableCellBox, TableRowBox, stacked_height};
 
 /// Index of the cell in `row` that starts at grid column `col`, if any
 /// (a cell spanning over `col` from the left does not start there).
@@ -86,7 +86,10 @@ pub(crate) fn row_units(rows: &[TableRowBox]) -> Vec<(usize, usize)> {
     out
 }
 
-/// Deepest bottom edge of a cell's stacked content.
+/// Deepest bottom edge of a cell's stacked content — where its text ends,
+/// the last paragraph's space-after left out ([`stacked_height`] counts
+/// it): what the part of a row above a page break has to hold. The gap a
+/// break lands in is swallowed by it, as at the bottom of a page.
 fn content_bottom(blocks: &[LayoutBlock]) -> f32 {
     blocks
         .iter()
@@ -102,6 +105,10 @@ fn content_bottom(blocks: &[LayoutBlock]) -> f32 {
 /// original gaps between the blocks after the cut. The third value is
 /// the input index of the tail's first block (a cut paragraph repeats
 /// its own index — both halves are one model paragraph).
+///
+/// Issue #623 — the gaps are the paragraphs' spacing. The tail's first
+/// block opens the continuation WITHOUT its space-before: the page-top
+/// rule of the body (`Paginator::advance_with_keep_chain`).
 fn split_cell_blocks(
     blocks: &[LayoutBlock],
     budget: f32,
@@ -155,7 +162,9 @@ fn split_cell_blocks(
         for rest in &blocks[i + 1..] {
             let mut c = rest.clone();
             let o = c.origin();
-            y += (o.y - prev_bottom).max(0.0);
+            if !tail.is_empty() {
+                y += (o.y - prev_bottom).max(0.0);
+            }
             prev_bottom = o.y + c.size().height;
             c.set_origin(Point { x: o.x, y });
             y += c.size().height;
@@ -192,12 +201,15 @@ pub(crate) enum SplitRule {
 
 /// Issue #155 — a cell's content with its leading `vAlign` offset
 /// removed (the layout pass shifts centred / bottom-aligned content down
-/// by the slack; content otherwise starts at `y = 0`). The parts of a
+/// by the slack; content otherwise starts at its first paragraph's
+/// space-before, issue #623). The parts of a
 /// split row are top-aligned — per-part vertical alignment is issue
 /// #158 — so the cut measures the content from the cell's top instead of
 /// losing a short centred cell to the tail.
 fn top_aligned(blocks: &[LayoutBlock]) -> std::borrow::Cow<'_, [LayoutBlock]> {
-    let lead = blocks.first().map_or(0.0, |b| b.origin().y);
+    let lead = blocks
+        .first()
+        .map_or(0.0, |b| b.origin().y - b.flow_spacing().0);
     if lead <= 0.0 {
         return std::borrow::Cow::Borrowed(blocks);
     }
@@ -220,7 +232,8 @@ fn top_aligned(blocks: &[LayoutBlock]) -> std::borrow::Cow<'_, [LayoutBlock]> {
 /// Issue #91 / #155 — continue a row inside its cells. Each
 /// non-`Continue` cell's content is cut at the deepest line boundary that
 /// fits `avail` minus the cell's vertical padding; the head row is as
-/// tall as its tallest head cell, the tail row as its tallest tail cell.
+/// tall as its tallest head cell's text, the tail row as its tallest tail
+/// cell (the last paragraph's space-after included, issue #623).
 /// Returns `None` when `rule` is not met — no cell ([`SplitRule::AnyCell`])
 /// or not every cell with content ([`SplitRule::EveryCell`]) placed
 /// anything — the caller then moves the row whole or falls back to
@@ -260,7 +273,7 @@ pub(crate) fn split_row_in_cells(
         }
         if !tail.is_empty() {
             any_tail = true;
-            tail_h = tail_h.max(content_bottom(&tail) + pads);
+            tail_h = tail_h.max(stacked_height(&tail) + pads);
         }
         let mut hc = cell.clone();
         hc.content = head;

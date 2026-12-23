@@ -683,3 +683,21 @@ fn a_decision_on_a_section_break_keeps_the_edited_header() {
         assert!(selection_is_valid(&e));
     }
 }
+
+/// Enter at the start of a header that opens with a table (issue #759 puts
+/// an empty paragraph above it) is recorded there as in the body.
+#[test]
+fn enter_above_a_leading_table_is_recorded_in_a_story() {
+    let (mut e, rid) = super::story_tab_tests::header_table_engine();
+    track(&mut e, true);
+    let blocks = |e: &Engine| e.undo.current().headers[&rid].len();
+    let before = blocks(&e);
+    enter(&mut e);
+    assert_eq!(blocks(&e), before + 1);
+    assert_eq!(pending(&e), vec![(active(&e), Insert)]);
+    /* The mark in front of a table has nothing to merge with, in the body
+    too (#674): rejected, it only loses its record. */
+    ok(&mut e, Command::RejectAllRevisions);
+    assert!(!e.undo.current().has_revisions());
+    assert!(selection_is_valid(&e));
+}

@@ -6,6 +6,7 @@
  * (pointer-events:none). `beforeinput` is captured and mapped to engine
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
+import { headingShortcut } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
 import type { Command, Event, FormattingToggle, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
@@ -257,16 +258,21 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
 
         /* Arrow keys: caret motion. Shift extends the selection
            (anchor stays put); Ctrl/Cmd promotes ArrowLeft/Right to
-           word-jump (`WordLeft`/`WordRight`). Up/Down ignore the
-           Ctrl/Cmd modifier — no paragraph-jump shortcut at this
-           tier. preventDefault stops the textarea from scrolling
-           its own (empty) viewport. */
+           word-jump (`WordLeft`/`WordRight`) and ArrowUp/Down to the
+           paragraph jump (`ParagraphUp` = this paragraph's start, else
+           the previous one's; `ParagraphDown` = the next paragraph's
+           start — issue #739, Word for the web). preventDefault stops
+           the textarea from scrolling its own (empty) viewport. */
         const wordJump = (e.ctrlKey || e.metaKey) && !e.altKey;
         const arrow: MoveDirection | undefined =
             e.key === 'ArrowUp'
-                ? 'Up'
+                ? wordJump
+                    ? 'ParagraphUp'
+                    : 'Up'
                 : e.key === 'ArrowDown'
-                  ? 'Down'
+                  ? wordJump
+                      ? 'ParagraphDown'
+                      : 'Down'
                   : e.key === 'ArrowLeft'
                     ? wordJump
                         ? 'WordLeft'
@@ -363,6 +369,20 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
 
         const mod = e.ctrlKey || e.metaKey;
         if (!mod) return;
+        /* Issue #748 — Ctrl+Alt+1 / 2 / 3 (Cmd+Option on a Mac) apply
+           Heading 1 / 2 / 3 (Word for the web; Google Docs agrees). Posted
+           synchronously with no range: the engine styles the paragraph of
+           its LIVE caret, never the mirror's. */
+        const heading = headingShortcut(e);
+        if (heading) {
+            e.preventDefault();
+            void props.client.dispatch({
+                type: 'APPLY_STYLE',
+                range: undefined,
+                style_id: heading,
+            });
+            return;
+        }
         /* Match e.code (physical key) — e.key is layout-dependent, so an
            Arabic layout reports a non-Latin key at the Z position. */
         if (e.code === 'KeyA' && !e.shiftKey) {

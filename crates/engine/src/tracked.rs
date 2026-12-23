@@ -268,7 +268,7 @@ impl DocumentTree {
             let path = if landed.is_some() {
                 cur.path.clone()
             } else {
-                doc.path_to_last_top_paragraph()
+                doc.path_to_last_paragraph_deep()
                     .unwrap_or(BlockPath::top(0))
             };
             let start = landed.unwrap_or_else(|| {
@@ -1006,6 +1006,20 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> Self {
+        self.tracked_insert_table_seeded(at, rows, cols, author, date, &crate::TableSeed::default())
+    }
+
+    /// [`Self::tracked_insert_table`] whose new paragraphs take `seed`
+    /// ([`Self::insert_table_seeded`], issues #771 / #779).
+    pub fn tracked_insert_table_seeded(
+        &self,
+        at: BlockPath,
+        rows: u32,
+        cols: u32,
+        author: &str,
+        date: &str,
+        seed: &crate::TableSeed,
+    ) -> Self {
         let Ok((container, idx)) = self.resolve_block_insert(&at) else {
             return self.clone();
         };
@@ -1022,12 +1036,12 @@ impl DocumentTree {
             (true, Some(p)) => {
                 let end = LogicalPos::new(path_at(idx - 1), p.text.len() as u32);
                 self.tracked_split_paragraph(end, author, date)
-                    .insert_table(path_at(idx), rows, cols)
+                    .insert_table_seeded(path_at(idx), rows, cols, seed)
             }
             (true, None) => {
                 /* No paragraph in front: the escape paragraph is new
                 content of its own. */
-                let mut out = self.insert_table(path_at(idx), rows, cols);
+                let mut out = self.insert_table_seeded(path_at(idx), rows, cols, seed);
                 let mut blocks = out.blocks.clone();
                 let _ = mutate_paragraph_in_top(&mut blocks, &path_at(idx + 1), |p| {
                     p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
@@ -1035,7 +1049,7 @@ impl DocumentTree {
                 out.blocks = blocks;
                 out
             }
-            (false, _) => self.insert_table(path_at(idx), rows, cols),
+            (false, _) => self.insert_table_seeded(path_at(idx), rows, cols, seed),
         };
         if let Some(Block::Table(t)) = out.block_at(&path_at(idx)) {
             let stamped = stamp_inserted(&Block::Table(t.clone()), author, date);

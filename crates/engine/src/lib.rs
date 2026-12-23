@@ -111,11 +111,24 @@ pub mod fields;
 #[cfg(test)]
 mod list_binding_tests;
 mod revision_refs;
+/// Issue #623 — paragraph spacing cascades per gap, explicit zeros included.
+#[cfg(test)]
+mod spacing_cascade_tests;
+/// Issues #637 / #638 — the first / last caret home of a story.
+#[cfg(test)]
+mod story_end_tests;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 /// Issue #368 — the document's stories (body, headers, footers, notes, text
 /// boxes) and how each is edited as a tree of its own.
 mod stories;
 pub use stories::{StoryRef, StoryRoot, forked_story};
+pub mod builtin_styles;
+#[cfg(test)]
+mod builtin_styles_tests;
+/// Issue #697 — the field audit notes (restamp depth, overlapping
+/// results, field-code kinds, the instruction tokenizer, `_Toc` names).
+#[cfg(test)]
+mod field_audit_tests;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
@@ -150,7 +163,14 @@ mod row_snap_tests;
 mod section_mark_tests;
 #[cfg(test)]
 mod style_cascade_tests;
+mod style_reset;
+#[cfg(test)]
+mod style_reset_tests;
 /// Issue #356 — table styles and their conditional formatting.
+mod table_insert;
+pub use table_insert::TableSeed;
+#[cfg(test)]
+mod table_insert_tests;
 mod table_style;
 #[cfg(test)]
 mod table_style_tests;
@@ -217,8 +237,8 @@ pub mod toc;
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
 pub use fields::{
-    FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext, TocSwitches,
-    TypedField, render_date_time_picture,
+    FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
+    TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use protection::{DocumentProtection, FormEdit, FormRegion, ProtectionEdit};
@@ -3610,13 +3630,12 @@ impl Field {
 }
 
 /// Issue #43 — render `(year, month, day)` through Word's date-picture
-/// language: `yyyy`, `yy`, `MM`, `M`, `dd`, `d` (longest-match,
-/// case-sensitive per Word: `M` = month, `d` = day). Unrecognized
-/// characters (and time tokens — no clock here) pass through verbatim.
+/// language (`fields::render_date_time_picture`, issue #695: month /
+/// weekday names, quoted literals). A picture that also needs the clock
+/// (no clock here) comes back verbatim.
 pub fn render_date_picture(picture: &str, year: i32, month: u32, day: u32) -> String {
-    /* Issue #77 — date-only shim over the shared date/time renderer
-    (`fields::render_date_time_picture`); time tokens pass through. */
-    render_date_time_picture(picture, Some((year, month, day)), None)
+    render_date_time_picture(picture, Some((year, month, day)), None, None)
+        .unwrap_or_else(|| picture.to_string())
 }
 
 /// Phase 8b — kind of tracked-change revision.
@@ -3771,6 +3790,25 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// Issue #623 — which gaps of a level's [`ParaProperties::spacing`] it
+/// sets to ZERO on purpose (`<w:spacing w:after="0"/>`). A flat `0` also
+/// means "this level says nothing", and a cascade has to tell the two
+/// apart: Word's "Table Grid" (after = 0 over the template's 8 pt), "No
+/// Spacing" and every built-in heading depend on it. Read only where the
+/// value beside it is 0 ([`ParaProperties::names_space_before`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SpacingZero {
+    pub before: bool,
+    pub after: bool,
+}
+
+impl SpacingZero {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Per-paragraph line-height override (`<w:spacing w:line>` /
 /// `w:lineRule>`). `None` inherits the renderer's default line height.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -3883,6 +3921,10 @@ pub struct ParaProperties {
     pub alignment: Option<Alignment>,
     pub indent: Indent,
     pub spacing: Spacing,
+    /// Issue #623 — the gaps of `spacing` set to zero explicitly (see
+    /// [`SpacingZero`]). Not serialized when default.
+    #[serde(skip_serializing_if = "SpacingZero::is_default")]
+    pub spacing_zero: SpacingZero,
     pub direction: Option<TextDirection>,
     pub line_height: Option<LineHeight>,
     /// Issue #178 — `<w:keepNext>` resolved through the style cascade.
@@ -4023,17 +4065,44 @@ impl ParaProperties {
         self.keep_lines.unwrap_or(false)
     }
 
+    /// Issue #623 — set the space above the paragraph (`<w:spacing
+    /// w:before>`) at this level, an explicit zero included.
+    pub fn set_space_before(&mut self, twips: i32) {
+        self.spacing.before_twips = twips;
+        self.spacing_zero.before = twips == 0;
+    }
+
+    /// Issue #623 — [`Self::set_space_before`] for the space below
+    /// (`<w:spacing w:after>`).
+    pub fn set_space_after(&mut self, twips: i32) {
+        self.spacing.after_twips = twips;
+        self.spacing_zero.after = twips == 0;
+    }
+
+    /// Issue #623 — this level says something about the space above the
+    /// paragraph (a value, or an explicit zero).
+    pub fn names_space_before(&self) -> bool {
+        self.spacing.before_twips != 0 || self.spacing_zero.before
+    }
+
+    /// Issue #623 — [`Self::names_space_before`] for the space below.
+    pub fn names_space_after(&self) -> bool {
+        self.spacing.after_twips != 0 || self.spacing_zero.after
+    }
+
     /// Overlay `patch` onto `self` using OOXML cascade semantics: a child
     /// style with a *set* (non-default) field overrides the parent. Used by
     /// the Phase 3 `format_docx::style_resolver` to fold a basedOn chain
     /// root → leaf and then drop direct `<w:pPr>` on top.
     ///
-    /// **Known limitation.** Engine fields are flat (`Indent`, `Spacing` are
-    /// non-`Option` structs), so we cannot distinguish "child specified 0"
-    /// from "child inherited". A child whose `<w:ind w:start="0"/>` is
-    /// intentional will lose to a parent's non-zero start. Real-world
-    /// stylesheets virtually never set 0 explicitly, so the trade-off is
-    /// acceptable for Phase 3; Phase 4+ may widen to `Option`.
+    /// Issue #623 — `<w:spacing>` cascades per ATTRIBUTE (ECMA-376
+    /// §17.3.1.33: an omitted `w:before` / `w:after` keeps what the level
+    /// below set), and an explicit zero counts as set.
+    ///
+    /// **Known limitation.** `Indent` is still flat and replaced whole, so
+    /// we cannot distinguish "child specified 0" from "child inherited": a
+    /// child whose `<w:ind w:start="0"/>` is intentional will lose to a
+    /// parent's non-zero start.
     pub fn merged_with(self, patch: ParaProperties) -> ParaProperties {
         /* Issue #395 — borders cascade PER EDGE (evaluated first: the
         struct literal below moves both sides' borders). */
@@ -4043,6 +4112,23 @@ impl ParaProperties {
             (&patch.borders, patch.border_spelling),
             rtl,
         );
+        /* Issue #623 — each gap from the last level that names it. */
+        let (before_twips, zero_before) = {
+            let from = if patch.names_space_before() {
+                &patch
+            } else {
+                &self
+            };
+            (from.spacing.before_twips, from.spacing_zero.before)
+        };
+        let (after_twips, zero_after) = {
+            let from = if patch.names_space_after() {
+                &patch
+            } else {
+                &self
+            };
+            (from.spacing.after_twips, from.spacing_zero.after)
+        };
         ParaProperties {
             /* Issue #419 — the pattern travels with the `<w:shd>` that
             set it (evaluated first: `or` below moves nothing, but the
@@ -4059,10 +4145,13 @@ impl ParaProperties {
             } else {
                 patch.indent
             },
-            spacing: if patch.spacing == Spacing::default() {
-                self.spacing
-            } else {
-                patch.spacing
+            spacing: Spacing {
+                before_twips,
+                after_twips,
+            },
+            spacing_zero: SpacingZero {
+                before: zero_before,
+                after: zero_after,
             },
             direction: patch.direction.or(self.direction),
             line_height: patch.line_height.or(self.line_height),
@@ -4194,7 +4283,8 @@ impl ParaProperties {
     /// `self`'s — so a value an engine command set on `props` alone
     /// stays wherever the layer does not reach. Exhaustive (no `..`): a
     /// new field must be classified here. Pairs that travel together
-    /// (borders + their spelling, shading + its pattern) move together.
+    /// (borders + their spelling, shading + its pattern, spacing + its
+    /// explicit zeros) move together.
     pub fn with_layer_delta(
         self,
         plain: &ParaProperties,
@@ -4204,6 +4294,7 @@ impl ParaProperties {
             alignment,
             indent,
             spacing,
+            spacing_zero,
             direction,
             line_height,
             keep_next,
@@ -4236,6 +4327,12 @@ impl ParaProperties {
             } else {
                 (own.borders, own.border_spelling)
             };
+        let (spacing, spacing_zero) =
+            if spacing != plain.spacing || spacing_zero != plain.spacing_zero {
+                (spacing, spacing_zero)
+            } else {
+                (own.spacing, own.spacing_zero)
+            };
         let (shading, shading_pattern) =
             if shading != plain.shading || shading_pattern != plain.shading_pattern {
                 (shading, shading_pattern)
@@ -4245,7 +4342,8 @@ impl ParaProperties {
         ParaProperties {
             alignment: pick!(alignment),
             indent: pick!(indent),
-            spacing: pick!(spacing),
+            spacing,
+            spacing_zero,
             direction: pick!(direction),
             line_height: pick!(line_height),
             keep_next: pick!(keep_next),
@@ -4497,8 +4595,10 @@ pub struct Paragraph {
     /// Travel rules: `split_at` gives an EMPTY half the insertion
     /// formatting at the split point (Enter at the end of a bold run →
     /// the new empty paragraph types bold; Enter at a paragraph start →
-    /// the empty paragraph above takes the first character's format), a
-    /// non-empty half keeps the original; `concat` keeps the surviving
+    /// the empty paragraph above takes the first character's format) —
+    /// except superscript / subscript, which Enter at a paragraph's end
+    /// drops (issue #777, Word for the web) — a non-empty half keeps the
+    /// original; `concat` keeps the surviving
     /// paragraph's (the head's, the tail's when the head is empty);
     /// typing into an empty paragraph inherits it. Skipped when `None`,
     /// so a pre-#293 snapshot encodes unchanged. Boxed: `Paragraph`
@@ -4638,10 +4738,29 @@ impl Paragraph {
     /// Equal formatting keeps the current mark as is (`None` stays `None`
     /// for unformatted text), so an unformatted split adds no `<w:rPr>`.
     fn insertion_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
-        let style = SpanStyle {
+        self.mark_from(SpanStyle {
             grab_bag: None,
             ..self.typing_style_at(at)
-        };
+        })
+    }
+
+    /// Issue #777 — the mark of the NEW paragraph Enter at the end of this
+    /// one creates: [`Self::insertion_mark`] without superscript /
+    /// subscript. Word for the web carries bold, italic, size, colour… of
+    /// the last character into the new paragraph, but resets `vertAlign`
+    /// (`small mc` + superscript `2z`, Enter, `q` → `q` is plain).
+    fn enter_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+        self.mark_from(SpanStyle {
+            grab_bag: None,
+            vert_align: None,
+            ..self.typing_style_at(at)
+        })
+    }
+
+    /// `style` as a mark: the current mark as is when equal (`None` stays
+    /// `None` for unformatted text, so an unformatted split adds no
+    /// `<w:rPr>`), else a new one.
+    fn mark_from(&self, style: SpanStyle) -> Option<Box<SpanStyle>> {
         if style == self.mark_style.as_deref().cloned().unwrap_or_default() {
             self.mark_style.clone()
         } else {
@@ -5112,7 +5231,9 @@ impl Paragraph {
         mark takes the insertion formatting at the split point (Word: Enter
         at the end of a bold run types bold in the new paragraph; Enter at
         a paragraph start gives the empty paragraph above the first
-        character's format). A non-empty half keeps the original mark. */
+        character's format). A non-empty half keeps the original mark.
+        Issue #777 — the new paragraph after Enter at the END drops
+        superscript / subscript ([`Self::enter_mark`]). */
         let len = self.text.len() as u32;
         let (left_mark, right_mark) = (
             if at == 0 && len > 0 {
@@ -5121,7 +5242,7 @@ impl Paragraph {
                 self.mark_style.clone()
             },
             if at == len {
-                self.insertion_mark(at)
+                self.enter_mark(at)
             } else {
                 self.mark_style.clone()
             },
@@ -6128,6 +6249,10 @@ pub enum DateError {
     MinuteOutOfRange {
         minute: u32,
     },
+    /// Issue #695 — the clock's seconds.
+    SecondOutOfRange {
+        second: u32,
+    },
 }
 
 impl std::fmt::Display for DateError {
@@ -6150,6 +6275,9 @@ impl std::fmt::Display for DateError {
             }
             DateError::MinuteOutOfRange { minute } => {
                 write!(f, "minute {minute} is out of range (must be 0..=59)")
+            }
+            DateError::SecondOutOfRange { second } => {
+                write!(f, "second {second} is out of range (must be 0..=59)")
             }
         }
     }
@@ -6182,9 +6310,9 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 }
 
 /// Validate a `Command::SetRenderDate` payload — issue #187. `hour` /
-/// `minute` are the optional TIME half (`SetRenderDate`'s "both or
-/// neither" contract is enforced by the caller, not here); when
-/// present each is range-checked independently. Order matches the
+/// `minute` (and, issue #695, `second`) are the optional TIME half
+/// (`SetRenderDate`'s "both or neither" contract is enforced by the
+/// caller, not here); when present each is range-checked independently. Order matches the
 /// field order a fuzzer / UI is most likely to get wrong first (year,
 /// then month, since `day` validity depends on both).
 pub fn validate_render_date(
@@ -6193,6 +6321,7 @@ pub fn validate_render_date(
     day: u32,
     hour: Option<u32>,
     minute: Option<u32>,
+    second: Option<u32>,
 ) -> Result<(), DateError> {
     if !(1..=9999).contains(&year) {
         return Err(DateError::YearOutOfRange { year });
@@ -6212,6 +6341,11 @@ pub fn validate_render_date(
         && m > 59
     {
         return Err(DateError::MinuteOutOfRange { minute: m });
+    }
+    if let Some(sec) = second
+        && sec > 59
+    {
+        return Err(DateError::SecondOutOfRange { second: sec });
     }
     Ok(())
 }
@@ -6773,7 +6907,10 @@ fn cell_covering(row: &TableRow, grid_col: usize) -> Option<&TableCell> {
 /// none where the donor has none, so a table STYLE keeps formatting the
 /// new cell (#356) instead of the black `default_word_borders` a fresh
 /// table's cells get. Its span, merge role, width and content stay
-/// `fresh`'s (the document's cascade, #560). Without a donor: `fresh`.
+/// `fresh`'s (the document's cascade, #560). Issue #771 — its paragraph
+/// takes the formatting at the end of the donor's text and its direction
+/// ([`TableSeed::like_cell_end`]), so a Tab-added row of a 28 pt table
+/// types at 28 pt. Without a donor: `fresh`.
 fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCell {
     let mut cell = fresh.clone();
     if let Some(donor) = donor {
@@ -6794,6 +6931,9 @@ fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCel
         cell.props.shading = *shading;
         cell.props.v_align = *v_align;
         cell.props.cell_margins = *cell_margins;
+        if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
+            TableSeed::like_cell_end(donor).format(p);
+        }
     }
     cell
 }
@@ -8176,8 +8316,10 @@ impl DocumentTree {
         out
     }
 
+    /// The end of the document's last paragraph — inside a trailing table's
+    /// last cell when the document ends in one (issue #637).
     pub fn end_of_document(&self) -> LogicalPos {
-        let Some(path) = self.path_to_last_top_paragraph() else {
+        let Some(path) = self.path_to_last_paragraph_deep() else {
             return LogicalPos {
                 path: BlockPath::top(0),
                 offset: 0,
@@ -8236,7 +8378,7 @@ impl DocumentTree {
         let target_path = if doc.paragraph_at_path(&at.path).is_some() {
             at.path
         } else {
-            doc.path_to_last_top_paragraph()
+            doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
         let pre = self
@@ -9548,17 +9690,35 @@ impl DocumentTree {
     /// back to `style_defaults ∪ direct_overrides`). Issue #630 — the
     /// list membership follows the new cascade too (a paragraph's own
     /// `<w:numPr>` stays; a binding only the old style gave goes), and
-    /// the markers are re-stamped.
+    /// the markers are re-stamped. Issue #747 — the paragraph's text
+    /// takes the style: direct CHARACTER formatting covering most of it
+    /// is removed, emphasis on part of it stays
+    /// ([`Paragraph::reset_direct_formatting_for_style`]).
     pub fn set_paragraph_style(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         style_id: Option<String>,
     ) -> Self {
+        /* Issue #785 — a Word built-in id the table lacks (every style of
+        an engine-authored document) resolves to the document's style of
+        that built-in name, else Word's definition is materialized, so the
+        paragraph shows it and Enter follows its `<w:next>`. */
+        if let Some(id) = style_id.as_deref()
+            && !self.styles.contains_key(id)
+        {
+            let (with_def, resolved) = self.with_style_for(id);
+            if with_def.styles.contains_key(&resolved) {
+                return with_def.set_paragraph_style(start, end, Some(resolved));
+            }
+        }
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
         let apply = |para: &mut Paragraph| {
+            /* Issue #747 — the text takes the style: direct character
+            formatting covering most of the paragraph goes (Word). */
+            *para = para.reset_direct_formatting_for_style();
             para.style_id = style_id.clone();
             cascade.recompute(para, &self.style_defaults);
         };
@@ -11134,6 +11294,11 @@ impl DocumentTree {
         if p.snap_offset(at.offset) as usize == p.text.len()
             && let Some(next) = self.next_style_after(right.style_id.as_deref())
         {
+            /* Issue #747 — the next style is APPLIED to the new paragraph:
+            its mark's direct formatting goes like any paragraph's (Word,
+            oracle M7: Ctrl+A, 10 pt on a heading, Enter at its end → a
+            Normal paragraph at Normal's size). */
+            right = right.reset_direct_formatting_for_style();
             right.style_id = Some(next);
             recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
         }
@@ -11771,6 +11936,21 @@ impl DocumentTree {
     /// silently smaller table. A position that does not resolve is a
     /// no-op.
     pub fn insert_table(&self, at: BlockPath, rows: u32, cols: u32) -> Self {
+        self.insert_table_seeded(at, rows, cols, &TableSeed::default())
+    }
+
+    /// [`Self::insert_table`] whose new paragraphs (every cell's and the
+    /// escape paragraph) take `seed` — issues #771 / #779: the insertion
+    /// point's character formatting on their marks, and a right-to-left
+    /// table (`<w:bidiVisual/>`, `<w:bidi/>` paragraphs) from a
+    /// right-to-left paragraph ([`Self::insert_table_at_caret`]).
+    pub fn insert_table_seeded(
+        &self,
+        at: BlockPath,
+        rows: u32,
+        cols: u32,
+        seed: &TableSeed,
+    ) -> Self {
         let Ok((container, idx)) = self.resolve_block_insert(&at) else {
             return self.clone();
         };
@@ -11780,25 +11960,29 @@ impl DocumentTree {
             .min((MAX_TABLE_CELLS / cols_u32 as u64) as u32)
             .max(1);
         let cols = cols_u32 as usize;
-        /* Default column width — evenly divide A4 content width
-        (9020 twips ≈ 6.26 in) so a fresh table fits the page on
-        insert. Phase 5c will switch to `<w:tblLayout w:type="autofit"/>`
-        once auto-fit lands; until then a literal grid that matches
-        the page is the pragmatic default. Issue #563 — a table nested
-        in a cell divides that cell's content width instead (Word fits a
-        table inserted in a cell to the cell; an A4-wide grid would make
-        Word widen the outer cell to hold it). */
-        let grid: Vec<i32> = match self.cell_content_twips(&container) {
-            /* Issue #679 — a cell spanning several columns can be wider
-            than 22 in; a grid column never is (`point_bounds`). */
-            Some(content) => vec![(content / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols],
-            None => vec![(DEFAULT_A4_CONTENT_TWIPS / cols as i32).max(720); cols],
-        };
+        /* Issue #754 — the grid divides the text area the table lands in
+        evenly, so the table spans it exactly as Word's does: the column
+        of the section covering the position (page width less margins,
+        split by the section's columns) or, issue #563, the content width
+        of the cell a nested table goes in (an A4-wide grid would make
+        Word widen the outer cell to hold it). ONE resolution with a
+        picture's room ([`Self::text_area_at`], #720). Issue #679 — a
+        grid column is never wider than 22 in (`point_bounds`). */
+        let width = self
+            .text_area_at(&at)
+            .width_twips()
+            .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
+        let grid: Vec<i32> = vec![(width / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols];
         /* Issue #560 — the cells and the escape paragraph take the
         document's cascade (a nested table's too: a cell paragraph naming
-        no style reads back through `Normal` like a body one). */
-        let fresh_cell = self.new_table_cell();
-        let escape = self.new_paragraph();
+        no style reads back through `Normal` like a body one), then the
+        insertion point's mark and direction (#771 / #779). */
+        let mut fresh_cell = self.new_table_cell();
+        if let Some(Block::Paragraph(p)) = fresh_cell.blocks.first_mut() {
+            seed.format(p);
+        }
+        let mut escape = self.new_paragraph();
+        seed.format(&mut escape);
         let mut row_vec: Vec<TableRow> = Vec::with_capacity(rows as usize);
         for _ in 0..rows {
             let mut cells = Vec::with_capacity(cols);
@@ -11818,6 +12002,9 @@ impl DocumentTree {
             the user opening the borders panel. */
             props: TableProperties {
                 borders: Some(default_word_borders()),
+                /* Issue #779 — a table inserted from a right-to-left
+                paragraph is right-to-left: first cell on the right. */
+                bidi_visual: seed.rtl,
                 ..TableProperties::default()
             },
             rows: row_vec,
@@ -12209,12 +12396,12 @@ impl DocumentTree {
     fn insert_column_unmapped(&self, table_path: BlockPath, at: usize, donor: usize) -> Self {
         /* Issue #560 — the new cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
-        /* A grid-less table's width: the cell a nested table sits in, else
-        the A4 body (what `insert_table` sizes a fresh table to). */
-        let fallback_total = table_path
-            .steps
-            .split_last()
-            .and_then(|(_, container)| self.cell_content_twips(container))
+        /* A grid-less table's width: the text area it sits in (the cell a
+        nested table sits in, else its section's column) — what
+        `insert_table` sizes a fresh table to (#754). */
+        let fallback_total = self
+            .text_area_at(&table_path)
+            .width_twips()
             .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
         self.mutate_table(table_path, |t| {
             let width = t.grid_width();
@@ -12879,14 +13066,17 @@ fn top_level_block_index(path: &BlockPath) -> Option<u32> {
 /// weight; matches what `<w:tblBorders>` emits on `Normal.dotx`.
 const DEFAULT_BORDER_SIZE_EIGHTH_PT: u16 = 4;
 
-/// A4 content width in twips, sized to match the engine's layout-px
-/// universe (1 layout px ≡ 1 CSS px ≡ 15 twips at 96 DPI — the same
-/// conversion factor `twips_to_layout_px` uses). The page is 595 ×
-/// 842 layout-px with 72 layout-px margins, leaving 451 layout-px of
-/// content → 451 × 15 = 6765 twips. Used to seed a fresh table's
-/// grid so the table fits inside the page margins on insert. Phase
-/// 5c will switch to `<w:tblLayout w:type="autofit"/>`.
-const DEFAULT_A4_CONTENT_TWIPS: i32 = 6765;
+/// The text column of the default section in twips: A4's 11 906 twips
+/// less Word's 1 in (1 440 twip) left and right margins = 9 026 twips
+/// (451.3 pt, [`PageGeometry::a4`]). Issue #754 — a table the editor
+/// inserts spans the text area at its position
+/// ([`DocumentTree::text_area_at`]); this is only the fallback when that
+/// geometry leaves no positive width, and the even grid of a pasted HTML
+/// table with no `<col>` widths (whose position the importer does not
+/// know). It used to be 6 765 twips, derived from a stale "15 twips per
+/// layout px" (a layout px is a point, 20 twips), so a fresh table was
+/// three quarters of the column.
+const DEFAULT_A4_CONTENT_TWIPS: i32 = 9026;
 
 /* ---- Sprint 9 plain-text flattening helpers ------------------------- */
 
@@ -13430,6 +13620,12 @@ fn block_at_descend<'a>(block: &'a Block, steps: &[PathStep]) -> Option<&'a Bloc
 /// descending into a table's cells row by row, depth-first. The ONE
 /// "first caret home" descent: the document's, a story's and a cell's
 /// (`DocumentTree::cell_paragraph_bounds`) all go through it.
+///
+/// Issue #638 — like every other deep walk ([`visit_rendered_paragraphs`],
+/// [`DocumentTree::range_targets`]) it skips a vertically merged
+/// continuation cell, whose content is never laid out (a caret there is
+/// drawn nowhere), and goes no deeper than [`MAX_TABLE_NESTING`]
+/// tables ([`descends_into`]).
 fn first_paragraph_in_blocks<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     base: &BlockPath,
@@ -13438,14 +13634,27 @@ fn first_paragraph_in_blocks<'a>(
         let child = base.clone().push(PathStep::Block(bi as u32));
         match b {
             Block::Paragraph(_) => return Some(child),
-            Block::Table(t) => {
+            Block::Table(t) if descends_into(&child) => {
                 if let Some(p) = first_cell_paragraph_path(t, &child) {
                     return Some(p);
                 }
             }
+            Block::Table(_) => {}
         }
     }
     None
+}
+
+/// Issue #638 — whether the caret-home descent enters the table at `path`:
+/// its nesting level (the cells `path` goes through) is one the deep walks
+/// visit (below [`MAX_TABLE_NESTING`]).
+fn descends_into(path: &BlockPath) -> bool {
+    let level = path
+        .steps
+        .iter()
+        .filter(|s| matches!(s, PathStep::Cell { .. }))
+        .count();
+    (level as u32) < MAX_TABLE_NESTING
 }
 
 /// Tail twin of [`first_paragraph_in_blocks`].
@@ -13458,11 +13667,12 @@ where
         let child = base.clone().push(PathStep::Block(bi as u32));
         match b {
             Block::Paragraph(_) => return Some(child),
-            Block::Table(t) => {
+            Block::Table(t) if descends_into(&child) => {
                 if let Some(p) = last_cell_paragraph_path(t, &child) {
                     return Some(p);
                 }
             }
+            Block::Table(_) => {}
         }
     }
     None
@@ -13473,6 +13683,9 @@ where
 fn first_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     for (ri, row) in t.rows.iter().enumerate() {
         for (ci, cell) in row.cells.iter().enumerate() {
+            if cell.props.v_merge == VMergeRole::Continue {
+                continue;
+            }
             let cell_base = base.clone().push(PathStep::Cell {
                 row: ri as u32,
                 col: ci as u32,
@@ -13489,6 +13702,9 @@ fn first_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
 fn last_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     for (ri, row) in t.rows.iter().enumerate().rev() {
         for (ci, cell) in row.cells.iter().enumerate().rev() {
+            if cell.props.v_merge == VMergeRole::Continue {
+                continue;
+            }
             let cell_base = base.clone().push(PathStep::Cell {
                 row: ri as u32,
                 col: ci as u32,
@@ -20154,52 +20370,60 @@ mod wire_validation_tests {
     fn validate_render_date_enforces_calendar_bounds() {
         // The #187 repro: a fuzzer-sent `month: 960_639_140`.
         assert!(matches!(
-            validate_render_date(2026, 960_639_140, 5, None, None),
+            validate_render_date(2026, 960_639_140, 5, None, None, None),
             Err(DateError::MonthOutOfRange { .. })
         ));
         assert!(matches!(
-            validate_render_date(0, 1, 1, None, None),
+            validate_render_date(0, 1, 1, None, None, None),
             Err(DateError::YearOutOfRange { year: 0 })
         ));
         assert!(matches!(
-            validate_render_date(10_000, 1, 1, None, None),
+            validate_render_date(10_000, 1, 1, None, None, None),
             Err(DateError::YearOutOfRange { year: 10_000 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 0, 1, None, None),
+            validate_render_date(2026, 0, 1, None, None, None),
             Err(DateError::MonthOutOfRange { month: 0 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 13, 1, None, None),
+            validate_render_date(2026, 13, 1, None, None, None),
             Err(DateError::MonthOutOfRange { month: 13 })
         ));
         // April has 30 days.
         assert!(matches!(
-            validate_render_date(2026, 4, 31, None, None),
+            validate_render_date(2026, 4, 31, None, None, None),
             Err(DateError::DayOutOfRange { .. })
         ));
         // 2026 is not a leap year; 2024 is.
         assert!(matches!(
-            validate_render_date(2026, 2, 29, None, None),
+            validate_render_date(2026, 2, 29, None, None, None),
             Err(DateError::DayOutOfRange { .. })
         ));
-        assert_eq!(validate_render_date(2024, 2, 29, None, None), Ok(()));
+        assert_eq!(validate_render_date(2024, 2, 29, None, None, None), Ok(()));
         assert!(matches!(
-            validate_render_date(2026, 1, 0, None, None),
+            validate_render_date(2026, 1, 0, None, None, None),
             Err(DateError::DayOutOfRange { day: 0, .. })
         ));
         assert!(matches!(
-            validate_render_date(2026, 7, 5, Some(24), Some(0)),
+            validate_render_date(2026, 7, 5, Some(24), Some(0), None),
             Err(DateError::HourOutOfRange { hour: 24 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 7, 5, Some(0), Some(60)),
+            validate_render_date(2026, 7, 5, Some(0), Some(60), None),
             Err(DateError::MinuteOutOfRange { minute: 60 })
         ));
-        assert_eq!(validate_render_date(2026, 7, 5, Some(23), Some(59)), Ok(()));
-        assert_eq!(validate_render_date(2026, 7, 5, None, None), Ok(()));
-        assert_eq!(validate_render_date(1, 1, 1, None, None), Ok(()));
-        assert_eq!(validate_render_date(9999, 12, 31, None, None), Ok(()));
+        assert_eq!(
+            validate_render_date(2026, 7, 5, Some(23), Some(59), Some(59)),
+            Ok(())
+        );
+        /* Issue #695 — the seconds. */
+        assert!(matches!(
+            validate_render_date(2026, 7, 5, Some(0), Some(0), Some(60)),
+            Err(DateError::SecondOutOfRange { second: 60 })
+        ));
+        assert_eq!(validate_render_date(2026, 7, 5, None, None, None), Ok(()));
+        assert_eq!(validate_render_date(1, 1, 1, None, None, None), Ok(()));
+        assert_eq!(validate_render_date(9999, 12, 31, None, None, None), Ok(()));
     }
 
     #[test]
