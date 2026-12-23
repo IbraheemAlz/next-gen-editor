@@ -26,7 +26,7 @@
 use crate::error::DocxError;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::apply_ppr;
-use crate::schema::ct_rpr::{apply_rpr, attr_val};
+use crate::schema::ct_rpr::{apply_rpr, attr_val, toggle_on};
 use engine::{ParaProperties, SpanStyle};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -66,6 +66,11 @@ pub struct StyleDef {
     pub next: Option<String>,
     pub para: ParaProperties,
     pub run: SpanStyle,
+    /// Issue #658 — `<w:uiPriority>` / `<w:qFormat>` / `<w:semiHidden>` /
+    /// `<w:unhideWhenUsed>` / `<w:hidden>`: where a style menu lists the
+    /// style (`engine::DocumentTree::style_gallery`). Read for every style
+    /// type; only paragraph styles are mirrored into the engine.
+    pub gallery: engine::StyleGallery,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -217,6 +222,7 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                             s.name = attr_val(&e, b"w:val");
                         }
                     }
+                    n if in_style(&stack) && apply_gallery_child(n, &e, &mut cur_style) => {}
                     n if in_rpr(&stack) && !pmark_rpr(&stack) => {
                         apply_to_rpr(n, &e, &mut table, &mut cur_style, in_doc_defaults);
                     }
@@ -269,6 +275,7 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                             s.name = attr_val(&e, b"w:val");
                         }
                     }
+                    n if in_style(&stack) && apply_gallery_child(n, &e, &mut cur_style) => {}
                     n if in_rpr(&stack) && !pmark_rpr(&stack) => {
                         apply_to_rpr(n, &e, &mut table, &mut cur_style, in_doc_defaults);
                     }
@@ -353,6 +360,8 @@ struct StyleScratch {
     pbdr_logical: PbdrLogical,
     /// Issue #556 — the start tag's `w:default` claim.
     is_default: bool,
+    /// Issue #658 — the style's user-interface children.
+    gallery: engine::StyleGallery,
 }
 
 impl StyleScratch {
@@ -367,6 +376,7 @@ impl StyleScratch {
             run: SpanStyle::default(),
             pbdr_logical: PbdrLogical::default(),
             is_default: default_attr_on(e),
+            gallery: engine::StyleGallery::default(),
         }
     }
     fn into_def(self) -> Option<StyleDef> {
@@ -382,8 +392,32 @@ impl StyleScratch {
             next: self.next,
             para,
             run: self.run,
+            gallery: self.gallery,
         })
     }
+}
+
+/// Issue #658 — fold one user-interface child of `<w:style>`
+/// (`<w:uiPriority w:val>`, and the `ST_OnOff` flags `<w:qFormat>`,
+/// `<w:semiHidden>`, `<w:unhideWhenUsed>`, `<w:hidden>`) into the style
+/// being read. `false` for any other element. A `w:uiPriority` that is no
+/// integer is ignored (the style keeps its built-in / default priority).
+fn apply_gallery_child(name: &[u8], e: &BytesStart, cur_style: &mut Option<StyleScratch>) -> bool {
+    let Some(s) = cur_style.as_mut() else {
+        return false;
+    };
+    let g = &mut s.gallery;
+    match name {
+        b"w:uiPriority" => {
+            g.ui_priority = attr_val(e, b"w:val").and_then(|v| v.trim().parse::<i32>().ok());
+        }
+        b"w:qFormat" => g.q_format = toggle_on(e),
+        b"w:semiHidden" => g.semi_hidden = toggle_on(e),
+        b"w:unhideWhenUsed" => g.unhide_when_used = toggle_on(e),
+        b"w:hidden" => g.hidden = toggle_on(e),
+        _ => return false,
+    }
+    true
 }
 
 fn apply_to_rpr(

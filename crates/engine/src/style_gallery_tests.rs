@@ -1,0 +1,317 @@
+//! Issue #658 — the paragraph-style gallery ([`DocumentTree::style_gallery`]):
+//! which styles a style menu lists, under which name, in which order.
+
+use super::*;
+
+fn style(id: &str, name: &str, gallery: StyleGallery) -> ParagraphStyle {
+    ParagraphStyle {
+        id: id.into(),
+        name: name.into(),
+        gallery,
+        ..Default::default()
+    }
+}
+
+fn quick(priority: Option<i32>) -> StyleGallery {
+    StyleGallery {
+        ui_priority: priority,
+        q_format: true,
+        ..Default::default()
+    }
+}
+
+fn insert(d: &mut DocumentTree, s: ParagraphStyle) {
+    d.styles.insert(s.id.clone(), s);
+}
+
+fn ids(gallery: &[GalleryEntry]) -> Vec<&str> {
+    gallery.iter().map(|e| e.id.as_str()).collect()
+}
+
+/// A Word-shaped table: `Normal` (default, qFormat, no uiPriority),
+/// `Heading1` / `Heading2` (9), `Title` (10), `Subtitle` (11), `Quote`
+/// (29), a custom quick style with no priority, `ListBullet` (99, not
+/// quick), `BalloonText` (semiHidden + unhideWhenUsed, unused),
+/// `Secret` (`w:hidden`), `Header` (semiHidden, used by a paragraph).
+fn word_doc() -> DocumentTree {
+    let mut d = DocumentTree::from_text("one");
+    let mut normal = style("Normal", "Normal", quick(None));
+    normal.is_default = true;
+    insert(&mut d, normal);
+    insert(&mut d, style("Heading2", "heading 2", quick(Some(9))));
+    insert(&mut d, style("Heading1", "heading 1", quick(Some(9))));
+    insert(&mut d, style("Title", "Title", quick(Some(10))));
+    insert(&mut d, style("Subtitle", "Subtitle", quick(Some(11))));
+    insert(&mut d, style("Quote", "Quote", quick(Some(29))));
+    insert(&mut d, style("MyStyle", "My Style", quick(None)));
+    insert(
+        &mut d,
+        style(
+            "ListBullet",
+            "List Bullet",
+            StyleGallery {
+                ui_priority: Some(99),
+                unhide_when_used: true,
+                ..Default::default()
+            },
+        ),
+    );
+    insert(
+        &mut d,
+        style(
+            "BalloonText",
+            "Balloon Text",
+            StyleGallery {
+                ui_priority: Some(99),
+                semi_hidden: true,
+                unhide_when_used: true,
+                ..Default::default()
+            },
+        ),
+    );
+    insert(
+        &mut d,
+        style(
+            "Secret",
+            "Secret",
+            StyleGallery {
+                hidden: true,
+                q_format: true,
+                ..Default::default()
+            },
+        ),
+    );
+    insert(
+        &mut d,
+        style(
+            "Header",
+            "header",
+            StyleGallery {
+                ui_priority: Some(99),
+                semi_hidden: true,
+                unhide_when_used: true,
+                ..Default::default()
+            },
+        ),
+    );
+    /* A header part whose paragraph uses `Header`. */
+    let header_para = Paragraph {
+        style_id: Some("Header".into()),
+        ..Default::default()
+    };
+    d.headers
+        .insert("rIdH".into(), vec![Block::Paragraph(header_para)]);
+    d
+}
+
+#[test]
+fn quick_styles_lead_in_priority_order_and_hidden_ones_are_not_listed() {
+    let gallery = word_doc().style_gallery();
+    assert_eq!(
+        ids(&gallery),
+        [
+            /* Quick: the default first, then priority (ties by name), a
+            style with no priority and no built-in name at 99. */
+            "Normal",
+            "Heading1",
+            "Heading2",
+            /* Not defined by the file: offered latent (rule 5). */
+            "Heading3",
+            "Title",
+            "Subtitle",
+            "Quote",
+            "MyStyle",
+            /* More: `Header` is semi-hidden but USED (by the header part);
+            `BalloonText` is semi-hidden and unused, `Secret` w:hidden. */
+            "Header",
+            "ListBullet",
+        ]
+    );
+    let quick: Vec<bool> = gallery.iter().map(|e| e.quick).collect();
+    assert_eq!(
+        quick,
+        [true, true, true, true, true, true, true, true, false, false]
+    );
+    let latent: Vec<&str> = gallery
+        .iter()
+        .filter(|e| e.latent)
+        .map(|e| e.id.as_str())
+        .collect();
+    assert_eq!(latent, ["Heading3"], "every other built-in is defined");
+    assert_eq!(
+        gallery
+            .iter()
+            .filter(|e| e.is_default)
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["Normal"]
+    );
+}
+
+#[test]
+fn built_in_names_show_in_words_spelling_others_as_written() {
+    let gallery = word_doc().style_gallery();
+    let name = |id: &str| {
+        gallery
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.name.clone())
+            .unwrap()
+    };
+    assert_eq!(name("Heading1"), "Heading 1");
+    assert_eq!(name("Header"), "Header");
+    assert_eq!(name("MyStyle"), "My Style");
+    assert_eq!(name("ListBullet"), "List Bullet");
+    assert_eq!(style_display_name("Caption1", "caption"), "Caption");
+    assert_eq!(style_display_name("TOC2", "toc 2"), "TOC 2");
+    assert_eq!(
+        style_display_name("CommentText", "annotation text"),
+        "Comment Text"
+    );
+    assert_eq!(style_display_name("Unnamed", ""), "Unnamed");
+    assert_eq!(style_display_name("x", "Überschrift 1"), "Überschrift 1");
+}
+
+#[test]
+fn a_style_without_priority_takes_its_built_in_names_priority() {
+    /* `Quote` with no `w:uiPriority` sorts at Word's 29, before a custom
+    quick style at 20 only by priority: 20 < 29. A `heading 1` style with
+    none sorts at 9. */
+    let mut d = DocumentTree::from_text("x");
+    insert(&mut d, style("Quote", "Quote", quick(None)));
+    insert(&mut d, style("Custom", "Custom", quick(Some(20))));
+    insert(&mut d, style("H1", "heading 1", quick(None)));
+    let gallery = d.style_gallery();
+    let defined: Vec<&str> = gallery
+        .iter()
+        .filter(|e| !e.latent)
+        .map(|e| e.id.as_str())
+        .collect();
+    assert_eq!(defined, ["H1", "Custom", "Quote"]);
+}
+
+#[test]
+fn a_document_marking_no_quick_style_gets_words_usual_gallery() {
+    /* LibreOffice writes no `w:qFormat`: the built-in names are quick. */
+    let mut d = DocumentTree::from_text("x");
+    let mut normal = style("Standard", "Normal", StyleGallery::default());
+    normal.is_default = true;
+    insert(&mut d, normal);
+    insert(
+        &mut d,
+        style("Heading1", "heading 1", StyleGallery::default()),
+    );
+    insert(
+        &mut d,
+        style("TextBody", "Text Body", StyleGallery::default()),
+    );
+    let gallery = d.style_gallery();
+    let entry = |id: &str| gallery.iter().find(|e| e.id == id).unwrap();
+    assert!(entry("Standard").quick && entry("Standard").is_default);
+    assert!(entry("Heading1").quick);
+    assert!(!entry("TextBody").quick, "a custom style goes under More");
+    assert_eq!(gallery.last().map(|e| e.id.as_str()), Some("TextBody"));
+}
+
+#[test]
+fn an_engine_authored_document_offers_the_latent_built_ins() {
+    /* No style table at all (the seeded page): Normal, Heading 1–3, Title
+    and Subtitle are offered latent, Normal standing in as the default. */
+    let gallery = DocumentTree::from_text("seed").style_gallery();
+    assert_eq!(
+        ids(&gallery),
+        [
+            "Normal", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
+        ]
+    );
+    assert!(
+        gallery
+            .iter()
+            .all(|e| e.latent && e.quick && e.preview.is_none())
+    );
+    assert!(gallery[0].is_default);
+    assert_eq!(gallery[1].name, "Heading 1");
+}
+
+#[test]
+fn a_built_in_the_document_defines_under_a_localized_id_is_not_offered_twice() {
+    /* Word stores `heading 1` under a localized id: that style is listed,
+    the latent `Heading1` is not; `Heading2` (undefined) still is. */
+    let mut d = DocumentTree::from_text("x");
+    let mut normal = style("a", "Normal", quick(None));
+    normal.is_default = true;
+    insert(&mut d, normal);
+    insert(&mut d, style("berschrift1", "heading 1", quick(Some(9))));
+    let gallery = d.style_gallery();
+    let listed = ids(&gallery);
+    assert!(listed.contains(&"berschrift1"));
+    assert!(!listed.contains(&"Heading1"));
+    assert!(!listed.contains(&"Normal"), "the default answers to Normal");
+    assert!(listed.contains(&"Heading2"));
+    assert_eq!(listed[0], "a");
+    assert!(gallery[0].is_default && !gallery[0].latent);
+    let latent_normal = gallery.iter().any(|e| e.latent && e.is_default);
+    assert!(!latent_normal, "a defined default is the only default");
+}
+
+#[test]
+fn the_preview_is_the_styles_resolved_text_formatting() {
+    /* docDefaults 11 pt → Normal 12 pt → Quote italic + its own colour. */
+    let mut d = DocumentTree::from_text("x");
+    d.style_run_defaults.font_size = Some(11.0);
+    let mut normal = style("Normal", "Normal", quick(None));
+    normal.is_default = true;
+    normal.run.font_size = Some(12.0);
+    insert(&mut d, normal);
+    let mut quote = style("Quote", "Quote", quick(Some(29)));
+    quote.based_on = Some("Normal".into());
+    quote.run.italic = Some(true);
+    quote.run.color = Some([0x40, 0x40, 0x40, 0xFF]);
+    insert(&mut d, quote);
+    let gallery = d.style_gallery();
+    let preview = gallery
+        .iter()
+        .find(|e| e.id == "Quote")
+        .and_then(|e| e.preview.clone())
+        .unwrap();
+    assert_eq!(preview.font_size, Some(12.0));
+    assert_eq!(preview.italic, Some(true));
+    assert_eq!(preview.color, Some([0x40, 0x40, 0x40, 0xFF]));
+}
+
+#[test]
+fn gallery_metadata_survives_a_snapshot_and_an_unset_one_is_not_encoded() {
+    let d = word_doc();
+    let bytes = crate::snapshot::encode(&d).expect("encode");
+    let back: DocumentTree = crate::snapshot::decode(&bytes).expect("decode").payload;
+    assert_eq!(back.styles["Secret"].gallery, d.styles["Secret"].gallery);
+    assert_eq!(back.styles["Quote"].gallery.ui_priority, Some(29));
+    /* An unset gallery is skipped: the style encodes as before #658. */
+    let plain = ParagraphStyle {
+        id: "P".into(),
+        ..Default::default()
+    };
+    let encoded = rmp_serde::to_vec_named(&plain).expect("encode style");
+    assert!(
+        !encoded.windows(7).any(|w| w == b"gallery"),
+        "no gallery key for an unset gallery"
+    );
+}
+
+#[test]
+fn a_default_style_under_another_name_stands_for_normal() {
+    /* A default paragraph style called `Default Paragraph Style` (id
+    `Standard`): no latent `Normal` is offered beside it. */
+    let mut d = DocumentTree::from_text("x");
+    let mut standard = style("Standard", "Default Paragraph Style", quick(Some(0)));
+    standard.is_default = true;
+    insert(&mut d, standard);
+    let gallery = d.style_gallery();
+    assert_eq!(
+        ids(&gallery),
+        [
+            "Standard", "Heading1", "Heading2", "Heading3", "Title", "Subtitle"
+        ]
+    );
+    assert_eq!(gallery.iter().filter(|e| e.is_default).count(), 1);
+}

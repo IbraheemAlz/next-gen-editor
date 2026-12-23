@@ -582,6 +582,12 @@ fn query_cases() -> Vec<Case> {
         ),
         case("images: rects", text_doc, vec![], Command::GetImageRects),
         case(
+            "styles: gallery",
+            text_doc,
+            vec![],
+            Command::GetStyleGallery,
+        ),
+        case(
             "review: toggle tracking",
             text_doc,
             vec![],

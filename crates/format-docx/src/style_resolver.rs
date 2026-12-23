@@ -226,6 +226,7 @@ mod tests {
             next: None,
             para: ParaProperties::default(),
             run,
+            gallery: Default::default(),
         }
     }
 
@@ -402,6 +403,7 @@ mod tests {
                 italic: Some(true),
                 ..Default::default()
             },
+            gallery: Default::default(),
         };
         let t = table_with(vec![pstyle_def, cstyle], DocDefaults::default());
         let r = StyleResolver::new(&t);
@@ -428,6 +430,7 @@ mod tests {
                 next: None,
                 para: ParaProperties::default(),
                 run: SpanStyle::default(),
+                gallery: Default::default(),
             });
         }
         let t = table_with(styles, DocDefaults::default());
@@ -456,6 +459,7 @@ mod tests {
                 ..Default::default()
             },
             run: SpanStyle::default(),
+            gallery: Default::default(),
         };
         let t = table_with(vec![heading], DocDefaults::default());
         let r = StyleResolver::new(&t);

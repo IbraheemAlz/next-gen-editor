@@ -56,6 +56,45 @@ export function storedDocx(document: string): Uint8Array {
     return zip;
 }
 
+/** Issue #658 - a minimal OPC package around `document` with a
+ *  `word/styles.xml` (`styles`: the whole part), wired through the content
+ *  types and the document's relationships, so a spec can open a document
+ *  with exactly the styles it needs. */
+export function storedDocxWithStyles(document: string, styles: string): Uint8Array {
+    const contentTypes = CONTENT_TYPES.replace(
+        '</Types>',
+        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
+    );
+    const docRels =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+        '</Relationships>';
+    const enc = new TextEncoder();
+    let zip = emptyZip();
+    for (const [name, xml] of [
+        ['[Content_Types].xml', contentTypes],
+        ['_rels/.rels', DOT_RELS],
+        ['word/document.xml', document],
+        ['word/_rels/document.xml.rels', docRels],
+        ['word/styles.xml', styles],
+    ] as const) {
+        zip = appendStoredEntry(zip, name, enc.encode(xml));
+    }
+    return zip;
+}
+
+/** Issue #658 - a `word/styles.xml` holding `styles` (`<w:style>`
+ *  elements) after an 11 pt `<w:docDefaults>`. */
+export function stylesXml(styles: string): string {
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        `<w:styles xmlns:w="${W_NS}">` +
+        '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>' +
+        `${styles}</w:styles>`
+    );
+}
+
 /** Issue #467 - read one entry of a (deflate / stored) zip as UTF-8, e.g.
  *  the `word/document.xml` of a package the engine just saved. */
 export function readZipEntry(zip: Uint8Array, name: string): string {

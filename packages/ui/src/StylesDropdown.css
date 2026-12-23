@@ -9,6 +9,14 @@
     gap: var(--nge-space-2);
 }
 
+/* Issue #658 — a document's own style names can be long. */
+.nge-styles__label {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .nge-styles__chevron {
     color: var(--nge-color-text-muted);
     font-size: 10px;
@@ -27,6 +35,30 @@
     border: 1px solid var(--nge-color-border);
     border-radius: var(--nge-radius-md);
     box-shadow: var(--nge-shadow-md);
+    /* Issue #658 — a document can define dozens of styles. */
+    max-height: min(70vh, 520px);
+    overflow-y: auto;
+}
+
+/* Issue #658 — "More styles": the document's styles outside the gallery. */
+.nge-styles__separator {
+    margin: var(--nge-space-1) 0;
+    border-top: 1px solid var(--nge-color-border);
+}
+
+.nge-styles__heading {
+    display: block;
+    padding: var(--nge-space-1) var(--nge-space-3);
+    color: var(--nge-color-text-muted);
+    font: 600 var(--nge-font-size-xs)/1.4 var(--nge-font-ui);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.nge-styles__group {
+    margin: 0;
+    padding: 0;
+    list-style: none;
 }
 
 .nge-styles__item {
@@ -51,6 +83,9 @@
 }
 
 .nge-styles__preview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     line-height: 1.2;
     color: var(--nge-color-text);
 }

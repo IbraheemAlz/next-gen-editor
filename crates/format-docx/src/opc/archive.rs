@@ -692,6 +692,8 @@ fn read_docx_scoped(
                 cascade (`StyleCascade`) gives it to every paragraph
                 naming no style, as the reader's resolver did above. */
                 is_default: style_table.default_paragraph.as_deref() == Some(id.as_str()),
+                /* Issue #658 — where the style menu lists it. */
+                gallery: def.gallery,
             },
         );
     }
