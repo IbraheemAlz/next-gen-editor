@@ -10136,11 +10136,12 @@ mod tests {
     }
 
     /// Sprint 13 (#12) — repeated `Bullet ↔ Number ↔ Bullet`
-    /// toggles on the same paragraph must NOT inflate
-    /// `numbering.xml`. The synth path reuses the matching template
-    /// it minted on the first toggle; the writer's regenerated XML
-    /// stays at exactly one bullet AbstractNum + one number
-    /// AbstractNum + two Num instances regardless of toggle count.
+    /// toggles on the same paragraph must NOT inflate the abstract
+    /// definitions: every toggle reuses the stock AbstractNum of its
+    /// kind, so the regenerated XML holds exactly one bullet + one
+    /// number AbstractNum regardless of toggle count. Issue #689 — each
+    /// toggle that switches the kind starts a NEW list (Word's rule: no
+    /// adjacent list of that kind to continue), i.e. a fresh `<w:num>`.
     #[test]
     fn list_toggle_idempotency_via_round_trip() {
         use engine::numbering::ListSynthesisKind;
@@ -10159,24 +10160,20 @@ mod tests {
             };
             doc = doc.toggle_list_on_range(pos(), pos(), kind);
         }
-        /* Exactly two AbstractNums + two Num instances — one of each
-        kind, reused across every toggle. */
+        /* Exactly two AbstractNums — one of each kind, reused across
+        every toggle — and one Num per list started. */
         assert_eq!(
             doc.numbering.abstract_nums.len(),
             2,
             "abstract_nums must stay at 2 (one Bullet + one Decimal) after repeated toggles"
         );
-        assert_eq!(
-            doc.numbering.num_instances.len(),
-            2,
-            "num_instances must stay at 2 after repeated toggles"
-        );
-        assert!(doc.numbering.dirty, "synth must flip dirty");
+        assert_eq!(doc.numbering.num_instances.len(), 20);
+        assert!(doc.numbering.dirty, "a new list must flip dirty");
         /* Round-trip: write + read back; counts hold. */
         let bytes = build_minimal_docx(&doc).expect("build");
         let parsed = read_docx(&bytes).expect("re-read");
         assert_eq!(parsed.document.numbering.abstract_nums.len(), 2);
-        assert_eq!(parsed.document.numbering.num_instances.len(), 2);
+        assert_eq!(parsed.document.numbering.num_instances.len(), 20);
         /* The last toggle was Number (i=19 odd); paragraph 0's
         list_item should point at the Number-kind num_id. */
         let p = parsed.document.nth_paragraph(0).expect("paragraph 0");
@@ -10562,7 +10559,7 @@ mod tests {
         let mut doc = DocumentTree::from_text("body");
         let num_id = doc
             .numbering
-            .synth_list_definition(engine::numbering::ListSynthesisKind::Bullet);
+            .start_new_list(engine::numbering::ListSynthesisKind::Bullet);
         let doc = doc
             .with_updated_header_part(
                 "ngeHf1",

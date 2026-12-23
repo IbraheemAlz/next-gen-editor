@@ -9928,12 +9928,65 @@ impl Engine {
         }
     }
 
+    /// Issue #664 — the ONE resolution of the Tab key
+    /// ([`Command::TabKey`]), against the engine's own selection (the
+    /// shell's mirror lags the queue): a caret in a table cell moves to
+    /// the next / previous cell, a caret in a list item changes the level
+    /// of every list paragraph the selection covers, any other Tab inserts
+    /// a tab character at the caret. Shift+Tab outside cells and lists —
+    /// and any Tab with no selection — stays a `TabKey`, which
+    /// `apply_command` answers as a no-op. Every other command is returned
+    /// unchanged.
+    fn resolve_tab_key(&self, cmd: Command) -> Command {
+        let Command::TabKey { shift } = cmd else {
+            return cmd;
+        };
+        let Some(sel) = self.selection.as_ref() else {
+            return cmd;
+        };
+        if sel
+            .caret
+            .path
+            .steps
+            .iter()
+            .any(|s| matches!(s, BridgePathStep::Cell { .. }))
+        {
+            return Command::MoveCaret {
+                direction: if shift {
+                    MoveDirection::PrevCell
+                } else {
+                    MoveDirection::NextCell
+                },
+                extend: false,
+            };
+        }
+        if self.list_ilvl_for_caret(&sel.caret.path).is_some() {
+            let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            return Command::ChangeListLevel {
+                range: BridgeLogicalRange { start, end },
+                delta: if shift { -1 } else { 1 },
+            };
+        }
+        if shift {
+            return cmd;
+        }
+        Command::InsertText {
+            at: None,
+            text: "\t".into(),
+        }
+    }
+
     /// The production dispatcher: [`Engine::apply_command`] plus the
     /// issue-#194 mutation signal. The document changed iff the undo
     /// stack's revision moved (every document edit goes through
     /// `push` / `undo` / `redo` / `replace_current`) or a new stack was
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
+        /* Issue #664 — the Tab key becomes the command it means HERE,
+        against the live selection, before anything reads its metadata:
+        the gates, the line-hint reset, the caret reveal and the error
+        attribution all see the resolved command. */
+        let cmd = self.resolve_tab_key(cmd);
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
@@ -10102,6 +10155,12 @@ impl Engine {
         if let Err(refused) = border_guard::check_command(&cmd) {
             return *refused;
         }
+        /* Issue #664 — a Tab key `apply` could not resolve (Shift+Tab in
+        body text) does nothing: answered before the gates, so no
+        protection mode refuses a key that changes nothing. */
+        if matches!(cmd, Command::TabKey { .. }) {
+            return self.selection_changed();
+        }
         if let Some(rejected) = self.story_gate(&cmd) {
             return rejected;
         }
@@ -10113,6 +10172,8 @@ impl Engine {
         }
         match cmd {
             Command::Ping => Event::Pong,
+            /* Issue #664 — answered above, before the gates. */
+            Command::TabKey { .. } => self.selection_changed(),
 
             Command::LoadFont { id, bytes } => match LoadedFont::parse(id.clone(), bytes) {
                 Ok(font) => {
@@ -13984,9 +14045,25 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> DocumentTree,
     ) -> DocumentTree {
-        let mut doc = self.undo.current().clone();
+        self.fold_changed_pieces(start, end, |d, s, e| Some(f(d, s, e)))
+            .unwrap_or_else(|| self.undo.current().clone())
+    }
+
+    /// Issues #690 / #672 — [`Self::fold_pieces`] for a command whose
+    /// engine mutation reports "nothing changed" (`None`, the `try_*`
+    /// variants): `None` when no piece changed anything, for
+    /// [`UndoStack::push_if_changed`].
+    fn fold_changed_pieces(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
+    ) -> Option<DocumentTree> {
+        let mut doc: Option<DocumentTree> = None;
         for (s, e) in self.format_pieces(start, end) {
-            doc = f(&doc, s, e);
+            if let Some(next) = f(doc.as_ref().unwrap_or(self.undo.current()), s, e) {
+                doc = Some(next);
+            }
         }
         doc
     }
@@ -15934,9 +16011,9 @@ impl Engine {
     }
 
     /// Issue #42 — the paragraph-under-caret's `<w:numPr><w:ilvl>`, or
-    /// `None` when it is not a list item / not addressable. Drives the
-    /// shell's Tab-key handler so it can dispatch `ChangeListLevel`
-    /// instead of falling back to tab-char insertion.
+    /// `None` when it is not a list item / not addressable. Read back on
+    /// `SelectionChanged.list_ilvl`, and the list test of the Tab key's
+    /// resolution ([`Self::resolve_tab_key`], issue #664).
     fn list_ilvl_for_caret(&self, path: &BridgeBlockPath) -> Option<u8> {
         let engine_path = bridge_path_to_engine(path);
         /* Phase 3 (#39) — `with_selection_doc` re-roots the lookup into
@@ -18298,6 +18375,19 @@ impl Engine {
         caret: BridgeLogicalPos,
         preserve_selection: bool,
     ) -> Event {
+        self.story_mutate_changed(move |d| Some(f(d)), caret, preserve_selection)
+    }
+
+    /// Issues #690 / #672 — [`Self::story_mutate`] for a mutation that
+    /// reports "nothing changed" (`None`): the story's part is left as it
+    /// is and no undo step is pushed ([`UndoStack::push_if_changed`]); the
+    /// reply is the unchanged selection.
+    fn story_mutate_changed(
+        &mut self,
+        f: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
+        caret: BridgeLogicalPos,
+        preserve_selection: bool,
+    ) -> Event {
         let target = match &self.active_story {
             StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
             StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
@@ -18315,7 +18405,9 @@ impl Engine {
         let Some(temp) = self.story_doc() else {
             return self.story_vanished();
         };
-        let mutated = f(&temp);
+        let Some(mutated) = f(&temp) else {
+            return self.selection_changed();
+        };
         let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
         if blocks.is_empty() {
             blocks.push(engine::Block::Paragraph(mutated.new_paragraph()));
@@ -19578,6 +19670,16 @@ impl Engine {
 
     /// `Command::DeleteComment` (Sprint 7 UI Edition).
     fn do_delete_comment(&mut self, id: u32) -> Event {
+        /* Issue #690 — an id that names no comment (already deleted: a
+        double click, a stale sidebar row after an undo) changes nothing:
+        a typed error, no undo step (it used to push an identical
+        document, dropping the redo branch, and announce a deletion). */
+        if !self.undo.current().has_comment(id) {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("DeleteComment: unknown comment id {id}"),
+            );
+        }
         let new_doc = self.undo.current().delete_comment(id);
         self.undo.push(new_doc);
         self.layout_cache.get_mut().clear();
@@ -19592,8 +19694,21 @@ impl Engine {
     /// `Command::ResolveComment` (Sprint 9 — resolved round-trips
     /// through `word/commentsExtended.xml`).
     fn do_resolve_comment(&mut self, id: u32, resolved: bool) -> Event {
-        let new_doc = self.undo.current().set_comment_resolved(id, resolved);
-        self.undo.push(new_doc);
+        /* Issue #690 — an unknown id is a typed error; a comment already
+        in the requested state changes nothing: no undo step, no
+        announcement. */
+        let current = self.undo.current();
+        let Some(def) = current.comment_defs.get(&id) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("ResolveComment: unknown comment id {id}"),
+            );
+        };
+        let new_doc =
+            (def.resolved != resolved).then(|| current.set_comment_resolved(id, resolved));
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.announce(
             AnnouncementPriority::Polite,
             if resolved {
@@ -19916,66 +20031,66 @@ impl Engine {
 
     /// `Command::ToggleList` — Sprint 13 (#12).
     /// - `Off` clears the paragraph's `list_item`.
-    /// - `Bullet` / `Number` run the idempotent numbering synthesis
-    ///   (`DocumentTree::toggle_list_on_range`) so repeated toggles
-    ///   reuse existing AbstractNum / Num templates and never bloat
-    ///   `numbering.xml`.
+    /// - `Bullet` / `Number` bind the range to a list
+    ///   (`DocumentTree::toggle_list_on_range_joining`, issue #689: the
+    ///   adjacent list of the same kind, else a new one over the stock
+    ///   abstract definition).
     fn do_toggle_list(&mut self, range: BridgeLogicalRange, kind: bridge::ListKind) -> Event {
+        let synth = match kind {
+            bridge::ListKind::Off => None,
+            bridge::ListKind::Bullet => Some(engine::numbering::ListSynthesisKind::Bullet),
+            bridge::ListKind::Number => Some(engine::numbering::ListSynthesisKind::Number),
+        };
+        /* Issue #690 — every arm answers `None` when the toggle changes
+        nothing (Off on plain text, Bullet on items already in that list):
+        no undo step, no repaint, no announcement. */
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            /* Tuple return `(DocumentTree, &str)` doesn't fit
-            `story_mutate`'s `FnOnce(&DocumentTree) -> DocumentTree`
-            closure signature — match on `kind` and return just the
-            tree, dropping the announce-only label (story branches
-            skip `announce`). Each arm below is the identical pure-fn
-            call the body path makes. */
-            return self.story_mutate(
-                move |d| match kind {
-                    bridge::ListKind::Off => {
-                        d.clear_list_item_on_range(to_engine_pos(start), to_engine_pos(end))
+            /* Story branches skip `announce`. */
+            return self.story_mutate_changed(
+                move |d| {
+                    let (s, e) = (to_engine_pos(start), to_engine_pos(end));
+                    match synth {
+                        None => d.try_clear_list_item_on_range(s, e),
+                        Some(k) => d.toggle_list_on_range_joining(s, e, k, None).0,
                     }
-                    bridge::ListKind::Bullet => d.toggle_list_on_range(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        engine::numbering::ListSynthesisKind::Bullet,
-                    ),
-                    bridge::ListKind::Number => d.toggle_list_on_range(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        engine::numbering::ListSynthesisKind::Number,
-                    ),
                 },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let (new_doc, label) = match kind {
-            bridge::ListKind::Off => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| d.clear_list_item_on_range(s, e));
-                (d, "List cleared")
-            }
-            bridge::ListKind::Bullet => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| {
-                    d.toggle_list_on_range(s, e, engine::numbering::ListSynthesisKind::Bullet)
-                });
-                (d, "Bullet list")
-            }
-            bridge::ListKind::Number => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| {
-                    d.toggle_list_on_range(s, e, engine::numbering::ListSynthesisKind::Number)
-                });
-                (d, "Numbered list")
+        let new_doc = match synth {
+            None => self
+                .fold_changed_pieces(&start, &end, |d, s, e| d.try_clear_list_item_on_range(s, e)),
+            Some(k) => {
+                /* Issue #689 — a cell rectangle is ONE list: every piece
+                after the first joins the list the first one chose. */
+                let mut list = None;
+                self.fold_changed_pieces(&start, &end, |d, s, e| {
+                    let (doc, num) = d.toggle_list_on_range_joining(s, e, k, list);
+                    list = list.or(num);
+                    doc
+                })
             }
         };
-        self.undo.push(new_doc);
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
-        self.announce(AnnouncementPriority::Polite, label);
+        self.announce(
+            AnnouncementPriority::Polite,
+            match kind {
+                bridge::ListKind::Off => "List cleared",
+                bridge::ListKind::Bullet => "Bullet list",
+                bridge::ListKind::Number => "Numbered list",
+            },
+        );
         self.selection_changed()
     }
 
@@ -19983,22 +20098,31 @@ impl Engine {
     /// promotes (`delta < 0`) the outline level of every list paragraph
     /// the range spans; a no-op on non-list paragraphs.
     fn do_change_list_level(&mut self, range: BridgeLogicalRange, delta: i8) -> Event {
+        /* Issue #672 — a level change that moves no paragraph (Shift+Tab
+        on a top-level item, Tab at level 8, no list item in the range)
+        answers the selection without an undo step. */
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.change_list_level_on_range(to_engine_pos(start), to_engine_pos(end), delta)
+                    d.try_change_list_level_on_range(
+                        to_engine_pos(start),
+                        to_engine_pos(end),
+                        delta,
+                    )
                 },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.change_list_level_on_range(s, e, delta)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_change_list_level_on_range(s, e, delta)
         });
-        self.undo.push(new_doc);
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -32933,11 +33057,15 @@ mod tracked_structure_tests;
 #[cfg(test)]
 mod revision_address_tests;
 
+#[cfg(test)]
+mod list_comment_noop_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;
 #[cfg(test)]
 mod story_tab_tests;
+#[cfg(test)]
+mod tab_key_tests;
 
 /// Epic #555 — the table rows of the cursor matrix (Shift past the
 /// document edge, Delete / Backspace at a table's and a cell's edges).

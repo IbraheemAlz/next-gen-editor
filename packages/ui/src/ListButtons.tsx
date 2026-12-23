@@ -3,11 +3,11 @@
  *
  * Sprint 13 (#12) — wired through the real engine path. Each
  * Bullet / Number / Remove dispatch goes to `Command::ToggleList`;
- * the engine's idempotent `synth_list_definition` reuses an
- * existing matching template when one is present so repeated
- * toggles never inflate `numbering.xml`. Markers are recomputed
- * document-wide after every toggle so visible bullets / numbers
- * refresh immediately.
+ * the engine continues an adjacent list of the same kind or starts a
+ * new one over the stock definition (issue #689, Word's rule), and a
+ * toggle that changes nothing takes no undo step (#690). Markers are
+ * recomputed document-wide after every toggle so visible bullets /
+ * numbers refresh immediately.
  */
 import { type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
