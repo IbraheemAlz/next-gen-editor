@@ -8,7 +8,7 @@ use super::*;
 
 /// Native engine with the Latin test face at scale 1 (1 layout unit =
 /// 1 pt), like the page-decor scaffold.
-fn columns_engine() -> Engine {
+pub(super) fn columns_engine() -> Engine {
     let mut e = assemble_engine(None, None);
     let latin = LoadedFont::parse(
         "test-latin".to_string(),

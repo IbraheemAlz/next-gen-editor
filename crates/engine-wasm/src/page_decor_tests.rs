@@ -6,7 +6,7 @@ use super::*;
 
 /// Native engine with the Latin test face at scale 1 (1 layout unit =
 /// 1 pt), like the PDF semantics scaffold.
-fn decor_engine(docx: &[u8]) -> Engine {
+pub(super) fn decor_engine(docx: &[u8]) -> Engine {
     let mut e = assemble_engine(None, None);
     let latin = LoadedFont::parse(
         "test-latin".to_string(),
@@ -664,6 +664,27 @@ fn border_styles_read_canonically_and_classify() {
     }
 }
 
+/// The box of every glyph run of `para`, absolute on its page: the run's
+/// advance by its line's band.
+fn glyph_run_boxes(para: &layout::ParagraphBox, base_x: f32, base_y: f32) -> Vec<[f64; 4]> {
+    let mut out = Vec::new();
+    for line in &para.lines {
+        let mut x = base_x + para.origin.x + line.origin.x;
+        let y = base_y + para.origin.y + line.origin.y;
+        for run in &line.runs {
+            let w: f32 = run.glyphs.iter().map(|g| g.x_advance).sum();
+            out.push([x, y, x + w, y + line.height].map(f64::from));
+            x += w;
+        }
+    }
+    out
+}
+
+fn overlap(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    let eps = 1e-3;
+    a[0] < b[2] - eps && b[0] < a[2] - eps && a[1] < b[3] - eps && b[1] < a[3] - eps
+}
+
 #[test]
 fn styled_borders_reach_the_display_list_as_their_pattern() {
     let engine = decor_engine(&format_docx::test_fixtures::border_styles_docx());
@@ -676,46 +697,38 @@ fn styled_borders_reach_the_display_list_as_their_pattern() {
     let b = page.decor.borders.as_ref().expect("border box");
     assert_eq!((b.origin.x, b.origin.y), (48.0, 48.0));
     /* The double page border: two lines per edge, each as wide as the
-    gap between them (sz 12 in screen units), the outer one passing the
+    gap between them (sz 12 = 1.5 px at scale 1), the outer one passing the
     inner one at the corners — two concentric rectangles. */
     let page_rects = fill_rects(&scene, PAGE_BORDER_RGBA);
     assert_eq!(page_rects.len(), 8, "{page_rects:?}");
     let ([ox0, oy0, ox1, oy1], [ix0, iy0, ix1, _]) = (page_rects[0], page_rects[1]);
-    let w = f64::from((12.0 / 8.0 * 1.333_f64) as f32);
+    let w = 1.5;
     assert!((oy1 - oy0 - w).abs() < 1e-4, "line width");
     assert!((iy0 - oy1 - w).abs() < 1e-3, "gap = width");
     assert!(ox0 < ix0 && ox1 > ix1, "the outer line passes the corners");
 
     /* Every paragraph edge is lowered by the shared routine, piece for
-    piece, at the paragraph's rect. */
+    piece (issue #648: `layout::paragraph_decor` places it). */
     let rects = fill_rects(&scene, [0x1F, 0x38, 0x64, 255]);
     let (content_x, content_y) = (page.margins.left, page.margins.top);
+    let units = layout::BorderUnits::screen(1.0);
     let mut expected = Vec::new();
     let mut per_para = Vec::new();
-    for block in &page.blocks {
-        let layout::LayoutBlock::Paragraph(para) = block else {
-            continue;
-        };
-        let b = para.borders.as_ref().expect("pBdr");
-        let x0 = content_x + para.origin.x;
-        let y0 = content_y + para.origin.y;
-        let (x1, y1) = (x0 + para.size.width, y0 + para.size.height);
+    for (i, block) in page.blocks.iter().enumerate() {
         let before = expected.len();
-        for (edge, side, ax, ay, bx, by) in [
-            (&b.top, layout::BorderSide::Top, x0, y0, x1, y0),
-            (&b.left, layout::BorderSide::Left, x0, y0, x0, y1),
-            (&b.right, layout::BorderSide::Right, x1, y0, x1, y1),
-            (&b.bottom, layout::BorderSide::Bottom, x0, y1, x1, y1),
-        ] {
-            let stroke = edge.as_ref().expect("edge");
+        let decor = layout::paragraph_decor(&page.blocks, i, units, None);
+        assert_eq!(decor.edges.len(), 4, "every style differs: no grouping");
+        for e in &decor.edges {
+            let [ax, ay, bx, by] = e.line;
+            let (x, y) = (content_x, content_y);
             layout::border_pieces(
-                stroke,
-                side,
-                ax,
-                ay,
-                bx,
-                by,
-                layout::BorderUnits::SCREEN,
+                &e.stroke,
+                e.side,
+                x + ax,
+                y + ay,
+                x + bx,
+                y + by,
+                units,
                 &mut |p| {
                     let (l, t, r, b) = p.rect();
                     expected.push([l as f64, t as f64, r as f64, b as f64]);
@@ -723,6 +736,19 @@ fn styled_borders_reach_the_display_list_as_their_pattern() {
             );
         }
         per_para.push(expected.len() - before);
+        /* Issue #648 — no border pixel lands on the text: `w:space` = 4 pt
+        keeps every piece clear of the paragraph's glyph run boxes. */
+        let para = block.as_paragraph().expect("only paragraphs");
+        let runs = glyph_run_boxes(para, content_x, content_y);
+        assert!(!runs.is_empty());
+        for piece in &expected[before..] {
+            for run in &runs {
+                assert!(
+                    !overlap(piece, run),
+                    "paragraph {i}: border {piece:?} on the text {run:?}"
+                );
+            }
+        }
     }
     assert_eq!(rects, expected, "the scene is the routine's output");
     /* Per style: dashes and waves tile many pieces, a triple is three
@@ -751,7 +777,9 @@ fn styled_borders_reach_the_display_list_as_their_pattern() {
     assert_eq!(n("thinThickSmallGap"), 8);
     assert_eq!(n("thickThinLargeGap"), 8);
     assert_eq!(n("thinThickThinMediumGap"), 12);
-    assert_eq!(n("doubleWave"), 2 * n("wave"));
+    /* Two waves per edge, around a slightly larger box (issue #648). */
+    let (one, two) = (n("wave"), n("doubleWave"));
+    assert!((2 * one..=2 * one + one / 10).contains(&two), "{one} {two}");
 }
 
 #[test]
@@ -803,8 +831,9 @@ fn styled_borders_stroke_their_pattern_in_the_pdf_as_artifacts() {
     );
 }
 
-/// Pinned geometry (page + border box) of `border_styles_docx`.
-const BORDER_STYLES_FINGERPRINT: &str = "0xea5695df63fb6b8c";
+/// Pinned geometry (page + border box) of `border_styles_docx`. Issue
+/// #648 — every paragraph makes room for its box; was `0xea5695df63fb6b8c`.
+const BORDER_STYLES_FINGERPRINT: &str = "0xa8f926777d486954";
 
 #[test]
 fn border_styles_geometry_is_pinned() {
