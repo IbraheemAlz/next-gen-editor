@@ -158,7 +158,10 @@ describe('cut()', () => {
     });
 
     it('an empty selection copies and deletes nothing', async () => {
+        /* An empty selection answers an empty plain text AND HTML (a
+           picture-only copy has an empty plain text but is a copy, #579). */
         client.payload.plain = '';
+        client.payload.html = '';
         await cut(client);
         expect(written).toEqual([]);
         expect(client.deletes()).toEqual([]);
