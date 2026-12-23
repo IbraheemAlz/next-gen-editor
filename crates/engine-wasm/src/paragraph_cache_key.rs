@@ -391,6 +391,8 @@ pub(crate) fn paragraph_layout_key(
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
+        /* Issue #846 — read by the IME preview only, never cached. */
+        link_styles: _,
     } = sctx;
     theme_key.hash(&mut h);
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the

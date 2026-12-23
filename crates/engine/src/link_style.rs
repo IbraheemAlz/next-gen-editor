@@ -15,7 +15,7 @@
 //! its text is plain text. Neither may keep looking like a link. The look is
 //! the link style's when the run names it; Google Docs and web pages write a
 //! link's colour and underline straight onto the run instead, and then both
-//! come from the text beside the link ([`DocumentTree::unlinked_style`]).
+//! come from the text beside the link ([`Paragraph::unlinked_style`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -168,21 +168,36 @@ impl DocumentTree {
         (out, style)
     }
 
-    /// The link style (followed or not) a run's formatting names.
-    pub(crate) fn link_look_of(&self, text: &SpanStyle) -> Option<&LinkStyle> {
-        let id = text.char_style.as_deref()?;
-        self.link_styles.iter().find(|s| s.id == id)
+    /// The formatting text typed at `at` gets, before any sticky formatting
+    /// ([`Paragraph::typing_style_beside_links`]).
+    pub fn typing_style_at(&self, at: &LogicalPos) -> SpanStyle {
+        self.paragraph_at_path(&at.path)
+            .map_or_else(SpanStyle::default, |p| {
+                p.typing_style_beside_links(at.offset, &self.link_styles)
+            })
     }
+}
 
-    /// `text` — the formatting of a character of the link `[start, end)` of
-    /// `para` — as text that is not in the link has it (module docs).
+/// The link style (followed or not) a run's formatting names.
+pub(crate) fn link_look_of<'a>(
+    text: &SpanStyle,
+    link_styles: &'a [LinkStyle],
+) -> Option<&'a LinkStyle> {
+    let id = text.char_style.as_deref()?;
+    link_styles.iter().find(|s| s.id == id)
+}
+
+impl Paragraph {
+    /// `text` — the formatting of a character of the link `[start, end)` — as
+    /// text that is not in the link has it (module docs). `link_styles` are
+    /// the document's ([`DocumentTree::link_styles`]).
     pub(crate) fn unlinked_style(
         &self,
-        para: &Paragraph,
         (start, end): (u32, u32),
         text: SpanStyle,
+        link_styles: &[LinkStyle],
     ) -> SpanStyle {
-        if let Some(look) = self.link_look_of(&text) {
+        if let Some(look) = link_look_of(&text, link_styles) {
             return look.take_off(&text);
         }
         let underlined = text.underline.is_some_and(|u| u != UnderlineStyle::None);
@@ -190,7 +205,7 @@ impl DocumentTree {
         if !(underlined && colored) {
             return text;
         }
-        let beside = para.style_beside_link(start, end);
+        let beside = self.style_beside_link(start, end);
         SpanStyle {
             color: beside.color,
             color_theme: beside.color_theme,
@@ -199,35 +214,35 @@ impl DocumentTree {
         }
     }
 
-    /// The formatting of the character at byte `at` of `para`, without the
-    /// look of the link it is in: what text that takes its place has when it
-    /// is in no link.
-    pub fn unlinked_style_at(&self, para: &Paragraph, at: u32) -> SpanStyle {
-        let style = para.style_at(at);
-        match para.link_over(at) {
-            Some(link) => self.unlinked_style(para, link, style),
+    /// The formatting of the character at byte `at` without the look of the
+    /// link it is in: what text that takes its place has when it is in no
+    /// link.
+    pub fn unlinked_style_at(&self, at: u32, link_styles: &[LinkStyle]) -> SpanStyle {
+        let style = self.style_at(at);
+        match self.link_over(at) {
+            Some(link) => self.unlinked_style(link, style, link_styles),
             None => style,
         }
     }
 
-    /// The formatting text typed at `at` gets, before any sticky formatting:
-    /// [`Paragraph::typing_style_at`], and at either end of a link — where
-    /// typed text is not part of it — without the link's look.
-    pub fn typing_style_at(&self, at: &LogicalPos) -> SpanStyle {
-        self.paragraph_at_path(&at.path)
-            .map_or_else(SpanStyle::default, |p| self.typing_style_in(p, at.offset))
-    }
-
-    pub(crate) fn typing_style_in(&self, para: &Paragraph, offset: u32) -> SpanStyle {
-        let style = para.typing_style_at(offset);
-        match para.link_left_behind(offset) {
-            Some(link) => self.unlinked_style(para, link, style),
+    /// [`Self::typing_style_at`], and at either end of a link — where typed
+    /// text is not part of it — without the link's look.
+    pub fn typing_style_beside_links(&self, offset: u32, link_styles: &[LinkStyle]) -> SpanStyle {
+        let style = self.typing_style_at(offset);
+        match self.link_left_behind(offset) {
+            Some(link) => self.unlinked_style(link, style, link_styles),
             None => style,
         }
     }
-}
 
-impl Paragraph {
+    /// `true` when text inserted at `offset` becomes part of a link: only
+    /// strictly inside one.
+    pub fn typing_joins_link(&self, offset: u32) -> bool {
+        self.links()
+            .iter()
+            .any(|l| l.start < offset && offset < l.end)
+    }
+
     /// The link the character at byte `at` is in.
     pub fn link_over(&self, at: u32) -> Option<(u32, u32)> {
         let links = self.links().into_iter();

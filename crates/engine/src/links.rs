@@ -28,6 +28,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::fields::FieldInstruction;
+use crate::link_style::link_look_of;
 use crate::outline::is_hidden_bookmark;
 use crate::toc::{entry_text, is_toc_bookmark};
 use crate::tracked::{subtract, union};
@@ -441,7 +442,7 @@ impl DocumentTree {
                     && para.spans.iter().any(|s| {
                         s.start < link.end
                             && link.start < s.end
-                            && self.link_look_of(&s.style).is_some_and(|l| l.followed)
+                            && link_look_of(&s.style, &self.link_styles).is_some_and(|l| l.followed)
                     });
                 let (doc, style) = if visited {
                     self.with_link_style()
@@ -712,11 +713,13 @@ impl DocumentTree {
         match look {
             LookChange::Keep => style,
             LookChange::PutOn(link) => link.put_on(style),
-            LookChange::Unvisit(link) => match self.link_look_of(&style) {
-                Some(old) if old.followed => link.put_on(self.unlinked_style(para, range, style)),
+            LookChange::Unvisit(link) => match link_look_of(&style, &self.link_styles) {
+                Some(old) if old.followed => {
+                    link.put_on(para.unlinked_style(range, style, &self.link_styles))
+                }
                 _ => style,
             },
-            LookChange::TakeOff => self.unlinked_style(para, range, style),
+            LookChange::TakeOff => para.unlinked_style(range, style, &self.link_styles),
         }
     }
 

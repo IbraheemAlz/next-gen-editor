@@ -53,7 +53,7 @@ impl TableSeed {
     fn at(doc: &DocumentTree, para: &Paragraph, offset: u32, rtl: bool) -> Self {
         let style = SpanStyle {
             grab_bag: None,
-            ..doc.typing_style_in(para, offset)
+            ..para.typing_style_beside_links(offset, &doc.link_styles)
         };
         Self {
             mark: (style != SpanStyle::default()).then(|| Box::new(style)),

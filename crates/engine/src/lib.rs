@@ -5282,7 +5282,7 @@ impl Paragraph {
 
     /// [`Self::split_at`] where typing at `at` produces `typed`: the
     /// formatting an empty half's mark takes. Enter passes the document's
-    /// answer (`DocumentTree::typing_style_in`), which knows links.
+    /// answer ([`Self::typing_style_beside_links`]), which knows links.
     pub(crate) fn split_typing(&self, at: u32, typed: SpanStyle) -> (Paragraph, Paragraph) {
         let at = self.snap_offset(at);
         let (markup_left, markup_right) =
@@ -8733,7 +8733,7 @@ impl DocumentTree {
             it (`map_range`), so it does not look like it either. */
             let beside_link = para
                 .link_left_behind(off)
-                .map(|_| self.typing_style_in(para, off));
+                .map(|_| para.typing_style_beside_links(off, &self.link_styles));
             /* Issues #199 / #106 / #252 — ONE splice drives the source
             markup here and the comment anchors below. */
             let e = para.splice_text(off, 0, text);
@@ -8888,7 +8888,7 @@ impl DocumentTree {
             }
             let style = SpanStyle {
                 grab_bag: None,
-                ..self.unlinked_style_at(p, 0)
+                ..p.unlinked_style_at(0, &self.link_styles)
             };
             if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
                 p.mark_style = Some(Box::new(style));
@@ -11389,7 +11389,8 @@ impl DocumentTree {
         once, by `split_at`, issue #292): Enter inside a reviewer's
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
-        let (left, mut right) = p.split_typing(at.offset, self.typing_style_in(p, at.offset));
+        let typed = p.typing_style_beside_links(at.offset, &self.link_styles);
+        let (left, mut right) = p.split_typing(at.offset, typed);
         /* Issue #277 — Word's "next style" rule: Enter at the very END
         of a paragraph gives the NEW paragraph its style's `<w:next>`
         (Heading 1 → Normal); a split anywhere else keeps the style on
