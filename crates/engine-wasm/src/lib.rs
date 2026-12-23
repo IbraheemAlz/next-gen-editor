@@ -82,6 +82,9 @@ mod table_cache;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #774 — a typing / deleting burst is ONE undo step.
+mod undo_burst;
+use undo_burst::OpenBurst;
 
 #[wasm_bindgen(start)]
 pub fn boot() {
@@ -364,6 +367,15 @@ struct EngineSnapshotV1 {
     /// selection (and in pre-#489 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #774 — the selection around each `doc_history` entry's undo
+    /// step (`Engine::undo_carets`, index-aligned; `None` where none was
+    /// recorded), with the typing burst the CURRENT step still collects:
+    /// a recovered session undoes to the same carets and continues a burst
+    /// exactly as the live one would have (a replayed keystroke amends the
+    /// restored step instead of pushing one). Empty when no entry has
+    /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    undo_carets: Vec<Option<UndoCarets>>,
 }
 
 /// Issue #212 — the cached detached package (see `Engine::detached_package`).
@@ -428,8 +440,9 @@ struct SelectionState {
 }
 
 /// Epic #555 row 35 — the selection around one undo step
-/// (`Engine::undo_carets`).
-#[derive(Clone)]
+/// (`Engine::undo_carets`). Issue #774 — persisted with the snapshot's
+/// undo window (`EngineSnapshotV1::undo_carets`).
+#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
 struct UndoCarets {
     /// Before the command that pushed the step: what Undo restores.
     before: SelectionState,
@@ -438,6 +451,11 @@ struct UndoCarets {
     after: SelectionState,
     /// The story both were expressed in.
     story: StoryTarget,
+    /// Issue #774 — the typing / deleting burst the step still collects
+    /// (`undo_burst`): the next keystroke of the same kind at `after`
+    /// amends this step instead of pushing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    burst: Option<OpenBurst>,
 }
 
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
@@ -10125,20 +10143,39 @@ impl Engine {
             _ => self.selection.clone(),
         };
         let story_before = self.active_story.clone();
+        /* Issue #774 — a keystroke that continues the burst the current
+        step collects amends that step instead of pushing one. */
+        let meta = cmd.meta();
+        let burst = undo_burst::burst_kind(&cmd, self.selection.as_ref());
+        let continued = burst.is_some_and(|k| self.burst_continues(k));
+        if continued {
+            self.undo.coalesce_next_push();
+        }
         /* Issue #469 - the ONE place an error reply is attributed to the
         command it answers (finite guard, story / protection gates and
         every handler refusal all return through here). */
         let mut evt = error_reply::stamp(self.apply_command(cmd).await, cmd_kind);
+        self.undo.end_coalesce();
         if matches!(evt, Event::Error { .. }) {
             /* A refused command leaves the caret where it was drawn. */
             self.caret_line_hint = hint_before;
         }
-        if !matches!(
-            cmd_kind,
-            bridge::CommandKind::Undo | bridge::CommandKind::Redo
-        ) {
+        /* An unlogged command (`Recover`) installs a whole session — the
+        carets and bursts its replay recorded stay as they are. */
+        if meta.logged
+            && !matches!(
+                cmd_kind,
+                bridge::CommandKind::Undo | bridge::CommandKind::Redo
+            )
+        {
             self.record_undo_carets(step_before, selection_before, story_before, revision_before);
         }
+        self.settle_burst(
+            burst,
+            continued,
+            step_before,
+            meta.logged && (meta.mutates_doc || meta.moves_selection),
+        );
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
         }
@@ -10190,6 +10227,7 @@ impl Engine {
                         before,
                         after,
                         story: story_before,
+                        burst: None,
                     },
                 );
             }
@@ -11588,7 +11626,9 @@ impl Engine {
     /// snapshot, #212) skips building the media-deduplicated inline
     /// package — the caller replaces it with a key anyway.
     fn capture_snapshot_with(&self, inline_package: bool) -> EngineSnapshotV1 {
-        let (mut doc_history, undo_cursor) = self.undo.history_window(self.snapshot_undo_entries());
+        let window = self.snapshot_undo_entries();
+        let (mut doc_history, undo_cursor) = self.undo.history_window(window);
+        let undo_carets = self.window_undo_carets(window);
         /* Issue #134 — the package rides the envelope once, not once per
         undo entry (the entries share one `Arc`). */
         let current = doc_history.get(undo_cursor);
@@ -11639,6 +11679,56 @@ impl Engine {
             package_hash: None,
             theme,
             mark_selection: self.live_mark_selection().cloned(),
+            undo_carets,
+        }
+    }
+
+    /// Issue #774 — [`EngineSnapshotV1::undo_carets`] for an undo window
+    /// of `window` entries: each entry's recorded carets, the burst kept
+    /// only on the current step and only while it is live.
+    fn window_undo_carets(&self, window: usize) -> Vec<Option<UndoCarets>> {
+        let current = self.undo.current_step();
+        let revision = self.undo.revision();
+        let carets: Vec<Option<UndoCarets>> = self
+            .undo
+            .history_window_steps(window)
+            .into_iter()
+            .map(|id| {
+                let mut entry = self.undo_carets.get(&id?)?.clone();
+                if id != current || entry.burst.is_some_and(|b| b.revision != revision) {
+                    entry.burst = None;
+                }
+                Some(entry)
+            })
+            .collect();
+        if carets.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        carets
+    }
+
+    /// Issue #774 — re-key the persisted undo carets onto the stack the
+    /// restore just installed (fresh step ids): `window_len` is how many
+    /// history entries the snapshot carried (`UndoStack::from_history`
+    /// trims the oldest past its cap). The current step's burst is bound
+    /// to the fresh stack's revision; any other entry's is dropped.
+    /// Positions stay untrusted: Undo / Redo re-clamp the selection they
+    /// restore (`reclamp_selection`), and a burst continues only from a
+    /// caret equal to the live (clamped) one.
+    fn restore_undo_carets(&mut self, carets: Vec<Option<UndoCarets>>, window_len: usize) {
+        self.undo_carets.clear();
+        let offset = window_len.saturating_sub(self.undo.depth() as usize);
+        let current = self.undo.current_step();
+        let revision = self.undo.revision();
+        for (i, entry) in carets.into_iter().skip(offset).enumerate() {
+            let (Some(mut entry), Some(id)) = (entry, self.undo.step_at(i)) else {
+                continue;
+            };
+            match entry.burst.as_mut() {
+                Some(b) if Some(id) == current => b.revision = revision,
+                _ => entry.burst = None,
+            }
+            self.undo_carets.insert(id, entry);
         }
     }
 
@@ -11817,11 +11907,13 @@ impl Engine {
                 }
             }
         }
+        let window_len = s.doc_history.len();
         self.install_undo_stack(UndoStack::from_history(
             s.doc_history,
             s.undo_cursor as usize,
             UNDO_CAP,
         ));
+        self.restore_undo_carets(std::mem::take(&mut s.undo_carets), window_len);
         self.layout_cfg = s.layout_cfg.and_then(LayoutCfgSnapshot::restore);
         self.active_story = s.active_story;
         self.selection = s.selection;
@@ -34625,6 +34717,10 @@ mod word_select_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+
+/// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
+#[cfg(test)]
+mod undo_burst_tests;
 
 /// Epic #555 — the TEXT rows of the cursor matrix (grapheme caret stops,
 /// word-move classes, the empty IME commit).

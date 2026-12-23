@@ -745,17 +745,15 @@ test('row 35: paste leaves the caret after the pasted content; Undo / Redo resto
     expect(await caretPos(page)).toMatchObject({ block: 1, offset: 3 });
 
     /* Typing, then a caret move, then Undo: the caret returns to where the
-       undone typing was (not wherever it was moved to). */
+       undone typing was (not wherever it was moved to). Issue #774 — the
+       typed burst is ONE step, so one Undo takes all of it. */
     await openText(page, 'Hello world');
     await park(page, top(0), 0);
     await page.keyboard.type('abc');
     await page.keyboard.press('End');
     await page.keyboard.press('Control+z');
-    const [text] = await paragraphs(page);
-    const typed = text!.length - 'Hello world'.length;
-    expect(typed).toBeGreaterThanOrEqual(0);
-    expect(typed).toBeLessThan(3);
-    expect(await caretPos(page)).toMatchObject({ block: 0, offset: typed });
+    await expect.poll(() => paragraphs(page)).toEqual(['Hello world']);
+    expect(await caretPos(page)).toMatchObject({ block: 0, offset: 0 });
     await page.keyboard.press('End');
     await page.keyboard.press('Control+y');
     await expect.poll(() => paragraphs(page)).toEqual(['abcHello world']);
