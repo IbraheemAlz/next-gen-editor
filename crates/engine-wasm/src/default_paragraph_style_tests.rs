@@ -37,7 +37,13 @@ fn the_empty_unstyled_paragraph_resolves_rtl_through_normal() {
     let doc = fixture();
     assert_eq!(doc.nth_paragraph(1).unwrap().text, DEFAULT_STYLE_TEXTS[1]);
     let dirs: Vec<ShapingDirection> = (0..6)
-        .map(|i| paragraph_base_direction(doc.nth_paragraph(i).unwrap(), ShapingDirection::Ltr))
+        .map(|i| {
+            paragraph_base_direction(
+                doc.nth_paragraph(i).unwrap(),
+                &doc.style_cascade(),
+                ShapingDirection::Ltr,
+            )
+        })
         .collect();
     assert_eq!(dirs, EXPECTED, "against the editor's LTR boot base");
     assert_eq!(
@@ -85,7 +91,7 @@ fn without_the_default_claim_the_empty_paragraph_is_ltr() {
     doc.style_cascade()
         .recompute(&mut empty, &doc.style_defaults);
     assert_eq!(
-        paragraph_base_direction(&empty, ShapingDirection::Ltr),
+        paragraph_base_direction(&empty, &doc.style_cascade(), ShapingDirection::Ltr),
         ShapingDirection::Ltr
     );
 }
