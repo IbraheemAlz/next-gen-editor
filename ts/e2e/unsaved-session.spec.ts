@@ -315,3 +315,69 @@ test('#426: a dismissed (seen) entry is evicted before an undecided one', async 
     await page.locator(ROWS).last().locator('.nge-recovery-banner__recover').click();
     await expect.poll(() => textOrEmpty(page), { timeout: 30_000 }).toContain('s two');
 });
+
+/* ---- Issue #649: Recover never drops the session it replaces ----------- */
+
+test('#649: Recover with unsaved edits in the new session sets them aside as an offer', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    watchDialogs(page);
+    await boot(page);
+    await typeInto(page, 'first session words');
+    await reloaded(page);
+    await expect(page.locator(ROWS)).toHaveCount(1);
+
+    /* The user works in the NEW session before deciding. */
+    await typeInto(page, 'second session words');
+    await page.locator(`${BANNER} .nge-recovery-banner__recover`).click();
+    await expect.poll(() => textOrEmpty(page), { timeout: 30_000 }).toContain(
+        'first session words',
+    );
+    expect(await documentText(page)).not.toContain('second session words');
+    /* The session just replaced is offered back ... */
+    await expect(page.locator(ROWS)).toHaveCount(1);
+    await page.locator(`${BANNER} .nge-recovery-banner__recover`).click();
+    await expect.poll(() => textOrEmpty(page), { timeout: 30_000 }).toContain(
+        'second session words',
+    );
+    expect(await documentText(page)).not.toContain('first session words');
+    /* ... and so is the one it replaced in turn (it was never saved). */
+    await expect(page.locator(ROWS)).toHaveCount(1);
+});
+
+/* ---- Issue #646: a session that cannot be set aside is not cleared ----- */
+
+test('#646: a previous unsaved session that cannot be archived is reopened, never cleared', async ({
+    page,
+}) => {
+    test.setTimeout(90_000);
+    watchDialogs(page);
+    await boot(page);
+    await typeSomething(page, 'cannot be set aside');
+
+    /* From the next page on, every write into the archive store fails the
+       way a full quota does. */
+    await page.addInitScript(() => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (
+            this: IDBObjectStore,
+            ...args: Parameters<IDBObjectStore['put']>
+        ) {
+            if (this.name === 'archive') {
+                throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+            }
+            return put.apply(this, args);
+        };
+    });
+    await reloaded(page);
+
+    /* The document is back on screen, the log still holds it, and the
+       banner says why there is no "previous document" offer. */
+    await expect.poll(() => textOrEmpty(page), { timeout: 30_000 }).toContain(
+        'cannot be set aside',
+    );
+    await expect(page.locator('.nge-recovery-banner[data-kinds~="session-kept"]')).toBeVisible();
+    await expect(page.locator(BANNER)).toHaveCount(0);
+    expect(await cleanMarker(page, await logDbOf(page))).toBe(false);
+});
