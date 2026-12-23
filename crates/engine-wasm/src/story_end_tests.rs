@@ -212,6 +212,29 @@ fn select_all_covers_a_trailing_table() {
     }
 }
 
+/// Issue #615 still holds for a selection that merely REACHES the last
+/// cell (a drag, Shift+Ctrl+End): Delete clears the rows it entered.
+#[test]
+fn a_range_that_only_reaches_the_table_end_clears_its_rows() {
+    let mut e = body(vec![para("lead"), table(false)]);
+    press(&mut e, MoveDirection::DocHome, false);
+    let (range, _) = press(&mut e, MoveDirection::DocEnd, true);
+    assert_eq!(range.end, cell_pos(1, 1, 1, 2));
+    apply(
+        &mut e,
+        Command::DeleteAtCaret {
+            forward: true,
+            by_word: false,
+        },
+    );
+    let doc = e.undo.current();
+    let engine::Block::Table(t) = &doc.blocks[0] else {
+        panic!("the table stays: {:?}", doc.blocks);
+    };
+    assert_eq!(t.rows.len(), 2);
+    assert_eq!(doc.to_plain_text().trim(), "");
+}
+
 /// Epic #555 row 18 — Shift+Down on the story's last line extends to the
 /// story's END, not back to the paragraph above the table.
 #[test]

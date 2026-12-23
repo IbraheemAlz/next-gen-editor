@@ -305,9 +305,9 @@ describe('trap handling', () => {
 });
 
 describe('unsaved-changes fold (#388)', () => {
-    async function send(cmd: Command, evt: Event): Promise<void> {
+    async function send(cmd: Command, evt: Event, extra: Record<string, unknown> = {}): Promise<void> {
         const p = client.dispatch(cmd);
-        worker().reply(worker().last.id, evt);
+        worker().reply(worker().last.id, evt, extra);
         await p;
     }
 
@@ -329,6 +329,42 @@ describe('unsaved-changes fold (#388)', () => {
         worker().fail(worker().last.id, 'x');
         await p.catch(() => undefined);
         expect(client.hasUnsavedChanges).toBe(false);
+    });
+
+    /* Issue #742 - the worker measures whether the engine's document
+       revision moved across the command and says so on the reply; the
+       client folds it with the SAME rule the worker folds into the log's
+       marker. */
+    it('an accepted command whose reply says the document did not change is not an edit', async () => {
+        await send(insert, painted, { documentChanged: false });
+        expect(client.hasUnsavedChanges).toBe(false);
+        await send({ type: 'SPLIT_CELL' } as Command, painted, { documentChanged: false });
+        expect(client.hasUnsavedChanges).toBe(false);
+    });
+
+    it('... and one that says it did is, even when its class is not mutating', async () => {
+        await send(insert, painted, { documentChanged: true });
+        expect(client.hasUnsavedChanges).toBe(true);
+        await send(insert, painted, { documentChanged: false });
+        expect(client.hasUnsavedChanges).toBe(true);
+    });
+
+    it('File -> Save (SAVE_DOCUMENT, docx) cleans; an HTML export does not', async () => {
+        await send(insert, painted, { documentChanged: true });
+        expect(client.hasUnsavedChanges).toBe(true);
+        const html = { type: 'SAVE_DOCUMENT', format: 'html' } as Command;
+        await send(html, ev({ type: 'DOCUMENT_SAVED' }), { documentChanged: false });
+        expect(client.hasUnsavedChanges).toBe(true);
+        const docx = { type: 'SAVE_DOCUMENT', format: 'docx' } as Command;
+        await send(docx, ev({ type: 'DOCUMENT_SAVED' }), { documentChanged: false });
+        expect(client.hasUnsavedChanges).toBe(false);
+        await send({ type: 'TOGGLE_FORMATTING' } as Command, painted, { documentChanged: false });
+        expect(client.hasUnsavedChanges).toBe(false);
+    });
+
+    it('a reply that does not say falls back to the command class (an older worker)', async () => {
+        await send({ type: 'TOGGLE_FORMATTING' } as Command, painted);
+        expect(client.hasUnsavedChanges).toBe(true);
     });
 });
 

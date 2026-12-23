@@ -14,7 +14,8 @@
 //!   selection as they were; a composition over a selection replaces it in
 //!   the preview from its start (#571); a click while composing does not
 //!   move the commit — it lands where it was composed, the caret stays at
-//!   the click (#663).
+//!   the click (#663); a command that switches the edited story while
+//!   composing commits the composition in its own story first (#728).
 
 use super::*;
 
@@ -779,28 +780,304 @@ fn a_click_while_composing_over_a_selection_replaces_the_composed_selection() {
     assert_eq!(range_ends(&end), ((0, after), (0, after)));
 }
 
-/// Issue #663 — a composition whose story is no longer the edited one
-/// (composing in the body, then the header is entered) is dropped: its
-/// positions address the body, so committing them into the header would
-/// write somewhere else entirely.
+/// The text of every header (or footer) part, ordered by rid.
+fn band_texts(e: &Engine, footer: bool) -> Vec<String> {
+    let doc = e.undo.current();
+    let parts = if footer { &doc.footers } else { &doc.headers };
+    let mut texts: Vec<(String, String)> = parts
+        .iter()
+        .map(|(rid, blocks)| {
+            let text = DocumentTree::from_blocks(blocks.clone()).to_plain_text();
+            (rid.clone(), text)
+        })
+        .collect();
+    texts.sort();
+    texts.into_iter().map(|(_, t)| t).collect()
+}
+
+/// The edited story's text (`None` in the body).
+fn story_text(e: &Engine) -> Option<String> {
+    e.story_doc().map(|d| d.to_plain_text())
+}
+
+/// Issue #728 — the browser's `compositionend` for a composition a story
+/// switch already committed, as the shell posts it (the final text, then
+/// the commit), changes nothing — not even with a final text that differs
+/// from the committed one: no second commit in the story the switch
+/// entered.
+fn assert_trailing_end_is_inert(e: &mut Engine, final_text: &str) {
+    let depth = e.undo.depth();
+    let revision = e.undo.revision();
+    let story = e.active_story.clone();
+    let caret = e.selection.clone().map(|s| (s.anchor, s.caret));
+    let evt = compose(e, final_text);
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    assert!(e.composition.is_none(), "no composition in the new story");
+    apply(e, Command::EndComposition { commit: true });
+    assert_eq!(e.undo.depth(), depth, "nothing committed twice");
+    assert_eq!(e.undo.revision(), revision, "the document is untouched");
+    assert!(e.active_story == story);
+    assert_eq!(e.selection.clone().map(|s| (s.anchor, s.caret)), caret);
+    assert!(!e.composition_flushed, "the next composition starts clean");
+}
+
+/// Issue #728 (memo §10: the composition works inside the run at the
+/// caret) — a command that switches the edited story while composing
+/// commits the composition first, in ITS OWN story, as one undo step, then
+/// switches: composing in the body, then entering the header, writes the
+/// text into the body and leaves the caret in the header. (#663 dropped
+/// it: the composition's positions address the body.) Undo back in the
+/// body restores the caret the composition started from.
 #[test]
-fn a_composition_left_behind_by_a_story_switch_is_dropped() {
+fn entering_the_header_while_composing_commits_in_the_body_first() {
     let mut e = engine_for("Body text");
     caret_at(&mut e, 4);
     apply(&mut e, Command::BeginComposition { at: None });
-    compose(&mut e, "X");
-    apply(
+    compose(&mut e, "日本");
+    let depth = e.undo.depth();
+    let evt = apply(
         &mut e,
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
         },
     );
-    let depth = e.undo.depth();
-    apply(&mut e, Command::EndComposition { commit: true });
-    assert_eq!(para_text(&e, 0), "Body text");
-    assert_eq!(e.undo.depth(), depth, "nothing committed");
+    let Event::SelectionChanged { editing_story, .. } = &evt else {
+        panic!("{evt:?}");
+    };
+    assert_eq!(
+        editing_story.as_ref().map(|s| s.area),
+        Some(bridge::HeaderFooterArea::Header)
+    );
+    assert_eq!(
+        para_text(&e, 0),
+        "Body日本 text",
+        "committed where composed"
+    );
+    assert_eq!(story_text(&e).as_deref(), Some(""), "nothing in the header");
+    assert_eq!(
+        range_ends(&evt),
+        ((0, 0), (0, 0)),
+        "the caret at the header's home"
+    );
+    /* The commit, then the header part materialized on entry. */
+    assert_eq!(e.undo.depth(), depth + 2);
     assert!(e.composition.is_none());
+    assert_trailing_end_is_inert(&mut e, "日本語");
+    assert_eq!(para_text(&e, 0), "Body日本 text");
+    assert_eq!(band_texts(&e, false), [""]);
+
+    /* Back in the body, the second Undo takes the commit back and puts
+    the caret where the composition started. */
+    apply(&mut e, Command::ExitHeaderFooter);
+    apply(&mut e, Command::Undo);
+    let undone = apply(&mut e, Command::Undo);
+    assert_eq!(para_text(&e, 0), "Body text");
+    assert_eq!(range_ends(&undone), ((0, 4), (0, 4)));
+}
+
+/// Issue #728 — the reverse: composing in the header, then leaving it
+/// (`ExitHeaderFooter`, the double-click on the body) or switching to the
+/// footer (a press in the footer band) commits in the header.
+#[test]
+fn leaving_the_header_while_composing_commits_in_the_header_first() {
+    let mut e = engine_for("Body text");
+    caret_at(&mut e, 2);
+    let enter = |e: &mut Engine, area| {
+        apply(e, Command::EnterHeaderFooter { page: 0, area });
+    };
+    enter(&mut e, bridge::HeaderFooterArea::Header);
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "Head".into(),
+        },
+    );
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    let depth = e.undo.depth();
+    let evt = apply(&mut e, Command::ExitHeaderFooter);
+    let Event::SelectionChanged { editing_story, .. } = &evt else {
+        panic!("{evt:?}");
+    };
+    assert!(editing_story.is_none(), "back in the body");
+    assert_eq!(
+        band_texts(&e, false),
+        ["Head日本"],
+        "committed in the header"
+    );
+    assert_eq!(para_text(&e, 0), "Body text", "nothing in the body");
+    assert_eq!(
+        range_ends(&evt),
+        ((0, 2), (0, 2)),
+        "the body caret restored"
+    );
+    assert_eq!(e.undo.depth(), depth + 1, "one undo step");
+    assert_trailing_end_is_inert(&mut e, "日本");
+    assert_eq!(band_texts(&e, false), ["Head日本"]);
+
+    /* Header -> footer: the press in the footer band enters the footer. */
+    enter(&mut e, bridge::HeaderFooterArea::Header);
+    caret_in_story_at_end(&mut e);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "語");
+    enter(&mut e, bridge::HeaderFooterArea::Footer);
+    assert!(matches!(e.active_story, StoryTarget::Footer { .. }));
+    assert_eq!(band_texts(&e, false), ["Head日本語"]);
+    assert_eq!(band_texts(&e, true), [""]);
+    assert_trailing_end_is_inert(&mut e, "語");
+    assert_eq!(band_texts(&e, true), [""]);
+}
+
+/// A collapsed caret at the end of the edited story's first paragraph.
+fn caret_in_story_at_end(e: &mut Engine) {
+    let len = story_text(e).expect("a story").len() as u32;
+    caret_at(e, len);
+}
+
+/// The text boxes on page 0, as `(x, y, w, h)` page-local device px.
+fn text_box_rects(e: &mut Engine) -> Vec<(f32, f32, f32, f32)> {
+    let _ = e.document_geometry().expect("layout");
+    let snap_cell = e.layout_snapshot.borrow();
+    let snap = snap_cell.as_ref().expect("snapshot");
+    snap.pages[0]
+        .floats
+        .iter()
+        .filter(|f| f.text_box.is_some())
+        .map(|f| (f.origin.x, f.origin.y, f.size.width, f.size.height))
+        .collect()
+}
+
+/// Issue #728 — a press into a text box while composing in the body
+/// commits the composition in the body (in front of the box's anchor,
+/// which moves with it), then enters the box at the press; the press back
+/// in the body commits a composition in the box there first.
+#[test]
+fn a_click_into_a_text_box_while_composing_commits_in_the_body_first() {
+    let mut e = engine_for("Alpha body text");
+    apply(
+        &mut e,
+        Command::InsertTextBox {
+            at: bpos_top(0, 5),
+            width_emu: 1_371_600,
+            height_emu: 685_800,
+        },
+    );
+    apply(&mut e, Command::ExitHeaderFooter);
+    caret_at(&mut e, 2);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    let rect = text_box_rects(&mut e)[0];
+    let inside = BridgePoint {
+        x: rect.0 + rect.2 / 2.0,
+        y: rect.1 + rect.3 / 3.0,
+    };
+    let depth = e.undo.depth();
+    let evt = apply(
+        &mut e,
+        Command::PlaceCaretAtPoint {
+            page: 0,
+            at: inside,
+        },
+    );
+    let Event::SelectionChanged { editing_story, .. } = &evt else {
+        panic!("{evt:?}");
+    };
+    assert_eq!(
+        editing_story.as_ref().map(|s| s.area),
+        Some(bridge::HeaderFooterArea::TextBox)
+    );
+    assert_eq!(para_text(&e, 0), "Al日本pha\u{FFFC} body text");
+    assert_eq!(e.undo.depth(), depth + 1, "one undo step");
+    let anchor = 5 + utf8_len("日本");
+    assert!(
+        matches!(&e.active_story, StoryTarget::TextBox { at, .. } if *at == anchor),
+        "the box entered by its moved anchor"
+    );
+    assert_trailing_end_is_inert(&mut e, "日本語");
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "in box".into(),
+        },
+    );
+    assert_eq!(story_text(&e).as_deref(), Some("in box"));
+
+    /* Composing in the box, then a press in the body beside the text. */
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "語");
+    let body = BridgePoint {
+        x: rect.0 + rect.2 + 60.0,
+        y: rect.1 + 6.0,
+    };
+    let evt = apply(&mut e, Command::PlaceCaretAtPoint { page: 0, at: body });
+    let Event::SelectionChanged { editing_story, .. } = &evt else {
+        panic!("{evt:?}");
+    };
+    assert!(editing_story.is_none(), "back in the body");
+    assert_eq!(para_text(&e, 0), "Al日本pha\u{FFFC} body text");
+    let boxes = e.undo.current().text_box_addresses();
+    let (host, at) = boxes.first().expect("the box").clone();
+    let story = e.undo.current().text_box_at(&host, at).expect("its story");
+    assert_eq!(
+        DocumentTree::from_blocks(story.body.clone()).to_plain_text(),
+        "in box語",
+        "committed in the box"
+    );
+    assert_trailing_end_is_inert(&mut e, "語");
+}
+
+/// Issue #728 — inserting a footnote or a text box while composing (they
+/// enter their new story) commits the composition first: the composed
+/// text precedes the reference / anchor, the new story is the one edited,
+/// and leaving it returns the caret after the reference.
+#[test]
+fn inserting_a_note_or_a_text_box_while_composing_commits_first() {
+    let composed = utf8_len("日本");
+    for note in [true, false] {
+        let mut e = engine_for("Alpha body text");
+        caret_at(&mut e, 5);
+        apply(&mut e, Command::BeginComposition { at: None });
+        compose(&mut e, "日本");
+        let cmd = if note {
+            Command::InsertFootnote { at: bpos_top(0, 5) }
+        } else {
+            Command::InsertTextBox {
+                at: bpos_top(0, 5),
+                width_emu: 1_371_600,
+                height_emu: 685_800,
+            }
+        };
+        apply(&mut e, cmd);
+        assert!(e.story_active());
+        assert_eq!(para_text(&e, 0), "Alpha日本\u{FFFC} body text");
+        if !note {
+            assert!(
+                matches!(&e.active_story, StoryTarget::TextBox { at, .. } if *at == 5 + composed),
+                "the box entered by its moved anchor"
+            );
+        }
+        assert_trailing_end_is_inert(&mut e, "日本");
+        apply(
+            &mut e,
+            Command::InsertText {
+                at: None,
+                text: "story".into(),
+            },
+        );
+        assert!(
+            story_text(&e).is_some_and(|t| t.ends_with("story")),
+            "{note}"
+        );
+        let exited = apply(&mut e, Command::ExitHeaderFooter);
+        assert_eq!(
+            range_ends(&exited).1,
+            (0, 5 + composed + 3),
+            "after the reference / anchor"
+        );
+    }
 }
 
 /* ------------------------------------------------------------------ */

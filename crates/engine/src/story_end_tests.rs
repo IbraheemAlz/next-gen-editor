@@ -5,8 +5,8 @@
 //! in a table into that table.
 
 use crate::{
-    Block, BlockPath, CellProperties, DocumentTree, LogicalPos, MAX_REVISION_TABLE_DEPTH,
-    Paragraph, PathStep, Table, TableCell, TableRow, VMergeRole,
+    Block, BlockPath, CellProperties, DocumentTree, LogicalPos, MAX_TABLE_NESTING, Paragraph,
+    PathStep, RowDelete, Table, TableCell, TableRow, VMergeRole,
 };
 
 fn para(text: &str) -> Block {
@@ -111,7 +111,7 @@ fn cell_bounds_skip_merged_continuations_of_a_nested_table() {
     );
 }
 
-/// The descent is bounded by [`MAX_REVISION_TABLE_DEPTH`] like the walks
+/// The descent is bounded by [`MAX_TABLE_NESTING`] like the walks
 /// it must agree with: a tower past the bound ends at the deepest
 /// paragraph the bound reaches, without recursing further.
 #[test]
@@ -127,12 +127,12 @@ fn the_descent_is_bounded() {
     };
     let text_at =
         |d: &DocumentTree, p: BlockPath| d.paragraph_at_path(&p).expect("a paragraph").text.clone();
-    let d = tower(MAX_REVISION_TABLE_DEPTH);
+    let d = tower(MAX_TABLE_NESTING);
     let last = d.path_to_last_paragraph_deep().expect("last");
     assert_eq!(text_at(&d, last), "deepest");
-    let d = tower(MAX_REVISION_TABLE_DEPTH + 40);
+    let d = tower(MAX_TABLE_NESTING + 40);
     let last = d.path_to_last_paragraph_deep().expect("last");
-    assert_eq!(last.steps.len() as u32, 2 * MAX_REVISION_TABLE_DEPTH + 1);
+    assert_eq!(last.steps.len() as u32, 2 * MAX_TABLE_NESTING + 1);
     assert_eq!(text_at(&d, last), "level 40");
 }
 
@@ -159,6 +159,7 @@ fn deleting_from_the_story_start_to_its_end_removes_a_trailing_table() {
         let (out, caret) = d.delete_range_at(
             LogicalPos::new(BlockPath::top(0), 0),
             LogicalPos::new(end, len),
+            RowDelete::Remove,
         );
         assert_eq!(out.blocks.len(), 1, "one empty paragraph is left");
         assert!(matches!(&out.blocks[0], Block::Paragraph(p) if p.text.is_empty()));

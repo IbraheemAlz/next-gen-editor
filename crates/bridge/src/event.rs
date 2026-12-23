@@ -1507,6 +1507,11 @@ pub enum LayoutDegradeReason {
     /// deeper target. The engine fell back to one full layout instead of
     /// raising the target forever.
     NavExpansionStalled,
+    /// Issue #669 — the continuous-section column balance found no
+    /// arrangement whose columns all end on the page (a block taller than
+    /// the page's room, already clipped by the flow); the flow's own
+    /// unbalanced placement was kept.
+    ColumnBalanceFallback,
 }
 
 /// Issue #87 — one degradation note on `Event::Painted`. `page` is the
