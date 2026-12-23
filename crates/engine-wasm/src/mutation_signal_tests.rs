@@ -917,3 +917,305 @@ fn track_changes_flip_is_a_saved_change() {
     assert!(e.mutation_seq > seq, "flipping it back off");
     assert_eq!(save(&mut e), off, "back to the original bytes");
 }
+
+/* ---- Issue #783: formatting that sets what is already there is no edit ---- */
+
+/// Across both paragraphs of [`text_doc`] (`"hello world"` / `"second"`).
+fn both_paragraphs() -> BridgeLogicalRange {
+    BridgeLogicalRange {
+        start: bpos_top(0, 0),
+        end: bpos_top(1, 6),
+    }
+}
+
+fn single_border() -> BridgeCellBorders {
+    let stroke = || {
+        Some(bridge::BridgeBorderStroke {
+            style: bridge::BridgeBorderStyle::Single,
+            size_eighth_pt: 4,
+            color: None,
+        })
+    };
+    BridgeCellBorders {
+        top: stroke(),
+        left: None,
+        bottom: stroke(),
+        right: None,
+    }
+}
+
+/// One command per formatting family the toolbar / dialogs send: every
+/// paragraph-level range command and character formatting. Each one
+/// CHANGES [`text_doc`] the first time and finds everything already set
+/// the second time.
+fn formatting_families(r: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
+    vec![
+        (
+            "paragraph: align",
+            Command::SetParagraphAlign {
+                range: r.clone(),
+                align: BridgeAlignment::Center,
+            },
+        ),
+        (
+            "paragraph: direction",
+            Command::SetParagraphDirection {
+                range: r.clone(),
+                direction: Direction::Rtl,
+            },
+        ),
+        (
+            "paragraph: indent",
+            Command::SetParagraphIndent {
+                range: r.clone(),
+                start_pt: 18.0,
+                end_pt: 0.0,
+                first_line_pt: -9.0,
+            },
+        ),
+        (
+            "paragraph: tab stops",
+            Command::SetTabStops {
+                range: r.clone(),
+                stops: vec![bridge::BridgeTabStop {
+                    position_pt: 72.0,
+                    kind: bridge::BridgeTabKind::Center,
+                    leader: None,
+                }],
+            },
+        ),
+        (
+            "paragraph: line spacing",
+            Command::SetLineSpacing {
+                range: r.clone(),
+                multiplier: 2.0,
+            },
+        ),
+        (
+            "paragraph: shading",
+            Command::SetParagraphShading {
+                range: r.clone(),
+                color: Some(red()),
+            },
+        ),
+        (
+            "paragraph: borders",
+            Command::SetParagraphBorders {
+                range: r.clone(),
+                borders: single_border(),
+            },
+        ),
+        (
+            "style: apply",
+            Command::ApplyStyle {
+                range: Some(r.clone()),
+                style_id: Some("Heading1".into()),
+            },
+        ),
+        (
+            "characters: bold",
+            Command::ApplyFormatting {
+                range: Some(r.clone()),
+                attrs: TextAttrsPatch {
+                    bold: Some(true),
+                    ..no_attrs()
+                },
+            },
+        ),
+        (
+            "characters: size + colour",
+            Command::ApplyFormatting {
+                range: Some(r),
+                attrs: TextAttrsPatch {
+                    font_size: Some(14.0),
+                    color: Some(red()),
+                    ..no_attrs()
+                },
+            },
+        ),
+    ]
+}
+
+/// The state a no-op must leave alone.
+#[derive(Debug, PartialEq)]
+struct History {
+    seq: u64,
+    depth: u32,
+    can_redo: bool,
+    revision: u64,
+}
+
+fn history(e: &Engine) -> History {
+    History {
+        seq: e.mutation_seq,
+        depth: e.undo.depth(),
+        can_redo: e.undo.can_redo(),
+        revision: e.undo.revision(),
+    }
+}
+
+/// Apply `cmd` (it must change the document), then give the history a redo
+/// branch, then apply `cmd` AGAIN: the second one must answer the selection
+/// without an undo step — same `mutation_seq` (so the shell does not mark
+/// the document unsaved), same depth, the redo branch kept. `Some(why)`
+/// when it did not (collected, so a failure names every family at once).
+fn repeat_violation(e: &mut Engine, label: &str, cmd: Command) -> Option<String> {
+    let before = e.mutation_seq;
+    let evt = apply(e, cmd.clone());
+    assert!(!matches!(evt, Event::Error { .. }), "{label}: {evt:?}");
+    assert!(e.mutation_seq > before, "{label}: the first one is an edit");
+    /* A redo branch to keep: an edit, undone. */
+    apply(e, insert("z"));
+    apply(e, Command::Undo);
+    assert!(e.undo.can_redo(), "{label}: setup leaves a redo step");
+    let kept = history(e);
+    let evt = apply(e, cmd);
+    let Event::SelectionChanged {
+        document_revision, ..
+    } = evt
+    else {
+        return Some(format!("{label}: answered {evt:?}"));
+    };
+    let now = history(e);
+    if now != kept || document_revision != kept.seq {
+        return Some(format!(
+            "{label}: the repeat pushed a step: {kept:?} -> {now:?} (reply revision {document_revision})"
+        ));
+    }
+    None
+}
+
+fn assert_no_violations(violations: Vec<String>) {
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn a_formatting_command_that_sets_what_is_there_is_not_an_edit() {
+    let mut violations = Vec::new();
+    for (scope, r) in [
+        ("one paragraph", range(0, 0, 5)),
+        ("two paragraphs", both_paragraphs()),
+    ] {
+        for (label, cmd) in formatting_families(r) {
+            let mut e = engine_with(text_doc());
+            violations.extend(repeat_violation(&mut e, &format!("{scope} / {label}"), cmd));
+        }
+    }
+    assert_no_violations(violations);
+}
+
+/// Inside a header the same commands go through the story path
+/// (`story_mutate_changed`, `story_apply_formatting`).
+#[test]
+fn a_formatting_no_op_in_a_header_is_not_an_edit() {
+    let mut violations = Vec::new();
+    for (label, cmd) in formatting_families(range(0, 0, 4)) {
+        let mut e = engine_with(text_doc());
+        apply(
+            &mut e,
+            Command::EnterHeaderFooter {
+                page: 0,
+                area: HeaderFooterArea::Header,
+            },
+        );
+        apply(&mut e, insert("head"));
+        assert!(e.story_active(), "{label}: editing the header");
+        violations.extend(repeat_violation(&mut e, label, cmd));
+    }
+    assert_no_violations(violations);
+}
+
+/// Review mode: a format change that changes nothing records nothing and
+/// pushes nothing; the first (real) change keeps its one record.
+#[test]
+fn a_tracked_formatting_no_op_records_nothing() {
+    let mut e = engine_with(text_doc());
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    let bold = Command::ApplyFormatting {
+        range: Some(range(0, 0, 5)),
+        attrs: TextAttrsPatch {
+            bold: Some(true),
+            ..no_attrs()
+        },
+    };
+    let records = |e: &Engine| {
+        e.undo
+            .current()
+            .paragraph_at_path(&EngineBlockPath::top(0))
+            .unwrap()
+            .revisions
+            .len()
+    };
+    assert_no_violations(
+        repeat_violation(&mut e, "tracked bold", bold.clone())
+            .into_iter()
+            .collect(),
+    );
+    assert_eq!(records(&e), 1, "the real change recorded once");
+    apply(&mut e, bold);
+    assert_eq!(records(&e), 1, "the repeat recorded nothing");
+}
+
+/// A range that is PARTLY set changes only what is not: the paragraph that
+/// already had the alignment is not dirtied (it keeps its source bytes),
+/// and a repeat over a paragraph read from `.docx` with that alignment
+/// leaves the saved file byte-identical.
+#[test]
+fn a_formatting_no_op_keeps_the_source_bytes() {
+    /* A package whose first paragraph is centred, read back so both
+    paragraphs are clean source paragraphs. */
+    let source = text_doc().set_alignment(
+        engine::LogicalPos {
+            path: EngineBlockPath::top(0),
+            offset: 0,
+        },
+        engine::LogicalPos {
+            path: EngineBlockPath::top(0),
+            offset: 0,
+        },
+        engine::Alignment::Center,
+    );
+    let bytes = format_docx::build_minimal_docx(&source).expect("build the package");
+    let mut e = engine_with(text_doc());
+    let evt = apply(&mut e, Command::LoadDocx { bytes });
+    assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    let save = |e: &mut Engine| -> Vec<u8> {
+        match apply(e, Command::SaveDocx) {
+            Event::DocumentSaved { bytes, .. } => bytes,
+            other => panic!("save answered {other:?}"),
+        }
+    };
+    let dirty = |e: &Engine, i: u32| {
+        e.undo
+            .current()
+            .paragraph_at_path(&EngineBlockPath::top(i))
+            .expect("a paragraph")
+            .dirty
+    };
+    assert!(!dirty(&e, 0) && !dirty(&e, 1), "read back clean");
+    let zero_edit = save(&mut e);
+
+    let kept = history(&e);
+    apply(
+        &mut e,
+        Command::SetParagraphAlign {
+            range: range(0, 0, 3),
+            align: BridgeAlignment::Center,
+        },
+    );
+    assert_eq!(history(&e), kept, "centring a centred paragraph");
+    assert!(!dirty(&e, 0), "and it keeps its source bytes");
+    assert_eq!(save(&mut e), zero_edit, "the saved file is unchanged");
+
+    /* Both paragraphs: only the second one changes. */
+    apply(
+        &mut e,
+        Command::SetParagraphAlign {
+            range: both_paragraphs(),
+            align: BridgeAlignment::Center,
+        },
+    );
+    assert!(e.mutation_seq > kept.seq, "the second paragraph is centred");
+    assert!(!dirty(&e, 0), "the first, already centred, stays clean");
+    assert!(dirty(&e, 1), "the second is regenerated");
+}
