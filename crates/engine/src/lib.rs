@@ -112,13 +112,15 @@ pub mod fields;
 mod list_binding_tests;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+/// Issue #697 — the field audit notes (restamp depth, overlapping
+/// results, field-code kinds, the instruction tokenizer, `_Toc` names).
+#[cfg(test)]
+mod field_audit_tests;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
-#[cfg(test)]
-mod field_audit_tests;
 #[cfg(test)]
 mod minted_paragraph_tests;
 #[cfg(test)]
