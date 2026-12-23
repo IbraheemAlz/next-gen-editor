@@ -44,6 +44,11 @@ import { devHooksEnabled } from '../dev-hooks';
 type WorkerReply = {
     ok: boolean;
     evt?: Event;
+    /** Issue #742 - COMMAND reply: whether the engine's document revision
+     *  (`Engine::document_mutation_seq`) moved across the command, measured
+     *  by the worker around the dispatch. The unsaved-changes fold's input
+     *  (`nextCleanState`); absent from a worker that does not report it. */
+    documentChanged?: boolean;
     error?: string;
     trap?: boolean;
     /** Worker-context cross-origin isolation, reported in the INIT reply. */
@@ -1455,7 +1460,10 @@ export class EngineClient {
             if (write) this.pendingWrites -= 1;
         }
         if (!r.ok) throw new Error(r.error);
-        this.clean = nextCleanState(this.clean, cmd, r.evt!);
+        /* Issue #742 - the worker's own answer to "did the engine's
+           document revision move?", folded by the same rule as the log's
+           marker. */
+        this.clean = nextCleanState(this.clean, cmd, r.evt!, r.documentChanged);
         return r.evt!;
     }
 

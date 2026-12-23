@@ -1469,6 +1469,15 @@ pub struct Engine {
     /// whether to broadcast an accessibility delta + synthetic `Painted`,
     /// replacing a hand-kept per-command allowlist; `Event::Painted`
     /// carries it too.
+    ///
+    /// Issue #742 — it is also THE answer to "did this command change what
+    /// a save would write?": the worker reports whether it moved across a
+    /// client command (`documentChanged` on the reply), and the shell's
+    /// unsaved-changes fold (`ts/src/engine/clean-state.ts`) reads only
+    /// that, never the command's class. Anything a save writes must
+    /// therefore move it: history steps do through the undo revision, and
+    /// the one saved switch that sits outside history (Track Changes,
+    /// [`Engine::do_toggle_track_changes`]) bumps it itself.
     mutation_seq: u64,
     /// Issue #239 — a `SetZoom` sent before the first `RenderPage` has no
     /// `layout_cfg` to fold into and no selection either (`render_page`
@@ -20542,7 +20551,15 @@ impl Engine {
     /// `ToggleTrackChanges` issued from any path (UI, macro, undo)
     /// stays in sync.
     fn do_toggle_track_changes(&mut self, enabled: bool) -> Event {
-        self.tracking_changes = enabled;
+        /* Issue #742 — the review switch is saved with the file
+        (`<w:trackRevisions/>`, #354) yet lives outside the undo stack, so
+        no history step moves `mutation_seq` for it: a REAL flip moves it
+        here (the shell's unsaved-changes fold reads that counter), and
+        selecting the mode it is already in changes nothing. */
+        if self.tracking_changes != enabled {
+            self.tracking_changes = enabled;
+            self.mutation_seq += 1;
+        }
         self.announce(
             AnnouncementPriority::Polite,
             if enabled {
