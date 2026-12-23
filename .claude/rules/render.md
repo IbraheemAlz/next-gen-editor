@@ -155,9 +155,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 - **ONE walk order for "which face?" (issue #490).** `FontStack::walk_order`
   (the script's explicit priority, then the id-sorted covering faces, then
   the fallback chain) is the only place that order lives: `resolve_detailed`
-  takes the first face of it that matches the weight / slant,
-  `resolve_covering(ch)` (the list-marker / `<w:sym>` glyph fallback) the
-  first one whose cmap has the glyph, walked for `script_of(ch)` — a bullet
+  takes the FAMILY of its first face whose family has a regular face (issue
+  #707, below), `resolve_covering(ch)` (the list-marker / `<w:sym>` glyph
+  fallback) the first one whose cmap has the glyph, walked for `script_of(ch)` — a bullet
   or a digit is `Script::Common`, so the **`common`** default
   (`defaults_by_script.common`, declared explicitly since #490, also in
   `harness_fonts::DEFAULTS_BY_SCRIPT` and in `corpus-native`'s
@@ -166,6 +166,24 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   face of the id-sorted tail (primary face first); a glyph only one face
   has comes from that face whatever the order. Never reintroduce a second
   hand-rolled walk over `fallback_chain` / `by_script`.
+- **A bold / italic run resolves its FAMILY first (issue #707).** Word's
+  order, for every branch of `FontStack::resolve_detailed`: the family (the
+  run's own when it resolves — an exact id names its face's family, a name
+  or a substitution row picks among the faces answering to it — else the
+  script's default family from `walk_order`), then the face of THAT family
+  closest to the weight / slant (`closest_style`: no style the run does not
+  ask for, the weight before the slant, the nearest `usWeightClass`), then
+  faux synthesis of what it lacks. A family is the faces sharing a
+  `name`-table family (`FontStack::families`), so a host's
+  `LiberationSans-Bold.ttf` serves bold Liberation text under any id. Never
+  take a face of another family for being bold or italic (that changed the
+  text's family and shaped `.notdef` for a script it lacked); an exact id
+  never loses a style its own face has. Issue #709 — an exact id or a
+  name matches only a face covering the piece's script (its probe), like
+  a substitution row: Arabic text in a run named "Liberation Sans" takes
+  the Arabic default family. The line-fit probe (`layout::measure_text`)
+  shares `shape_stretch` with `build_line` (#701), so it resolves with the
+  span's weight / slant too — a real bold face has its own advances.
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's
