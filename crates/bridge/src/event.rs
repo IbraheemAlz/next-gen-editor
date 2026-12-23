@@ -162,9 +162,14 @@ pub enum Event {
     },
     /// Reply to `Command::Recover` (issue #85).
     Recovered {
-        /// Replay-log commands replayed on top of the base snapshot: every
-        /// one handed to the engine, including those a guard refused
-        /// (`refused_commands` counts those, a subset of this number).
+        /// Replay-log commands that took effect on top of the base
+        /// snapshot. Issue #712 — a command that answered an error and
+        /// changed nothing is NOT counted (it used to be: every command
+        /// handed to the engine was); a reply-stage error after a
+        /// committed change (the replay has no layout to describe the new
+        /// caret with) still counts. Every tail command is counted in
+        /// exactly one of `applied_commands`, `refused_commands`,
+        /// `layout_dependent_commands` and `skipped_commands`.
         applied_commands: u32,
         /// `true` when a base snapshot was decoded and restored; `false`
         /// when none was supplied or it was unreadable (the engine then
@@ -220,11 +225,30 @@ pub enum Event {
         /// Issue #503 - replayed log-tail commands the argument guards
         /// refused (`OutOfRange` / `InvalidArgument`: a size or point
         /// outside Word's limits, a non-finite number, forbidden text):
-        /// skipped, never applied. A subset of `applied_commands` (which
-        /// has always counted every replayed command, refused or not).
-        /// `0` on an ordinary recovery.
+        /// skipped, never applied. Issue #712 — no longer also counted in
+        /// `applied_commands`. `0` on an ordinary recovery.
         #[serde(default)]
         refused_commands: u32,
+        /// Issue #708 — replayed commands that may change the document or
+        /// the selection and whose effect needed the page LAYOUT the
+        /// replay does not have (no layout config, no fonts): a pointer /
+        /// geometry selection move logged raw by an older journal, a field
+        /// update or table of contents that reads page numbers. Their
+        /// replayed result may differ from the live session's (the caret
+        /// where they left it, page numbers), so the shell reports a
+        /// degraded recovery. `0` on an ordinary recovery: the journal
+        /// records layout-dependent selection moves resolved.
+        #[serde(default)]
+        layout_dependent_commands: u32,
+        /// Issue #712 — replayed commands that answered an error and
+        /// changed nothing, other than the guard refusals
+        /// (`refused_commands`) and the layout-dependent ones: the live
+        /// session got the same refusal (the engine is deterministic and
+        /// the journal logs every command whatever it answered), or a
+        /// view-only command the replay has no layout for. Nothing is
+        /// lost; the Dev HUD shows the count.
+        #[serde(default)]
+        skipped_commands: u32,
     },
     /// Reply to `Command::Snapshot` (issue #85): the versioned snapshot
     /// envelope (`engine::snapshot`, magic + format version + payload).
@@ -1261,6 +1285,7 @@ pub struct BridgeIndent {
 /// Issue #70 — which band SLOT a story edits, mirroring the page role
 /// that was double-clicked (`engine::HeaderFooterRole` wire twin).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeHfRole {
     #[default]
     Default,

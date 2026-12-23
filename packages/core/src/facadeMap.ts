@@ -158,6 +158,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     MODIFY_STYLE: 'modifyStyle',
     SET_FONT_PRIORITY: 'internal', // FontRegistry.applyScriptDefaults (issue #472)
     SELECT_UNITS_IN_PAGE: 'internal', // pointer pipeline (double / triple press + drag, #598)
+    RESTORE_SELECTION: 'internal', // event-log journal form of a resolved selection move (#708)
     TAB_KEY: 'internal', // HiddenInput Tab / Shift+Tab, resolved by the engine (#664)
     GET_STYLE_GALLERY: 'getStyleGallery',
 };

@@ -295,6 +295,14 @@ export interface RecoveryReport {
     /** Issue #503 - replayed log-tail commands the engine's argument guards
      *  refused (skipped, not applied). Absent / `0` = none. */
     refusedCommands?: number;
+    /** Issue #708 - replayed commands whose effect needed the page layout
+     *  the replay does not have: their result may differ from the live
+     *  session's. Absent / `0` = none. */
+    layoutDependentCommands?: number;
+    /** Issue #712 - replayed commands that answered an error and changed
+     *  nothing (the live session was refused too). Nothing is lost.
+     *  Absent / `0` = none. */
+    skippedCommands?: number;
     /** Issue #270 — why the recovery ran: a worker `trap`, or an in-place
      *  `renderer-retry` (a planned respawn, no crash). Absent = `trap`.
      *  Issue #646 — `session-kept`: the boot reopened the previous page's
