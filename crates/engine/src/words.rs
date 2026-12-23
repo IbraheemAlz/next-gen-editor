@@ -143,6 +143,41 @@ pub fn word_stop_backward(text: &str, off: usize) -> usize {
         .map_or(0, |w| w.0)
 }
 
+/// Issues #598 / #605 — the end of the part of `[start, end)` that text
+/// typed or pasted over it replaces. A selection that ends in separators
+/// after a word, right before the next word — what a double-click selects —
+/// keeps those separators, so typing (an IME commit, any paste: single- or
+/// multi-line plain text, HTML) over a double-clicked word does not glue
+/// the new text to the next word (`one two three`: a double-click on `two`
+/// selects `two `; typing `X` gives `one X three`, never `one Xthree` —
+/// Google Docs keeps the space too, the owner's call over Word for the web,
+/// 2026-12-23). `typed` is the inserted text, or for a multi-paragraph
+/// insert its LAST paragraph's text (what touches the next word). `end`
+/// itself when the selection is only separators, reaches the end of the
+/// text or is followed by more separators, or when `typed` is empty or
+/// ends in a separator of its own.
+pub fn typing_replace_end(text: &str, start: usize, end: usize, typed: &str) -> usize {
+    if start >= end
+        || end >= text.len()
+        || typed.chars().next_back().is_none_or(char::is_whitespace)
+    {
+        return end;
+    }
+    let units = word_units(text);
+    let ends_in_separators = units
+        .iter()
+        .find(|u| u.start < end && end <= u.end)
+        .filter(|u| u.class == WordClass::Separator && u.end == end);
+    let followed_by_a_word = units
+        .iter()
+        .find(|u| u.start == end)
+        .is_some_and(|u| u.class != WordClass::Separator);
+    match ends_in_separators {
+        Some(sep) if followed_by_a_word && sep.start > start => sep.start,
+        _ => end,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +292,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn typing_over_a_double_clicked_word_keeps_its_trailing_spaces() {
+        let text = "word, next";
+        /* `, ` before `next`: the comma is replaced, the space stays. */
+        assert_eq!(typing_replace_end(text, 4, 6, "X"), 5);
+        let text = "one two three";
+        assert_eq!(typing_replace_end(text, 4, 8, "X"), 7, "`two ` keeps ` `");
+        assert_eq!(typing_replace_end(text, 0, 8, "X"), 7, "a drag too");
+        assert_eq!(typing_replace_end(text, 4, 7, "X"), 7, "no space selected");
+        assert_eq!(typing_replace_end(text, 3, 4, "X"), 4, "only a space");
+        assert_eq!(typing_replace_end(text, 4, 8, "X "), 8, "typed space");
+        assert_eq!(typing_replace_end(text, 4, 8, ""), 8, "nothing typed");
+        assert_eq!(typing_replace_end(text, 8, 13, "X"), 13, "to the end");
+        assert_eq!(
+            typing_replace_end("one two  three", 4, 8, "X"),
+            8,
+            "more separators follow"
+        );
+        assert_eq!(typing_replace_end(text, 4, 4, "X"), 4, "a caret");
     }
 }

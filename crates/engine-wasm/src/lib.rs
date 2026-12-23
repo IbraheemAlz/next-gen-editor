@@ -4011,11 +4011,15 @@ fn composition_preview<'a>(
 ) -> CompositionPreview<'a> {
     use std::borrow::Cow;
     let style = para.style_at(off);
-    /* Issue #723 — the commit replaces exactly the selection (a
-    double-clicked word's trailing space included, Word for the web), so
-    the preview takes out the whole of it too. */
-    let end =
-        replaced_end.filter(|&e| e > off && para.text.get(off as usize..e as usize).is_some());
+    /* Issue #598 — the commit keeps the separators a double-click selects
+    after a word (`typing_replace_end`); the preview takes out what the
+    commit replaces, not the whole selection. */
+    let end = replaced_end
+        .filter(|&e| e > off && para.text.get(off as usize..e as usize).is_some())
+        .map(|e| {
+            engine::words::typing_replace_end(&para.text, off as usize, e as usize, &c.text) as u32
+        })
+        .filter(|&e| e > off);
     let tracked = c.replaces.is_some_and(|r| r.tracked);
     let base: Cow<'a, engine::Paragraph> = match end {
         Some(e) if tracked => {
@@ -9212,6 +9216,55 @@ fn ordered(a: BridgeLogicalPos, b: BridgeLogicalPos) -> (BridgeLogicalPos, Bridg
         Ordering::Equal => a.offset > b.offset,
     };
     if swap { (b, a) } else { (a, b) }
+}
+
+/// Issues #598 / #605 — where text typed or pasted over the selection
+/// `[start, end)` stops replacing: a selection that ends in the separators
+/// after a word, right before the next word (a double-clicked word), keeps
+/// them, so the inserted text does not glue onto the next word
+/// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
+/// the LAST paragraph of a multi-paragraph paste. Only inside one
+/// paragraph; any other range is replaced whole. Every replace of the
+/// selection goes through it: typing, an IME commit (and its preview), a
+/// single- or multi-line plain paste and an HTML paste, body and stories.
+fn typing_replace_end(
+    doc: &DocumentTree,
+    start: &BridgeLogicalPos,
+    end: BridgeLogicalPos,
+    typed: &str,
+) -> BridgeLogicalPos {
+    if start.path != end.path {
+        return end;
+    }
+    let Some(para) = doc.paragraph_at_path(&bridge_to_engine_path(end.path.clone())) else {
+        return end;
+    };
+    let kept = engine::words::typing_replace_end(
+        &para.text,
+        start.offset as usize,
+        end.offset as usize,
+        typed,
+    );
+    BridgeLogicalPos {
+        path: end.path,
+        offset: kept as u32,
+    }
+}
+
+/// Issue #605 — the text an HTML paste ends with: its last paragraph's
+/// (in document order, through tables), what the separators kept by
+/// [`typing_replace_end`] would otherwise touch. Empty when the fragment
+/// ends in no paragraph.
+fn pasted_blocks_tail(blocks: &[engine::Block]) -> &str {
+    match blocks.last() {
+        Some(engine::Block::Paragraph(p)) => &p.text,
+        Some(engine::Block::Table(t)) => t
+            .rows
+            .last()
+            .and_then(|row| row.cells.last())
+            .map_or("", |cell| pasted_blocks_tail(&cell.blocks)),
+        None => "",
+    }
 }
 
 /// Issue #77 — owned key for a `FieldStory` (body / header rid / footer
@@ -17253,6 +17306,7 @@ impl Engine {
         let Some(temp) = self.story_doc() else {
             return self.story_vanished();
         };
+        let end = typing_replace_end(&temp, &start, end, &text);
         let replaced = replaced_text_style(&temp, &start, &end);
         /* Issue #561 — inserted where the range's start landed. */
         let (base, start) = if start == end {
@@ -17445,6 +17499,9 @@ impl Engine {
             return self.story_vanished();
         };
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — a double-clicked word's trailing separators stay
+        before the next word, as for typing. */
+        let end = typing_replace_end(&temp, &start, end, &text);
         /* Issue #561 — pasted where the range's start landed. */
         let (base, start) = if start == end {
             (temp, start)
@@ -18875,6 +18932,7 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        let end = typing_replace_end(self.undo.current(), &start, end, &text);
         let tracking = self.tracking_changes;
         let author = self.review_author.clone();
         let date = self.current_review_date();
@@ -19948,6 +20006,10 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — a double-clicked word's trailing separators stay
+        before the next word, as for typing (`a\nb` over `two ` in
+        `one two three` gives `one a` / `b three`). */
+        let end = typing_replace_end(self.undo.current(), &start, end, &normalized);
         let (base, start) = match self.paste_base("PastePlain", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
@@ -20010,6 +20072,14 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — as typing: the separators a double-click selects
+        after a word stay before the next one. */
+        let end = typing_replace_end(
+            self.undo.current(),
+            &start,
+            end,
+            pasted_blocks_tail(&blocks_in),
+        );
         let (base, start) = match self.paste_base("PasteHtml", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,

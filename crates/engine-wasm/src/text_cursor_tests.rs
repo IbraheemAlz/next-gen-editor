@@ -546,22 +546,21 @@ fn utf8_len(s: &str) -> u32 {
     s.len() as u32
 }
 
-/// Issues #571 / #723 — composing over a double-clicked word (the word and
+/// Issues #571 / #598 — composing over a double-clicked word (the word and
 /// the separator after it) previews what the commit produces: the commit
-/// replaces exactly the selection, its trailing space included (Word for
-/// the web: `gamma ` + `G` → `Gdelta`), and the preview takes out the
-/// whole of it too.
+/// keeps that separator before the next word (`typing_replace_end`), so the
+/// preview does not glue the composed text to it.
 #[test]
-fn a_composition_over_a_double_clicked_word_replaces_its_trailing_space_too() {
+fn a_composition_over_a_double_clicked_word_keeps_its_trailing_space() {
     let mut e = engine_for("one two three");
     select(&mut e, 4, 8);
     apply(&mut e, Command::BeginComposition { at: None });
     compose(&mut e, "X");
-    assert_eq!(preview_len(&e), utf8_len("one Xthree"));
+    assert_eq!(preview_len(&e), utf8_len("one X three"));
     apply(&mut e, Command::EndComposition { commit: true });
     assert_eq!(
         e.undo.current().nth_paragraph(0).unwrap().text,
-        "one Xthree"
+        "one X three"
     );
 }
 
