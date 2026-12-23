@@ -27,7 +27,14 @@ import {
     selectsPicture,
     storyMatches,
 } from '../input/image-keys';
-import { ClipboardWriteError, copy, cut, paste, writeSync } from '../input/clipboard';
+import {
+    ClipboardWriteError,
+    CutNotDeletedError,
+    copy,
+    cut,
+    paste,
+    writeSync,
+} from '../input/clipboard';
 import { createClipboardPrefetch } from '../input/clipboard-cache';
 import { devHooksEnabled, installDevHook } from '../dev-hooks';
 
@@ -483,13 +490,19 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const reportCutFailure = (err: unknown): void => {
             /* ClipboardWriteError ⇒ the write was blocked and the delete
                was skipped (write-before-delete), so "nothing was deleted"
-               is a guarantee. Any other rejection may have come from the
-               DELETE dispatch AFTER a successful write — stay vague. */
+               is a guarantee. Issue #650 — CutNotDeletedError ⇒ the copy
+               landed but the selection changed before the delete and the
+               copied content could no longer be addressed: it stays put.
+               Any other rejection may have come from the DELETE dispatch
+               AFTER a successful write — stay vague. */
             props.store.setUiError(
                 err instanceof ClipboardWriteError
                     ? 'Cut failed — the browser blocked clipboard access. ' +
                           'Nothing was deleted; click the document and try again.'
-                    : 'Cut failed — an editor error occurred.',
+                    : err instanceof CutNotDeletedError
+                      ? 'Cut only copied — the selection changed before the cut text ' +
+                        'could be removed. It is on the clipboard and still in the document.'
+                      : 'Cut failed — an editor error occurred.',
             );
         };
         /* Issue #506 — a picture object-selected: cut it only once the

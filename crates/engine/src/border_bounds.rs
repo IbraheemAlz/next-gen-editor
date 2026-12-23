@@ -153,6 +153,10 @@ fn scan_blocks<'a>(roots: impl IntoIterator<Item = &'a Block>) -> Option<String>
                 if let Some(why) = scan_props(&p.direct_overrides) {
                     return Some(format!("direct override: {why}"));
                 }
+                /* Issue #382 — rejecting a property change makes these live. */
+                if let Some(why) = p.props_change().and_then(|c| scan_props(&c.props)) {
+                    return Some(format!("tracked property change: {why}"));
+                }
                 if let Some(why) = p.section_end.as_deref().and_then(scan_section) {
                     return Some(format!("section break: {why}"));
                 }

@@ -93,7 +93,22 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
         n += clamp_i32(twips, -max, max);
     }
     n += border_bounds::repair_cell_borders(&mut p.borders);
-    n + repair_tab_stops(&mut p.tab_stops)
+    n += repair_tab_stops(&mut p.tab_stops);
+    /* Issue #382 — a rejected property change makes its recorded
+    properties live (one level: a recorded `<w:pPr>` holds no change). */
+    if let Some(c) = p.change.as_deref_mut() {
+        n += repair_recorded_props(&mut c.props);
+    }
+    n
+}
+
+/// [`repair_para_props`] of a [`crate::ParaPropsChange`]'s recorded
+/// properties, without descending into their (never read) change.
+fn repair_recorded_props(p: &mut ParaProperties) -> u32 {
+    let nested = p.change.take();
+    let n = repair_para_props(p);
+    p.change = nested;
+    n
 }
 
 fn repair_geometry(g: &mut PageGeometry) -> u32 {
@@ -123,14 +138,27 @@ fn repair_geometry(g: &mut PageGeometry) -> u32 {
 }
 
 fn repair_section(s: &mut SectionProps) -> u32 {
-    border_bounds::repair_page_borders(&mut s.page_borders)
+    let mut n = border_bounds::repair_page_borders(&mut s.page_borders)
         + repair_geometry(&mut s.geometry)
         + clamp_f32(
             &mut s.columns.gutter_pt,
             0.0,
             point_bounds::MAX_POINT_FIELD_PT,
             0.0,
-        )
+        );
+    /* Issue #460 — explicit `<w:col>` widths / spaces: the gutter's bound,
+    and at most `MAX_COLUMNS` of them (Word's limit; the reader keeps no
+    more). */
+    if s.columns.cols.len() > crate::MAX_COLUMNS {
+        s.columns.cols.truncate(crate::MAX_COLUMNS);
+        n += 1;
+    }
+    for c in &mut s.columns.cols {
+        for v in [&mut c.width_pt, &mut c.space_pt] {
+            n += clamp_f32(v, 0.0, point_bounds::MAX_POINT_FIELD_PT, 0.0);
+        }
+    }
+    n
 }
 
 fn repair_paragraph<'a>(para: &'a mut Paragraph, children: &mut Vec<&'a mut Block>) -> u32 {
@@ -141,7 +169,8 @@ fn repair_paragraph<'a>(para: &'a mut Paragraph, children: &mut Vec<&'a mut Bloc
     if let Some(mark) = para.mark_style.as_deref_mut() {
         n += repair_span_style_sizes(mark);
     }
-    for rev in &mut para.revisions {
+    /* Issue #372 — a mark formatting change's record too. */
+    for rev in para.revisions.iter_mut().chain(&mut para.mark_revisions) {
         if let Some(prev) = rev.prev_attrs.as_mut() {
             n += repair_span_style_sizes(prev);
         }
