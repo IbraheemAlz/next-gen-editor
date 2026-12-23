@@ -40,7 +40,7 @@
     background: transparent;
     color: var(--nge-color-text);
     font: inherit;
-    text-align: left;
+    text-align: start;
     cursor: pointer;
     transition: background var(--nge-transition-fast);
 }

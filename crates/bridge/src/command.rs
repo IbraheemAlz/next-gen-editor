@@ -1481,12 +1481,20 @@ pub struct ParagraphId {
     pub id: u32,
 }
 
-/// How an inserted image is sized relative to the content area.
+/// How an inserted image is sized relative to the text area it lands in
+/// (issue #720 - Word's rule: natural size, scaled DOWN to fit, never up).
+/// The natural size is the pixel size at 96 dpi, or at the density a PNG
+/// `pHYs` / JPEG JFIF header declares.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum ImageFit {
+    /// The natural size, whatever the room (still within Word's 22 in).
     Original,
+    /// The natural size, shrunk to the width of the text column at the
+    /// insertion point - the section's column, or the table cell's content
+    /// width - keeping the aspect ratio. The UI default.
     FitWidth,
+    /// As `FitWidth`, and also no taller than the page's text area.
     FitPage,
 }
 

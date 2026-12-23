@@ -21,15 +21,17 @@
 //! paginator itself only knows about overflow.
 
 use crate::boxes::{
-    FootnoteEntry, HeaderFooterBox, LayoutBlock, LineBox, NoteBand, PageBox, ParaFlow,
-    ParagraphBox, Point, Size, TableBox, TableRowBox,
+    ColumnRegion, FootnoteEntry, HeaderFooterBox, LayoutBlock, LineBox, NoteBand, PageBox,
+    PageDecor, ParaFlow, ParagraphBox, Point, Size, TableBox, TableRowBox,
 };
+use crate::column_flow::{ColumnReflow, refit_fragment};
 use crate::page::Margins;
 use crate::table_split::{
     SplitRule, recompute_vmerge_spans, restack_rows, restub_continuation, row_cut_points,
     row_units, split_row_in_cells,
 };
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
+use engine::{ColumnLayout, ColumnSpec};
 use engine::{NoteAnchor, NotePosition};
 use std::collections::{HashMap, VecDeque};
 
@@ -207,7 +209,11 @@ impl PageGeometry {
 /// [`Paginator::push_block`], optionally start a fresh page on a section
 /// break with [`Paginator::start_new_page`], and drain the final page with
 /// [`Paginator::finish`].
-pub struct Paginator {
+///
+/// `'r` is the lifetime of the optional [`ColumnReflow`] (issue #460) the
+/// paginator re-lays paragraph fragments through when they move between
+/// columns of different widths.
+pub struct Paginator<'r> {
     geometry: PageGeometry,
     /// Per-role header bands the paginator picks from for each page.
     headers: HeaderBands,
@@ -223,14 +229,28 @@ pub struct Paginator {
     /// the next page flushes. Drives the `First` slot selection when
     /// `title_pg` is on.
     section_first_page_pending: bool,
-    /// Audit gap A.H2 — `<w:cols w:num>` for the active section. `1` is
-    /// the single-column historical path; `> 1` enables snake-flow
-    /// where overflow advances [`Self::cur_column_index`] and only
-    /// flushes the page once every column is full.
-    column_count: u8,
-    /// `<w:cols w:space>` — gutter between adjacent columns, in layout
-    /// pt at the active scale. Zero when single-column.
-    column_gutter: f32,
+    /// Audit gap A.H2 / issue #460 — the active section's `<w:cols>`
+    /// descriptor (points), the layout units per point and the section's
+    /// direction: re-resolved into [`Self::columns`] whenever the
+    /// geometry changes.
+    column_spec: ColumnSpec,
+    column_scale: f32,
+    column_rtl: bool,
+    /// The active section's columns resolved against the current text
+    /// area — THE column geometry every flow step reads (one column is
+    /// the single-column historical path; more enable snake-flow where
+    /// overflow advances [`Self::cur_column_index`] and only flushes the
+    /// page once every column is full).
+    columns: ColumnLayout,
+    /// Issue #460 — where the in-progress page's column layouts start:
+    /// `(index in cur_blocks, layout)`, stamped onto the page's
+    /// [`PageDecor::columns`] at flush. Empty while the page has only
+    /// ever flowed in one column.
+    cur_regions: Vec<(usize, ColumnLayout)>,
+    /// Issue #460 — re-lays a paragraph fragment that lands in a column
+    /// of another width (uneven columns). `None`: fragments keep their
+    /// lines (tests, tools without a shaping pipeline).
+    reflow: Option<&'r dyn ColumnReflow>,
     /// Active column the cursor is currently flowing into (0-based).
     /// Reset to 0 on every page flush + section break.
     cur_column_index: u8,
@@ -317,7 +337,7 @@ pub struct Paginator {
     band_notes_placed: std::collections::HashSet<NoteAnchor>,
 }
 
-impl Paginator {
+impl<'r> Paginator<'r> {
     pub fn new(
         geometry: PageGeometry,
         headers: HeaderBands,
@@ -325,6 +345,7 @@ impl Paginator {
         title_pg: bool,
         even_and_odd_headers: bool,
     ) -> Self {
+        let content_width = geometry.width - geometry.margins.left - geometry.margins.right;
         let mut p = Self {
             geometry,
             headers,
@@ -333,8 +354,12 @@ impl Paginator {
             even_and_odd_headers,
             mirror_margins: false,
             section_first_page_pending: true,
-            column_count: 1,
-            column_gutter: 0.0,
+            column_spec: ColumnSpec::single(),
+            column_scale: 1.0,
+            column_rtl: false,
+            columns: ColumnLayout::single(content_width),
+            cur_regions: Vec::new(),
+            reflow: None,
             cur_column_index: 0,
             cur_blocks: Vec::new(),
             cur_section_start_idx: 0,
@@ -382,6 +407,13 @@ impl Paginator {
         self.geometry
             .margins
             .for_page(self.current_formatted_page_no(), self.mirror_margins)
+    }
+
+    /// Issue #460 — install the [`ColumnReflow`] that re-lays a paragraph
+    /// fragment moving into a column of another width.
+    pub fn with_reflow(mut self, reflow: &'r dyn ColumnReflow) -> Self {
+        self.reflow = Some(reflow);
+        self
     }
 
     /// Issue #87 — override the stage (c) page cap (tests, embedders
@@ -461,22 +493,64 @@ impl Paginator {
     /// by the engine-wasm flush path instead.
     pub fn set_section_cursor(&mut self, geometry: PageGeometry) {
         self.geometry = geometry;
+        /* Issue #460 — the columns are a function of the text area. */
+        self.columns = self.resolve_columns();
     }
 
-    /// Audit gap A.H2 — install the active section's `<w:cols>` descriptor.
-    /// Single-column sections leave the defaults (count = 1) untouched.
-    /// `count == 0` clamps to 1 (defensive against malformed input).
-    /// Always reset `cur_column_index` so a column-spec swap mid-flow
-    /// doesn't strand the cursor in a column that no longer exists.
-    pub fn set_columns(&mut self, count: u8, gutter_pt: f32) {
-        self.column_count = count.max(1);
-        self.column_gutter = gutter_pt.max(0.0);
+    /// Audit gap A.H2 — install `count` equal columns `gutter` apart (in
+    /// layout units), left to right. `count == 0` clamps to 1 (defensive
+    /// against malformed input). See [`Self::set_section_columns`].
+    pub fn set_columns(&mut self, count: u8, gutter: f32) {
+        self.set_section_columns(&ColumnSpec::equal(count, gutter), 1.0, false);
+    }
+
+    /// Issue #460 — install the active section's `<w:cols>` descriptor
+    /// (points, `scale` layout units per point; `rtl` = the section's
+    /// `<w:bidi/>`). Always resets `cur_column_index` so a column-spec
+    /// swap mid-flow doesn't strand the cursor in a column that no longer
+    /// exists, and opens a column region on the in-progress page.
+    pub fn set_section_columns(&mut self, spec: &ColumnSpec, scale: f32, rtl: bool) {
+        self.column_spec = spec.clone();
+        self.column_scale = scale;
+        self.column_rtl = rtl;
+        self.columns = self.resolve_columns();
         self.cur_column_index = 0;
         /* Issue #87 — the nominal column walk re-pushes identical
         content once per remaining column before a page flush; the
         non-fresh churn threshold must sit above that. */
         self.watchdog
-            .set_walk_threshold(u32::from(self.column_count) + 1);
+            .set_walk_threshold(self.columns.count() as u32 + 1);
+        self.open_column_region();
+    }
+
+    /// THE resolution of the installed descriptor against the current
+    /// text area ([`ColumnLayout::resolve`]).
+    fn resolve_columns(&self) -> ColumnLayout {
+        ColumnLayout::resolve(
+            &self.column_spec,
+            self.content_width(),
+            self.column_scale,
+            self.column_rtl,
+        )
+    }
+
+    /// Issue #460 — the active column layout starts at the next block of
+    /// the in-progress page. A page that only ever flowed in one column
+    /// records nothing.
+    fn open_column_region(&mut self) {
+        let at = self.cur_blocks.len();
+        if let Some((first, layout)) = self.cur_regions.last_mut()
+            && *first == at
+        {
+            *layout = self.columns.clone();
+        } else if self.columns.is_multi() || !self.cur_regions.is_empty() {
+            self.cur_regions.push((at, self.columns.clone()));
+        }
+    }
+
+    /// The active section's resolved columns.
+    pub fn column_layout(&self) -> &ColumnLayout {
+        &self.columns
     }
 
     /// L2.3 (#8) — column balance pass for the just-finished section.
@@ -510,13 +584,19 @@ impl Paginator {
         /* Single-column sections need no balancing — stamp the
         boundary so any subsequent push lands in the "new" section
         and short-circuit. */
-        if self.column_count <= 1 {
+        if !self.columns.is_multi() {
             self.cur_section_start_idx = end;
             return;
         }
-        let n = self.column_count as usize;
+        let n = self.columns.count();
         let start = self.cur_section_start_idx;
         if start >= end {
+            return;
+        }
+        /* Issue #460 — columns of different widths balance by AREA, each
+        block re-laid at the width of the column it lands in. */
+        if !self.columns.is_uniform() {
+            self.balance_uneven_columns(start);
             return;
         }
 
@@ -537,7 +617,7 @@ impl Paginator {
 
         /* Precompute per-column x offsets so the inner loop can take
         a mutable borrow on `cur_blocks` without aliasing `self`. */
-        let col_x: Vec<f32> = (0..n).map(|i| self.column_x_offset(i as u8)).collect();
+        let col_x: Vec<f32> = (0..n).map(|i| self.columns.column(i).x).collect();
 
         /* Greedy snake-fill. Place blocks in logical order; advance
         the column when the next block would push past `target_h`
@@ -572,6 +652,130 @@ impl Paginator {
         the NEW section. `set_section_cursor` + `set_columns` run
         after this call. */
         self.cur_section_start_idx = end;
+    }
+
+    /// Issue #460 — [`Self::balance_current_section_columns`] for columns
+    /// of different widths. The same greedy snake-fill over the section's
+    /// blocks on this page, with two changes that the widths force:
+    ///
+    /// * the target is the section's text AREA spread over the columns'
+    ///   total width (`Σ height × laid-out width / Σ column width`), not
+    ///   its height over the count — a narrow column holds less of it;
+    /// * every paragraph is re-laid ([`ColumnReflow`]) at the width of the
+    ///   column it lands in, and its height there decides whether it
+    ///   still fits under the target.
+    ///
+    /// Bounded by construction: one pass over the blocks, at most two
+    /// re-layouts each.
+    fn balance_uneven_columns(&mut self, start: usize) {
+        let n = self.columns.count();
+        let section_top_y = self.cur_blocks[start].origin().y;
+        let area: f32 = self.cur_blocks[start..]
+            .iter()
+            .map(|b| {
+                let laid = match b {
+                    LayoutBlock::Paragraph(p) => p.size.width,
+                    LayoutBlock::Table(_) => {
+                        let col = self
+                            .columns
+                            .index_of_origin(b.origin().x - b.placement_dx());
+                        self.columns.column(col).width
+                    }
+                };
+                b.size().height * laid
+            })
+            .sum();
+        let total_width: f32 = self.columns.bands().iter().map(|b| b.width).sum();
+        if area <= 0.0 || total_width <= 0.0 {
+            self.cur_section_start_idx = self.cur_blocks.len();
+            return;
+        }
+        let target_h = area / total_width;
+        let blocks: Vec<LayoutBlock> = self.cur_blocks.drain(start..).collect();
+        let mut col: usize = 0;
+        let mut y_in_col = 0.0_f32;
+        let mut col_tails = vec![0.0_f32; n];
+        for block in blocks {
+            let mut block = self.fit_block_to_column(block, col);
+            let mut h = block.size().height;
+            if y_in_col > 0.0 && y_in_col + h > target_h && col < n - 1 {
+                col += 1;
+                y_in_col = 0.0;
+                block = self.fit_block_to_column(block, col);
+                h = block.size().height;
+            }
+            let dx = block.placement_dx();
+            block.set_origin(Point {
+                x: self.columns.column(col).x + dx,
+                y: section_top_y + y_in_col,
+            });
+            y_in_col += h;
+            col_tails[col] = y_in_col;
+            self.cur_blocks.push(block);
+        }
+        let max_tail = col_tails.iter().copied().fold(0.0_f32, f32::max);
+        self.cur_y = section_top_y + max_tail;
+        self.cur_section_start_idx = self.cur_blocks.len();
+    }
+
+    /// Issue #460 — the flushed page's [`ColumnRegion`]s: every recorded
+    /// layout that kept at least one block, with the top of its first
+    /// line and the bottom of its deepest column. Empty when no region
+    /// is multi-column (the page is one column throughout).
+    fn column_regions(
+        regions: Vec<(usize, ColumnLayout)>,
+        blocks: &[LayoutBlock],
+    ) -> Vec<ColumnRegion> {
+        if !regions.iter().any(|(_, l)| l.is_multi()) {
+            return Vec::new();
+        }
+        let ends: Vec<usize> = regions
+            .iter()
+            .skip(1)
+            .map(|(first, _)| *first)
+            .chain(std::iter::once(blocks.len()))
+            .collect();
+        regions
+            .into_iter()
+            .zip(ends)
+            .filter_map(|((first_block, layout), end)| {
+                let span = blocks.get(first_block..end.min(blocks.len()))?;
+                let top = span
+                    .iter()
+                    .map(|b| b.origin().y)
+                    .fold(f32::INFINITY, f32::min);
+                let bottom = span
+                    .iter()
+                    .map(|b| b.origin().y + b.size().height)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                (!span.is_empty()).then_some(ColumnRegion {
+                    first_block,
+                    layout,
+                    top,
+                    bottom,
+                })
+            })
+            .collect()
+    }
+
+    /// Issue #460 — `block` as it must lie in logical column `col`: a
+    /// paragraph laid out for another width is re-laid at the column's
+    /// width through the [`ColumnReflow`] (when there is one and it can);
+    /// anything else is returned as it is. Equal-width columns never get
+    /// here with a mismatched paragraph, so their flow is untouched.
+    fn fit_block_to_column(&self, block: LayoutBlock, col: usize) -> LayoutBlock {
+        let width = self.columns.column(col).width;
+        match (block, self.reflow) {
+            (LayoutBlock::Paragraph(p), Some(reflow))
+                if p.size.width.to_bits() != width.to_bits() =>
+            {
+                match refit_fragment(&p, width, reflow) {
+                    Some(fitted) => LayoutBlock::Paragraph(fitted),
+                    None => LayoutBlock::Paragraph(p),
+                }
+            }
+            (block, _) => block,
+        }
     }
 
     /// Single-slot convenience constructor — wraps the legacy
@@ -776,26 +980,20 @@ impl Paginator {
         self.geometry.width - self.geometry.margins.left - self.geometry.margins.right
     }
 
-    /// Audit gap A.H2 — width (in layout pt) of one column for the active
-    /// section's `<w:cols>` descriptor. Single-column ⇒ same as
-    /// [`Self::content_width`]; multi-column subtracts `(N - 1) *
-    /// gutter` from the content width and equal-shares the remainder.
+    /// Audit gap A.H2 / issue #460 — width (in layout pt) of the column
+    /// the cursor is flowing into: what the next block must be laid out
+    /// at. Single-column ⇒ same as [`Self::content_width`].
     pub fn column_width(&self) -> f32 {
-        let cw = self.content_width();
-        let n = self.column_count.max(1) as f32;
-        if n <= 1.0 {
-            return cw;
-        }
-        let gutters = (n - 1.0) * self.column_gutter;
-        ((cw - gutters) / n).max(0.0)
+        self.columns
+            .column(usize::from(self.cur_column_index))
+            .width
     }
 
-    /// Distance (in layout pt) from the section's content-area leading
-    /// edge to the leading edge of column `idx`. `idx` clamps to the
-    /// last column when out of range.
+    /// Distance (in layout pt) from the text area's left edge to the left
+    /// edge of logical column `idx` ([`ColumnLayout::column`]). `idx`
+    /// clamps to the last column when out of range.
     pub fn column_x_offset(&self, idx: u8) -> f32 {
-        let cw = self.column_width();
-        (idx.min(self.column_count.saturating_sub(1)) as f32) * (cw + self.column_gutter)
+        self.columns.column(usize::from(idx)).x
     }
 
     /// The x origin (in content-area-relative pt) for blocks the
@@ -811,7 +1009,7 @@ impl Paginator {
     /// cursor back to 0 for the next page). The boolean return makes
     /// the split paths' "did we cross a page boundary?" check explicit.
     fn advance_column_or_flush_page(&mut self) -> bool {
-        if (self.cur_column_index as u16 + 1) < self.column_count as u16 {
+        if usize::from(self.cur_column_index) + 1 < self.columns.count() {
             self.cur_column_index += 1;
             /* Same page → same role → same header intrusion: every
             column starts below the band (issue #71). */
@@ -846,8 +1044,10 @@ impl Paginator {
         the caller installs it via `set_columns` after this call. Clear
         the cursor so the first block of the new section lands in
         column 0 of column-0 X offset. */
-        self.column_count = 1;
-        self.column_gutter = 0.0;
+        self.column_spec = ColumnSpec::single();
+        self.column_rtl = false;
+        self.columns = self.resolve_columns();
+        self.cur_regions.clear();
         self.cur_column_index = 0;
         self.watchdog
             .set_walk_threshold(Watchdog::DEFAULT_WALK_THRESHOLD);
@@ -918,6 +1118,10 @@ impl Paginator {
     /// construction (tails shrink, the oversize guard clips) and still
     /// honours the stage the follower's churn has reached.
     fn push_block_inner(&mut self, block: LayoutBlock, before: f32, after: f32, observe: bool) {
+        /* Issue #460 — a paragraph (or the tail of one) entering a column
+        of another width wraps to THAT column: the tail of a paragraph
+        that ran out of a narrow column re-flows across the wide one. */
+        let block = self.fit_block_to_column(block, usize::from(self.cur_column_index));
         /* Issue #278 — the page's header / footer notes open its band
         before any body line is fitted against it. */
         self.seed_band_notes();
@@ -1489,7 +1693,7 @@ impl Paginator {
         if notes.is_empty() {
             return;
         }
-        if self.column_count > 1 {
+        if self.columns.is_multi() {
             let deepest = self.cur_blocks[self.cur_section_start_idx.min(self.cur_blocks.len())..]
                 .iter()
                 .map(|b| b.origin().y + b.size().height)
@@ -2422,9 +2626,15 @@ impl Paginator {
         after `pages.push` (design review B3). */
         /* Audit gap A.H2 — every page starts in column 0 of its
         section's column descriptor. The descriptor itself
-        (`column_count` / `column_gutter`) stays — it is a section
-        property, not a per-page one. */
+        (`columns`) stays — it is a section property, not a per-page
+        one. */
         self.cur_column_index = 0;
+        /* Issue #460 — the page's column regions; the next page opens in
+        the active section's layout. */
+        let column_regions = Self::column_regions(std::mem::take(&mut self.cur_regions), &blocks);
+        if self.columns.is_multi() {
+            self.cur_regions.push((0, self.columns.clone()));
+        }
         /* L2.3 (#8) — `cur_blocks` was just emptied; the next push
         starts the section's first-on-this-page block at index 0. */
         self.cur_section_start_idx = 0;
@@ -2575,18 +2785,17 @@ impl Paginator {
             hf_role: role,
             page_number,
             floats: Vec::new(),
-            decor: Default::default(),
+            decor: PageDecor {
+                columns: column_regions,
+                ..Default::default()
+            },
         };
         /* Issue #69 — floating objects are a pure function of the placed
         blocks (no wrap yet, so no feedback into the flow): resolve them
-        once the page's geometry is final. One pass, no iteration. */
-        page.floats = crate::floats::resolve_page_floats(
-            &page,
-            crate::floats::ColumnLayout {
-                count: self.column_count.max(1),
-                gutter: self.column_gutter,
-            },
-        );
+        once the page's geometry is final. One pass, no iteration. Issue
+        #460 — a column-relative float takes its block's column from the
+        page's column regions. */
+        page.floats = crate::floats::resolve_page_floats(&page);
         /* Issue #141 — the footnote band was reserved line by line
         before this flush, so it is final here: lift every in-front body
         float that reaches into it (separator gap included) back into the
@@ -6127,7 +6336,7 @@ mod tests {
 
     /// Issue #141 — `[footnote-referencing paragraph, float host]` with
     /// the float's height overridden to `float_h`.
-    fn float_over_band_paginator(float_h: f32, position: NotePosition) -> Paginator {
+    fn float_over_band_paginator(float_h: f32, position: NotePosition) -> Paginator<'static> {
         let mut host = fake_paragraph_with_float(margin_bottom_float_spec());
         for g in host.lines[0]
             .runs
@@ -6867,7 +7076,7 @@ mod tests {
 
     /// A body of 640 pt (58 pt left on the A4 page), then a table whose
     /// first row fits and whose second — ten 16 pt lines — does not.
-    fn tall_row_at_page_bottom(cant: bool) -> Paginator {
+    fn tall_row_at_page_bottom(cant: bool) -> Paginator<'static> {
         let geom = a4_geometry();
         let mut pag = Paginator::with_default_bands(geom, None, None).with_strict_watchdog(true);
         pag.push_block(LayoutBlock::Paragraph(fake_paragraph(40, 16.0)), 0.0, 0.0);

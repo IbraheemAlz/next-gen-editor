@@ -157,8 +157,9 @@ pub fn mark_rpr_style(fragment: &[u8]) -> SpanStyle {
 /// Issue #293 — the top-level children of a captured `<w:rPr>` fragment
 /// that [`mark_rpr_style`] does NOT model (everything outside
 /// [`apply_rpr`]'s arms: `<w:lang>`, `<w:rtl>`, `<w:rStyle>`, foreign
-/// extensions, the `<w:rPrChange>` history), verbatim, in source order —
-/// what a regenerated mark `<w:rPr>` must keep.
+/// extensions), verbatim, in source order — what a regenerated mark
+/// `<w:rPr>` must keep. (Its `<w:rPrChange>` history is lifted out at read
+/// since issue #372 and re-injected by the writer.)
 pub fn unmodeled_rpr_children(fragment: &[u8]) -> Vec<Vec<u8>> {
     /* `<w:rStyle>` is "modeled" for runs (through the character-style
     cascade) but nothing models it on a mark. */

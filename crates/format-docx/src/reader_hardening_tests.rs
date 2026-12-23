@@ -357,7 +357,7 @@ fn hostile_remaining_attributes_read_finite_and_round_trip_byte_identical() {
             }
         }
 
-        let cols = doc.body_section.columns;
+        let cols = &doc.body_section.columns;
         assert!(
             cols.gutter_pt.is_finite() && (0.0..=1584.0).contains(&cols.gutter_pt),
             "{v}: {cols:?}"
