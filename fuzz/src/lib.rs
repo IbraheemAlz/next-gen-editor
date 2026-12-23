@@ -606,6 +606,7 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
             | C::InsertColumn { .. }
             | C::DeleteColumn { .. }
             | C::InsertTable { .. }
+            | C::InsertTableAtCaret { .. }
             | C::DeleteTable { .. }
             | C::SetCellShading { .. }
             | C::SetCellBorders { .. }

@@ -25,10 +25,13 @@ import { boot, documentText, settle } from './helpers/editor';
  * menu's Save (a real download) and a real reload. `__engineClient` is read
  * only to OBSERVE (`hasUnsavedChanges`, the reply log).
  *
- * Align left on an already left-aligned paragraph is deliberately NOT one
- * of the no-ops: `SetParagraphAlign` pushes an undo step even when the
- * alignment is unchanged (the engine counts that as an edit - issue #783),
- * so it is not "a command that changed nothing" to the engine yet. */
+ * Issue #783 - formatting that sets what is already there is a no-op too:
+ * Align start on a paragraph that already is start-aligned used to push an
+ * undo step (and move the engine's revision) for an identical document. The
+ * engine now answers it without one (`try_*` + `UndoStack::push_if_changed`),
+ * so the fold sees no change. The FIRST Align start on a fresh paragraph is
+ * still an edit: it records the alignment as the paragraph's own (direct)
+ * formatting, which the next save writes (`<w:jc>`). */
 
 const BANNER = '.nge-recovery-banner[data-kinds~="previous-session"]';
 const INPUT = 'textarea[data-nge-hidden-input]';
@@ -284,4 +287,38 @@ test('flipping Track Changes is a saved change even though it is no history step
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'false');
     await expect.poll(() => hasUnsaved(page)).toBe(true);
+});
+
+test('Align start on a start-aligned paragraph changes nothing: no prompt, no banner (#783)', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    const dialogs = watchDialogs(page);
+    await boot(page);
+    await recordReplies(page);
+    const alignStart = page.locator('.nge-align button[aria-label="Align start"]');
+
+    /* The paragraph gets its own start alignment - a real edit - and the
+       document is saved with it. */
+    await typeSomething(page, 'left aligned');
+    await alignStart.click();
+    await expect(alignStart).toHaveAttribute('aria-pressed', 'true');
+    await saveThroughFileMenu(page);
+
+    /* Align start again, through the toolbar, on the start-aligned
+       paragraph: accepted, and nothing changed. */
+    const before = (await replies(page)).length;
+    await clickPage(page);
+    await alignStart.click();
+    await settle(page);
+    const mine = (await replies(page)).slice(before).filter((r) => r.startsWith('SET_PARAGRAPH_ALIGN->'));
+    expect(mine, 'the engine answered the click').toEqual(['SET_PARAGRAPH_ALIGN->SELECTION_CHANGED']);
+    await expect(alignStart).toHaveAttribute('aria-pressed', 'true');
+    expect(await hasUnsaved(page)).toBe(false);
+    await letMarkerSettle(page);
+    expect(await cleanMarker(page, await logDbOf(page))).toBe(true);
+
+    await reloaded(page);
+    expect(dialogs, 'no unsaved-changes prompt').not.toContain('beforeunload');
+    await expect(page.locator(BANNER)).toHaveCount(0);
 });

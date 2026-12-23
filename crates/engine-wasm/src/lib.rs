@@ -11167,6 +11167,7 @@ impl Engine {
             // straight through to the engine; every command flips
             // `Table.dirty = true` so the writer regenerates on save.
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
+            Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
                 table_path,
@@ -11584,19 +11585,23 @@ impl Engine {
         restores the recorded formatting drops the record. */
         let new_doc = if self.tracking_changes {
             let date = self.current_review_date();
-            self.undo.current().tracked_apply_style_targets(
+            self.undo.current().try_tracked_apply_style_targets(
                 &targets,
                 patch,
                 &self.review_author,
                 &date,
             )
         } else {
-            self.undo.current().apply_style_targets(&targets, patch)
+            self.undo.current().try_apply_style_targets(&targets, patch)
         };
-        self.undo.push(new_doc);
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
+        /* Issue #783 — formatting every covered character (and mark)
+        already has is no edit: no undo step (the redo branch survives),
+        no repaint, `mutation_seq` unchanged; the reply is the same. */
+        if self.undo.push_if_changed(new_doc) {
+            self.dirty.invalidate(full_page_rect(self.scale()));
+            if let Err(e) = self.maybe_repaint_result() {
+                return *e;
+            }
         }
         /* Interactive (a selection is set) → SelectionChanged so the toolbar
         sees the new attrs; the visual-diff harness has no selection and
@@ -14843,20 +14848,12 @@ impl Engine {
     /// [`Self::format_pieces`] piece, threading the result. The body
     /// path of every paragraph-formatting command goes through here, so
     /// a `TABLE_CELLS` selection formats exactly its rectangle.
-    fn fold_pieces(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-        mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> DocumentTree,
-    ) -> DocumentTree {
-        self.fold_changed_pieces(start, end, |d, s, e| Some(f(d, s, e)))
-            .unwrap_or_else(|| self.undo.current().clone())
-    }
-
-    /// Issues #690 / #672 — [`Self::fold_pieces`] for a command whose
-    /// engine mutation reports "nothing changed" (`None`, the `try_*`
-    /// variants): `None` when no piece changed anything, for
-    /// [`UndoStack::push_if_changed`].
+    ///
+    /// Issues #690 / #672 / #783 — `f` is the engine mutation's `try_*`
+    /// form, which reports "nothing changed" as `None`: the fold answers
+    /// `None` when no piece changed anything, for
+    /// [`UndoStack::push_if_changed`] (a command that sets what is already
+    /// there pushes no undo step and leaves `mutation_seq` alone).
     fn fold_changed_pieces(
         &self,
         start: &BridgeLogicalPos,
@@ -18111,17 +18108,21 @@ impl Engine {
         /* Issue #509 — the same targets as the body path: every paragraph
         the range reaches, a `TABLE_CELLS` rectangle's cells included. */
         let targets = self.format_targets_in(&temp, &start, &end);
-        let new_doc = temp.apply_style_targets(&targets, style);
-        /* Keep the selection (a formatting change should not collapse
-        it) — commit manually rather than through commit_story_edit. */
-        let target = self.active_story.part().expect("guarded by caller");
-        let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
-        if blocks.is_empty() {
-            blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
+        /* Issue #783 — `None`: every covered character already has the
+        patch; the part is left as it is and nothing is pushed. */
+        let changed = temp.try_apply_style_targets(&targets, style);
+        if let Some(new_doc) = &changed {
+            /* Keep the selection (a formatting change should not collapse
+            it) — commit manually rather than through commit_story_edit. */
+            let target = self.active_story.part().expect("guarded by caller");
+            let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
+            if blocks.is_empty() {
+                blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
+            }
+            let real = self.undo.current();
+            let new_real = target.write_blocks(real, blocks);
+            self.undo.push(new_real);
         }
-        let real = self.undo.current();
-        let new_real = target.write_blocks(real, blocks);
-        self.undo.push(new_real);
         let kind = self
             .selection
             .as_ref()
@@ -18133,9 +18134,11 @@ impl Engine {
             ideal_x: None,
             kind,
         });
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
+        if changed.is_some() {
+            self.dirty.invalidate(full_page_rect(self.scale()));
+            if let Err(e) = self.maybe_repaint_result() {
+                return *e;
+            }
         }
         self.selection_changed()
     }
@@ -19879,6 +19882,27 @@ impl Engine {
             }
             return self.commit_edit(exited, at);
         }
+        /* Issue #759 (oracle D4) — Enter at the very start of the first
+        cell of a table with no paragraph in front of it (the document /
+        story / cell start, or right after another table) puts an empty
+        paragraph ABOVE the table instead of splitting the cell. */
+        if collapsed {
+            /* A story's Enter is never tracked (#368), the body's is. */
+            let review = (self.tracking_changes && !self.story_active())
+                .then(|| (self.review_author.clone(), self.current_review_date()));
+            let at_pos = to_engine_pos(at.clone());
+            if let Some((above, caret)) = self.with_selection_doc(|d| {
+                d.paragraph_above_leading_table(
+                    &at_pos,
+                    review.as_ref().map(|(a, d)| (a.as_str(), d.as_str())),
+                )
+            }) {
+                if self.story_active() {
+                    return self.commit_story_edit(&above, to_bridge_pos(caret));
+                }
+                return self.commit_edit(above, to_bridge_pos(caret));
+            }
+        }
         if self.story_active() {
             return self.story_split_paragraph(at);
         }
@@ -21050,9 +21074,9 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.set_alignment(
+                    d.try_set_alignment(
                         to_engine_pos(start),
                         to_engine_pos(end),
                         engine_align(align),
@@ -21063,10 +21087,14 @@ impl Engine {
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_alignment(s, e, engine_align(align))
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_alignment(s, e, engine_align(align))
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21101,15 +21129,21 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_direction(to_engine_pos(start), to_engine_pos(end), engine_dir),
+            return self.story_mutate_changed(
+                move |d| d.try_set_direction(to_engine_pos(start), to_engine_pos(end), engine_dir),
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| d.set_direction(s, e, engine_dir));
-        self.undo.push(new_doc);
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_direction(s, e, engine_dir)
+        });
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21385,9 +21419,9 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.set_paragraph_indent(
+                    d.try_set_paragraph_indent(
                         to_engine_pos(start),
                         to_engine_pos(end),
                         start_pt,
@@ -21400,10 +21434,14 @@ impl Engine {
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_indent(s, e, start_pt, end_pt, first_line_pt)
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21452,17 +21490,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_tab_stops(to_engine_pos(start), to_engine_pos(end), engine_stops),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_tab_stops(to_engine_pos(start), to_engine_pos(end), engine_stops)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_tab_stops(s, e, engine_stops.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_tab_stops(s, e, engine_stops.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21507,17 +21551,21 @@ impl Engine {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
             let sid = style_id.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_style(to_engine_pos(start), to_engine_pos(end), sid),
+            return self.story_mutate_changed(
+                move |d| d.try_set_paragraph_style(to_engine_pos(start), to_engine_pos(end), sid),
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_style(s, e, style_id.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_style(s, e, style_id.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21634,16 +21682,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_line_spacing(to_engine_pos(start), to_engine_pos(end), multiplier),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_line_spacing(to_engine_pos(start), to_engine_pos(end), multiplier)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc =
-            self.fold_pieces(&start, &end, |d, s, e| d.set_line_spacing(s, e, multiplier));
-        self.undo.push(new_doc);
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_line_spacing(s, e, multiplier)
+        });
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21662,17 +21717,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_shading(to_engine_pos(start), to_engine_pos(end), target),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_paragraph_shading(to_engine_pos(start), to_engine_pos(end), target)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_shading(s, e, target)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_shading(s, e, target)
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -22804,17 +22865,23 @@ impl Engine {
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
-                move |d| d.set_paragraph_borders(to_engine_pos(start), to_engine_pos(end), target),
+            return self.story_mutate_changed(
+                move |d| {
+                    d.try_set_paragraph_borders(to_engine_pos(start), to_engine_pos(end), target)
+                },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.set_paragraph_borders(s, e, target.clone())
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_borders(s, e, target.clone())
         });
-        self.undo.push(new_doc);
+        /* Issue #783 — a command that sets what every paragraph already
+        has answers the selection: no undo step, no repaint. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -22939,6 +23006,69 @@ impl Engine {
         );
         self.push_table_edit(new_doc, Some(caret))
     }
+    /// Issue #600 — `Command::InsertTableAtCaret`: Insert Table at the
+    /// live caret, Word's placement ([`DocumentTree::insert_table_at_caret`]:
+    /// a mid-text caret splits its paragraph, a caret at a paragraph's start
+    /// puts the table above it, at its end below it), in the body or the
+    /// active story, nested in the caret's cell (#563). The table takes the
+    /// insertion point's formatting and, from a right-to-left paragraph
+    /// (the layout's resolved direction), is right-to-left (#771 / #779).
+    /// Review mode records the split and the rows. One undo step; the caret
+    /// moves to the first cell.
+    fn do_insert_table_at_caret(&mut self, rows: u32, cols: u32) -> Event {
+        if let Err(e) = engine::check_table_dims(rows, cols) {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!("InsertTableAtCaret: {e}"),
+            );
+        }
+        let Some(caret) = self.selection.as_ref().map(|s| s.caret.clone()) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSelection,
+                "InsertTableAtCaret: no caret (set a selection first)",
+            );
+        };
+        /* Issues #563 / #378 — the nesting bound `InsertTable` keeps. */
+        let level = caret
+            .path
+            .steps
+            .iter()
+            .filter(|s| matches!(s, BridgePathStep::Cell { .. }))
+            .count() as u32
+            + 1;
+        if level > MAX_TABLE_LAYOUT_DEPTH {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!(
+                    "InsertTableAtCaret: a table nested {level} levels deep exceeds the \
+                     {MAX_TABLE_LAYOUT_DEPTH}-level limit"
+                ),
+            );
+        }
+        let rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
+        let tracked = self
+            .tracking_changes
+            .then(|| (self.review_author.clone(), self.current_review_date()));
+        let review = tracked.as_ref().map(|(a, d)| (a.as_str(), d.as_str()));
+        let ecaret = to_engine_pos(caret);
+        let built =
+            self.with_selection_doc(|d| d.insert_table_at_caret(&ecaret, rows, cols, rtl, review));
+        let (new_doc, first_cell) = match built {
+            Ok(done) => done,
+            Err(e) => {
+                return Event::error_kind(table_error_kind(&e), format!("InsertTableAtCaret: {e}"));
+            }
+        };
+        self.announce(
+            AnnouncementPriority::Polite,
+            format!("Table inserted, {rows} rows by {cols} columns"),
+        );
+        if self.story_active() {
+            return self.commit_story_edit(&new_doc, to_bridge_pos(first_cell));
+        }
+        self.push_table_edit(new_doc, Some(to_bridge_pos(first_cell)))
+    }
+
     fn do_delete_table(&mut self, path: bridge::BlockPath) -> Event {
         if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
             return *e;
@@ -34866,6 +34996,11 @@ mod cut_range_tests;
 /// cells selects the nested cell.
 #[cfg(test)]
 mod nested_table_flow_tests;
+
+/// Issues #600 / #754 / #759 / #771 / #779 — the toolbar's Insert Table at
+/// the live caret, and Enter above a table that starts its container.
+#[cfg(test)]
+mod insert_table_at_caret_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]
