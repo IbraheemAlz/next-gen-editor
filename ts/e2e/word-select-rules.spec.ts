@@ -11,7 +11,9 @@ import { boot, burst, documentText, settle } from './helpers/editor';
  *    is a word of its own; a double-click on a space selects the word it
  *    trails; an Arabic word with a tatweel and harakat is one word (the ONE
  *    word model, `engine::words`, shared with Ctrl+arrows);
- *  - typing over a double-clicked word keeps its trailing space;
+ *  - typing over a double-clicked word keeps its trailing space (as Google
+ *    Docs does; the owner kept it over Word for the web, 2026-12-23), and
+ *    so does a multi-line or HTML paste over it (issue #605);
  *  - a drag after a double press grows by whole words, either way, the
  *    double-clicked word staying selected (anchor at its END when the drag
  *    goes back); Shift+click / Shift+arrows then extend from the anchor;
@@ -238,4 +240,45 @@ test('a key typed right after the double press replaces the word (burst)', async
         'G',
     ]);
     expect((await paragraphs(page))[0]).toBe('alpha beta, G delta epsilon');
+});
+
+test('a multi-line or HTML paste over a double-clicked word keeps its trailing space (#605)', async ({
+    page,
+    context,
+}) => {
+    test.setTimeout(60_000);
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await boot(page);
+    await openText(page, 'one two three');
+    const two = await cell(page, 0, 5, 6);
+    /* The paste reads the system clipboard asynchronously: the result is
+       read off the accessibility mirror, which never moves the selection
+       (`documentText` SELECT_ALLs, and a SELECT_ALL landing before the
+       paste would make it replace the whole document). */
+    const mirror = (): Promise<string[]> =>
+        page.evaluate(() =>
+            [...document.querySelectorAll('.a11y-mirror > p')].map((p) => p.textContent ?? ''),
+        );
+    const pasteOverTwo = async (expected: string[]): Promise<void> => {
+        await page.mouse.dblclick(two.x, two.y);
+        await expect.poll(() => selectedText(page)).toBe('two ');
+        await page.keyboard.press('Control+v');
+        await expect.poll(mirror).toEqual(expected);
+        /* One undo step brings the word back. */
+        await page.keyboard.press('Control+z');
+        await expect.poll(mirror).toEqual(['one two three']);
+    };
+    /* Multi-line plain text: it used to give `bthree`. */
+    await page.evaluate(() => navigator.clipboard.writeText('a\nb'));
+    await pasteOverTwo(['one a', 'b three']);
+    /* HTML (the shell prefers it when the clipboard has it). */
+    await page.evaluate(() =>
+        navigator.clipboard.write([
+            new ClipboardItem({
+                'text/html': new Blob(['<p>h1</p><p>h2</p>'], { type: 'text/html' }),
+                'text/plain': new Blob(['h1\nh2'], { type: 'text/plain' }),
+            }),
+        ]),
+    );
+    await pasteOverTwo(['one h1', 'h2 three']);
 });
