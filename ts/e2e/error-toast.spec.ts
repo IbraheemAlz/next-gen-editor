@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText } from './helpers/editor';
+import { boot, documentText, settle } from './helpers/editor';
 
 /* Issue #364 - a typed `Event::Error` from a keyboard path must be VISIBLE.
  *
@@ -107,7 +107,12 @@ test('Backspace across a table in review mode is recorded, not refused - no toas
         )
         .toEqual([['delete', 0]]);
     expect(await documentText(page)).toBe(before);
-    await page.waitForTimeout(300);
+    /* Absence is asserted AFTER a positive marker (issue #699): `settle` is a
+       worker round trip queued behind the Backspace's commands - whose
+       replies, an `Event::Error` among them, were therefore handled before
+       it resolves - plus two animation frames for the toast to render. A
+       fixed sleep passed vacuously whenever the refusal arrived late. */
+    await settle(page);
     await expect(toast).toHaveText('');
     /* Accepting removes the deleted text, the table and the mark. */
     await page.evaluate(() => (window as any).__dispatch({ type: 'ACCEPT_ALL_REVISIONS' }));
@@ -164,7 +169,7 @@ test('an untracked delete across the same range is allowed - no toast (#364)', a
     );
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Backspace');
-    await page.waitForTimeout(300);
+    await settle(page); /* positive marker first, then the absence (#699) */
     await expect(page.locator('.nge-toast')).toHaveText('');
 });
 
