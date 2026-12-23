@@ -94,7 +94,7 @@ pub fn to_unicode_cmaps(pdf: &[u8]) -> Vec<BTreeMap<u16, String>> {
 
 /// The `<code> <utf16-hex>` pairs of every `beginbfchar` … `endbfchar`
 /// section (the only form `pdf_writer::types::UnicodeCmap` writes).
-fn parse_bfchar(cmap: &[u8]) -> BTreeMap<u16, String> {
+pub(crate) fn parse_bfchar(cmap: &[u8]) -> BTreeMap<u16, String> {
     let text = String::from_utf8_lossy(cmap);
     let mut out = BTreeMap::new();
     let mut in_section = false;
@@ -167,47 +167,253 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// One lexical token of a content stream — as much of ISO 32000-1 §7.2 as
+/// the exporter's own output uses.
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    /// A literal `(…)` or hex `<…>` string, decoded.
+    Str(Vec<u8>),
+    /// A name, without its `/`.
+    Name(Vec<u8>),
+    DictOpen,
+    DictClose,
+    /// A number, an operator or an array bracket.
+    Word(Vec<u8>),
+    /// A whole dictionary operand, reduced to its `/ActualText` (built by
+    /// [`stream_pieces`], never by [`tokens`]).
+    Dict(Option<Vec<u8>>),
+}
+
+fn is_delimiter(b: u8) -> bool {
+    b"()<>[]{}/%".contains(&b)
+}
+
+/// Tokenize an inflated content stream.
+fn tokens(s: &[u8]) -> Vec<Tok> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < s.len() {
+        let b = s[i];
+        if b.is_ascii_whitespace() || b == 0 {
+            i += 1;
+        } else if b == b'%' {
+            while i < s.len() && s[i] != b'\n' && s[i] != b'\r' {
+                i += 1;
+            }
+        } else if b == b'(' {
+            let (raw, next) = decode_literal_string(s, i + 1);
+            out.push(Tok::Str(raw));
+            i = next;
+        } else if s[i..].starts_with(b"<<") {
+            out.push(Tok::DictOpen);
+            i += 2;
+        } else if s[i..].starts_with(b">>") {
+            out.push(Tok::DictClose);
+            i += 2;
+        } else if b == b'<' {
+            let (raw, next) = decode_hex_string(s, i + 1);
+            out.push(Tok::Str(raw));
+            i = next;
+        } else if b == b'[' || b == b']' {
+            out.push(Tok::Word(vec![b]));
+            i += 1;
+        } else if b == b'/' {
+            let start = i + 1;
+            i = start;
+            while i < s.len() && !s[i].is_ascii_whitespace() && !is_delimiter(s[i]) {
+                i += 1;
+            }
+            out.push(Tok::Name(s[start..i].to_vec()));
+        } else {
+            let start = i;
+            while i < s.len() && !s[i].is_ascii_whitespace() && !is_delimiter(s[i]) {
+                i += 1;
+            }
+            if i == start {
+                i += 1; /* a stray delimiter (`>` / `{` / `}`) */
+            } else {
+                out.push(Tok::Word(s[start..i].to_vec()));
+            }
+        }
+    }
+    out
+}
+
 /// Parse one inflated content stream into its `BT`..`ET` text objects, each
 /// as the sequence of 2-byte (Identity-H CID) glyph ids its `Tj` operators
 /// show. `show_run` / `emit_tab_leader_glyphs`
 /// (`crates/format-pdf/src/lib.rs`) show exactly one glyph per `Tj`, and a
 /// leader-glyph pass opens its OWN nested `BT`/`ET` outside the paragraph's
 /// main text object — so an entry paragraph with a leader tab contributes
-/// exactly two adjacent blocks in the returned list.
-/// Decodes `pdf_writer::object::Str`'s own encoding (`Primitive for Str`):
-/// a literal `(...)` with PDF's backslash / octal escapes, or a hex
-/// `<...>` when any byte is non-ASCII.
+/// exactly two adjacent blocks in the returned list. Strings inside a
+/// dictionary (a marked-content property list: an `/MCID`, an issue #680
+/// `/ActualText`) are not shown text and are skipped.
 pub fn text_blocks(stream: &[u8]) -> Vec<Vec<u16>> {
     let mut blocks = Vec::new();
     let mut current: Option<Vec<u16>> = None;
-    let mut i = 0usize;
-    while i < stream.len() {
-        let rest = &stream[i..];
-        if rest.starts_with(b"BT") {
-            current = Some(Vec::new());
-            i += 2;
-        } else if rest.starts_with(b"ET") {
-            if let Some(block) = current.take() {
-                blocks.push(block);
+    let mut depth = 0usize;
+    for tok in tokens(stream) {
+        match tok {
+            Tok::DictOpen => depth += 1,
+            Tok::DictClose => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            Tok::Word(w) if w == b"BT" => current = Some(Vec::new()),
+            Tok::Word(w) if w == b"ET" => {
+                if let Some(block) = current.take() {
+                    blocks.push(block);
+                }
             }
-            i += 2;
-        } else if stream[i] == b'(' {
-            let (raw, next) = decode_literal_string(stream, i + 1);
-            if let Some(cur) = current.as_mut() {
-                push_codes(cur, &raw);
+            Tok::Str(raw) => {
+                if let Some(cur) = current.as_mut() {
+                    push_codes(cur, &raw);
+                }
             }
-            i = next;
-        } else if stream[i] == b'<' {
-            let (raw, next) = decode_hex_string(stream, i + 1);
-            if let Some(cur) = current.as_mut() {
-                push_codes(cur, &raw);
-            }
-            i = next;
-        } else {
-            i += 1;
+            _ => {}
         }
     }
     blocks
+}
+
+/// `true` for a numeric operand (`12`, `-3.5`, `.25`), not an operator.
+fn is_number(word: &[u8]) -> bool {
+    word.first()
+        .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.'))
+}
+
+/// Decode a PDF text string (ISO 32000-1 §7.9.2.2): UTF-16BE behind a
+/// byte-order mark, else PDFDocEncoding (ASCII for what this exporter
+/// writes).
+fn text_string(raw: &[u8]) -> String {
+    match raw.strip_prefix(&[0xFE, 0xFF]) {
+        Some(utf16) => {
+            let units: Vec<u16> = utf16
+                .chunks_exact(2)
+                .map(|p| u16::from_be_bytes([p[0], p[1]]))
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        None => raw.iter().map(|&b| b as char).collect(),
+    }
+}
+
+/// Issue #680 — what a reader's text extraction sees in `pdf`, per content
+/// stream (one per page, in page order): the shown text as PIECES in
+/// content order — each `Tj`'s codes decoded through the `/ToUnicode` CMap
+/// of the font its `Tf` selected (an unmapped code is U+FFFD), and each
+/// `/ActualText` marked-content sequence as ONE piece that replaces every
+/// glyph it encloses (ISO 32000-1 §14.9.4). A text object's end is a
+/// `"\n"` piece.
+///
+/// The exporter names its fonts `F0`, `F1`, … and writes their CMaps in
+/// that order, so `/Fi` decodes through the i-th CMap of
+/// [`to_unicode_cmaps`]. Pieces are in VISUAL order: an RTL line's
+/// pieces read right to left (reverse them for the logical text).
+pub fn extracted_pieces(pdf: &[u8]) -> Vec<Vec<String>> {
+    let cmaps = to_unicode_cmaps(pdf);
+    content_streams(pdf)
+        .iter()
+        .map(|stream| stream_pieces(stream, &cmaps))
+        .collect()
+}
+
+/// Issue #680 — [`extracted_pieces`] joined: the text a reader copies out
+/// of each page (left-to-right text reads in logical order).
+pub fn extracted_text(pdf: &[u8]) -> Vec<String> {
+    extracted_pieces(pdf)
+        .into_iter()
+        .map(|pieces| pieces.concat())
+        .collect()
+}
+
+/// A dictionary operand being read by [`stream_pieces`].
+struct DictRead {
+    /// Nesting depth (1 = the operand's own dictionary).
+    depth: usize,
+    /// The last key seen at depth 1.
+    key: Option<Vec<u8>>,
+    /// Its `/ActualText`, once read.
+    actual: Option<Vec<u8>>,
+}
+
+fn stream_pieces(stream: &[u8], cmaps: &[BTreeMap<u16, String>]) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut operands: Vec<Tok> = Vec::new();
+    /* The open marked-content sequences: `true` when one replaces its
+    content with an `/ActualText`. */
+    let mut marked: Vec<bool> = Vec::new();
+    let mut font: Option<usize> = None;
+    let mut dict: Option<DictRead> = None;
+    for tok in tokens(stream) {
+        if let Some(DictRead { depth, key, actual }) = dict.as_mut() {
+            match tok {
+                Tok::DictOpen => *depth += 1,
+                Tok::DictClose => {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        operands.push(Tok::Dict(actual.take()));
+                        dict = None;
+                    }
+                }
+                Tok::Name(n) if *depth == 1 => *key = Some(n),
+                Tok::Str(s) if *depth == 1 && key.as_deref() == Some(b"ActualText") => {
+                    *actual = Some(s);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match tok {
+            Tok::DictOpen => {
+                dict = Some(DictRead {
+                    depth: 1,
+                    key: None,
+                    actual: None,
+                });
+            }
+            Tok::Word(w) if is_number(&w) || w == b"[" || w == b"]" => operands.push(Tok::Word(w)),
+            Tok::Word(op) => {
+                let replaced = marked.iter().any(|&m| m);
+                match op.as_slice() {
+                    b"Tf" => {
+                        font = operands.iter().rev().find_map(|t| match t {
+                            Tok::Name(n) => std::str::from_utf8(n)
+                                .ok()
+                                .and_then(|n| n.strip_prefix('F'))
+                                .and_then(|i| i.parse().ok()),
+                            _ => None,
+                        });
+                    }
+                    b"Tj" if !replaced => {
+                        if let Some(Tok::Str(raw)) = operands.last() {
+                            let mut codes = Vec::new();
+                            push_codes(&mut codes, raw);
+                            pieces.push(match font.and_then(|f| cmaps.get(f)) {
+                                Some(cmap) => decode_codes(&codes, cmap),
+                                None => "\u{fffd}".repeat(codes.len()),
+                            });
+                        }
+                    }
+                    b"BMC" => marked.push(false),
+                    b"BDC" => {
+                        let actual = match operands.last() {
+                            Some(Tok::Dict(Some(text))) if !replaced => Some(text_string(text)),
+                            _ => None,
+                        };
+                        marked.push(actual.is_some());
+                        pieces.extend(actual);
+                    }
+                    b"EMC" => {
+                        marked.pop();
+                    }
+                    b"ET" => pieces.push("\n".to_string()),
+                    _ => {}
+                }
+                operands.clear();
+            }
+            other => operands.push(other),
+        }
+    }
+    pieces
 }
 
 fn push_codes(out: &mut Vec<u16>, raw: &[u8]) {
@@ -221,11 +427,24 @@ fn push_codes(out: &mut Vec<u16>, raw: &[u8]) {
 fn decode_literal_string(s: &[u8], start: usize) -> (Vec<u8>, usize) {
     let mut out = Vec::new();
     let mut i = start;
+    /* pdf-writer leaves BALANCED parentheses unescaped (`Str`): a nested
+    `(` is string content up to its own `)`. */
+    let mut depth = 0usize;
     while i < s.len() {
         match s[i] {
-            b')' => {
+            b')' if depth == 0 => {
                 i += 1;
                 break;
+            }
+            b')' => {
+                depth -= 1;
+                out.push(b')');
+                i += 1;
+            }
+            b'(' => {
+                depth += 1;
+                out.push(b'(');
+                i += 1;
             }
             b'\\' => {
                 i += 1;

@@ -112,11 +112,22 @@ pub(crate) struct TagState {
     mcids: Vec<Vec<Owner>>,
     kids: HashMap<Owner, Vec<Kid>>,
     figures: Vec<FigureMeta>,
+    /// Issue #711 — relationship ids of the figures whose `/Alt` had to be
+    /// the generic "Image" (no alternate text in the document), in paint
+    /// order, each once.
+    alt_missing: Vec<String>,
     /// The first page each paragraph got tagged content on.
     first_page: HashMap<u32, usize>,
     artifact_depth: u32,
     open: Option<Owner>,
     text_para: Option<u32>,
+}
+
+impl TagState {
+    /// Issue #711 — see the field.
+    pub(crate) fn alt_missing(&self) -> &[String] {
+        &self.alt_missing
+    }
 }
 
 /// Structure types this exporter writes (all standard PDF 1.7 types, so
@@ -404,6 +415,7 @@ impl SemCtx<'_> {
     pub(crate) fn figure_begin(
         &self,
         c: &mut Content,
+        rel_id: &str,
         parent: Option<u32>,
         at: u32,
         meta: Option<&ObjectSemantics>,
@@ -415,14 +427,19 @@ impl SemCtx<'_> {
             self.begin_artifact(c, ArtifactKind::Decoration);
             return FigureMark::Artifact;
         }
-        let alt = meta
+        let authored = meta
             .and_then(|m| m.alt.as_deref())
             .map(str::trim)
-            .filter(|a| !a.is_empty())
-            .unwrap_or("Image")
-            .to_string();
+            .filter(|a| !a.is_empty());
+        /* PDF/UA-1 §7.3 requires an `/Alt` on every figure; without the
+        author's one the generic word keeps the file conformant, and the
+        export report says so (issue #711). */
+        let alt = authored.unwrap_or("Image").to_string();
         let owner = {
             let mut st = self.st.borrow_mut();
+            if authored.is_none() && !st.tag.alt_missing.iter().any(|r| r == rel_id) {
+                st.tag.alt_missing.push(rel_id.to_string());
+            }
             let n = st.tag.figures.len() as u32;
             st.tag.figures.push(FigureMeta { alt });
             let owner = Owner::Figure(n);

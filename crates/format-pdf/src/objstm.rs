@@ -23,6 +23,13 @@ use flate2::write::ZlibEncoder;
 use std::collections::HashMap;
 use std::io::Write;
 
+#[cfg(test)]
+thread_local! {
+    /// Test hook: make [`pack`] refuse every file on this thread, to drive
+    /// the exporter's unpacked fallback (issue #711).
+    pub(crate) static REFUSE_PACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// One classic cross-reference entry.
 #[derive(Clone, Copy)]
 enum Entry {
@@ -39,6 +46,10 @@ enum Entry {
 /// next two numbers. The trailer's `/Root`, `/Info` and `/ID` move into
 /// the cross-reference stream's dictionary verbatim.
 pub(crate) fn pack(pdf: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    if REFUSE_PACK.with(std::cell::Cell::get) {
+        return Err("pack: refused by the test hook".into());
+    }
     let startxref = rfind(pdf, b"\nstartxref\n").ok_or("pack: no startxref")?;
     let xref_at: usize = ascii_number(&pdf[startxref + 11..]).ok_or("pack: bad startxref")?;
     let table = pdf
@@ -70,11 +81,19 @@ pub(crate) fn pack(pdf: &[u8]) -> Result<Vec<u8>, String> {
     let trailer = &entries_bytes[size * 20..];
     let dict_open = find(trailer, b"<<").ok_or("pack: no trailer dict")? + 2;
     let dict_close = rfind(trailer, b">>").ok_or("pack: no trailer dict end")?;
+    /* pdf-writer writes one `/Key value` per trailer line and never a raw
+    newline inside a value (literal strings escape it as `\n`, the `/ID`
+    is hex), so a line split is the dictionary's entries. Issue #711 —
+    pinned: a line that does not open with a key refuses the pack (the
+    caller then keeps the unpacked file) instead of cutting a value. */
     let trailer_entries: Vec<&[u8]> = trailer[dict_open..dict_close]
         .split(|&b| b == b'\n')
         .map(trim)
         .filter(|l| !l.is_empty() && !l.starts_with(b"/Size "))
         .collect();
+    if trailer_entries.iter().any(|l| !l.starts_with(b"/")) {
+        return Err("pack: trailer entry split across lines".into());
+    }
 
     /* Every in-use object, in file order; each extends to the next one
     (pdf-writer writes them back to back) or to the table. */
@@ -108,7 +127,7 @@ pub(crate) fn pack(pdf: &[u8]) -> Result<Vec<u8>, String> {
             .ok_or_else(|| format!("pack: object {n} header"))?;
         let body_end = rfind(body, b"\nendobj").ok_or_else(|| format!("pack: object {n} end"))?;
         let body = &body[..body_end];
-        if find(body, b"\nstream\n").is_some() {
+        if is_stream_body(body) {
             offsets.insert(n, out.len());
             out.extend_from_slice(obj);
             continue;
@@ -192,6 +211,14 @@ pub(crate) fn pack(pdf: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Issue #711 — `true` for a stream object's body (`<< … >>\nstream\n …
+/// \nendstream`): it must END with the `endstream` keyword, which no other
+/// object's body can, so a dictionary whose string happens to hold
+/// `\nstream\n` is still packed. Classified by structure, not by a search.
+fn is_stream_body(body: &[u8]) -> bool {
+    body.ends_with(b"\nendstream") && find(body, b"\nstream\n").is_some()
+}
+
 /// Bytes needed to store `v` big-endian (at least 1).
 fn bytes_for(v: u64) -> usize {
     ((64 - v.leading_zeros()) as usize).div_ceil(8).max(1)
@@ -258,6 +285,16 @@ mod tests {
             .read_to_end(&mut raw)
             .unwrap();
         raw
+    }
+
+    #[test]
+    fn a_stream_is_told_apart_by_its_structure() {
+        assert!(is_stream_body(
+            b"<<\n  /Length 5\n>>\nstream\nBT ET\nendstream"
+        ));
+        /* A dictionary whose (raw) string holds the stream keyword. */
+        assert!(!is_stream_body(b"<<\n  /Note (a\nstream\nb)\n>>"));
+        assert!(!is_stream_body(b"[1 2 3]"));
     }
 
     #[test]

@@ -98,6 +98,21 @@ discipline.
     the last zoom asked for has painted. `SET_ZOOM` is a `VIEW` command
     (`reveals_caret: false`), so the #387 / #557 caret reveal never fires
     for a zoom. e2e: `ts/e2e/zoom-anchor.spec.ts`.
+  - `src/pageWidth.ts` — issue #737: `createEditorState().pageWidthAt100()`
+    is page 0's width in CSS px at 100 % zoom (A4 portrait 793.73),
+    `PAINTED.page_widths[0]` (device px) over the scale of THAT paint
+    (`deviceRatioFor(zoom at receipt, dpr) × zoom`; the zoom reply fans out
+    before its repaint's `PAINTED`, like the shell's `PageGeometry.ratio`).
+    A host that needs "how wide is the page at 100 %" (the Fit-width mode)
+    reads it - never `page card width ÷ zoom`: the card and the zoom signal
+    are updated by different events and disagree for a moment after every
+    zoom (the old Fit latched 162 % instead of 128 % that way). `@nge/ui`
+    `fitWidth.ts` holds the pure fit (`fitZoomFor(viewportWidth,
+    pageWidthAt100)`) and `FitRequestLedger` (the asks really in flight: each
+    is dropped when its zoom lands or its dispatch settles, a new fit is
+    compared with the zoom the engine will END on, a zoom nobody asked for
+    ends the mode). e2e: `ts/e2e/zoom-sync.spec.ts` holds every `PAINTED`
+    (wrap `__engineClient.subscribers`) to open the stale window on purpose.
   - `src/types.ts` — re-exports every bridge type from the wasm-pack
     output plus the `EngineClientLike` + `EngineClientSnapshots`
     interface contracts. **Single point of coupling** to
