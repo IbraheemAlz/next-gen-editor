@@ -8378,14 +8378,26 @@ impl DocumentTree {
     /// text too, so a whole paragraph set to 8 pt has an 8 pt last line
     /// (the mark's face sizes it) and an 8 pt mark when emptied (Word).
     pub fn apply_style_targets(&self, targets: &[RangeTarget], patch: SpanStyle) -> Self {
+        self.try_apply_style_targets(targets, patch)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::apply_style_targets`], `None` when the patch
+    /// changes no character and no mark of the targets (every covered
+    /// byte already has what it sets): no undo step, nothing dirtied.
+    pub fn try_apply_style_targets(
+        &self,
+        targets: &[RangeTarget],
+        patch: SpanStyle,
+    ) -> Option<Self> {
         let live: Vec<&RangeTarget> = targets.iter().filter(|t| t.lo < t.hi || t.mark).collect();
         if live.is_empty() {
-            return self.clone();
+            return None;
         }
         let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
-        mutate_paragraphs_in_top(&mut blocks, &paths, |k, para| {
+        let changed = mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
             /* Issues #381 / #372 — text (and a mark) formatted back to
             what a tracked change recorded for it is no longer changed. */
@@ -8404,7 +8416,7 @@ impl DocumentTree {
                 para.drop_restored_mark_change(&look);
             }
         });
-        self.with_blocks(blocks)
+        changed.then(|| self.with_blocks(blocks))
     }
 
     /// Issue #276 — give bytes `[at.offset, end)` of the paragraph at
@@ -8425,45 +8437,24 @@ impl DocumentTree {
     /// ranges spread across siblings; cross-container ranges align only
     /// `start`'s paragraph.
     pub fn set_alignment(&self, start: LogicalPos, end: LogicalPos, align: Alignment) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        self.try_set_alignment(start, end, align)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_alignment`], `None` when every paragraph
+    /// of the range already carries `align` directly (nothing to undo).
+    pub fn try_set_alignment(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        align: Alignment,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.alignment = Some(align);
             /* Sprint 12 (#11) — shadow direct_overrides so a
             subsequent ApplyStyle preserves this user edit. */
             para.direct_overrides.alignment = Some(align);
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Set paragraph base direction (`<w:bidi>`) on every paragraph the
@@ -8480,43 +8471,22 @@ impl DocumentTree {
         end: LogicalPos,
         direction: TextDirection,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        self.try_set_direction(start, end, direction)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_direction`], `None` when every paragraph
+    /// of the range already carries `direction` directly.
+    pub fn try_set_direction(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        direction: TextDirection,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.direction = Some(direction);
             para.direct_overrides.direction = Some(direction);
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Phase 3 (#40) — shared per-section mutation. Resolves the section
@@ -9198,7 +9168,20 @@ impl DocumentTree {
         end_pt: f32,
         first_line_pt: f32,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
+        self.try_set_paragraph_indent(start, end, start_pt, end_pt, first_line_pt)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_paragraph_indent`], `None` when every
+    /// paragraph of the range already has exactly this direct indent.
+    pub fn try_set_paragraph_indent(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        start_pt: f32,
+        end_pt: f32,
+        first_line_pt: f32,
+    ) -> Option<Self> {
         /* No `.max(0.0)` floor: negative start/end are first-class outdents
         (Bug B — "the grey area"). The Ruler clamps the drag to the page
         edge so the model never receives an outdent larger than the margin. */
@@ -9209,50 +9192,17 @@ impl DocumentTree {
         } else {
             (0, (-first_line_pt * 20.0).round() as i32)
         };
-        let mut blocks = self.blocks.clone();
-        let apply = |para: &mut Paragraph| {
-            let new_ind = Indent {
-                start_twips,
-                end_twips,
-                first_line_twips,
-                hanging_twips,
-            };
+        let new_ind = Indent {
+            start_twips,
+            end_twips,
+            first_line_twips,
+            hanging_twips,
+        };
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.indent = new_ind;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.indent = new_ind;
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Issue #277 — the style a paragraph created by Enter at the end
@@ -9359,49 +9309,29 @@ impl DocumentTree {
         end: LogicalPos,
         style_id: Option<String>,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
+        self.try_set_paragraph_style(start, end, style_id)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_paragraph_style`], `None` when every
+    /// paragraph of the range already is in `style_id` with the
+    /// properties and list binding its cascade gives (re-applying the
+    /// style changes nothing).
+    pub fn try_set_paragraph_style(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        style_id: Option<String>,
+    ) -> Option<Self> {
         let cascade = self.style_cascade();
-        let apply = |para: &mut Paragraph| {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.style_id = style_id.clone();
             cascade.recompute(para, &self.style_defaults);
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
         /* Issue #630 — a style that binds a list (`List Bullet`, a
         numbered heading) makes its paragraphs list items now: their
         markers are stamped with the rest of the document's. */
-        .with_list_markers_refreshed()
+        .map(|doc| doc.with_list_markers_refreshed())
     }
 
     /// Issue #21 — mutate an existing style definition in-place and
@@ -9540,9 +9470,19 @@ impl DocumentTree {
         end: LogicalPos,
         stops: Vec<TabStopPatch>,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let apply = |para: &mut Paragraph| {
+        self.try_set_tab_stops(start, end, stops)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_tab_stops`], `None` when every paragraph
+    /// of the range already has exactly these direct stops.
+    pub fn try_set_tab_stops(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        stops: Vec<TabStopPatch>,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
             let resolved: Vec<TabStop> = stops
                 .iter()
                 .enumerate()
@@ -9560,45 +9500,25 @@ impl DocumentTree {
             para.props.tab_stops = resolved.clone();
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.tab_stops = resolved;
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
     /// `Auto` (multiplier) line height. 240 twips = single (1.0×).
     /// Pass `multiplier <= 0.0` to clear (`line_height: None`).
     pub fn set_line_spacing(&self, start: LogicalPos, end: LogicalPos, multiplier: f32) -> Self {
+        self.try_set_line_spacing(start, end, multiplier)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_line_spacing`], `None` when every
+    /// paragraph of the range already has this direct line height.
+    pub fn try_set_line_spacing(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        multiplier: f32,
+    ) -> Option<Self> {
         let target = if multiplier > 0.0 {
             Some(LineHeight::Auto {
                 twips: (multiplier * 240.0).round() as i32,
@@ -9606,45 +9526,11 @@ impl DocumentTree {
         } else {
             None
         };
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let apply = |para: &mut Paragraph| {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.line_height = target;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.line_height = target;
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd>` (paragraph
@@ -9655,9 +9541,19 @@ impl DocumentTree {
         end: LogicalPos,
         color: Option<[u8; 4]>,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let apply = |para: &mut Paragraph| {
+        self.try_set_paragraph_shading(start, end, color)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_paragraph_shading`], `None` when every
+    /// paragraph of the range already has this direct shading.
+    pub fn try_set_paragraph_shading(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        color: Option<[u8; 4]>,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.shading = color;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.shading = color;
@@ -9667,39 +9563,7 @@ impl DocumentTree {
                 para.props.shading_pattern = None;
                 para.direct_overrides.shading_pattern = None;
             }
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Issue #50 — re-stamp `resolved_marker` / `resolved_list_indent`
@@ -10549,43 +10413,22 @@ impl DocumentTree {
         end: LogicalPos,
         borders: Option<CellBorders>,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let paths = self.range_paragraph_paths(&start, &end);
+        self.try_set_paragraph_borders(start, end, borders)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_paragraph_borders`], `None` when every
+    /// paragraph of the range already shows (and stores) these borders.
+    pub fn try_set_paragraph_borders(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        borders: Option<CellBorders>,
+    ) -> Option<Self> {
         let cascade = self.style_cascade();
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        self.try_format_range_paragraphs(start, end, |para| {
             cascade.set_direct_borders(para, &self.style_defaults, borders.as_ref());
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Delete the logical range `[start, end)`. A range spanning paragraphs
@@ -14153,6 +13996,27 @@ impl DocumentTree {
             .collect()
     }
 
+    /// Issue #783 — the ONE mutation behind every paragraph-level range
+    /// command (alignment, direction, indent, tab stops, line spacing,
+    /// shading, borders, paragraph style): run `f` on each paragraph the
+    /// range `[start, end)` reaches ([`Self::range_paragraph_paths`]) and
+    /// keep only what it CHANGED ([`mutate_format_in_top`]). `None` when no
+    /// paragraph changed — the command answers without an undo step, so
+    /// the redo branch, the document revision and every paragraph's source
+    /// bytes stay as they were.
+    fn try_format_range_paragraphs(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        mut f: impl FnMut(&mut Paragraph),
+    ) -> Option<Self> {
+        let (start, end) = order_positions(start, end);
+        let paths = self.range_paragraph_paths(&start, &end);
+        let mut blocks = self.blocks.clone();
+        mutate_format_in_top(&mut blocks, &paths, |_, para| f(para))
+            .then(|| self.with_blocks(blocks))
+    }
+
     /// Issue #509 — the paragraphs of the cell rectangle
     /// `rows.0..=rows.1` x `cols.0..=cols.1` of the table at `table`
     /// (issue #484 — GRID columns, the `TABLE_CELLS` selection's
@@ -14238,24 +14102,14 @@ fn paragraph_in_block_mut<'a>(
 
 /// Issue #509 — run `f(i, paragraph)` on the paragraph each `paths[i]`
 /// addresses (document order, so targets of one top-level block are
-/// adjacent), marking each one dirty like [`mutate_paragraph_in_top`].
-/// Unlike a loop over that function, each top-level block that holds a
-/// target is cloned ONCE: a 5 000-cell table formatted cell by cell cost
-/// 5 000 deep table clones.
-fn mutate_paragraphs_in_top(
-    top: &mut Vector<Block>,
-    paths: &[BlockPath],
-    mut f: impl FnMut(usize, &mut Paragraph),
-) {
-    mutate_changed_paragraphs_in_top(top, paths, |k, p| {
-        f(k, p);
-        true
-    });
-}
-
-/// Issues #690 / #672 — [`mutate_paragraphs_in_top`] for a mutation that
-/// may leave a paragraph as it was: `f` returns whether it CHANGED the
-/// paragraph (it must not touch one it reports unchanged). Only a changed
+/// adjacent). Unlike a loop over [`mutate_paragraph_in_top`], each
+/// top-level block that holds a target is cloned ONCE: a 5 000-cell table
+/// formatted cell by cell cost 5 000 deep table clones.
+///
+/// Issues #690 / #672 / #783 — the mutation may leave a paragraph as it
+/// was: `f` returns whether it CHANGED the paragraph (it must not touch
+/// one it reports unchanged; formatting commands go through
+/// [`mutate_format_in_top`], which decides that for them). Only a changed
 /// paragraph is marked dirty (its source bytes dropped — an unchanged one
 /// keeps its byte-identical save) and only a block holding one is written
 /// back. Returns whether anything changed, so the caller can answer a
@@ -14295,6 +14149,58 @@ fn mutate_changed_paragraphs_in_top(
         i = j;
     }
     changed
+}
+
+/// Issue #783 — everything a FORMATTING command may change on one
+/// paragraph: its style, resolved and direct paragraph properties, list
+/// binding, character spans, paragraph mark and the tracked records of
+/// either (a format change recorded and then dropped again because the
+/// formatting looks as it did, #381 / #372, leaves them equal). Compared
+/// before and after the command on the paragraphs the command reaches
+/// only — never the whole tree.
+#[derive(PartialEq)]
+struct FormatState {
+    style_id: Option<String>,
+    props: ParaProperties,
+    direct_overrides: ParaProperties,
+    list_item: Option<ListItem>,
+    spans: Vec<StyleRun>,
+    mark_style: Option<Box<SpanStyle>>,
+    revisions: Vec<Revision>,
+    mark_revisions: Vec<Revision>,
+}
+
+impl FormatState {
+    fn of(p: &Paragraph) -> Self {
+        Self {
+            style_id: p.style_id.clone(),
+            props: p.props.clone(),
+            direct_overrides: p.direct_overrides.clone(),
+            list_item: p.list_item,
+            spans: p.spans.clone(),
+            mark_style: p.mark_style.clone(),
+            revisions: p.revisions.clone(),
+            mark_revisions: p.mark_revisions.clone(),
+        }
+    }
+}
+
+/// Issue #783 — [`mutate_changed_paragraphs_in_top`] for a formatting
+/// mutation `f`: a paragraph counts as changed when its [`FormatState`]
+/// differs afterwards, so a command that sets what is already there
+/// dirties nothing (the paragraph keeps its byte-identical save) and, when
+/// no paragraph changed, answers `false` for an undo-free reply
+/// ([`UndoStack::push_if_changed`]).
+fn mutate_format_in_top(
+    top: &mut Vector<Block>,
+    paths: &[BlockPath],
+    mut f: impl FnMut(usize, &mut Paragraph),
+) -> bool {
+    mutate_changed_paragraphs_in_top(top, paths, |k, para| {
+        let before = FormatState::of(para);
+        f(k, para);
+        FormatState::of(para) != before
+    })
 }
 
 /// Delete the block at `path` from its parent container.
