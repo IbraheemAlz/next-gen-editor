@@ -1021,6 +1021,7 @@ pub(crate) fn parse_tab_stop(e: &quick_xml::events::BytesStart) -> Option<engine
         Some("right") | Some("end") => engine::TabKind::Right,
         Some("decimal") => engine::TabKind::Decimal,
         Some("clear") => engine::TabKind::Clear,
+        Some("bar") => engine::TabKind::Bar,
         _ => engine::TabKind::Left,
     };
     Some(engine::TabStop {

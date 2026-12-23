@@ -5573,6 +5573,29 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #639 — a quarter-inch `<w:defaultTabStop>` (the e2e
+        `tab-layout.spec.ts` opens it), and the page of tab stops of every
+        kind whose print rendering by Word the engine is compared with. */
+        PrebuiltFixture {
+            name: "default_tab_stop.docx",
+            bytes: format_docx::test_fixtures::default_tab_stop_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::TAB_GRID_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        PrebuiltFixture {
+            name: "word_tabs.docx",
+            bytes: format_docx::test_fixtures::word_tabs_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::WORD_TABS
+                    .iter()
+                    .map(|(_, t)| t.to_string())
+                    .collect(),
+            ),
+        },
     ]
 }
 

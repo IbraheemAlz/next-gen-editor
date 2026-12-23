@@ -3335,6 +3335,7 @@ mod tests {
             px_size_for_marker: 18.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -3464,6 +3465,7 @@ mod tests {
             px_size_for_marker: 22.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -3578,6 +3580,7 @@ mod tests {
                 px_size_for_marker: 22.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
+                default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
             });
@@ -3678,6 +3681,7 @@ mod tests {
                 px_size_for_marker: 22.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
+                default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
             });
@@ -3797,6 +3801,7 @@ mod tests {
                     px_size_for_marker: 22.0,
                     inline_objects: &[],
                     tab_stops_px: &[],
+                    default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                     font_line: None,
                     hyphenation: None,
                 });
@@ -4735,6 +4740,7 @@ mod tests {
             px_size_for_marker: 18.0,
             inline_objects: &[],
             tab_stops_px: &[(250.0, layout::paragraph::TabKind::Right, leader)],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -5306,6 +5312,7 @@ mod tests {
             px_size_for_marker: 22.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -5423,6 +5430,7 @@ mod tests {
             px_size_for_marker: 22.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
