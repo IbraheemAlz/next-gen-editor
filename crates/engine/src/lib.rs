@@ -112,6 +112,9 @@ pub mod fields;
 mod list_binding_tests;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+/// Issue #689 — which list a list toggle continues or starts.
+#[cfg(test)]
+mod list_toggle_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]
@@ -401,9 +404,10 @@ pub struct DocumentTree {
     /// Sprint 13 (#12) — in-memory mirror of `word/numbering.xml`.
     /// Drives marker resolution + the synthesis path the
     /// `Command::ToggleList { Bullet | Number }` handler invokes.
-    /// `.dirty` flips to `true` only when synth_list_definition
-    /// actually appends new entries; the writer then regenerates
-    /// the part, otherwise the OPC passthrough byte-identical.
+    /// `.dirty` flips to `true` only when a toggle starts a new list
+    /// (`NumberingDefinitions::start_new_list` appends entries); the
+    /// writer then regenerates the part, otherwise the OPC passthrough
+    /// stays byte-identical.
     pub numbering: numbering::NumberingDefinitions,
     /// Phase 3 (#39) — header/footer parts whose content the engine
     /// mutated (or created) since load; the writer regenerates exactly
@@ -9037,6 +9041,13 @@ impl DocumentTree {
         Some((doc, new_id))
     }
 
+    /// Issue #690 — whether `id` names a comment of this document (a
+    /// comment body or an anchored range). A deleted comment is
+    /// tombstoned, never live again.
+    pub fn has_comment(&self, id: u32) -> bool {
+        self.comment_defs.contains_key(&id) || self.comment_ranges.iter().any(|r| r.id == id)
+    }
+
     /// Sprint 7 (UI Edition) — remove a comment by id from both
     /// `comment_defs` and `comment_ranges`.
     ///
@@ -9048,6 +9059,8 @@ impl DocumentTree {
     /// Issue #282 — every removed id is tombstoned in
     /// [`Self::deleted_comments`] (the writer strips its anchors from
     /// replayed source bytes and its body from `comments.xml`).
+    /// Issue #690 — an id [`Self::has_comment`] does not know leaves the
+    /// tree as it is; the engine answers it with a typed error instead.
     pub fn delete_comment(&self, id: u32) -> Self {
         /* Transitive closure of the thread rooted at `id`. Fixpoint
         loop — reply chains are short (Word nests one level, but a
@@ -9744,55 +9757,85 @@ impl DocumentTree {
         self
     }
 
-    /// Sprint 5 (UI Edition) — clear `list_item` on every paragraph
-    /// the range spans. The engine has no numbering synthesizer
-    /// today, so this is the only list mutation that is safe to
-    /// expose: removing list membership cannot introduce a dangling
-    /// `num_id`. Adding list membership is filed as a Core Engine
-    /// task (see project backlog).
-    /// Sprint 13 (#12) — set `Paragraph.list_item = Some(ListItem {
-    /// num_id, ilvl: 0 })` on every paragraph the range spans, then
-    /// re-resolve markers for the whole document. `num_id` is the
-    /// idempotent return from
-    /// [`numbering::NumberingDefinitions::synth_list_definition`] —
-    /// reuses an existing matching template when one is present so
-    /// repeated toggles do not inflate `numbering.xml`.
-    ///
-    /// The synth runs against a CLONED numbering store; only if it
-    /// flips `.dirty` does the new store replace the existing one
-    /// (preserves passthrough byte-identity in the no-op reuse
-    /// case).
+    /// Sprint 13 (#12) — make every paragraph the range spans an item
+    /// of a `kind` list at level 0, then re-resolve markers for the whole
+    /// document. Issue #689 — WHICH list is Word's rule
+    /// ([`Self::list_to_join`]): the list of the paragraph just before the
+    /// range (in numbering order) when it is a `kind` list, else one a
+    /// paragraph of the range already belongs to, else the list of the
+    /// paragraph just after it;
+    /// with none of those the range starts a NEW list
+    /// ([`numbering::NumberingDefinitions::start_new_list`]: a fresh
+    /// `<w:num>` over the stock abstract definition), so it counts from 1
+    /// instead of continuing whichever numbered list the document had.
     pub fn toggle_list_on_range(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         kind: numbering::ListSynthesisKind,
     ) -> Self {
+        self.toggle_list_on_range_joining(start, end, kind, None)
+            .0
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// [`Self::toggle_list_on_range`] that reports what it did: the new
+    /// tree, `None` when every targeted paragraph already is level-0 item
+    /// of the chosen list (issue #690 — the command then changes nothing
+    /// and must not take an undo step), and the list it bound the range
+    /// to (`None` when the range addresses no paragraph). `join` binds
+    /// the range to that list instead of choosing one (when it is a
+    /// `kind` list of this tree): a caller folding one toggle over the
+    /// pieces of a cell rectangle passes the first piece's list on, so
+    /// the whole selection is ONE list, as Word numbers a column of
+    /// cells.
+    ///
+    /// The numbering store is cloned; only a toggle that starts a new list
+    /// appends to it (and flips its `dirty`), so a toggle that joins an
+    /// existing list keeps `numbering.xml` byte-identical.
+    pub fn toggle_list_on_range_joining(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        kind: numbering::ListSynthesisKind,
+        join: Option<u32>,
+    ) -> (Option<Self>, Option<u32>) {
         let (start, end) = order_positions(start, end);
+        let paths = self.range_paragraph_paths(&start, &end);
+        if paths.is_empty() {
+            return (None, None);
+        }
         let mut next_numbering = self.numbering.clone();
-        let num_id = next_numbering.synth_list_definition(kind);
+        let num_id = join
+            .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
+            .or_else(|| self.list_to_join(&paths, kind))
+            .unwrap_or_else(|| next_numbering.start_new_list(kind));
+        let target = ListItem { num_id, ilvl: 0 };
         let mut blocks = self.blocks.clone();
         /* Issue #630 — the binding is the paragraph's own (direct)
-        `<w:numPr>`, so a later restyle keeps it. */
+        `<w:numPr>`, so a later restyle keeps it. A paragraph already in
+        the list (through its own `<w:numPr>` or its style's) is left as
+        it is (#690). */
         let cascade = self.style_cascade();
-        let apply = |para: &mut Paragraph| {
-            cascade.bind_list(
-                para,
-                &self.style_defaults,
-                Some(ListItem { num_id, ilvl: 0 }),
-            );
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+            if para.list_item == Some(target) {
+                return false;
+            }
+            cascade.bind_list(para, &self.style_defaults, Some(target));
             /* resolved_marker is re-stamped by the document-wide
             resolver below — clearing now keeps it consistent if the
             resolver bails on a malformed cascade. */
             para.resolved_marker = None;
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
+            true
+        });
+        if !changed {
+            return (None, Some(num_id));
+        }
         /* Document-wide marker refresh — counters reset at the top
         because the toggled range might appear in the middle. */
         let mut paragraph_refs = rendered_paragraphs_mut(blocks.iter_mut());
         numbering::resolve_markers_in_place(&mut paragraph_refs, &next_numbering);
-        Self {
+        let toggled = Self {
             blocks,
             body_section: self.body_section.clone(),
             headers: self.headers.clone(),
@@ -9821,7 +9864,8 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
-        }
+        };
+        (Some(toggled), Some(num_id))
     }
 
     /// Issue #42 — demote (`delta > 0`) or promote (`delta < 0`) the
@@ -9838,29 +9882,50 @@ impl DocumentTree {
         end: LogicalPos,
         delta: i8,
     ) -> Self {
+        self.try_change_list_level_on_range(start, end, delta)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// [`Self::change_list_level_on_range`], `None` when no targeted
+    /// paragraph's level moves (issue #672: Shift+Tab on a top-level item,
+    /// Tab at level 8, a range with no list item) — the command then
+    /// changes nothing and must not take an undo step.
+    pub fn try_change_list_level_on_range(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        delta: i8,
+    ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         /* Issue #630 — a level change is direct formatting (Word writes
         the paragraph's own `<w:numPr>` for it), whether the list came
         from the paragraph or from its style. */
         let cascade = self.style_cascade();
-        let apply = |para: &mut Paragraph| {
-            if let Some(item) = para.list_item {
-                let ilvl = (i16::from(item.ilvl) + i16::from(delta)).clamp(0, 8) as u8;
-                cascade.bind_list(para, &self.style_defaults, Some(ListItem { ilvl, ..item }));
-                /* resolved_marker is re-stamped by the document-wide
-                resolver below — clearing now keeps it consistent if the
-                resolver bails on a malformed cascade. */
-                para.resolved_marker = None;
-            }
-        };
         let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+            let Some(item) = para.list_item else {
+                return false;
+            };
+            let ilvl = (i16::from(item.ilvl) + i16::from(delta)).clamp(0, 8) as u8;
+            if ilvl == item.ilvl {
+                return false;
+            }
+            cascade.bind_list(para, &self.style_defaults, Some(ListItem { ilvl, ..item }));
+            /* resolved_marker is re-stamped by the document-wide
+            resolver below — clearing now keeps it consistent if the
+            resolver bails on a malformed cascade. */
+            para.resolved_marker = None;
+            true
+        });
+        if !changed {
+            return None;
+        }
         /* Document-wide marker refresh — counters reset at the top
         because the changed range might appear in the middle. */
         let mut paragraph_refs = rendered_paragraphs_mut(blocks.iter_mut());
         numbering::resolve_markers_in_place(&mut paragraph_refs, &self.numbering);
-        Self {
+        Some(Self {
             blocks,
             body_section: self.body_section.clone(),
             headers: self.headers.clone(),
@@ -9889,24 +9954,43 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
-        }
+        })
     }
 
+    /// Sprint 5 (UI Edition) — clear `list_item` on every paragraph
+    /// the range spans (removing list membership cannot introduce a
+    /// dangling `num_id`).
     pub fn clear_list_item_on_range(&self, start: LogicalPos, end: LogicalPos) -> Self {
+        self.try_clear_list_item_on_range(start, end)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// [`Self::clear_list_item_on_range`], `None` when no paragraph of the
+    /// range is a list item (issue #690: `ToggleList Off` on plain text
+    /// changes nothing and must not take an undo step).
+    pub fn try_clear_list_item_on_range(&self, start: LogicalPos, end: LogicalPos) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         let paths = self.range_paragraph_paths(&start, &end);
         /* Issue #630 — out of the list for good: a binding the
         paragraph's style gives it is removed with a direct `numId` 0
         (`StyleCascade::bind_list`), or it comes back on the next restyle
-        and on save + reopen. */
+        and on save + reopen. A paragraph in no list is left as it is
+        (#690). */
         let cascade = self.style_cascade();
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+            if para.list_item.is_none() {
+                return false;
+            }
             cascade.bind_list(para, &self.style_defaults, None);
             para.resolved_marker = None;
             para.resolved_list_indent = None;
+            true
         });
-        Self {
+        if !changed {
+            return None;
+        }
+        let cleared = Self {
             blocks,
             body_section: self.body_section.clone(),
             headers: self.headers.clone(),
@@ -9935,8 +10019,53 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
-        }
-        .with_list_markers_refreshed()
+        };
+        Some(cleared.with_list_markers_refreshed())
+    }
+
+    /// Issue #689 — the list a `kind` toggle over the paragraphs `paths`
+    /// (document order) joins, Word's way: the paragraph just BEFORE the
+    /// first one when it is an item of a `kind` list — the toggle
+    /// continues that list; else the first paragraph of the range that
+    /// already is (re-toggling a list's own items keeps their list); else
+    /// the paragraph just AFTER the last one. `None` = start a new list.
+    /// "Before" / "after" are taken in the order list numbering counts in
+    /// ([`visit_rendered_paragraphs`]: cells row by row, into and out of
+    /// tables), so a paragraph right below a table continues a list that
+    /// ends in the table's last cell, as the counters would.
+    fn list_to_join(&self, paths: &[BlockPath], kind: numbering::ListSynthesisKind) -> Option<u32> {
+        let list_of = |p: &Paragraph| {
+            p.list_item
+                .map(|item| item.num_id)
+                .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
+        };
+        let first = paths.first()?.steps.as_slice();
+        let last = paths.last()?.steps.as_slice();
+        let (mut prev, mut before, mut after) = (None, None, None);
+        let (mut seen_first, mut seen_last) = (false, false);
+        let mut steps = Vec::new();
+        visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |path, p| {
+            if seen_last {
+                after = after.or(Some(p));
+                return;
+            }
+            if !seen_first && path == first {
+                before = prev;
+                seen_first = true;
+            }
+            if seen_first && path == last {
+                seen_last = true;
+            }
+            prev = Some(p);
+        });
+        before
+            .and_then(list_of)
+            .or_else(|| {
+                paths
+                    .iter()
+                    .find_map(|path| self.paragraph_at_path(path).and_then(list_of))
+            })
+            .or_else(|| after.and_then(list_of))
     }
 
     /// Sprint 4 (UI Edition) — set `<w:pgMar>` (top/right/bottom/left
@@ -14069,6 +14198,25 @@ fn mutate_paragraphs_in_top(
     paths: &[BlockPath],
     mut f: impl FnMut(usize, &mut Paragraph),
 ) {
+    mutate_changed_paragraphs_in_top(top, paths, |k, p| {
+        f(k, p);
+        true
+    });
+}
+
+/// Issues #690 / #672 — [`mutate_paragraphs_in_top`] for a mutation that
+/// may leave a paragraph as it was: `f` returns whether it CHANGED the
+/// paragraph (it must not touch one it reports unchanged). Only a changed
+/// paragraph is marked dirty (its source bytes dropped — an unchanged one
+/// keeps its byte-identical save) and only a block holding one is written
+/// back. Returns whether anything changed, so the caller can answer a
+/// command that changed nothing without an undo step.
+fn mutate_changed_paragraphs_in_top(
+    top: &mut Vector<Block>,
+    paths: &[BlockPath],
+    mut f: impl FnMut(usize, &mut Paragraph) -> bool,
+) -> bool {
+    let mut changed = false;
     let mut i = 0;
     while i < paths.len() {
         let head = paths[i].steps.first().copied();
@@ -14082,8 +14230,9 @@ fn mutate_paragraphs_in_top(
             let mut block = original.clone();
             let mut touched = false;
             for (k, path) in paths.iter().enumerate().take(j).skip(i) {
-                if let Some(p) = paragraph_in_block_mut(&mut block, &path.steps[1..], true) {
-                    f(k, p);
+                if let Some(p) = paragraph_in_block_mut(&mut block, &path.steps[1..], true)
+                    && f(k, p)
+                {
                     p.dirty = true;
                     p.source_xml = None;
                     touched = true;
@@ -14091,10 +14240,12 @@ fn mutate_paragraphs_in_top(
             }
             if touched {
                 top.set(n as usize, block);
+                changed = true;
             }
         }
         i = j;
     }
+    changed
 }
 
 /// Delete the block at `path` from its parent container.
@@ -14230,6 +14381,22 @@ impl UndoStack {
         text_remap::debug_assert_tree_in_step(&doc);
         self.snapshots[self.cursor] = doc;
         self.revision += 1;
+    }
+
+    /// Issues #690 / #672 — the ONE commit for a mutation that may
+    /// change nothing: `Some(doc)` is pushed like [`Self::push`] (one undo
+    /// step, the redo branch dropped); `None` — the command left the
+    /// document as it was — pushes nothing, so the redo branch survives
+    /// and no empty step lands in the bounded history (an empty step made
+    /// the next Ctrl+Z appear to do nothing). Returns whether it pushed.
+    /// Handlers learn "unchanged" from the mutation itself (the `try_*`
+    /// variants answer `None`), never by comparing whole trees.
+    pub fn push_if_changed(&mut self, doc: Option<DocumentTree>) -> bool {
+        let Some(doc) = doc else {
+            return false;
+        };
+        self.push(doc);
+        true
     }
 
     pub fn push(&mut self, doc: DocumentTree) {

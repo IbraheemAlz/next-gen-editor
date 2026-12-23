@@ -33,7 +33,7 @@ fn at(block: u32, offset: u32) -> LogicalPos {
 /// `next` = `Normal`).
 fn doc() -> (DocumentTree, u32) {
     let mut d = DocumentTree::from_paragraphs(["one", "two", "three"].map(String::from));
-    let num_id = d.numbering.synth_list_definition(ListSynthesisKind::Number);
+    let num_id = d.numbering.start_new_list(ListSynthesisKind::Number);
     let numbered = Some(ListItem { num_id, ilvl: 0 });
     let mut normal = style("Normal", None, None);
     normal.based_on = None;
@@ -142,7 +142,7 @@ fn modifying_a_style_list_rebinds_its_paragraphs() {
     let (d, _) = doc();
     let d = d.set_paragraph_style(at(0, 0), at(1, 0), Some("ListNumber".into()));
     let mut defs = d.numbering.clone();
-    let bullet = defs.synth_list_definition(ListSynthesisKind::Bullet);
+    let bullet = defs.start_new_list(ListSynthesisKind::Bullet);
     let d = DocumentTree {
         numbering: defs,
         ..d
