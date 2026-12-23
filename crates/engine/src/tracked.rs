@@ -4,8 +4,8 @@
 //! paragraph marks included (deleted marks). Issue #366 — a paste (plain
 //! multi-line or rich) with review mode on records its text and every
 //! paragraph mark it creates as inserted. The other text-level recorders
-//! (`tracked_insert_text`, `tracked_format_change`) live with the
-//! mutators in `lib.rs`; resolution (accept / reject) lives in
+//! (`tracked_insert_text` in `lib.rs`, `tracked_apply_style_targets` in
+//! `tracked_format.rs`) live beside it; resolution (accept / reject) lives in
 //! `revisions.rs`.
 //!
 //! Every text change goes through [`crate::Paragraph::splice_text`] (via
