@@ -5576,26 +5576,28 @@ fn composition_base_direction(
 /// Stamp a [`typed_text_direction`] answer on the paragraphs `from..=to`
 /// (one paragraph when equal) as a direct override — `set_direction`, the
 /// toolbar's own write, so `ApplyStyle` keeps it and the writer emits it.
+/// Issue #662 — with `review` (review mode on, in the body) the stamp is a
+/// paragraph-property change like the toolbar's: recorded through the ONE
+/// recorder ([`DocumentTree::paragraph_command`]), so rejecting the typing
+/// gives the paragraph its direction back too.
 fn with_typed_direction(
     doc: DocumentTree,
     from: &BridgeBlockPath,
     to: &BridgeBlockPath,
     direction: Option<engine::TextDirection>,
+    review: Option<engine::ReviewStamp<'_>>,
 ) -> DocumentTree {
-    match direction {
-        Some(d) => doc.set_direction(
-            EnginePos {
-                path: bridge_to_engine_path(from.clone()),
-                offset: 0,
-            },
-            EnginePos {
-                path: bridge_to_engine_path(to.clone()),
-                offset: 0,
-            },
-            d,
-        ),
-        None => doc,
-    }
+    let Some(d) = direction else {
+        return doc;
+    };
+    let at = |path: &BridgeBlockPath| EnginePos {
+        path: bridge_to_engine_path(path.clone()),
+        offset: 0,
+    };
+    doc.paragraph_command(at(from), at(to), review, |doc, s, e| {
+        Some(doc.set_direction(s, e, d))
+    })
+    .unwrap_or(doc)
 }
 
 /// Issue #731 — [`typed_text_direction`] for a multi-line plain paste of
@@ -5639,6 +5641,7 @@ fn seeded_document(text: &str) -> DocumentTree {
         &top,
         &top,
         typed_text_direction(true, None, text),
+        None,
     )
 }
 
@@ -8643,18 +8646,27 @@ fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
 /// the list there instead of splitting the paragraph: a nested item moves
 /// up one level, a top-level item leaves the list (Word; the OnlyOffice
 /// model "loses or outdents its numbering"). `None` when the paragraph at
-/// `at` is not an empty list item, so Enter splits as usual.
-fn empty_list_item_exit(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<DocumentTree> {
+/// `at` is not an empty list item, so Enter splits as usual. Issue #662 —
+/// a list-membership change like the list buttons', so with `review` it
+/// records the paragraph's `<w:pPrChange>` (the ONE recorder,
+/// [`DocumentTree::paragraph_command`]).
+fn empty_list_item_exit(
+    doc: &DocumentTree,
+    at: &BridgeLogicalPos,
+    review: Option<engine::ReviewStamp<'_>>,
+) -> Option<DocumentTree> {
     let para = doc.paragraph_at_path(&bridge_to_engine_path(at.path.clone()))?;
     let item = para.list_item?;
     if !para.text.is_empty() {
         return None;
     }
     let pos = to_engine_pos(at.clone());
-    Some(if item.ilvl > 0 {
-        doc.change_list_level_on_range(pos.clone(), pos, -1)
-    } else {
-        doc.clear_list_item_on_range(pos.clone(), pos)
+    doc.paragraph_command(pos.clone(), pos, review, |d, s, e| {
+        Some(if item.ilvl > 0 {
+            d.change_list_level_on_range(s, e, -1)
+        } else {
+            d.clear_list_item_on_range(s, e)
+        })
     })
 }
 
@@ -11806,7 +11818,7 @@ impl Engine {
             .and_then(|p| typed_text_direction(holds_no_text(&p.text), p.props.direction, &text));
         let at_path = engine_to_bridge_path(pos.path.clone());
         let new_doc = self.undo.current().insert_text(pos, &text);
-        let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed);
+        let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed, None);
         self.undo.push(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -15194,7 +15206,10 @@ impl Engine {
     /// engine) to the live document over `[start, end]`, once per
     /// [`Self::format_pieces`] piece, threading the result. The body
     /// path of every paragraph-formatting command goes through here, so
-    /// a `TABLE_CELLS` selection formats exactly its rectangle.
+    /// a `TABLE_CELLS` selection formats exactly its rectangle — and,
+    /// issue #662, so with review mode on every paragraph the command
+    /// changes records its `<w:pPrChange>` through the ONE recorder
+    /// ([`DocumentTree::paragraph_command`]).
     ///
     /// Issues #690 / #672 / #783 — `f` is the engine mutation's `try_*`
     /// form, which reports "nothing changed" as `None`: the fold answers
@@ -15207,13 +15222,26 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
         let mut doc: Option<DocumentTree> = None;
         for (s, e) in self.format_pieces(start, end) {
-            if let Some(next) = f(doc.as_ref().unwrap_or(self.undo.current()), s, e) {
+            let base = doc.as_ref().unwrap_or(self.undo.current());
+            if let Some(next) = base.paragraph_command(s, e, review, &mut f) {
                 doc = Some(next);
             }
         }
         doc
+    }
+
+    /// Issue #662 — who records a tracked paragraph-property change:
+    /// the review author, at `date` (the [`Self::current_review_date`] a
+    /// caller took when review mode is on — `None` when it is off).
+    fn review_stamp<'a>(&'a self, date: Option<&'a str>) -> Option<engine::ReviewStamp<'a>> {
+        date.map(|date| engine::ReviewStamp {
+            author: &self.review_author,
+            date,
+        })
     }
 
     /* ===========================================================
@@ -18330,7 +18358,9 @@ impl Engine {
         /* Issue #731 — as in the body. */
         let typed = typed_direction_at(&base, &start.path, &text);
         let new_doc = base.insert_text(to_engine_pos(start.clone()), &text);
-        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
+        /* A story records no tracked change (#662: the review pane
+        resolves the body only). */
+        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, None);
         let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` is the live selection's start or
         `do_insert_text_interactive`'s `clamp_pos`'d `at`, never a raw wire
@@ -18548,6 +18578,7 @@ impl Engine {
                 &block_path_plus(&start.path, line),
                 &caret.path,
                 Some(d),
+                None,
             ),
             None => new_doc,
         };
@@ -20131,7 +20162,12 @@ impl Engine {
         } else {
             base.insert_text(to_engine_pos(start.clone()), &text)
         };
-        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
+        /* Issue #662 — with review mode on the stamp is recorded. */
+        let review = tracking.then_some(engine::ReviewStamp {
+            author: &author,
+            date: &date,
+        });
+        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, review);
         /* Issue #512 audit: `start` is the live selection's start (every
         selection store is clamped) or the `clamp_pos`'d `at` above - never a
         raw wire offset - so the add cannot wrap. */
@@ -20251,13 +20287,17 @@ impl Engine {
             }
         };
         /* Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list
-        item ends the list there instead of splitting. Not while review
-        mode records: a numbering change is no tracked revision the engine
-        can write, so the tracked split stays. */
+        item ends the list there instead of splitting. Issue #662 — with
+        review mode on too, in the body: the numbering change is recorded
+        as the paragraph's `<w:pPrChange>`. A story records no tracked
+        change (the review pane resolves the body only), so there the
+        tracked split stays. */
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
         if collapsed
-            && !self.tracking_changes
-            && let Some(exited) = self.with_selection_doc(|d| empty_list_item_exit(d, &at))
+            && (review.is_none() || !self.story_active())
+            && let Some(exited) = self.with_selection_doc(|d| empty_list_item_exit(d, &at, review))
         {
             self.layout_cache.get_mut().clear();
             if self.story_active() {
@@ -21446,23 +21486,23 @@ impl Engine {
         let first = start.path.clone();
         /* Issue #366 — with review mode on, every pasted line is a
         tracked insertion and every newline an inserted paragraph mark. */
-        let (new_doc, caret) = if self.tracking_changes {
-            base.tracked_insert_multiline(
-                to_engine_pos(start),
-                &normalized,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.insert_multiline(to_engine_pos(start), &normalized)
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let (new_doc, caret) = match review {
+            Some(r) => {
+                base.tracked_insert_multiline(to_engine_pos(start), &normalized, r.author, r.date)
+            }
+            None => base.insert_multiline(to_engine_pos(start), &normalized),
         };
         let caret = to_bridge_pos(caret);
+        /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = match typed {
             Some((line, d)) => with_typed_direction(
                 new_doc,
                 &block_path_plus(&first, line),
                 &caret.path,
                 Some(d),
+                review,
             ),
             None => new_doc,
         };
@@ -21554,17 +21594,16 @@ impl Engine {
         let landing = start.path.clone();
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
-        let (new_doc, caret) = if self.tracking_changes {
-            base.tracked_insert_rich_blocks(
-                to_engine_pos(start),
-                &blocks_in,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.insert_rich_blocks(to_engine_pos(start), &blocks_in)
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let (new_doc, caret) = match review {
+            Some(r) => {
+                base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
+            }
+            None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
-        let new_doc = with_typed_direction(new_doc, &landing, &landing, typed);
+        /* Issue #662 — with review mode on the stamp is recorded. */
+        let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
         self.commit_edit(new_doc, to_bridge_pos(caret))
     }
 
@@ -35719,6 +35758,11 @@ mod line_pitch_tests;
 /// Issue #489 — a selection that includes a paragraph mark formats it.
 #[cfg(test)]
 mod mark_format_tests;
+
+/// Issues #662 / #677 — paragraph commands with review mode on record the
+/// paragraph's `<w:pPrChange>`.
+#[cfg(test)]
+mod tracked_paragraph_tests;
 
 /// Issue #387 — comment highlights + the caret-reveal stamp.
 #[cfg(test)]
