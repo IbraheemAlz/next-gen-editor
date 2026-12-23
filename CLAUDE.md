@@ -558,7 +558,8 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   line (`mark_line_metrics`), so "Ctrl+A -> 8 pt" shrinks every line, and an
   emptied paragraph types with it (#293). Readers (`attrs_mixed_over`,
   `range_flags`) still sample a mark only for a paragraph with no text. Review
-  mode patches the mark without recording a mark `<w:rPrChange>` (#372). The
+  mode records the mark's change too (issue #372: one `FormatChange` per mark in
+  `mark_revisions`, written as the mark's `<w:rPrChange>` — see `docx.md`). The
   writer adds the mark's `<w:rPr>` as a pure insertion (`tools/roundtrip` step 66).
   e2e: `mark-format.spec.ts` reads line heights off the selection overlay. List
   markers are stamped over the same deep walk (`visit_rendered_paragraphs` /

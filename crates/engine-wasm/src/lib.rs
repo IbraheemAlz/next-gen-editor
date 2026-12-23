@@ -1953,6 +1953,11 @@ struct RevisionOut {
     /// index in the top-level table at `block` (`start == end == 0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     row: Option<u32>,
+    /// Issue #382 — a tracked PARAGRAPH-PROPERTY change (`<w:pPrChange>`,
+    /// kind `format`), over the whole paragraph (`start == 0`, `end` = its
+    /// length); address it by `revision_id`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    para_props: bool,
     /// Issue #304 — the revision's stable id
     /// (`DocumentTree::revision_entries`): what `AcceptRevision` /
     /// `RejectRevision` take as `revision_id`. Unique per row, unchanged
@@ -2005,9 +2010,12 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 engine::RevisionSlot::Row { row, .. } => Some(row),
                 _ => None,
             };
+            let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
             let (start, end) = if mark {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
+            } else if para_props {
+                (0, e.paragraph.map_or(0, |p| p.text.len() as u32))
             } else if row.is_some() {
                 (0, 0)
             } else {
@@ -2023,6 +2031,7 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 move_name: r.move_name.clone(),
                 mark,
                 row,
+                para_props,
                 revision_id: e.id,
                 path: engine_to_bridge_path(e.at.path.clone()),
                 depth,
@@ -2733,13 +2742,14 @@ const REVISION_MOVE_COLOR: [u8; 4] = [0x6A, 0x1B, 0x9A, 0xFF];
 /// tracked change (paint-only review decoration), in the same tint as
 /// the matching text revision. Issue #303 — a mark carrying several
 /// changes shows its LATEST state (an inserted-then-deleted mark reads
-/// as deleted).
+/// as deleted). Issue #372 — a mark FORMATTING change tints nothing,
+/// like a text one (the overlay below skips `FormatChange`).
 fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
-    para.mark_revisions.last().map(|r| match r.kind {
-        engine::RevisionKind::Insert => REVISION_INSERT_COLOR,
-        engine::RevisionKind::Delete => REVISION_DELETE_COLOR,
-        engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => REVISION_MOVE_COLOR,
-        engine::RevisionKind::FormatChange => REVISION_INSERT_COLOR,
+    para.mark_revisions.iter().rev().find_map(|r| match r.kind {
+        engine::RevisionKind::Insert => Some(REVISION_INSERT_COLOR),
+        engine::RevisionKind::Delete => Some(REVISION_DELETE_COLOR),
+        engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => Some(REVISION_MOVE_COLOR),
+        engine::RevisionKind::FormatChange => None,
     })
 }
 
@@ -11225,33 +11235,24 @@ impl Engine {
             self.pending_format = Some(armed);
             return self.selection_changed();
         }
-        /* Sprint 14 (#14) — capture the pre-mutation `SpanStyle` at
-        the range's start before applying the patch; the
-        `FormatChange` revision carries it as `prev_attrs` so reject
-        can restore the original look. */
-        let prev_attrs_for_revision = if self.tracking_changes {
-            self.undo
-                .current()
-                .paragraph_at_path(&bridge_to_engine_path(range.start.path.clone()))
-                .map(|p| p.style_at(range.start.offset))
-                .unwrap_or_default()
-        } else {
-            SpanStyle::default()
-        };
         /* Issue #509 — every paragraph the range reaches (cells, rows,
         nested tables; the whole rectangle of a `TABLE_CELLS` selection),
         not the first one. */
         let targets = self.format_targets_in(self.undo.current(), &range.start, &range.end);
-        let new_doc = self.undo.current().apply_style_targets(&targets, patch);
+        /* Issue #381 — with review mode on, each stretch of uniformly
+        formatted text records its OWN pre-change formatting (the writer
+        serializes it as the run's `<w:rPrChange>`), and a change that
+        restores the recorded formatting drops the record. */
         let new_doc = if self.tracking_changes {
-            new_doc.tracked_format_change_targets(
+            let date = self.current_review_date();
+            self.undo.current().tracked_apply_style_targets(
                 &targets,
-                prev_attrs_for_revision,
-                self.review_author.clone(),
-                self.current_review_date(),
+                patch,
+                &self.review_author,
+                &date,
             )
         } else {
-            new_doc
+            self.undo.current().apply_style_targets(&targets, patch)
         };
         self.undo.push(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -33872,6 +33873,10 @@ mod nested_revision_tests;
 /// Issue #442 — structural edits tracked in review mode (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod tracked_structure_tests;
+
+/// Issue #381 — a tracked formatting change survives a save (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod tracked_format_save_tests;
 
 #[cfg(test)]
 mod revision_address_tests;
