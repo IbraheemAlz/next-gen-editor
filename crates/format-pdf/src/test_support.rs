@@ -600,6 +600,7 @@ mod tests {
                 height: 200.0,
             },
             margins: Margins::uniform(36.0),
+            scale: 1.0,
             blocks: vec![LayoutBlock::Paragraph(para)],
             header: None,
             footer: None,

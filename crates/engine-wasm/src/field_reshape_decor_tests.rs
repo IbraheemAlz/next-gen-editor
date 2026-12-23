@@ -30,6 +30,14 @@ fn bottom_rule() -> engine::CellBorders {
     }
 }
 
+fn strokes(p: &ParagraphBox) -> Option<engine::CellBorders> {
+    p.borders.as_ref().map(|b| b.strokes.clone())
+}
+
+/// Issue #648 — [`bottom_rule`] (1.5 pt, no `w:space`) lies under the last
+/// line, inside the paragraph's box; the shading reaches its centre line.
+const RULE_PX: f32 = 1.5;
+
 /// `"Page <cached>"` with a PAGE field over the cached digits.
 fn page_paragraph(cached: &str, props: engine::ParaProperties) -> engine::Paragraph {
     engine::Paragraph {
@@ -166,7 +174,8 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
 
     /* Decorations, stamped from the model by the ONE helper. */
     assert_eq!(restamped.shading, Some(YELLOW));
-    assert_eq!(restamped.borders, Some(bottom_rule()));
+    assert_eq!(strokes(restamped), Some(bottom_rule()));
+    assert_eq!(restamped.borders, twin.borders, "with their room");
     assert_eq!(restamped.review_mark, Some(REVISION_INSERT_COLOR));
     /* Placement stamps of the body loop + the paginator survive. */
     assert!(restamped.keep_next, "keep-with-next");
@@ -199,10 +208,11 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
         x0 + restamped.size.width,
         y0 + restamped.size.height,
     );
+    let fill = (rect.0, rect.1, rect.2, rect.3 - RULE_PX / 2.0);
     let yellow = fills_of(&scene, YELLOW);
     assert_eq!(yellow.len(), 1, "{yellow:?}");
     assert!(
-        near(yellow[0], rect),
+        near(yellow[0], fill),
         "fill {:?} vs rect {rect:?}",
         yellow[0]
     );
@@ -210,13 +220,8 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
     assert_eq!(rule.len(), 1, "{rule:?}");
     let r = rule[0];
     assert!(
-        (r.0 - rect.0).abs() < 0.01 && (r.2 - rect.2).abs() < 0.01,
-        "{r:?}"
-    );
-    assert!(
-        r.1 < rect.3 && r.3 > rect.3 && (r.3 - r.1) < 4.0,
-        "a hairline across the bottom edge {}: {r:?}",
-        rect.3
+        near(r, (rect.0, rect.3 - RULE_PX, rect.2, rect.3)),
+        "the rule is the box's last 1.5 px, under the text: {r:?} vs {rect:?}"
     );
 }
 
@@ -279,22 +284,22 @@ fn a_header_page_paragraph_keeps_its_shading_on_every_page() {
             i + 1
         );
         assert_eq!(p.shading, Some(PALE_BLUE), "page {}", i + 1);
-        assert_eq!(p.borders, Some(bottom_rule()), "page {}", i + 1);
+        assert_eq!(strokes(p), Some(bottom_rule()), "page {}", i + 1);
         let x0 = page.margins.left + p.origin.x;
         let y0 = top + page.header_band_top() + p.origin.y;
         let rect = (x0, y0, x0 + p.size.width, y0 + p.size.height);
+        let fill = (rect.0, rect.1, rect.2, rect.3 - RULE_PX / 2.0);
         assert!(
-            near(fills[i], rect),
+            near(fills[i], fill),
             "page {}: fill {:?} vs rect {rect:?}",
             i + 1,
             fills[i]
         );
         let r = rules[i];
         assert!(
-            r.1 < rect.3 && r.3 > rect.3 && (r.3 - r.1) < 4.0,
-            "page {}: a hairline across {}: {r:?}",
-            i + 1,
-            rect.3
+            near(r, (rect.0, rect.3 - RULE_PX, rect.2, rect.3)),
+            "page {}: the rule under the text: {r:?} vs {rect:?}",
+            i + 1
         );
         top += page.size.height;
     }
