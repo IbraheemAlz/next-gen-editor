@@ -131,7 +131,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   a `PageBox` is minted (the paginator's flush, the Even/Odd-page filler)
   and nowhere else: body, bands, note bands, columns, floats, page
   decor, paint, PDF and hit-testing read `PageBox::margins`. Never swap
-  on a call site; flag off is geometry-identical.
+  on a call site; flag off is geometry-identical. The formatted number
+  itself is `engine::PageNumType::number` (issue #732: saturating), for the
+  stamp and the PAGE fields alike.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with

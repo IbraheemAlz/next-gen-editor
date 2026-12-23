@@ -6160,7 +6160,8 @@ fn layout_table_box_uncached(
     (grid, spans, vMerge, content); the RTL presentation is one visual
     mirror of cell x-origins + start/end edge resolution. Geometry,
     hit-testing, image rects, paint and PDF all follow the boxes. */
-    if table.props.bidi_visual {
+    let rtl = table.props.is_bidi_visual(tl.sctx.table_styles);
+    if rtl {
         layout::mirror_bidi_visual(&mut table_box);
     }
     /* Issue #173 — `<w:jc>` + `<w:tblInd>` (direction-aware through
@@ -6171,7 +6172,7 @@ fn layout_table_box_uncached(
         &mut table_box,
         table.props.alignment,
         twips_to_layout_px(table.props.indent_twips, scale),
-        table.props.bidi_visual,
+        rtl,
         available_width_px,
     );
     table_box
@@ -8741,7 +8742,7 @@ fn cell_exit_step(
     };
     let rtl_table = doc
         .table_at_path(&table)
-        .is_some_and(|t| t.props.bidi_visual);
+        .is_some_and(|t| doc.table_is_bidi_visual(t));
     let paths = doc_paragraph_paths(doc);
     let Some(at) = paths.iter().position(|p| *p == here) else {
         return stepped;
@@ -17067,7 +17068,7 @@ impl Engine {
             Some(BridgeCellProperties {
                 shading: cell.props.shading.map(rgba_to_bridge_color),
                 borders: engine_borders_to_bridge(cell.props.borders.as_ref()),
-                table_bidi_visual: table.props.bidi_visual,
+                table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
                     table_path,
                     row: region.top,
@@ -31000,6 +31001,70 @@ mod tests {
             hit.path.steps.get(1),
             Some(&BridgePathStep::Cell { row: 0, col: 2 })
         );
+    }
+
+    /// Issue #786 — the direction a table STYLE gives (`<w:tblPr>
+    /// <w:bidiVisual/>`) mirrors the table like its own flag; the table's
+    /// explicit OFF wins over it, and the read-back and the HTML say what
+    /// layout paints.
+    #[test]
+    fn a_table_styles_bidi_visual_mirrors_unless_the_table_says_off() {
+        let styled = |own: Option<bool>| {
+            let mut d = rtl_table_doc(own == Some(true));
+            d.table_styles.insert(
+                "Rtl".into(),
+                engine::TableStyle {
+                    id: "Rtl".into(),
+                    bidi_visual: Some(true),
+                    ..Default::default()
+                },
+            );
+            let t = d.blocks[1].as_table_mut().expect("table");
+            t.props.table_style_id = Some("Rtl".into());
+            t.props.bidi_visual_off = own == Some(false);
+            d
+        };
+        for (own, rtl) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let doc = styled(own);
+            assert_eq!(
+                format_html::to_html(&doc).contains("<table dir=\"rtl\""),
+                rtl,
+                "{own:?}"
+            );
+            let mut e = test_engine_with_doc(doc);
+            let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("pages");
+            assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+            let row = &first_table(&pages).rows[0];
+            assert_eq!(
+                row.cells[0].origin.x > row.cells[2].origin.x,
+                rtl,
+                "{own:?}: column 1 is rightmost"
+            );
+            let caret = BridgeLogicalPos {
+                path: BridgeBlockPath {
+                    steps: vec![
+                        BridgePathStep::Block { idx: 1 },
+                        BridgePathStep::Cell { row: 0, col: 0 },
+                        BridgePathStep::Block { idx: 0 },
+                    ],
+                },
+                offset: 0,
+            };
+            e.selection = Some(SelectionState {
+                anchor: caret.clone(),
+                caret,
+                ideal_x: None,
+                kind: SelectionKind::Linear,
+            });
+            let Event::SelectionChanged {
+                cell_properties: Some(cell),
+                ..
+            } = e.selection_changed()
+            else {
+                panic!("a caret in a cell reports it");
+            };
+            assert_eq!(cell.table_bidi_visual, rtl, "{own:?}");
+        }
     }
 
     /// Issue #79 — text-order oracle (the differential `rtl_table.docx`

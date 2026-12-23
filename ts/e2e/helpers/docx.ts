@@ -41,15 +41,23 @@ export function documentXml(body: string): string {
     );
 }
 
+/** The package's own parts a spec may spell its own way (issue #636). */
+export interface PackageParts {
+    /** `[Content_Types].xml`. */
+    contentTypes?: string;
+    /** `word/_rels/document.xml.rels` (default: a self-closing root). */
+    documentRels?: string;
+}
+
 /** A minimal OPC package around `document` (a full `word/document.xml`). */
-export function storedDocx(document: string): Uint8Array {
+export function storedDocx(document: string, parts: PackageParts = {}): Uint8Array {
     const enc = new TextEncoder();
     let zip = emptyZip();
     for (const [name, xml] of [
-        ['[Content_Types].xml', CONTENT_TYPES],
+        ['[Content_Types].xml', parts.contentTypes ?? CONTENT_TYPES],
         ['_rels/.rels', DOT_RELS],
         ['word/document.xml', document],
-        ['word/_rels/document.xml.rels', DOC_RELS],
+        ['word/_rels/document.xml.rels', parts.documentRels ?? DOC_RELS],
     ] as const) {
         zip = appendStoredEntry(zip, name, enc.encode(xml));
     }
