@@ -1469,8 +1469,10 @@ mod tests {
     /// / #597, and the closed #491, #492, #511) — each nightly
     /// input builds a package with a block where no block may stand (a
     /// `<w:p>` before the body, unclosed so the EOF repair makes it enclose
-    /// the body, or nested in another paragraph by the same repair). Its
-    /// zero-edit save used to read back duplicated or lost text; the read
+    /// the body, or nested in another paragraph by the same repair). Issue
+    /// #719 is the paragraph-content half: a `<w:r>` between blocks, whose
+    /// text landed on the next paragraph while the save carried no bytes for
+    /// it. Its zero-edit save used to read back duplicated or lost text; the read
     /// now refuses it (`MalformedXml`, so `check_roundtrip` has no save to
     /// compare) and the real dispatcher answers the typed
     /// `DocumentUnreadable` with the open document untouched. The
@@ -1494,6 +1496,10 @@ mod tests {
             ("repro_591", "outside the document body"),
             ("repro_588", "inside a paragraph"),
             ("repro_594", "inside a paragraph"),
+            // Issue #719 — the same family, one level down: a stray RUN
+            // that carries content (`<w:r><w:br/></w:r>`) between two
+            // top-level tables.
+            ("repro_719", "outside a paragraph"),
         ] {
             let data = std::fs::read(dir.join(seed)).expect("the reproducer is committed");
             run_docx_roundtrip(&data);
