@@ -16,12 +16,24 @@
  *     picture's visual left / right edge and stop; Up / Down put the caret
  *     before / after the picture and then apply the motion, so the walk
  *     starts in the picture's own line. Shift extends from there.
- *   - Escape, Enter, Tab, Home / End and every typing key leave the object
- *     selection: the caret goes just BEFORE the picture's anchor (in the
- *     story that owns it) and the key then does its normal job. Typing
- *     therefore inserts before the picture, it does not replace it (memo
- *     §9 "leaving object selection (Esc, Delete, typing) puts the caret
- *     just before the object's anchor").
+ *   - Issue #780 — a typing key (a character, space, an IME / dead key) and
+ *     Enter leave the object selection with the caret just AFTER the
+ *     picture (`at + 3`, in the story that owns it) and the key then does
+ *     its normal job: the character is inserted behind the picture, the
+ *     picture is kept, and Enter breaks the paragraph behind it (the
+ *     picture stays on its line, the text after it moves down). That is
+ *     what Word for the web does (verified live, oracle epic #733 K1-K3);
+ *     the clean-room memo's "typing leaves the selection before the
+ *     anchor" (§9, an OnlyOffice observation) lost to it. The same rule
+ *     makes Insert Picture leave the caret behind the new picture: the
+ *     inserted picture is object-selected and the engine's caret already
+ *     sits past its sentinel, so the first keystroke continues from there.
+ *     "After" is the LOGICAL end (`at + 3`) whatever the paragraph
+ *     direction; the arrows below are the visual ones.
+ *   - Escape, Tab, Home / End, PageUp / PageDown and Ctrl+V leave the
+ *     selection with the caret just BEFORE the anchor and go on (Escape
+ *     stops there). Word's behaviour for those was not part of the #780
+ *     observation, so they keep the memo §9 rule.
  *   - Issue #506 — Ctrl/Cmd+C and Ctrl/Cmd+X keep the object selection
  *     and let the native copy / cut event run; its handler puts the
  *     picture's sentinel in the engine's selection first
@@ -137,6 +149,15 @@ const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'C
  *  selection: Shift-in-preparation of Shift+Click, Ctrl before Ctrl+C). */
 export const isModifierOnly = (key: string): boolean => MODIFIER_KEYS.has(key);
 
+/** Issue #780 — `true` for a key that types text: one character (any
+ *  Unicode scalar, a space included), or the placeholders a browser reports
+ *  for an input method / dead-key / virtual-keyboard keystroke whose
+ *  character arrives in `beforeinput` / the composition events
+ *  (`Process`, `Dead`, `Unidentified`). Named keys (`Tab`, `Home`, `F1`,
+ *  ...) are longer than one scalar. */
+export const isTextKey = (key: string): boolean =>
+    key === 'Process' || key === 'Dead' || key === 'Unidentified' || Array.from(key).length === 1;
+
 /** What a key does while `img` is object-selected. */
 export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKeyPlan {
     if (isModifierOnly(k.key)) return { kind: 'ignore' };
@@ -204,9 +225,16 @@ export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKey
        document, not on the object. */
     if (chord || alt || /^F\d{1,2}$/.test(k.key)) return { kind: 'keep' };
 
-    /* Typing, Enter, Tab, Home / End, PageUp / PageDown, IME ("Process"),
-       dead keys: leave the object selection, caret before the anchor, and
-       let the key do its normal job from there. */
+    /* Issue #780 — typing and Enter act AFTER the picture (Word for the
+       web): the caret goes behind the sentinel and the key does its normal
+       job from there, so the picture is kept and never replaced. */
+    if (k.key === 'Enter' || isTextKey(k.key)) {
+        return { kind: 'caret', edge: 'after', consume: false };
+    }
+
+    /* Tab, Home / End, PageUp / PageDown, ...: leave the object selection,
+       caret before the anchor, and let the key do its normal job from
+       there. */
     return { kind: 'caret', edge: 'before', consume: false };
 }
 
