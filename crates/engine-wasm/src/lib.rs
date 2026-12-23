@@ -21463,23 +21463,21 @@ impl Engine {
         rows (cells joined with tabs, rows with newlines). Issue #579 — a
         picture has no plain-text form: `plain` leaves its U+FFFC sentinel
         out (it travels in `html`). */
-        let plain = doc.targets_plain_text(&self.format_targets_in(&doc, &start, &end));
-        let estart = to_engine_pos(start);
-        let eend = to_engine_pos(end);
-        /* The selection's blocks (paragraphs + any tables it spans),
-        clipped at the endpoints — fed to the rich HTML serializer so
-        the clipboard carries cell shading + borders + image extents
-        for high-fidelity round-trip (UX_BEHAVIOR_SPEC §V). The
-        paragraph-only `slice` still feeds the legacy `.docx`
-        fragment path until `from_rich_paragraphs` learns to accept
-        blocks. Issue #579 — every picture's bytes ride its
+        let targets = self.format_targets_in(&doc, &start, &end);
+        let plain = doc.targets_plain_text(&targets);
+        /* Issue #617 — both rich flavours are written from ONE slice, over
+        the very targets the plain text reads: the covered paragraphs, a
+        table by the rows (or the rectangle) the selection covers, nested
+        tables included. The HTML carries cell shading + borders + image
+        extents for high-fidelity round-trip (UX_BEHAVIOR_SPEC §V).
+        Issue #579 — every picture's bytes ride its
         `<img src="data:…">` (bounded), looked up in the REAL tree's
         media map: the blobs are document-level, a story's synthetic
         `selection_doc()` tree holds none of its own. Issue #714 — the
         same tree says which lists are bulleted / numbered and which
         paragraphs are headings (numbering and styles are document-level
         too). */
-        let block_slice = doc.slice_blocks(estart.clone(), eend.clone());
+        let block_slice = doc.slice_targets(&targets);
         let engine::html::ClipboardHtml { html, media } =
             engine::html::to_clipboard_html(&block_slice, self.undo.current());
         let media = media
@@ -21500,15 +21498,13 @@ impl Engine {
         of its own — see `story_doc()`), so it is read off the real tree
         even for a copy issued from inside a header/footer/note story. */
         let docx_fragment = if include_docx {
-            let paragraph_slice = doc.slice(estart, eend);
-            let mut fragment_doc = DocumentTree::from_rich_paragraphs(paragraph_slice);
-            let source_package = self.undo.current().source_package.clone();
             /* Issue #468 — the copied paragraphs keep their source markup
-            (`w14:paraId`, …): the fragment's synthesized root must
-            re-declare the source root's bindings (the #100 rule, as on
-            the save path), or the save-side gate refuses the fragment —
-            it used to ship namespace-ill-formed. */
-            fragment_doc.document_root_attrs = self.undo.current().document_root_attrs.clone();
+            (`w14:paraId`, …): the fragment's synthesized root re-declares
+            the source root's bindings (the #100 rule, as on the save
+            path), or the save-side gate refuses the fragment. */
+            let source = self.undo.current();
+            let fragment_doc = source.clipboard_fragment(block_slice);
+            let source_package = source.source_package.clone();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, source_package.as_deref())
                 .unwrap_or_default()
         } else {
@@ -35886,6 +35882,11 @@ mod backspace_mark_tests;
 /// cell that starts with, ends with, or only holds a nested table.
 #[cfg(test)]
 mod cell_select_nested_tests;
+/// Issues #617 / #810 — the three clipboard flavours of a selection across
+/// containers carry the same text, a whole table cut and pasted back is
+/// the table; Delete over a rectangle beside merged cells clears only it.
+#[cfg(test)]
+mod clipboard_range_tests;
 /// Issue #561 — typing over, deleting and copying a selection across
 /// containers (body ↔ cell, a Tab-selected cell through a nested table,
 /// a cell rectangle).
