@@ -274,6 +274,7 @@ fn header_story_toggle_arms_and_applies_pending_formatting() {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert!(e.story_active());

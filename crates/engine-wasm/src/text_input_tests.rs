@@ -262,6 +262,7 @@ fn a_header_story_gets_the_same_cleaning() {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

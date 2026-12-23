@@ -83,6 +83,7 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
             return Some(ParagraphStyle {
                 id: id.into(),
                 name: "Normal".into(),
+                gallery: crate::style_gallery::builtin_gallery("Normal"),
                 ..Default::default()
             });
         }
@@ -112,12 +113,16 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
     };
     Some(ParagraphStyle {
         id: id.into(),
-        name,
         based_on: Some(normal.into()),
         para,
         run,
         next: Some(normal.into()),
         is_default: false,
+        /* Issue #658 — Word's own definition carries its gallery
+        metadata (uiPriority, qFormat): the style stays in the gallery
+        where it was offered once it is materialized. */
+        gallery: crate::style_gallery::builtin_gallery(&name),
+        name,
     })
 }
 
