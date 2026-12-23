@@ -164,6 +164,115 @@ fn tracked_enter_at_either_end_rejects_to_one_paragraph() {
     );
 }
 
+/// Issue #677 — a heading whose style names another `<w:next>`: `doc`
+/// holds `texts` as `Heading1` paragraphs (Heading 1 → Normal).
+fn headings(texts: &[&str]) -> DocumentTree {
+    let mut d = DocumentTree::from_paragraphs(texts.iter().map(|t| t.to_string()));
+    for (id, next) in [("Heading1", Some("Normal")), ("Normal", None)] {
+        d.styles.insert(
+            id.into(),
+            crate::ParagraphStyle {
+                id: id.into(),
+                name: id.into(),
+                next: next.map(str::to_owned),
+                para: crate::ParaProperties {
+                    keep_next: Some(id == "Heading1"),
+                    ..crate::ParaProperties::default()
+                },
+                ..crate::ParagraphStyle::default()
+            },
+        );
+    }
+    for i in 0..texts.len() as u32 {
+        d = d.set_paragraph_style(pos(i, 0), pos(i, 0), Some("Heading1".into()));
+    }
+    d
+}
+
+fn styles(d: &DocumentTree) -> Vec<Option<String>> {
+    d.blocks
+        .iter()
+        .filter_map(Block::as_paragraph)
+        .map(|p| p.style_id.clone())
+        .collect()
+}
+
+/// Issue #677 — Enter typed with review mode on in an EMPTY Heading 1
+/// paragraph: the new paragraph takes `<w:next>` (Normal), and that switch
+/// of the ORIGINAL mark's paragraph is recorded (`<w:pPrChange>`, #662),
+/// so Reject All gives back one empty Heading 1 — not a Normal one.
+#[test]
+fn rejecting_a_tracked_enter_in_an_empty_heading_restores_the_heading() {
+    let d = headings(&[""]);
+    let t = d.tracked_split_paragraph(pos(0, 0), ME, DATE);
+    assert_eq!(
+        styles(&t),
+        vec![Some("Heading1".into()), Some("Normal".into())]
+    );
+    let right = t.nth_paragraph(1).unwrap();
+    let change = right.props_change().expect("the next-style switch is recorded");
+    assert_eq!(change.style_id.as_deref(), Some("Heading1"));
+    assert_eq!(change.revision.author, ME);
+    /* Reject all: exactly the original paragraph. */
+    let rejected = t.resolve_all_revisions(false);
+    assert!(!rejected.has_revisions());
+    assert_eq!(texts(&rejected), vec![""]);
+    assert_eq!(styles(&rejected), vec![Some("Heading1".into())]);
+    let (a, b) = (rejected.nth_paragraph(0).unwrap(), d.nth_paragraph(0).unwrap());
+    assert_eq!(
+        (&a.props, &a.direct_overrides, a.list_item),
+        (&b.props, &b.direct_overrides, b.list_item)
+    );
+    /* Accept all: both paragraphs as typed, nothing pending. */
+    let accepted = t.resolve_all_revisions(true);
+    assert!(!accepted.has_revisions());
+    assert_eq!(
+        styles(&accepted),
+        vec![Some("Heading1".into()), Some("Normal".into())]
+    );
+    /* One decision at a time: rejecting the inserted mark leaves the
+    formatting change pending on the surviving paragraph — rejecting it
+    too gives the heading back. */
+    let mark = t
+        .revision_entries()
+        .into_iter()
+        .find(|e| matches!(e.at.slot, crate::RevisionSlot::Mark(_)))
+        .expect("the inserted mark is listed");
+    let once = t.resolve_revision(&mark.at, false).expect("resolved");
+    assert_eq!(texts(&once), vec![""]);
+    let props = once
+        .revision_entries()
+        .into_iter()
+        .find(|e| e.at.slot == crate::RevisionSlot::Props)
+        .expect("the formatting change is still listed");
+    let twice = once.resolve_revision(&props.at, false).expect("resolved");
+    assert!(!twice.has_revisions());
+    assert_eq!(styles(&twice), vec![Some("Heading1".into())]);
+}
+
+/// Issue #677 — the non-empty heading keeps working, and a split that does
+/// not switch styles (Enter in the middle) records no formatting change.
+#[test]
+fn a_tracked_enter_after_a_heading_rejects_to_the_heading() {
+    let d = headings(&["Title"]);
+    let t = d.tracked_split_paragraph(pos(0, 5), ME, DATE);
+    assert_eq!(
+        styles(&t),
+        vec![Some("Heading1".into()), Some("Normal".into())]
+    );
+    let rejected = t.resolve_all_revisions(false);
+    assert_eq!(texts(&rejected), vec!["Title"]);
+    assert_eq!(styles(&rejected), vec![Some("Heading1".into())]);
+    assert!(!rejected.has_revisions());
+    let middle = d.tracked_split_paragraph(pos(0, 2), ME, DATE);
+    assert_eq!(
+        styles(&middle),
+        vec![Some("Heading1".into()), Some("Heading1".into())]
+    );
+    assert!(middle.nth_paragraph(1).unwrap().props_change().is_none());
+    assert_eq!(middle.revision_entries().len(), 1, "only the inserted mark");
+}
+
 /// A paragraph break inside the reviewer's own pending insertion keeps
 /// both halves tracked (splitting used to drop every revision): reject
 /// removes the typed text AND the break.

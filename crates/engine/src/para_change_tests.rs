@@ -159,3 +159,287 @@ fn bounds_repair_reaches_the_recorded_properties() {
     assert!(d.repair_bounds() > 0);
     assert_eq!(crate::first_point_field_beyond_bound(&d), None);
 }
+
+/* ===================================================================
+Issue #662 — paragraph-level commands made with review mode on record
+the paragraph's `<w:pPrChange>` through ONE recorder
+(`DocumentTree::paragraph_command` / `settle_paragraph_changes`).
+=================================================================== */
+
+const ME: &str = "Reviewer";
+const WHEN: &str = "2026-12-23T00:00:00Z";
+
+fn stamp() -> Option<crate::ReviewStamp<'static>> {
+    Some(crate::ReviewStamp {
+        author: ME,
+        date: WHEN,
+    })
+}
+
+fn pos(block: u32, offset: u32) -> crate::LogicalPos {
+    crate::LogicalPos::new(BlockPath::top(block), offset)
+}
+
+/// Two plain paragraphs and a `Quote` style (indented).
+fn plain() -> DocumentTree {
+    let mut d = DocumentTree::from_paragraphs(["one".to_string(), "two".to_string()]);
+    d.styles.insert(
+        "Quote".into(),
+        ParagraphStyle {
+            id: "Quote".into(),
+            name: "Quote".into(),
+            para: ParaProperties {
+                indent: crate::Indent {
+                    start_twips: 720,
+                    ..crate::Indent::default()
+                },
+                ..ParaProperties::default()
+            },
+            ..ParagraphStyle::default()
+        },
+    );
+    d
+}
+
+/// Run the paragraph command `f` over paragraph `block` the way the
+/// editor does (the ONE recorder), with or without review mode.
+fn command(
+    d: &DocumentTree,
+    block: u32,
+    review: Option<crate::ReviewStamp<'_>>,
+    f: impl FnOnce(&DocumentTree, crate::LogicalPos, crate::LogicalPos) -> Option<DocumentTree>,
+) -> DocumentTree {
+    d.paragraph_command(pos(block, 0), pos(block, 0), review, f)
+        .unwrap_or_else(|| d.clone())
+}
+
+fn centre(d: &DocumentTree, block: u32, review: Option<crate::ReviewStamp<'_>>) -> DocumentTree {
+    command(d, block, review, |d, s, e| {
+        Some(d.set_alignment(s, e, Alignment::Center))
+    })
+}
+
+/// What a rejection must give back: the style, the direct properties, the
+/// list binding (and the resolved view).
+fn state(p: &crate::Paragraph) -> (Option<String>, ParaProperties, ParaProperties, Option<crate::ListItem>) {
+    let mut direct = p.direct_overrides.clone();
+    direct.change = None;
+    let mut props = p.props.clone();
+    props.change = None;
+    (p.style_id.clone(), direct, props, p.list_item)
+}
+
+#[test]
+fn a_tracked_alignment_records_the_paragraph_as_it_was() {
+    let d = plain();
+    let t = centre(&d, 0, stamp());
+    let p = t.nth_paragraph(0).unwrap();
+    assert_eq!(p.props.alignment, Some(Alignment::Center));
+    let c = p.props_change().expect("the change is recorded");
+    assert_eq!(c.revision.kind, RevisionKind::FormatChange);
+    assert_eq!((c.revision.author.as_str(), c.revision.date.as_str()), (ME, WHEN));
+    assert_eq!(c.revision.id, None, "an engine-made record has no w:id yet");
+    assert_eq!(c.props.alignment, None, "recorded: no alignment of its own");
+    assert_eq!(c.style_id, None);
+    assert_eq!(p.props.change, p.direct_overrides.change, "props carry it");
+    /* Listed once, as a paragraph-formatting row. */
+    let entries = t.revision_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].at.slot, RevisionSlot::Props);
+    assert_eq!(entries[0].at.path, BlockPath::top(0));
+    /* The other paragraph is untouched. */
+    assert!(t.nth_paragraph(1).unwrap().props_change().is_none());
+}
+
+#[test]
+fn without_review_mode_nothing_is_recorded() {
+    let t = centre(&plain(), 0, None);
+    assert_eq!(
+        t.nth_paragraph(0).unwrap().props.alignment,
+        Some(Alignment::Center)
+    );
+    assert!(!t.has_revisions());
+}
+
+#[test]
+fn a_paragraph_the_command_leaves_alone_records_nothing() {
+    let d = centre(&plain(), 0, None);
+    /* Already centred: no property changes, no record. */
+    let t = centre(&d, 0, stamp());
+    assert!(!t.has_revisions());
+}
+
+#[test]
+fn a_second_change_keeps_the_original_record() {
+    let d = plain();
+    let t = centre(&d, 0, stamp());
+    let t = command(&t, 0, stamp(), |d, s, e| {
+        Some(d.set_paragraph_style(s, e, Some("Quote".into())))
+    });
+    let t = command(&t, 0, stamp(), |d, s, e| {
+        Some(d.set_paragraph_indent(s, e, 72.0, 0.0, 0.0))
+    });
+    let p = t.nth_paragraph(0).unwrap();
+    let c = p.props_change().expect("one record");
+    assert_eq!(c.style_id, None, "the ORIGINAL style");
+    assert_eq!(c.props.alignment, None);
+    assert_eq!(c.props.indent, crate::Indent::default());
+    assert_eq!(t.revision_entries().len(), 1);
+    /* Reject: exactly the paragraph it was. */
+    let rejected = t.resolve_all_revisions(false);
+    assert!(!rejected.has_revisions());
+    assert_eq!(
+        state(rejected.nth_paragraph(0).unwrap()),
+        state(d.nth_paragraph(0).unwrap())
+    );
+}
+
+#[test]
+fn returning_to_the_recorded_properties_drops_the_record() {
+    let d = plain();
+    let t = command(&d, 0, stamp(), |d, s, e| {
+        Some(d.set_paragraph_indent(s, e, 36.0, 0.0, 0.0))
+    });
+    assert!(t.has_revisions());
+    /* Tracked or not, the indent going back is no change any more. */
+    for review in [None, stamp()] {
+        let back = command(&t, 0, review, |d, s, e| {
+            Some(d.set_paragraph_indent(s, e, 0.0, 0.0, 0.0))
+        });
+        assert!(!back.has_revisions(), "review {review:?}");
+        let p = back.nth_paragraph(0).unwrap();
+        assert!(p.props_change().is_none() && p.props.change.is_none());
+    }
+}
+
+#[test]
+fn accept_keeps_and_reject_restores_every_paragraph_command() {
+    let mut d = plain();
+    /* Paragraph 1 starts in a list, so the level change and "list off"
+    have something to act on. */
+    d = d
+        .toggle_list_on_range_joining(
+            pos(1, 0),
+            pos(1, 0),
+            crate::numbering::ListSynthesisKind::Bullet,
+            None,
+        )
+        .0
+        .expect("in a list");
+    let stroke = crate::BorderStroke {
+        style: crate::BorderStyle::Single,
+        size_eighth_pt: 8,
+        color: None,
+        space_pt: None,
+        shadow: false,
+        frame: false,
+    };
+    type Cmd = Box<
+        dyn Fn(&DocumentTree, crate::LogicalPos, crate::LogicalPos) -> Option<DocumentTree>,
+    >;
+    let commands: Vec<(&str, u32, Cmd)> = vec![
+        ("align", 0, Box::new(|d, s, e| Some(d.set_alignment(s, e, Alignment::Justify)))),
+        (
+            "direction",
+            0,
+            Box::new(|d, s, e| Some(d.set_direction(s, e, crate::TextDirection::Rtl))),
+        ),
+        (
+            "indent",
+            0,
+            Box::new(|d, s, e| Some(d.set_paragraph_indent(s, e, 18.0, 9.0, -12.0))),
+        ),
+        (
+            "tabs",
+            0,
+            Box::new(|d, s, e| {
+                Some(d.set_tab_stops(
+                    s,
+                    e,
+                    vec![crate::TabStopPatch {
+                        position_pt: 144.0,
+                        kind: crate::TabKind::Right,
+                        leader: None,
+                    }],
+                ))
+            }),
+        ),
+        (
+            "style",
+            0,
+            Box::new(|d, s, e| Some(d.set_paragraph_style(s, e, Some("Quote".into())))),
+        ),
+        ("line spacing", 0, Box::new(|d, s, e| Some(d.set_line_spacing(s, e, 2.0)))),
+        (
+            "shading",
+            0,
+            Box::new(|d, s, e| Some(d.set_paragraph_shading(s, e, Some([255, 255, 0, 255])))),
+        ),
+        (
+            "borders",
+            0,
+            Box::new(move |d, s, e| {
+                Some(d.set_paragraph_borders(
+                    s,
+                    e,
+                    Some(crate::CellBorders {
+                        top: Some(stroke.clone()),
+                        bottom: Some(stroke.clone()),
+                        ..Default::default()
+                    }),
+                ))
+            }),
+        ),
+        (
+            "list on",
+            0,
+            Box::new(|d, s, e| {
+                d.toggle_list_on_range_joining(
+                    s,
+                    e,
+                    crate::numbering::ListSynthesisKind::Number,
+                    None,
+                )
+                .0
+            }),
+        ),
+        ("list level", 1, Box::new(|d, s, e| d.try_change_list_level_on_range(s, e, 1))),
+        ("list off", 1, Box::new(|d, s, e| d.try_clear_list_item_on_range(s, e))),
+    ];
+    for (name, block, f) in &commands {
+        let t = command(&d, *block, stamp(), f);
+        let p = t.nth_paragraph(*block).unwrap();
+        assert!(p.props_change().is_some(), "{name}: recorded");
+        assert_eq!(t.revision_entries().len(), 1, "{name}: one row");
+        let accepted = t.resolve_all_revisions(true);
+        assert!(!accepted.has_revisions(), "{name}: accepted");
+        assert_eq!(
+            state(accepted.nth_paragraph(*block).unwrap()),
+            state(p),
+            "{name}: accept keeps the change"
+        );
+        let rejected = t.resolve_all_revisions(false);
+        assert!(!rejected.has_revisions(), "{name}: rejected");
+        assert_eq!(
+            state(rejected.nth_paragraph(*block).unwrap()),
+            state(d.nth_paragraph(*block).unwrap()),
+            "{name}: reject restores the paragraph"
+        );
+    }
+}
+
+#[test]
+fn a_change_read_from_the_file_is_the_record_that_stays() {
+    /* `doc()`'s paragraph carries Ann's record (a right-aligned `Quote`
+    paragraph); a tracked edit by someone else keeps it (and its bag
+    element) — one record, the original. */
+    let d = doc();
+    let t = command(&d, 0, stamp(), |d, s, e| {
+        Some(d.set_line_spacing(s, e, 1.5))
+    });
+    let p = t.nth_paragraph(0).unwrap();
+    let c = p.props_change().expect("kept");
+    assert_eq!(c.revision.author, "Ann");
+    assert_eq!(c.style_id.as_deref(), Some("Quote"));
+    assert_eq!(bag(&p.direct_overrides), vec![MARK_RPR.to_vec(), CHANGE_XML.to_vec()]);
+}

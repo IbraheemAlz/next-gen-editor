@@ -398,12 +398,20 @@ fn tracked_delete_marks_the_cells_text_and_backspace_the_rows() {
     }
     let accepted = t.doc.resolve_all_revisions(true);
     let (cleared, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 2, 2), RowDelete::Clear);
-    let accepted_table = shape_of(&[accepted.blocks[1].clone()]);
-    assert_eq!(
-        accepted_table,
-        shape_of(&[cleared.blocks[0].clone()]),
-        "accept clears the rows like the untracked Delete"
+    /* Issue #755 — the WHOLE document: `Before` goes with its mark, as
+    the untracked Delete removes it (the mark is recorded deleted). */
+    assert!(
+        t.doc.blocks[0]
+            .as_paragraph()
+            .is_some_and(|p| p.mark_revisions.iter().any(|r| r.kind == RevisionKind::Delete)),
+        "Before's mark is recorded as deleted"
     );
+    assert_eq!(
+        shape(&accepted),
+        shape(&cleared),
+        "accept clears the rows and removes Before like the untracked Delete"
+    );
+    assert!(!accepted.has_revisions());
     /* Backspace: every entered row marked deleted (#365). */
     let t = d
         .try_tracked_delete_range_rows(
@@ -426,10 +434,59 @@ fn tracked_delete_marks_the_cells_text_and_backspace_the_rows() {
         assert_eq!(marked, r < 2, "row {r} marked deleted: {marked}");
     }
     let accepted = t.doc.resolve_all_revisions(true);
-    assert_eq!(
-        shape_of(&[accepted.blocks[1].clone()]),
-        r#"["c1" | "c2" | "c3"]"#
-    );
+    let (removed, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 2, 2), RowDelete::Remove);
+    assert_eq!(shape(&accepted), shape(&removed), "accept == the untracked Backspace");
+    assert_eq!(shape(&accepted), r#"["c1" | "c2" | "c3"], "After""#);
+    /* Reject gives the document back. */
+    assert_eq!(shape(&t.doc.resolve_all_revisions(false)), shape(&d));
+}
+
+/// Issue #755 — the untracked rule's exceptions hold for the tracked twin:
+/// a start INSIDE the paragraph keeps its mark (the paragraph keeps its
+/// head), a mark that ends a section stays, and when the entered table
+/// goes whole with no paragraph after it, the paragraph stays to hold the
+/// caret. Several paragraphs before the table all go. Accepting matches
+/// the untracked deletion every time.
+#[test]
+fn a_tracked_delete_into_a_table_takes_the_front_mark_by_the_untracked_rule() {
+    let check = |d: &DocumentTree, from: LogicalPos, to: LogicalPos, rows: RowDelete| {
+        let t = d
+            .try_tracked_delete_range_rows(from.clone(), to.clone(), ME, DATE, rows)
+            .expect("recorded");
+        let (untracked, _) = d.delete_range_at(from, to, rows);
+        let accepted = t.doc.resolve_all_revisions(true);
+        assert_eq!(shape(&accepted), shape(&untracked), "accept == untracked");
+        assert!(!accepted.has_revisions());
+        assert_eq!(shape(&t.doc.resolve_all_revisions(false)), shape(d));
+        accepted
+    };
+    let d = oracle();
+    /* From inside `Before`: its head and mark stay. */
+    let kept = check(&d, at(&[b(0)], 3), cell_at(1, 2, 2), RowDelete::Clear);
+    assert!(shape(&kept).starts_with(r#""Bef", ["#), "{}", shape(&kept));
+    /* Two paragraphs in front of the table, from the first one's start. */
+    let two = doc_of(vec![
+        para("One"),
+        para("Two"),
+        grid(&[&["a1", "a2"], &["b1", "b2"]]),
+        para("After"),
+    ]);
+    let gone = check(&two, at(&[b(0)], 0), at(&[b(2), c(0, 1), b(0)], 2), RowDelete::Clear);
+    assert!(shape(&gone).starts_with('['), "{}", shape(&gone));
+    let gone = check(&two, at(&[b(0)], 0), at(&[b(2), c(0, 1), b(0)], 2), RowDelete::Remove);
+    assert_eq!(shape(&gone), r#"["b1" | "b2"], "After""#);
+    /* The whole table removed and nothing after it: the paragraph holds
+    the caret. */
+    let last = doc_of(vec![para("Before"), grid(&[&["a1", "a2"], &["b1", "b2"]])]);
+    let held = check(&last, at(&[b(0)], 0), at(&[b(1), c(1, 1), b(0)], 2), RowDelete::Remove);
+    assert_eq!(shape(&held), r#""""#);
+    /* A section break on the mark: the paragraph stays. */
+    let mut sect = oracle();
+    if let Some(Block::Paragraph(p)) = sect.blocks.get_mut(0) {
+        p.section_end = Some(Box::default());
+    }
+    let kept = check(&sect, at(&[b(0)], 0), cell_at(1, 2, 2), RowDelete::Clear);
+    assert!(shape(&kept).starts_with(r#""", ["#), "{}", shape(&kept));
 }
 
 /// The row snap never leaves a malformed table (`table_shape_defects`, the

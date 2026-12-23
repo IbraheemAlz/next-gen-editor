@@ -156,7 +156,7 @@ mod tracked_paste_tests;
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
-pub use para_change::ParaPropsChange;
+pub use para_change::{ParaPropsChange, ReviewStamp};
 pub use revisions::{MAX_REVISION_TABLE_DEPTH, for_each_paragraph_nested};
 use text_remap::join_at_seam;
 pub use text_remap::{

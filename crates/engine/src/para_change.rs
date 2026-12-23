@@ -22,10 +22,27 @@
 //! Table-level changes (`<w:tblPrChange>`, `<w:trPrChange>`,
 //! `<w:tcPrChange>`, `<w:tblGridChange>`) are not modeled: they stay
 //! verbatim grab-bag bytes.
+//!
+//! Issue #662 — a paragraph-level command made IN the editor with review
+//! mode on records one too, through ONE recorder
+//! ([`DocumentTree::paragraph_command`] /
+//! [`DocumentTree::settle_paragraph_changes`], per paragraph
+//! [`Paragraph::settle_props_change`]): every paragraph whose properties
+//! (style, direct properties, own list binding — [`PropsState`]) the
+//! command changed records what it had BEFORE (author, review date, no
+//! `w:id`), unless it already carries a record — Word keeps ONE, the
+//! original, like a run's `<w:rPrChange>` (issue #381) — and a record the
+//! change returned the paragraph to (tracked or not) is dropped, exactly
+//! as accepting it would. The writer spells an engine-made record as the
+//! `<w:pPrChange>` the reader reads back into the same model
+//! (format-docx `writer`, `with_props_change`).
 
 use serde::{Deserialize, Serialize};
 
-use crate::{GrabBag, ListItem, ParaProperties, Paragraph, Revision, StyleCascade};
+use crate::{
+    BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, ParaProperties, Paragraph, Revision,
+    RevisionKind, StyleCascade,
+};
 
 /// Issue #382 — one `<w:pPrChange>` (module docs).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -86,6 +103,13 @@ pub(crate) fn accept(para: &mut Paragraph) {
 /// Reject the paragraph's property change: the recorded style, direct
 /// properties (their unmodeled children included) and list binding come
 /// back, the mark's run properties stay, and `props` re-cascades.
+///
+/// Issue #662 — the resolved `props` are re-derived from the restored
+/// style and direct properties BEFORE the list binding is settled
+/// ([`StyleCascade::recompute`] reads the old `props` to tell an own
+/// binding from an inherited one), so a list the recorded style gave the
+/// paragraph comes back as the style's, never baked in as its own
+/// `<w:numPr>`.
 pub(crate) fn reject(para: &mut Paragraph, cascade: &StyleCascade<'_>, defaults: &ParaProperties) {
     let Some(change) = para.direct_overrides.change.take() else {
         return;
@@ -109,9 +133,163 @@ pub(crate) fn reject(para: &mut Paragraph, cascade: &StyleCascade<'_>, defaults:
         .collect();
     fragments.extend(mark);
     direct.grab_bag = (!fragments.is_empty()).then(|| Box::new(GrabBag { fragments }));
+    para.props = cascade.resolve(defaults, style_id.as_deref(), &direct);
     para.direct_overrides = direct;
     para.style_id = style_id;
     para.list_item = list_item;
     cascade.recompute(para, defaults);
     para.dirty = true;
+}
+
+/// Issue #662 — who records an editor-made paragraph-property change, and
+/// when: the `w:author` / `w:date` of its `<w:pPrChange>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewStamp<'a> {
+    pub author: &'a str,
+    pub date: &'a str,
+}
+
+/// Issue #662 — the paragraph-property state a `<w:pPrChange>` records and
+/// a rejection restores: the style and the direct properties with the
+/// paragraph's OWN list binding ([`Paragraph::direct_list_binding`]). Left
+/// out: the change record itself, and the grab-bag fragments that are no
+/// paragraph property — the `<w:pPrChange>` element and the paragraph
+/// MARK's `<w:rPr>` (reject keeps the mark's, [`reject`]).
+#[derive(PartialEq)]
+struct PropsState {
+    style_id: Option<String>,
+    props: ParaProperties,
+}
+
+/// `props` without its change record and the fragments [`PropsState`]
+/// leaves out.
+fn without_attachments(mut props: ParaProperties) -> ParaProperties {
+    props.change = None;
+    if let Some(b) = props.grab_bag.as_deref_mut() {
+        b.fragments
+            .retain(|f| !is_change_fragment(f) && !is_mark_rpr_fragment(f));
+        if b.fragments.is_empty() {
+            props.grab_bag = None;
+        }
+    }
+    props
+}
+
+impl ParaPropsChange {
+    /// The state this record restores ([`PropsState`]).
+    fn state(&self) -> PropsState {
+        PropsState {
+            style_id: self.style_id.clone(),
+            props: without_attachments(self.props.clone()),
+        }
+    }
+}
+
+impl Paragraph {
+    /// The paragraph's current [`PropsState`].
+    fn props_state(&self) -> PropsState {
+        let mut props = without_attachments(self.direct_overrides.clone());
+        props.list_item = self.direct_list_binding();
+        PropsState {
+            style_id: self.style_id.clone(),
+            props,
+        }
+    }
+
+    /// Issue #662 — settle the tracked property change of this paragraph
+    /// after an edit made it from `before` (the same paragraph as it was):
+    /// when its properties changed ([`PropsState`]), a record the change
+    /// returned them to is dropped (accepted — tracked or not), and with
+    /// `review` a paragraph without a record records `before`'s state
+    /// (one record, the original: a pending one is kept). Returns whether
+    /// the paragraph changed. A paragraph whose properties the edit left
+    /// alone is never touched.
+    pub(crate) fn settle_props_change(
+        &mut self,
+        before: &Paragraph,
+        review: Option<ReviewStamp<'_>>,
+    ) -> bool {
+        let now = self.props_state();
+        let was = before.props_state();
+        if was == now {
+            return false;
+        }
+        if let Some(change) = self.props_change() {
+            if change.state() == now {
+                accept(self);
+                return true;
+            }
+            return false;
+        }
+        let Some(stamp) = review else {
+            return false;
+        };
+        let change = Box::new(ParaPropsChange {
+            revision: Revision {
+                start: 0,
+                end: 0,
+                kind: RevisionKind::FormatChange,
+                author: stamp.author.to_owned(),
+                date: stamp.date.to_owned(),
+                id: None,
+                prev_attrs: None,
+                move_name: None,
+            },
+            style_id: was.style_id,
+            props: was.props,
+            list_item: before.list_item,
+        });
+        self.props.change = Some(change.clone());
+        self.direct_overrides.change = Some(change);
+        self.dirty = true;
+        true
+    }
+}
+
+impl DocumentTree {
+    /// Issue #662 — the ONE recorder of paragraph-property changes: `self`
+    /// is what a paragraph-level command made of `before`, `paths` the
+    /// paragraphs it addressed (they address the same paragraphs in
+    /// both trees — a paragraph command moves no block). Every one whose
+    /// properties changed settles its `<w:pPrChange>`
+    /// ([`Paragraph::settle_props_change`]: recorded with `review`, a
+    /// restored record dropped either way).
+    pub fn settle_paragraph_changes(
+        &self,
+        before: &DocumentTree,
+        paths: &[BlockPath],
+        review: Option<ReviewStamp<'_>>,
+    ) -> Self {
+        let mut blocks = self.blocks.clone();
+        let changed = crate::mutate_changed_paragraphs_in_top(&mut blocks, paths, |k, para| {
+            before
+                .paragraph_at_path(&paths[k])
+                .is_some_and(|was| para.settle_props_change(was, review))
+        });
+        if changed {
+            self.with_blocks(blocks)
+        } else {
+            self.clone()
+        }
+    }
+
+    /// Issue #662 — run the paragraph-level range command `f` (alignment,
+    /// indents, spacing, direction, style, borders, shading, tab stops,
+    /// list membership and level — every one resolves its paragraphs with
+    /// [`Self::range_paragraph_paths`]) over `[start, end]`, then settle the
+    /// tracked property change of each paragraph it reached
+    /// ([`Self::settle_paragraph_changes`]). `None` when `f` changed
+    /// nothing.
+    pub fn paragraph_command(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        review: Option<ReviewStamp<'_>>,
+        f: impl FnOnce(&Self, LogicalPos, LogicalPos) -> Option<Self>,
+    ) -> Option<Self> {
+        let (start, end) = crate::order_positions(start, end);
+        let paths = self.range_paragraph_paths(&start, &end);
+        let after = f(self, start, end)?;
+        Some(after.settle_paragraph_changes(self, &paths, review))
+    }
 }

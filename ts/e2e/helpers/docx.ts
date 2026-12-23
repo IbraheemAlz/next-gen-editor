@@ -41,16 +41,39 @@ export function documentXml(body: string): string {
     );
 }
 
-/** A minimal OPC package around `document` (a full `word/document.xml`). */
-export function storedDocx(document: string): Uint8Array {
+/** A minimal OPC package around `document` (a full `word/document.xml`),
+ *  with `styles` (a full `word/styles.xml`) as its style part when given. */
+export function storedDocx(document: string, styles?: string): Uint8Array {
     const enc = new TextEncoder();
     let zip = emptyZip();
-    for (const [name, xml] of [
-        ['[Content_Types].xml', CONTENT_TYPES],
-        ['_rels/.rels', DOT_RELS],
-        ['word/document.xml', document],
-        ['word/_rels/document.xml.rels', DOC_RELS],
-    ] as const) {
+    const parts: Array<[string, string]> =
+        styles === undefined
+            ? [
+                  ['[Content_Types].xml', CONTENT_TYPES],
+                  ['_rels/.rels', DOT_RELS],
+                  ['word/document.xml', document],
+                  ['word/_rels/document.xml.rels', DOC_RELS],
+              ]
+            : [
+                  [
+                      '[Content_Types].xml',
+                      CONTENT_TYPES.replace(
+                          '</Types>',
+                          '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
+                      ),
+                  ],
+                  ['_rels/.rels', DOT_RELS],
+                  ['word/document.xml', document],
+                  ['word/styles.xml', styles],
+                  [
+                      'word/_rels/document.xml.rels',
+                      DOC_RELS.replace(
+                          '/>',
+                          '><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+                      ),
+                  ],
+              ];
+    for (const [name, xml] of parts) {
         zip = appendStoredEntry(zip, name, enc.encode(xml));
     }
     return zip;

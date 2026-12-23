@@ -8193,18 +8193,27 @@ fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
 /// the list there instead of splitting the paragraph: a nested item moves
 /// up one level, a top-level item leaves the list (Word; the OnlyOffice
 /// model "loses or outdents its numbering"). `None` when the paragraph at
-/// `at` is not an empty list item, so Enter splits as usual.
-fn empty_list_item_exit(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<DocumentTree> {
+/// `at` is not an empty list item, so Enter splits as usual. Issue #662 —
+/// a list-membership change like the list buttons', so with `review` it
+/// records the paragraph's `<w:pPrChange>` (the ONE recorder,
+/// [`DocumentTree::paragraph_command`]).
+fn empty_list_item_exit(
+    doc: &DocumentTree,
+    at: &BridgeLogicalPos,
+    review: Option<engine::ReviewStamp<'_>>,
+) -> Option<DocumentTree> {
     let para = doc.paragraph_at_path(&bridge_to_engine_path(at.path.clone()))?;
     let item = para.list_item?;
     if !para.text.is_empty() {
         return None;
     }
     let pos = to_engine_pos(at.clone());
-    Some(if item.ilvl > 0 {
-        doc.change_list_level_on_range(pos.clone(), pos, -1)
-    } else {
-        doc.clear_list_item_on_range(pos.clone(), pos)
+    doc.paragraph_command(pos.clone(), pos, review, |d, s, e| {
+        Some(if item.ilvl > 0 {
+            d.change_list_level_on_range(s, e, -1)
+        } else {
+            d.clear_list_item_on_range(s, e)
+        })
     })
 }
 
@@ -14361,7 +14370,10 @@ impl Engine {
     /// engine) to the live document over `[start, end]`, once per
     /// [`Self::format_pieces`] piece, threading the result. The body
     /// path of every paragraph-formatting command goes through here, so
-    /// a `TABLE_CELLS` selection formats exactly its rectangle.
+    /// a `TABLE_CELLS` selection formats exactly its rectangle — and,
+    /// issue #662, so with review mode on every paragraph the command
+    /// changes records its `<w:pPrChange>` through the ONE recorder
+    /// ([`DocumentTree::paragraph_command`]).
     fn fold_pieces(
         &self,
         start: &BridgeLogicalPos,
@@ -14382,13 +14394,26 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
         let mut doc: Option<DocumentTree> = None;
         for (s, e) in self.format_pieces(start, end) {
-            if let Some(next) = f(doc.as_ref().unwrap_or(self.undo.current()), s, e) {
+            let base = doc.as_ref().unwrap_or(self.undo.current());
+            if let Some(next) = base.paragraph_command(s, e, review, &mut f) {
                 doc = Some(next);
             }
         }
         doc
+    }
+
+    /// Issue #662 — who records a tracked paragraph-property change:
+    /// the review author, at `date` (the [`Self::current_review_date`] a
+    /// caller took when review mode is on — `None` when it is off).
+    fn review_stamp<'a>(&'a self, date: Option<&'a str>) -> Option<engine::ReviewStamp<'a>> {
+        date.map(|date| engine::ReviewStamp {
+            author: &self.review_author,
+            date,
+        })
     }
 
     /* ===========================================================
@@ -19217,13 +19242,18 @@ impl Engine {
             }
         };
         /* Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list
-        item ends the list there instead of splitting. Not while review
-        mode records: a numbering change is no tracked revision the engine
-        can write, so the tracked split stays. */
+        item ends the list there instead of splitting. Issue #662 — with
+        review mode on too, in the body: the numbering change is recorded
+        as the paragraph's `<w:pPrChange>`. A story records no tracked
+        change (the review pane resolves the body only), so there the
+        tracked split stays. */
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
         if collapsed
-            && !self.tracking_changes
-            && let Some(exited) = self.with_selection_doc(|d| empty_list_item_exit(d, &at))
+            && (review.is_none() || !self.story_active())
+            && let Some(exited) =
+                self.with_selection_doc(|d| empty_list_item_exit(d, &at, review))
         {
             self.layout_cache.get_mut().clear();
             if self.story_active() {
@@ -34030,6 +34060,11 @@ mod line_pitch_tests;
 /// Issue #489 — a selection that includes a paragraph mark formats it.
 #[cfg(test)]
 mod mark_format_tests;
+
+/// Issues #662 / #677 — paragraph commands with review mode on record the
+/// paragraph's `<w:pPrChange>`.
+#[cfg(test)]
+mod tracked_paragraph_tests;
 
 /// Issue #387 — comment highlights + the caret-reveal stamp.
 #[cfg(test)]
