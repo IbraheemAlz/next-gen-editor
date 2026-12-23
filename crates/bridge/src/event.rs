@@ -572,6 +572,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         pictures_not_pasted: Vec<PictureNotPasted>,
+        /// Issue #845 — what `ReplaceMatch` / `ReplaceAllMatches` did;
+        /// `None` (skipped on the wire) on every other reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        replaced: Option<ReplaceReport>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -689,6 +694,40 @@ pub enum Event {
         /// hidden ones (a name starting with `_`: `_Toc…`, `_Ref…`,
         /// `_GoBack`) are left out, as in its own lists.
         bookmarks: Vec<OutlineBookmark>,
+    },
+
+    /// Issue #845 — reply to [`crate::Command::GetFindSeed`].
+    FindSeed {
+        /// `None` when the selection is nothing to search for: collapsed,
+        /// longer than a search, over several paragraphs, a picture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        text: Option<String>,
+    },
+
+    /// Issue #845 — reply to [`crate::Command::Find`].
+    FindResults {
+        /// Every match in the document, whatever `rows` holds.
+        count: u32,
+        /// The place (0-based) of the match the live selection covers
+        /// exactly; `None` when it covers none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        current: Option<u32>,
+        /// The place of `rows[0]`.
+        first_row: u32,
+        rows: Vec<FindRow>,
+        /// `SelectionChanged.document_revision` of the document searched.
+        document_revision: u64,
+    },
+
+    /// Issue #845 — reply to [`crate::Command::GetFindHighlights`].
+    FindHighlights {
+        first_page: u32,
+        last_page: u32,
+        /// The asked pages that show a match, in page order.
+        pages: Vec<FindPageHighlights>,
+        document_revision: u64,
     },
 
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
@@ -904,6 +943,46 @@ pub struct OutlineBookmark {
     pub name: String,
     /// Where the bookmark starts.
     pub at: LogicalPos,
+}
+
+/// Issue #845 — one row of the results list ([`Event::FindResults`]): the
+/// match with the text around it, on one line.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct FindRow {
+    pub before: String,
+    /// The match as the document spells it.
+    pub found: String,
+    pub after: String,
+    /// The direction of its paragraph.
+    pub direction: Direction,
+    /// The kind of story it is in; `None` for the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub area: Option<crate::HeaderFooterArea>,
+    /// `false`: found, but the caret cannot be put there (a text box inside
+    /// a header, a footer or a note). `GoToMatch` steps over it.
+    pub reachable: bool,
+}
+
+/// Issue #845 — the matches one page shows ([`Event::FindHighlights`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct FindPageHighlights {
+    /// 0-based page.
+    pub page: u32,
+    /// One rect per line and direction run a match covers, in device px from
+    /// the PAGE's top left corner.
+    pub rects: Vec<Rect>,
+}
+
+/// Issue #845 — what a replacement did
+/// ([`Event::SelectionChanged::replaced`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplaceReport {
+    /// Matches that got the new text. `0` from `ReplaceMatch` when the
+    /// selection was no match.
+    pub replaced: u32,
+    /// Matches left alone because the document is protected there.
+    pub skipped: u32,
 }
 
 /// Issue #387 — one top-level comment's on-canvas highlight

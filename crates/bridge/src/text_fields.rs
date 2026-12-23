@@ -29,7 +29,9 @@
 
 use std::ops::ControlFlow;
 
-use crate::{BridgeSpanStylePatch, BridgeStyleProperties, Command, ImageBlob, TextAttrsPatch};
+use crate::{
+    BridgeSpanStylePatch, BridgeStyleProperties, Command, FindQuery, ImageBlob, TextAttrsPatch,
+};
 
 /// How a text-bearing field is treated at the input boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +153,25 @@ impl TextSlots for Vec<crate::FontPriority> {
         _: &mut TextVisitor<'_>,
     ) -> ControlFlow<()> {
         ControlFlow::Continue(())
+    }
+}
+
+/// `Find.query` and its siblings: the search pattern (issue #845).
+impl TextSlots for FindQuery {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let FindQuery {
+            text,
+            match_case: _,
+            whole_words: _,
+            match_harakat: _,
+            same_letters: _,
+        } = self;
+        f(path, class, text)
     }
 }
 

@@ -1198,6 +1198,107 @@ pub enum Command {
     /// the link dialog's "Headings and Bookmarks" tab. A pure read; replies
     /// [`crate::Event::DocumentOutline`].
     GetDocumentOutline,
+
+    /// Issue #845 — the live selection as text for the search box: a short
+    /// stretch of one paragraph that a search finds again. A pure read;
+    /// replies [`crate::Event::FindSeed`].
+    GetFindSeed,
+
+    /// Issue #845 — search the whole document (table cells, text boxes,
+    /// headers and footers, footnotes and endnotes): how many matches
+    /// `query` has, which one is selected, and `rows` rows of the results
+    /// list from `first_row` on (at most 500 in one reply; the count is
+    /// always exact). A pure read of the model, so it is complete before the
+    /// document is laid out. Replies [`crate::Event::FindResults`]; ask
+    /// again when `SelectionChanged.document_revision` moves.
+    Find {
+        query: FindQuery,
+        first_row: u32,
+        rows: u32,
+    },
+
+    /// Issue #845 — where the matches on the pages `first_page` ..=
+    /// `last_page` (0-based) stand. Reads those pages only, so it costs
+    /// nothing extra on a long document. A page past the laid-out ones has
+    /// none yet. Replies [`crate::Event::FindHighlights`].
+    GetFindHighlights {
+        query: FindQuery,
+        first_page: u32,
+        last_page: u32,
+    },
+
+    /// Issue #845 — select one match and reveal it: past the laid-out pages,
+    /// in a table cell, or in another story, which is then the one being
+    /// edited (`SelectionChanged.editing_story`; a match in the body leaves
+    /// a header). Replies `SelectionChanged`, with the selection where it
+    /// was when there is no match to go to.
+    GoToMatch {
+        query: FindQuery,
+        to: MatchTarget,
+    },
+
+    /// Issue #845 — replace the match the selection covers exactly; the
+    /// caret is then behind the new text, so `GoToMatch { to: Next }` goes
+    /// on from it. Changes nothing when the selection is no match. The new
+    /// text takes the formatting of the first character it replaces and,
+    /// unless `query.match_case`, its capitals; review mode records it.
+    /// One undo step of its own. Replies `SelectionChanged` with `replaced`.
+    ReplaceMatch {
+        query: FindQuery,
+        replacement: String,
+    },
+
+    /// Issue #845 — replace every match, in every story, as ONE undo step.
+    /// A match the document's protection does not let the user change is
+    /// left alone and counted. Replies `SelectionChanged` with `replaced`.
+    ReplaceAllMatches {
+        query: FindQuery,
+        replacement: String,
+    },
+}
+
+/// Issue #845 — what to look for, and how strictly. The matching rules are
+/// the engine's (`engine::find`): letters compare without regard to case,
+/// the kashida never counts, accents always do.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct FindQuery {
+    pub text: String,
+    /// Capitals count.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub match_case: bool,
+    /// Neither end of a match lies inside a word.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub whole_words: bool,
+    /// Arabic vowel marks (harakat, tanween, shadda, the small alef) and
+    /// Hebrew points count.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub match_harakat: bool,
+    /// ا أ إ آ are one letter, so are ي ى and ة ه.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub same_letters: bool,
+}
+
+/// Issue #845 — which match [`Command::GoToMatch`] goes to.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MatchTarget {
+    /// The first one that starts at or after the start of the selection,
+    /// from the document's start when none does: what typing in the search
+    /// box does, so a longer query stays on the match it was on.
+    #[default]
+    FromSelection,
+    /// The next one after the selection, the first after the last.
+    Next,
+    /// The one before the selection, the last before the first.
+    Previous,
+    /// The one with this place in the results list.
+    Index { index: u32 },
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
@@ -1837,6 +1938,42 @@ mod tests {
         .expect("encodes");
         assert_eq!(evt["type"], "FONT_PRIORITY_APPLIED");
         assert_eq!(evt["priorities"][1]["script"], "Arabic");
+    }
+
+    /// Issue #845 — a query is its text; every option is off until it is
+    /// named. The targets are tagged like every bridge enum.
+    #[test]
+    fn find_wire_shapes() {
+        let find: Command = serde_json::from_value(serde_json::json!({
+            "type": "FIND",
+            "query": { "text": "cat" },
+            "first_row": 0,
+            "rows": 50,
+        }))
+        .expect("decodes");
+        let Command::Find { query, .. } = find else {
+            panic!("expected Find");
+        };
+        assert_eq!(
+            query,
+            FindQuery {
+                text: "cat".into(),
+                ..FindQuery::default()
+            }
+        );
+        for (to, wire) in [
+            (
+                MatchTarget::FromSelection,
+                serde_json::json!({ "type": "FROM_SELECTION" }),
+            ),
+            (MatchTarget::Next, serde_json::json!({ "type": "NEXT" })),
+            (
+                MatchTarget::Index { index: 3 },
+                serde_json::json!({ "type": "INDEX", "index": 3 }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(to).expect("encodes"), wire);
+        }
     }
 
     /// Issue #221 — `OpenDocument` grew `defaults`; the pre-#221 wire
