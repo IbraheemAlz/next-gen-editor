@@ -112,6 +112,9 @@ pub mod fields;
 mod list_binding_tests;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+pub mod builtin_styles;
+#[cfg(test)]
+mod builtin_styles_tests;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
@@ -146,6 +149,9 @@ mod row_snap_tests;
 mod section_mark_tests;
 #[cfg(test)]
 mod style_cascade_tests;
+mod style_reset;
+#[cfg(test)]
+mod style_reset_tests;
 /// Issue #356 — table styles and their conditional formatting.
 mod table_style;
 #[cfg(test)]
@@ -4493,8 +4499,10 @@ pub struct Paragraph {
     /// Travel rules: `split_at` gives an EMPTY half the insertion
     /// formatting at the split point (Enter at the end of a bold run →
     /// the new empty paragraph types bold; Enter at a paragraph start →
-    /// the empty paragraph above takes the first character's format), a
-    /// non-empty half keeps the original; `concat` keeps the surviving
+    /// the empty paragraph above takes the first character's format) —
+    /// except superscript / subscript, which Enter at a paragraph's end
+    /// drops (issue #777, Word for the web) — a non-empty half keeps the
+    /// original; `concat` keeps the surviving
     /// paragraph's (the head's, the tail's when the head is empty);
     /// typing into an empty paragraph inherits it. Skipped when `None`,
     /// so a pre-#293 snapshot encodes unchanged. Boxed: `Paragraph`
@@ -4634,10 +4642,29 @@ impl Paragraph {
     /// Equal formatting keeps the current mark as is (`None` stays `None`
     /// for unformatted text), so an unformatted split adds no `<w:rPr>`.
     fn insertion_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
-        let style = SpanStyle {
+        self.mark_from(SpanStyle {
             grab_bag: None,
             ..self.typing_style_at(at)
-        };
+        })
+    }
+
+    /// Issue #777 — the mark of the NEW paragraph Enter at the end of this
+    /// one creates: [`Self::insertion_mark`] without superscript /
+    /// subscript. Word for the web carries bold, italic, size, colour… of
+    /// the last character into the new paragraph, but resets `vertAlign`
+    /// (`small mc` + superscript `2z`, Enter, `q` → `q` is plain).
+    fn enter_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+        self.mark_from(SpanStyle {
+            grab_bag: None,
+            vert_align: None,
+            ..self.typing_style_at(at)
+        })
+    }
+
+    /// `style` as a mark: the current mark as is when equal (`None` stays
+    /// `None` for unformatted text, so an unformatted split adds no
+    /// `<w:rPr>`), else a new one.
+    fn mark_from(&self, style: SpanStyle) -> Option<Box<SpanStyle>> {
         if style == self.mark_style.as_deref().cloned().unwrap_or_default() {
             self.mark_style.clone()
         } else {
@@ -5108,7 +5135,9 @@ impl Paragraph {
         mark takes the insertion formatting at the split point (Word: Enter
         at the end of a bold run types bold in the new paragraph; Enter at
         a paragraph start gives the empty paragraph above the first
-        character's format). A non-empty half keeps the original mark. */
+        character's format). A non-empty half keeps the original mark.
+        Issue #777 — the new paragraph after Enter at the END drops
+        superscript / subscript ([`Self::enter_mark`]). */
         let len = self.text.len() as u32;
         let (left_mark, right_mark) = (
             if at == 0 && len > 0 {
@@ -5117,7 +5146,7 @@ impl Paragraph {
                 self.mark_style.clone()
             },
             if at == len {
-                self.insertion_mark(at)
+                self.enter_mark(at)
             } else {
                 self.mark_style.clone()
             },
@@ -9622,17 +9651,35 @@ impl DocumentTree {
     /// back to `style_defaults ∪ direct_overrides`). Issue #630 — the
     /// list membership follows the new cascade too (a paragraph's own
     /// `<w:numPr>` stays; a binding only the old style gave goes), and
-    /// the markers are re-stamped.
+    /// the markers are re-stamped. Issue #747 — the paragraph's text
+    /// takes the style: direct CHARACTER formatting covering most of it
+    /// is removed, emphasis on part of it stays
+    /// ([`Paragraph::reset_direct_formatting_for_style`]).
     pub fn set_paragraph_style(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         style_id: Option<String>,
     ) -> Self {
+        /* Issue #785 — a Word built-in id the table lacks (every style of
+        an engine-authored document) resolves to the document's style of
+        that built-in name, else Word's definition is materialized, so the
+        paragraph shows it and Enter follows its `<w:next>`. */
+        if let Some(id) = style_id.as_deref()
+            && !self.styles.contains_key(id)
+        {
+            let (with_def, resolved) = self.with_style_for(id);
+            if with_def.styles.contains_key(&resolved) {
+                return with_def.set_paragraph_style(start, end, Some(resolved));
+            }
+        }
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
         let apply = |para: &mut Paragraph| {
+            /* Issue #747 — the text takes the style: direct character
+            formatting covering most of the paragraph goes (Word). */
+            *para = para.reset_direct_formatting_for_style();
             para.style_id = style_id.clone();
             cascade.recompute(para, &self.style_defaults);
         };
@@ -11208,6 +11255,11 @@ impl DocumentTree {
         if p.snap_offset(at.offset) as usize == p.text.len()
             && let Some(next) = self.next_style_after(right.style_id.as_deref())
         {
+            /* Issue #747 — the next style is APPLIED to the new paragraph:
+            its mark's direct formatting goes like any paragraph's (Word,
+            oracle M7: Ctrl+A, 10 pt on a heading, Enter at its end → a
+            Normal paragraph at Normal's size). */
+            right = right.reset_direct_formatting_for_style();
             right.style_id = Some(next);
             recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
         }
@@ -14775,6 +14827,13 @@ fn delete_block_in_vec(blocks: &mut Vec<Block>, steps: &[PathStep]) -> Option<()
 
 /// Bounded undo/redo snapshot stack. Pushing a new snapshot truncates the
 /// redo branch (standard editor semantics).
+///
+/// Issue #774 — one entry is one undo STEP, not one command: a typing (or
+/// deleting) burst collects into the step its first keystroke pushed. The
+/// engine decides what continues a burst (`engine-wasm` `apply`) and asks
+/// for it with [`UndoStack::coalesce_next_push`]; the stack only amends
+/// the current step in place, so `cap` bounds steps, and a burst can never
+/// push older edits out of the history one character at a time.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UndoStack {
     /// Each element is a complete document snapshot. `im::Vector` clones in O(1)
@@ -14803,6 +14862,12 @@ pub struct UndoStack {
     /// rebuilt stack gets fresh ids.
     #[serde(skip)]
     step_ids: Vec<u64>,
+    /// Issue #774 — the next [`UndoStack::push`] amends the current step
+    /// instead of adding one ([`UndoStack::coalesce_next_push`]). Armed
+    /// for exactly one command: that push or [`UndoStack::end_coalesce`]
+    /// disarms it. Transient, never persisted.
+    #[serde(skip)]
+    coalesce: bool,
 }
 
 /// Epic #555 row 35 — a process-wide fresh [`UndoStack`] step id.
@@ -14820,6 +14885,7 @@ impl UndoStack {
             cap,
             revision: 0,
             step_ids: vec![next_undo_step_id()],
+            coalesce: false,
         }
     }
 
@@ -14852,6 +14918,21 @@ impl UndoStack {
         self.revision += 1;
     }
 
+    /// Issue #774 — make the next [`Self::push`] (within the same
+    /// command) amend the current step instead of adding a new one: the
+    /// keystroke continues the burst that step is. The stack's bottom
+    /// entry is the state before any step, so it is never amended (a
+    /// push at the bottom stays a push).
+    pub fn coalesce_next_push(&mut self) {
+        self.coalesce = true;
+    }
+
+    /// Issue #774 — disarm [`Self::coalesce_next_push`] when the command
+    /// that armed it did not push (refused, or a no-op).
+    pub fn end_coalesce(&mut self) {
+        self.coalesce = false;
+    }
+
     /// Issues #690 / #672 — the ONE commit for a mutation that may
     /// change nothing: `Some(doc)` is pushed like [`Self::push`] (one undo
     /// step, the redo branch dropped); `None` — the command left the
@@ -14872,6 +14953,16 @@ impl UndoStack {
         /* Issue #250 — test builds: no committed mutation may leave a
         paragraph's source markup out of step with its text. */
         text_remap::debug_assert_tree_in_step(&doc);
+        /* Issue #774 — a continued burst amends its step: the id (and the
+        engine's caret-before keyed on it) stays, the redo branch goes. */
+        if std::mem::take(&mut self.coalesce) && self.cursor > 0 {
+            self.snapshots.truncate(self.cursor + 1);
+            self.step_ids
+                .resize_with(self.snapshots.len(), next_undo_step_id);
+            self.snapshots[self.cursor] = doc;
+            self.revision += 1;
+            return;
+        }
         /* Truncate any redo branch. */
         if self.cursor + 1 < self.snapshots.len() {
             self.snapshots.truncate(self.cursor + 1);
@@ -14933,10 +15024,32 @@ impl UndoStack {
     /// even when a long redo branch would otherwise push it out; entries
     /// older than the window are the ones recovery forgets.
     pub fn history_window(&self, max_entries: usize) -> (Vec<DocumentTree>, usize) {
-        let max_entries = max_entries.max(1);
-        let len = self.snapshots.len();
-        let lo = len.saturating_sub(max_entries).min(self.cursor);
+        let lo = self.window_start(max_entries);
         (self.snapshots[lo..].to_vec(), self.cursor - lo)
+    }
+
+    /// Issue #774 — the step ids of [`Self::history_window`]'s entries
+    /// (same length, same order), so a caller can persist side data keyed
+    /// on them beside the window. `None` only for a stack deserialized
+    /// without ids.
+    pub fn history_window_steps(&self, max_entries: usize) -> Vec<Option<u64>> {
+        let lo = self.window_start(max_entries);
+        (lo..self.snapshots.len())
+            .map(|i| self.step_ids.get(i).copied())
+            .collect()
+    }
+
+    /// Issue #774 — the id of the step at `index` (oldest first), for
+    /// re-keying persisted side data onto a stack [`Self::from_history`]
+    /// rebuilt with fresh ids.
+    pub fn step_at(&self, index: usize) -> Option<u64> {
+        self.step_ids.get(index).copied()
+    }
+
+    /// The first entry [`Self::history_window`] keeps.
+    fn window_start(&self, max_entries: usize) -> usize {
+        let len = self.snapshots.len();
+        len.saturating_sub(max_entries.max(1)).min(self.cursor)
     }
 
     /// Issue #687 — the index, in a persisted window of `len` entries
@@ -14973,6 +15086,7 @@ impl UndoStack {
             cap,
             revision: 0,
             step_ids,
+            coalesce: false,
         }
     }
 }
@@ -19725,6 +19839,52 @@ mod undo_history_tests {
             s.current_step(),
             "ids are process-unique"
         );
+    }
+
+    /// Issue #774 — an armed push amends the current step: same id, same
+    /// depth, the redo branch dropped, the revision bumped; the cap counts
+    /// steps; the bottom entry is never amended; disarming without a push
+    /// leaves the next push a plain one.
+    #[test]
+    fn a_coalesced_push_amends_the_current_step() {
+        let mut s = stack_with(1, 3); /* "0" "1" */
+        let one = s.current_step().unwrap();
+        let rev = s.revision();
+        s.coalesce_next_push();
+        s.push(DocumentTree::from_text("1b"));
+        assert_eq!(s.current_step(), Some(one), "the burst keeps its step");
+        assert_eq!(s.depth(), 2);
+        assert_eq!(text(s.current()), "1b");
+        assert_eq!(s.revision(), rev + 1);
+        assert!(s.undo());
+        assert_eq!(text(s.current()), "0", "one undo takes the whole burst");
+        assert!(s.redo());
+        assert_eq!(text(s.current()), "1b");
+        /* Armed for one push only. */
+        s.coalesce_next_push();
+        s.push(DocumentTree::from_text("1c"));
+        s.push(DocumentTree::from_text("2"));
+        assert_eq!(s.depth(), 3);
+        assert_ne!(s.current_step(), Some(one));
+        /* Disarmed by `end_coalesce`. */
+        s.coalesce_next_push();
+        s.end_coalesce();
+        s.push(DocumentTree::from_text("3")); /* cap 3: "0" falls out */
+        assert_eq!(s.depth(), 3);
+        assert_eq!(text(s.current()), "3");
+        /* Never the bottom entry. */
+        let mut b = UndoStack::new(DocumentTree::from_text("base"), 3);
+        b.coalesce_next_push();
+        b.push(DocumentTree::from_text("x"));
+        assert_eq!(b.depth(), 2, "the base state stays undoable-to");
+        assert!(b.undo());
+        assert_eq!(text(b.current()), "base");
+        /* A window's step ids are aligned with its entries. */
+        let (win, _) = s.history_window(2);
+        let ids = s.history_window_steps(2);
+        assert_eq!(win.len(), ids.len());
+        assert_eq!(ids.last().copied().flatten(), s.current_step());
+        assert_eq!(s.step_at(s.depth() as usize - 1), s.current_step());
     }
 
     #[test]

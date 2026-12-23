@@ -82,6 +82,9 @@ mod table_cache;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #774 — a typing / deleting burst is ONE undo step.
+mod undo_burst;
+use undo_burst::OpenBurst;
 
 #[wasm_bindgen(start)]
 pub fn boot() {
@@ -346,6 +349,15 @@ struct EngineSnapshotV1 {
     /// selection (and in pre-#489 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #774 — the selection around each `doc_history` entry's undo
+    /// step (`Engine::undo_carets`, index-aligned; `None` where none was
+    /// recorded), with the typing burst the CURRENT step still collects:
+    /// a recovered session undoes to the same carets and continues a burst
+    /// exactly as the live one would have (a replayed keystroke amends the
+    /// restored step instead of pushing one). Empty when no entry has
+    /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    undo_carets: Vec<Option<UndoCarets>>,
 }
 
 /// Issue #212 — the cached detached package (see `Engine::detached_package`).
@@ -410,8 +422,9 @@ struct SelectionState {
 }
 
 /// Epic #555 row 35 — the selection around one undo step
-/// (`Engine::undo_carets`).
-#[derive(Clone)]
+/// (`Engine::undo_carets`). Issue #774 — persisted with the snapshot's
+/// undo window (`EngineSnapshotV1::undo_carets`).
+#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
 struct UndoCarets {
     /// Before the command that pushed the step: what Undo restores.
     before: SelectionState,
@@ -420,6 +433,11 @@ struct UndoCarets {
     after: SelectionState,
     /// The story both were expressed in.
     story: StoryTarget,
+    /// Issue #774 — the typing / deleting burst the step still collects
+    /// (`undo_burst`): the next keystroke of the same kind at `after`
+    /// amends this step instead of pushing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    burst: Option<OpenBurst>,
 }
 
 /// An in-progress IME composition (PHASE_4_HEADLESS_UI.md §6). Tracked
@@ -8856,30 +8874,14 @@ fn reads_complex_script(para: &engine::Paragraph, offset: u32, collapsed: bool) 
 /// PoC and the small-table common case; cache when editing lands.
 /// Sample every distinct `SpanStyle` covered by `[lo, hi)` in `para` —
 /// the maximal segments coming out of the same per-byte walk
-/// `serialize_paragraph` uses. A default-styled gap between explicit
+/// `serialize_paragraph` uses — with the RAW span style and the script
+/// slot it is read in (`true` = the complex-script twins), so a caller
+/// can fold the paragraph's style-chain cascade UNDER the direct style
+/// before choosing the slot (issue #509: `ToggleFormatting` over a range
+/// reads the cascaded value, as the toolbar and the renderer do; issue
+/// #773: `attrs_mixed_over` too). A default-styled gap between explicit
 /// spans counts as `SpanStyle::default()`; the empty range yields
-/// nothing. Used by `attrs_mixed_over` to detect non-uniform flags
-/// across a selection.
-fn sample_paragraph_styles(
-    para: &engine::Paragraph,
-    lo: u32,
-    hi: u32,
-    record: &mut dyn FnMut(SpanStyle),
-) {
-    sample_paragraph_segments(para, lo, hi, &mut |style, complex| {
-        record(if complex {
-            style.complex_script_view()
-        } else {
-            style
-        });
-    });
-}
-
-/// [`sample_paragraph_styles`]' walk with the RAW span style and the
-/// script slot it is read in (`true` = the complex-script twins), so a
-/// caller can fold the paragraph's style-chain cascade UNDER the direct
-/// style before choosing the slot (issue #509: `ToggleFormatting` over a
-/// range reads the cascaded value, as the toolbar and the renderer do).
+/// nothing.
 fn sample_paragraph_segments(
     para: &engine::Paragraph,
     lo: u32,
@@ -9438,6 +9440,20 @@ fn replaced_text_style(
 fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
     doc.paragraph_at_path(&bridge_to_engine_path(at.path.clone()))
         .is_some_and(|p| p.text.is_empty())
+}
+
+/// Issue #777 — Enter resets superscript / subscript only (Word for the
+/// web): it drops them from the formatting armed for typing, as
+/// `Paragraph::split_at` does from the new paragraph's mark, and the rest
+/// of the armed formatting keeps riding into the new paragraph (as before
+/// #777). `None` when nothing else stays armed.
+fn pending_after_enter(pending: Option<SpanStyle>) -> Option<SpanStyle> {
+    pending
+        .map(|p| SpanStyle {
+            vert_align: None,
+            ..p
+        })
+        .filter(|p| *p != SpanStyle::default())
 }
 
 /// Issue #276 — apply [`replaced_text_style`]'s result to the `len` bytes
@@ -10600,20 +10616,39 @@ impl Engine {
         let step_before = self.undo.current_step();
         let selection_before = self.step_selection_before(&cmd);
         let story_before = self.active_story.clone();
+        /* Issue #774 — a keystroke that continues the burst the current
+        step collects amends that step instead of pushing one. */
+        let meta = cmd.meta();
+        let burst = undo_burst::burst_kind(&cmd, self.selection.as_ref());
+        let continued = burst.is_some_and(|k| self.burst_continues(k));
+        if continued {
+            self.undo.coalesce_next_push();
+        }
         /* Issue #469 - the ONE place an error reply is attributed to the
         command it answers (finite guard, story / protection gates and
         every handler refusal all return through here). */
         let mut evt = error_reply::stamp(self.apply_command(cmd).await, cmd_kind);
+        self.undo.end_coalesce();
         if matches!(evt, Event::Error { .. }) {
             /* A refused command leaves the caret where it was drawn. */
             self.caret_line_hint = hint_before;
         }
-        if !matches!(
-            cmd_kind,
-            bridge::CommandKind::Undo | bridge::CommandKind::Redo
-        ) {
+        /* An unlogged command (`Recover`) installs a whole session — the
+        carets and bursts its replay recorded stay as they are. */
+        if meta.logged
+            && !matches!(
+                cmd_kind,
+                bridge::CommandKind::Undo | bridge::CommandKind::Redo
+            )
+        {
             self.record_undo_carets(step_before, selection_before, story_before, revision_before);
         }
+        self.settle_burst(
+            burst,
+            continued,
+            step_before,
+            meta.logged && (meta.mutates_doc || meta.moves_selection),
+        );
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
         }
@@ -10682,6 +10717,7 @@ impl Engine {
                         before,
                         after,
                         story: story_before,
+                        burst: None,
                     },
                 );
             }
@@ -12097,7 +12133,9 @@ impl Engine {
     /// snapshot, #212) skips building the media-deduplicated inline
     /// package — the caller replaces it with a key anyway.
     fn capture_snapshot_with(&self, inline_package: bool) -> EngineSnapshotV1 {
-        let (mut doc_history, undo_cursor) = self.undo.history_window(self.snapshot_undo_entries());
+        let window = self.snapshot_undo_entries();
+        let (mut doc_history, undo_cursor) = self.undo.history_window(window);
+        let undo_carets = self.window_undo_carets(window);
         /* Issue #134 — the package rides the envelope once, not once per
         undo entry (the entries share one `Arc`). */
         let current = doc_history.get(undo_cursor);
@@ -12148,6 +12186,56 @@ impl Engine {
             package_hash: None,
             theme,
             mark_selection: self.live_mark_selection().cloned(),
+            undo_carets,
+        }
+    }
+
+    /// Issue #774 — [`EngineSnapshotV1::undo_carets`] for an undo window
+    /// of `window` entries: each entry's recorded carets, the burst kept
+    /// only on the current step and only while it is live.
+    fn window_undo_carets(&self, window: usize) -> Vec<Option<UndoCarets>> {
+        let current = self.undo.current_step();
+        let revision = self.undo.revision();
+        let carets: Vec<Option<UndoCarets>> = self
+            .undo
+            .history_window_steps(window)
+            .into_iter()
+            .map(|id| {
+                let mut entry = self.undo_carets.get(&id?)?.clone();
+                if id != current || entry.burst.is_some_and(|b| b.revision != revision) {
+                    entry.burst = None;
+                }
+                Some(entry)
+            })
+            .collect();
+        if carets.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        carets
+    }
+
+    /// Issue #774 — re-key the persisted undo carets onto the stack the
+    /// restore just installed (fresh step ids): `window_len` is how many
+    /// history entries the snapshot carried (`UndoStack::from_history`
+    /// trims the oldest past its cap). The current step's burst is bound
+    /// to the fresh stack's revision; any other entry's is dropped.
+    /// Positions stay untrusted: Undo / Redo re-clamp the selection they
+    /// restore (`reclamp_selection`), and a burst continues only from a
+    /// caret equal to the live (clamped) one.
+    fn restore_undo_carets(&mut self, carets: Vec<Option<UndoCarets>>, window_len: usize) {
+        self.undo_carets.clear();
+        let offset = window_len.saturating_sub(self.undo.depth() as usize);
+        let current = self.undo.current_step();
+        let revision = self.undo.revision();
+        for (i, entry) in carets.into_iter().skip(offset).enumerate() {
+            let (Some(mut entry), Some(id)) = (entry, self.undo.step_at(i)) else {
+                continue;
+            };
+            match entry.burst.as_mut() {
+                Some(b) if Some(id) == current => b.revision = revision,
+                _ => entry.burst = None,
+            }
+            self.undo_carets.insert(id, entry);
         }
     }
 
@@ -12342,11 +12430,13 @@ impl Engine {
                 }
             }
         }
+        let window_len = s.doc_history.len();
         self.install_undo_stack(UndoStack::from_history(
             s.doc_history,
             s.undo_cursor as usize,
             UNDO_CAP,
         ));
+        self.restore_undo_carets(std::mem::take(&mut s.undo_carets), window_len);
         self.layout_cfg = s.layout_cfg.and_then(LayoutCfgSnapshot::restore);
         self.active_story = s.active_story;
         self.selection = s.selection;
@@ -17112,15 +17202,19 @@ impl Engine {
         })
     }
 
-    /// Compute the per-flag "mixed across the selection" bitmap. A
+    /// Compute the per-attribute "mixed across the selection" bitmap. A
     /// collapsed caret has nothing to disagree over — all `false`. For
     /// a real range we walk every paragraph the selection reaches (issue
     /// #509: across cells, rows, a body -> table boundary, nested tables
     /// and, for a `TABLE_CELLS` selection, exactly its rectangle —
-    /// [`Self::format_targets_in`]) and compare each contributing
-    /// `SpanStyle`'s flags against the first observed value; any
-    /// disagreement flips the flag to mixed. An empty paragraph whose
-    /// mark the range covers contributes its mark style.
+    /// [`Self::format_targets_in`]) and compare each character's
+    /// formatting against the first observed value; any disagreement
+    /// flips the attribute to mixed. An empty paragraph whose mark the
+    /// range covers contributes its mark style. Issue #773 — every
+    /// sample goes through the ONE text-style fold (#558, as
+    /// [`Self::range_flags`] and the caret read-back do), in the script
+    /// slot the text is laid out with, so the size / family compared are
+    /// the ones the toolbar would show for each character.
     fn attrs_mixed_over(
         &self,
         start: &BridgeLogicalPos,
@@ -17132,47 +17226,63 @@ impl Engine {
         /* Phase 3 (#39) — story-aware: paths resolve against the story
         tree while a header/footer is being edited. */
         let doc = &self.selection_doc();
-        /* Track each flag's first observation; flip to `Some(true)` for
-        mixed when a later sample disagrees. `None` until the first
-        sample is recorded. */
-        let mut bold_seen: Option<bool> = None;
-        let mut italic_seen: Option<bool> = None;
-        let mut underline_seen: Option<engine::UnderlineStyle> = None;
-        let mut strike_seen: Option<bool> = None;
+        let styles = doc.style_cascade();
+        let theme = self.undo.current().theme.as_deref();
+        let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
+        /* The toggles compare across scripts (each read in its own slot);
+        the size and the family compare within ONE script slot: Arabic
+        text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
+        mixed size, each script is uniform (the box shows the first
+        character's slot, as for a caret). */
+        type Flags = (bool, bool, engine::UnderlineStyle, bool);
+        type Face = (f32, Option<engine::FontFamily>);
+        let mut first: Option<Flags> = None;
+        let mut first_face: [Option<Face>; 2] = [None, None];
         let mut mixed = bridge::AttrsMixed::default();
-        let mut record = |s: SpanStyle| {
-            let b = s.bold.unwrap_or(false);
-            let i = s.italic.unwrap_or(false);
-            let u = s.underline.unwrap_or(engine::UnderlineStyle::None);
-            let st = s.strike.unwrap_or(false);
-            match bold_seen {
-                None => bold_seen = Some(b),
-                Some(prev) if prev != b => mixed.bold = true,
-                _ => {}
+        let mut record = |s: SpanStyle, complex: bool| {
+            let flags: Flags = (
+                s.bold.unwrap_or(false),
+                s.italic.unwrap_or(false),
+                s.underline.unwrap_or(engine::UnderlineStyle::None),
+                s.strike.unwrap_or(false),
+            );
+            let face: Face = (
+                s.font_size.unwrap_or(default_size),
+                s.resolve_font(theme, engine::FontClass::Latin, None)
+                    .map(|r| r.family),
+            );
+            match &first {
+                None => first = Some(flags),
+                Some(f) => {
+                    mixed.bold |= f.0 != flags.0;
+                    mixed.italic |= f.1 != flags.1;
+                    mixed.underline |= f.2 != flags.2;
+                    mixed.strike |= f.3 != flags.3;
+                }
             }
-            match italic_seen {
-                None => italic_seen = Some(i),
-                Some(prev) if prev != i => mixed.italic = true,
-                _ => {}
-            }
-            match underline_seen {
-                None => underline_seen = Some(u),
-                Some(prev) if prev != u => mixed.underline = true,
-                _ => {}
-            }
-            match strike_seen {
-                None => strike_seen = Some(st),
-                Some(prev) if prev != st => mixed.strike = true,
-                _ => {}
+            match &first_face[usize::from(complex)] {
+                None => first_face[usize::from(complex)] = Some(face),
+                Some(f) => {
+                    mixed.font_size |= f.0 != face.0;
+                    mixed.font_family |= f.1 != face.1;
+                }
             }
         };
         for t in self.format_targets_in(doc, start, end) {
             let Some(p) = doc.paragraph_at_path(&t.path) else {
                 continue;
             };
-            sample_paragraph_styles(p, t.lo, t.hi, &mut record);
+            let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
+            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw, complex| {
+                let full = styles.text_style(&base, Some(&raw));
+                if complex {
+                    record(full.complex_script_view(), true);
+                } else {
+                    record(full, false);
+                }
+            });
             if t.mark && p.text.is_empty() {
-                record(p.mark_style.as_deref().cloned().unwrap_or_default());
+                record(styles.text_style(&base, p.mark_style.as_deref()), false);
             }
         }
         mixed
@@ -17836,6 +17946,8 @@ impl Engine {
             path: engine_to_bridge_path(next_path),
             offset: 0,
         };
+        /* Issue #777 — as in the body. */
+        self.pending_format = pending_after_enter(self.pending_format.take());
         self.commit_story_edit(&new_doc, caret)
     }
 
@@ -19704,6 +19816,9 @@ impl Engine {
             path: engine_to_bridge_path(next_path),
             offset: 0,
         };
+        /* Issue #777 — armed superscript / subscript does not ride the
+        Enter; the rest of the armed formatting does. */
+        self.pending_format = pending_after_enter(self.pending_format.take());
         self.commit_edit(new_doc, caret)
     }
 
@@ -21254,7 +21369,32 @@ impl Engine {
     /// every paragraph the range spans, then recomputes the resolved
     /// `props` view from `style_cascade(style_id) ∪ direct_overrides`.
     /// Pre-existing direct edits survive.
-    fn do_apply_style(&mut self, range: BridgeLogicalRange, style_id: Option<String>) -> Event {
+    fn do_apply_style(
+        &mut self,
+        range: Option<BridgeLogicalRange>,
+        style_id: Option<String>,
+    ) -> Event {
+        /* Issue #748 — `None` binds to the engine-owned live selection
+        (the heading shortcuts), never the shell's mirror. */
+        let range = match range {
+            Some(r) => r,
+            None => match self.selection.as_ref() {
+                Some(sel) => {
+                    let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+                    BridgeLogicalRange { start, end }
+                }
+                None => {
+                    return Event::error_kind(
+                        bridge::ErrorKind::NoSelection,
+                        "ApplyStyle: no range given and no active selection",
+                    );
+                }
+            },
+        };
+        /* Issue #747 — the paragraph's text takes the style, so formatting
+        armed for typing (a size picked before the text was typed) goes too:
+        the next keystroke types with the style. */
+        self.pending_format = None;
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
@@ -34492,6 +34632,10 @@ mod para_style_edit_tests;
 #[cfg(test)]
 mod toggle_formatting_tests;
 
+/// Oracle epic #733 — issues #777 / #747 / #748 / #785 / #773.
+#[cfg(test)]
+mod oracle_format_tests;
+
 #[cfg(test)]
 mod complex_script_tests;
 
@@ -35811,6 +35955,10 @@ mod word_select_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+
+/// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
+#[cfg(test)]
+mod undo_burst_tests;
 
 /// Epic #555 — the TEXT rows of the cursor matrix (grapheme caret stops,
 /// word-move classes, the empty IME commit).
