@@ -696,7 +696,15 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   id two source parts already shared is left alone). A run split in two (sub-
   range formatting, a paragraph split, a writer cut) writes its
   `<w:rPrChange>` once with the source id; range markers are never
-  rewritten; a save that regenerates nothing is untouched. The reader
+  rewritten; a save that regenerates nothing is untouched. Issue #656 —
+  the token can never be forged by document content: it is spelled with
+  two C0 controls (U+0001 / U+0002) no XML part can carry, which
+  `push_escaped` / `push_escaped_attr` and the reader's repair replace,
+  and it is read (`finalize`, `detokenize`, `tokenize_annotations` share
+  ONE markup scan, `start_tags`: character data, comments, PIs and CDATA
+  skipped, attributes read as attributes) only as the WHOLE `w:id` value
+  of an annotation start tag. The old U+E000 / U+E001 delimiters were
+  ordinary text (icon fonts), and a save rewrote or deleted it. The reader
   also models a run's `<w:rPrChange>` as a `FormatChange` revision over
   the run (`parts::format_change`: `prev_attrs` = the recorded rPr) —
   the element still rides the grab bag; accepting drops it
