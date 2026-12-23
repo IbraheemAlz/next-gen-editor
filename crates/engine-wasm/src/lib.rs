@@ -23,8 +23,8 @@ double-click and the drag by words read it through `Paragraph::word_bounds`). */
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
-    FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, SpanStyle,
-    UndoStack,
+    FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, RowDelete,
+    SpanStyle, UndoStack,
 };
 use kurbo::Rect;
 use layout::{
@@ -1522,6 +1522,26 @@ pub struct Engine {
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #615 — the ends the user placed for the live selection when
+    /// [`Engine::store_selection`] snapped it to whole table rows: Shift+
+    /// click and Shift+arrows extend from them ([`Engine::extension_ends`]),
+    /// so the snapped edge never traps the moving end. Honoured only while
+    /// the live selection is still the snapped form they produced, in the
+    /// same story and document revision; never persisted (a restored
+    /// session extends from its snapped ends).
+    placed_ends: Option<PlacedEnds>,
+}
+
+/// Issue #615 — see [`Engine::placed_ends`].
+#[derive(Clone)]
+struct PlacedEnds {
+    /// The stored (snapped) selection, anchor and caret, they produced.
+    shown: (BridgeLogicalPos, BridgeLogicalPos),
+    /// The document revision and story they were placed in.
+    revision: u64,
+    story: StoryTarget,
+    anchor: BridgeLogicalPos,
+    caret: BridgeLogicalPos,
 }
 
 /// A fresh, empty paragraph + table layout cache (issue #457: both are
@@ -1579,6 +1599,7 @@ fn assemble_engine(
         pending_base_scale: None,
         paint_geometry_seq: 0,
         mark_selection: None,
+        placed_ends: None,
     }
 }
 
@@ -2495,6 +2516,27 @@ fn table_cell_rects(
             .or_insert(line_rect);
     }
     by_cell.into_values().collect()
+}
+
+/// Issue #615 — a selection's `(anchor, caret)` snapped to whole rows of
+/// every table it enters from outside ([`DocumentTree::snap_range_to_rows`],
+/// Word for the web: body text into the middle of a table selects whole
+/// rows), each end keeping its role. Unchanged inside one container or
+/// across the cells of one table.
+fn snap_selection_ends(
+    doc: &DocumentTree,
+    anchor: &BridgeLogicalPos,
+    caret: &BridgeLogicalPos,
+) -> (BridgeLogicalPos, BridgeLogicalPos) {
+    let anchor_first = ordered(anchor.clone(), caret.clone()).0 == *anchor;
+    let (start, end) =
+        doc.snap_range_to_rows(to_engine_pos(anchor.clone()), to_engine_pos(caret.clone()));
+    let (start, end) = (to_bridge_pos(start), to_bridge_pos(end));
+    if anchor_first {
+        (start, end)
+    } else {
+        (end, start)
+    }
 }
 
 /// Derive the selection flavour from the two endpoints. PR 4: both
@@ -8370,9 +8412,14 @@ enum CollapsedDelete {
     /// `[start, end)` (the step widened over the field); the next press
     /// deletes it.
     SelectField(BridgeLogicalPos, BridgeLogicalPos),
-    /// Delete at the end of the paragraph before a table: join the
-    /// paragraph at this path into the table's first cell.
+    /// Delete in an EMPTY paragraph right before a table (untracked): the
+    /// paragraph at this path goes — joined into the table's first cell,
+    /// where the caret lands.
     JoinNextTable(EngineBlockPath),
+    /// Delete at the end of a non-empty paragraph right before a table
+    /// (Word for the web, 2026-12-23): nothing is deleted, the caret moves
+    /// to this position, the start of the table's first cell.
+    EnterNextTable(BridgeLogicalPos),
 }
 
 /// Walk the document's paragraphs in linear order (depth-first into
@@ -8997,42 +9044,29 @@ fn selection_rects_geom(
     end: &BridgeLogicalPos,
 ) -> Vec<BridgeRect> {
     use core::cmp::Ordering;
-    /* Cross-container selection (Backlog table-trap bug). A linear
-    drag from a body paragraph BEFORE a table to a body paragraph
-    AFTER it should shade the entire table — not just the
-    text-spans inside each cell, which would otherwise look like
-    fragmented strips with white gutters between cells (broken).
-    Detect tables whose top-level block index sits strictly
-    between `start.path` and `end.path`, and whose `end.path` is
-    NOT a descendant of the table (otherwise the selection ends
-    INSIDE the table — partial-cell highlight, not whole-table).
-    For lines inside a bracketed table, paint a cell-full-width
-    rect (`hit_left .. hit_left + hit_width`) instead of clipping
-    against the line's text-spans. Each line still emits its own
-    rect, so the highlight tracks line wraps + spans pages
-    correctly. */
-    let mut bracketed_tables: std::collections::BTreeSet<u32> = Default::default();
-    {
-        let mut considered: std::collections::BTreeSet<u32> = Default::default();
-        for line in geom {
-            let Some(BridgePathStep::Block { idx: t_idx }) = line.path.steps.first() else {
-                continue;
-            };
-            if !matches!(line.path.steps.get(1), Some(BridgePathStep::Cell { .. })) {
-                continue;
+    /* Cross-container selection (Backlog table-trap bug; issue #615). A
+    linear range that brackets a table (body text before it to body text
+    after it), or ENTERS one from outside (the selection snaps to its
+    whole rows, `snap_selection_ends`), shades the cells it covers whole —
+    not just the text-spans inside each cell, which would otherwise look
+    like fragmented strips with white gutters (and nothing at all for an
+    empty cell). A line inside a cell of a table that does not hold BOTH
+    ends of the range, and that the range covers from its start to its
+    end, paints a cell-full-width rect (`hit_left .. hit_left +
+    hit_width`); every other line clips against its text-spans (a range
+    inside one cell, or across the cells of one table, is unchanged).
+    Each line still emits its own rect, so the highlight tracks line
+    wraps and spans pages. */
+    let in_crossed_table = |path: &BridgeBlockPath| {
+        path.steps.iter().enumerate().any(|(p, step)| {
+            matches!(step, BridgePathStep::Cell { .. }) && {
+                let table = BridgeBlockPath {
+                    steps: path.steps[..p].to_vec(),
+                };
+                !(table.is_ancestor_of(&start.path) && table.is_ancestor_of(&end.path))
             }
-            if !considered.insert(*t_idx) {
-                continue;
-            }
-            let table_path = BridgeBlockPath::top(*t_idx);
-            let strictly_after_start = table_path.cmp_doc_order(&start.path) == Ordering::Greater;
-            let strictly_before_end = table_path.cmp_doc_order(&end.path) == Ordering::Less
-                && !table_path.is_ancestor_of(&end.path);
-            if strictly_after_start && strictly_before_end {
-                bracketed_tables.insert(*t_idx);
-            }
-        }
-    }
+        })
+    };
     let mut rects: Vec<BridgeRect> = Vec::new();
     for line in geom {
         /* Skip lines whose paragraph sits before start or after end in
@@ -9042,20 +9076,9 @@ fn selection_rects_geom(
         if cmp_start == Ordering::Less || cmp_end == Ordering::Greater {
             continue;
         }
-        /* Bracketed-table cell line → full-cell-width rect (one per line
-        of cell content). Skip the per-run text-span clip path entirely
-        so cell gutters/padding don't leak white between rects. */
-        let in_bracketed = line
-            .path
-            .steps
-            .first()
-            .and_then(|s| match s {
-                BridgePathStep::Block { idx } => Some(*idx),
-                BridgePathStep::Cell { .. } => None,
-            })
-            .is_some_and(|t_idx| bracketed_tables.contains(&t_idx))
-            && matches!(line.path.steps.get(1), Some(BridgePathStep::Cell { .. }));
-        if in_bracketed {
+        let whole_line = (cmp_start == Ordering::Greater || start.offset <= line.start_byte)
+            && (cmp_end == Ordering::Less || end.offset >= line.end_byte);
+        if whole_line && in_crossed_table(&line.path) {
             rects.push(BridgeRect {
                 x: line.hit_left,
                 y: line.y_top,
@@ -9218,11 +9241,15 @@ fn ordered(a: BridgeLogicalPos, b: BridgeLogicalPos) -> (BridgeLogicalPos, Bridg
     if swap { (b, a) } else { (a, b) }
 }
 
-/// Issue #598 — where text typed over the selection `[start, end)` stops
-/// replacing: a selection that ends in the separators after a word, right
-/// before the next word (a double-clicked word), keeps them, so the typed
-/// text does not glue onto the next word (`engine::words::typing_replace_end`).
-/// Only inside one paragraph; any other range is replaced whole.
+/// Issues #598 / #605 — where text typed or pasted over the selection
+/// `[start, end)` stops replacing: a selection that ends in the separators
+/// after a word, right before the next word (a double-clicked word), keeps
+/// them, so the inserted text does not glue onto the next word
+/// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
+/// the LAST paragraph of a multi-paragraph paste. Only inside one
+/// paragraph; any other range is replaced whole. Every replace of the
+/// selection goes through it: typing, an IME commit (and its preview), a
+/// single- or multi-line plain paste and an HTML paste, body and stories.
 fn typing_replace_end(
     doc: &DocumentTree,
     start: &BridgeLogicalPos,
@@ -9244,6 +9271,22 @@ fn typing_replace_end(
     BridgeLogicalPos {
         path: end.path,
         offset: kept as u32,
+    }
+}
+
+/// Issue #605 — the text an HTML paste ends with: its last paragraph's
+/// (in document order, through tables), what the separators kept by
+/// [`typing_replace_end`] would otherwise touch. Empty when the fragment
+/// ends in no paragraph.
+fn pasted_blocks_tail(blocks: &[engine::Block]) -> &str {
+    match blocks.last() {
+        Some(engine::Block::Paragraph(p)) => &p.text,
+        Some(engine::Block::Table(t)) => t
+            .rows
+            .last()
+            .and_then(|row| row.cells.last())
+            .map_or("", |cell| pasted_blocks_tail(&cell.blocks)),
+        None => "",
     }
 }
 
@@ -10293,6 +10336,10 @@ impl Engine {
         only the commands that leave that very selection in place. */
         if self.mark_selection.is_some() && self.live_mark_selection().is_none() {
             self.mark_selection = None;
+        }
+        /* Issue #615 — likewise the ends a snapped selection was placed at. */
+        if self.placed_ends.is_some() && self.live_placed_ends().is_none() {
+            self.placed_ends = None;
         }
         /* Issue #260 — a handler builds its `SelectionChanged` reply
         before the bump above lands, so stamp the revision the command
@@ -11996,6 +12043,9 @@ impl Engine {
         self.stashed_body_selection = s.stashed_body_selection;
         self.pending_format = s.pending_format;
         self.mark_selection = s.mark_selection;
+        /* Issue #615 — never persisted: a restored session extends from
+        its (snapped) selection ends. */
+        self.placed_ends = None;
         self.caret_affinity = s.caret_affinity;
         self.tracking_changes = s.tracking_changes;
         self.review_author = s.review_author;
@@ -14564,13 +14614,7 @@ impl Engine {
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.caret_line_hint = LineHint::Following;
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(anchor, caret, None);
         self.selection_changed()
     }
 
@@ -14646,13 +14690,7 @@ impl Engine {
                 self.widen_selection_over_fields(sel.anchor.clone(), sel.caret.clone(), None)
             };
             if anchor != sel.anchor || caret != sel.caret {
-                let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-                self.selection = Some(SelectionState {
-                    anchor,
-                    caret,
-                    ideal_x: None,
-                    kind,
-                });
+                self.store_selection(anchor, caret, None);
             }
         }
         /* The layout memo is keyed on the flag, but the paragraph LRU
@@ -15700,6 +15738,75 @@ impl Engine {
         self.do_extend_selection(pos)
     }
 
+    /// Issue #615 — the ONE place a selection the user makes is stored
+    /// (`SetSelection`, `ExtendSelection[ToPoint]`, Shift+arrows, Tab,
+    /// `SelectUnitsInPage` / `SelectWordAt` / `SelectParagraphAt`,
+    /// `SelectCellAt`, the re-clamp after an edit): snapped to whole rows
+    /// of every table it enters from outside ([`snap_selection_ends`]), so
+    /// the overlay, the clipboard and every command over the selection see
+    /// the snapped range, then classified ([`derive_selection_kind`]: two
+    /// cells of one table make a `TABLE_CELLS` selection, never snapped).
+    /// The ends as placed are kept for the next extension
+    /// ([`Engine::extension_ends`]) — re-storing the snapped selection
+    /// itself (the shell echoing it back) keeps them.
+    fn store_selection(
+        &mut self,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+        ideal_x: Option<f32>,
+    ) {
+        let echo = self
+            .live_placed_ends()
+            .is_some_and(|p| p.shown.0 == anchor && p.shown.1 == caret);
+        let (shown_anchor, shown_caret) =
+            self.with_selection_doc(|d| snap_selection_ends(d, &anchor, &caret));
+        if !echo {
+            self.placed_ends =
+                (shown_anchor != anchor || shown_caret != caret).then(|| PlacedEnds {
+                    shown: (shown_anchor.clone(), shown_caret.clone()),
+                    revision: self.undo.revision(),
+                    story: self.active_story.clone(),
+                    anchor,
+                    caret,
+                });
+        }
+        let kind =
+            self.with_selection_doc(|d| derive_selection_kind(d, &shown_anchor, &shown_caret));
+        self.selection = Some(SelectionState {
+            anchor: shown_anchor,
+            caret: shown_caret,
+            ideal_x,
+            kind,
+        });
+    }
+
+    /// Issue #615 — [`Engine::placed_ends`], while the live selection is
+    /// still the snapped form they produced (same story, same revision).
+    fn live_placed_ends(&self) -> Option<&PlacedEnds> {
+        let p = self.placed_ends.as_ref()?;
+        let sel = self.selection.as_ref()?;
+        (p.revision == self.undo.revision()
+            && p.story == self.active_story
+            && p.shown.0 == sel.anchor
+            && p.shown.1 == sel.caret)
+            .then_some(p)
+    }
+
+    /// Issue #615 — the `(anchor, caret)` an extension of the selection
+    /// (Shift+click, Shift+arrows) moves from: the ends the user placed
+    /// when the live selection was snapped to whole rows, else the live
+    /// ones. Extending from the snapped edge would trap the moving end
+    /// (Shift+Left from a row's end steps back into the row and snaps
+    /// straight back).
+    fn extension_ends(&self) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
+        if let Some(p) = self.live_placed_ends() {
+            return Some((p.anchor.clone(), p.caret.clone()));
+        }
+        self.selection
+            .as_ref()
+            .map(|s| (s.anchor.clone(), s.caret.clone()))
+    }
+
     /// `Command::SetSelection` — set the selection to `range`, caret at `caret`.
     fn do_set_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
         /* Issue #117 — the wire range is a REQUEST. The engine owns the
@@ -15739,13 +15846,7 @@ impl Engine {
         SelectAll, paste, or type starts a fresh visual journey from
         the leading slot at a seam. */
         self.caret_affinity = CaretAffinity::default();
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(anchor, caret, None);
         self.selection_changed()
     }
 
@@ -15753,10 +15854,11 @@ impl Engine {
     fn do_extend_selection(&mut self, to: BridgeLogicalPos) -> Event {
         /* Issue #117 — same clamp as `SetSelection`. */
         let to = self.with_selection_doc(|d| clamp_pos(d, to));
+        /* Issue #615 — from the anchor the user placed, not a row edge
+        the selection snapped it to. */
         let anchor = self
-            .selection
-            .as_ref()
-            .map_or_else(|| to.clone(), |s| s.anchor.clone());
+            .extension_ends()
+            .map_or_else(|| to.clone(), |(anchor, _)| anchor);
         /* Issues #77 / #570 — the moving end snaps out of a field AWAY
         from the anchor (and an anchor left inside a field the moving end
         is not in grows away from it), so every field the range reaches
@@ -15768,13 +15870,7 @@ impl Engine {
         reset affinity so the new caret position renders at the
         leading-x seam slot. */
         self.caret_affinity = CaretAffinity::default();
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &to));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret: to,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(anchor, to, None);
         self.selection_changed()
     }
 
@@ -15940,13 +16036,7 @@ impl Engine {
             return self.do_select_all();
         };
         self.pending_format = None;
-        let kind = derive_selection_kind(&doc, &start, &end);
-        self.selection = Some(SelectionState {
-            anchor: start,
-            caret: end,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(start, end, None);
         /* Issue #489 — a cell selection includes its end-of-cell mark. */
         self.note_selection_includes_its_mark();
         self.selection_changed()
@@ -15981,12 +16071,18 @@ impl Engine {
     /// and snap to the slot nearest the stored ideal-x. `extend: true` keeps
     /// the anchor put so the gesture extends the selection (Shift + Arrow).
     fn do_move_caret(&mut self, direction: MoveDirection, extend: bool) -> Event {
-        let sel = self.selection.clone().unwrap_or(SelectionState {
+        let mut sel = self.selection.clone().unwrap_or(SelectionState {
             anchor: bpos_top(0, 0),
             caret: bpos_top(0, 0),
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
+        /* Issue #615 — Shift+arrows move the end the user placed, not the
+        row edge a selection entering a table snapped it to. */
+        if extend && let Some((anchor, caret)) = self.extension_ends() {
+            sel.anchor = anchor;
+            sel.caret = caret;
+        }
         /* Phase 3 (#39) — story-aware document view; word-steps + doc-end
         must walk the story's paragraphs, not the body's. */
         let doc = self.selection_doc();
@@ -16259,13 +16355,7 @@ impl Engine {
             self.pending_format = None;
             self.caret_affinity = new_affinity;
             self.caret_line_hint = LineHint::Following;
-            let kind = self.with_selection_doc(|d| derive_selection_kind(d, &start, &end));
-            self.selection = Some(SelectionState {
-                anchor: start,
-                caret: end,
-                ideal_x: None,
-                kind,
-            });
+            self.store_selection(start, end, None);
             return self.selection_changed();
         }
         self.pending_format = None;
@@ -16277,15 +16367,9 @@ impl Engine {
         } else {
             (new_caret.clone(), new_caret)
         };
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &new_caret));
         self.caret_affinity = new_affinity;
         self.caret_line_hint = new_hint;
-        self.selection = Some(SelectionState {
-            anchor,
-            caret: new_caret,
-            ideal_x: new_ideal,
-            kind,
-        });
+        self.store_selection(anchor, new_caret, new_ideal);
         self.selection_changed()
     }
 
@@ -17359,7 +17443,7 @@ impl Engine {
         let (base, start) = if start == end {
             (temp, start)
         } else {
-            self.delete_range_in(&temp, &start, &end)
+            self.delete_range_in(&temp, &start, &end, RowDelete::Remove)
         };
         let was_empty = paragraph_is_empty(&base, &start);
         let new_doc = base.insert_text(to_engine_pos(start.clone()), &text);
@@ -17401,7 +17485,7 @@ impl Engine {
                     (temp, start)
                 } else {
                     /* Issue #561 — split where the range's start landed. */
-                    self.delete_range_in(&temp, &start, &end)
+                    self.delete_range_in(&temp, &start, &end, RowDelete::Remove)
                 }
             }
             None => (temp, at),
@@ -17435,8 +17519,11 @@ impl Engine {
         };
         let (start, end) = ordered(sel.anchor, sel.caret.clone());
         if start != end {
-            /* Issue #561 — the one range deletion (and its caret). */
-            let (new_doc, caret) = self.delete_range_in(&temp, &start, &end);
+            /* Issue #561 — the one range deletion (and its caret); issue
+            #615 — Delete clears the whole rows a selection entered,
+            Backspace removes them. */
+            let (new_doc, caret) =
+                self.delete_range_in(&temp, &start, &end, RowDelete::for_key(forward));
             return self.commit_story_edit(&new_doc, caret);
         }
         let plan = Self::collapsed_delete_plan(
@@ -17449,6 +17536,7 @@ impl Engine {
         );
         match plan {
             CollapsedDelete::Nothing => self.selection_changed(),
+            CollapsedDelete::EnterNextTable(to) => self.enter_next_table(to),
             CollapsedDelete::JoinNextTable(para) => {
                 match temp.join_paragraph_into_next_table(&para) {
                     Some((new_doc, caret)) => {
@@ -17542,11 +17630,14 @@ impl Engine {
             return self.story_vanished();
         };
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — a double-clicked word's trailing separators stay
+        before the next word, as for typing. */
+        let end = typing_replace_end(&temp, &start, end, &text);
         /* Issue #561 — pasted where the range's start landed. */
         let (base, start) = if start == end {
             (temp, start)
         } else {
-            self.delete_range_in(&temp, &start, &end)
+            self.delete_range_in(&temp, &start, &end, RowDelete::Remove)
         };
         let (new_doc, caret_pos) = base.insert_multiline(to_engine_pos(start), &text);
         let caret = BridgeLogicalPos {
@@ -19005,7 +19096,7 @@ impl Engine {
                 Err(e) => return *e,
             }
         } else {
-            self.delete_range_in(self.undo.current(), &start, &end)
+            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
         };
         let was_empty = paragraph_is_empty(&base, &start);
         let mut new_doc = if tracking {
@@ -19075,7 +19166,7 @@ impl Engine {
             }
         } else {
             /* Issue #561 — inserted where the range's start landed. */
-            self.delete_range_in(self.undo.current(), &start, &end)
+            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
         };
         let new_doc = if tracking {
             base.tracked_insert_text(to_engine_pos(start.clone()), &text, author, date)
@@ -19110,7 +19201,7 @@ impl Engine {
                 Err(e) => return *e,
             }
         } else {
-            self.delete_range_in(self.undo.current(), &start, &end)
+            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
         };
         self.commit_edit(new_doc, caret)
     }
@@ -19173,7 +19264,7 @@ impl Engine {
                     }
                 } else {
                     /* Issue #561 — split where the range's start landed. */
-                    self.delete_range_in(self.undo.current(), &start, &end)
+                    self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
                 }
             }
             None => (self.undo.current().clone(), at),
@@ -19207,7 +19298,10 @@ impl Engine {
         };
         let (start, end) = ordered(sel.anchor, sel.caret.clone());
         if start != end {
-            return match self.delete_or_mark(start.clone(), end, false) {
+            /* Issue #615 — Delete clears the whole rows a selection
+            entered, Backspace (and Cut, which dispatches it) removes them. */
+            return match self.delete_or_mark(start.clone(), end, false, RowDelete::for_key(forward))
+            {
                 Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                 Err(e) => *e,
             };
@@ -19224,6 +19318,7 @@ impl Engine {
             /* Caret at a document edge, or a step that leaves its
             container: nothing to delete. */
             CollapsedDelete::Nothing => self.selection_changed(),
+            CollapsedDelete::EnterNextTable(to) => self.enter_next_table(to),
             CollapsedDelete::JoinNextTable(para) => {
                 match self.undo.current().join_paragraph_into_next_table(&para) {
                     Some((new_doc, caret)) => self.commit_edit(new_doc, to_bridge_pos(caret)),
@@ -19233,7 +19328,7 @@ impl Engine {
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
-                match self.delete_or_mark(del_start, del_end, !forward) {
+                match self.delete_or_mark(del_start, del_end, !forward, RowDelete::Remove) {
                     Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                     Err(e) => *e,
                 }
@@ -19248,22 +19343,41 @@ impl Engine {
     /// cells (memo §7 — the cells stay); any other range, a Tab-selected
     /// cell's content included, goes through the engine's one range
     /// deletion ([`DocumentTree::delete_range_at`]: across containers it
-    /// never merges two of them, whole rows and tables go).
+    /// never merges two of them, it snaps to whole rows of a table it
+    /// enters, and `rows` says what becomes of those rows — issue #615:
+    /// Delete clears them, Backspace / Cut / a replace remove them).
     fn delete_range_in(
         &self,
         doc: &DocumentTree,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
+        rows: RowDelete,
     ) -> (DocumentTree, BridgeLogicalPos) {
-        if let Some(CellRect { table, rows, cols }) = self.cell_rect_for(start, end)
-            && !is_cell_content_span(doc, start, end)
+        let content_span = is_cell_content_span(doc, start, end);
+        if let Some(CellRect {
+            table,
+            rows: rect_rows,
+            cols,
+        }) = self.cell_rect_for(start, end)
+            && !content_span
             && let Some((cleared, caret)) =
-                doc.clear_cell_rect(&bridge_to_engine_path(table), rows, cols)
+                doc.clear_cell_rect(&bridge_to_engine_path(table), rect_rows, cols)
         {
             return (cleared, to_bridge_pos(caret));
         }
-        let (out, caret) =
-            doc.delete_range_at(to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        /* A cell's whole content (Tab, a quadruple click) goes whole —
+        a nested table in it included — whichever key: the cell keeps one
+        empty paragraph, as a cleared cell does. */
+        let rows = if content_span {
+            RowDelete::Remove
+        } else {
+            rows
+        };
+        let (out, caret) = doc.delete_range_at(
+            to_engine_pos(start.clone()),
+            to_engine_pos(end.clone()),
+            rows,
+        );
         (out, to_bridge_pos(caret))
     }
 
@@ -19282,32 +19396,49 @@ impl Engine {
         start: BridgeLogicalPos,
         end: BridgeLogicalPos,
         backward: bool,
+        rows: RowDelete,
     ) -> Result<(engine::DocumentTree, BridgeLogicalPos), Box<Event>> {
         if self.tracking_changes {
-            let t = self.tracked_delete("DeleteAtCaret", &start, &end)?;
+            let t = self.tracked_delete_rows("DeleteAtCaret", &start, &end, rows)?;
             let caret = if backward { t.start } else { t.end };
             Ok((t.doc, to_bridge_pos(caret)))
         } else {
-            Ok(self.delete_range_in(self.undo.current(), &start, &end))
+            Ok(self.delete_range_in(self.undo.current(), &start, &end, rows))
         }
     }
 
     /// Issue #298 — the tracked deletion of `[start, end)` on the current
     /// document by the review identity, or the engine's refusal as a
-    /// typed `Event::Error` (`<cmd>: <reason>`).
+    /// typed `Event::Error` (`<cmd>: <reason>`). The rows of a table the
+    /// range enters are marked deleted (#365).
     fn tracked_delete(
         &self,
         cmd: &str,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
     ) -> Result<engine::TrackedDeletion, Box<Event>> {
+        self.tracked_delete_rows(cmd, start, end, RowDelete::Remove)
+    }
+
+    /// Issue #615 — [`Self::tracked_delete`] with the key's intent for the
+    /// rows of a table the range enters: Delete (`RowDelete::Clear`)
+    /// records their cells' contents as deleted and keeps the rows, so
+    /// accepting it clears them like the untracked Delete.
+    fn tracked_delete_rows(
+        &self,
+        cmd: &str,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        rows: RowDelete,
+    ) -> Result<engine::TrackedDeletion, Box<Event>> {
         self.undo
             .current()
-            .try_tracked_delete_range(
+            .try_tracked_delete_range_rows(
                 to_engine_pos(start.clone()),
                 to_engine_pos(end.clone()),
                 &self.review_author,
                 &self.current_review_date(),
+                rows,
             )
             .map_err(|e| {
                 /* Issue #364 - typed, so the shell shows a visible refusal. */
@@ -19368,16 +19499,20 @@ impl Engine {
     /// What a COLLAPSED Backspace / Delete at `caret` does in `doc` — the
     /// one decision both `do_delete_at_caret` (body) and
     /// `story_delete_at_caret` (issue #565) apply to their own tree.
-    /// Epic #555 row 28 (clean-room cursor memo §7): a step that leaves
-    /// the caret's container (a cell edge, the table's edge, the
-    /// paragraph after a table) deletes nothing and the caret stays; the
-    /// one exception is Delete at the end of the paragraph BEFORE a
-    /// table, which joins the table's first cell — untracked only: the
-    /// move has no tracked-change form, so with `tracking` (review mode)
-    /// it deletes nothing. Issue #570 — around fields the step goes
-    /// through [`Self::field_delete_step_in`] (`code_view`: the field-code
-    /// view is on): inside a result it edits the result, and a step that
-    /// reaches into a field from outside selects it first.
+    /// Epic #555 row 28 (clean-room cursor memo §7, Word for the web
+    /// 2026-12-23): a step that leaves the caret's container (a cell edge,
+    /// the table's edge, the paragraph after a table) deletes nothing and
+    /// the caret stays. Delete at the end of the paragraph right BEFORE a
+    /// table deletes nothing either and moves the caret to the start of
+    /// the table's first cell (typing then lands there: `Y` + Delete + `D`
+    /// gives `Y` and `Dc1`); only an EMPTY paragraph there goes
+    /// (`JoinNextTable`, [`DocumentTree::join_paragraph_into_next_table`];
+    /// not observed in Word for the web yet, #756), untracked and outside
+    /// a section break — in review mode, or before a break, it only moves
+    /// too. Issue #570 — around fields the step goes through
+    /// [`Self::field_delete_step_in`] (`code_view`: the field-code view is
+    /// on): inside a result it edits the result, and a step that reaches
+    /// into a field from outside selects it first (`SelectField`).
     fn collapsed_delete_plan(
         doc: &DocumentTree,
         caret: BridgeLogicalPos,
@@ -19393,12 +19528,37 @@ impl Engine {
         };
         let start_path = bridge_to_engine_path(start.path.clone());
         if engine::same_parent(&start_path, &bridge_to_engine_path(end.path.clone())) {
-            CollapsedDelete::Range(start, end)
-        } else if forward && !tracking {
+            return CollapsedDelete::Range(start, end);
+        }
+        if !forward {
+            return CollapsedDelete::Nothing;
+        }
+        let Some(first) = doc.next_table_first_paragraph(&start_path) else {
+            return CollapsedDelete::Nothing;
+        };
+        let removable = !tracking
+            && doc
+                .paragraph_at_path(&start_path)
+                .is_some_and(|p| p.text.is_empty() && p.section_end.is_none());
+        if removable {
             CollapsedDelete::JoinNextTable(start_path)
         } else {
-            CollapsedDelete::Nothing
+            CollapsedDelete::EnterNextTable(BridgeLogicalPos {
+                path: engine_to_bridge_path(first),
+                offset: 0,
+            })
         }
+    }
+
+    /// Epic #555 row 28 — Delete before a table moved the caret to `to`,
+    /// the start of its first cell: a caret move (sticky style dropped,
+    /// a fresh visual journey), no edit and no undo step.
+    fn enter_next_table(&mut self, to: BridgeLogicalPos) -> Event {
+        self.pending_format = None;
+        self.caret_affinity = CaretAffinity::default();
+        self.caret_line_hint = LineHint::Following;
+        self.store_selection(to.clone(), to, None);
+        self.selection_changed()
     }
 
     fn delete_target_raw_in(
@@ -19708,13 +19868,8 @@ impl Engine {
                 clamp_pos(d, shift(live.caret)),
             )
         });
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret,
-            ideal_x: live.ideal_x,
-            kind,
-        });
+        /* Issue #615 — through the one normalisation. */
+        self.store_selection(anchor, caret, live.ideal_x);
         self.caret_affinity = CaretAffinity::default();
         self.selection_changed()
     }
@@ -19745,13 +19900,7 @@ impl Engine {
         };
         let (anchor, caret) =
             self.with_selection_doc(|doc| (clamp_pos(doc, sel.anchor), clamp_pos(doc, sel.caret)));
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(anchor, caret, None);
     }
 
     /// Re-emit selection after an undo/redo, clamping the caret into the
@@ -20022,6 +20171,10 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — a double-clicked word's trailing separators stay
+        before the next word, as for typing (`a\nb` over `two ` in
+        `one two three` gives `one a` / `b three`). */
+        let end = typing_replace_end(self.undo.current(), &start, end, &normalized);
         let (base, start) = match self.paste_base("PastePlain", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
@@ -20060,7 +20213,7 @@ impl Engine {
                 .map(|t| (t.doc, start.clone()))
         } else {
             /* Issue #561 — the paste lands where the range's start landed. */
-            Ok(self.delete_range_in(self.undo.current(), start, &end))
+            Ok(self.delete_range_in(self.undo.current(), start, &end, RowDelete::Remove))
         }
     }
 
@@ -20096,6 +20249,14 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — as typing: the separators a double-click selects
+        after a word stay before the next one. */
+        let end = typing_replace_end(
+            self.undo.current(),
+            &start,
+            end,
+            pasted_blocks_tail(&blocks_in),
+        );
         let (mut base, start) = match self.paste_base("PasteHtml", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
@@ -22342,18 +22503,18 @@ impl Engine {
             (None, Some(sel)) => {
                 let anchor = clamp_pos(doc, sel.anchor);
                 let caret = clamp_pos(doc, sel.caret);
-                let kind = derive_selection_kind(doc, &anchor, &caret);
+                /* Issue #615 — stored through the one normalisation below. */
                 Some(SelectionState {
                     anchor,
                     caret,
                     ideal_x: sel.ideal_x,
-                    kind,
+                    kind: SelectionKind::Linear,
                 })
             }
             (None, None) => None,
         };
-        if resolved.is_some() {
-            self.selection = resolved;
+        if let Some(sel) = resolved {
+            self.store_selection(sel.anchor, sel.caret, sel.ideal_x);
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -23060,6 +23221,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -23949,6 +24111,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -24014,6 +24177,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -24070,6 +24234,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -24208,6 +24373,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -24870,6 +25036,7 @@ mod tests {
                 pending_base_scale: None,
                 paint_geometry_seq: 0,
                 mark_selection: None,
+                placed_ends: None,
             }
         }
 
@@ -28634,6 +28801,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         }
     }
 
@@ -33935,6 +34103,8 @@ mod tab_key_tests;
 
 /// Epic #555 — the table rows of the cursor matrix (Shift past the
 /// document edge, Delete / Backspace at a table's and a cell's edges).
+#[cfg(test)]
+mod row_snap_selection_tests;
 #[cfg(test)]
 mod table_cursor_tests;
 
