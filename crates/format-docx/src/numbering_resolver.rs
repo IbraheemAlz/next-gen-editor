@@ -105,19 +105,25 @@ pub fn render_marker(
     counters: &HashMap<(u32, u8), i32>,
 ) -> Option<String> {
     let lvl = defs.level_for(num_id, ilvl)?;
+    /* Issue #730 — the marker as the level's face draws it: Word's
+    default bullet is U+F0B7 in Symbol, which means `•` only through that
+    face's code page. The stamped marker reads as the character; the
+    level's `lvlText` (numbering.xml, the stored text) is untouched. */
+    let in_face =
+        |marker: String| engine::numbering::marker_in_font(lvl.marker_font.as_deref(), marker);
     /* Bullet / none never substitute — the template is the marker
     literal (often the bullet glyph itself). */
     if matches!(lvl.num_fmt, NumFmt::Bullet | NumFmt::None) {
-        return Some(lvl.lvl_text.clone());
+        return Some(in_face(lvl.lvl_text.clone()));
     }
-    Some(substitute(&lvl.lvl_text, |ref_ilvl| {
+    Some(in_face(substitute(&lvl.lvl_text, |ref_ilvl| {
         let n = counters.get(&(num_id, ref_ilvl)).copied().unwrap_or(0);
         let fmt = defs
             .level_for(num_id, ref_ilvl)
             .map(|l| &l.num_fmt)
             .unwrap_or(&NumFmt::Decimal);
         format_counter(n, fmt)
-    }))
+    })))
 }
 
 /// Walk `template` substituting every `%N` (N = 1..=9) with the result of

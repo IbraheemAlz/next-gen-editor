@@ -799,20 +799,17 @@ impl DocumentTree {
             if lo >= hi {
                 continue;
             }
-            let mut piece = String::new();
-            let text = if keep_pictures {
-                &p.text[lo..hi]
-            } else {
-                p.push_text_without_pictures(lo, hi, &mut piece);
-                piece.as_str()
-            };
+            /* Issue #730 — a symbol-font run and a `<w:sym>` read as the
+            character they stand for; issue #579 — a picture's sentinel is
+            left out unless `keep_pictures`. */
+            let text = p.displayed_slice_with_symbols(lo, hi, keep_pictures);
             if crossed(steps) {
                 out.extend(text.chars().map(|ch| match ch {
                     '\n' | '\r' | '\t' => ' ',
                     other => other,
                 }));
             } else {
-                out.push_str(text);
+                out.push_str(&text);
             }
         }
         out

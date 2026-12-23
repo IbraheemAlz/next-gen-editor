@@ -31,6 +31,7 @@
 use crate::Indent;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use text_pipeline::SymbolFont;
 
 /// `<w:numFmt w:val>` — number/marker format. Engine ships the common
 /// formats; `Other` preserves the source token so a round-trip stays
@@ -59,6 +60,14 @@ pub struct LvlDef {
     pub lvl_text: String,
     pub lvl_restart: Option<u8>,
     pub indent: Indent,
+    /// Issue #730 — the face the level's marker is set in
+    /// (`<w:lvl><w:rPr><w:rFonts>`: `w:ascii`, else `w:hAnsi` / `w:cs` /
+    /// `w:eastAsia`). Word's default bullet is `lvlText` U+F0B7 with
+    /// `Symbol`: the code means a bullet only through that face's code
+    /// page, so [`marker_in_font`] reads it through the symbol-font table
+    /// when the marker is stamped. Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_font: Option<String>,
 }
 
 impl Default for LvlDef {
@@ -70,6 +79,7 @@ impl Default for LvlDef {
             lvl_text: String::new(),
             lvl_restart: None,
             indent: Indent::default(),
+            marker_font: None,
         }
     }
 }
@@ -314,6 +324,7 @@ fn stock_bullet_levels() -> Vec<LvlDef> {
                 first_line_twips: 0,
                 hanging_twips: 360,
             },
+            marker_font: None,
         })
         .collect()
 }
@@ -348,6 +359,7 @@ fn stock_number_levels() -> Vec<LvlDef> {
                 first_line_twips: 0,
                 hanging_twips: 360,
             },
+            marker_font: None,
         })
         .collect()
 }
@@ -396,7 +408,27 @@ pub fn render_marker(
             .unwrap_or(NumFmt::Decimal);
         out.push_str(&format_counter(v, &fmt));
     }
-    Some(out)
+    Some(marker_in_font(lvl.marker_font.as_deref(), out))
+}
+
+/// Issue #730 — a rendered marker as the level's font draws it: when
+/// `font` is one of Word's symbol faces (Symbol, Wingdings, Wingdings 2 /
+/// 3) every code of its page reads as the Unicode character it stands for
+/// (`U+F0B7` in Symbol → `•`; `text_pipeline::symbol_fonts`, the ONE
+/// table), any other face leaves the marker alone. Both marker resolvers
+/// (this module's [`render_marker`] and `format-docx`'s
+/// `numbering_resolver`) call it, so a marker is stamped
+/// ([`crate::Paragraph::resolved_marker`]) already readable: layout, the
+/// PDF structure tree and the text a reader copies all see `•`, while the
+/// level's `lvlText` — the stored text — stays as the document wrote it.
+pub fn marker_in_font(font: Option<&str>, marker: String) -> String {
+    let Some(symbol_font) = font.and_then(SymbolFont::of_family) else {
+        return marker;
+    };
+    match symbol_font.map_text(&marker) {
+        std::borrow::Cow::Borrowed(_) => marker,
+        std::borrow::Cow::Owned(mapped) => mapped,
+    }
 }
 
 fn format_counter(n: i32, fmt: &NumFmt) -> String {

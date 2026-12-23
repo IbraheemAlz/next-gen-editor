@@ -4787,6 +4787,32 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 },
             },
         },
+        /* Issue #730 — Word's own symbol-font shape: the stock bullet lists
+        (U+F0B7 in Symbol, `o` in Courier New, U+F0A7 / U+F0FC / U+F0D8 in
+        Wingdings), a run set in Symbol whose text is the private-use code
+        and a Wingdings `<w:sym>`. The editor READS the codes as `•` `▪` `✔`
+        `➢` (markers, a11y, clipboard) but never rewrites them: a no-op
+        resave must return every part byte for byte. */
+        PrebuiltFixture {
+            name: "symbol_bullets.docx",
+            bytes: format_docx::test_fixtures::symbol_bullets_docx(),
+            entry: FixtureEntry {
+                generator: "handcrafted".into(),
+                phase_introduced: 5,
+                asserts: FixtureAsserts {
+                    paragraph_count: 7,
+                    paragraph_texts: format_docx::test_fixtures::SYMBOL_BULLET_ITEMS
+                        .iter()
+                        .map(|t| (*t).to_owned())
+                        .chain([
+                            format_docx::test_fixtures::SYMBOL_RUN_TEXT.to_owned(),
+                            format_docx::test_fixtures::SYMBOL_SYM_TEXT.to_owned(),
+                        ])
+                        .collect(),
+                },
+                roundtrip: RoundtripBounds::default(),
+            },
+        },
         PrebuiltFixture {
             name: "table_2x2_opaque.docx",
             bytes: build_table_2x2_opaque_docx(),

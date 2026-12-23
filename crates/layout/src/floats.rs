@@ -500,6 +500,7 @@ mod tests {
                 source_range: 0..5,
                 attrs: attrs(),
                 metrics_font: None,
+                reads_as: None,
             }],
             alignment: Alignment::Start,
             source_start: 0,
