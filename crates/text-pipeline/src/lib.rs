@@ -27,7 +27,7 @@ pub use bidi::{BidiAnalysis, ParagraphBidi, VisualRun, analyze_bidi, first_stron
 pub use fonts::{
     FamilyMatch, FamilyResolution, FontError, FontId, FontMetrics, FontStack, GlyphMetrics,
     LineMetrics, LoadedFont, MAX_OUTLINE_PX, MAX_RASTER_PX, OutlineCmd, RasterizedGlyph, Resolved,
-    Synthesis,
+    Synthesis, needs_glyph,
 };
 pub use hyphenate::Hyphenator;
 pub use justify::{Alignment, JustifyMode};

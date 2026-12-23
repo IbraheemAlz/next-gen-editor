@@ -2441,6 +2441,10 @@ enum ShapedPiece<'f, 'o> {
 /// around it as context (`ShapeContext`), so the Arabic letters on both
 /// sides of the seam still take their joining forms. Pieces whose face
 /// does not resolve are dropped, as before.
+///
+/// Issue #790 — a character its piece's face has no glyph for is drawn
+/// with a loaded face that has one ([`cover_missing`]): one more round,
+/// only for a stretch that needs it.
 fn shape_stretch<'f, 'o>(
     fonts: &'f FontStack,
     stretch: &str,
@@ -2449,8 +2453,8 @@ fn shape_stretch<'f, 'o>(
     objects: &'o [InlineObjectInfo],
     direction: ShapingDirection,
 ) -> Vec<ShapedPiece<'f, 'o>> {
-    let pieces = plan_pieces(fonts, stretch, abs, spans, objects);
-    let resolved: Vec<Option<(text_pipeline::Resolved<'f>, f32)>> = pieces
+    let mut pieces = plan_pieces(fonts, stretch, abs, spans, objects);
+    let mut resolved: Vec<Option<PieceFace<'f>>> = pieces
         .iter()
         .map(|p| {
             let sf = p.span.face_for(p.complex);
@@ -2459,38 +2463,11 @@ fn shape_stretch<'f, 'o>(
                 .map(|r| (r, sf.px_size))
         })
         .collect();
-    /* The shaping inputs of a text piece: script class (one buffer never
-    mixes scripts), face and size. Everything else on a span is paint. */
-    let key = |k: usize| {
-        let (r, px) = resolved[k].as_ref()?;
-        (pieces[k].marker.is_none() && pieces[k].symbol.is_none()).then_some((
-            pieces[k].script,
-            pieces[k].complex,
-            r.id,
-            *px,
-        ))
-    };
-    /* Shape every group of consecutive pieces sharing a key; a piece
-    with no face, or an object, is a group of its own. */
-    let mut shaped: Vec<Option<(std::ops::Range<u32>, Vec<text_pipeline::ShapedGlyph>)>> =
-        Vec::with_capacity(pieces.len());
-    let mut i = 0;
-    while i < pieces.len() {
-        let (Some(group_key), Some((first, px_size))) = (key(i), resolved[i]) else {
-            shaped.push(None);
-            i += 1;
-            continue;
-        };
-        let mut j = i + 1;
-        while j < pieces.len() && key(j) == Some(group_key) {
-            j += 1;
-        }
-        shaped.extend(
-            shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction)
-                .into_iter()
-                .map(Some),
-        );
-        i = j;
+    let mut shaped = shape_pieces(stretch, abs, &pieces, &resolved, direction);
+    if let Some((covered, faces)) = cover_missing(fonts, stretch, abs, &pieces, &resolved, &shaped)
+    {
+        shaped = shape_pieces(stretch, abs, &covered, &faces, direction);
+        (pieces, resolved) = (covered, faces);
     }
     pieces
         .into_iter()
@@ -2511,6 +2488,173 @@ fn shape_stretch<'f, 'o>(
             }
         })
         .collect()
+}
+
+/// The face and pixel size a [`Piece`] is shaped with.
+type PieceFace<'f> = (text_pipeline::Resolved<'f>, f32);
+
+/// A text piece's glyphs and the bytes they stand for (see
+/// [`ShapedPiece::Text`]).
+type PieceGlyphs = (std::ops::Range<u32>, Vec<text_pipeline::ShapedGlyph>);
+
+/// Issue #790 — move every character that came out as `.notdef` to a
+/// loaded face that has it ([`FontStack::resolve_fallback`]), as Word does:
+/// the piece is cut around the character (with its marks) and that part
+/// gets the other face. `None` when nothing is missing, or nothing loaded
+/// has it — the usual answer, found by looking at the glyph ids alone.
+fn cover_missing<'f, 'o>(
+    fonts: &'f FontStack,
+    stretch: &str,
+    abs: u32,
+    pieces: &[Piece<'o>],
+    resolved: &[Option<PieceFace<'f>>],
+    shaped: &[Option<PieceGlyphs>],
+) -> Option<(Vec<Piece<'o>>, Vec<Option<PieceFace<'f>>>)> {
+    let mut missing: Vec<usize> = shaped
+        .iter()
+        .flatten()
+        .flat_map(|(range, glyphs)| {
+            glyphs
+                .iter()
+                .filter(|g| g.glyph_id == 0)
+                .map(move |g| (range.start + g.cluster - abs) as usize)
+        })
+        .filter(|&at| {
+            stretch.get(at..).is_some_and(|rest| {
+                /* The glyph names its cluster's first byte; which of the
+                cluster's characters is missing is settled below. */
+                let mut chars = rest.chars();
+                let base = chars.next();
+                base.into_iter()
+                    .chain(chars.take_while(|&c| text_pipeline::continues_cluster(c)))
+                    .any(|c| text_pipeline::needs_glyph(c) && fonts.draws(c))
+            })
+        })
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    missing.sort_unstable();
+    /* The user-perceived characters they belong to, stretch-relative. */
+    let bounds: Vec<usize> = text_pipeline::grapheme_boundaries(stretch).collect();
+    let mut clusters: Vec<std::ops::Range<usize>> = missing
+        .into_iter()
+        .map(|at| {
+            let next = bounds.partition_point(|&b| b <= at);
+            let start = next.checked_sub(1).map_or(0, |k| bounds[k]);
+            start..bounds.get(next).copied().unwrap_or(stretch.len())
+        })
+        .collect();
+    clusters.dedup();
+
+    let mut changed = false;
+    let mut out_pieces: Vec<Piece<'o>> = Vec::with_capacity(pieces.len() + 2);
+    let mut out_faces: Vec<Option<PieceFace<'f>>> = Vec::with_capacity(pieces.len() + 2);
+    for ((piece, own), glyphs) in pieces.iter().zip(resolved).zip(shaped) {
+        let mut push = |range: std::ops::Range<u32>, face: Option<PieceFace<'f>>| {
+            out_pieces.push(Piece {
+                range,
+                ..piece.clone()
+            });
+            out_faces.push(face);
+        };
+        let mut at = piece.range.start;
+        if let (Some(_), Some((own, px_size))) = (glyphs, own) {
+            let style = piece.span.face_for(piece.complex);
+            /* The characters this piece draws with one other face so far:
+            neighbours that fall back to the same face stay one run. */
+            let mut open: Option<(std::ops::Range<u32>, text_pipeline::Resolved<'f>)> = None;
+            let first = clusters.partition_point(|c| abs + c.end as u32 <= piece.range.start);
+            for cluster in &clusters[first..] {
+                /* A character painted in two colours lies in two pieces:
+                each takes its part of it, in the same face. */
+                let start = (abs + cluster.start as u32).max(piece.range.start);
+                let end = (abs + cluster.end as u32).min(piece.range.end);
+                if start >= piece.range.end {
+                    break;
+                }
+                let Some(face) = fonts
+                    .resolve_fallback(
+                        &stretch[cluster.clone()],
+                        own.face,
+                        style.bold,
+                        style.italic,
+                    )
+                    .filter(|face| face.id != own.id)
+                else {
+                    continue;
+                };
+                changed = true;
+                if let Some((range, last)) = &mut open
+                    && range.end == start
+                    && last.id == face.id
+                {
+                    range.end = end;
+                    continue;
+                }
+                if let Some((range, last)) = open.take() {
+                    at = range.end;
+                    push(range, Some((last, *px_size)));
+                }
+                if at < start {
+                    push(at..start, Some((*own, *px_size)));
+                }
+                open = Some((start..end, face));
+            }
+            if let Some((range, last)) = open {
+                at = range.end;
+                push(range, Some((last, *px_size)));
+            }
+        }
+        if at < piece.range.end || piece.range.is_empty() {
+            push(at..piece.range.end, *own);
+        }
+    }
+    changed.then_some((out_pieces, out_faces))
+}
+
+/// Shape every text piece ([`shape_stretch`]); `None` for a piece with no
+/// face and for an object, which is shaped by its own path.
+fn shape_pieces(
+    stretch: &str,
+    abs: u32,
+    pieces: &[Piece<'_>],
+    resolved: &[Option<PieceFace<'_>>],
+    direction: ShapingDirection,
+) -> Vec<Option<PieceGlyphs>> {
+    /* The shaping inputs of a text piece: script class (one buffer never
+    mixes scripts), face and size. Everything else on a span is paint. */
+    let key = |k: usize| {
+        let (r, px) = resolved[k].as_ref()?;
+        (pieces[k].marker.is_none() && pieces[k].symbol.is_none()).then_some((
+            pieces[k].script,
+            pieces[k].complex,
+            r.id,
+            *px,
+        ))
+    };
+    /* Shape every group of consecutive pieces sharing a key; a piece
+    with no face, or an object, is a group of its own. */
+    let mut shaped: Vec<Option<PieceGlyphs>> = Vec::with_capacity(pieces.len());
+    let mut i = 0;
+    while i < pieces.len() {
+        let (Some(group_key), Some((first, px_size))) = (key(i), resolved[i]) else {
+            shaped.push(None);
+            i += 1;
+            continue;
+        };
+        let mut j = i + 1;
+        while j < pieces.len() && key(j) == Some(group_key) {
+            j += 1;
+        }
+        shaped.extend(
+            shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction)
+                .into_iter()
+                .map(Some),
+        );
+        i = j;
+    }
+    shaped
 }
 
 /// Issue #701 — shape `members` (consecutive text pieces of `stretch`
@@ -4544,3 +4688,6 @@ mod symbol_font_layout_tests;
 #[cfg(test)]
 #[path = "arabic_shaping_tests.rs"]
 mod arabic_shaping_tests;
+#[cfg(test)]
+#[path = "glyph_fallback_tests.rs"]
+mod glyph_fallback_tests;
