@@ -48,31 +48,38 @@ test('#682 File menu: open with Enter, arrows rove, submenus follow the arrows, 
     expect(await root.getAttribute('aria-labelledby')).toBe(await trigger.getAttribute('id'));
     expect(await trigger.getAttribute('aria-controls')).toBe(await root.getAttribute('id'));
 
-    const open = page.getByRole('menuitem', { name: /^Open/ });
-    const save = page.getByRole('menuitem', { name: /^Save/ });
-    const exportItem = page.getByRole('menuitem', { name: /^Export/ });
+    /* Issues #399 / #849 - Word's order: New, Open, Save, Print, Export,
+       Close. */
+    const items = [/^New/, /^Open/, /^Save/, /^Print/, /^Export/, /^Close/].map((name) =>
+        page.getByRole('menuitem', { name }),
+    );
+    const [first, second, exportItem, last] = [items[0]!, items[1]!, items[4]!, items[5]!];
 
     /* Opening moved focus into the list: the first item. */
-    await expect(open, await focusedName(page)).toBeFocused();
+    await expect(first, await focusedName(page)).toBeFocused();
     /* Roving tabindex: exactly one item is in the tab sequence. */
-    expect(await tabIndexes(root)).toEqual([0, -1, -1]);
+    expect(await tabIndexes(root)).toEqual([0, -1, -1, -1, -1, -1]);
 
     await page.keyboard.press('ArrowDown');
-    await expect(save).toBeFocused();
-    expect(await tabIndexes(root)).toEqual([-1, 0, -1]);
-    await page.keyboard.press('ArrowDown');
-    await expect(exportItem).toBeFocused();
+    await expect(second).toBeFocused();
+    expect(await tabIndexes(root)).toEqual([-1, 0, -1, -1, -1, -1]);
+    for (const item of items.slice(2)) {
+        await page.keyboard.press('ArrowDown');
+        await expect(item).toBeFocused();
+    }
     /* Wraps past the last item, and back past the first. */
     await page.keyboard.press('ArrowDown');
-    await expect(open).toBeFocused();
+    await expect(first).toBeFocused();
     await page.keyboard.press('ArrowUp');
-    await expect(exportItem).toBeFocused();
+    await expect(last).toBeFocused();
     await page.keyboard.press('Home');
-    await expect(open).toBeFocused();
+    await expect(first).toBeFocused();
     await page.keyboard.press('End');
-    await expect(exportItem).toBeFocused();
+    await expect(last).toBeFocused();
 
     /* Right opens the Export submenu and lands on its first item. */
+    await page.keyboard.press('ArrowUp');
+    await expect(exportItem).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(exportItem).toHaveAttribute('aria-expanded', 'true');
     const pdf = page.getByRole('menuitem', { name: /^PDF/ });
@@ -120,6 +127,8 @@ test('#682 File menu: ArrowUp on the trigger opens on the last item; Tab closes 
     const trigger = page.locator('.nge-fm__trigger');
     await trigger.focus();
     await page.keyboard.press('ArrowUp');
+    await expect(page.getByRole('menuitem', { name: /^Close/ })).toBeFocused();
+    await page.keyboard.press('ArrowUp');
     await expect(page.getByRole('menuitem', { name: /^Export/ })).toBeFocused();
 
     /* Tab from inside a nested submenu closes every level. */
@@ -136,7 +145,7 @@ test('#682 File menu: ArrowUp on the trigger opens on the last item; Tab closes 
     /* Shift+Tab closes too, and goes the other way. */
     await trigger.focus();
     await page.keyboard.press('ArrowDown');
-    await expect(page.getByRole('menuitem', { name: /^Open/ })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: /^New/ })).toBeFocused();
     await page.keyboard.press('Shift+Tab');
     await expect(page.locator('.nge-fm__menu')).toHaveCount(0);
     await expect(trigger).not.toBeFocused();
@@ -149,6 +158,7 @@ test('#682 File menu: an item picked with Enter closes the menu and focus return
     const trigger = page.locator('.nge-fm__trigger');
     await trigger.focus();
     await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitem', { name: /^Save/ })).toBeFocused();
     const download = page.waitForEvent('download');
@@ -359,6 +369,7 @@ test('#682 / #685 under dir="rtl" the menus anchor to the trigger\'s start edge 
 
     /* Forward is Left, back is Right. */
     await page.keyboard.press('End');
+    await page.keyboard.press('ArrowUp');
     const exportItem = page.getByRole('menuitem', { name: /^Export/ });
     await expect(exportItem).toBeFocused();
     await page.keyboard.press('ArrowRight');
