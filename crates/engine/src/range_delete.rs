@@ -1,42 +1,92 @@
 //! Issue #561 — deleting a range whose two ends sit in different
 //! containers of one story (a body paragraph and a table cell, two cells,
 //! a cell and a nested table inside it), and the plain text of any range.
+//! Issue #615 — such a range snaps to WHOLE ROWS of every table it enters,
+//! and Delete clears those rows where Backspace / Cut remove them.
 //!
 //! The rules, pinned from the clean-room cursor memo
-//! (`plans/cleanroom/memos/onlyoffice-cursor-memo.md` §6 / §7) and
-//! `plans/UX_BEHAVIOR_SPEC.md` §IV.10 / §V.1:
+//! (`plans/cleanroom/memos/onlyoffice-cursor-memo.md` §6 / §7),
+//! `plans/UX_BEHAVIOR_SPEC.md` §IV.10 / §V.1 and the Word for the web
+//! oracle (#615, 2026-12-23: `Before` + a 3 x 3 table, Shift+click in b2):
 //!
+//! - **A range entering a table from outside snaps to whole rows**
+//!   ([`DocumentTree::snap_range_to_rows`], memo §6: "if the selection
+//!   also spans blocks outside the table, the table contributes whole
+//!   rows"): an end inside a table the other end is not in moves to the
+//!   start (the range's start) or the end (the range's end) of its row of
+//!   that table, at whichever depth the two ends part. The engine's
+//!   selection stores the snapped range, so the overlay, the clipboard and
+//!   every command see it; the deletion snaps again (idempotent), so an
+//!   explicit range acts the same. Two ends inside ONE table (different
+//!   cells) are a cell selection and are not snapped.
+//! - **Delete clears, Backspace / Cut remove** ([`RowDelete`]): the rows
+//!   of a table the range ENTERS (one end inside it) are cleared by Delete
+//!   — every cell keeps one empty paragraph, its end-of-cell mark, the rows
+//!   stay — and removed by Backspace, Cut and every replace (typing,
+//!   paste, Enter, an IME commit — Word for the web not observed for those
+//!   yet, #756); a table left with no rows goes. A table the range
+//!   brackets (neither end inside it) is removed by both.
+//! - **A body paragraph the range covers whole goes with its mark**: a
+//!   range that starts at the very start of the paragraph before the
+//!   table it enters takes that paragraph's mark too (the range runs past
+//!   it), so the paragraph is removed — unless its mark ends a section, or
+//!   nothing would be left to hold the caret (the table went whole and no
+//!   paragraph follows it). Started mid-paragraph, the head stays.
 //! - **Deletion never crosses a cell boundary** (memo §7). Two paragraphs
 //!   merge only when they share a container (the same-container rule of
 //!   [`DocumentTree::delete_range`]); a body paragraph never merges with a
 //!   cell's, nor one cell's with another's. The text the range covers is
 //!   removed from every paragraph it reaches — the same paragraphs, in the
 //!   same document order, as [`DocumentTree::range_targets`] (issue #509).
-//! - **A covered cell stays.** A cell the range covers only in part loses
-//!   the covered text (its own paragraphs merge as in any container); a
-//!   cell it covers whole keeps one empty paragraph (the last one's mark,
-//!   Word's end-of-cell mark).
-//! - **A row the range covers whole is removed** (memo §6: a selection that
-//!   reaches outside a table contributes whole rows), and so is a table the
-//!   range covers whole — every row, nested tables included. A table that
-//!   is the WHOLE range (a Tab-selected cell holding only a nested table) is
-//!   replaced by an empty paragraph, the caret's home. The tracked twin
-//!   (`try_tracked_delete_range`, issue #365) marks every row a range
-//!   ENTERING a table touches; whether the untracked delete should remove a
-//!   partly covered row too (Word's selection snaps to whole rows, ours does
-//!   not) is open — issue #615.
+//! - Inside ONE table (a Tab-selected cell's content, an explicit range
+//!   across its cells): a cell the range covers only in part loses the
+//!   covered text (its own paragraphs merge as in any container); a cell
+//!   it covers whole keeps one empty paragraph; a row it covers whole is
+//!   removed, and a table it covers whole too. A table that is the WHOLE
+//!   range (a Tab-selected cell holding only a nested table) is replaced
+//!   by an empty paragraph, the caret's home.
 //! - A **`TABLE_CELLS` rectangle** clears its cells ([`Self::clear_cell_rect`]):
 //!   Word's Delete over a cell selection empties the cells and keeps them.
+//! - Review mode: the tracked twin (`try_tracked_delete_range_rows`,
+//!   issue #365) marks every row a range entering a table touches deleted
+//!   for Backspace; for Delete it marks the text of those rows' cells
+//!   deleted instead, so accepting it clears the cells like the untracked
+//!   Delete.
 //!
 //! Every edit goes through the tree's existing primitives — the
 //! same-container [`DocumentTree::delete_range`] (section-marker fold,
 //! anchor remap) and the block / table-cell anchor remaps of
-//! `block_remap` — so comment anchors follow the text.
+//! `block_remap` — so comment anchors follow the text. A paragraph the
+//! deletion has to create is minted through [`DocumentTree::new_paragraph`]
+//! (issue #560).
 
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, LogicalPos, Paragraph, PathStep, RangeTarget,
-    VMergeRole, order_positions, replace_block_in_top, same_parent,
+    Block, BlockPath, CellMove, DocumentTree, LogicalPos, PathStep, RangeTarget, VMergeRole,
+    order_positions, replace_block_in_top, same_parent,
 };
+
+/// Issue #615 — what a range deletion does with the rows of a table the
+/// range ENTERS from outside (one end inside the table, the other outside
+/// it; the range snaps to whole rows of it, [`DocumentTree::snap_range_to_rows`]).
+/// Word for the web: Delete clears them, Backspace / Cut remove them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowDelete {
+    /// Backspace, Cut and every replace of the selection (typing, paste,
+    /// Enter, an IME commit): the rows go; a table left with no rows goes.
+    #[default]
+    Remove,
+    /// Delete: every cell of the rows is cleared to one empty paragraph
+    /// (its end-of-cell mark); the rows stay.
+    Clear,
+}
+
+impl RowDelete {
+    /// The intent of a key over a selection: Delete (`forward`) clears,
+    /// Backspace — and Cut, which the shell sends as one — removes.
+    pub fn for_key(forward: bool) -> Self {
+        if forward { Self::Clear } else { Self::Remove }
+    }
+}
 
 /// What a deletion did to a table it reached.
 enum TableCut {
@@ -70,33 +120,94 @@ fn cell_at(pos: &LogicalPos, d: usize) -> Option<(u32, u32)> {
     }
 }
 
+/// Where two ordered ends of a range part at two different blocks of one
+/// container: `(d, i, j)` — the container is `start.path.steps[..d]`, the
+/// start lies under its block `i`, the end under block `j > i`. `None`
+/// inside one paragraph, across the cells of one table (a cell
+/// selection), or for a malformed pair.
+fn parting_blocks(start: &LogicalPos, end: &LogicalPos) -> Option<(usize, u32, u32)> {
+    let (ss, es) = (&start.path.steps, &end.path.steps);
+    let d = ss.iter().zip(es).take_while(|(a, b)| a == b).count();
+    match (ss.get(d)?, es.get(d)?) {
+        (PathStep::Block(i), PathStep::Block(j)) if i < j => Some((d, *i, *j)),
+        _ => None,
+    }
+}
+
 impl DocumentTree {
+    /// Issue #615 — the range `[start, end]` (either order; returned
+    /// ordered) snapped to WHOLE ROWS of every table it enters from
+    /// outside (memo §6; Word for the web, #615): where the two ends part
+    /// at two blocks of one container — the body, a cell, at any depth —
+    /// an end that lies inside a table among those blocks moves to the
+    /// start (the range's start) or the end (the range's end) of its row
+    /// of that table: the deep first paragraph of the row's first cell,
+    /// offset 0, or the end of the deep last paragraph of its last cell
+    /// (vertically merged continuations skipped, as everywhere). Ends in
+    /// one paragraph, one container, or different cells of ONE table (a
+    /// cell selection) come back unchanged; snapping a snapped range is a
+    /// no-op. The engine's selection and [`Self::delete_range_at`] both go
+    /// through it.
+    pub fn snap_range_to_rows(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+    ) -> (LogicalPos, LogicalPos) {
+        let (mut start, mut end) = order_positions(start, end);
+        let Some((d, i, j)) = parting_blocks(&start, &end) else {
+            return (start, end);
+        };
+        let container = start.path.steps[..d].to_vec();
+        if let Some((row, _)) = cell_at(&start, d + 1)
+            && let Some(edge) = self.row_edge(&child(&container, i), row, false)
+        {
+            start = edge;
+        }
+        if let Some((row, _)) = cell_at(&end, d + 1)
+            && let Some(edge) = self.row_edge(&child(&container, j), row, true)
+        {
+            end = edge;
+        }
+        (start, end)
+    }
+
     /// Issue #561 — [`Self::delete_range`] and where the caret goes: the
     /// position the range's start now sits at, which is also where a
     /// replacement (typing over the selection, a paste) is inserted. For a
     /// range inside one container that is the start itself; across
     /// containers the start's own table may be gone (a Tab-selected cell
-    /// whose content begins with a nested table).
-    pub fn delete_range_at(&self, start: LogicalPos, end: LogicalPos) -> (Self, LogicalPos) {
+    /// whose content begins with a nested table), and the range snaps to
+    /// whole rows of a table it enters (issue #615), whose rows `rows`
+    /// clears (Delete) or removes (Backspace, Cut, a replace).
+    pub fn delete_range_at(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        rows: RowDelete,
+    ) -> (Self, LogicalPos) {
         let (start, end) = order_positions(start, end);
         if start.path == end.path || same_parent(&start.path, &end.path) {
             return (self.delete_range(start.clone(), end), start);
         }
-        self.delete_across_containers(&start, &end)
+        self.delete_across_containers(&start, &end, rows)
             .unwrap_or_else(|| (self.clone(), start))
     }
 
     /// The cross-container branch of [`Self::delete_range_at`]: both ends
     /// (ordered) address paragraphs in different containers. `None` when
     /// either end addresses no paragraph or the paths do not meet in one
-    /// container (nothing is deleted then).
+    /// container (nothing is deleted then). The range is snapped to whole
+    /// rows first (issue #615).
     pub(crate) fn delete_across_containers(
         &self,
         start: &LogicalPos,
         end: &LogicalPos,
+        rows: RowDelete,
     ) -> Option<(Self, LogicalPos)> {
         self.paragraph_at_path(&start.path)?;
         self.paragraph_at_path(&end.path)?;
+        let (start, end) = self.snap_range_to_rows(start.clone(), end.clone());
+        let (start, end) = (&start, &end);
         let (ss, es) = (&start.path.steps, &end.path.steps);
         let k = ss.iter().zip(es).take_while(|(a, b)| a == b).count();
         /* The container both ends live in: where they part at two blocks,
@@ -107,18 +218,23 @@ impl DocumentTree {
             (PathStep::Cell { .. }, PathStep::Cell { .. }) => &ss[..k.checked_sub(1)?],
             _ => return None,
         };
-        let (doc, caret) = self.delete_between(c, start, end)?;
+        let (doc, caret) = self.delete_between(c, start, end, rows)?;
         Some((doc.with_list_markers_refreshed(), caret))
     }
 
     /// Delete `[from, to]` inside the container `c` leads into (the body or
     /// a cell's block list); both ends address paragraphs at or below it,
-    /// `from` first. Returns the tree and where `from` landed.
+    /// `from` first. Returns the tree and where `from` landed. A table the
+    /// range enters from outside (one end inside it, the range snapped to
+    /// its whole rows by the caller) has those rows cleared or removed
+    /// per `rows` (issue #615); inside one table (`i == j`) the #561 rules
+    /// hold whatever `rows` says.
     fn delete_between(
         &self,
         c: &[PathStep],
         from: &LogicalPos,
         to: &LogicalPos,
+        rows: RowDelete,
     ) -> Option<(Self, LogicalPos)> {
         let d = c.len();
         let i = block_index_at(from, d)?;
@@ -136,7 +252,8 @@ impl DocumentTree {
                 /* The range IS this table: an empty paragraph takes its
                 place and holds the caret. */
                 (doc, TableCut::Whole) => {
-                    let doc = doc.splice_container(c, i, 1, vec![empty_paragraph()])?;
+                    let fresh = Block::Paragraph(doc.new_paragraph());
+                    let doc = doc.splice_container(c, i, 1, vec![fresh])?;
                     Some((doc, LogicalPos::new(child(c, i), 0)))
                 }
             };
@@ -145,24 +262,39 @@ impl DocumentTree {
             return None;
         }
         let mut doc = self.clone();
-        /* 1. The end side's table, first: nothing before it moves. */
+        /* 1. The end side's table, first: nothing before it moves. The
+        range enters it from before, so it covers its rows `0 ..= re`. */
         let mut end_whole = false;
         if !to_direct {
-            let first = doc.first_position_in(&child(c, j))?;
-            let (next, cut) = doc.cut_table(&child(c, j), &first, to)?;
-            doc = next;
-            end_whole = matches!(cut, TableCut::Whole);
+            let t = child(c, j);
+            match rows {
+                RowDelete::Remove => {
+                    let first = doc.first_position_in(&t)?;
+                    let (next, cut) = doc.cut_table(&t, &first, to)?;
+                    doc = next;
+                    end_whole = matches!(cut, TableCut::Whole);
+                }
+                RowDelete::Clear => {
+                    let (re, _) = cell_at(to, d + 1)?;
+                    doc = doc.clear_rows(&t, 0, re).0;
+                }
+            }
         }
         /* 2. The blocks between, merged through the same-container rule
         (its section-marker fold and anchor remap included). Afterwards
         the end block sits at `end_at`. */
+        let mut start_gone = false;
         let end_at = match (from_direct, to_direct) {
             (true, true) => {
                 return Some((self.delete_range(from.clone(), to.clone()), from.clone()));
             }
-            /* The start paragraph keeps its head; whatever lies between it
-            and the end table goes, the last mark before the table stays
-            (the paragraph the start merges into). */
+            /* Whatever lies between the start and the end table goes, the
+            last mark before the table stays (the paragraph the start
+            merges into). Issue #615 — a start at the very start of its
+            paragraph takes that mark too (the range runs past it): the
+            paragraph goes, unless its mark ends a section (the break would
+            go with it) or nothing would hold the caret (the table goes
+            whole and no paragraph follows it). Otherwise the head stays. */
             (true, false) => {
                 let to_end = if j > i + 1 {
                     doc.end_position_of(&child(c, j - 1))
@@ -170,7 +302,17 @@ impl DocumentTree {
                     doc.end_position_of(&from.path)
                 };
                 doc = doc.delete_range(from.clone(), to_end);
-                i + 1
+                start_gone = self.snap_pos(from.clone()).offset == 0
+                    && doc
+                        .paragraph_at_path(&from.path)
+                        .is_some_and(|p| p.section_end.is_none())
+                    && (!end_whole || doc.paragraph_at_path(&child(c, i + 2)).is_some());
+                if start_gone {
+                    doc = doc.splice_container(c, i, 1, Vec::new())?;
+                    i
+                } else {
+                    i + 1
+                }
             }
             /* The end paragraph keeps its tail; whatever lies between the
             start table and it merges into it (an empty head merges away,
@@ -190,7 +332,8 @@ impl DocumentTree {
                 if j > i + 1 {
                     let between = child(c, i + 1);
                     if j == i + 2 && doc.paragraph_at_path(&between).is_none() {
-                        doc = doc.splice_container(c, i + 1, 1, vec![empty_paragraph()])?;
+                        let fresh = Block::Paragraph(doc.new_paragraph());
+                        doc = doc.splice_container(c, i + 1, 1, vec![fresh])?;
                     } else {
                         let last = doc.end_position_of(&child(c, j - 1));
                         doc = doc.delete_range(LogicalPos::new(between, 0), last);
@@ -201,21 +344,47 @@ impl DocumentTree {
                 }
             }
         };
-        /* 3. The start side's table. */
+        /* 3. The start side's table. The range enters it from after, so
+        it covers its rows `rs ..` to the last. */
         let mut start_whole = false;
         let mut caret = from.clone();
         if !from_direct {
-            let last = doc.last_position_in(&child(c, i))?;
-            let (next, cut) = doc.cut_table(&child(c, i), from, &last)?;
-            doc = next;
-            match cut {
-                TableCut::Whole => start_whole = true,
-                TableCut::Kept(at) => caret = at,
+            let t = child(c, i);
+            match rows {
+                RowDelete::Remove => {
+                    let last = doc.last_position_in(&t)?;
+                    let (next, cut) = doc.cut_table(&t, from, &last)?;
+                    doc = next;
+                    match cut {
+                        TableCut::Whole => start_whole = true,
+                        TableCut::Kept(at) => caret = at,
+                    }
+                }
+                RowDelete::Clear => {
+                    let (rs, _) = cell_at(from, d + 1)?;
+                    let last_row = (doc.table_at_path(&t)?.rows.len() as u32).checked_sub(1)?;
+                    let (next, home) = doc.clear_rows(&t, rs, last_row);
+                    doc = next;
+                    if let Some(home) = home {
+                        caret = home;
+                    }
+                }
             }
         }
         /* 4. Whole tables go, the later one first. */
         if end_whole {
             doc = doc.splice_container(c, end_at, 1, Vec::new())?;
+        }
+        if start_gone {
+            /* The start paragraph went: the caret enters the table that
+            took its place (the first of the rows left, or of the cleared
+            ones), else — the table went too — the paragraph after it. */
+            caret = if end_whole {
+                LogicalPos::new(child(c, i), 0)
+            } else {
+                doc.first_position_in(&child(c, i))
+                    .unwrap_or_else(|| LogicalPos::new(child(c, i), 0))
+            };
         }
         if start_whole {
             doc = doc.splice_container(c, i, 1, Vec::new())?;
@@ -223,11 +392,25 @@ impl DocumentTree {
             it is not a paragraph (another table, or nothing) an empty one
             is put there. */
             if doc.paragraph_at_path(&child(c, i)).is_none() {
-                doc = doc.splice_container(c, i, 0, vec![empty_paragraph()])?;
+                let fresh = Block::Paragraph(doc.new_paragraph());
+                doc = doc.splice_container(c, i, 0, vec![fresh])?;
             }
             caret = LogicalPos::new(child(c, i), 0);
         }
         Some((doc, caret))
+    }
+
+    /// Issue #615 — Delete over the rows `r0 ..= r1` of the table at `t`
+    /// that a range entered from outside: every cell of them cleared
+    /// ([`Self::clear_cell_rect`] over the full width — each keeps one
+    /// empty paragraph, its end-of-cell mark), the rows kept. Returns the
+    /// tree and the start of the first cleared cell (`None`, the tree
+    /// unchanged, when the rows hold no cell).
+    fn clear_rows(&self, t: &BlockPath, r0: u32, r1: u32) -> (Self, Option<LogicalPos>) {
+        match self.clear_cell_rect(t, (r0, r1), (0, u32::MAX)) {
+            Some((doc, home)) => (doc, Some(home)),
+            None => (self.clone(), None),
+        }
     }
 
     /// Delete `[from, to]` inside the table at `t` (both ends in its cells,
@@ -297,7 +480,8 @@ impl DocumentTree {
                 } else {
                     doc.end_position_of(&last)
                 };
-                let (next, landed) = doc.delete_between(&cell_path.steps, &f, &l)?;
+                let (next, landed) =
+                    doc.delete_between(&cell_path.steps, &f, &l, RowDelete::Remove)?;
                 doc = next;
                 if is_first {
                     caret = landed;
@@ -501,9 +685,15 @@ impl DocumentTree {
                     continue;
                 }
                 /* The cell's blocks as a tree of their own: the routine's
-                paths are then rooted at the cell. */
+                paths are then rooted at the cell. It carries the style
+                tables, so a paragraph it mints (issue #560) is formatted
+                like the document's. */
                 let alone = DocumentTree {
                     blocks: cell.blocks.iter().cloned().collect(),
+                    styles: self.styles.clone(),
+                    style_defaults: self.style_defaults.clone(),
+                    style_run_defaults: self.style_run_defaults.clone(),
+                    default_char_style: self.default_char_style.clone(),
                     ..DocumentTree::default()
                 };
                 let (Some(first), Some(last)) = (
@@ -513,7 +703,12 @@ impl DocumentTree {
                     continue;
                 };
                 let to = alone.end_position_of(&last);
-                let (out, _) = alone.delete_between(&[], &LogicalPos::new(first, 0), &to)?;
+                let (out, _) = alone.delete_between(
+                    &[],
+                    &LogicalPos::new(first, 0),
+                    &to,
+                    RowDelete::Remove,
+                )?;
                 cell.blocks = out.blocks.into_iter().collect();
                 cleared.push((r, c));
             }
@@ -630,9 +825,4 @@ fn rebase_first(mut path: BlockPath, block: &BlockPath) -> BlockPath {
         *step = *own;
     }
     path
-}
-
-/// The paragraph a removed table leaves for the caret.
-fn empty_paragraph() -> Block {
-    Block::Paragraph(Paragraph::default())
 }
