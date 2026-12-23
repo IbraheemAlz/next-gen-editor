@@ -548,3 +548,79 @@ test('#635: deleting the only column or the only row deletes the table', async (
     expect(await documentText(page)).not.toContain('a1');
     await expect(page.locator('.nge-toast')).toHaveText('');
 });
+
+/* ---- #741: a table edit renumbers the list at once --------------------- */
+
+/** The caret rect (page-local DEVICE px) at the start of the paragraph at
+ *  `steps` - read with a SET_SELECTION, then parked at the document start. */
+async function caretRect(page: Page, steps: Step[]): Promise<{ x: number; y: number; h: number }> {
+    return page.evaluate(async (steps) => {
+        const pos = { path: { steps }, offset: 0 };
+        const sel = await window.__dispatch({ type: 'SET_SELECTION', range: { start: pos, end: pos }, caret: pos });
+        if (sel.type !== 'SELECTION_CHANGED') throw new Error(sel.type);
+        const home = { path: { steps: [{ kind: 'BLOCK', idx: 0 }] }, offset: 0 };
+        await window.__dispatch({ type: 'SET_SELECTION', range: { start: home, end: home }, caret: home });
+        return sel.caret as { x: number; y: number; h: number };
+    }, steps);
+}
+
+/** The painted ink of the marker in front of the paragraph at `steps`: one
+ *  bit per device pixel of the 28 CSS px strip left of its text. */
+async function markerInk(page: Page, steps: Step[]): Promise<string> {
+    await settle(page);
+    const c = await caretRect(page, steps);
+    expect(c.h).toBeGreaterThan(0);
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const points: Array<{ x: number; y: number }> = [];
+    for (let x = Math.round(c.x - 28 * dpr); x < Math.round(c.x - 2 * dpr); x++) {
+        for (let y = Math.round(c.y); y < Math.round(c.y + c.h); y++) points.push({ x, y });
+    }
+    const px: Array<[number, number, number, number] | null> = await page.evaluate(
+        (points) => (window as any).__engineClient.probePagePixels(0, points),
+        points,
+    );
+    const bits = px.map((p) => (p !== null && p[3] > 0 && p[0] + p[1] + p[2] < 3 * 160 ? '1' : '0')).join('');
+    expect(bits, 'a marker is painted there').toContain('1');
+    return bits;
+}
+
+test('#741: Delete row renumbers every later list marker at once', async ({ page }) => {
+    test.setTimeout(120_000);
+    await labelledTable(page);
+    /* Every paragraph - cells included - into ONE numbered list. */
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+A');
+    await page.getByRole('button', { name: 'Numbered list' }).click();
+    await settle(page);
+    /* a2 is item 5 (Intro, a1, b1, c1, a2). */
+    const a2 = [B(1), C(1, 0), B(0)];
+    const fifth = await markerInk(page, a2);
+
+    /* Delete row 1 (a1 b1 c1) from the context menu: a2 becomes item 2. */
+    const a1 = await pointOf(page, [B(1), C(0, 0), B(0)], 1);
+    await click(page, a1);
+    await menu(page, a1, 'Delete row');
+    const now = await markerInk(page, [B(1), C(0, 0), B(0)]);
+    expect(now, 'the marker changed (it used to stay "5.")').not.toBe(fifth);
+
+    /* The reference: the same document saved and re-opened, its markers
+       stamped fresh by the reader. */
+    const saved = await page.evaluate(async () => {
+        const evt = await window.__dispatch({ type: 'SAVE_DOCX' });
+        if (evt.type !== 'DOCUMENT_SAVED') throw new Error(evt.type);
+        return Array.from(evt.bytes as Uint8Array);
+    });
+    /* Mark the live document (the caret is parked at its start) so the
+       re-open is told apart from it: the saved bytes have no "Z". */
+    await page.locator(INPUT).focus();
+    await page.keyboard.type('Z');
+    await expect.poll(() => documentText(page)).toContain('ZIntro');
+    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+        name: 'renumbered.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        buffer: Buffer.from(saved),
+    });
+    await expect.poll(() => documentText(page), { timeout: 15_000 }).not.toContain('ZIntro');
+    expect((await mirrorGrid(page))['0,0']).toBe('a2');
+    expect(await markerInk(page, [B(1), C(0, 0), B(0)]), 'the marker a re-open paints').toBe(now);
+});

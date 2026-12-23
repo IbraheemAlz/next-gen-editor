@@ -11470,8 +11470,14 @@ impl DocumentTree {
     /// table nested in a cell leaves that cell (an emptied cell gets one
     /// empty paragraph back, the content every `<w:tc>` must hold) and
     /// every table around it is dirtied. A path that addresses no table is
-    /// a no-op.
+    /// a no-op. Issue #741 — list items after it renumber at once
+    /// ([`Self::with_list_markers_refreshed`]).
     pub fn delete_table(&self, at: BlockPath) -> Self {
+        self.remove_table(at).with_list_markers_refreshed()
+    }
+
+    /// [`Self::delete_table`] without the marker re-stamp.
+    fn remove_table(&self, at: BlockPath) -> Self {
         if at.steps.len() > 1 {
             return self.delete_nested_table(&at);
         }
@@ -11640,8 +11646,10 @@ impl DocumentTree {
             t.remove_row_keeping_merges(i);
             true
         });
+        /* Issue #741 — list items in the row (or after it, through cells)
+        renumber at once. */
         let Some((tp, rows_before, handed)) = remap else {
-            return out;
+            return out.with_list_markers_refreshed();
         };
         let mut out = out;
         out.remap_table_cells(&tp, |r, col| {
@@ -11683,7 +11691,7 @@ impl DocumentTree {
                 }
             }
         });
-        out
+        out.with_list_markers_refreshed()
     }
 
     /// Issue #253 — the table `mutate_table` would restructure for
@@ -11843,7 +11851,11 @@ impl DocumentTree {
         }) {
             return self.delete_table(table_path);
         }
-        let mut out = self.delete_column_cells(table_path.clone(), col);
+        /* Issue #741 — list items in the column (or after it, through
+        cells) renumber at once (a row deletion below re-stamps too). */
+        let mut out = self
+            .delete_column_cells(table_path.clone(), col)
+            .with_list_markers_refreshed();
         for &r in emptied.iter().rev() {
             out = out.delete_row(table_path.clone(), r);
         }
@@ -12038,7 +12050,9 @@ impl DocumentTree {
                 }
             });
         }
-        Some(out)
+        /* Issue #741 — absorbed content moves in document order (ahead
+        of the cells right of the rectangle): list items renumber at once. */
+        Some(out.with_list_markers_refreshed())
     }
 
     /// Issue #263 - physically restructure the table AND carry every
