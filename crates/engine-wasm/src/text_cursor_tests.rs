@@ -886,7 +886,14 @@ fn leaving_the_header_while_composing_commits_in_the_header_first() {
     let mut e = engine_for("Body text");
     caret_at(&mut e, 2);
     let enter = |e: &mut Engine, area| {
-        apply(e, Command::EnterHeaderFooter { page: 0, area });
+        apply(
+            e,
+            Command::EnterHeaderFooter {
+                page: 0,
+                area,
+                slot: None,
+            },
+        );
     };
     enter(&mut e, bridge::HeaderFooterArea::Header);
     apply(
