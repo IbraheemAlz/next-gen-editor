@@ -11510,9 +11510,11 @@ impl Engine {
         let mut state = decoded.payload;
         /* Issue #378 — the restore door of the nesting bound: a document
         nested past it (current or any undo step) is refused before any
-        recursive walker sees it. The decode itself stays bounded by
-        `MAX_PAYLOAD_DEPTH` (about 146 table levels), so this check is what
-        holds the band in between. */
+        recursive walker sees it. The decode itself is bounded BEFORE it
+        recurses by `MAX_PAYLOAD_DEPTH` (issue #694: 72 table levels, sized
+        from the wasm stack the decoder measurably spends), so this check is
+        what holds the band in between (65..=72 levels; text boxes past
+        two). */
         if let Some(excess) = state.doc_history.iter().find_map(|d| d.nesting_excess()) {
             return Err(SnapshotError::NestingTooDeep(excess));
         }

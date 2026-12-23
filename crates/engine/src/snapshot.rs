@@ -67,6 +67,15 @@
 //! backed by real values, so a preallocation can never exceed what the
 //! decoded payload itself occupies.
 //!
+//! ## Untrusted input — the decoder's recursion is bounded first (issue #694)
+//!
+//! `rmp_serde` decodes by recursion, one serde frame chain per container,
+//! and the wasm stack is 1 MiB (`.cargo/config.toml`). The same iterative
+//! walk therefore bounds the nesting the decoder will recurse through
+//! BEFORE it runs: [`MAX_PAYLOAD_DEPTH`] is sized from the stack the
+//! shipped build measurably spends per container (its docs), not from the
+//! format's own limit, and the decoder is configured with the same bound.
+//!
 //! Map-typed model fields serialize **sorted by key** ([`ser_sorted_map`]) so
 //! two snapshots of the same state are byte-identical regardless of
 //! `HashMap` iteration order — the recovery e2e gate compares the pre-trap
@@ -88,11 +97,28 @@ pub const FORMAT_VERSION: u8 = 2;
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.
 pub const HEADER_LEN: usize = MAGIC.len() + 1;
-/// Issue #422 — the deepest container nesting a payload may declare
-/// (rmp-serde's own default limit, so [`validate_payload`] never accepts a
-/// shape the decoder would refuse for depth). The deepest real document —
-/// tables nested to the reader's 256-level XML cap — stays well under it.
-pub const MAX_PAYLOAD_DEPTH: usize = 1024;
+/// Issues #422 / #694 — the deepest container nesting a payload may
+/// declare. [`validate_payload`] refuses a deeper one before the decoder
+/// runs, and the decoder itself stops at the same depth.
+///
+/// The bound is the decoder's STACK, measured in the shipped build
+/// (`wasm32`, release profile — `nesting_door_tests`'
+/// `decode_at_the_payload_depth_fits_the_wasm_stack` re-checks it on every
+/// release-profile `wasm-pack test`): `rmp_serde` recurses once per
+/// container, and each one costs about 1.05 KiB of the 1 MiB wasm stack
+/// along a table tower (7 containers a table level) and 1.34 KiB along a
+/// text-box tower (8 a level), plus about 65 KiB for the snapshot's own
+/// envelope. The old bound, rmp-serde's default of 1 024, let a hostile
+/// snapshot (a table tower ~145 levels deep, a text-box tower ~127) run
+/// the worker off its stack before the model's nesting check
+/// (`SnapshotError::NestingTooDeep`, issue #378) could refuse it. At 512
+/// the worst shape needs about 0.75 MiB.
+///
+/// What legitimate documents need: the deepest one any door admits —
+/// tables nested [`crate::MAX_TABLE_NESTING`] cells deep inside a text box
+/// inside a text box — encodes about 480 containers deep (pinned by
+/// `nesting_door_tests`); the reader's richest leaf content adds under 30.
+pub const MAX_PAYLOAD_DEPTH: usize = 512;
 
 /// Why a snapshot could not be encoded or decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,9 +250,23 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Decoded<T>, SnapshotE
     let version = peek_version(bytes)?;
     let payload = &bytes[HEADER_LEN..];
     validate_payload(payload)?;
-    let payload =
-        rmp_serde::from_slice::<T>(payload).map_err(|e| SnapshotError::Decode(e.to_string()))?;
+    let payload = decode_validated::<T>(payload)?;
     Ok(Decoded { version, payload })
+}
+
+/// The recursive decode of a payload [`validate_payload`] accepted. Issue
+/// #694 — the decoder's own depth limit is set to [`MAX_PAYLOAD_DEPTH`]
+/// too, so it cannot recurse deeper than the walk allowed even if the two
+/// ever disagreed. rmp-serde counts every array / map it enters, empty ones
+/// included, and refuses when its counter reaches zero; the walk counts
+/// the non-empty ones. `MAX_PAYLOAD_DEPTH` non-empty containers around an
+/// empty one are `MAX_PAYLOAD_DEPTH + 1` levels to rmp-serde, which a
+/// counter starting at `MAX_PAYLOAD_DEPTH + 2` admits.
+fn decode_validated<T: DeserializeOwned>(payload: &[u8]) -> Result<T, SnapshotError> {
+    let mut de = rmp_serde::Deserializer::from_read_ref(payload);
+    de.set_max_depth(MAX_PAYLOAD_DEPTH + 2);
+    <T as serde::Deserialize>::deserialize(&mut de)
+        .map_err(|e| SnapshotError::Decode(e.to_string()))
 }
 
 /// Issue #422 — walk the MessagePack value at the start of `payload`
@@ -240,6 +280,25 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Decoded<T>, SnapshotE
 /// Iterative (one `u64` per open container), so a hostile nesting depth
 /// costs neither stack nor more than `8 × MAX_PAYLOAD_DEPTH` bytes of heap.
 pub fn validate_payload(payload: &[u8]) -> Result<usize, SnapshotError> {
+    walk_payload(payload).map(|shape| shape.len)
+}
+
+/// Issue #694 — how deeply the payload's containers nest (the walk of
+/// [`validate_payload`], with its refusals): the recursion the decoder
+/// will need. An empty container does not count (it opens nothing).
+pub fn payload_depth(payload: &[u8]) -> Result<usize, SnapshotError> {
+    walk_payload(payload).map(|shape| shape.depth)
+}
+
+/// What [`walk_payload`] measured: the value's length in bytes and its
+/// deepest open-container count.
+struct PayloadShape {
+    len: usize,
+    depth: usize,
+}
+
+/// The one iterative walk behind [`validate_payload`] / [`payload_depth`].
+fn walk_payload(payload: &[u8]) -> Result<PayloadShape, SnapshotError> {
     fn be(payload: &[u8], pos: &mut usize, n: usize, at: usize) -> Result<u64, SnapshotError> {
         let end = pos.checked_add(n).filter(|&e| e <= payload.len());
         let Some(end) = end else {
@@ -257,6 +316,7 @@ pub fn validate_payload(payload: &[u8]) -> Result<usize, SnapshotError> {
     let mut pos = 0usize;
     // Values still owed by each open container, innermost last.
     let mut open: Vec<u64> = Vec::new();
+    let mut depth = 0usize;
     loop {
         let at = pos;
         let Some(&marker) = payload.get(pos) else {
@@ -320,13 +380,14 @@ pub fn validate_payload(payload: &[u8]) -> Result<usize, SnapshotError> {
                 return Err(SnapshotError::TooDeep { offset: at });
             }
             open.push(children);
+            depth = depth.max(open.len());
             continue;
         }
         /* A complete value: it may complete its container, and that one
         its own, and so on up. */
         loop {
             match open.last_mut() {
-                None => return Ok(pos),
+                None => return Ok(PayloadShape { len: pos, depth }),
                 Some(owed) => {
                     *owed -= 1;
                     if *owed > 0 {
@@ -558,12 +619,151 @@ mod tests {
         assert_eq!(back.payload, ok);
     }
 
+    /// Runs `f` on a thread with a stack of `bytes`.
+    fn on_stack<T: Send>(bytes: usize, f: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(bytes)
+                .spawn_scoped(s, f)
+                .expect("spawn")
+                .join()
+                .expect("join")
+        })
+    }
+
+    /// The bare MessagePack of `v`, as [`encode`] writes it after the
+    /// header.
+    fn raw<T: Serialize>(v: &T) -> Vec<u8> {
+        encode(v).unwrap()[HEADER_LEN..].to_vec()
+    }
+
+    /// `haystack` split around the one occurrence of `needle`.
+    fn split_around<'a>(haystack: &'a [u8], needle: &[u8]) -> (&'a [u8], &'a [u8]) {
+        let at = haystack
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("the marker is encoded once");
+        (&haystack[..at], &haystack[at + needle.len()..])
+    }
+
+    /// Issue #694 — the envelope of a document whose body is `levels`
+    /// tables nested one in another's only cell, written straight as bytes
+    /// (no tree is built, so nothing recurses): a one-cell table around a
+    /// marker paragraph is encoded inside a document and split at the
+    /// marker, and the tower is the table's prefix `levels` times, the
+    /// marker, its suffix `levels` times.
+    fn table_tower_envelope(levels: usize) -> Vec<u8> {
+        let marker = Block::Paragraph(Paragraph {
+            text: "#694 innermost".into(),
+            ..Default::default()
+        });
+        let table = Block::Table(crate::Table {
+            grid: vec![2400],
+            rows: vec![crate::TableRow {
+                cells: vec![crate::TableCell {
+                    blocks: vec![marker.clone()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let doc = raw(&DocumentTree::from_blocks([table.clone()]));
+        let table = raw(&table);
+        let marker = raw(&marker);
+        let (doc_head, doc_tail) = split_around(&doc, &table);
+        let (open, close) = split_around(&table, &marker);
+        let mut out = MAGIC.to_vec();
+        out.push(FORMAT_VERSION);
+        out.extend_from_slice(doc_head);
+        for _ in 0..levels {
+            out.extend_from_slice(open);
+        }
+        out.extend_from_slice(&marker);
+        for _ in 0..levels {
+            out.extend_from_slice(close);
+        }
+        out.extend_from_slice(doc_tail);
+        out
+    }
+
+    /// Issue #694 — the payload depth bounds the decoder's recursion
+    /// BEFORE it runs: a hand-built tower 5 000 tables deep is refused on
+    /// a 64 KiB stack (decoding it would need about 250 MiB unoptimized).
+    /// The deepest tower under the bound still decodes, into a tree the
+    /// model's own nesting check (#378) then refuses.
+    #[test]
+    fn a_hostile_tower_is_refused_before_the_decoder_recurses() {
+        /* The splice is faithful: three levels decode to three levels. */
+        let three: Decoded<DocumentTree> = decode(&table_tower_envelope(3)).unwrap();
+        let blocks: Vec<Block> = three.payload.blocks.iter().cloned().collect();
+        assert_eq!(crate::max_cell_depth(&blocks), 3);
+
+        let hostile = table_tower_envelope(5_000);
+        on_stack(64 << 10, || {
+            assert!(matches!(
+                decode::<DocumentTree>(&hostile),
+                Err(SnapshotError::TooDeep { .. })
+            ));
+            assert!(matches!(
+                payload_depth(&hostile[HEADER_LEN..]),
+                Err(SnapshotError::TooDeep { .. })
+            ));
+        });
+
+        /* A table level is 7 containers: the deepest tower the bound
+        admits, and the first one it refuses. */
+        let depth = |levels| payload_depth(&table_tower_envelope(levels)[HEADER_LEN..]);
+        let one = depth(1).unwrap();
+        assert_eq!(depth(2).unwrap(), one + 7);
+        let deepest = 1 + (MAX_PAYLOAD_DEPTH - one) / 7;
+        assert!(deepest as u32 > crate::MAX_TABLE_NESTING);
+        assert!(depth(deepest).unwrap() <= MAX_PAYLOAD_DEPTH);
+        assert!(matches!(
+            depth(deepest + 1),
+            Err(SnapshotError::TooDeep { .. })
+        ));
+        let bytes = table_tower_envelope(deepest);
+        on_stack(256 << 20, move || {
+            let doc = decode::<DocumentTree>(&bytes)
+                .expect("under the bound")
+                .payload;
+            assert_eq!(
+                doc.nesting_excess().map(|e| e.kind),
+                Some(crate::NestingKind::TableCells)
+            );
+        });
+    }
+
+    /// Issue #694 — the decoder's own depth limit is the walk's: a payload
+    /// the walk admits decodes, one level more is refused by the decoder
+    /// too when it is handed the payload directly.
+    #[test]
+    fn the_decoder_stops_at_the_walks_depth() {
+        #[derive(Deserialize)]
+        struct Nest(#[allow(dead_code)] Vec<Nest>);
+        /* `MAX_PAYLOAD_DEPTH` one-element arrays around an empty one. */
+        let mut at_bound = vec![0x91; MAX_PAYLOAD_DEPTH];
+        at_bound.push(0x90);
+        let mut past = vec![0x91; MAX_PAYLOAD_DEPTH + 1];
+        past.push(0x90);
+        assert_eq!(payload_depth(&at_bound), Ok(MAX_PAYLOAD_DEPTH));
+        on_stack(64 << 20, move || {
+            assert!(decode_validated::<Nest>(&at_bound).is_ok());
+            assert!(matches!(
+                decode_validated::<Nest>(&past),
+                Err(SnapshotError::Decode(_))
+            ));
+        });
+    }
+
     #[test]
     fn nesting_and_malformations_are_typed_errors() {
         // MAX_PAYLOAD_DEPTH nested one-element arrays around a nil: fine.
         let mut deep = vec![0x91; MAX_PAYLOAD_DEPTH];
         deep.push(0xc0);
         assert_eq!(validate_payload(&deep), Ok(deep.len()));
+        assert_eq!(payload_depth(&deep), Ok(MAX_PAYLOAD_DEPTH));
         // One more level is refused, without recursion.
         let mut deeper = vec![0x91; MAX_PAYLOAD_DEPTH + 1];
         deeper.push(0xc0);

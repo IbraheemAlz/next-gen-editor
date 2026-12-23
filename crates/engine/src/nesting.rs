@@ -30,7 +30,9 @@
 //! snapshot whose tree breaks the invariant — [`DocumentTree::nesting_excess`]
 //! — with the typed `SnapshotError::NestingTooDeep`: nothing this engine
 //! writes can be that deep, so such a snapshot is corrupt or hostile, and
-//! the recovery scorer falls back to an older one, #241 / #268). The
+//! the recovery scorer falls back to an older one, #241 / #268; the
+//! decoder's own recursion is bounded before it runs, issue #694's
+//! `snapshot::MAX_PAYLOAD_DEPTH`). The
 //! `rpc_command` and `snapshot_decode` fuzz targets check the invariant
 //! after every command and every restore
 //! (`Engine::check_invariants_for_fuzzing`), so a new door that forgets it

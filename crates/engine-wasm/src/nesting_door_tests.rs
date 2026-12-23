@@ -12,8 +12,16 @@
 //! thread with a big stack: the compiler's own `Drop` / `Clone` / serde
 //! glue recurses per level. What the doors themselves run on such a tree
 //! (`validate_payload`, `DocumentTree::nesting_excess`) is iterative.
+//!
+//! Issue #694 — the snapshot decoder recurses per MessagePack container, so
+//! `engine::snapshot::MAX_PAYLOAD_DEPTH` bounds it before it runs: hostile
+//! towers are hand-built as BYTES here (no tree, no recursion) and refused
+//! on a small stack, the deepest documents the doors admit are pinned
+//! under the bound, and a release-profile `wasm-pack test` re-measures the
+//! decode at the bound against the real 1 MiB wasm stack.
 
 use super::*;
+use engine::snapshot::{HEADER_LEN, MAX_PAYLOAD_DEPTH, payload_depth};
 use engine::{MAX_TABLE_NESTING, MAX_TEXT_BOX_NESTING, NestingExcess, NestingKind};
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -122,6 +130,155 @@ fn snapshot_of(history: impl FnOnce() -> Vec<DocumentTree> + Send + 'static) -> 
     })
 }
 
+/// The bare MessagePack of `v`, as a snapshot payload spells it.
+fn raw<T: ::serde::Serialize>(v: &T) -> Vec<u8> {
+    engine::snapshot::encode(v).expect("encode")[HEADER_LEN..].to_vec()
+}
+
+/// `haystack` split around the one occurrence of `needle`.
+fn split_around<'a>(haystack: &'a [u8], needle: &[u8]) -> (&'a [u8], &'a [u8]) {
+    let at = haystack
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("the marker is encoded once");
+    (&haystack[..at], &haystack[at + needle.len()..])
+}
+
+/// Issue #694 — the snapshot of an engine whose document is `wrap(marker)`
+/// nested `levels` times, written straight as bytes: no tree is built, so
+/// nothing recurses however deep it is. `wrap` must put exactly the block
+/// it is given where the next level goes; the one-level snapshot (shallow:
+/// no thread needed, so this also runs in wasm) is split at the marker
+/// paragraph, and the tower is the wrapper's prefix `levels` times, the
+/// marker, its suffix `levels` times.
+fn nested_snapshot_bytes(wrap_one: fn(engine::Block) -> engine::Block, levels: usize) -> Vec<u8> {
+    let marker = para("#694 innermost");
+    let outer = wrap_one(marker.clone());
+    let snap = tests::test_engine_with_doc(doc_of(outer.clone()))
+        .snapshot_bytes()
+        .expect("encode");
+    let (outer, marker) = (raw(&outer), raw(&marker));
+    let (head, tail) = split_around(&snap, &outer);
+    let (open, close) = split_around(&outer, &marker);
+    let mut out = head.to_vec();
+    for _ in 0..levels {
+        out.extend_from_slice(open);
+    }
+    out.extend_from_slice(&marker);
+    for _ in 0..levels {
+        out.extend_from_slice(close);
+    }
+    out.extend_from_slice(tail);
+    out
+}
+
+/// [`nested_snapshot_bytes`] for a [`doc_of`] tower `levels` tables deep.
+fn tower_snapshot_bytes(levels: usize) -> Vec<u8> {
+    nested_snapshot_bytes(|b| wrap(vec![b]), levels)
+}
+
+/// [`nested_snapshot_bytes`] for text boxes nested `levels` deep (each
+/// box's story the next box's anchor paragraph).
+fn box_tower_snapshot_bytes(levels: usize) -> Vec<u8> {
+    nested_snapshot_bytes(|b| boxed(vec![b]), levels)
+}
+
+/// How deeply a snapshot's payload nests its containers.
+fn depth_of(snapshot: &[u8]) -> Result<usize, SnapshotError> {
+    payload_depth(&snapshot[HEADER_LEN..])
+}
+
+/// Issue #694 — the deepest [`doc_of`] tower whose snapshot the payload
+/// bound admits (a table level is 7 containers).
+fn deepest_admitted_tower() -> usize {
+    deepest_admitted(tower_snapshot_bytes, 7)
+}
+
+/// The most `levels` for which `snapshot(levels)` stays under the payload
+/// bound, one level costing `per_level` containers.
+fn deepest_admitted(snapshot: fn(usize) -> Vec<u8>, per_level: usize) -> usize {
+    let one = depth_of(&snapshot(1)).expect("one level");
+    assert_eq!(depth_of(&snapshot(2)), Ok(one + per_level));
+    let deepest = 1 + (MAX_PAYLOAD_DEPTH - one) / per_level;
+    assert!(depth_of(&snapshot(deepest)).expect("admitted") <= MAX_PAYLOAD_DEPTH);
+    assert!(matches!(
+        depth_of(&snapshot(deepest + 1)),
+        Err(SnapshotError::TooDeep { .. })
+    ));
+    deepest
+}
+
+/// Runs `f` with `spend` bytes of the (wasm shadow) stack already used:
+/// the frames of the callers a real dispatch has above the code under
+/// test. Recursion with a fixed pad per frame, so the spend is exact to a
+/// frame.
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+fn with_stack_spent<R>(spend: usize, f: &mut dyn FnMut() -> R) -> R {
+    #[inline(never)]
+    fn burn<R>(floor: usize, f: &mut dyn FnMut() -> R) -> R {
+        let pad = [0u8; 2048];
+        let here = std::hint::black_box(&pad) as *const [u8; 2048] as usize;
+        let r = if here > floor { burn(floor, f) } else { f() };
+        std::hint::black_box(&pad);
+        r
+    }
+    let probe = 0u8;
+    let top = std::hint::black_box(&probe) as *const u8 as usize;
+    /* The stack sits below the data (`--stack-first`, rustc's wasm32
+    default): its top is under the 1 MiB `.cargo/config.toml` sets, and
+    running off its bottom traps instead of corrupting statics. */
+    assert!(
+        top <= 1 << 20,
+        "stack-first layout expected, stack top {top}"
+    );
+    burn(top.saturating_sub(spend), f)
+}
+
+/// Issue #694 — the payload bound against the real stack, in the shipped
+/// profile (release `wasm32`; a dev build spends several times more stack
+/// per frame, so CI's dev-profile `wasm-pack test` does not build this —
+/// run `wasm-pack test --release --headless --chrome crates/engine-wasm`
+/// when the bound, the model or the toolchain moves): `Command::Recover`
+/// with the costliest payloads the bound admits — a table tower 72 levels
+/// deep and a text-box tower 63 deep (1.34 KiB a container, the dearer
+/// cycle) — decodes them and refuses them typed (`snapshot_restored:
+/// false`) with `STACK_SPENT_BY_CALLERS` of the 1 MiB stack already used.
+/// Measured 2026-12: the text-box tower still passes with 288 KiB spent
+/// (fails at 304), the table tower with 432; under the old bound (1 024)
+/// either tower needed more than the whole stack.
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn decode_at_the_payload_depth_fits_the_wasm_stack() {
+    /// What the worker's own frames above `Engine::dispatch` may use.
+    const STACK_SPENT_BY_CALLERS: usize = 160 << 10;
+    let tables = tower_snapshot_bytes(deepest_admitted_tower());
+    let boxes = box_tower_snapshot_bytes(deepest_admitted(box_tower_snapshot_bytes, 8));
+    for (what, bytes) in [("tables", tables), ("text boxes", boxes)] {
+        let mut e = tests::test_engine_with_doc(DocumentTree::from_text("kept"));
+        let evt = with_stack_spent(STACK_SPENT_BY_CALLERS, &mut || {
+            apply(
+                &mut e,
+                Command::Recover {
+                    snapshot: bytes.clone(),
+                    log_tail: Vec::new(),
+                    renderer_downgrade: None,
+                    package: None,
+                },
+            )
+        });
+        assert!(
+            matches!(
+                evt,
+                Event::Recovered {
+                    snapshot_restored: false,
+                    ..
+                }
+            ),
+            "{what}: {evt:?}"
+        );
+    }
+}
+
 fn too_deep(depth: u32) -> SnapshotError {
     SnapshotError::NestingTooDeep(NestingExcess {
         kind: NestingKind::TableCells,
@@ -131,14 +288,96 @@ fn too_deep(depth: u32) -> SnapshotError {
 
 /// Issue #378 — the restore door: a snapshot whose tree nests past the
 /// bound (current document or an undo step; tables or text boxes) is
-/// refused with the typed error, and the engine keeps what it had. The
-/// 5 000-level tree never reaches the decoder: `validate_payload` (also
-/// iterative) refuses its container depth first.
+/// refused with the typed error, and the engine keeps what it had.
 #[test]
 fn a_snapshot_nested_past_the_bound_is_refused_typed_and_changes_nothing() {
-    /* The decode of a payload ~850 containers deep recurses per container
-    (rmp-serde, under `MAX_PAYLOAD_DEPTH`): more than 2 MiB unoptimized. */
+    /* The decode of a payload ~500 containers deep recurses per container
+    (rmp-serde, under `MAX_PAYLOAD_DEPTH`): about 4 MiB unoptimized. */
     on_big_stack(refused_snapshots);
+}
+
+/// Issue #694 — a snapshot nested past the payload bound never reaches the
+/// recursive decoder: a hand-built tower 5 000 tables (or text boxes) deep
+/// is refused by `restore` and by `Command::Recover` on a 1 MiB stack
+/// (decoding it would take hundreds of MiB unoptimized, over 35 MiB in the
+/// shipped wasm). The first tower past the bound is refused the same way.
+#[test]
+fn a_snapshot_past_the_payload_bound_is_refused_before_it_is_decoded() {
+    let past = tower_snapshot_bytes(deepest_admitted_tower() + 1);
+    let hostile = tower_snapshot_bytes(5_000);
+    let boxes_past = box_tower_snapshot_bytes(deepest_admitted(box_tower_snapshot_bytes, 8) + 1);
+    let hostile_boxes = box_tower_snapshot_bytes(5_000);
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn_scoped(s, || {
+                for bytes in [&past, &hostile, &boxes_past, &hostile_boxes] {
+                    let mut e = tests::test_engine_with_doc(DocumentTree::from_text("kept"));
+                    let err = e.restore_from_bytes(bytes).expect_err("refused");
+                    assert!(matches!(err, SnapshotError::TooDeep { .. }), "{err:?}");
+                    assert_eq!(e.undo.current().to_plain_text(), "kept");
+                    let evt = apply(
+                        &mut e,
+                        Command::Recover {
+                            snapshot: bytes.clone(),
+                            log_tail: Vec::new(),
+                            renderer_downgrade: None,
+                            package: None,
+                        },
+                    );
+                    assert!(
+                        matches!(
+                            evt,
+                            Event::Recovered {
+                                snapshot_restored: false,
+                                ..
+                            }
+                        ),
+                        "{evt:?}"
+                    );
+                }
+            })
+            .expect("spawn")
+            .join()
+            .expect("join");
+    });
+}
+
+/// Issue #694 — what the payload bound leaves room for: the deepest
+/// documents the doors admit — a tower at the model bound in the body and
+/// in a text box in a text box (`at_bound` of the walker test), and a tower
+/// at the bound whose innermost cell holds the reader's richest leaf
+/// content (nested text boxes with pictures; a box in a cell is
+/// reader-only) — encode under `MAX_PAYLOAD_DEPTH`.
+#[test]
+fn the_deepest_documents_the_doors_admit_fit_under_the_payload_bound() {
+    let fixture = |name: &str| {
+        let path = format!(
+            "{}/../format-docx/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let doc = format_docx::read_docx(&bytes).expect("reads").document;
+        doc.blocks.iter().cloned().collect::<Vec<_>>()
+    };
+    let mut shapes = vec![(
+        "at the bound in every story",
+        snapshot_of(|| vec![at_bound()]),
+    )];
+    for name in ["text_boxes_nested.docx", "text_box_pictures.docx"] {
+        let leaf = fixture(name);
+        shapes.push((
+            name,
+            snapshot_of(move || vec![doc_of(tower_with(MAX_TABLE_NESTING, leaf))]),
+        ));
+    }
+    for (what, bytes) in shapes {
+        let depth = depth_of(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(
+            depth > MAX_TABLE_NESTING as usize * 7 && depth <= MAX_PAYLOAD_DEPTH,
+            "{what}: {depth} containers deep"
+        );
+    }
 }
 
 fn refused_snapshots() {
@@ -153,9 +392,11 @@ fn refused_snapshots() {
 
     let one_past = snapshot_of(|| vec![doc_of(tower(MAX_TABLE_NESTING + 1))]);
     assert_eq!(refuse(&one_past), too_deep(MAX_TABLE_NESTING + 1));
-    /* Deep, but under the payload's container-depth limit: only the
-    nesting check stands between it and the walkers. */
-    let deep = snapshot_of(|| vec![doc_of(tower(120))]);
+    /* The deepest tower under the payload's container-depth bound: only
+    the nesting check stands between it and the walkers. */
+    let deepest = deepest_admitted_tower() as u32;
+    assert!(deepest > MAX_TABLE_NESTING + 1);
+    let deep = snapshot_of(move || vec![doc_of(tower(deepest))]);
     assert_eq!(refuse(&deep), too_deep(MAX_TABLE_NESTING + 1));
     /* An undo step, not the current document. */
     let in_history = snapshot_of(|| {
@@ -188,10 +429,11 @@ fn refused_snapshots() {
             depth: MAX_TEXT_BOX_NESTING + 1,
         })
     );
-    /* The hand-built 5 000-level tree. */
-    let hostile = snapshot_of(|| vec![doc_of(tower(5_000))]);
+    /* A tower one level past the payload bound (5 000 levels: the test
+    below, on a small stack). */
+    let past = snapshot_of(move || vec![doc_of(tower(deepest + 1))]);
     assert!(
-        matches!(refuse(&hostile), SnapshotError::TooDeep { .. }),
+        matches!(refuse(&past), SnapshotError::TooDeep { .. }),
         "the payload walk refuses it"
     );
 }
@@ -206,7 +448,7 @@ fn recover_reports_a_snapshot_past_the_bound_as_not_restored() {
 
 fn recover_refusals() {
     for levels in [MAX_TABLE_NESTING + 1, 5_000] {
-        let bytes = snapshot_of(move || vec![doc_of(tower(levels))]);
+        let bytes = tower_snapshot_bytes(levels as usize);
         let mut e = tests::test_engine_with_doc(DocumentTree::from_text("x"));
         let evt = apply(
             &mut e,
@@ -231,6 +473,18 @@ fn recover_refusals() {
     }
 }
 
+/// A document at the bound in every story: a full tower in the body and,
+/// beside it, a text box holding a full tower and a box with a third (a
+/// box in a CELL is reader-only: the leaf shapes of
+/// `the_deepest_documents_the_doors_admit_fit_under_the_payload_bound`).
+fn at_bound() -> DocumentTree {
+    let inner_box = boxed(vec![tower(MAX_TABLE_NESTING)]);
+    let mut doc = doc_of(tower(MAX_TABLE_NESTING));
+    doc.blocks
+        .push_back(boxed(vec![tower(MAX_TABLE_NESTING), inner_box]));
+    doc
+}
+
 /// Issue #378 — a document AT the bound in every story (a full tower in
 /// the body, in a text box, and in that box's own text box) restores, and
 /// every whole-document walker answers on it: layout, the a11y tree,
@@ -238,17 +492,6 @@ fn recover_refusals() {
 /// bound), PDF export, and a second snapshot round trip.
 #[test]
 fn a_document_at_the_bound_restores_and_every_walker_answers() {
-    /* The deepest shape the doors let in: a full tower in the body and,
-    beside it, a text box holding a full tower and a box with a third (a
-    box in a CELL is reader-only, and the reader's 256-level XML cap keeps
-    the cells around and inside it far fewer). */
-    let at_bound = || {
-        let inner_box = boxed(vec![tower(MAX_TABLE_NESTING)]);
-        let mut doc = doc_of(tower(MAX_TABLE_NESTING));
-        doc.blocks
-            .push_back(boxed(vec![tower(MAX_TABLE_NESTING), inner_box]));
-        doc
-    };
     assert_eq!(at_bound().nesting_excess(), None);
     let bytes = snapshot_of(move || vec![at_bound()]);
     on_big_stack(move || {
