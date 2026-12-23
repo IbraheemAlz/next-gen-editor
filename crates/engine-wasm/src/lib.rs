@@ -5701,12 +5701,15 @@ struct TableLayout<'r, 'a> {
     cache: &'r mut LayoutCache,
     /// `(inner table address, available width bits)` → its laid-out box.
     boxes: HashMap<(usize, u32), TableBox>,
-    /// `(table address, available width bits, grid hint given)` → the
-    /// autofit column widths.
-    columns: HashMap<(usize, u32, bool), Vec<f32>>,
+    /// `(table address, available width bits, grid role)` → the autofit
+    /// column widths.
+    columns: HashMap<(usize, u32, GridRole), Vec<f32>>,
     /// `(cell blocks address, block count)` → `(min_content,
     /// max_content)` — width-independent, measured once per cell.
     intrinsic: HashMap<(usize, usize), (f32, f32)>,
+    /// Issue #607 — `(cell blocks address, block count)` → the width the
+    /// cell's nested tables ask for ([`nested_asked_width`]).
+    asked: HashMap<(usize, usize), f32>,
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
@@ -5718,6 +5721,24 @@ struct TableLayout<'r, 'a> {
     /// Issue #379 — `(cell blocks address, block count, depth)` → their
     /// content key and nesting-cap flag ([`table_cache::cell_blocks_key`]).
     cell_keys: HashMap<(usize, usize, u32), (u64, bool)>,
+}
+
+/// Issue #607 — what an autofit solve takes a table's `<w:tblGrid>` widths
+/// for. They are the author's (or Word's cached) preference, never content:
+/// only the text decides how narrow a column can get.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum GridRole {
+    /// Ignored: the solve answers how narrow the content lets the table be
+    /// ([`measure_unbreakable_width_uncached`]).
+    Ignored,
+    /// A floor under every column: a table of the page (which may stand
+    /// past the margin), and the width a nested table asks its host cell
+    /// for ([`cell_natural_width`]).
+    Floor,
+    /// A floor while the columns fit the room, then only a weight: a
+    /// NESTED table laid out in its host cell. Its columns narrow down to
+    /// their content before the table is painted over the next cell.
+    Yields,
 }
 
 impl<'r, 'a> TableLayout<'r, 'a> {
@@ -5737,6 +5758,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             boxes: HashMap::new(),
             columns: HashMap::new(),
             intrinsic: HashMap::new(),
+            asked: HashMap::new(),
             flat_intrinsic: HashMap::new(),
             nesting_capped: false,
             content_keys: HashMap::new(),
@@ -5885,13 +5907,15 @@ fn flatten_table_paragraphs(table: &engine::Table) -> Vec<&engine::Paragraph> {
 /// unbreakable word.
 ///
 /// Issue #318 — shared by the grid layout and the autofit probe's width
-/// measure of a nested table ([`cell_natural_width`]), so the two can
-/// never disagree.
+/// measure of a nested table ([`cell_natural_width`]). Issue #607 — the
+/// two differ in one thing, the `role` of the grid: the measure asks for
+/// the grid's widths, the layout of a nested table makes do with less.
 fn table_columns(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
     let grid: Vec<f32> = table
         .grid
@@ -5899,7 +5923,7 @@ fn table_columns(
         .map(|&t| twips_to_layout_px(t, tl.scale))
         .collect();
     if matches!(table.props.layout, engine::TableLayout::Autofit) {
-        autofit_distribute_at(tl, table, available_width_px, &grid, depth)
+        autofit_distribute_at(tl, table, available_width_px, &grid, depth, role)
     } else {
         grid
     }
@@ -5928,7 +5952,12 @@ fn layout_table_box_uncached(
     #[cfg(test)]
     TABLE_GRID_LAYOUTS.with(|n| n.set(n.get() + 1));
     let scale = tl.scale;
-    let columns = table_columns(tl, table, available_width_px, depth);
+    let role = if depth == 0 {
+        GridRole::Floor
+    } else {
+        GridRole::Yields
+    };
+    let columns = table_columns(tl, table, available_width_px, depth, role);
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(table.rows.len());
     let mut y = 0.0_f32;
     let table_width = table_width_of(&columns, available_width_px);
@@ -6139,6 +6168,11 @@ fn layout_table_box_uncached(
 ///   * **Overflow** — `Σ col_floor > available`. Return `col_floor`
 ///     as-is; the table grows past the page margin rather than
 ///     clipping a URL or token mid-character. Word does the same.
+///     Issue #607 — a NESTED table (`GridRole::Yields`) first drops the
+///     grid hints from its floors: a column narrows down to its longest
+///     atom before the table leaves its host cell. An autofit host is at
+///     least that wide; a fixed-layout one may not be, and then the table
+///     overflows it rather than break its words.
 ///   * **Fit** — `Σ col_natural <= available`. Scale columns
 ///     proportionally up to fill the available band (Word's "Autofit
 ///     Window" behaviour). No floor violations possible since
@@ -6165,6 +6199,7 @@ fn autofit_distribute_uncached(
     available_width_px: f32,
     grid_hint: &[f32],
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
     #[cfg(test)]
     AUTOFIT_SOLVES.with(|n| n.set(n.get() + 1));
@@ -6236,7 +6271,7 @@ fn autofit_distribute_uncached(
     natural measurement must respect this floor too, since a column
     whose probe-width yielded a small width but whose min-content
     is large would otherwise propose a shrunk-then-clipped layout. */
-    let col_floor: Vec<f32> = (0..n_cols)
+    let mut col_floor: Vec<f32> = (0..n_cols)
         .map(|i| {
             let hint = grid_hint.get(i).copied().unwrap_or(0.0);
             hint.max(col_min_content[i])
@@ -6249,7 +6284,16 @@ fn autofit_distribute_uncached(
     }
 
     let total: f32 = col_natural.iter().sum();
-    let floor_total: f32 = col_floor.iter().sum();
+    let mut floor_total: f32 = col_floor.iter().sum();
+    /* Issue #607 — the grid does not fit the host cell: it stays in the
+    natural widths (the columns keep its proportions) but no longer holds
+    a column above its content. The host cell is at least as wide as that
+    content ([`measure_unbreakable_width_uncached`]), so an autofit host
+    always contains the table. */
+    if role == GridRole::Yields && floor_total > available_width_px {
+        col_floor = col_min_content;
+        floor_total = col_floor.iter().sum();
+    }
 
     if total <= 0.0 {
         return vec![available_width_px / n_cols as f32; n_cols];
@@ -6349,22 +6393,19 @@ fn autofit_column_count(table: &engine::Table, grid_len: usize) -> usize {
 }
 
 /// Issue #318 — [`autofit_distribute_uncached`] once per (table, width,
-/// grid hint) per top-level layout. `grid_hint` is either the table's
-/// own `<w:tblGrid>` in px (from [`layout_table_box_uncached`]) or empty
-/// (the min-content probe), so "given or not" identifies it. A hit must
-/// still have one width per column.
+/// grid role) per top-level layout. `grid_hint` is either the table's own
+/// `<w:tblGrid>` in px or empty (`GridRole::Ignored`, the min-content
+/// probe), so the role identifies it. A hit must still have one width per
+/// column.
 fn autofit_distribute_at(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
     grid_hint: &[f32],
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
-    let key = (
-        node_addr(table),
-        available_width_px.to_bits(),
-        !grid_hint.is_empty(),
-    );
+    let key = (node_addr(table), available_width_px.to_bits(), role);
     if let Some(hit) = tl.columns.get(&key) {
         if hit.len() == autofit_column_count(table, grid_hint.len()) {
             return hit.clone();
@@ -6372,7 +6413,7 @@ fn autofit_distribute_at(
         tl.columns.remove(&key);
         note_layout_degradation(LayoutDegradeReason::TableCacheMismatch);
     }
-    let widths = autofit_distribute_uncached(tl, table, available_width_px, grid_hint, depth);
+    let widths = autofit_distribute_uncached(tl, table, available_width_px, grid_hint, depth, role);
     tl.columns.insert(key, widths.clone());
     widths
 }
@@ -6392,7 +6433,14 @@ fn autofit_distribute(
     cache: &mut LayoutCache,
 ) -> Vec<f32> {
     let mut tl = TableLayout::new(fonts, cfg, scale, sctx, cache);
-    autofit_distribute_at(&mut tl, table, available_width_px, grid_hint, 0)
+    autofit_distribute_at(
+        &mut tl,
+        table,
+        available_width_px,
+        grid_hint,
+        0,
+        GridRole::Floor,
+    )
 }
 
 /// L2.2 (#7) — `(min_content, max_content)` of a standalone table's cell
@@ -6450,9 +6498,10 @@ fn measure_unbreakable_width_at(
 ///
 /// Nested tables recurse through `autofit_distribute` at width = 1.0
 /// so the inner table's min-content sum bubbles up to its parent
-/// cell. Issue #318 — `depth` is the nesting level a table among
-/// `blocks` sits at; one past [`MAX_TABLE_LAYOUT_DEPTH`] is measured
-/// as the paragraphs it flattens to, like it lays out.
+/// cell; a fixed-layout one is as wide as its grid whatever it is
+/// offered (issue #607). Issue #318 — `depth` is the nesting level a
+/// table among `blocks` sits at; one past [`MAX_TABLE_LAYOUT_DEPTH`] is
+/// measured as the paragraphs it flattens to, like it lays out.
 ///
 /// Cost: one extra `shape_text` call per segment per paragraph. The
 /// probe-width [`cell_natural_width`] pass continues to drive the
@@ -6488,7 +6537,13 @@ fn measure_unbreakable_width_uncached(
                 inner table against width = 1.0 so its own
                 `autofit_distribute` lands in the CASE 1 overflow path
                 (returns col_floor verbatim). */
-                let sub_widths = autofit_distribute_at(tl, t, 1.0, &[], depth);
+                let fixed = matches!(t.props.layout, engine::TableLayout::Fixed)
+                    && t.grid.iter().any(|&w| w > 0);
+                let sub_widths = if fixed {
+                    table_columns(tl, t, 1.0, depth, GridRole::Ignored)
+                } else {
+                    autofit_distribute_at(tl, t, 1.0, &[], depth, GridRole::Ignored)
+                };
                 let sub_sum: f32 = sub_widths.iter().sum();
                 if sub_sum > min_content {
                     min_content = sub_sum;
@@ -6603,12 +6658,78 @@ fn cell_natural_width(
                 max_content.min(probe_width.max(min_content))
             }
             engine::Block::Table(t) => {
-                let columns = table_columns(tl, t, probe_width, depth);
-                table_width_of(&columns, probe_width)
+                /* Issue #607 — never less than the width it asks for,
+                with everything nested in it. */
+                let columns = table_columns(tl, t, probe_width, depth, GridRole::Floor);
+                table_width_of(&columns, probe_width).max(table_asked_width(tl, t, depth))
             }
         };
         widest = widest.max(width);
     }
+    widest
+}
+
+/// Issue #607 — the width nested `table` (nesting level `depth`) asks its
+/// host cell for: per column its grid width, or what the column's content
+/// — tables nested deeper included, at THEIR asked width — needs beyond
+/// it. A preference, not a floor: the host column grows to it while the
+/// page has room, and the table narrows (`GridRole::Yields`) when it has
+/// not. A fixed-layout table asks for its grid. Bounded by the nesting
+/// cap; linear in the subtree through the [`nested_asked_width`] memo.
+fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth: u32) -> f32 {
+    let scale = tl.scale;
+    let mut asked: Vec<f32> = table
+        .grid
+        .iter()
+        .map(|&t| twips_to_layout_px(t, scale))
+        .collect();
+    if matches!(table.props.layout, engine::TableLayout::Fixed) {
+        return asked.iter().sum();
+    }
+    asked.resize(autofit_column_count(table, asked.len()), 0.0);
+    for row in &table.rows {
+        let mut col = 0usize;
+        for cell in &row.cells {
+            let span = cell.props.grid_span.max(1) as usize;
+            if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
+                let eff = engine::CellMargins::resolve_edges(
+                    cell.props.cell_margins.as_ref(),
+                    &table.props.cell_margins,
+                );
+                let pad = twips_to_layout_px(eff.left_twips + eff.right_twips, scale);
+                let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1)
+                    .0
+                    .max(nested_asked_width(tl, &cell.blocks, depth + 1));
+                let share = (content + pad) / span as f32;
+                for w in asked.iter_mut().skip(col).take(span) {
+                    *w = w.max(share);
+                }
+            }
+            col += span;
+        }
+    }
+    asked.iter().sum()
+}
+
+/// Issue #607 — the widest [`table_asked_width`] among a cell's `blocks`
+/// (`depth` = the nesting level a table among them sits at; one past
+/// [`MAX_TABLE_LAYOUT_DEPTH`] is flattened, so it asks for nothing), once
+/// per cell per top-level layout.
+fn nested_asked_width(tl: &mut TableLayout<'_, '_>, blocks: &[engine::Block], depth: u32) -> f32 {
+    if depth >= MAX_TABLE_LAYOUT_DEPTH {
+        return 0.0;
+    }
+    let key = (blocks.as_ptr() as usize, blocks.len());
+    if let Some(&hit) = tl.asked.get(&key) {
+        return hit;
+    }
+    let mut widest = 0.0_f32;
+    for b in blocks {
+        if let engine::Block::Table(t) = b {
+            widest = widest.max(table_asked_width(tl, t, depth));
+        }
+    }
+    tl.asked.insert(key, widest);
     widest
 }
 
@@ -35423,6 +35544,10 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issue #607 — a nested table stays inside its host cell at every level.
+#[cfg(test)]
+mod nested_table_fit_tests;
 
 /// Issues #637 / #638 — the end of a story that ends in a table.
 #[cfg(test)]

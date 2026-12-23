@@ -391,6 +391,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
   #379 table key hashes the folded style, the look, the band sizes and
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
+- **A nested table stays inside its host cell (issue #607).** A
+  `<w:tblGrid>` width is a preference, never content (`GridRole`): a cell
+  is at least as wide as its longest word and its nested tables' words
+  (a fixed-layout one: its grid); it GROWS to the width the nested tables
+  ask for (`table_asked_width`, through every level) while the band has
+  room; and a nested table whose grid does not fit narrows its columns
+  towards their content (`GridRole::Yields`). Only a fixed-layout host
+  narrower than a nested word is overflowed (words are never broken, #7).
+  A page-level table keeps its grid as a hard floor (#820).
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
   `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
   paint-only, so `paragraph_layout_key` leaves them out and the paragraph
