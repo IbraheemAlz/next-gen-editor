@@ -53,10 +53,7 @@ use std::rc::Rc;
 
 use crate::text_input::OBJECT_SENTINEL;
 use crate::text_remap::RangeOverlay;
-use crate::{
-    Block, DocumentTree, Field, InlineKind, InlineObject, Paragraph, PathStep, StyleRun,
-    snap_offset,
-};
+use crate::{Block, DocumentTree, Field, InlineObject, Paragraph, PathStep, StyleRun, snap_offset};
 
 /// `true` when `[start, end)` is a non-empty range inside `text` whose ends
 /// are char boundaries (`is_char_boundary` is `false` past the end).
@@ -268,7 +265,7 @@ fn repair_blocks<'a>(roots: impl Iterator<Item = &'a mut Block>) -> u32 {
             Block::Paragraph(p) => {
                 n += repair_paragraph(p);
                 for io in p.inline_objects.iter_mut() {
-                    if let InlineKind::TextBox { story, .. } = &mut io.kind {
+                    for story in io.stories_mut() {
                         stack.extend(story.body.iter_mut());
                     }
                 }
@@ -318,7 +315,7 @@ fn check_blocks<'a>(story: &str, roots: impl IntoIterator<Item = &'a Block>) -> 
                     return Err(format!("issue #686: {story} paragraph {steps:?}: {why}"));
                 }
                 for io in &p.inline_objects {
-                    if let InlineKind::TextBox { story: tb, .. } = &io.kind {
+                    for tb in io.stories() {
                         let inner: Rc<str> =
                             Rc::from(format!("{story} > text box {steps:?}@{}", io.at));
                         stack.extend(tb.body.iter().enumerate().map(|(i, block)| Pending {
@@ -472,7 +469,9 @@ impl DocumentTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Hyperlink, Revision, RevisionKind, SpanStyle, Table, TableCell, TableRow};
+    use crate::{
+        Hyperlink, InlineKind, Revision, RevisionKind, SpanStyle, Table, TableCell, TableRow,
+    };
 
     fn span(start: u32, end: u32) -> StyleRun {
         StyleRun {
@@ -494,6 +493,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         }
     }
 
@@ -597,6 +597,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         let mut block = Block::Paragraph(host);
         for _ in 0..80 {

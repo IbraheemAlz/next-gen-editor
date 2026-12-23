@@ -28262,6 +28262,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         let engine = test_engine_with_doc(doc);
@@ -28311,6 +28312,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         let mut engine = test_engine_with_doc(doc);
@@ -28343,6 +28345,7 @@ mod tests {
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
+                drawing: None,
             });
         }
         doc
@@ -28362,6 +28365,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         doc
@@ -28390,6 +28394,7 @@ mod tests {
                 },
                 anchor,
                 source_xml: None,
+                drawing: None,
             };
         let behind = engine::FloatAnchor {
             behind_doc: true,
@@ -28556,6 +28561,7 @@ mod tests {
                     ..engine::FloatAnchor::default()
                 })),
                 source_xml: None,
+                drawing: None,
             });
         }
         doc
@@ -29000,6 +29006,7 @@ mod tests {
                 ..engine::FloatAnchor::default()
             })),
             source_xml: None,
+            drawing: None,
         }
     }
 
@@ -29485,6 +29492,7 @@ mod tests {
                     },
                     anchor: None,
                     source_xml: None,
+                    drawing: None,
                 });
             }
             let mut blocks: Vec<engine::Block> = story.blocks.iter().cloned().collect();
@@ -30006,6 +30014,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         let inline = test_engine_with_doc(inline_doc);

@@ -146,8 +146,11 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
         anchor,
         // Verbatim source markup for the writer.
         source_xml: _,
+        drawing,
     } = io;
     at.hash(h);
+    /* Issue #856 — everything it paints is lowered onto the glyph. */
+    drawing.hash(h);
     match kind {
         engine::InlineKind::Image {
             rel_id,

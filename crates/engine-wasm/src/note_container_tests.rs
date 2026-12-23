@@ -21,6 +21,7 @@ fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Paragraph {
                 kind: kind.clone(),
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             })
             .collect(),
         ..Default::default()

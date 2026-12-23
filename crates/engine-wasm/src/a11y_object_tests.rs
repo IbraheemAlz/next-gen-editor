@@ -19,6 +19,7 @@ fn doc_with_object(text: &str, at: u32, kind: engine::InlineKind) -> DocumentTre
             kind,
             anchor: None,
             source_xml: None,
+            drawing: None,
         }],
         ..Default::default()
     })]

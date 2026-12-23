@@ -2117,6 +2117,7 @@ fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     })
 }
 
@@ -3204,6 +3205,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         };
         let p = Paragraph {
             text: "aéb".into(),
@@ -3873,6 +3875,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             hyperlinks: Vec::new(),
             revisions: Vec::new(),
@@ -3990,6 +3993,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         p
     }
@@ -4155,6 +4159,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         let doc = crate::DocumentTree::from_rich_paragraphs([p, para_with_picture("k")]);
         let at = |b: u32, o: u32| crate::LogicalPos {
@@ -4340,6 +4345,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         p.style_id = Some(hostile.into());
         let link = format!("https://example.com/?q={hostile}");
