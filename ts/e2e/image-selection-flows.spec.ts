@@ -10,6 +10,7 @@ import {
     expectPainted,
     images,
     insertPng,
+    textWithPictures,
     waitForImages,
     type Img,
 } from './helpers/images';
@@ -144,7 +145,7 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         await settle(page);
         const [after] = await waitForImages(page, 1);
         expect(after!.at, 'the sentinel did not move: the text is behind it').toBe(0);
-        expect(await documentText(page)).toContain('\u{FFFC}xy');
+        expect(await textWithPictures(page)).toContain('\u{FFFC}xy');
         await expect(handles(page)).toHaveCount(0);
         expect(await caretBox(page)).not.toBeNull();
         await expectPainted(page, after!.rect, RED);
@@ -163,12 +164,12 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         const [kept] = await waitForImages(page, 1);
         expect(kept!.at, 'still at the start of its own paragraph').toBe(0);
         expect(kept!.rect, 'the picture did not move').toEqual(before!.rect);
-        expect(await documentText(page)).toBe('above\n\u{FFFC}\n');
+        expect(await textWithPictures(page)).toBe('above\n\u{FFFC}\n');
         await expectPainted(page, kept!.rect, RED);
         await page.keyboard.press('Control+z');
         await settle(page);
         expect(await waitForImages(page, 1)).toHaveLength(1);
-        expect(await documentText(page)).toBe('above\n\u{FFFC}');
+        expect(await textWithPictures(page)).toBe('above\n\u{FFFC}');
     });
 
     test('Delete right after the insert removes the picture in one undo step', async ({ page }) => {
@@ -218,10 +219,12 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         await waitForImages(page, 1);
         /* Issue #780: the key was resolved against the new picture, so `x`
            went in BEHIND it - not at the parked caret (`xabove`). The text
-           the helper reads leaves pictures out (#579), so the picture's own
-           position is asserted next to it: at the start of its paragraph,
-           the `x` after it. */
-        await expect.poll(() => documentText(page), { timeout: 15_000 }).toBe('above\nx');
+           the helper reads leaves pictures out (#579), so the sentinel is
+           put back from the picture's own position: at the start of its
+           paragraph, the `x` after it. */
+        await expect
+            .poll(() => textWithPictures(page), { timeout: 15_000 })
+            .toBe('above\n\u{FFFC}x');
         expect((await images(page))[0]?.at).toBe(0);
     });
 });

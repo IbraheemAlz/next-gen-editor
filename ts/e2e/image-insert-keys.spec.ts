@@ -13,6 +13,7 @@ import {
     images,
     insertPng,
     pixels,
+    textWithPictures,
     waitForImages,
     type Img,
 } from './helpers/images';
@@ -218,7 +219,10 @@ test.describe('an inserted picture (#506, #554)', () => {
         /* 'x' went in BEHIND the picture's sentinel: the picture is still
            at byte 0, nothing replaced it. */
         expect(after!.at).toBe(0);
-        expect(await documentText(page)).toContain('\u{FFFC}x');
+        /* This document has a table, so the helper's line = block mapping
+           does not apply (and the text leaves pictures out, #579): the
+           picture's paragraph is the LAST block and holds just the `x`. */
+        expect((await documentText(page)).split('\n').at(-1)).toBe('x');
         await expectPainted(page, after!.rect, RED);
     });
 
@@ -313,7 +317,7 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
         page,
     }) => {
         const img = await xxPictureYy(page);
-        expect(await documentText(page)).toBe(`xx${PIC}yy`);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}yy`);
         expect(img.at, 'the picture kept its place after `xx`').toBe(2);
         await expectPainted(page, img.rect, RED);
         expect(await caretBox(page)).not.toBeNull();
@@ -324,7 +328,7 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
         await clickPicture(page, img.rect);
         await page.keyboard.type('Z');
         await settle(page);
-        expect(await documentText(page)).toBe(`xx${PIC}Zyy`);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}Zyy`);
         const [kept] = await waitForImages(page, 1);
         expect(kept!.at, 'not replaced, not moved').toBe(2);
         await expectPainted(page, kept!.rect, RED);
@@ -342,14 +346,14 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
         await clickPicture(page, img.rect);
         await page.keyboard.press('Enter');
         await settle(page);
-        expect(await documentText(page)).toBe(`xx${PIC}\nyy`);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}\nyy`);
         const [kept] = await waitForImages(page, 1);
         expect(kept!.at, 'still in the paragraph with `xx`').toBe(2);
         await expectPainted(page, kept!.rect, RED);
         /* ONE undo takes the break back. */
         await page.keyboard.press('Control+z');
         await settle(page);
-        expect(await documentText(page)).toBe(`xx${PIC}yy`);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}yy`);
         await waitForImages(page, 1);
     });
 
@@ -369,14 +373,14 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
         await page.keyboard.press('ArrowLeft');
         await page.keyboard.type('L');
         await settle(page);
-        expect(await documentText(page)).toBe(`xxL${PIC}yy`);
+        expect(await textWithPictures(page)).toBe(`xxL${PIC}yy`);
 
         const [moved] = await waitForImages(page, 1);
         await clickPicture(page, moved!.rect);
         await page.keyboard.press('ArrowRight');
         await page.keyboard.type('R');
         await settle(page);
-        expect(await documentText(page)).toBe(`xxL${PIC}Ryy`);
+        expect(await textWithPictures(page)).toBe(`xxL${PIC}Ryy`);
     });
 
     /* The click's shell-side selection and the key that follows it are
@@ -397,7 +401,7 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
             'Z',
         ]);
         await settle(page);
-        expect(await documentText(page)).toBe(`xx${PIC}Zyy`);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}Zyy`);
 
         const [again] = await waitForImages(page, 1);
         const c2 = { x: again!.rect.x + again!.rect.w / 2, y: again!.rect.y + again!.rect.h / 2 };
@@ -409,7 +413,7 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
             'ENTER',
         ]);
         await settle(page);
-        expect(await documentText(page)).toBe(`xx${PIC}\nZyy`);
+        expect(await textWithPictures(page)).toBe(`xx${PIC}\nZyy`);
         const [kept] = await waitForImages(page, 1);
         expect(kept!.at).toBe(2);
     });
