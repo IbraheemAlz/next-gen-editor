@@ -78,7 +78,7 @@
     min-height: 0;
     overflow-y: auto;
     background: var(--nge-color-bg);
-    border-left: 1px solid var(--nge-color-border);
+    border-inline-start: 1px solid var(--nge-color-border);
 }
 
 .nge-shell__rails > * + * {
@@ -103,5 +103,5 @@
     flex: 0 0 auto;
     align-self: center;
     padding: 0 var(--nge-space-3);
-    border-left: 1px solid var(--nge-color-border);
+    border-inline-start: 1px solid var(--nge-color-border);
 }
