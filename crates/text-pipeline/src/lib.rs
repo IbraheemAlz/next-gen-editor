@@ -18,6 +18,10 @@ pub mod script;
 pub mod shape;
 pub mod substitution;
 pub mod symbol_fonts;
+/// Issue #707 — bold / italic variants of the shipped faces, synthesized for
+/// tests (see the module docs). Hidden: nothing in the engine calls it.
+#[doc(hidden)]
+pub mod test_fonts;
 
 pub use bidi::{BidiAnalysis, ParagraphBidi, VisualRun, analyze_bidi, first_strong_direction};
 pub use fonts::{
