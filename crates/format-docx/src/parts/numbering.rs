@@ -79,6 +79,12 @@ pub struct LvlDef {
     /// these to layout to position the marker; absent ⇒ defaults from
     /// the paragraph's own pPr.
     pub indent: Indent,
+    /// Issue #730 — the face the level's marker is set in:
+    /// `<w:lvl><w:rPr><w:rFonts>`, the first of `w:ascii` / `w:hAnsi` /
+    /// `w:cs` / `w:eastAsia` the level names. Word's default bullet is
+    /// `lvlText` U+F0B7 in `Symbol`; the marker resolver reads the code
+    /// through the symbol-font table ([`engine::numbering::marker_in_font`]).
+    pub marker_font: Option<String>,
 }
 
 impl Default for LvlDef {
@@ -90,6 +96,7 @@ impl Default for LvlDef {
             lvl_text: String::new(),
             lvl_restart: None,
             indent: Indent::default(),
+            marker_font: None,
         }
     }
 }
@@ -173,6 +180,7 @@ struct LvlScratch {
     lvl_text: Option<String>,
     lvl_restart: Option<u8>,
     indent: Indent,
+    marker_font: Option<String>,
 }
 
 impl LvlScratch {
@@ -199,6 +207,7 @@ impl LvlScratch {
         }
         d.lvl_restart = self.lvl_restart;
         d.indent = self.indent;
+        d.marker_font = self.marker_font;
         Some(d)
     }
 }
@@ -237,7 +246,16 @@ pub fn parse_numbering_xml(xml: &[u8]) -> Result<NumberingDefinitions, DocxError
             return;
         };
         if in_lvl_rpr {
-            return; // run-mark formatting (Phase 4 ignores)
+            /* Run-mark formatting: only the marker's face matters to the
+            resolver (issue #730) — a symbol font gives the code its
+            meaning. A second `<w:rFonts>` (never valid) keeps the first. */
+            if name == b"w:rFonts" && scratch.marker_font.is_none() {
+                scratch.marker_font = [b"w:ascii".as_slice(), b"w:hAnsi", b"w:cs", b"w:eastAsia"]
+                    .into_iter()
+                    .find_map(|attr| attr_val(e, attr))
+                    .filter(|f| !f.trim().is_empty());
+            }
+            return;
         }
         if in_lvl_ppr {
             if name == b"w:ind" {
@@ -451,6 +469,16 @@ pub fn build_numbering_xml(defs: &engine::numbering::NumberingDefinitions) -> Ve
                     s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
                 }
                 s.push_str("/></w:pPr>");
+            }
+            /* Issue #730 — the marker's face (a Word bullet's Symbol /
+            Wingdings): a regenerated part must not drop it, the code in
+            `lvlText` means nothing without it. */
+            if let Some(font) = lvl.marker_font.as_deref() {
+                s.push_str("<w:rPr><w:rFonts w:ascii=\"");
+                crate::writer::push_escaped_attr(font, &mut s);
+                s.push_str("\" w:hAnsi=\"");
+                crate::writer::push_escaped_attr(font, &mut s);
+                s.push_str("\" w:hint=\"default\"/></w:rPr>");
             }
             s.push_str("</w:lvl>");
         }
