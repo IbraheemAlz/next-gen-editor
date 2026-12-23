@@ -470,7 +470,8 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             children.extend(story.body.iter_mut());
         }
         /* Note ids key the note stories (a dangling one paints no
-        number); a symbol / positional tab carries no measure. */
+        number); a symbol / positional tab carries no measure. A formula
+        checks itself as it is read (issue #858, `math::MathFormula`). */
         InlineKind::FootnoteRef {
             id: _,
             custom_mark_follows: _,
@@ -485,7 +486,8 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             alignment: _,
             relative_to: _,
             leader: _,
-        } => {}
+        }
+        | InlineKind::Math { formula: _ } => {}
     }
     n
 }
