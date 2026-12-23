@@ -305,6 +305,38 @@ fn an_ime_commit_into_an_empty_paragraph_sets_rtl_and_previews_it() {
     assert_eq!(own_direction(&e, &top(0)), Some(engine::TextDirection::Rtl));
 }
 
+/// Issue #571 x #731 — a composition that REPLACES a selection lands in
+/// the paragraph the replacement leaves: composing Arabic over a whole
+/// Latin paragraph previews and commits it RTL (the paragraph holds no
+/// text once the selection is taken out).
+#[test]
+fn an_ime_composition_over_a_whole_paragraph_previews_and_commits_rtl() {
+    let mut e = new_document();
+    type_text(&mut e, "Hello");
+    ok(
+        &mut e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: pos(top(0), 0),
+                end: pos(top(0), 5),
+            },
+            caret: pos(top(0), 5),
+        },
+    );
+    ok(&mut e, Command::BeginComposition { at: None });
+    ok(
+        &mut e,
+        Command::UpdateComposition {
+            text: "مرحبا".into(),
+            target_range: None,
+        },
+    );
+    assert_eq!(layout_dirs(&e), vec![ShapingDirection::Rtl], "the preview");
+    ok(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(e.undo.current().nth_paragraph(0).unwrap().text, "مرحبا");
+    assert_eq!(own_direction(&e, &top(0)), Some(engine::TextDirection::Rtl));
+}
+
 /// The paste doors: a one-line paste is typing; a multi-line one decides
 /// each line's paragraph as if typed with Enter between the lines; an
 /// HTML paste decides the paragraph it lands in.
