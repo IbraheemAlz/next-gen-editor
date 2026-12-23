@@ -275,8 +275,16 @@ export interface RecoveryReport {
      *  refused (skipped, not applied). Absent / `0` = none. */
     refusedCommands?: number;
     /** Issue #270 — why the recovery ran: a worker `trap`, or an in-place
-     *  `renderer-retry` (a planned respawn, no crash). Absent = `trap`. */
-    cause?: 'trap' | 'renderer-retry' | 'engine-reload' | 'page-reload' | 'session-restore';
+     *  `renderer-retry` (a planned respawn, no crash). Absent = `trap`.
+     *  Issue #646 — `session-kept`: the boot reopened the previous page's
+     *  unsaved session because it could not be set aside. */
+    cause?:
+        | 'trap'
+        | 'renderer-retry'
+        | 'engine-reload'
+        | 'page-reload'
+        | 'session-restore'
+        | 'session-kept';
 }
 
 /** Read-only revision row consumed by the Track Changes sidebar. */
@@ -298,6 +306,10 @@ export interface RevisionSnapshot {
      *  index in the top-level table at `block` (`start == end == 0`;
      *  address it by `revision_id`). */
     row?: number;
+    /** Issue #382 — a tracked PARAGRAPH-PROPERTY change (`<w:pPrChange>`,
+     *  kind `format`) over the whole paragraph (`start` 0, `end` its
+     *  length); address it by `revision_id`. */
+    para_props?: boolean;
     /** Issue #304 — the revision's stable id: unique per row, unchanged
      *  by edits elsewhere (two wrappers over one range are two ids).
      *  Pass it to `acceptRevision` / `rejectRevision`. Optional so

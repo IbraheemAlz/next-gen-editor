@@ -329,3 +329,272 @@ fn tokenize_rewrites_literal_annotation_ids_only() {
     );
     assert!(xml.contains(r#"<w:bookmarkStart w:id="3""#));
 }
+
+/* ---- Issue #656 — a token can never be forged by document content ---- */
+
+/// The two Private Use characters the token used to be spelled with.
+const PUA_OPEN: char = '\u{E000}';
+const PUA_CLOSE: char = '\u{E001}';
+
+fn paragraph_texts(doc: &engine::DocumentTree) -> Vec<String> {
+    (0..)
+        .map_while(|i| doc.nth_paragraph(i).map(|p| p.text.clone()))
+        .collect()
+}
+
+/// Issue #656 — U+E000 / U+E001 are ordinary text (icon fonts start their
+/// glyphs there): a run holding both, a lone U+E000 before a tracked
+/// change, and both around one save as the text they are, beside KEEP
+/// and FRESH annotation tokens; a clean paragraph spelling them next to
+/// a literal id rides the passthrough byte for byte.
+#[test]
+fn token_delimiter_characters_in_text_save_as_text() {
+    let (o, c) = (PUA_OPEN, PUA_CLOSE);
+    let both = format!("{o}{c}|{o}12{c}|{o}abc{c}");
+    let lone = format!("lone{o}here");
+    let clean = format!(
+        r#"<w:p><w:r><w:t>{o}7{c}</w:t></w:r><w:ins w:id="9" w:author="A"><w:r><w:t>q</w:t></w:r></w:ins></w:p>"#
+    );
+    let body = format!(
+        concat!(
+            r#"<w:p><w:r><w:t>{both}</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>{lone}</w:t></w:r><w:ins w:id="3" w:author="A"><w:r><w:t>new</w:t></w:r></w:ins></w:p>"#,
+            r#"<w:p><w:r><w:t>{o}</w:t></w:r><w:ins w:id="5" w:author="A"><w:r><w:t>z</w:t></w:r></w:ins><w:r><w:t>{c}</w:t></w:r></w:p>"#,
+            "{clean}",
+        ),
+        both = both,
+        lone = lone,
+        o = o,
+        c = c,
+        clean = clean,
+    );
+    let xml = document(&body);
+    let archive = read_docx(&build_docx_with_styles(STYLES_XML, &xml)).expect("read");
+    let doc = &archive.document;
+    assert_eq!(
+        paragraph_texts(doc),
+        vec![
+            both.clone(),
+            format!("{lone}new"),
+            format!("{o}z{c}"),
+            format!("{o}7{c}q"),
+        ]
+    );
+    /* A zero-edit save regenerates nothing. */
+    assert_eq!(save(&archive, doc), xml);
+
+    /* Regenerate the first three: an untracked append, an engine-made
+    tracked insertion (a FRESH token after the lone U+E000), and an
+    insertion in front of the U+E000 that opens the paragraph. */
+    let edited = doc
+        .insert_text(at(0, both.len() as u32), "X")
+        .tracked_insert_text(
+            at(1, (lone.len() + "new".len()) as u32),
+            "Y",
+            "B".into(),
+            "2026-03-03T00:00:00Z".into(),
+        )
+        .insert_text(at(2, 0), "W");
+    let out = save(&archive, &edited);
+    assert!(out.contains(&clean), "clean paragraph verbatim: {out}");
+    assert!(unique(&out), "duplicate w:id in {out}");
+    let all = ids(&out);
+    /* 3, 5 and 9 kept, plus one fresh id above them for "Y". */
+    assert_eq!(all.len(), 4, "{out}");
+    assert!(all.iter().any(|&id| id > 9), "{out}");
+    for kept in [3, 5, 9] {
+        assert!(all.contains(&kept), "{kept} kept: {out}");
+    }
+    let reread = read_docx(&write_docx(&archive, &edited).unwrap()).expect("re-read");
+    assert_eq!(
+        paragraph_texts(&reread.document),
+        vec![
+            format!("{both}X"),
+            format!("{lone}newY"),
+            format!("W{o}z{c}"),
+            format!("{o}7{c}q"),
+        ]
+    );
+}
+
+/// A minimal package with a header (`rId2`) and a footnote part (`rId3`).
+fn header_footnote_package(document: &str, header: &str, footnotes: &str) -> Vec<u8> {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>
+</Relationships>"#;
+    let dot_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let header = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="{W}">{header}</w:hdr>"#
+    );
+    let footnotes = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:footnotes xmlns:w="{W}"><w:footnote w:id="1">{footnotes}</w:footnote></w:footnotes>"#
+    );
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let mut zip = ZipWriter::new(Cursor::new(&mut buf));
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in [
+            ("_rels/.rels", dot_rels),
+            ("word/_rels/document.xml.rels", doc_rels),
+            ("word/styles.xml", STYLES_XML),
+            ("word/document.xml", document),
+            ("word/header1.xml", header.as_str()),
+            ("word/footnotes.xml", footnotes.as_str()),
+        ] {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    buf
+}
+
+fn part_text(docx: &[u8], name: &str) -> String {
+    let mut z = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
+    let mut f = z.by_name(name).unwrap();
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut f, &mut s).unwrap();
+    s
+}
+
+/// Append `extra` as an engine-made (id-less) tracked insertion to the
+/// first paragraph of `blocks`, regenerating it.
+fn append_tracked(blocks: &mut [engine::Block], extra: &str) {
+    let Some(engine::Block::Paragraph(p)) = blocks.first_mut() else {
+        panic!("a paragraph");
+    };
+    let start = p.text.len() as u32;
+    p.text.push_str(extra);
+    p.revisions.push(engine::Revision {
+        start,
+        end: start + extra.len() as u32,
+        kind: engine::RevisionKind::Insert,
+        author: "B".into(),
+        date: "d".into(),
+        id: None,
+        prev_attrs: None,
+        move_name: None,
+    });
+    p.dirty = true;
+    p.source_xml = None;
+    p.source_markup = None;
+}
+
+/// Issue #656 — the same holds in a header and a footnote: their text
+/// spells U+E000 / U+E001 around a source tracked change, the edit adds
+/// an engine-made one, and every part resolves its tokens without taking
+/// a character of text for one; the ids stay unique across the package.
+#[test]
+fn token_delimiter_characters_in_header_and_footnote_text_save_as_text() {
+    let (o, c) = (PUA_OPEN, PUA_CLOSE);
+    let document = document(
+        r#"<w:p><w:r><w:t>body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rId2" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></w:sectPr>"#,
+    )
+    .replace("<w:sectPr/></w:body>", "</w:body>");
+    let header = format!(
+        r#"<w:p><w:r><w:t>H{o}</w:t></w:r><w:ins w:id="7" w:author="A"><w:r><w:t>i</w:t></w:r></w:ins><w:r><w:t>{c}</w:t></w:r></w:p>"#
+    );
+    let note = format!(
+        r#"<w:p><w:r><w:t>{o}F</w:t></w:r><w:ins w:id="8" w:author="A"><w:r><w:t>n</w:t></w:r></w:ins><w:r><w:t>{o}{c}</w:t></w:r></w:p>"#
+    );
+    let docx = header_footnote_package(&document, &header, &note);
+    let archive = read_docx(&docx).expect("read");
+    let mut doc = archive.document.clone();
+    let mut hdr = doc.headers["rId2"].clone();
+    append_tracked(&mut hdr, "Z");
+    doc.headers.insert("rId2".into(), hdr);
+    doc.hf_dirty.headers.insert("rId2".into());
+    let mut story = doc.footnote_stories[&1].clone();
+    append_tracked(&mut story.body, "Z");
+    story.dirty = true;
+    doc.footnote_stories.insert(1, story);
+    doc.notes_dirty.footnotes = true;
+
+    let saved = write_docx(&archive, &doc).expect("write");
+    let mut all: Vec<u32> = Vec::new();
+    for name in [
+        "word/document.xml",
+        "word/header1.xml",
+        "word/footnotes.xml",
+    ] {
+        crate::check_part_xml_well_formed(&saved, name).expect(name);
+        all.extend(ids(&part_text(&saved, name)));
+    }
+    let set: std::collections::HashSet<u32> = all.iter().copied().collect();
+    assert_eq!((all.len(), set.len()), (4, 4), "{all:?}");
+    let back = read_docx(&saved).expect("re-read");
+    let first = |blocks: &[engine::Block]| match blocks.first() {
+        Some(engine::Block::Paragraph(p)) => p.text.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(first(&back.document.headers["rId2"]), format!("H{o}i{c}Z"));
+    assert_eq!(
+        first(&back.document.footnote_stories[&1].body),
+        format!("{o}Fn{o}{c}Z")
+    );
+}
+
+/// Issue #656 — only a `w:id` value of an annotation start tag is ever a
+/// token: an author name that spells ` w:id='7'` keeps its text, a
+/// commented-out annotation is not one, and text holding the old
+/// Private Use delimiters is left alone by the resolver and by
+/// `detokenize` alike.
+#[test]
+fn tokens_live_only_in_annotation_id_attributes() {
+    let src = concat!(
+        r#"<w:ins w:author="x w:id='7'" w:id="3"/><w:ins w:author="x w:id='7'" w:id="4"/>"#,
+        r#"<!-- <w:ins w:id="5"/> --><w:del w:id="5"/>"#,
+        r#"<w:t>a w:id="6"</w:t>"#,
+    );
+    let mut xml = src.to_string();
+    revision_ids::tokenize_annotations(&mut xml, 0);
+    assert_eq!(resolve(&[&xml], &[]), vec![src.to_string()]);
+    assert_eq!(revision_ids::detokenize(&xml), src);
+
+    let text = format!(
+        "<w:t>{PUA_OPEN}a</w:t><w:ins w:id=\"{}\"/><w:t>{PUA_OPEN}1{PUA_CLOSE}</w:t><w:del w:id=\"{}\"/>",
+        tok(Some(4)),
+        tok(None)
+    );
+    assert_eq!(
+        revision_ids::detokenize(&text),
+        format!(
+            "<w:t>{PUA_OPEN}a</w:t><w:ins w:id=\"4\"/><w:t>{PUA_OPEN}1{PUA_CLOSE}</w:t><w:del w:id=\"0\"/>"
+        )
+    );
+    assert_eq!(
+        resolve(&[&text], &[]),
+        vec![format!(
+            "<w:t>{PUA_OPEN}a</w:t><w:ins w:id=\"4\"/><w:t>{PUA_OPEN}1{PUA_CLOSE}</w:t><w:del w:id=\"5\"/>"
+        )]
+    );
+}
+
+/// Issue #656 — the token is spelled with characters XML cannot carry,
+/// which every text / attribute writer replaces: no document character
+/// can be one.
+#[test]
+fn the_token_delimiters_cannot_come_from_text() {
+    for id in [Some(12), None] {
+        let t = tok(id);
+        assert!(
+            t.chars().any(|ch| !engine::text_input::is_xml_char(ch)),
+            "{t:?}"
+        );
+        let (mut text, mut attr) = (String::new(), String::new());
+        push_escaped(&t, &mut text);
+        push_escaped_attr(&t, &mut attr);
+        assert_ne!(text, t);
+        assert_ne!(attr, t);
+    }
+}
