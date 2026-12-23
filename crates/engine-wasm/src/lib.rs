@@ -54,6 +54,8 @@ mod a11y_delta;
 mod error_reply;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
+/// Issues #846 / #149 / #850 - links, and the places they point to.
+mod links;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
@@ -11368,6 +11370,7 @@ impl Engine {
                 self.do_extend_selection_to_point(page, at)
             }
             Command::GetImageRects => self.do_get_image_rects(),
+            Command::GetDocumentOutline => self.do_get_document_outline(),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -35726,6 +35729,10 @@ mod nested_table_flow_tests;
 /// the live caret, and Enter above a table that starts its container.
 #[cfg(test)]
 mod insert_table_at_caret_tests;
+
+/// Issues #846 / #149 / #850 — links and the document's outline.
+#[cfg(test)]
+mod link_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]

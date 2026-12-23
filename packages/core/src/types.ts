@@ -95,6 +95,8 @@ export type {
     RendererDowngrade,
     RendererDowngradeReason,
     CommentHighlight,
+    OutlineHeading,
+    OutlineBookmark,
     ReadWarning,
     ReadWarningKind,
     SaveNote,

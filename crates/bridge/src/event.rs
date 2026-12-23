@@ -648,6 +648,17 @@ pub enum Event {
         images: Vec<ImageRect>,
     },
 
+    /// Issues #850 / #846 — reply to
+    /// [`crate::Command::GetDocumentOutline`].
+    DocumentOutline {
+        /// Every heading of the body that has text, in document order.
+        headings: Vec<OutlineHeading>,
+        /// Every bookmark that starts in the body, in document order. Word's
+        /// hidden ones (a name starting with `_`: `_Toc…`, `_Ref…`,
+        /// `_GoBack`) are left out, as in its own lists.
+        bookmarks: Vec<OutlineBookmark>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
@@ -792,6 +803,31 @@ macro_rules! error_kinds {
             }
         }
     };
+}
+
+/// Issues #850 / #846 — one heading ([`Event::DocumentOutline`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct OutlineHeading {
+    /// The heading paragraph: `SetSelection` to `{ path, offset: 0 }` goes
+    /// to it. More than one step = a heading inside a table cell (Word's
+    /// navigation pane leaves those out, its link dialog lists them).
+    pub path: BlockPath,
+    /// 1-based outline level (`Heading 1` = 1), at most 9.
+    pub level: u8,
+    /// The heading's text on one line, never empty.
+    pub text: String,
+    /// The number a numbered heading shows (`2.1`), without its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub number: Option<String>,
+}
+
+/// Issue #846 — one bookmark ([`Event::DocumentOutline`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct OutlineBookmark {
+    pub name: String,
+    /// Where the bookmark starts.
+    pub at: LogicalPos,
 }
 
 /// Issue #387 — one top-level comment's on-canvas highlight

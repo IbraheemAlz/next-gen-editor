@@ -181,6 +181,11 @@ mod style_cascade_tests;
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
+/* Issues #846 / #850 - headings in document order, and bookmarks. */
+mod outline;
+#[cfg(test)]
+mod outline_tests;
+pub use outline::{BookmarkPlace, OutlineHeading, is_hidden_bookmark};
 /// Issue #356 — table styles and their conditional formatting.
 mod table_insert;
 pub use table_insert::TableSeed;

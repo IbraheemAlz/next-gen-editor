@@ -1154,6 +1154,13 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+
+    /// Issues #850 / #846 — the document's outline: every heading of the
+    /// body in document order (path, level, text, number) and every
+    /// bookmark a list shows. The one query behind the navigation pane and
+    /// the link dialog's "Headings and Bookmarks" tab. A pure read; replies
+    /// [`crate::Event::DocumentOutline`].
+    GetDocumentOutline,
 }
 
 /// Issue #79 — additive patch for [`Command::SetTableProperties`]. Each
