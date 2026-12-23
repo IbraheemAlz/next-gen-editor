@@ -949,7 +949,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   paths; untouched source rows re-emit byte for byte. Harness:
   `tools/roundtrip` step 63.
 - **Nested tables (issue #440).** Every revision walker reaches every
-  nesting depth down to `engine::MAX_REVISION_TABLE_DEPTH` (64, the
+  nesting depth down to `engine::MAX_TABLE_NESTING` (64, the
   reader's `MAX_TABLE_NESTING_DEPTH`; the #378 bound): the resolver's
   text pass / `has_revisions` / the move-marker sweep walk
   `engine::for_each_paragraph_nested` (NOT `fields::for_each_paragraph_deep`,
@@ -1135,6 +1135,27 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   fresh row / cell has none and is written plainly; the property bytes
   re-verify at every write. Never add an index-keyed side table.
 - Harness: `tools/roundtrip` step 30 (`table_source_markup.docx`).
+- **Row flags are `CT_OnOff` (issue #735).** `<w:cantSplit>` / `<w:tblHeader>`
+  read through `ct_rpr::toggle_on` — the ONE ST_OnOff parser (bare element,
+  `true` / `1` / `on` = ON; `false` / `0` / `off` = OFF), like `<w:bidiVisual>`
+  and every run toggle; the model stays a `bool` (`RowProperties::cant_split`
+  / `header`). An absent flag and an explicit OFF read the same, so a
+  regenerated `<w:trPr>` writes an off flag only when its SOURCE spelled an
+  explicit OFF (`schema::source_markup::explicit_off_twin`: the last such
+  top-level child of the source `<w:trPr>`, replayed at its rank) — the
+  override of a table style's value is the document's statement, but a row
+  that never said anything gets nothing. Turning a flag ON writes it bare.
+- **Document text in a regenerated table attribute is escaped (issue #736).**
+  The `<w:tblStyle>` id and an artwork border name (`BorderStyle::Other`,
+  every `emit_border_edge` caller: `<w:tblBorders>`, `<w:tcBorders>`,
+  `<w:pBdr>`, `<w:pgBorders>`) go through `push_escaped_attr`; the reader holds
+  them UNESCAPED, and a raw `&` / `"` made the #468 save gate refuse the whole
+  part. Every other table attribute is a number, a fixed token or a hex colour
+  (`<w:tblW>`, `<w:tblInd>`, `<w:tblCellMar>`, `<w:gridCol>`, `<w:trHeight>`,
+  `<w:gridSpan>`, `<w:vMerge>`, `<w:shd>`, `<w:vAlign>`, `<w:jc>`,
+  `<w:tblLayout>`); a new one that carries document text must be escaped too.
+  Harness: `tools/roundtrip` step 71 (`table_toggles.rs`); e2e
+  `table-row-toggles.spec.ts`.
 
 ## Complex-script run properties (issues #359 / #104 / #249)
 

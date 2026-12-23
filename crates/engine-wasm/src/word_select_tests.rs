@@ -947,8 +947,9 @@ fn a_drag_after_a_triple_click_extends_by_whole_paragraphs() {
 
 /// Typing over a double-clicked word replaces the word and keeps its
 /// trailing space (the space belongs to the selection, not to the typed
-/// text), so the replacement never glues onto the next word. Deleting a
-/// double-clicked word takes its space with it.
+/// text), so the replacement never glues onto the next word — Google Docs
+/// too (the owner kept this over Word for the web's `Gdelta`, 2026-12-23).
+/// Deleting a double-clicked word takes its space with it.
 #[test]
 fn typing_over_a_double_clicked_word_keeps_its_trailing_space() {
     let text = "one two three";
@@ -994,4 +995,109 @@ fn typing_over_a_double_clicked_word_keeps_its_trailing_space() {
         },
     );
     assert_eq!(text_of(&e), "word; next");
+}
+
+/// The paragraphs of the body as texts.
+fn paragraphs_of(e: &Engine) -> Vec<String> {
+    e.undo
+        .current()
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_paragraph().map(|p| p.text.clone()))
+        .collect()
+}
+
+/// Issue #605 — every paste over a double-clicked word keeps its trailing
+/// space, as typing does (one rule, `engine::words::typing_replace_end`):
+/// a single-line plain paste, a multi-line one (`one a` / `b three`, it
+/// used to give `bthree`) and an HTML paste. A paste that ends in a space
+/// of its own replaces the whole selection.
+#[test]
+fn pasting_over_a_double_clicked_word_keeps_its_trailing_space() {
+    let text = "one two three";
+    let pastes: [(Command, &[&str]); 4] = [
+        (
+            Command::PastePlain { text: "TWO".into() },
+            &["one TWO three"],
+        ),
+        (
+            Command::PastePlain {
+                text: "a\nb".into(),
+            },
+            &["one a", "b three"],
+        ),
+        (
+            Command::PasteHtml {
+                html: "<p>h1</p><p>h2</p>".into(),
+            },
+            &["one h1", "h2 three"],
+        ),
+        (
+            Command::PastePlain {
+                text: "a\nb ".into(),
+            },
+            &["one a", "b three"],
+        ),
+    ];
+    for (paste, expected) in pastes {
+        let mut e = engine_for(text);
+        let geom = lines(&e);
+        let line = &geom[0];
+        let on_two = on(line, (stop_x(line, 5) + stop_x(line, 6)) / 2.0);
+        assert_eq!(word_at(&mut e, on_two), "two ");
+        let what = format!("{paste:?}");
+        apply(&mut e, paste);
+        assert_eq!(paragraphs_of(&e), expected.to_vec(), "{what}");
+        apply(&mut e, Command::Undo);
+        assert_eq!(
+            paragraphs_of(&e),
+            vec![text.to_string()],
+            "{what}: one undo step"
+        );
+    }
+}
+
+/// Issue #605 — the same rule in a header story's multi-line paste.
+#[test]
+fn a_multi_line_paste_over_a_header_word_keeps_its_trailing_space() {
+    let mut e = engine_for("Body");
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: bridge::HeaderFooterArea::Header,
+            slot: None,
+        },
+    );
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "one two three".into(),
+        },
+    );
+    let (lo, hi) = (bpos_top(0, 4), bpos_top(0, 8));
+    apply(
+        &mut e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: lo,
+                end: hi.clone(),
+            },
+            caret: hi,
+        },
+    );
+    apply(
+        &mut e,
+        Command::PastePlain {
+            text: "a\nb".into(),
+        },
+    );
+    let story = e.story_doc().expect("the header story");
+    let texts: Vec<String> = story
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_paragraph().map(|p| p.text.clone()))
+        .collect();
+    assert_eq!(texts, vec!["one a".to_string(), "b three".to_string()]);
 }
