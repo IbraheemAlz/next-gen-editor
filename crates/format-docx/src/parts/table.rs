@@ -42,7 +42,11 @@ use quick_xml::reader::Reader;
 /// `deep-table-cell.docx` (5000 levels, 1.2 MB) overflowed the native
 /// stack after ~15 s of CPU without it. Word itself tolerates only a
 /// handful of levels; 64 is far beyond any document authored by a human.
-pub const MAX_TABLE_NESTING_DEPTH: u32 = 64;
+/// Issue #378 — the model's one bound, `engine::MAX_TABLE_NESTING`: a
+/// table at this depth sits that many cells deep and has no rows, so no
+/// typed block of a read document sits deeper than the bound every other
+/// door (restore, paste, `InsertTable`) keeps.
+pub const MAX_TABLE_NESTING_DEPTH: u32 = engine::MAX_TABLE_NESTING;
 
 /// Issue #84 — the grab-bag slot an unmodeled child of `parent`
 /// (`w:tblPr` / `w:trPr` / `w:tcPr`) belongs to. `None` when the row /
@@ -573,6 +577,11 @@ fn parse_table_bytes_at(
                     && let Some(parent) = stack.last()
                     && ct_tbl::child_is_modeled(parent, &name) == Some(false)
                 {
+                    /* Issue #356 — `<w:tblLook>` / the band sizes: bagged,
+                    plus a read-only typed view for the style resolver. */
+                    if parent.as_slice() == b"w:tblPr" {
+                        ct_tbl::read_tbl_pr_view(&name, &e, &mut props);
+                    }
                     if let Some(frag) = capture_subtree(xml, prev_pos, &mut reader, &e)?
                         && let Some(slot) = bag_for(parent, &mut props, &mut cur_row, &mut cur_cell)
                     {
@@ -702,7 +711,13 @@ fn parse_table_bytes_at(
                 {
                     /* Issue #84 — unmodeled leaf child (`<w:tblLook>`,
                     `<w:bidiVisual>`, `<w:cnfStyle>`, `<w:noWrap>`, …) →
-                    the owning grab bag, verbatim. */
+                    the owning grab bag, verbatim. Issue #356 — the
+                    `<w:tblLook>` / band-size views are read on the side
+                    (`<w:cnfStyle>` never is: conditions come from the
+                    live position). */
+                    if parent.as_slice() == b"w:tblPr" {
+                        ct_tbl::read_tbl_pr_view(&name, &e, &mut props);
+                    }
                     if let Some(frag) = slice_fragment(xml, prev_pos, end_pos)
                         && let Some(slot) = bag_for(parent, &mut props, &mut cur_row, &mut cur_cell)
                     {
@@ -1543,7 +1558,7 @@ fn parse_pct_width(raw: &str) -> Option<u16> {
     Some(fifties.round().clamp(0.0, f64::from(u16::MAX)) as u16)
 }
 
-fn parse_border_stroke(e: &BytesStart) -> BorderStroke {
+pub(crate) fn parse_border_stroke(e: &BytesStart) -> BorderStroke {
     /* Issue #487 — the shared `ST_Border` token table. */
     let style = BorderStyle::from_token(attr_val(e, b"w:val").as_deref().unwrap_or("single"));
     let size_eighth_pt = crate::schema::ct_pbdr::border_size_eighth_pt(e, &style, 4);
@@ -1685,6 +1700,46 @@ mod tests {
             para.direct_overrides.alignment,
             Some(engine::Alignment::Center),
             "direct overrides must be preserved for style re-application"
+        );
+    }
+
+    /// Issue #356 — `<w:tblLook>` in both spellings (the hex mask, the
+    /// attributes winning over it) and the band sizes are read into the
+    /// table's read-only views while their bytes stay in the grab bag; a
+    /// `<w:tblPrChange>` history's copy never overrides the live one.
+    #[test]
+    fn tbl_look_and_band_sizes_are_read_and_stay_bagged() {
+        let parse = |tbl_pr: &str| {
+            let xml = format!(
+                "<w:tbl xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+                 <w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid><w:gridCol w:w=\"2880\"/></w:tblGrid>\
+                 <w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+            );
+            parse_table_bytes(
+                xml.as_bytes(),
+                &StyleResolver::new(&empty_resolver()),
+                &NamespaceScope::default(),
+            )
+            .expect("parse")
+            .1
+        };
+        let hex = parse(r#"<w:tblLook w:val="04A0"/>"#);
+        assert_eq!(hex.look, Some(engine::TableLook::from_bits(0x04A0)));
+        let both = parse(
+            r#"<w:tblStyleRowBandSize w:val="2"/><w:tblStyleColBandSize w:val="3"/><w:tblLook w:val="04A0" w:firstRow="0" w:lastRow="1" w:noVBand="false"></w:tblLook><w:tblPrChange w:id="1" w:author="A" w:date="D"><w:tblPr><w:tblLook w:val="0000"/><w:tblStyleRowBandSize w:val="9"/></w:tblPr></w:tblPrChange>"#,
+        );
+        let look = both.look.expect("look");
+        assert!(!look.first_row && look.last_row && look.first_column && !look.no_v_band);
+        assert_eq!((both.row_band_size, both.col_band_size), (Some(2), Some(3)));
+        assert_eq!(
+            GrabBag::fragments_of(&both.grab_bag).len(),
+            4,
+            "every child bagged"
+        );
+        assert_eq!(parse("").look, None);
+        assert_eq!(
+            parse(r#"<w:tblLook w:val="zz"/>"#).look,
+            Some(engine::TableLook::default())
         );
     }
 

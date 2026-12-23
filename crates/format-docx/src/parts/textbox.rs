@@ -39,8 +39,9 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use std::cell::Cell;
 
-/// Maximum text-box-in-text-box nesting the reader models.
-pub(crate) const MAX_TEXT_BOX_NESTING: u32 = 2;
+/// Maximum text-box-in-text-box nesting the reader models — the model's
+/// bound (issue #378, `engine::MAX_TEXT_BOX_NESTING`).
+pub(crate) const MAX_TEXT_BOX_NESTING: u32 = engine::MAX_TEXT_BOX_NESTING;
 
 thread_local! {
     static STORY_DEPTH: Cell<u32> = const { Cell::new(0) };

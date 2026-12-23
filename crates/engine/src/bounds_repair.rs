@@ -48,8 +48,8 @@ use crate::{
     FloatAnchor, FloatOffset, HPosition, Indent, InlineKind, InlineObject, LineHeight,
     PageGeometry, PageNumType, ParaProperties, Paragraph, RowHeight, RowProperties, SectionProps,
     ShapeOutline, Spacing, SpanStyle, TabStop, Table, TableCell, TableProperties, TableRow,
-    TextBoxStory, VPosition, border_bounds, font_size_bounds, page_decor::LineNumbering,
-    point_bounds,
+    TableStyle, TableStylePart, TextBoxStory, VPosition, border_bounds, font_size_bounds,
+    page_decor::LineNumbering, point_bounds,
 };
 
 /// Word's largest drawing extent / offset (issue #459), in EMU.
@@ -591,6 +591,13 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 layout: _,
                 bidi_visual: _,
                 grab_bag: _,
+                /* Issue #356 — `<w:tblLook>` is six flags. A band size
+                is a row / column COUNT, not a measure: the table-style
+                resolver caps it where it reads it (1000,
+                `table_style::TableStyleScope::new`). */
+                look: _,
+                row_band_size: _,
+                col_band_size: _,
             },
         rows,
         dirty: _,
@@ -653,6 +660,39 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
     n
 }
 
+/// Issue #356 — one table style's measures: every part's paragraph
+/// properties (indents, spacing, tabs, borders) and run sizes, the
+/// style's `<w:tblBorders>` and every part's `<w:tcBorders>` — the same
+/// bounds as a paragraph style's and a cell's. Exhaustive (see
+/// `repair_paragraph`).
+fn repair_table_style(style: &mut TableStyle) -> u32 {
+    let TableStyle {
+        id: _,
+        based_on: _,
+        is_default: _,
+        table_borders,
+        /* Row / column COUNTS, capped by the resolver where it reads them
+        (see `repair_table`). */
+        row_band_size: _,
+        col_band_size: _,
+        parts,
+    } = style;
+    let mut n = border_bounds::repair_cell_borders(table_borders);
+    for TableStylePart {
+        para,
+        run,
+        /* A colour. */
+        shading: _,
+        borders,
+    } in parts.values_mut()
+    {
+        n += repair_para_props(para);
+        n += repair_span_style_sizes(run);
+        n += border_bounds::repair_cell_borders(borders);
+    }
+    n
+}
+
 /// Every paragraph reachable from `roots` - through table cells and
 /// text-box stories at any depth. An explicit worklist, not recursion: a
 /// hostile tree's depth cannot run the walker off the stack.
@@ -708,6 +748,12 @@ impl DocumentTree {
         resolver stamps on its paragraphs (`resolved_list_indent`). */
         for level in self.numbering.levels_mut() {
             n += repair_indent(&mut level.indent);
+        }
+        /* Issue #356 — table styles: every part's paragraph / run
+        properties and every border set (`repair_table_style`; the
+        `first_*_beyond_bound` scans read the same). */
+        for style in self.table_styles.values_mut() {
+            n += repair_table_style(style);
         }
         n
     }
