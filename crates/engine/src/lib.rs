@@ -164,6 +164,11 @@ pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
 };
 pub use tracked::{TrackedDeletion, TrackedEditError};
+/// Issues #686 / #687 — the restore-side repair of a paragraph's byte
+/// offset tables (spans, inline objects, revisions, hyperlinks, fields)
+/// and the tree's comment anchors.
+mod offset_repair;
+pub use offset_repair::check_text_offsets;
 /// Issue #579 — the ONE base64 codec (clipboard `data:` URIs, the HTML
 /// export, MS-OFFCRYPTO key material).
 pub mod base64;
@@ -3732,9 +3737,13 @@ pub struct Spacing {
     pub after_twips: i32,
 }
 
-/// Explicit paragraph base direction (`<w:bidi/>` for RTL). `None` lets
-/// `text_pipeline::first_strong_direction` infer from the first strong
-/// character — the current document-wide default.
+/// Explicit paragraph base direction (`<w:bidi/>` for RTL). `None` takes
+/// the DOCUMENT default (`<w:docDefaults>` + the default paragraph style,
+/// else the editor's LTR) — never the paragraph's text: Word does not
+/// infer a paragraph's direction from its content (issue #731). The
+/// editor decides it once, when text is first typed into an empty
+/// paragraph (engine-wasm `typed_text_direction`), and stores the answer
+/// here.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextDirection {
     Ltr,
@@ -9292,7 +9301,9 @@ impl DocumentTree {
     /// ([`StyleCascade`]), the default paragraph style looked up once —
     /// and, issue #558, its default character style.
     pub fn style_cascade(&self) -> StyleCascade<'_> {
-        StyleCascade::new(&self.styles).with_default_character(self.default_char_style.as_ref())
+        StyleCascade::new(&self.styles)
+            .with_default_character(self.default_char_style.as_ref())
+            .with_paragraph_defaults(&self.style_defaults)
     }
 
     /// Issue #558 — the effective formatting of text whose own run
@@ -11539,7 +11550,9 @@ impl DocumentTree {
         table inserted in a cell to the cell; an A4-wide grid would make
         Word widen the outer cell to hold it). */
         let grid: Vec<i32> = match self.cell_content_twips(&container) {
-            Some(content) => vec![(content / cols as i32).max(1); cols],
+            /* Issue #679 — a cell spanning several columns can be wider
+            than 22 in; a grid column never is (`point_bounds`). */
+            Some(content) => vec![(content / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols],
             None => vec![(DEFAULT_A4_CONTENT_TWIPS / cols as i32).max(720); cols],
         };
         /* Issue #560 — the cells and the escape paragraph take the
@@ -12742,6 +12755,10 @@ pub struct StyleCascade<'a> {
     /// ([`DocumentTree::default_char_style`]); `None` from [`Self::new`],
     /// set by [`DocumentTree::style_cascade`].
     default_char: Option<&'a SpanStyle>,
+    /// Issue #731 — the document's `<w:pPrDefault>`
+    /// ([`DocumentTree::style_defaults`]) for [`Self::direction`]; `None`
+    /// from [`Self::new`], set by [`DocumentTree::style_cascade`].
+    para_defaults: Option<&'a ParaProperties>,
 }
 
 impl<'a> StyleCascade<'a> {
@@ -12756,7 +12773,39 @@ impl<'a> StyleCascade<'a> {
             styles,
             default_style,
             default_char: None,
+            para_defaults: None,
         }
+    }
+
+    /// Issue #731 — this cascade with the document's paragraph defaults
+    /// ([`DocumentTree::style_defaults`], `<w:pPrDefault>`).
+    pub fn with_paragraph_defaults(mut self, defaults: &'a ParaProperties) -> Self {
+        self.para_defaults = Some(defaults);
+        self
+    }
+
+    /// Issue #731 — the paragraph direction (`<w:bidi>`) the cascade gives
+    /// a `style_id` paragraph: the nearest level of its APPLIED style's
+    /// chain that declares one (leaf first — the [`ParaProperties::cascade`]
+    /// fold's answer), else the paragraph defaults'. `None` when nothing
+    /// declares one: Word's LTR. A paragraph naming no style (or an
+    /// undefined one) takes `Normal`'s chain; one in a style outside
+    /// `Normal`'s family never sees `Normal`. Allocation-free (no fold):
+    /// the paragraph direction resolution asks it per paragraph.
+    pub fn direction(&self, style_id: Option<&str>) -> Option<TextDirection> {
+        let mut current = self.applied_style(style_id);
+        /* Depth-capped like `chain` (a cycle only repeats levels already
+        asked, so the answer is the visited-set walk's). */
+        for _ in 0..MAX_STYLE_CHAIN {
+            let Some(def) = current else {
+                break;
+            };
+            if let Some(d) = def.para.direction {
+                return Some(d);
+            }
+            current = def.based_on.as_deref().and_then(|id| self.styles.get(id));
+        }
+        self.para_defaults.and_then(|d| d.direction)
     }
 
     /// Issue #558 — this cascade with the document's default character
@@ -14482,6 +14531,19 @@ impl UndoStack {
         (self.snapshots[lo..].to_vec(), self.cursor - lo)
     }
 
+    /// Issue #687 — the index, in a persisted window of `len` entries
+    /// with cursor `cursor`, of the entry [`Self::from_history`] installs
+    /// as the CURRENT document under `cap` (`None` for an empty window):
+    /// the cursor clamped to the newest entry, then past the oldest
+    /// entries the cap drops. The restore path asks this before the stack
+    /// is built (to re-attach the source package and count repairs on the
+    /// right entry), so the two can never disagree.
+    pub fn history_current(len: usize, cursor: usize, cap: usize) -> Option<usize> {
+        let newest = len.checked_sub(1)?;
+        let drop = len.saturating_sub(cap.max(1));
+        Some(cursor.min(newest).max(drop))
+    }
+
     /// Issue #85 — rebuild a stack from a persisted window. Sanitizes
     /// hostile input: an empty window yields a fresh empty-document stack,
     /// an out-of-range cursor is clamped to the newest entry, and the
@@ -14489,16 +14551,13 @@ impl UndoStack {
     /// restarts at 0, so callers must drop any revision-keyed caches.
     pub fn from_history(snapshots: Vec<DocumentTree>, cursor: usize, cap: usize) -> Self {
         let cap = cap.max(1);
-        if snapshots.is_empty() {
+        let Some(current) = Self::history_current(snapshots.len(), cursor, cap) else {
             return Self::new(DocumentTree::new(), cap);
-        }
+        };
         let mut snapshots = snapshots;
-        let mut cursor = cursor.min(snapshots.len() - 1);
-        if snapshots.len() > cap {
-            let drop = snapshots.len() - cap;
-            snapshots.drain(..drop);
-            cursor = cursor.saturating_sub(drop);
-        }
+        let drop = snapshots.len().saturating_sub(cap);
+        snapshots.drain(..drop);
+        let cursor = current - drop;
         let step_ids = snapshots.iter().map(|_| next_undo_step_id()).collect();
         Self {
             snapshots,

@@ -178,9 +178,15 @@ fn rows_of_towers(rows: usize) -> engine::Table {
     }
 }
 
-const PINNED_MIXED_TOWER_7: u64 = 0xd8b8dec9a6241fde;
+/// Issue #703 — the narrow prose cells used to cut every line mid-word
+/// (the word after a wrap was measured together with the next one and
+/// force-broken); they now wrap at the spaces. Issue #702 — a word that
+/// fits only without its trailing space no longer wraps. Were
+/// `0xd8b8dec9a6241fde` / `0x8e0ae9d5fc50508e`; the plain tower (short
+/// labels only) did not move.
+const PINNED_MIXED_TOWER_7: u64 = 0x8b174fdabdc4a7dc;
 const PINNED_PLAIN_TOWER_9: u64 = 0xa85fb93315b4310d;
-const PINNED_ROWS_OF_TOWERS_40: u64 = 0x8e0ae9d5fc50508e;
+const PINNED_ROWS_OF_TOWERS_40: u64 = 0xdb511874161b0334;
 
 /// Grid layouts (memo misses) the body build of `doc` runs.
 fn grid_layouts_for(doc: DocumentTree) -> (u64, Vec<PageBox>, LazyLayoutInfo) {

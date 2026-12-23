@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /* Issue #195 — the screen-reader mirror sets `dir` on every `<p>` from
- * that paragraph's OWN resolved base direction (explicit bidi →
- * first-strong auto-direction → document base; the engine's layout
- * resolution), not the document base direction. The interactive editor
+ * that paragraph's OWN resolved base direction (explicit bidi → its
+ * style cascade → document base; never its text, issue #731 — Arabic
+ * typed into an EMPTY paragraph makes it explicitly RTL; the engine's
+ * layout resolution), not the document base direction. The interactive editor
  * booted an RTL document then, so before the fix a Latin paragraph was
  * mirrored `dir="rtl"` and read with the wrong UAX #9 base. Since issue
  * #552 it boots LTR (Word's default), so a neutral-only paragraph is LTR
@@ -55,10 +56,14 @@ test('each mirrored paragraph carries its own resolved dir', async ({ page }) =>
             await dispatch({ type: 'PING' });
         },
         {
-            texts: ['Hello world', ARABIC, 'Explicit right to left', ARABIC, '12345'],
+            /* Issue #731 — each text is typed into the empty paragraph the
+               split opened, which copies the direction of the paragraph
+               before it (Enter after an RTL paragraph keeps RTL): the
+               neutral digits come before any RTL paragraph. */
+            texts: ['Hello world', '12345', ARABIC, 'Explicit right to left', ARABIC],
             directions: [
-                { range: para(2), dir: 'Rtl' },
-                { range: para(3), dir: 'Ltr' },
+                { range: para(3), dir: 'Rtl' },
+                { range: para(4), dir: 'Ltr' },
             ],
         },
     );
@@ -66,14 +71,14 @@ test('each mirrored paragraph carries its own resolved dir', async ({ page }) =>
     const mirror = page.locator('.a11y-mirror');
     const paragraphs = mirror.locator(':scope > p');
     await expect(paragraphs).toHaveCount(5);
-    await expect(paragraphs.nth(4)).toHaveText('12345');
+    await expect(paragraphs.nth(1)).toHaveText('12345');
     const dirs = await paragraphs.evaluateAll((els) => els.map((el) => el.getAttribute('dir')));
     expect(dirs).toEqual([
-        'ltr', // Latin, auto-direction
-        'rtl', // Arabic, auto-direction — the LTR document base must not win
+        'ltr', // Latin typed into an empty paragraph: decides nothing
+        'ltr', // neutral digits → the (LTR, issue #552) document base
+        'rtl', // Arabic typed into an empty paragraph: explicitly RTL (#731)
         'rtl', // explicit RTL over Latin text
         'ltr', // explicit LTR over Arabic text
-        'ltr', // neutral digits → the (LTR, issue #552) document base
     ]);
 
     /* A direction flip re-mirrors just that paragraph with the new dir. */
@@ -154,8 +159,8 @@ test('a style-inherited paragraph direction drives the mirrored dir', async ({ p
     await expect(paragraphs.nth(2)).toHaveText('plain');
     const dirs = await paragraphs.evaluateAll((els) => els.map((el) => el.getAttribute('dir')));
     expect(dirs).toEqual([
-        'rtl', // style bidi beats the Latin first-strong character
+        'rtl', // style bidi over Latin-first text
         'ltr', // direct w:val="false" beats the style
-        'ltr', // unstyled Latin → first strong
+        'ltr', // unstyled, no bidi → the document default (#731)
     ]);
 });

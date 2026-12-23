@@ -145,8 +145,10 @@ fn mixed_run_lays_latin_and_arabic_out_at_their_own_sizes() {
 /// Word package; was `0x77225ebeb9c6b3ba`. Issue #463 — the `<w:rtl/>`
 /// paragraph's last line now holds its mark (docDefaults `szCs` 16 pt over
 /// the run's 14 pt, 23.84 -> 27.25 px), as Word sizes it; was
-/// `0x64507e83ea6684d6`.
-const PINNED_CS_SIZE: u64 = 0x8a3f12e0281b9b45;
+/// `0x64507e83ea6684d6`. Issue #702 — a word that fits only without its
+/// trailing space no longer wraps (the space hangs past the margin); was
+/// `0x8a3f12e0281b9b45`.
+const PINNED_CS_SIZE: u64 = 0xbddff9adca74e1af;
 
 /// The old single slot let `w:szCs` win: the same paragraph with BOTH
 /// sizes at 14 pt needs more room — the twin split is what moves the
