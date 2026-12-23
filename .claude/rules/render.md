@@ -599,13 +599,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **Identical neighbours are one box.** Same strokes, same indents, stacked
   directly in one column / cell: no border between them, or the `w:between`
   rule (`CellBorders::inside_h`) with its space on both sides; paragraph
-  spacing lies inside. Whoever stacks blocks calls `layout::join_stacked`
-  (cell, band, note / text-box loops, `restack_blocks`, both column
-  balances); the paginator joins at its cursor (`join_border_box`, taken back
-  by `undo_join` when the block moves on) and `place_atomic` is its only
-  placement step. A cut (page, column, row) closes the box above it and opens it
-  below, and every splitter reserves `closing_room()` (closed vs open in
-  Word: #823). A viewport band that stops inside a group is provisional
+  spacing lies inside. Whoever stacks blocks joins them:
+  `LayoutBlock::stack_at` (cells, notes, text boxes) and the band loop /
+  `restack_blocks` through `layout::join_stacked`; the paginator at its
+  cursor (`join_border_box`, taken back by `undo_join` when the block moves
+  on; `place_atomic` is its only placement step); the column balance in
+  `plan_balance`, which measures CLOSED boxes and joins the pairs it stacks.
+  A cut (page, column, row) closes the box above it and opens it below, and
+  every splitter reserves `closing_room()` (closed vs open in Word: #823). A
+  viewport band that stops inside a group is provisional
   (`open_from_page`), never deferred.
 - **The box is painted by its FIRST member**: `layout::paragraph_decor(blocks,
   i, units, clip)` gives scene and PDF the same fills and edges; `clip` is
