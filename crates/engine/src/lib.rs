@@ -8029,8 +8029,9 @@ impl DocumentTree {
     /// footers are counted here since issue #73 (typing in a band moves
     /// the count), where Word leaves them out.
     fn for_each_counted_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
-        /* A text box nests at most two deep in practice (the reader /
-        layout cap); the bound only keeps a hostile snapshot finite. */
+        /* `depth` = text-box stories entered; the model holds at most
+        `MAX_TEXT_BOX_NESTING` of them (issue #378), so the walk never
+        needs to go deeper. */
         fn visit<'a, F: FnMut(&Paragraph)>(
             blocks: impl IntoIterator<Item = &'a Block>,
             depth: u32,
@@ -8038,7 +8039,7 @@ impl DocumentTree {
         ) {
             walk_paragraphs(blocks, &mut |p: &'a Paragraph| {
                 f(p);
-                if depth >= MAX_REVISION_TABLE_DEPTH {
+                if depth >= MAX_TEXT_BOX_NESTING {
                     return;
                 }
                 for io in &p.inline_objects {
