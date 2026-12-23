@@ -12,7 +12,7 @@
 //! A drawing reserves [`DrawingBox::size`]; its paint may reach outside it (a
 //! turned shape, a callout's tail, half a line's width), exactly as in Word.
 
-use crate::boxes::{LayoutBlock, Size};
+use crate::boxes::{LayoutBlock, PictureFrame, Size};
 use crate::vector::{PathItem, Transform};
 use std::sync::Arc;
 
@@ -49,8 +49,10 @@ pub enum DrawingItem {
 pub struct DrawingImage {
     /// The `DocumentTree::media` key of its bytes.
     pub media_key: String,
-    /// `[x0, y0, x1, y1]` before [`Self::transform`].
+    /// `[x0, y0, x1, y1]` before [`Self::transform`], which also turns and
+    /// mirrors it.
     pub rect: [f32; 4],
+    pub crop: engine::ImageCrop,
     pub transform: Transform,
 }
 
@@ -74,17 +76,56 @@ pub struct DrawingText {
 #[derive(Debug, Clone, PartialEq)]
 pub enum InlinePicture {
     /// The `DocumentTree::media` key of a picture (a key no media answers
-    /// to paints the placeholder).
+    /// to paints the placeholder) that fills the box upright and whole.
     Media(String),
+    /// Issue #191 — a cropped, turned or mirrored picture. Boxed: rare, and
+    /// glyphs are cloned by the million.
+    Framed(Box<FramedPicture>),
     Drawing(Arc<DrawingBox>),
 }
 
+/// Issue #191 — a picture with the frame it is cropped, turned or mirrored
+/// in; an in-line one stands centred in the box its glyph reserves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FramedPicture {
+    pub media_key: String,
+    pub frame: PictureFrame,
+}
+
 impl InlinePicture {
+    /// The picture `media_key` names, in a frame of `size`.
+    pub fn new(media_key: String, size: Size, framing: engine::ImageFraming) -> Self {
+        if framing.is_identity() {
+            return InlinePicture::Media(media_key);
+        }
+        InlinePicture::Framed(Box::new(FramedPicture {
+            media_key,
+            frame: PictureFrame { size, framing },
+        }))
+    }
+
     /// The media key of a picture; `None` for a drawing.
     pub fn media_key(&self) -> Option<&str> {
         match self {
             InlinePicture::Media(key) => Some(key),
+            InlinePicture::Framed(p) => Some(&p.media_key),
             InlinePicture::Drawing(_) => None,
+        }
+    }
+
+    /// A picture's crop, rotation and flips (a drawing's are in its paths).
+    pub fn framing(&self) -> engine::ImageFraming {
+        match self {
+            InlinePicture::Framed(p) => p.frame.framing,
+            InlinePicture::Media(_) | InlinePicture::Drawing(_) => Default::default(),
+        }
+    }
+
+    /// The drawing, when it is one.
+    pub fn drawing(&self) -> Option<&Arc<DrawingBox>> {
+        match self {
+            InlinePicture::Drawing(d) => Some(d),
+            InlinePicture::Media(_) | InlinePicture::Framed(_) => None,
         }
     }
 }

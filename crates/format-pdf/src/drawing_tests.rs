@@ -110,6 +110,7 @@ fn page_with(items: Vec<DrawingItem>) -> PageBox {
 
 fn float(drawing: Option<Arc<DrawingBox>>) -> FloatBox {
     FloatBox {
+        framing: Default::default(),
         origin: Point { x: 100.0, y: 50.0 },
         size: SIZE,
         rel_id: String::new(),
@@ -550,6 +551,7 @@ pub(crate) fn every_paint(profile: PdfProfile) -> Vec<u8> {
     items.push(DrawingItem::Image(DrawingImage {
         media_key: "k".into(),
         rect: [0.0, 0.0, 40.0, 40.0],
+        crop: Default::default(),
         transform: Transform::rotate(-0.3).then(Transform::translate(220.0, 170.0)),
     }));
     let anchor = "A paragraph with a drawing.";
@@ -685,6 +687,7 @@ fn a_picture_in_a_drawing_is_embedded_and_placed() {
     let picture = DrawingItem::Image(DrawingImage {
         media_key: "k".into(),
         rect: [0.0, 0.0, 10.0, 20.0],
+        crop: Default::default(),
         transform: Transform::translate(5.0, 1.0),
     });
     let p = page_with(vec![picture.clone(), picture]);

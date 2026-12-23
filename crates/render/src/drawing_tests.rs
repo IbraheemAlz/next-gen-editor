@@ -106,6 +106,7 @@ fn red_rect(width: f32, height: f32) -> DrawingItem {
 
 fn float(drawing: Option<Arc<DrawingBox>>, size: Size, behind: bool, z: u32) -> FloatBox {
     FloatBox {
+        framing: Default::default(),
         origin: layout::Point { x: 120.0, y: 90.0 },
         size,
         rel_id: String::new(),
@@ -279,6 +280,7 @@ fn text_and_pictures_of_a_drawing_follow_its_transforms() {
         DrawingItem::Image(DrawingImage {
             media_key: "k".into(),
             rect: [1.0, 2.0, 11.0, 12.0],
+            crop: Default::default(),
             transform,
         })
     };
@@ -306,6 +308,7 @@ fn text_and_pictures_of_a_drawing_follow_its_transforms() {
         DisplayCmd::DrawImage {
             rect: Rect::new(124.0, 96.0, 134.0, 106.0),
             media_key: "k".into(),
+            crop: Default::default(),
         }
     );
     let DisplayCmd::PushTransform(t) = &rest[2] else {

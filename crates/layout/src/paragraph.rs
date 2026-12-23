@@ -49,7 +49,10 @@ pub struct InlineObjectInfo {
 /// space for. The self-mark heading a note body has no anchor.
 #[derive(Debug, Clone)]
 pub enum InlineObjectInfoKind {
-    /// An in-line picture or (issue #856) drawing.
+    /// An in-line picture or (issue #856) drawing. Issue #191 — of a
+    /// cropped, turned or mirrored picture the owning `width_px` /
+    /// `height_px` are what the line reserves for it: the bounding box of
+    /// the turned frame the picture carries.
     Image { picture: crate::InlinePicture },
     NoteMarker {
         text: String,
@@ -61,6 +64,8 @@ pub enum InlineObjectInfoKind {
     /// paginator through [`crate::boxes::FloatGlyph`] together with the
     /// frame-relative positioning `spec`.
     FloatingImage {
+        /// Issue #191 — of a turned picture too, the owning `width_px` /
+        /// `height_px` are the UNROTATED frame.
         picture: crate::InlinePicture,
         spec: crate::boxes::FloatSpec,
         /// Issue #82 — the object's wrap contract (kind, side, distances,
@@ -2820,13 +2825,11 @@ fn build_line(
                                 rel_id: picture.media_key().unwrap_or_default().to_string(),
                                 width: info.map_or(0.0, |i| i.width_px),
                                 height: info.map_or(0.0, |i| i.height_px),
+                                framing: picture.framing(),
                                 spec: *spec,
                                 wrap: wrap.clone(),
                                 text_box: None,
-                                drawing: match picture {
-                                    crate::InlinePicture::Drawing(d) => Some(d.clone()),
-                                    crate::InlinePicture::Media(_) => None,
-                                },
+                                drawing: picture.drawing().cloned(),
                             })),
                         ),
                         /* Issue #83 — a text box rides the float path;
@@ -2842,6 +2845,7 @@ fn build_line(
                                 rel_id: String::new(),
                                 width: info.map_or(0.0, |i| i.width_px),
                                 height: info.map_or(0.0, |i| i.height_px),
+                                framing: engine::ImageFraming::default(),
                                 spec: *spec,
                                 wrap: wrap.clone(),
                                 text_box: Some(text_box.clone()),

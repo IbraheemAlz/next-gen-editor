@@ -156,11 +156,15 @@ pub fn cutouts_for_float(
         return Vec::new();
     }
     let w = &f.wrap;
-    /* Object rect in paragraph space, expanded by the wrap distances. */
-    let ox0 = f.origin.x - para_x;
-    let ox1 = f.origin.x + f.size.width - para_x;
-    let oy0 = f.origin.y - para_top;
-    let oy1 = f.origin.y + f.size.height - para_top;
+    /* Object rect in paragraph space, expanded by the wrap distances. Issue
+    #191 — of a turned picture, the bounding box of its frame: text wraps
+    around what is painted (`<wp:effectExtent>` is "used to calculate the
+    appropriate wrapping for wrap types without a wrapping polygon"). */
+    let (at, size) = f.painted_rect();
+    let ox0 = at.x - para_x;
+    let ox1 = at.x + size.width - para_x;
+    let oy0 = at.y - para_top;
+    let oy1 = at.y + size.height - para_top;
     let (dl, dr, dt, db) = (
         w.dist_left.max(0.0),
         w.dist_right.max(0.0),
@@ -188,8 +192,16 @@ pub fn cutouts_for_float(
         WrapKind::Tight | WrapKind::Through => {
             match w.polygon.as_deref().filter(|p| p.len() >= 3) {
                 Some(poly) => {
-                    let sx = f.size.width / POLY_UNITS;
-                    let sy = f.size.height / POLY_UNITS;
+                    let mut sx = f.size.width / POLY_UNITS;
+                    let mut sy = f.size.height / POLY_UNITS;
+                    let turned = turned_polygon(f, poly, sx, sy);
+                    let poly = match &turned {
+                        Some(points) => {
+                            (sx, sy) = (1.0, 1.0);
+                            points.as_slice()
+                        }
+                        None => poly,
+                    };
                     let slab = if slab_h > 0.5 { slab_h } else { 12.0 };
                     let mut y = oy0 - dt;
                     let end = oy1 + db;
@@ -265,6 +277,33 @@ pub fn cutouts_for_float(
         WrapSide::Both | WrapSide::Largest => {}
     }
     out
+}
+
+/// Issue #191 — the wrap polygon of a turned or mirrored picture. Its
+/// vertices are in the picture's own shape space, so they turn with it: each
+/// goes through the mirror and the rotation about the frame's centre and comes
+/// back in px from the top-left of [`FloatBox::painted_rect`]. `None` for an
+/// upright picture (the vertices scale as they are).
+fn turned_polygon(f: &FloatBox, poly: &[Point], sx: f32, sy: f32) -> Option<Vec<Point>> {
+    if f.framing.is_upright() {
+        return None;
+    }
+    let [a, b, c, d] = f.framing.matrix_y_down().map(|v| v as f32);
+    let (at, _) = f.painted_rect();
+    let (hw, hh) = (f.size.width / 2.0, f.size.height / 2.0);
+    /* The frame's centre, from the painted rect's corner. */
+    let (cx, cy) = (f.origin.x + hw - at.x, f.origin.y + hh - at.y);
+    Some(
+        poly.iter()
+            .map(|p| {
+                let (x, y) = (p.x * sx - hw, p.y * sy - hh);
+                Point {
+                    x: cx + a * x + c * y,
+                    y: cy + b * x + d * y,
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Horizontal extent `(min_x, max_x)` (object-relative px) of the polygon
@@ -694,6 +733,7 @@ mod tests {
                 width: w,
                 height: h,
             },
+            framing: engine::ImageFraming::default(),
             rel_id: "r".into(),
             at: 1,
             anchor: FloatAnchorRef::Body {
@@ -729,6 +769,79 @@ mod tests {
         let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
         assert_eq!(c, vec![cut(46.0, 155.0, 18.0, 73.0)]);
         assert!(!fb);
+    }
+
+    /// Issue #191 — text wraps around what a turned picture covers: a
+    /// 100 x 50 frame on its side is 50 wide and 100 tall about the same
+    /// centre (200, 245).
+    #[test]
+    fn a_turned_picture_cuts_its_bounding_box() {
+        let mut f = float_at(150.0, 220.0, 100.0, 50.0, wrap(WrapKind::Square));
+        f.framing.rotation = 90 * 60_000;
+        let mut fb = false;
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        assert_eq!(c, vec![cut(71.0, 130.0, -7.0, 98.0)]);
+        f.wrap.kind = WrapKind::TopAndBottom;
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        assert_eq!((c[0].y0, c[0].y1), (-7.0, 98.0));
+        assert!(!fb);
+    }
+
+    /// Issue #191 — a wrap polygon is in the picture's own shape space and
+    /// turns with it: the downward triangle of
+    /// `tight_polygon_slices_per_band_following_the_shape` points LEFT after a
+    /// quarter turn and UP after a half one (or a vertical mirror).
+    #[test]
+    fn a_turned_picture_turns_its_wrap_polygon() {
+        let mut w = wrap(WrapKind::Tight);
+        (w.dist_left, w.dist_right, w.dist_top, w.dist_bottom) = (0.0, 0.0, 0.0, 0.0);
+        w.polygon = Some(vec![
+            Point { x: 0.0, y: 0.0 },
+            Point { x: 21600.0, y: 0.0 },
+            Point {
+                x: 10800.0,
+                y: 21600.0,
+            },
+        ]);
+        let slabs = |framing: engine::ImageFraming| {
+            let mut f = float_at(100.0, 0.0, 100.0, 100.0, w.clone());
+            f.framing = framing;
+            let mut fb = false;
+            let c = cutouts_for_float(&f, 0.0, 400.0, 0.0, 25.0, &mut fb);
+            assert!(!fb);
+            assert_eq!(c.len(), 4);
+            c.iter()
+                .map(|k| (k.x0.round(), k.x1.round()))
+                .collect::<Vec<_>>()
+        };
+        let turned = |degrees: i32| engine::ImageFraming {
+            rotation: degrees * 60_000,
+            ..Default::default()
+        };
+        /* The base is the right edge, the tip the middle of the left one. */
+        assert_eq!(
+            slabs(turned(90)),
+            [
+                (150.0, 200.0),
+                (100.0, 200.0),
+                (100.0, 200.0),
+                (150.0, 200.0)
+            ]
+        );
+        let up = [
+            (138.0, 163.0),
+            (125.0, 175.0),
+            (113.0, 188.0),
+            (100.0, 200.0),
+        ];
+        assert_eq!(slabs(turned(180)), up);
+        assert_eq!(
+            slabs(engine::ImageFraming {
+                flip_v: true,
+                ..Default::default()
+            }),
+            up
+        );
     }
 
     #[test]

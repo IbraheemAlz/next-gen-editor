@@ -13,8 +13,10 @@
  *   facade method it calls and cannot drift from what it really sends;
  * - the one refinement the gate adds on top of the class table that a
  *   control can see: while a header / footer / note / text-box story is
- *   being edited every non-exempt command is refused (story content is
- *   neither a tracked change nor form content).
+ *   being edited, only what the mode admits THERE passes (the generated
+ *   `admitted_in_story_by` table): tracked-changes documents record text
+ *   edits and run formatting in a story too (issue #368), every other mode
+ *   refuses every non-exempt command.
  *
  * What stays with the engine, on purpose: a `forms` document admits the
  * `text` class only inside form-field content, and `trackedChanges`
@@ -51,7 +53,7 @@ export interface ProtectionRefusal {
     /** The command the refusal was computed for (a facade method that
      *  dispatches several reports the first one refused). */
     readonly command: string;
-    /** Tooltip text: starts "Not available:" and names the reason. */
+    /** Tooltip text: starts "Not available" and names the reason. */
     readonly title: string;
 }
 
@@ -83,12 +85,12 @@ export function commandRefusal(
             title: `Not available: this document is protected (${phrase})`,
         };
     }
-    if (context.inStory) {
+    if (context.inStory && !protectionAdmits(mode, type, true)) {
         return {
             kind: 'story',
             mode,
             command: type,
-            title: `Not available: headers, footers, notes and text boxes cannot be edited in a protected document (${phrase})`,
+            title: `Not available inside headers, footers, notes and text boxes: this document is protected (${phrase})`,
         };
     }
     return undefined;

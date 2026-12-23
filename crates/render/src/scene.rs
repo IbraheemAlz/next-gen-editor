@@ -91,9 +91,16 @@ pub enum DisplayCmd {
     /// the backend looks the decoded bitmap up via its image-cache
     /// callback and falls back to a placeholder rectangle on miss
     /// (image bytes not yet decoded, or the key resolved nothing).
+    ///
+    /// Issue #191 — `crop` is the picture's crop rectangle: the window it
+    /// leaves ([`engine::ImageCrop::window`]) fills `rect`, or — with a
+    /// negative (padding) edge — part of it. A turned or mirrored picture
+    /// is the same command inside a [`Self::PushTransform`] about the
+    /// rect's centre ([`push_picture`]).
     DrawImage {
         rect: Rect,
         media_key: String,
+        crop: engine::ImageCrop,
     },
     /// Issue #856 — one path of a drawing: filled, then stroked, with its
     /// own transform and the drawing's top-left corner at `at`. What its
@@ -357,10 +364,12 @@ fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCm
             );
             continue;
         }
-        cmds.push(DisplayCmd::DrawImage {
-            rect: Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
-            media_key: f.rel_id.clone(),
-        });
+        push_picture(
+            cmds,
+            Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
+            f.rel_id.clone(),
+            &f.framing,
+        );
     }
 }
 
@@ -393,6 +402,7 @@ fn paint_drawing(
                             f64::from(dy + y1),
                         ),
                         media_key: im.media_key.clone(),
+                        crop: im.crop,
                     });
                 });
             }
@@ -426,6 +436,36 @@ fn under_transform(
         [a, b, c, d, e, f].map(f64::from),
     )));
     draw(0.0, 0.0, cmds);
+    cmds.push(DisplayCmd::PopTransform);
+}
+
+/// Issue #191 — the ONE lowering of a picture: `rect` is its UNROTATED
+/// frame, `framing` what it does inside. An upright picture is a bare
+/// [`DisplayCmd::DrawImage`]; a turned or mirrored one is drawn through
+/// "mirror, then turn clockwise" about the frame's centre.
+fn push_picture(
+    cmds: &mut Vec<DisplayCmd>,
+    rect: Rect,
+    media_key: String,
+    framing: &engine::ImageFraming,
+) {
+    let draw = DisplayCmd::DrawImage {
+        rect,
+        media_key,
+        crop: framing.crop,
+    };
+    if framing.is_upright() {
+        cmds.push(draw);
+        return;
+    }
+    let [a, b, c, d] = framing.matrix_y_down();
+    let centre = rect.center().to_vec2();
+    cmds.push(DisplayCmd::PushTransform(
+        Affine::translate(centre)
+            * Affine::new([a, b, c, d, 0.0, 0.0])
+            * Affine::translate(-centre),
+    ));
+    cmds.push(draw);
     cmds.push(DisplayCmd::PopTransform);
 }
 
@@ -534,10 +574,12 @@ fn paint_frame_floats(
         } else {
             let x0 = (content_x + f.origin.x) as f64;
             let y0 = (content_y + f.origin.y) as f64;
-            cmds.push(DisplayCmd::DrawImage {
-                rect: Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
-                media_key: f.rel_id.clone(),
-            });
+            push_picture(
+                cmds,
+                Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
+                f.rel_id.clone(),
+                &f.framing,
+            );
         }
     }
 }
@@ -931,11 +973,25 @@ fn paint_paragraph(
                         let y1 = baseline;
                         let y0 = y1 - (glyph.inline_object_height as f64);
                         let x1 = x0 + (glyph.x_advance as f64);
+                        let rect = Rect::new(x0, y0, x1, y1);
                         match picture {
-                            InlinePicture::Media(key) => cmds.push(DisplayCmd::DrawImage {
-                                rect: Rect::new(x0, y0, x1, y1),
-                                media_key: key.clone(),
-                            }),
+                            InlinePicture::Media(key) => {
+                                push_picture(cmds, rect, key.clone(), &Default::default());
+                            }
+                            /* Issue #191 — its own frame, centred in the box
+                            the line reserved. */
+                            InlinePicture::Framed(p) => {
+                                let size = p.frame.size;
+                                push_picture(
+                                    cmds,
+                                    Rect::from_center_size(
+                                        rect.center(),
+                                        (f64::from(size.width), f64::from(size.height)),
+                                    ),
+                                    p.media_key.clone(),
+                                    &p.frame.framing,
+                                );
+                            }
                             InlinePicture::Drawing(d) => {
                                 paint_drawing(d, x0 as f32, y0 as f32, units, cmds);
                             }

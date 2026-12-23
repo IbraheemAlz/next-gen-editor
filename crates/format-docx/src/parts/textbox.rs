@@ -672,7 +672,7 @@ fn synthesize(
     let cy = height_emu.max(1);
     let mut out = String::from("<w:drawing>");
     match anchor {
-        Some(a) => emit_anchor_open(a, cx, cy, &mut out),
+        Some(a) => emit_anchor_open(a, cx, cy, (0, 0), &mut out),
         None => out.push_str(&format!(
             "<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
              <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\

@@ -135,6 +135,7 @@ fn a_box_is_charged_for_its_glyphs_lines_and_strings() {
     fielded.fields.push(layout::LayoutField {
         byte_range: 0..1,
         instruction: "PAGE".to_string(),
+        language: Default::default(),
         evaluated_text: Some("12".to_string()),
     });
     assert!(paragraph_box_bytes(&fielded) > base + size_of::<layout::LayoutField>() + 6);

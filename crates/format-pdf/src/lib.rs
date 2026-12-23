@@ -1850,6 +1850,7 @@ fn emit_float_group(
                         f.size.width,
                         f.size.height,
                     ],
+                    &f.framing,
                     res,
                 );
                 if let Some(sem) = res.sem {
@@ -1920,11 +1921,19 @@ fn emit_figure_drawing(
 /// mapped by one `cm`: scale to `w`×`h`, translate to the rect's PDF-space
 /// bottom-left (`page_h - (top + h)`). An image the exporter could not
 /// embed (missing / unsupported / corrupt media) paints nothing.
+///
+/// Issue #191 — `[x, top, w, h]` is the picture's UNROTATED frame. A turned
+/// or mirrored picture maps the unit square onto the turned frame instead
+/// ([`turned_unit_square`]); a cropped one clips to that square (the frame)
+/// and places the WHOLE image so that its crop window fills it — the XObject
+/// stays shared and complete. All of it sits between the same `q` / `Q`, so a
+/// tagged export's marked content is unchanged.
 fn emit_image(
     content: &mut Content,
     page_h: f32,
     rel_id: &str,
     [x, top, w, h]: [f32; 4],
+    framing: &engine::ImageFraming,
     res: &Res<'_>,
 ) {
     let Some(name) = res.images.get(rel_id) else {
@@ -1934,10 +1943,61 @@ fn emit_image(
     if !(w > 0.0 && h > 0.0 && x.is_finite() && top.is_finite() && w.is_finite() && h.is_finite()) {
         return;
     }
+    if framing.crop.picture_rect().is_none() {
+        /* The crop leaves nothing to show. */
+        return;
+    }
     content.save_state();
-    content.transform([w, 0.0, 0.0, h, x, page_h - (top + h)]);
-    content.x_object(Name(name.as_bytes()));
+    if framing.is_upright() {
+        content.transform([w, 0.0, 0.0, h, x, page_h - (top + h)]);
+    } else {
+        content.transform(turned_unit_square(framing, [x, top, w, h], page_h));
+    }
+    show_cropped(content, name, &framing.crop);
     content.restore_state();
+}
+
+/// Issue #191 — paint the image `name` in the frame that is the current unit
+/// square (y up): whole, or the window its crop leaves. The caller has saved
+/// the graphics state.
+fn show_cropped(content: &mut Content, name: &str, crop: &engine::ImageCrop) {
+    let Some([px, py, pw, ph]) = crop.picture_rect() else {
+        return;
+    };
+    if !crop.is_none() {
+        content.rect(0.0, 0.0, 1.0, 1.0);
+        content.clip_nonzero();
+        content.end_path();
+        /* The image's own unit square in the frame's, y up: `py` counts from
+        the frame's top. */
+        content.transform([
+            pw as f32,
+            0.0,
+            0.0,
+            ph as f32,
+            px as f32,
+            (1.0 - py - ph) as f32,
+        ]);
+    }
+    content.x_object(Name(name.as_bytes()));
+}
+
+/// Issue #191 — the matrix taking the image unit square (y up) onto the frame
+/// `[x, top, w, h]` (layout space) mirrored, then turned clockwise about its
+/// centre.
+fn turned_unit_square(
+    framing: &engine::ImageFraming,
+    [x, top, w, h]: [f32; 4],
+    page_h: f32,
+) -> [f32; 6] {
+    let [a, b, c, d] = framing.matrix_y_down();
+    let (w, h) = (f64::from(w), f64::from(h));
+    let cx = f64::from(x) + w / 2.0;
+    let cy = f64::from(page_h) - (f64::from(top) + h / 2.0);
+    /* The layout matrix is y-down; PDF's y axis points up, which negates
+    the two terms that mix the axes. */
+    let [a, b, c, d] = [a * w, -b * w, -c * h, d * h];
+    [a, b, c, d, cx - (a + c) / 2.0, cy - (b + d) / 2.0].map(|v| v as f32)
 }
 
 /// Issue #83 — one text box: shape fill, the clipped story (with its
@@ -2188,17 +2248,20 @@ fn emit_paragraph_text(
                 let at = run.source_range.start + glyph.cluster;
                 let h = glyph.inline_object_height;
                 match &glyph.inline_picture {
-                    Some(InlinePicture::Media(rel)) => {
+                    Some(picture @ (InlinePicture::Media(_) | InlinePicture::Framed(_))) => {
+                        let rel = picture.media_key().unwrap_or_default();
                         let mark = if h > 0.0 && glyph.x_advance > 0.0 {
                             figure_begin(content, res, rel, Some(id), at)
                         } else {
                             FigureMark::None
                         };
+                        let (at, size, framing) = glyph.picture_frame_at(line_x + pen, baseline);
                         emit_image(
                             content,
                             page_h,
                             rel,
-                            [line_x + pen, baseline - h, glyph.x_advance, h],
+                            [at.x, at.y, size.width, size.height],
+                            &framing,
                             res,
                         );
                         if let Some(sem) = res.sem {
@@ -4837,10 +4900,33 @@ mod tests {
                 .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
             std::fs::write(
                 dir.join("drawings.font-sizes.json"),
-                &sizes_of(&["liberation"]),
+                sizes_of(&["liberation"]),
             )
             .expect("write font-size sidecar");
             eprintln!("wrote {}", path.display());
+            /* Issue #191 — cropped, padded, turned and mirrored pictures:
+            the clip and the matrices inside `q` / `Q` (and, under ua1,
+            inside each picture's `Figure` sequence). */
+            let (stack, page, media, text) = image_export_tests::framed_pictures_fixture();
+            let mut pdf = Vec::new();
+            export_pdf_with_media(
+                std::slice::from_ref(&page),
+                &stack,
+                &[text],
+                &media,
+                profile,
+                &mut pdf,
+            )
+            .expect("export the framed pictures");
+            std::fs::write(dir.join("framed-pictures.pdf"), &pdf)
+                .expect("write framed-pictures.pdf");
+            let raw = stack.face("liberation").expect("face").data().len();
+            std::fs::write(
+                dir.join("framed-pictures.font-sizes.json"),
+                format!("{{ \"liberation\": {raw} }}\n"),
+            )
+            .expect("write font-size sidecar");
+            eprintln!("wrote {}", dir.join("framed-pictures.pdf").display());
         }
     }
 

@@ -274,7 +274,9 @@ pub struct PositionedGlyph {
     pub inline_note_anchor: Option<engine::NoteAnchor>,
     /// Phase 7 — physical height of the anchored inline object in layout
     /// pixels. Folded into the line's ascent so the line grows to host
-    /// the image without clipping.
+    /// the image without clipping. Issue #191 — of a ROTATED picture, its
+    /// bounding box (as `x_advance` is the box's width); the frame inside is
+    /// [`Self::picture_frame_at`].
     pub inline_object_height: f32,
     /// Issue #69 — when set, this glyph is the U+FFFC sentinel of a
     /// FLOATING object (`<wp:anchor>`). The glyph itself reserves no
@@ -289,6 +291,49 @@ pub struct PositionedGlyph {
     /// leader pattern (TOC dot leaders). Geometry-neutral — the
     /// advance is the tab's own, so fingerprints never see it.
     pub leader: Option<TabLeaderKind>,
+}
+
+/// Issue #191 — the frame of a cropped, turned or mirrored inline picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PictureFrame {
+    /// The UNROTATED frame in layout px (the model's extent).
+    pub size: Size,
+    pub framing: engine::ImageFraming,
+}
+
+impl PositionedGlyph {
+    /// Issue #191 — an inline picture as the painters, the hit-test and the
+    /// PDF place it: the top-left and size of its UNROTATED frame, given the
+    /// pen and the line's baseline, and its framing. The box the glyph
+    /// reserves stands on the baseline; the frame is centred in it (for an
+    /// upright picture the two are the same rect).
+    pub fn picture_frame_at(
+        &self,
+        pen_x: f32,
+        baseline: f32,
+    ) -> (Point, Size, engine::ImageFraming) {
+        let (w, h) = (self.x_advance, self.inline_object_height);
+        let top = baseline - h;
+        let Some(crate::InlinePicture::Framed(p)) = &self.inline_picture else {
+            return (
+                Point { x: pen_x, y: top },
+                Size {
+                    width: w,
+                    height: h,
+                },
+                engine::ImageFraming::default(),
+            );
+        };
+        let PictureFrame { size, framing } = p.frame;
+        (
+            Point {
+                x: pen_x + (w - size.width) / 2.0,
+                y: top + (h - size.height) / 2.0,
+            },
+            size,
+            framing,
+        )
+    }
 }
 
 /// Issue #81 — the fill a leadered tab paints across its advance.
@@ -390,9 +435,13 @@ impl PartialEq for TextBoxFrame {
 pub struct FloatGlyph {
     /// Archive relationship id of the image blob to paint.
     pub rel_id: String,
-    /// Object extent in layout px.
+    /// Object extent in layout px. Issue #191 — of a picture's UNROTATED
+    /// frame.
     pub width: f32,
     pub height: f32,
+    /// Issue #191 — a picture's crop, rotation and flips (the default for a
+    /// text box).
+    pub framing: engine::ImageFraming,
     pub spec: FloatSpec,
     /// Issue #82 — the wrap contract (kind, side, distances, polygon)
     /// the page assembler turns into line cutouts.
@@ -473,8 +522,13 @@ pub struct CellAnchorRef {
 /// frame-relative EMU offsets (`Command::MoveImage`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloatBox {
+    /// Issue #191 — the top-left and size of the UNROTATED frame; what a
+    /// turned picture covers on the page is [`Self::painted_rect`].
     pub origin: Point,
     pub size: Size,
+    /// Issue #191 — a picture's crop, rotation and flips (the default for a
+    /// text box).
+    pub framing: engine::ImageFraming,
     pub rel_id: String,
     /// Sentinel byte offset in the anchor paragraph's source text.
     pub at: u32,
@@ -501,6 +555,29 @@ impl FloatBox {
     pub fn paints(&self) -> bool {
         let has_area = self.size.width > 0.0 && self.size.height > 0.0;
         !self.hidden && (has_area || (self.drawing.is_some() && self.text_box.is_none()))
+    }
+
+    /// Issue #191 — the rect the object covers: the bounding box of a turned
+    /// picture's frame (it turns about the frame's centre), the frame itself
+    /// for everything upright. Text wraps around it and the footnote band is
+    /// kept clear of it.
+    pub fn painted_rect(&self) -> (Point, Size) {
+        if self.framing.rotation == 0 {
+            return (self.origin, self.size);
+        }
+        let (w, h) = (self.size.width, self.size.height);
+        let (bw, bh) = self.framing.bounds(f64::from(w), f64::from(h));
+        let (bw, bh) = (bw as f32, bh as f32);
+        (
+            Point {
+                x: self.origin.x + (w - bw) / 2.0,
+                y: self.origin.y + (h - bh) / 2.0,
+            },
+            Size {
+                width: bw,
+                height: bh,
+            },
+        )
     }
 
     /// Issue #83 — page-relative top-left and size of a text box's
@@ -637,6 +714,10 @@ pub struct LayoutField {
     /// trimmed source string so re-evaluation rules live in one place
     /// (`engine::Field::keyword` + `evaluate`).
     pub instruction: String,
+    /// Issue #782 — the language a DATE / TIME value is written in
+    /// (`engine::StyleCascade::field_language`, resolved where the overlay
+    /// is built: the paginator knows neither runs nor styles).
+    pub language: engine::DateLanguage,
     /// Per-page evaluated string the paginator stamps before flushing.
     /// `None` ⇒ renderer paints the original cached glyphs.
     pub evaluated_text: Option<String>,

@@ -216,6 +216,9 @@ fn glyph_heap_bytes(g: &layout::PositionedGlyph) -> usize {
     let mut bytes = opt_str_bytes(&g.inline_footnote_marker)
         + match &g.inline_picture {
             Some(layout::InlinePicture::Media(key)) => str_bytes(key),
+            Some(layout::InlinePicture::Framed(p)) => {
+                size_of::<layout::FramedPicture>() + ALLOC_OVERHEAD + str_bytes(&p.media_key)
+            }
             Some(layout::InlinePicture::Drawing(d)) => drawing_bytes(d),
             None => 0,
         };

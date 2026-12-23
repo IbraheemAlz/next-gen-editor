@@ -554,7 +554,7 @@ fn emit_drawing_image(
     }
     content.save_state();
     content.transform(placed.0);
-    content.x_object(Name(name.as_bytes()));
+    crate::show_cropped(content, name, &im.crop);
     content.restore_state();
 }
 
