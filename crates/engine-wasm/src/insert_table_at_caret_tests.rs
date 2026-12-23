@@ -316,7 +316,10 @@ fn a_table_from_a_right_to_left_paragraph_is_right_to_left() {
     caret_at(&mut e, pos(vec![b(0)], 0));
     type_text(&mut e, "\u{645}\u{631}\u{62D}\u{628}\u{627}");
     insert_table(&mut e, 1, 2);
-    assert!(table(&e, 1).props.bidi_visual, "typed Arabic: right-to-left");
+    assert!(
+        table(&e, 1).props.bidi_visual,
+        "typed Arabic: right-to-left"
+    );
 
     let mut e = tests::test_engine_with_doc(paras(&["abc"]));
     caret_at(&mut e, pos(vec![b(0)], 3));
