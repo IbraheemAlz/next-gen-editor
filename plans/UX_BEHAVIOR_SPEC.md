@@ -55,7 +55,8 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 
 **Home / End / PageUp / PageDown** `[TODO]`:
 - **Home** — caret to start of current line. **Shift+Home** — extend. **Ctrl+Home** — caret to document start.
-- **End** — caret to end of current line. **Shift+End** — extend. **Ctrl+End** — caret to document end.
+- **End** — caret to end of current line. **Shift+End** — extend. **Ctrl+End** — caret to document end: the end of the LAST paragraph in document order, inside a trailing table's last laid-out cell when the story ends in one (a vertically merged continuation cell is never a caret home); Select All and Shift+Down past the last line end there too (`story_edge_pos`, issues #637 / #638). `[DONE]` (issue #738, Word for the web and Google Docs, epic #733 rows A1 / A2): on a WRAPPED line (the paragraph's next line starts where it ends) a collapsed End stops BEFORE the separators the line ends in (`engine::words::trailing_separators_start`), so a letter typed there joins the line's last word on that line (`zeta |eta` → `zetaQ eta`); a wrapped line broken inside a word, and the paragraph's last line, end at the line's end. Shift+End still extends to the wrap point, through the trailing space (owner decision 2026-12-23, row B4: Google Docs and ours agree, only Word for the web differs). The line is the ONE `caret_line` resolution (epic #555).
+- **Ctrl+Up / Ctrl+Down** `[DONE]` (issue #739, epic #733 row A4) — `MoveDirection::ParagraphUp`: the caret to the start of its paragraph, or, already there, to the start of the previous paragraph; `ParagraphDown`: to the start of the next paragraph (the story's last paragraph: its end). Logical document order (`doc_paragraph_neighbor`: into and out of table cells, inside the active story), the same in an RTL paragraph. **Shift** extends paragraph-wise. Applied to the caret overlay at once, like the other vertical moves (`isVerticalMove`).
 - **PageUp / PageDown** — caret moves by one viewport-height in line geometry; `ideal_x` preserved. **Ctrl+PageUp / PageDown** — page-card-boundary jump (start of next/previous paginated page).
 
 ### I.3 — Mouse pointer
@@ -76,9 +77,11 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 
 The target word boundary algorithm is UAX #29's `WB1`–`WB14`.
 
-**Word motion** `[DONE]` (epic #555 row 20, cursor memo §5) — `step_word_left` / `step_word_right` and `DELETE_AT_CARET { by_word: true }` share `word_units` (`crates/engine/src/words.rs` since issue #598): UAX #29 word segments (`split_word_bounds`: `isn't`, `3.14`, one ideograph, a letter with its marks stay whole) classified as **text**, **punctuation** (a class of its own; adjacent punctuation is one unit), **separators** (horizontal white space — space, tab, no-break space; adjacent ones are one unit) and **objects** (an inline object's `U+FFFC`, and since #598 a line / page break — any UAX #29 newline — a word by itself). Ctrl+Right skips a run of one class, then the separators after it; Ctrl+Left skips separators, then a run of one class. So Ctrl+Right over `word, next` stops at `,` then at `next`. No script-specific rule: a tatweel or harakat stays inside its Arabic word, the Arabic comma is punctuation.
+**Word motion** `[DONE]` (epic #555 row 20, cursor memo §5) — `step_word_left` / `step_word_right` and `DELETE_AT_CARET { by_word: true }` share `word_units` (`crates/engine/src/words.rs` since issue #598): UAX #29 word segments (`split_word_bounds`: `isn't`, one ideograph, a letter with its marks stay whole; issue #743 — a FULL STOP inside a segment ends the word and is punctuation of its own, so `3.14` is `3` `.` `14` and `www.example.org` is `www` `.` `example` `.` `org`) classified as **text**, **punctuation** (a class of its own; adjacent punctuation is one unit), **separators** (horizontal white space — space, tab, no-break space; adjacent ones are one unit) and **objects** (an inline object's `U+FFFC`, and since #598 a line / page break — any UAX #29 newline — a word by itself). Ctrl+Right skips a run of one class, then the separators after it; Ctrl+Left skips separators, then a run of one class. So Ctrl+Right over `word, next` stops at `,` then at `next`. No script-specific rule: a tatweel or harakat stays inside its Arabic word, the Arabic comma is punctuation.
 
 **Word selection** `[DONE]` (epic #555 row 22, issue #598) — the SAME model: `engine::words` owns the classifier, and a WORD is one unit plus the separators after it (separators at the start of a paragraph are a word of their own; a line / page break, like an inline object, is a word by itself). Double-click (`Paragraph::word_bounds`), the drag after it, Ctrl+Right (the end of the word = the start of the next), Ctrl+Left (the start of the word before the caret) and Ctrl+Backspace / Delete all read it — so `word, next` holds the words `word`, `, `, `next`.
+
+**A full stop ends a word** `[DONE]` (issue #743, epic #733 row B5: Word for the web AND Google Docs) — a double-click on `12` of `123.45` selects `123`, on `b` of `a@b.com` selects `b`, on `example` of `www.example.org` selects `example` (UAX #29's MidNumLet join is undone for `.`, `․`, `﹒`, `．`); the apostrophe still joins (`don't`, `don’t` whole). Ctrl+arrows stop at the same edges. Kept as before (owner decision 2026-12-23, row B6 — Google Docs and ours agree, only Word for the web splits): `abcعربي` stays one word; the comma of `1,000` and the colon of `a:b` are unobserved and still join.
 
 ### II.1 — Ctrl/Cmd + ArrowLeft / ArrowRight
 
@@ -107,7 +110,7 @@ Current rule: word motion and word selection both follow the rule below (`engine
 Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 
 1. **Letter run** — any consecutive `Letter` or `Mark` chars (UAX #29 ALetter / Hebrew_Letter / Katakana / etc.).
-2. **Number run** — `Numeric` chars, with `MidNumLet` / `MidNum` (`.`, `,`) joining adjacent number runs (`3.14`, `1,000` are single words).
+2. **Number run** — `Numeric` chars, with `MidNum` (`,`) joining adjacent number runs (`1,000` is a single word). A full stop does NOT join (issue #743: `3.14` is `3` `.` `14`, as Word for the web and Google Docs select it).
 3. **Whitespace run** — `White_Space`-property chars.
 4. **Other run** — punctuation, symbols, control chars; adjacent ones form ONE run (cursor memo §5).
 
@@ -115,7 +118,7 @@ Target rule (UAX #29 with carve-outs for ergonomic Word/Google Docs behaviour):
 
 **Apostrophe inside words** — `"isn't"` is ONE word (WB6 / WB7). Don't break at the apostrophe.
 
-**URLs and emails** — out of scope for caret motion. They're a tokenizer concern; treat them as ordinary word runs (motion may split them at `.` and `/`).
+**URLs and emails** — out of scope for caret motion. They're a tokenizer concern; treat them as ordinary word runs: motion and double-click split them at `.` (issue #743) and `/`.
 
 ---
 
@@ -226,7 +229,7 @@ Already supported via the existing `extend: e.shiftKey` pass-through plus the sp
 
 ### IV.9 — Shift+End / Shift+Home
 
-`[TODO]` — Bound to Home/End wiring (I.2).
+`[DONE]` — Shift+End extends to the end of the caret's line: on a wrapped line THROUGH its trailing space to the wrap point, the caret drawn at the end of that line (`LineHint::Preceding`); Shift+Home from there extends to the line's start (issue #738; the collapsed End stops before the space, I.2). Ctrl+Shift+Up / Ctrl+Shift+Down extend paragraph-wise (issue #739).
 
 ### IV.10 — Deleting / replacing a cross-container range
 

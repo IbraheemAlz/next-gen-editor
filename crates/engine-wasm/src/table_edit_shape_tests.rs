@@ -357,8 +357,10 @@ fn a_grid_less_table_gets_a_grid_as_wide_as_the_body() {
     run(&mut e, insert_column(top(), 2, InsertSide::After));
     let t = the_table(&e);
     assert_eq!(t.grid.len(), 4);
-    assert_eq!(t.grid[..2], [2255, 2255]);
-    assert_eq!(t.grid[2] + t.grid[3], 2255);
+    /* Issue #754 — the body's real text column: A4 less 1 in margins is
+    9 026 twips, a third of it per column (it used to be the stale 6 765). */
+    assert_eq!(t.grid[..2], [3008, 3008]);
+    assert_eq!(t.grid[2] + t.grid[3], 3008);
 }
 
 /* ------------------------------------------------------------------ */

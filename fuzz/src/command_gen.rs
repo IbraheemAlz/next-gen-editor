@@ -605,6 +605,7 @@ impl Scenario {
                 day: 1,
                 hour: None,
                 minute: None,
+                second: None,
             }],
             Scenario::TextRangeCharBoundaryDeleteRange => vec![
                 // "ببب" — 3 Arabic BEH letters, 2 bytes each (char
@@ -1335,6 +1336,17 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
             } else {
                 None
             },
+            /* Issue #695 — the clock's seconds (after every older field,
+            so the #187 seed's byte prefix still lands on its month). */
+            second: if u.ratio(1, 2).unwrap_or(false) {
+                Some(if u.ratio(1, 4).unwrap_or(false) {
+                    *u.choose(&[60u32, 99, 255]).ok()?
+                } else {
+                    small(u, 59)
+                })
+            } else {
+                None
+            },
         },
         23 => Command::InsertTextBox {
             at: pos(u),
@@ -1475,6 +1487,8 @@ fn gen_selection_command(u: &mut Unstructured) -> Option<Command> {
                     MoveDirection::DocEnd,
                     MoveDirection::PageDown,
                     MoveDirection::PageUp,
+                    MoveDirection::ParagraphUp,
+                    MoveDirection::ParagraphDown,
                 ])
                 .ok()?,
             extend: u.ratio(1, 2).unwrap_or(false),
@@ -1933,6 +1947,7 @@ classify_variants! {
     SetFontPriority { .. } => false,
     SelectUnitsInPage { .. } => false,
     TabKey { .. } => false,
+    InsertTableAtCaret { .. } => false,
 }
 
 thread_local! {
@@ -2450,8 +2465,9 @@ mod tests {
         assert!(
             bad_date.iter().any(|c| matches!(
                 c,
-                Command::SetRenderDate { year, month, day, hour, minute }
-                    if engine::validate_render_date(*year, *month, *day, *hour, *minute).is_err()
+                Command::SetRenderDate { year, month, day, hour, minute, second }
+                    if engine::validate_render_date(*year, *month, *day, *hour, *minute, *second)
+                        .is_err()
             )),
             "repro_187_bad_render_date must still generate an invalid SetRenderDate"
         );
@@ -2678,6 +2694,7 @@ mod tests {
                 day: 1,
                 hour: None,
                 minute: None,
+                second: None,
             })
             .curated
         );
@@ -2731,7 +2748,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 110;
+        const EXPECTED_VARIANT_COUNT: usize = 111;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
