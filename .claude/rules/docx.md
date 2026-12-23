@@ -921,6 +921,41 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   records its text as `Insert`s and every mark it creates as inserted
   (a pasted table's rows as inserted rows); replacing a selection marks
   it deleted first. An IME commit goes through the tracked typing path.
+- **Tracked changes in every story (issue #368).** The document's stories
+  — the body, every header / footer part, every referenced note, the text
+  boxes anchored in any of them — are addressed by `engine::StoryRef`
+  (`crates/engine/src/stories.rs`: root + chain of text-box hops). A
+  story other than the body is edited and resolved as a tree of its own
+  (`DocumentTree::story_tree` → `with_story_blocks`), by the body's own
+  functions: the editor's story adapter runs the SAME recorders
+  (`tracked_insert_text` / `tracked_split_paragraph` /
+  `try_tracked_delete_range_rows` / `tracked_insert_multiline` /
+  `tracked_apply_style_targets`), `resolve_revisions` runs the same pass
+  per touched story (`RevisionPick::within`; a text box before the
+  paragraph hosting it, the body last), and `revision_entries` lists them
+  after the body's, `RevisionRef::story` in every address. A story nothing
+  was decided in is not written, so its part keeps its bytes. Never add a
+  per-story recorder or resolver, or walk `headers` / `footers` / notes by
+  hand: iterate `DocumentTree::stories()`. A story write strips the section
+  marker ONLY (`strip_section_markers`) — tracked marks, content-control
+  envelopes and source markup are the story's own. While a story is edited
+  Accept / Reject keep it open unless the decision removed it or moved the
+  text box (`Engine::settle_story_after_resolution`, `review_story.rs`).
+  `trackedChanges` protection admits text edits and run formatting there
+  (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
+  step 85. Open: paragraph-property changes in a story, the pane's Go-to.
+- **A cell rectangle (issue #618).** With review mode on any key over a
+  `TABLE_CELLS` selection records the contents of exactly its cells
+  (`DocumentTree::tracked_delete_cell_rect`, cells from
+  `cell_rect_targets`, called by `Engine::tracked_delete_rows` ahead of the
+  range path); no row is marked, so accepting it is the untracked clear. A
+  replacement goes in at the result's `start` (the rectangle's first
+  cell), never at the selection's. Harness: step 86.
+- **A picture (issue #804).** `InsertImage` with review mode on records
+  its `U+FFFC` through `tracked::record_insertion`, the ONE rule for bytes
+  inserted by a reviewer (typed text too); reject takes sentinel and
+  picture, the writer wraps the drawing's run in `<w:ins>`. Deleting one
+  marks the sentinel. Harness: step 87.
 - **Table-row revisions (issue #365).** `<w:trPr><w:ins/>` / `<w:del/>`
   (both, in source order) read into `RowProperties::revisions` (modeled
   `CT_TrPr` children — no longer bagged), so the verified `<w:trPr>`

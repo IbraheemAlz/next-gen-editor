@@ -56,6 +56,7 @@ mod theme;
 mod tracked_coverage;
 mod tracked_format;
 mod tracked_nesting;
+mod tracked_stories;
 mod tracked_structure;
 
 use anyhow::{Context, Result, bail};
@@ -429,6 +430,11 @@ fn run_default() -> Result<()> {
     regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
     #630's lists). */
     table_toggles::run_table_toggles_roundtrip()?;
+    /* Steps 85-87 — issues #368 / #618 / #804 — tracked changes in a header, a
+    footnote and a text box; over a cell rectangle; of a picture. */
+    tracked_stories::run_tracked_stories_roundtrip()?;
+    tracked_stories::run_tracked_rectangle_roundtrip()?;
+    tracked_stories::run_tracked_picture_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

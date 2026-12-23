@@ -239,9 +239,9 @@ A range whose ends sit in different containers of one story (body text into a ta
 5. **Inside one table** (a Tab-selected cell's content, an explicit range across its cells) the #561 rules hold: a cell the range reaches stays and loses the covered text, a cell covered whole keeps one empty paragraph, a row / table covered whole is removed; a table that IS the whole range is replaced by an empty paragraph (minted, issue #560).
 6. **Typing over / pasting over** such a range = the delete, then the insert where the range's start landed (`delete_range_at` returns it).
 7. **A `TABLE_CELLS` rectangle** clears exactly its cells (Word's Delete over a cell selection): `DocumentTree::clear_cell_rect`; the typed text goes into its first cell.
-8. **Review mode**: Backspace / Cut / a replace keep the #365 rule — every row a range entering a table touches is marked deleted (`try_tracked_delete_range`); Delete (`try_tracked_delete_range_rows` with `RowDelete::Clear`) marks the CONTENTS of those rows' cells deleted and leaves the rows unmarked, so accepting it clears the cells like the untracked Delete. (The start paragraph's mark is not recorded as deleted before a table yet: accepting leaves an empty paragraph where the untracked delete removes it — #755.)
+8. **Review mode**: Backspace / Cut / a replace keep the #365 rule — every row a range entering a table touches is marked deleted (`try_tracked_delete_range`); Delete (`try_tracked_delete_range_rows` with `RowDelete::Clear`) marks the CONTENTS of those rows' cells deleted and leaves the rows unmarked, so accepting it clears the cells like the untracked Delete. (The start paragraph's mark is not recorded as deleted before a table yet: accepting leaves an empty paragraph where the untracked delete removes it — #755.) A cell RECTANGLE (`TABLE_CELLS`) is its cells for every key, as with review mode off: the text of exactly those cells is marked, no row (issue #618, `tracked_delete_cell_rect`).
 
-`[DONE]` (issues #561, #615). Open: review-mode Delete over a rectangle (#618).
+`[DONE]` (issues #561, #615, #618).
 
 ### IV.11 — A collapsed Delete / Backspace at a table's edge
 

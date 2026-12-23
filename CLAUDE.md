@@ -590,7 +590,8 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   (`is_cell_content_span`). The clipboard's `text/plain` is
   `targets_plain_text` over the same targets as formatting (cells `\t`, rows `\n`).
   Review mode keeps #365 for Backspace; Delete marks the entered rows' cell text
-  (`try_tracked_delete_range_rows`). Spec: UX_BEHAVIOR_SPEC §IV.3 / §IV.10 / §IV.11.
+  (`try_tracked_delete_range_rows`). A rectangle marks its own cells' text
+  for every key (#618, `tracked_delete_cell_rect`). Spec: UX_BEHAVIOR_SPEC §IV.3 / §IV.10 / §IV.11.
 - **Table commands and the `TABLE_CELLS` rectangle address GRID columns (issues
   #484 / #175).** `InsertColumn`, `DeleteColumn`, `MergeCells`, `SplitCell`,
   `SetCellShading`, `SetCellBorders` and the selection rectangle take the
