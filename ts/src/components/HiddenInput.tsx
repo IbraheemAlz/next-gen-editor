@@ -380,7 +380,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                handled by the `onPaste` handler below via the
                native `paste` ClipboardEvent. */
             e.preventDefault();
-            void paste(props.client, true);
+            void paste(props.client, { forcePlain: true, caret: props.store.caretLogical });
         } else if (e.code === 'KeyB' && !e.shiftKey) {
             e.preventDefault();
             toggleFormat('Bold');
@@ -515,7 +515,10 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
     };
     const onPaste = (e: ClipboardEvent): void => {
         e.preventDefault();
-        void paste(props.client);
+        /* Issue #613 — the event's own `clipboardData` carries every
+           flavour (a screenshot's picture file, Word's raw HTML); it is
+           readable only now, inside the event. */
+        void paste(props.client, { data: e.clipboardData, caret: props.store.caretLogical });
     };
 
     return (

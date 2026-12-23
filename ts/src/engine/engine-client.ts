@@ -16,6 +16,7 @@ import type {
     DocFormat,
     DocumentDefaults,
     Event,
+    PictureNotPasted,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
@@ -443,6 +444,9 @@ export class EngineClient {
      *  worker's `CHECKPOINT` notices. */
     private checkpoint: CheckpointStatus = { failing: false, failures: 0 };
     private checkpointListeners = new Set<(s: CheckpointStatus) => void>();
+    /** Issue #616 — pictures a paste the shell handled itself (#613, an
+     *  image-only clipboard) could not bring in. */
+    private pasteNoteListeners = new Set<(notes: PictureNotPasted[]) => void>();
     private checkpointFailureListeners = new Set<(failures: number) => void>();
     private checkpointFailureTotal = 0;
     /** Issue #388 - whether the document in the engine equals what the
@@ -1086,6 +1090,23 @@ export class EngineClient {
      *  telemetry counter). */
     get checkpointFailures(): number {
         return this.checkpointFailureTotal;
+    }
+
+    /** Issue #616 — observe the pictures a shell-handled paste (#613)
+     *  left behind (`EngineClientLike.onPasteNotes`). */
+    onPasteNotes(fn: (notes: PictureNotPasted[]) => void): () => void {
+        this.pasteNoteListeners.add(fn);
+        return () => {
+            this.pasteNoteListeners.delete(fn);
+        };
+    }
+
+    /** Issue #616 — report pictures a shell-handled paste (#613) could not
+     *  bring in; `@nge/core` `lastPasteNotes()` shows them like the
+     *  engine's own rich-paste report. */
+    reportPasteNotes(notes: PictureNotPasted[]): void {
+        if (notes.length === 0) return;
+        for (const fn of this.pasteNoteListeners) fn(notes);
     }
 
     /** Issue #333 — observe checkpoint health changes. */

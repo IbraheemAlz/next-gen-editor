@@ -257,16 +257,24 @@ Output formats:
 
 ### V.2 — Paste
 
-Input formats, in priority order:
-1. `text/html` from a known-good source (Word, Google Docs, this app's own copy). Parsed by the HTML paste path (`PASTE_HTML`). `[PARTIAL]` — handles `<p>`, `<table>`, basic spans; ignores CSS classes.
-2. `text/plain` — raw UTF-8; inserted as a single text run at the caret. `[DONE]`
-3. **`text/rtf`**, `image/png`, drag-dropped files — out of scope at the spec tier; routed to specific commands (`INSERT_IMAGE`, `PASTE_PLAIN` fallback). `[PARTIAL]`
+The flavours are read from the `paste` event's own `clipboardData` (every flavour, the raw HTML included — the async clipboard API's sanitizer drops Word's `<style>` list definitions), else from `navigator.clipboard.read()`. Which one is inserted is ONE decision, `ts/src/input/paste-plan.ts` (`planPaste`):
 
-**Paste-as-plain shortcut** — Ctrl+Shift+V should force the `text/plain` path even when `text/html` is present. `[TODO]` — not yet wired.
+1. **A picture alone** — `image/png` / `image/jpeg` / `image/gif` / `image/webp` and nothing else that is content (no text in the plain or HTML flavour, no `<img src="data:…">` carrying its bytes): a screenshot, a browser's "Copy image" (which also writes `<img src="https://…">`), a lone picture from Word. Inserted at the caret through `INSERT_IMAGE` (natural size, shrunk to the text column — `FitWidth`), replacing a non-empty selection in one undo step (issue #613). A picture over the clipboard budget (16 MiB) or in another format is refused before it is read, and said (V.2a). `[DONE]`
+2. `text/html` from a known-good source (Word, Word for the web, Google Docs, this app's own copy). Parsed by the HTML paste path (`PASTE_HTML`). `[PARTIAL]` — handles `<p>`, `<table>`, lists (`<ul>` / `<ol>`, and Word's `mso-list` paragraphs with the `@list` level kinds of its style sheet, the `supportLists` marker text dropped — #749), headings, links, basic spans (CSS colours with alpha — `transparent` / alpha 0 paints nothing; font sizes in `pt` / `px` / … read as points; Word for the web's `*_MSFontService` / `*_EmbeddedFont` font aliases read as their base family — #781); ignores CSS classes.
+3. `text/plain` — raw UTF-8; inserted as a single text run at the caret. `[DONE]`
+4. **`text/rtf`**, drag-dropped files — out of scope at the spec tier. `[TODO]`
+
+### V.2a — Pictures a paste leaves behind
+
+`[INVARIANT]` (Honest UX, issue #616) — a paste never drops a picture in silence. The reply to `PASTE_HTML` counts the pictures that did not come across per reason (`SELECTION_CHANGED.pictures_not_pasted`): over the clipboard budget, an unsupported format (EMF / WMF / TIFF / BMP / SVG), only a web address, only a linked file (`file:`, `cid:`, `blob:`, a relative path), no picture data. A picture the shell refuses itself (V.2 item 1) is reported the same way (`EngineClient.reportPasteNotes`). `@nge/core` `lastPasteNotes()` holds the last such report and `@nge/ui` `RecoveryBanner` shows it (`data-kind="paste-notes"`, one line per reason) until dismissed or the next one.
+
+**Web pictures are not downloaded (decision, issue #614).** The editor is cross-origin isolated (`Cross-Origin-Embedder-Policy: require-corp`): a cross-origin picture whose server sends no CORS / CORP headers cannot be read at all, and a paste must not reach out to the network on the user's behalf (it would also reveal the user's address to whoever hosts the picture). COOP / COEP are never weakened for it. An `https:` picture is reported (`WEB_ADDRESS`); the user saves it and inserts it with Insert → Image. A browser's "Copy image" carries the picture's bytes as well and pastes as a picture (V.2 item 1).
+
+**Paste-as-plain shortcut** — Ctrl+Shift+V forces the `text/plain` path even when `text/html` (or a picture) is present. `[DONE]`
 
 ### V.3 — Clipboard data sanitization
 
-`[INVARIANT]` — Pasted HTML is parsed by the engine's HTML paste parser, NOT inserted into the live DOM. Never `innerHTML` paste data; the parser must whitelist tags, ignore inline JavaScript, and reject `<style>` blocks.
+`[INVARIANT]` — Pasted HTML is parsed by the engine's HTML paste parser, NOT inserted into the live DOM. Never `innerHTML` paste data; the parser must whitelist tags, ignore inline JavaScript, and reject `<style>` blocks. (A `<style>` sheet is never applied: the parser only LOOKS UP Word's `@list lN:levelK { mso-level-number-format }` rules in it to tell a bulleted list level from a numbered one, #749.)
 
 ### V.4 — Cross-document copy/paste (round-trip)
 

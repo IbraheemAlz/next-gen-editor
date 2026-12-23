@@ -16430,6 +16430,8 @@ impl Engine {
             protection: self.protection_mode().map(bridge_protection_mode),
             /* Issue #387 — `apply` stamps the command's classification. */
             reveal_caret: false,
+            /* Issue #616 — set by the paste that left pictures behind. */
+            pictures_not_pasted: Vec::new(),
         }
     }
 
@@ -20059,14 +20061,18 @@ impl Engine {
         of THIS document (its own list when it is still defined here,
         else a new one), and every paragraph is formatted through this
         document's style cascade. */
-        let (blocks_in, adopted) = {
+        let (blocks_in, mut adopted) = {
             let mut target = engine::html::HtmlTarget::new(self.undo.current());
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
+        /* Issue #616 — the pictures the fragment carried that did not
+        come across ride the reply (the text arrives either way), so the
+        shell can say so instead of dropping them in silence. */
+        let skipped = pictures_not_pasted(std::mem::take(&mut adopted.skipped));
         if blocks_in.is_empty() {
             /* No parseable content — leave the document untouched. */
-            return self.selection_changed();
+            return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
         let at = self
             .selection
@@ -20103,7 +20109,8 @@ impl Engine {
         } else {
             base.insert_rich_blocks(to_engine_pos(start), &blocks_in)
         };
-        self.commit_edit(new_doc, to_bridge_pos(caret))
+        let reply = self.commit_edit(new_doc, to_bridge_pos(caret));
+        with_pictures_not_pasted(reply, skipped)
     }
 
     /// `Command::SetParagraphAlign` (Backlog #9) — set the alignment of every
@@ -21395,8 +21402,26 @@ impl Engine {
         at/after the insertion point in that paragraph would end up
         INSIDE the sentinel scalar. (InsertImage is story-gated, so the
         selection always addresses the body here.) */
+        /* Issue #613 — an insert aimed at the live selection (the shell
+        sends the caret: a pasted picture, the toolbar's Insert → Image)
+        REPLACES a non-empty selection, as a paste does (`paste_base`: the
+        range removed, or recorded as a tracked deletion in review mode),
+        and the picture lands where the range's start landed. */
+        let replaced = self
+            .selection
+            .as_ref()
+            .filter(|s| s.anchor != s.caret && (at == s.caret || at == s.anchor))
+            .map(|s| ordered(s.anchor.clone(), s.caret.clone()));
+        let replacing = replaced.is_some();
+        let (base, at) = match replaced {
+            Some((start, end)) => match self.paste_base("InsertImage", &start, end) {
+                Ok(d) => d,
+                Err(e) => return *e,
+            },
+            None => (self.undo.current().clone(), at),
+        };
         let (ins_epath, ins_off) = {
-            let doc = self.undo.current();
+            let doc = &base;
             let epath = bridge_to_engine_path(at.path.clone());
             let path = if doc.paragraph_at_path(&epath).is_some() {
                 epath
@@ -21416,7 +21441,7 @@ impl Engine {
         let (w_emu, h_emu) = match fit {
             ImageFit::Original => (natural_w, natural_h),
             ImageFit::FitWidth | ImageFit::FitPage => {
-                let room = self.undo.current().text_area_at(&ins_epath);
+                let room = base.text_area_at(&ins_epath);
                 let max_height = matches!(fit, ImageFit::FitPage)
                     .then_some(room.page_height_emu)
                     .flatten();
@@ -21433,15 +21458,22 @@ impl Engine {
             content_type: image.mime,
             data: image.bytes,
         };
-        let new_doc = self.undo.current().insert_inline_image_at(
-            to_engine_pos(at),
-            engine_blob,
-            w_emu,
-            h_emu,
-        );
+        let new_doc = base.insert_inline_image_at(to_engine_pos(at), engine_blob, w_emu, h_emu);
         self.undo.push(new_doc);
-        if let Some(sel) = self.selection.as_mut() {
-            const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
+        const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
+        if replacing {
+            /* The replaced range is gone: the caret follows the picture. */
+            let caret = BridgeLogicalPos {
+                path: ins_path,
+                offset: ins_off + SENTINEL_LEN,
+            };
+            self.selection = Some(SelectionState {
+                anchor: caret.clone(),
+                caret,
+                ideal_x: None,
+                kind: SelectionKind::Linear,
+            });
+        } else if let Some(sel) = self.selection.as_mut() {
             for p in [&mut sel.anchor, &mut sel.caret] {
                 if p.path == ins_path && p.offset >= ins_off {
                     p.offset += SENTINEL_LEN;
@@ -33633,6 +33665,40 @@ mod bounds_repair_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod insert_position_tests;
 
+/// Issue #616 — the bridge form of a paste's left-behind pictures
+/// ([`engine::html::HtmlAdoption::skipped`], one entry per reason).
+fn pictures_not_pasted(
+    skipped: Vec<(engine::html::PictureSkip, u32)>,
+) -> Vec<bridge::PictureNotPasted> {
+    use engine::html::PictureSkip;
+    skipped
+        .into_iter()
+        .map(|(why, count)| bridge::PictureNotPasted {
+            reason: match why {
+                PictureSkip::TooLarge => bridge::PictureSkipReason::TooLarge,
+                PictureSkip::UnsupportedFormat => bridge::PictureSkipReason::UnsupportedFormat,
+                PictureSkip::WebAddress => bridge::PictureSkipReason::WebAddress,
+                PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
+                PictureSkip::NoData => bridge::PictureSkipReason::NoData,
+            },
+            count,
+        })
+        .collect()
+}
+
+/// Issue #616 — `reply` (a paste's `SelectionChanged`) carrying the
+/// pictures the paste left behind; any other reply (a refusal) unchanged.
+fn with_pictures_not_pasted(mut reply: Event, skipped: Vec<bridge::PictureNotPasted>) -> Event {
+    if let Event::SelectionChanged {
+        pictures_not_pasted,
+        ..
+    } = &mut reply
+    {
+        *pictures_not_pasted = skipped;
+    }
+    reply
+}
+
 /// Issue #592 - `PasteHtml` / a `.html` open with an `&` in front of
 /// multi-byte text (`decode_entities` sliced its 12-byte window by byte
 /// index) is a document, not a trap (`fuzz-native`).
@@ -33648,6 +33714,10 @@ mod clipboard_fidelity_tests;
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
+/// why; a pasted picture replaces the selection (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_notice_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
