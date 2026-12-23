@@ -10,6 +10,7 @@ paths:
 ## Archive handling
 - The reader (`crates/format-docx/src/reader.rs`) stashes **every** non-`word/document.xml` archive entry verbatim in `DocxArchive.other_entries`. The writer (`crates/format-docx/src/writer.rs`) emits those entries byte-identical.
 - Don't re-serialize `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`, or any media/headers/footers. Pass-through only.
+- **A new row in either goes through ONE helper, `opc::rows` (issue #636).** `add_relationships(part, xml, &[NewRel])` / `add_content_types(xml, &[NewType])` insert before the root's REAL end tag (tokenized: a self-closing root is opened up, a prefixed one — `<rel:Relationships>`, `<ct:Types>` — gives the new rows its prefix, `</Relationships >` / a comment naming the end tag are no trap); every source byte stays. No readable root = `DocxError::MalformedXml` naming the part, the save refused — never the part unchanged (the body then named an id nothing declared, a new part nothing reached). A row is "already there" by its PARSED value: a relationship the content names (`NewRel::named` — picture, link, header / footer) by its id, an implicit one (comments, notes, settings, styles, numbering) by type + target. Fresh ids come from one `RelIds` counter (never overflows, never repeats). Both parsers read by LOCAL name. A part the save CREATES needs both rows — `write_docx_raw`'s `implicit_parts` is the list; `styles.xml` / `numbering.xml` minted for a package without one used to get neither (only our reader's fixed-name fallback found them). A new picture never takes a media name some row already points at (its part missing). Harness: `tools/roundtrip` step 72; `docx_roundtrip`'s `check_inserted_picture` + seeds `repro_636_*`; e2e `package-rows.spec.ts`.
 - Use `zip = "2"` with `default-features = false, features = ["deflate"]`. Compression method: `Deflated`.
 
 ## XML serialization
@@ -134,7 +135,7 @@ paths:
   `fuzz/corpus/docx_roundtrip/repro_{491,492,511,530,536}`.
   **Cell blocks obey the same rule (issue #564).** The table walker
   (`parts::table`) asks the SAME function for each of its own blocks
-  (`refuse_misplaced_block` -> `parts::document::misplaced_block`, place
+  (`refuse_misplaced` -> `parts::document::misplaced_block`, place
   `BlockPlace`): a `<w:p>` / nested `<w:tbl>` is a cell block only inside a
   `<w:tc>`, outside an open cell paragraph and outside `<w:tcPr>`; a `<w:p>`
   inside a cell paragraph (it used to overwrite the paragraph's start offset:
@@ -153,12 +154,21 @@ paths:
   a `<w:p>` in a paragraph-level `mc:AlternateContent` branch — now returns
   `Result`; its refusal names the cell paragraph's offset, the re-rooted
   parse's own offsets are not part-relative). Keep new per-level work out of
-  line (`push_cell_paragraph`, `refuse_misplaced_block`): the walk's frame
+  line (`push_cell_paragraph`, `refuse_misplaced`): the walk's frame
   recurses once per nesting level and `sixty_nested_tables_still_read` runs
   on a 2 MiB debug stack. Tests: `reader_block_placement_tests` (#564
   section), seeds `fuzz/corpus/docx_roundtrip/repro_564_*.docx`
   (`fuzz::cell_placement_docx_seeds`, written by `examples/regen-seeds`),
   e2e `open-damaged.spec.ts`.
+  **So do a table's rows and cells (issue #620).** `refuse_misplaced` also
+  holds a `<w:tr>` to the table (not in a row, a cell, a paragraph, a
+  property element) and a `<w:tc>` to a row: the walk opened one on every
+  start tag, so a nested one REPLACED the one being read — its text left the
+  model silently, and the first edit of the table left it out of the file.
+  Wrappers around rows / cells (`<w:sdt>`, `<w:customXml>`, an
+  `mc:AlternateContent` branch) are transparent; a self-closing `<w:tr/>` /
+  `<w:tc/>` carries nothing and is not refused. Harness: `tools/roundtrip`
+  step 73; seeds `repro_620_*`.
 - **A run's content needs an open paragraph (issue #719).** The
   paragraph-content half of the placement rule: a `<w:r>` that CARRIES
   content (text, a break / tab, a symbol, a picture or note-reference
@@ -310,7 +320,7 @@ paths:
   levels + `Paragraph::resolved_list_indent`). Not bounded, by design:
   `grid_span` (every consumer reads `.max(1)`), the equal-width column count
   (every door takes 1..=255 — #729; #460 holds only the explicit `<w:col>`
-  list to `MAX_COLUMNS`, repaired + scanned with its widths / spaces), `pgNumType w:start` (#732), a drop cap (derived from
+  list to `MAX_COLUMNS`, repaired + scanned with its widths / spaces), `pgNumType w:start` (#732: any `u32`; `PageNumType::number`, the ONE page-number rule, saturates and letters past `MAX_LETTER_COUNTER` are decimal), a drop cap (derived from
   the grab bag, clamped there). `snapshot_decode` asserts the picture scan
   after a restore and `Engine::check_history_for_fuzzing` (every undo-window
   entry holds every scan) right after it.
@@ -397,10 +407,26 @@ paths:
   writes), `SourcePPr::list_item` records the direct one, and a changed
   `<w:numPr>` splices child by child (`ppr_splice`): `<w:ilvl>` /
   `<w:numId>` re-written, `<w:numberingChange>` / the tracked `<w:ins>`
+  kept. Issue #744 — `SetListNumbering { Restart }` mints a num over the
+  item's abstract with a `<w:startOverride>` on EVERY level (Word restarts a
+  num's level only through one; #803 tracks the shared-abstract counter
+  model), `Continue` rebinds to an existing numId; issue #768 — moving a
+  whole list (`ShiftListIndent`) first gives it an abstract of its own when
+  another num shares it. A restart and a list move make `numbering.xml`
+  dirty (regenerated, #765); a continue only rebinds paragraphs.
   kept. A style's binding is its `<w:numPr>` on every style writer
   (`styles_patch` splice, an appended style, `build_styles_xml`,
   docDefaults). Harness: `tools/roundtrip` step 70
   (`list_style_numbering.docx`).
+  **Its two halves cascade apart (issue #651).** What a level SPELLS is an
+  `engine::NumPr { num_id, ilvl }`, both optional (`ParaProperties::
+  list_item`, `SourcePPr::list_item`), folded half by half
+  (`NumPr::merged`); the paragraph is in the resolved `ListItem`. A
+  `<w:numPr>` holding only `<w:ilvl>` — a paragraph's or a style's — moves
+  within the list the chain names (it bound nothing on a paragraph, and read
+  as `numId` 0, "no list", on a style), and every writer spells only the
+  halves the level has; a level change of such a paragraph keeps it a level
+  alone (`bind_list`). Harness: step 75 (`test_fixtures::list_level_docx`).
 - **The default paragraph style (issue #556).** `<w:style w:type=
   "paragraph" w:default="1">` (`Normal`, `a`, `Standard`, … — the LAST
   claimant in the part, §17.7.4.17; a self-closing `<w:style/>` is a
@@ -910,8 +936,35 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `resolve_revisions` accepts (drop record + element) or rejects (restore
   style / direct properties / list binding, keep the mark `<w:rPr>`,
   re-cascade). Table-level `*PrChange` / `tblGridChange` stay verbatim
-  and unresolved (#660); editor-made paragraph changes record nothing
-  yet (#662). Harness: `tools/roundtrip` step 69.
+  and unresolved (#660). Harness: `tools/roundtrip` step 69.
+- **Paragraph commands made in review mode (issue #662).** Every
+  paragraph-level command (alignment, indents, line spacing, direction,
+  style, borders, shading, tab stops, list on / off / level) goes through
+  ONE recorder, `DocumentTree::paragraph_command` (engine-wasm
+  `fold_changed_pieces`, so every body command and every `TABLE_CELLS`
+  piece): each paragraph whose `PropsState` (style + direct properties +
+  own list binding; the mark `<w:rPr>` and the change itself left out) the
+  command changed records `ParaPropsChange` (author, review date, no
+  `w:id`) unless it already has one — one record, the original — and a
+  record the change returned the paragraph to is dropped (tracked or not).
+  The other doors call the same recorder: Enter in an empty list item (now
+  allowed with review mode on, body only), the #731 typed-RTL stamp
+  (`with_typed_direction`), and the next-style switch of a tracked Enter
+  (issue #677 — the right half keeps the original mark, so its Heading 1 →
+  Normal is recorded and Reject All restores the heading). `ApplyStyle`'s
+  #747 run reset is the RUN half (`Paragraph::settle_run_changes`): the
+  `ApplyFormatting` recorders (`record_format_change` /
+  `record_mark_format_change` against the formatting the runs had, then the
+  `Look`-based drops under the new style), so only the runs the reset
+  really changed carry a `<w:rPrChange>` and Reject restores the size it
+  removed. Stories record nothing (the resolver walks the body only). The writer
+  (`writer_format_change.rs` `with_props_change`) hands an engine-made
+  record to the pPr as one more bag fragment — `<w:pPrChange w:id={FRESH}
+  w:author w:date><w:pPr>…recorded…</w:pPr></w:pPrChange>` (`<w:pPr/>` when
+  empty), through `ppr_children` — so a spliced source `<w:pPr>` gains it
+  as a pure insertion; reject re-derives `props` before the list binding so
+  a style's list is never baked in as a direct `<w:numPr>`. Harness:
+  `tools/roundtrip` step 69e; e2e `tracked-paragraph-commands.spec.ts`.
 - **Recording structural tracked changes (issues #301 / #298).** Enter
   with review mode on (`DocumentTree::tracked_split_paragraph`, engine
   `crates/engine/src/tracked.rs`) records the NEW mark — the one ending
@@ -935,7 +988,13 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `<w:trPr><w:del/>` — plus the cells' contents as text; a nested
   table's rows marked too; the reviewer's own inserted row removed
   outright), a range across cells of ONE row deletes each cell's
-  sub-range. Only an end that addresses no paragraph is refused
+  sub-range. Issue #755 — a range from the very START of a paragraph into
+  a table also deletes the mark in front of the table (the untracked #615
+  rule, same exceptions: a section-break mark, or a table going whole with
+  no paragraph after it), and an ACCEPTED deleted mark of a paragraph left
+  empty in front of a table removes the paragraph
+  (`remove_emptied_before_table`) — accept == the untracked delete. Only an
+  end that addresses no paragraph is refused
   (`TrackedEditError::NoParagraph`, answered as `Event::Error` — never a
   silent no-op). Tracked Backspace leaves the caret at the START of what
   it marked (Word: it steps over struck text). Issue #366 — a paste with
@@ -970,6 +1029,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   writer emits them through the existing `<w:trPr>` / mark-revision
   paths; untouched source rows re-emit byte for byte. Harness:
   `tools/roundtrip` step 63.
+  Tab in a table's last cell appends its row through the same insertion
+  (`row_inserted`, issue #601): recorded in review mode, and - though it
+  travels as `MoveCaret { NextCell }`, a selection move - held to
+  `InsertRow`'s protection class (`Engine::protection_class`, issue #745).
 - **Nested tables (issue #440).** Every revision walker reaches every
   nesting depth down to `engine::MAX_TABLE_NESTING` (64, the
   reader's `MAX_TABLE_NESTING_DEPTH`; the #378 bound): the resolver's
@@ -1141,6 +1204,14 @@ Harness: `tools/roundtrip` step 58 (`styles_patch.docx`);
 `tools/corpus-native`'s `style_check` (bold toggled on `Heading1` or the
 first paragraph style: only that element of `styles.xml` may change).
 
+Issue #658 — a style's user-interface children (`<w:uiPriority>`,
+`<w:qFormat>`, `<w:semiHidden>`, `<w:unhideWhenUsed>`, `<w:hidden>`) are
+read for every style type into `StyleDef::gallery` and mirrored onto
+`engine::ParagraphStyle::gallery` (what `DocumentTree::style_gallery`, the
+style menu's list, orders and filters by). No command edits them: the
+patch keeps a source style's bytes, and `emit_paragraph_style` writes the
+model's flags (CT_Style order) for a style it builds from the table.
+
 ## Table source markup (issue #248)
 
 A *regenerated* (dirty) table stays byte-close to its source through
@@ -1186,6 +1257,21 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   top-level child of the source `<w:trPr>`, replayed at its rank) — the
   override of a table style's value is the document's statement, but a row
   that never said anything gets nothing. Turning a flag ON writes it bare.
+- **`<w:bidiVisual>` has three states (issue #786).** ON is
+  `TableProperties::bidi_visual`, an explicit OFF `bidi_visual_off` (written
+  back in the source's spelling, `explicit_off_twin`; `w:val="0"` when the
+  editor made it), absent = the table style's (`TableStyle::bidi_visual`,
+  folded over `basedOn`). Ask `TableProperties::is_bidi_visual(styles)` /
+  `DocumentTree::table_is_bidi_visual` whether a table IS right to left —
+  layout, the cache check, cell navigation, the read-back and both HTML
+  writers do — never `props.bidi_visual` alone. Turning it off a table whose
+  style turns it on records the OFF. Harness: step 74.
+- **An unchanged property child keeps its source spelling (issue #441).**
+  `adopt_source_children` takes the source twin whenever the container's
+  reader reads the SAME value from both (and reads something): a bare
+  `<w:trHeight w:val>` never gains `w:hRule="atLeast"`, `w:val="1"` stays, a
+  cell's `pct25` pattern survives an alignment edit. The attribute-superset
+  test is only for children the reader takes nothing from.
 - **Document text in a regenerated table attribute is escaped (issue #736).**
   The `<w:tblStyle>` id and an artwork border name (`BorderStyle::Other`,
   every `emit_border_edge` caller: `<w:tblBorders>`, `<w:tcBorders>`,

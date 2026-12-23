@@ -39,6 +39,7 @@ mod list_style;
 mod malformed;
 mod note_containers;
 mod package_families;
+mod package_rows;
 mod paragraph_format;
 mod ppr_splice;
 mod protection;
@@ -430,6 +431,22 @@ fn run_default() -> Result<()> {
     regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
     #630's lists). */
     table_toggles::run_table_toggles_roundtrip()?;
+    /* Step 72 — issue #636: the rows a save adds to the rels and the
+    content types reach a self-closing / prefixed root. */
+    package_rows::run_package_rows_roundtrip()?;
+    /* Step 73 — issue #620: a cell in a cell / a row in a row is refused,
+    never read as the inner one alone. */
+    malformed::run_table_structure_roundtrip()?;
+    /* Step 74 — issues #786 / #441: a regenerated tblPr keeps an explicit
+    bidiVisual OFF (and a table style's ON is inherited unless overridden);
+    a regenerated trPr keeps a bare trHeight. */
+    table_toggles::run_table_overrides_roundtrip()?;
+    /* Step 75 — issue #651: a numPr that spells only a level moves within
+    the style's list and is written back as only a level. */
+    list_style::run_list_level_roundtrip()?;
+    /* Step 76 — issue #732: a page-number restart at the top of its range
+    survives every save. */
+    reader_hardening::run_page_number_range_roundtrip()?;
     /* Step 80 — issue #782: DATE / TIME results saved in the language of
     their run (72 .. 79 belong to other branches). */
     field_updates::run_field_language_roundtrip()?;
@@ -5527,6 +5544,20 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::list_style_numbering_docx(),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::LIST_STYLE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issues #758 / #628 — lists (nested, interrupted, restarted,
+        right-to-left, in a cell / header / footnote / text box) and
+        headings (localized, numbered): the e2e
+        `a11y-lists-headings.spec.ts` opens it. Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "lists_and_headings.docx",
+            bytes: format_docx::test_fixtures::lists_and_headings_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::LISTS_HEADINGS_TEXTS
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),

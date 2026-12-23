@@ -1,0 +1,838 @@
+//! Issues #708 / #712 — crash recovery replays the event log WITHOUT
+//! layout (no layout config, no font), so a session's journal must not
+//! depend on it.
+//!
+//! Every test drives a LIVE engine the way the worker does (each logged
+//! command is journalled through [`Engine::journal_entry_for`], the ONE
+//! decision `bridge::CommandMeta::journal` classifies), then replays that
+//! journal through `Command::Recover` with NO base snapshot — the replay
+//! starts from the cold engine and rebuilds everything from the tail —
+//! and compares the recovered engine with the live one. A raw journal (the
+//! commands as sent, what the worker logged before #708) is the negative
+//! control: its pointer commands answer `NotReady` on replay, the caret
+//! stays put, and the recovery now SAYS so (`layout_dependent_commands`).
+
+use super::*;
+use bridge::HeaderFooterArea;
+
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = Box::pin(fut);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("Engine::apply suspended in a native test"),
+    }
+}
+
+fn apply(e: &mut Engine, cmd: Command) -> Event {
+    block_on(e.apply(cmd))
+}
+
+/// A live engine plus its event log, journalled like the worker does.
+struct Session {
+    e: Engine,
+    /// What the worker logs since #708.
+    journal: Vec<Command>,
+    /// The commands as sent (what it logged before).
+    raw: Vec<Command>,
+}
+
+impl Session {
+    fn new(e: Engine) -> Self {
+        Session {
+            e,
+            journal: Vec::new(),
+            raw: Vec::new(),
+        }
+    }
+
+    /// Apply `cmd` live, then journal it (the reply goes out first in the
+    /// worker; nothing else reaches the engine in between).
+    fn run(&mut self, cmd: Command) -> Event {
+        let evt = apply(&mut self.e, cmd.clone());
+        if cmd.meta().logged {
+            let ok = !matches!(evt, Event::Error { .. });
+            self.journal.push(self.e.journal_entry_for(&cmd, ok));
+            self.raw.push(cmd);
+        }
+        evt
+    }
+
+    fn text(&self) -> String {
+        self.e.undo.current().to_plain_text()
+    }
+}
+
+/// The replay counters of an `Event::Recovered`:
+/// `(applied, refused, layout_dependent, skipped)`.
+fn counts(evt: &Event) -> (u32, u32, u32, u32) {
+    match evt {
+        Event::Recovered {
+            applied_commands,
+            refused_commands,
+            layout_dependent_commands,
+            skipped_commands,
+            ..
+        } => (
+            *applied_commands,
+            *refused_commands,
+            *layout_dependent_commands,
+            *skipped_commands,
+        ),
+        other => panic!("expected Recovered, got {other:?}"),
+    }
+}
+
+/// What a recovery must reproduce, part by part (the parts the fuzz
+/// invariant `state_fingerprint_for_fuzzing` hashes, available without the
+/// `fuzz-native` feature — this module also compiles for wasm32).
+type StateParts = [Vec<u8>; 5];
+
+const STATE_PARTS: [&str; 5] = [
+    "document",
+    "selection",
+    "active story",
+    "document name",
+    "undo depth",
+];
+
+fn state_parts(e: &Engine) -> StateParts {
+    fn enc<T: ::serde::Serialize>(v: &T) -> Vec<u8> {
+        engine::snapshot::encode(v).expect("plain data encodes")
+    }
+    [
+        enc(e.undo.current()),
+        enc(&e.selection),
+        enc(&e.active_story),
+        enc(&e.document_name),
+        e.undo.depth().to_le_bytes().to_vec(),
+    ]
+}
+
+/// Recover a cold engine from `tail` alone (no base snapshot).
+fn recover(tail: &[Command]) -> (Engine, Event) {
+    let mut b = tests::test_engine_with_doc(DocumentTree::from_text("stale engine"));
+    let evt = apply(
+        &mut b,
+        Command::Recover {
+            snapshot: Vec::new(),
+            log_tail: tail.to_vec(),
+            renderer_downgrade: None,
+            package: None,
+        },
+    );
+    (b, evt)
+}
+
+fn open_text(text: &str) -> Command {
+    Command::OpenDocument {
+        bytes: text.as_bytes().to_vec(),
+        format: DocFormat::PlainText,
+        name: Some("replay.txt".to_string()),
+        defaults: None,
+        limits: None,
+        password: None,
+    }
+}
+
+fn type_text(text: &str) -> Command {
+    Command::InsertText {
+        at: None,
+        text: text.to_string(),
+    }
+}
+
+/// The document-absolute device-px point of the caret slot at `offset` of
+/// the paragraph at `path` (page 0 of a one-page document: page-local and
+/// document coordinates coincide), on the middle of its line.
+fn point_at(e: &Engine, path: &BridgeBlockPath, offset: u32) -> BridgePoint {
+    let geom = e.document_geometry().expect("live layout");
+    let line = geom
+        .iter()
+        .find(|l| &l.path == path && l.start_byte <= offset && offset <= l.end_byte)
+        .unwrap_or_else(|| panic!("no line holds {path:?} @ {offset}"));
+    let slot = line
+        .slots
+        .iter()
+        .find(|s| s.byte == offset)
+        .unwrap_or_else(|| panic!("no caret slot at {offset}"));
+    BridgePoint {
+        x: slot.x,
+        y: line.y_top + line.height / 2.0,
+    }
+}
+
+fn top(idx: u32) -> BridgeBlockPath {
+    BridgeBlockPath::top(idx)
+}
+
+/// The first byte of every non-empty line's ink at `path` (its leftmost
+/// slot), to address a click into a table cell.
+fn cell_point(e: &Engine, path: &BridgeBlockPath) -> BridgePoint {
+    let geom = e.document_geometry().expect("live layout");
+    let line = geom
+        .iter()
+        .find(|l| &l.path == path)
+        .unwrap_or_else(|| panic!("no line for {path:?}"));
+    BridgePoint {
+        x: line.hit_left + line.hit_width / 2.0,
+        y: line.y_top + line.height / 2.0,
+    }
+}
+
+/// Issue #708, the issue's sequence: a click before `BBBB`, then typing.
+/// The live text is `AAAA XBBBB`; the journal replays it exactly with no
+/// layout and no snapshot, and reports a clean recovery. The raw journal
+/// (the click as a pixel point) replays the `X` at the stale caret
+/// (`XAAAA BBBB`) and is reported as layout-dependent — never silently.
+fn click_then_type(e: Engine) {
+    let mut s = Session::new(e);
+    assert!(matches!(
+        s.run(open_text("AAAA BBBB")),
+        Event::DocumentLoaded { .. }
+    ));
+    let at = point_at(&s.e, &top(0), 5);
+    assert!(matches!(
+        s.run(Command::PlaceCaretAtPoint { page: 0, at }),
+        Event::SelectionChanged { .. }
+    ));
+    s.run(type_text("X"));
+    assert_eq!(s.text(), "AAAA XBBBB", "the live session");
+    assert!(
+        matches!(s.journal[1], Command::RestoreSelection { .. }),
+        "the click is journalled resolved: {:?}",
+        s.journal[1]
+    );
+
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(
+        b.undo.current().to_plain_text(),
+        "AAAA XBBBB",
+        "the typed text lands at the clicked position"
+    );
+    assert_eq!(counts(&evt), (3, 0, 0, 0), "a clean recovery: {evt:?}");
+    assert!(
+        b.selection == s.e.selection,
+        "the caret is where it was live"
+    );
+
+    /* Negative control: the pre-#708 journal. */
+    let (b, evt) = recover(&s.raw);
+    assert_eq!(b.undo.current().to_plain_text(), "XAAAA BBBB");
+    assert_eq!(
+        counts(&evt),
+        (2, 0, 1, 0),
+        "the raw click needed the layout and the recovery says so: {evt:?}"
+    );
+}
+
+#[test]
+fn click_then_type_replays_at_the_clicked_position() {
+    click_then_type(tests::test_engine_with_doc(DocumentTree::from_text("")));
+}
+
+/// Issue #708 — the same through the fuzz-native surface the fuzzers and
+/// `tools/corpus-native` drive (the shell's boot layout config).
+#[cfg(feature = "fuzz-native")]
+#[test]
+fn fuzz_native_click_then_type_recovers_without_a_snapshot() {
+    click_then_type(Engine::new_headless(DocumentTree::from_text("")));
+}
+
+/// Issue #708 — every journalled-resolved command, in one session, against
+/// the recovery of every prefix of its journal: after each step, the
+/// recovered document, selection, active story, document name and undo
+/// depth equal the live ones ([`state_parts`]), and every
+/// replayed command counts as applied — no layout-dependent, refused or
+/// skipped one.
+#[test]
+fn every_resolved_selection_move_replays_exactly_without_layout() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    let mut fingerprints: Vec<StateParts> = Vec::new();
+    let mut step = |s: &mut Session, cmd: Command| {
+        let evt = s.run(cmd.clone());
+        assert!(
+            !matches!(evt, Event::Error { .. }),
+            "live {}: {evt:?}",
+            cmd.kind().name()
+        );
+        if cmd.meta().logged {
+            fingerprints.push(state_parts(&s.e));
+        }
+    };
+    step(
+        &mut s,
+        open_text("alpha beta gamma\nsecond line here\nthird"),
+    );
+    /* A double-click on `beta` (SelectWordAt) and typing over it. */
+    let at = point_at(&s.e, &top(0), 7);
+    step(&mut s, Command::SelectWordAt { at });
+    step(&mut s, type_text("BETA "));
+    /* A click, then Shift+click (drag end) and Delete. */
+    let at = point_at(&s.e, &top(1), 0);
+    step(&mut s, Command::PlaceCaretAtPoint { page: 0, at });
+    let at = point_at(&s.e, &top(1), 7);
+    step(&mut s, Command::ExtendSelectionToPoint { page: 0, at });
+    step(
+        &mut s,
+        Command::DeleteAtCaret {
+            forward: true,
+            by_word: false,
+        },
+    );
+    /* Arrow Down / End / Up (line geometry), then typing. */
+    step(
+        &mut s,
+        Command::MoveCaret {
+            direction: MoveDirection::Down,
+            extend: false,
+        },
+    );
+    step(
+        &mut s,
+        Command::MoveCaret {
+            direction: MoveDirection::LineEnd,
+            extend: false,
+        },
+    );
+    step(&mut s, type_text("!"));
+    step(
+        &mut s,
+        Command::MoveCaret {
+            direction: MoveDirection::Up,
+            extend: true,
+        },
+    );
+    step(
+        &mut s,
+        Command::MoveCaret {
+            direction: MoveDirection::Right,
+            extend: false,
+        },
+    );
+    step(&mut s, type_text("?"));
+    /* A triple-click (the press of SelectUnitsInPage by paragraphs) and a
+    size over it: the #489 mark selection rides the journal, so the
+    replayed size reaches the paragraph mark too. */
+    let at = point_at(&s.e, &top(0), 2);
+    step(
+        &mut s,
+        Command::SelectUnitsInPage {
+            page: 0,
+            from: at,
+            to: at,
+            unit: SelectionUnit::Paragraph,
+        },
+    );
+    step(
+        &mut s,
+        Command::ApplyFormatting {
+            range: None,
+            attrs: TextAttrsPatch {
+                bold: None,
+                italic: None,
+                underline: None,
+                strike: None,
+                font_family: None,
+                font_size: Some(30.0),
+                color: None,
+                bg_color: None,
+                script: None,
+                language: None,
+                caps: None,
+                small_caps: None,
+                font_slot: None,
+            },
+        },
+    );
+    let at = point_at(&s.e, &top(2), 1);
+    step(&mut s, Command::SelectParagraphAt { at });
+    step(&mut s, type_text("3rd"));
+    /* A table and a quadruple-click on a cell (SelectCellAt). */
+    step(
+        &mut s,
+        Command::InsertTable {
+            at: top(1),
+            rows: 2,
+            cols: 2,
+        },
+    );
+    let cell = BridgeBlockPath {
+        steps: vec![
+            BridgePathStep::Block { idx: 1 },
+            BridgePathStep::Cell { row: 1, col: 1 },
+            BridgePathStep::Block { idx: 0 },
+        ],
+    };
+    let at = cell_point(&s.e, &cell);
+    step(&mut s, Command::PlaceCaretAtPoint { page: 0, at });
+    step(&mut s, type_text("cell"));
+    step(&mut s, Command::SelectCellAt { at });
+    step(&mut s, type_text("CELL"));
+    /* A header band the document does not have: the entry MATERIALIZES it
+    (one undo step), typing lands in it, Esc leaves it. */
+    step(
+        &mut s,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: HeaderFooterArea::Header,
+            slot: None,
+        },
+    );
+    step(&mut s, type_text("Header text"));
+    step(&mut s, Command::ExitHeaderFooter);
+    /* A footnote: the insert enters the note, typing lands in it. */
+    let at = point_at(&s.e, &top(0), 3);
+    step(&mut s, Command::PlaceCaretAtPoint { page: 0, at });
+    let caret = s.e.selection.as_ref().unwrap().caret.clone();
+    step(&mut s, Command::InsertFootnote { at: caret });
+    step(&mut s, type_text("note"));
+    step(&mut s, Command::ExitHeaderFooter);
+    /* History lines up: the undo steps the replay pushed are the live ones. */
+    step(&mut s, Command::Undo);
+    step(&mut s, Command::Undo);
+
+    let doc = s.e.undo.current();
+    assert!(
+        doc.to_plain_text().contains("BETA gamma") && doc.to_plain_text().contains("CELL"),
+        "{:?}",
+        doc.to_plain_text()
+    );
+    assert!(
+        doc.headers.values().any(|blocks| blocks
+            .iter()
+            .any(|b| matches!(b, engine::Block::Paragraph(p) if p.text == "Header text"))),
+        "the materialized header holds the typed text"
+    );
+    for (i, row) in s.journal.iter().enumerate() {
+        assert!(
+            row.meta().journal == bridge::JournalForm::AsSent
+                || matches!(row, Command::EnterHeaderFooter { slot: Some(_), .. }),
+            "row {i} is journalled resolved, never as sent: {row:?}"
+        );
+    }
+    for k in 1..=s.journal.len() {
+        let (b, evt) = recover(&s.journal[..k]);
+        let live = &fingerprints[k - 1];
+        let got = state_parts(&b);
+        for (part, name) in STATE_PARTS.iter().enumerate() {
+            assert!(
+                got[part] == live[part],
+                "after {} (journal row {k}): the recovered {name} differs",
+                s.raw[k - 1].kind().name()
+            );
+        }
+        assert_eq!(
+            counts(&evt),
+            (k as u32, 0, 0, 0),
+            "after {}: every replayed command applies",
+            s.raw[k - 1].kind().name()
+        );
+    }
+}
+
+/// Issue #708 — a band entry is journalled with the band it resolved, so
+/// the replay enters the SAME slot as the live entry: a title-page section
+/// whose first page shows the First header.
+#[test]
+fn a_band_entry_journals_the_slot_it_resolved() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("body"));
+    s.run(Command::SetTitlePage { enabled: true });
+    let evt = s.run(Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    });
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    let Some(Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: Some(slot),
+    }) = s.journal.last()
+    else {
+        panic!("journalled {:?}", s.journal.last());
+    };
+    assert_eq!(slot.role, bridge::BridgeHfRole::First);
+    s.run(type_text("first page"));
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (4, 0, 0, 0), "{evt:?}");
+    assert!(b.active_story == s.e.active_story);
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
+
+/// Issue #708 — a refused resolved command is journalled as the (unchanged)
+/// session, so its replay is a faithful no-op instead of a `NotReady`
+/// that would read as a lost click.
+#[test]
+fn a_refused_band_entry_journals_the_unchanged_session() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("body"));
+    let evt = s.run(Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Footnote,
+        slot: None,
+    });
+    assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
+    assert!(matches!(
+        s.journal.last(),
+        Some(Command::RestoreSelection { .. })
+    ));
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (2, 0, 0, 0), "{evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
+
+/// Issue #708 — a logged command whose EFFECT reads the page layout (a
+/// table of contents' page numbers) cannot be replayed exactly: the
+/// recovery counts it, so the shell shows a degraded recovery instead of
+/// a silently different document.
+#[test]
+fn a_layout_reading_edit_is_reported_as_layout_dependent() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("intro\nbody"));
+    s.run(Command::InsertToc {
+        at: bpos_top(0, 0),
+        switches: bridge::TocSwitches::default(),
+    });
+    let (_, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (1, 0, 1, 0), "{evt:?}");
+}
+
+/// Issue #712 — `applied_commands` counts only commands that took effect;
+/// a deterministic refusal the live session got too is `skipped`.
+#[test]
+fn a_refused_logged_command_is_not_counted_as_applied() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("body"));
+    /* A note from inside a note is refused live (InStory) and logged. */
+    s.run(Command::InsertFootnote { at: bpos_top(0, 4) });
+    let evt = s.run(Command::InsertFootnote { at: bpos_top(0, 0) });
+    assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
+    s.run(type_text("n"));
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (3, 0, 0, 1), "{evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
+
+/// Issue #708 — F9 (`UpdateFields`) reads the page layout only for PAGE /
+/// NUMPAGES fields: a document whose fields read no page number replays
+/// its update exactly; one with a PAGE field is reported as
+/// layout-dependent (its page number is not recomputed by the replay).
+#[test]
+fn field_updates_need_the_layout_only_for_page_numbers() {
+    let date = |s: &mut Session| {
+        s.run(Command::SetRenderDate {
+            year: 2026,
+            month: 12,
+            day: 23,
+            hour: Some(15),
+            minute: Some(25),
+            second: None,
+        });
+    };
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("dated "));
+    date(&mut s);
+    s.run(Command::InsertField {
+        at: bpos_top(0, 6),
+        kind: bridge::FieldKind::Date,
+    });
+    date(&mut s);
+    s.run(Command::UpdateFields);
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (5, 0, 0, 0), "{evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("page "));
+    s.run(Command::InsertField {
+        at: bpos_top(0, 5),
+        kind: bridge::FieldKind::Page,
+    });
+    s.run(Command::UpdateFields);
+    let (_, evt) = recover(&s.journal);
+    let (applied, refused, layout_dependent, skipped) = counts(&evt);
+    assert_eq!((refused, skipped), (0, 0), "{evt:?}");
+    assert!(layout_dependent >= 1, "the F9 over a PAGE field: {evt:?}");
+    assert_eq!(applied + layout_dependent, 3);
+}
+
+/// Issues #708 / #663 — a click while an IME composition is open: the
+/// composition's origin (#663 `CompositionOrigin`, where the commit lands)
+/// is COMPOSITION state, captured by the replayed `BeginComposition` from
+/// the replayed selection; the click's journal entry (`RestoreSelection`)
+/// carries only the selection session and leaves the open composition
+/// alone, exactly as the live `PlaceCaretAtPoint` does. The commit after
+/// the click replays where it landed live.
+#[test]
+fn a_click_during_a_composition_replays_its_commit_at_the_origin() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("AAAA BBBB"));
+    let at = point_at(&s.e, &top(0), 2);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(Command::BeginComposition { at: None });
+    s.run(Command::UpdateComposition {
+        text: "ka".to_string(),
+        target_range: None,
+    });
+    let at = point_at(&s.e, &top(0), 7);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(Command::EndComposition { commit: true });
+    s.run(type_text("Z"));
+    let live = s.text();
+    assert!(live.contains("ka"), "{live:?}");
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert_eq!(counts(&evt).2, 0, "nothing layout-dependent: {evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
+
+/// Issues #708 / #664 — the Tab key is journalled as sent (`TabKey`): the
+/// engine resolves it against the selection, which the journal replays
+/// faithfully, into a cell step (`NextCell` / `PrevCell`, logical; Tab past
+/// the last cell appends a row), a list level change or a tab character —
+/// none of which reads the layout. The replay equals the live session.
+#[test]
+fn the_tab_key_replays_exactly_without_layout() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("intro\noutro"));
+    s.run(Command::InsertTable {
+        at: top(1),
+        rows: 1,
+        cols: 2,
+    });
+    let cell = BridgeBlockPath {
+        steps: vec![
+            BridgePathStep::Block { idx: 1 },
+            BridgePathStep::Cell { row: 0, col: 0 },
+            BridgePathStep::Block { idx: 0 },
+        ],
+    };
+    let at = cell_point(&s.e, &cell);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(type_text("a"));
+    for (shift, text) in [(false, "b"), (false, "c"), (true, "B")] {
+        let evt = s.run(Command::TabKey { shift });
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        s.run(type_text(text));
+    }
+    let at = point_at(&s.e, &top(0), 5);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(Command::TabKey { shift: false });
+    s.run(type_text("!"));
+    let live = s.text();
+    assert!(live.contains("intro\t!"), "{live:?}");
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    let (applied, refused, layout_dependent, skipped) = counts(&evt);
+    assert_eq!(
+        (refused, layout_dependent, skipped),
+        (0, 0, 0),
+        "a clean replay: {evt:?}"
+    );
+    assert_eq!(applied as usize, s.journal.len());
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
+
+/// Issues #708 / #728 — a click that SWITCHES the edited story while an IME
+/// composition is open (here: into a text box, then back to the body)
+/// commits the composition into its own story first, as one undo step, and
+/// the trailing `EndComposition` is inert. The click is journalled as a
+/// `RestoreSelection` in another story, which replays the same switch rule:
+/// the recovered document, selection, story and undo depth equal the live
+/// ones.
+#[test]
+fn a_story_switching_click_during_a_composition_replays_the_flush() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("Alpha body text"));
+    s.run(Command::InsertTextBox {
+        at: bpos_top(0, 5),
+        width_emu: 1_371_600,
+        height_emu: 685_800,
+    });
+    s.run(Command::ExitHeaderFooter);
+    let at = point_at(&s.e, &top(0), 2);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(Command::BeginComposition { at: None });
+    s.run(Command::UpdateComposition {
+        text: "日本".to_string(),
+        target_range: None,
+    });
+    let rect = {
+        let _ = s.e.document_geometry().expect("layout");
+        let snap_cell = s.e.layout_snapshot.borrow();
+        let snap = snap_cell.as_ref().expect("snapshot");
+        let f = snap.pages[0]
+            .floats
+            .iter()
+            .find(|f| f.text_box.is_some())
+            .expect("a text box on page 0");
+        (f.origin.x, f.origin.y, f.size.width, f.size.height)
+    };
+    let inside = BridgePoint {
+        x: rect.0 + rect.2 / 2.0,
+        y: rect.1 + rect.3 / 3.0,
+    };
+    s.run(Command::PlaceCaretAtPoint {
+        page: 0,
+        at: inside,
+    });
+    assert!(s.e.story_active(), "the click entered the box");
+    s.run(Command::EndComposition { commit: true });
+    s.run(type_text("box"));
+    s.run(Command::ExitHeaderFooter);
+    s.run(type_text("!"));
+    let live = s.text();
+    assert!(live.contains("日本"), "{live:?}");
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert_eq!(counts(&evt).2, 0, "nothing layout-dependent: {evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
+
+/// Issues #708 / #615 — a Shift+click that leaves a table snaps the
+/// selection to whole rows and keeps the ends the user PLACED; the next
+/// extension moves from them. That extension may be replayed as sent
+/// (`ExtendSelection`), so the journalled session of the Shift+click
+/// carries the placed ends: back inside the anchor's cell, the replayed
+/// extension selects from the placed anchor, as the live one did, not
+/// from the row edge the selection snapped to.
+#[test]
+fn the_placed_ends_of_a_row_snapped_selection_ride_the_journal() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("intro\noutro"));
+    s.run(Command::InsertTable {
+        at: top(1),
+        rows: 1,
+        cols: 2,
+    });
+    let cell = BridgeBlockPath {
+        steps: vec![
+            BridgePathStep::Block { idx: 1 },
+            BridgePathStep::Cell { row: 0, col: 0 },
+            BridgePathStep::Block { idx: 0 },
+        ],
+    };
+    let at = cell_point(&s.e, &cell);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(type_text("abcdef"));
+    let at = point_at(&s.e, &cell, 2);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    let outro = point_at(&s.e, &top(2), 3);
+    s.run(Command::ExtendSelectionToPoint { page: 0, at: outro });
+    let sel = s.e.selection.clone().unwrap();
+    assert!(
+        sel.anchor.offset != 2 || sel.anchor.path != cell,
+        "the anchor snapped to the row's edge"
+    );
+    assert!(s.e.live_placed_ends().is_some(), "the placed ends are kept");
+    s.run(Command::ExtendSelection {
+        to: BridgeLogicalPos {
+            path: cell.clone(),
+            offset: 4,
+        },
+        modifier: bridge::SelectionModifier::Shift,
+    });
+    s.run(type_text("Z"));
+    let live = s.text();
+    assert!(live.contains("abZef"), "{live:?}");
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert_eq!(counts(&evt).2, 0, "nothing layout-dependent: {evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}
+
+/// Issues #708 / #745 — `MoveCaret { NextCell }` in a table's last cell
+/// APPENDS a row and lands in it. A cell step reads no layout, so it is
+/// journalled as sent (a `RestoreSelection` would lose the row): the
+/// replay appends the same row, and the text typed in it lands there.
+/// `PrevCell` back is journalled as sent too.
+#[test]
+fn a_cell_step_that_appends_a_row_is_journalled_as_sent() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("intro\noutro"));
+    s.run(Command::InsertTable {
+        at: top(1),
+        rows: 1,
+        cols: 1,
+    });
+    let cell = BridgeBlockPath {
+        steps: vec![
+            BridgePathStep::Block { idx: 1 },
+            BridgePathStep::Cell { row: 0, col: 0 },
+            BridgePathStep::Block { idx: 0 },
+        ],
+    };
+    let at = cell_point(&s.e, &cell);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(type_text("a"));
+    let rows = |e: &Engine| match &e.undo.current().blocks[1] {
+        engine::Block::Table(t) => t.rows.len(),
+        _ => panic!("block 1 is the table"),
+    };
+    let next = Command::MoveCaret {
+        direction: MoveDirection::NextCell,
+        extend: false,
+    };
+    s.run(next.clone());
+    assert_eq!(rows(&s.e), 2, "NextCell in the last cell appended a row");
+    assert!(
+        matches!(
+            s.journal.last(),
+            Some(Command::MoveCaret {
+                direction: MoveDirection::NextCell,
+                ..
+            })
+        ),
+        "journalled as sent: {:?}",
+        s.journal.last()
+    );
+    s.run(type_text("b"));
+    s.run(Command::MoveCaret {
+        direction: MoveDirection::PrevCell,
+        extend: false,
+    });
+    assert!(matches!(
+        s.journal.last(),
+        Some(Command::MoveCaret {
+            direction: MoveDirection::PrevCell,
+            ..
+        })
+    ));
+    s.run(type_text("c"));
+    let live = s.text();
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(rows(&b), 2, "the replay appended the same row");
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert_eq!(counts(&evt), (s.journal.len() as u32, 0, 0, 0), "{evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}

@@ -54,7 +54,7 @@ fn style_borders_paint_per_edge_by_the_paragraph_direction() {
     assert_eq!(
         format!("{:#018x}", layout::geometry_fingerprint(&pages)),
         GOLDEN_FINGERPRINT,
-        "style borders paint, they never move a box"
+        "style borders and the room they take"
     );
 }
 
@@ -66,18 +66,24 @@ fn style_borders_paint_per_edge_by_the_paragraph_direction() {
 /// blue right; LTR override (direct `bidi="0"`) — blue left. Issue #329 —
 /// line heights are Word's font-derived pitch (18 px for the 16 px test
 /// face; the configured 26 px before), which also moves the Title rule.
-const GOLDEN: [(char, char, i32, i32, i32); 10] = [
-    ('A', 'H', 72, 101, 451),
-    ('R', 'H', 72, 115, 451),
-    ('R', 'V', 70, 117, 18),
-    ('R', 'H', 72, 133, 451),
-    ('R', 'V', 70, 135, 18),
-    ('R', 'H', 72, 152, 451),
-    ('B', 'V', 70, 154, 18),
-    ('B', 'V', 521, 172, 18),
-    ('B', 'V', 521, 190, 18),
-    ('B', 'V', 70, 209, 18),
+/// Issue #647 — 1 px per pt at scale 1 (was 1.333), and strokes that meet
+/// close their corner. Issue #648 — every line stands `w:space` = 4 px off
+/// the text (left lines at 72 - 4 - 3, right ones at 523 + 4; a horizontal
+/// line with no line beside it ends at the text edge), the paragraphs grow
+/// by that room, and the two paragraphs with the same physical blue right
+/// border (RTL start, RTL style start) are one box, 37 px tall.
+const GOLDEN: [(char, char, i32, i32, i32); 9] = [
+    ('A', 'H', 72, 106, 451),
+    ('R', 'H', 65, 122, 458),
+    ('R', 'V', 65, 122, 32),
+    ('R', 'H', 65, 151, 458),
+    ('R', 'V', 65, 154, 25),
+    ('R', 'H', 65, 177, 458),
+    ('B', 'V', 65, 180, 18),
+    ('B', 'V', 527, 198, 37),
+    ('B', 'V', 65, 235, 18),
 ];
 
-/// Issue #329 — was `0x1b3b06bbca34b0ac` under the configured pitch.
-const GOLDEN_FINGERPRINT: &str = "0x4da969f4646ef429";
+/// Issue #329 — was `0x1b3b06bbca34b0ac` under the configured pitch; issue
+/// #648 — `0x4da969f4646ef429` while borders took no room.
+const GOLDEN_FINGERPRINT: &str = "0x8c7bbc0b6c2feb9a";

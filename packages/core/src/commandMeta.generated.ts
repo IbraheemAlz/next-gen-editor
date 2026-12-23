@@ -14,6 +14,11 @@ export type CommandStatus =
 /** Story-mode behaviour (`bridge::StoryPolicy`, `Engine::story_gate`). */
 export type StoryPolicy = 'allowed' | 'body_only' | 'picture_stories' | 'exits_story';
 
+/** What the event log records for a logged command (`bridge::JournalForm`,
+ *  issue #708): the command as sent, or the engine's resolved effect
+ *  (`Engine.journal_entry`) for a command resolved against the layout. */
+export type JournalForm = 'as_sent' | 'resolved';
+
 /** What an enforced document protection lets through
  *  (`bridge::ProtectionClass`, issue #345). */
 export type ProtectionClass =
@@ -32,6 +37,8 @@ export interface CommandMeta {
     readonly moves_selection: boolean;
     /** Kept in the worker's durable event log (replayed on recovery). */
     readonly logged: boolean;
+    /** Issue #708 — journalled as sent or as the engine's resolved effect. */
+    readonly journal: JournalForm;
     /** Never changes engine state; excluded from `writesInFlight`. */
     readonly read_only: boolean;
     /** The next snapshot is the new document's pinned base (#268). */
@@ -185,6 +192,7 @@ const UNKNOWN_COMMAND_META: CommandMeta = {
     mutates_doc: true,
     moves_selection: true,
     logged: true,
+    journal: 'as_sent',
     read_only: false,
     new_document: false,
     story: 'body_only',

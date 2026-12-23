@@ -277,7 +277,7 @@ pub(crate) fn reshape_placed_paragraph(
         sctx,
         cache,
     );
-    if fresh.lines.len() == pb.lines.len() && (fresh.size.height - pb.size.height).abs() < 0.5 {
+    if fresh.lines.len() == pb.lines.len() && (fresh.text_height() - pb.text_height()).abs() < 0.5 {
         to_source_offsets(&mut fresh.lines, source, &splices);
         transplant_reshaped_paragraph(pb, fresh, source);
     }

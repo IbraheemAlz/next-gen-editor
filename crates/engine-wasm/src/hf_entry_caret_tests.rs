@@ -67,7 +67,11 @@ fn page_frame(e: &Engine, idx: usize) -> Frame {
 /// story's own first LINE (the primary fix), not from the story-aware
 /// fallback rect (the second line of defence, tested on its own below).
 fn enter(e: &mut Engine, page: u32, area: HeaderFooterArea) -> (BridgeRect, bool) {
-    match e.apply_sync(Command::EnterHeaderFooter { page, area }) {
+    match e.apply_sync(Command::EnterHeaderFooter {
+        page,
+        area,
+        slot: None,
+    }) {
         Event::SelectionChanged {
             caret,
             reveal_caret,

@@ -152,6 +152,7 @@ fn close_document_exits_an_active_story() {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert!(e.story_active());

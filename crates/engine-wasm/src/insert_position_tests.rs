@@ -163,6 +163,7 @@ fn an_insert_field_in_a_footer_resolves_against_the_footer() {
     let evt = e.apply_sync(Command::EnterHeaderFooter {
         page: 0,
         area: bridge::HeaderFooterArea::Footer,
+        slot: None,
     });
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
     assert!(e.story_active());
