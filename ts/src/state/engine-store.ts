@@ -816,6 +816,8 @@ export function createEngineStore(client: EngineClient) {
                 } else if (patch.type === 'REMOVE') {
                     nodes.splice(patch.index, 1);
                 }
+                /* `RELABEL` (issue #758) moves no node and names paragraphs
+                   only: nothing here reads their list markers. */
             }
             recomputeTables();
             /* The first delta from a fresh engine is a single REPLACE; use its

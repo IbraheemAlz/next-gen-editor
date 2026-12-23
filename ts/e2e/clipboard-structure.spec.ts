@@ -99,12 +99,16 @@ async function seed(page: Page): Promise<void> {
     await settle(page);
 }
 
-/** The mirror's top-level nodes: a paragraph's `dir` + text, a table's
- *  cells as `rowspan x colspan text`. */
+/** The mirror's top-level nodes: a paragraph's `dir` + text, a list item's
+ *  (issue #758) `dir`, marker and text, a table's cells as `rowspan x
+ *  colspan text`. */
 async function mirror(page: Page): Promise<string[]> {
     return page.evaluate(() => {
         const root = document.querySelector('.a11y-mirror')!;
-        return Array.from(root.children).map((el) => {
+        const nodes = root.querySelectorAll(
+            ':scope > :not([role="list"]), :scope > [role="list"] > [role="listitem"]',
+        );
+        return Array.from(nodes).map((el) => {
             if (el.tagName === 'TABLE') {
                 const rows = Array.from(el.querySelectorAll(':scope > tbody > tr'));
                 return (
@@ -149,7 +153,7 @@ test('an RTL list paragraph and a merged table keep their structure through copy
 
     const before = await mirror(page);
     expect(before).toHaveLength(3);
-    expect(before[0]).toBe(`p rtl ${MIXED}`);
+    expect(before[0]).toBe(`li rtl \u2022 ${MIXED}`);
     expect(before[2]).toBe('p ltr after');
     /* The source table's merges: a 2-row cell in row 0, a 2-column cell in
        row 2, so row 1 mirrors two cells. */
@@ -184,10 +188,10 @@ test('an RTL list paragraph and a merged table keep their structure through copy
     /* The paste lands asynchronously (the shell re-reads the clipboard,
        #675): wait on the mirror, which no read-back can disturb. */
     await expect.poll(() => mirror(page), { timeout: 10_000 }).toEqual([
-        `p rtl ${MIXED}`,
+        `li rtl \u2022 ${MIXED}`,
         TABLE,
         'p ltr after',
-        `p rtl ${MIXED}`,
+        `li rtl \u2022 ${MIXED}`,
         TABLE,
         'p ltr after',
     ]);
