@@ -3433,6 +3433,12 @@ struct StyleContext<'a> {
     /// Issue #326 — the document's hyphenation settings (`None`: a
     /// layout outside a document — automatic hyphenation off).
     settings: Option<&'a engine::DocumentSettings>,
+    /// Issue #356 — the document's table styles (the table-style
+    /// resolver's input, `engine::resolve_table_format`).
+    table_styles: &'a HashMap<String, engine::TableStyle>,
+    /// Issue #356 — the document's `<w:pPrDefault>`: the base of a cell
+    /// paragraph's layered properties (`StyleCascade::cell_props`).
+    para_defaults: &'a engine::ParaProperties,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3440,6 +3446,8 @@ impl<'a> StyleContext<'a> {
         let theme = doc.theme.as_deref();
         StyleContext {
             settings: Some(&doc.settings),
+            table_styles: &doc.table_styles,
+            para_defaults: &doc.style_defaults,
             cascade: doc.style_cascade(),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
@@ -3513,6 +3521,37 @@ impl<'a> StyleContext<'a> {
         own: Option<&engine::SpanStyle>,
     ) -> engine::SpanStyle {
         self.cascade.text_style(base, own)
+    }
+
+    /// Issue #356 — this context for the paragraphs of a table cell whose
+    /// table style gives them `layer` (`engine::TableFormat::layer`): the
+    /// cascade carries it, so `run_base` (span materialization, the
+    /// paragraph mark, hyphenation, the layout key) folds it in.
+    fn in_cell<'b>(self, layer: Option<&'b engine::TableCellLayer>) -> StyleContext<'b>
+    where
+        'a: 'b,
+    {
+        let base: StyleContext<'b> = self;
+        StyleContext {
+            cascade: base.cascade.in_table_cell(layer),
+            ..base
+        }
+    }
+
+    /// Issue #356 — `para` as it lays out under this context's cell
+    /// layer: its properties with what the table style changes
+    /// (`StyleCascade::cell_props`); borrowed when it changes nothing.
+    fn cell_paragraph<'p>(
+        &self,
+        para: &'p engine::Paragraph,
+    ) -> std::borrow::Cow<'p, engine::Paragraph> {
+        match self.cascade.cell_props(para, self.para_defaults) {
+            Some(props) => std::borrow::Cow::Owned(engine::Paragraph {
+                props,
+                ..para.clone()
+            }),
+            None => std::borrow::Cow::Borrowed(para),
+        }
     }
 
     /// Issue #80 — thread the paint's resolved note markers.
@@ -5556,12 +5595,17 @@ fn layout_table_box_uncached(
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(table.rows.len());
     let mut y = 0.0_f32;
     let table_width = table_width_of(&columns, available_width_px);
-    for row in &table.rows {
+    /* Issue #356 — the ONE table-style resolver: each cell's shading,
+    borders (the table perimeter folded in) and the layer its paragraphs
+    lay out with. */
+    let format = engine::resolve_table_format(table, tl.sctx.table_styles);
+    for (ri, row) in table.rows.iter().enumerate() {
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
         let mut x = 0.0_f32;
         let mut row_height = 0.0_f32;
         let mut col_cursor: usize = 0;
-        for cell in &row.cells {
+        for (ci, cell) in row.cells.iter().enumerate() {
+            let styled = format.cell(ri, ci);
             let span = cell.props.grid_span.max(1) as usize;
             let cell_width: f32 = if columns.is_empty() {
                 /* No grid info — give every cell an equal share. */
@@ -5584,7 +5628,13 @@ fn layout_table_box_uncached(
             let pad_left = twips_to_layout_px(eff.left_twips, scale);
             let pad_right = twips_to_layout_px(eff.right_twips, scale);
             let content_width = (cell_width - pad_left - pad_right).max(0.0);
-            let inner_blocks = layout_cell_blocks(tl, &cell.blocks, content_width, depth + 1);
+            let inner_blocks = layout_cell_blocks(
+                tl,
+                &cell.blocks,
+                content_width,
+                depth + 1,
+                format.layer(ri, ci),
+            );
             let content_height: f32 = inner_blocks.iter().map(|b| b.size().height).sum();
             /* `VMergeRole::Continue` cells contribute zero — the matching
             `Restart` cell visually owns the merged region. */
@@ -5603,8 +5653,8 @@ fn layout_table_box_uncached(
                 },
                 grid_span: cell.props.grid_span.max(1),
                 v_merge: cell.props.v_merge,
-                borders: cell.props.borders.clone().unwrap_or_default(),
-                shading: cell.props.shading,
+                borders: styled.map(|f| f.borders.clone()).unwrap_or_default(),
+                shading: styled.and_then(|f| f.shading),
                 content: inner_blocks,
                 padding_left: pad_left,
                 padding_top: pad_top,
@@ -5703,7 +5753,10 @@ fn layout_table_box_uncached(
         },
         columns,
         rows: rows_out,
-        outer_borders: table.props.borders.clone().unwrap_or_default(),
+        /* Issue #356 — the table perimeter is folded into the perimeter
+        cells (`engine::resolve_table_format`), so a region's or a cell's
+        own edge beats the table border there; nothing paints over them. */
+        outer_borders: engine::CellBorders::default(),
         placement_dx: 0.0,
     };
     /* Issue #79 — `<w:bidiVisual>`: everything above is the LTR layout
@@ -5788,9 +5841,12 @@ fn autofit_distribute_uncached(
 
     let mut col_natural: Vec<f32> = vec![MIN_COL_WIDTH_PT * scale; n_cols];
     let mut col_min_content: Vec<f32> = vec![0.0_f32; n_cols];
-    for row in &table.rows {
+    /* Issue #356 — each cell is measured with its table-style layer (a
+    bold header row is wider), as it will be laid out. */
+    let styled = engine::resolve_table_layers(table, tl.sctx.table_styles);
+    for (ri, row) in table.rows.iter().enumerate() {
         let mut col_cursor: usize = 0;
-        for cell in &row.cells {
+        for (ci, cell) in row.cells.iter().enumerate() {
             let span = cell.props.grid_span.max(1) as usize;
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 col_cursor += span;
@@ -5807,7 +5863,13 @@ fn autofit_distribute_uncached(
             let pad = twips_to_layout_px(eff.left_twips + eff.right_twips, scale);
             /* Lay out at the probe width — max line width across all
             paragraphs is the natural fit. */
-            let natural_content_w = cell_natural_width(tl, &cell.blocks, probe_width, depth + 1);
+            let natural_content_w = cell_natural_width(
+                tl,
+                &cell.blocks,
+                probe_width,
+                depth + 1,
+                styled.layer(ri, ci),
+            );
             let cell_natural = natural_content_w + pad;
             let share = cell_natural / span as f32;
             for i in 0..span {
@@ -6175,23 +6237,29 @@ fn cell_natural_width(
     blocks: &[engine::Block],
     probe_width: f32,
     depth: u32,
+    layer: Option<&engine::TableCellLayer>,
 ) -> f32 {
     let mut widest = 0.0_f32;
     for b in blocks {
         let width = match b {
-            engine::Block::Paragraph(p) => layout_paragraph_cached(
-                p,
-                tl.fonts,
-                tl.cfg,
-                tl.scale,
-                probe_width.max(1.0),
-                tl.sctx,
-                tl.cache,
-            )
-            .lines
-            .iter()
-            .map(|l| l.width)
-            .fold(0.0_f32, f32::max),
+            /* Issue #356 — measured as `layout_cell_blocks` lays it out. */
+            engine::Block::Paragraph(p) => {
+                let sctx = tl.sctx.in_cell(layer);
+                let p = sctx.cell_paragraph(p);
+                layout_paragraph_cached(
+                    &p,
+                    tl.fonts,
+                    tl.cfg,
+                    tl.scale,
+                    probe_width.max(1.0),
+                    sctx,
+                    tl.cache,
+                )
+                .lines
+                .iter()
+                .map(|l| l.width)
+                .fold(0.0_f32, f32::max)
+            }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 let (min_content, max_content) = flattened_intrinsic_width(tl, t);
@@ -6570,12 +6638,17 @@ fn cached_paragraph_is_consistent(
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
 /// [`TableLayout`] memo, and one at [`MAX_TABLE_LAYOUT_DEPTH`] or deeper
-/// is flattened to its paragraphs (issue #318).
+/// is flattened to its paragraphs (issue #318). Issue #356 — `layer` is
+/// the cell's table-style layer (`engine::TableFormat::layer`): its
+/// paragraphs lay out with it (`StyleContext::in_cell`); a nested table
+/// resolves its own style, so the layer does not reach into it (nor into
+/// the paragraphs a table past the cap flattens to).
 fn layout_cell_blocks(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
     content_width_px: f32,
     depth: u32,
+    layer: Option<&engine::TableCellLayer>,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
@@ -6588,30 +6661,35 @@ fn layout_cell_blocks(
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
     a body / story one (it used to render bare). The paragraph LRU holds
-    the undecorated box, so the stamp never reaches that cache. */
-    let cell_paragraph = |tl: &mut TableLayout<'_, '_>, p: &engine::Paragraph| {
+    the undecorated box, so the stamp never reaches that cache. Issue
+    #356 — laid out (and stamped) as the cell's table style formats it. */
+    let cell_paragraph = |tl: &mut TableLayout<'_, '_>,
+                          p: &engine::Paragraph,
+                          layer: Option<&engine::TableCellLayer>| {
+        let sctx = tl.sctx.in_cell(layer);
+        let p = sctx.cell_paragraph(p);
         let mut pb = layout_paragraph_cached(
-            p,
+            &p,
             tl.fonts,
             tl.cfg,
             tl.scale,
             content_width_px.max(1.0),
-            tl.sctx,
+            sctx,
             tl.cache,
         );
-        paragraph_decor::stamp_paragraph_decor(&mut pb, p);
+        paragraph_decor::stamp_paragraph_decor(&mut pb, &p);
         LayoutBlock::Paragraph(pb)
     };
     for b in blocks {
         match b {
             engine::Block::Paragraph(p) => {
-                let lb = cell_paragraph(tl, p);
+                let lb = cell_paragraph(tl, p, layer);
                 stack(lb, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let lb = cell_paragraph(tl, p);
+                    let lb = cell_paragraph(tl, p, None);
                     stack(lb, &mut out);
                 }
             }
@@ -9220,7 +9298,23 @@ fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyl
 /// [`A11ySentinelMark::object`]) and its `note_ref` / `object`, styled
 /// like the span it sits in. Without `subs` the output is exactly the
 /// pre-#203 run list.
-fn a11y_runs(para: &engine::Paragraph, subs: &[A11ySentinelMark]) -> Vec<A11yRun> {
+///
+/// Issue #356 — with a style context the flags are the run's EFFECTIVE
+/// formatting, through the ONE text-style fold the renderer paints with
+/// (`StyleContext::run_base` — document defaults, a table cell's style
+/// layer, the paragraph style chain — then `StyleContext::text_style`,
+/// #558): a header-row cell a table style bolds reads bold, like a
+/// Heading 1. Without one, direct formatting.
+fn a11y_runs(
+    para: &engine::Paragraph,
+    subs: &[A11ySentinelMark],
+    sctx: Option<StyleContext>,
+) -> Vec<A11yRun> {
+    let run_base = sctx.map(|s| s.run_base(para.style_id.as_deref()));
+    let effective = |own: Option<&SpanStyle>| match (sctx, run_base.as_ref()) {
+        (Some(s), Some(b)) => s.text_style(b, own),
+        _ => own.cloned().unwrap_or_default(),
+    };
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
     let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
@@ -9242,13 +9336,14 @@ fn a11y_runs(para: &engine::Paragraph, subs: &[A11ySentinelMark]) -> Vec<A11yRun
         }
         push_run(runs, &para.text, cursor, e, style);
     };
+    let gap = effective(None);
     let mut cursor = 0_u32;
     for sr in &para.spans {
-        push(&mut runs, cursor, sr.start, SpanStyle::default());
-        push(&mut runs, sr.start, sr.end, sr.style.clone());
+        push(&mut runs, cursor, sr.start, gap.clone());
+        push(&mut runs, sr.start, sr.end, effective(Some(&sr.style)));
         cursor = sr.end;
     }
-    push(&mut runs, cursor, len, SpanStyle::default());
+    push(&mut runs, cursor, len, gap);
     runs
 }
 
@@ -9423,6 +9518,7 @@ fn build_a11y_note(
         A11yScope {
             id_prefix: &id_prefix,
             self_marker: Some(marker),
+            sctx: Some(StyleContext::of(doc)),
             ..A11yScope::BODY
         },
     );
@@ -9451,6 +9547,10 @@ struct A11yScope<'a> {
     depth: u32,
     notes: Option<&'a A11yNotes<'a>>,
     self_marker: Option<&'a str>,
+    /// Issue #356 — the style context runs read their formatting
+    /// through (the cascade the renderer folds, a table cell's style
+    /// layer included); `None` reads direct span formatting only.
+    sctx: Option<StyleContext<'a>>,
 }
 
 impl A11yScope<'static> {
@@ -9460,6 +9560,7 @@ impl A11yScope<'static> {
         depth: 0,
         notes: None,
         self_marker: None,
+        sctx: None,
     };
 }
 
@@ -9590,7 +9691,7 @@ fn push_a11y_paragraph(
     out.push(A11yNode::Paragraph(A11yParagraph {
         direction,
         resolved_direction,
-        runs: a11y_runs(p, &a11y_inline_marks(p, scope, path)),
+        runs: a11y_runs(p, &a11y_inline_marks(p, scope, path), scope.sctx),
     }));
     push_a11y_text_boxes(out, p, direction, scope, path);
     /* Issue #203 — the footnotes FIRST referenced in this paragraph
@@ -9653,6 +9754,7 @@ fn push_a11y_text_boxes(
                 footnote regions follow the story paragraph. */
                 notes: scope.notes,
                 self_marker: None,
+                sctx: scope.sctx,
             },
         );
         out.push(A11yNode::TextBox(bridge::A11yTextBox {
@@ -9692,6 +9794,10 @@ fn build_a11y_table(
         span
     };
 
+    /* Issue #356 — each cell's paragraphs read their table-style layer. */
+    let styled = scope
+        .sctx
+        .map(|s| engine::resolve_table_layers(t, s.table_styles));
     let mut rows: Vec<A11yRow> = Vec::with_capacity(t.rows.len());
     for (r, row) in t.rows.iter().enumerate() {
         let mut out_cells: Vec<A11yCell> = Vec::with_capacity(row.cells.len());
@@ -9715,7 +9821,12 @@ fn build_a11y_table(
             for (j, b) in cell.blocks.iter().enumerate() {
                 if let engine::Block::Paragraph(p) = b {
                     let cell_path = format!("{path}.{r}x{c}.{j}");
-                    push_a11y_paragraph(&mut nodes, p, direction, scope, &cell_path);
+                    let layer = styled.as_ref().and_then(|f| f.layer(r, c));
+                    let cell_scope = A11yScope {
+                        sctx: scope.sctx.map(|s| s.in_cell(layer)),
+                        ..scope
+                    };
+                    push_a11y_paragraph(&mut nodes, p, direction, cell_scope, &cell_path);
                 }
             }
             out_cells.push(A11yCell {
@@ -16246,7 +16357,8 @@ impl Engine {
             let Some(p) = doc.paragraph_at_path(&t.path) else {
                 continue;
             };
-            let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
+            /* Issue #356 — a table cell's style layer included. */
+            let base = doc.run_cascade_at(&t.path, p.style_id.as_deref());
             sample_paragraph_segments(p, t.lo, t.hi, &mut |raw, complex| {
                 let full = styles.text_style(&base, Some(&raw));
                 samples.push(if complex {
@@ -16472,6 +16584,9 @@ impl Engine {
         self.with_selection_doc(|doc| {
             let para = doc.paragraph_at_path(&engine_path)?;
             let direction = resolve_base_direction(para, &cfg);
+            /* Issue #356 — an empty styled cell's mark takes its layer. */
+            let layer = doc.table_layer_at(&engine_path);
+            let sctx = sctx.in_cell(layer.as_ref());
             mark_caret_extents(para, &cfg, scale, sctx, &fonts, direction)
         })
     }
@@ -16492,8 +16607,13 @@ impl Engine {
                         p.style_at(pos.offset)
                     };
                     (
-                        /* Issue #558 — with the default character style. */
-                        doc.resolve_text_style(p.style_id.as_deref(), Some(&direct)),
+                        /* Issue #558 — with the default character style;
+                        issue #356 — and a table cell's style layer. */
+                        doc.resolve_text_style_at(
+                            &engine_path,
+                            p.style_id.as_deref(),
+                            Some(&direct),
+                        ),
                         direct,
                         reads_complex_script(p, pos.offset, collapsed),
                         caret_script_tag(p, pos.offset),
@@ -19049,11 +19169,14 @@ impl Engine {
             },
             emitted: RefCell::new(std::collections::HashSet::new()),
         };
+        /* Issue #356 — runs read the formatting the renderer paints. */
+        let sctx = StyleContext::of(doc);
         let mut nodes = build_a11y_nodes_of(
             doc.blocks.iter(),
             direction,
             A11yScope {
                 notes: Some(&notes),
+                sctx: Some(sctx),
                 ..A11yScope::BODY
             },
         );
@@ -19077,6 +19200,7 @@ impl Engine {
                         mirrored after a body reference gets its region
                         after the band paragraph. */
                         notes: Some(&notes),
+                        sctx: Some(sctx),
                         ..A11yScope::BODY
                     },
                 ),
@@ -23379,6 +23503,8 @@ mod tests {
             theme: None,
             theme_key: 0,
             settings: None,
+            table_styles: Box::leak(Box::default()),
+            para_defaults: Box::leak(Box::default()),
         }
     }
 
@@ -23413,6 +23539,8 @@ mod tests {
             theme: None,
             theme_key: 0,
             settings: None,
+            table_styles: Box::leak(Box::default()),
+            para_defaults: Box::leak(Box::default()),
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -23479,6 +23607,8 @@ mod tests {
             theme,
             theme_key: key,
             settings: None,
+            table_styles: Box::leak(Box::default()),
+            para_defaults: Box::leak(Box::default()),
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
@@ -32885,6 +33015,10 @@ mod settings_toggle_tests;
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
 mod cell_paragraph_decor_tests;
+
+/// Issue #356 — conditional table-style formatting in layout and paint.
+#[cfg(test)]
+mod table_style_layout_tests;
 
 /// Issue #504 — the field reshape keeps a paragraph's decorations.
 #[cfg(test)]

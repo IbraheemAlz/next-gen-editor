@@ -1563,3 +1563,8 @@ pub use default_char_style::*;
 #[path = "test_fixtures_settings.rs"]
 mod settings;
 pub use settings::*;
+
+/* Issue #356 — a table formatted by a banded table style. */
+#[path = "test_fixtures_table_style.rs"]
+mod table_style;
+pub use table_style::*;

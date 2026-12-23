@@ -199,6 +199,22 @@ pub fn first_border_beyond_bound(doc: &DocumentTree) -> Option<String> {
             return Some(format!("style {id}: {why}"));
         }
     }
+    /* Issue #356 - table styles: the table borders and every part's
+    paragraph and cell borders. */
+    let mut table_ids: Vec<&String> = doc.table_styles.keys().collect();
+    table_ids.sort();
+    for id in table_ids {
+        let style = &doc.table_styles[id];
+        let found = scan_cell_borders(&style.table_borders).or_else(|| {
+            style
+                .parts
+                .values()
+                .find_map(|p| scan_props(&p.para).or_else(|| scan_cell_borders(&p.borders)))
+        });
+        if let Some(why) = found {
+            return Some(format!("table style {id}: {why}"));
+        }
+    }
     if let Some(why) = scan_blocks(doc.blocks.iter()) {
         return Some(why);
     }

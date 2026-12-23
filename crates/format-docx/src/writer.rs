@@ -11998,3 +11998,9 @@ mod default_char_style_tests;
 #[cfg(test)]
 #[path = "writer_minted_paragraph_tests.rs"]
 mod minted_paragraph_tests;
+
+/// Issue #356 — table styles: read and resolved, never written back as
+/// direct formatting.
+#[cfg(test)]
+#[path = "writer_table_style_tests.rs"]
+mod table_style_tests;

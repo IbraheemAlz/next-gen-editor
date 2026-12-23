@@ -563,6 +563,11 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             },
             bidi_visual: tap.bidi(),
             grab_bag: None,
+            /* Issue #356 — a .doc carries no `<w:tblLook>` / band
+            sizes (the importer mirrors no table styles). */
+            look: None,
+            row_band_size: None,
+            col_band_size: None,
         },
         rows: out_rows,
         /* Built by the importer: no source bytes to replay. */
