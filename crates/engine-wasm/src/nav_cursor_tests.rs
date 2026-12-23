@@ -13,6 +13,8 @@
 //!   line that put it there: Home on a wrapped line stays on that line,
 //!   End stays at the end of its own line, Right past a line's last
 //!   character shows the caret at the start of the next line;
+//! - row 21 (§5, #569): PageUp / PageDown in a header / footer walk the
+//!   part's page instances;
 //! - row 33 (§10): Enter in an empty list item leaves the list (a nested
 //!   item outdents) instead of splitting;
 //! - row 35 (§10): Undo / Redo restore the caret of their snapshot.
@@ -492,4 +494,132 @@ fn undo_and_redo_restore_the_caret_of_their_step() {
     park(&mut fresh, top(0, 1));
     apply(&mut fresh, Command::Undo);
     assert_eq!(caret_pos(&fresh), top(0, 1));
+}
+
+/* ----------------------------------------------------------- row 21 */
+
+/// Four pages (form feeds), "different first page" on: page 0 shows the
+/// first-page header `rIdF`, pages 1-3 the default header `rIdD`.
+fn four_pages_with_headers() -> DocumentTree {
+    let mut d = doc_of("One\u{000C}\nTwo\u{000C}\nThree\u{000C}\nFour");
+    let part = |text: &str| {
+        vec![engine::Block::Paragraph(engine::Paragraph {
+            text: text.to_string(),
+            ..Default::default()
+        })]
+    };
+    d.headers
+        .insert("rIdF".to_string(), part("First page header"));
+    d.headers
+        .insert("rIdD".to_string(), part("Default header text"));
+    d.body_section.header_refs.first = Some("rIdF".to_string());
+    d.body_section.header_refs.default = Some("rIdD".to_string());
+    d.body_section.title_pg = true;
+    d
+}
+
+/// `(story page, story rid, caret, caret rect)` of a `SelectionChanged`.
+fn story_caret(evt: Event) -> (u32, String, BridgeLogicalPos, BridgeRect) {
+    match evt {
+        Event::SelectionChanged {
+            editing_story,
+            range,
+            caret,
+            ..
+        } => {
+            let story = editing_story.expect("a header story");
+            assert_eq!(story.area, bridge::HeaderFooterArea::Header);
+            assert_eq!(range.start, range.end, "a collapsed caret");
+            (story.page, story.rid, range.end, caret)
+        }
+        other => panic!("expected SelectionChanged, got {other:?}"),
+    }
+}
+
+/// Issue #569 (memo §5: "In header editing they walk the part instances
+/// page by page") — PageDown / PageUp inside a header re-anchor the story
+/// on the next / previous page that shows the SAME part, the caret on the
+/// same position of the part at the sticky x; a page showing another part
+/// (the different first page) is not an instance, and past the last /
+/// first instance nothing moves. Typing afterwards edits the same part.
+#[test]
+fn page_down_and_up_in_a_header_walk_the_parts_page_instances() {
+    let mut e = engine_with(four_pages_with_headers());
+    let (page, rid, ..) = story_caret(apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 1,
+            area: bridge::HeaderFooterArea::Header,
+        },
+    ));
+    assert_eq!((page, rid.as_str()), (1, "rIdD"));
+    let (_, _, at, rect1) = story_caret(apply(
+        &mut e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: top(0, 8),
+                end: top(0, 8),
+            },
+            caret: top(0, 8),
+        },
+    ));
+    assert_eq!(at, top(0, 8));
+
+    let step = |e: &mut Engine, direction| {
+        story_caret(apply(
+            e,
+            Command::MoveCaret {
+                direction,
+                extend: false,
+            },
+        ))
+    };
+    let (page, rid, at, rect2) = step(&mut e, MoveDirection::PageDown);
+    assert_eq!((page, rid.as_str()), (2, "rIdD"), "the next instance");
+    assert_eq!(at, top(0, 8), "the same place in the part");
+    assert!((rect2.x - rect1.x).abs() < 0.5, "the column holds");
+    assert!(rect2.y > rect1.y + 100.0, "a page further down");
+    let (page, _, at, _) = step(&mut e, MoveDirection::PageDown);
+    assert_eq!((page, at.offset), (3, 8));
+    let (page, _, at, _) = step(&mut e, MoveDirection::PageDown);
+    assert_eq!((page, at.offset), (3, 8), "no instance after the last page");
+
+    let (page, _, _, _) = step(&mut e, MoveDirection::PageUp);
+    assert_eq!(page, 2);
+    let (page, _, _, rect) = step(&mut e, MoveDirection::PageUp);
+    assert_eq!(page, 1);
+    assert!((rect.y - rect1.y).abs() < 0.5, "back on page 1's band");
+    let (page, rid, at, _) = step(&mut e, MoveDirection::PageUp);
+    assert_eq!(
+        (page, rid.as_str(), at.offset),
+        (1, "rIdD", 8),
+        "page 0 shows the first-page part, not an instance of this one"
+    );
+
+    /* After walking, typing edits the same part. */
+    step(&mut e, MoveDirection::PageDown);
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "X".into(),
+        },
+    );
+    let part = e.undo.current().headers.get("rIdD").cloned().expect("part");
+    let engine::Block::Paragraph(p) = &part[0] else {
+        panic!("a paragraph");
+    };
+    assert_eq!(p.text, "Default Xheader text");
+
+    /* The first-page part has no other instance. */
+    let (page, rid, ..) = story_caret(apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: bridge::HeaderFooterArea::Header,
+        },
+    ));
+    assert_eq!((page, rid.as_str()), (0, "rIdF"));
+    let (page, rid, ..) = step(&mut e, MoveDirection::PageDown);
+    assert_eq!((page, rid.as_str()), (0, "rIdF"));
 }

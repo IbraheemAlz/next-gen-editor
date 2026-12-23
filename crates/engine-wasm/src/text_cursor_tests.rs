@@ -6,10 +6,13 @@
 //! * Row 2 (memo §1, §3) — the caret never rests inside a grapheme cluster
 //!   and Left / Right step one cluster per press, ligatures included
 //!   (`grapheme_slots`).
+//! * Row 14 (memo §3, #570) — a field is atomic for the selection, not for
+//!   the caret.
 //! * Row 20 (memo §5) — Ctrl+Left / Ctrl+Right stop at three classes:
 //!   text, punctuation, separators (`engine::words`, issue #598).
 //! * Row 37 (memo §10) — an empty IME commit leaves the document and the
-//!   selection as they were.
+//!   selection as they were; a composition over a selection replaces it in
+//!   the preview from its start (#571).
 
 use super::*;
 
@@ -361,4 +364,343 @@ fn an_empty_ime_commit_restores_the_text_and_the_selection() {
         "Hello world!"
     );
     assert_eq!(e.undo.depth(), depth, "no undo step");
+}
+
+/// The laid-out runs of body paragraph 0 WITH the live composition:
+/// `(source range in the previewed text, underlined, struck)`.
+fn preview_runs(e: &Engine) -> Vec<(std::ops::Range<u32>, bool, bool)> {
+    let (pages, ..) = e.build_pages(e.scale(), true, None).expect("layout");
+    let Some(LayoutBlock::Paragraph(p)) = pages[0].blocks.first() else {
+        panic!("a paragraph");
+    };
+    let mut runs: Vec<_> = p
+        .lines
+        .iter()
+        .flat_map(|l| l.runs.iter())
+        .map(|r| {
+            (
+                r.source_range.clone(),
+                r.attrs.underline.is_visible(),
+                r.attrs.strike,
+            )
+        })
+        .collect();
+    runs.sort_by_key(|(r, ..)| r.start);
+    runs
+}
+
+/// The end of the previewed text (every byte the paragraph lays out).
+fn preview_len(e: &Engine) -> u32 {
+    preview_runs(e)
+        .iter()
+        .map(|(r, ..)| r.end)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The byte ranges of the runs with `pick` set, merged.
+fn preview_ranges(e: &Engine, pick: impl Fn(bool, bool) -> bool) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (r, underlined, struck) in preview_runs(e) {
+        if !pick(underlined, struck) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.1 == r.start => last.1 = r.end,
+            _ => out.push((r.start, r.end)),
+        }
+    }
+    out
+}
+
+fn select(e: &mut Engine, anchor: u32, caret: u32) {
+    apply(
+        e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: bpos_top(0, anchor),
+                end: bpos_top(0, caret),
+            },
+            caret: bpos_top(0, caret),
+        },
+    );
+}
+
+fn compose(e: &mut Engine, text: &str) -> Event {
+    apply(
+        e,
+        Command::UpdateComposition {
+            text: text.into(),
+            target_range: None,
+        },
+    )
+}
+
+/// Issue #571 (memo §10: a composition REPLACES the selection) — composing
+/// over `world` in `Hello world!` anchors at the selection's start and the
+/// preview no longer lays the selected text out: no glyph for the replaced
+/// range, the underlined composition in its place. The engine's selection
+/// is untouched, so a cancel brings `world` back, still selected; a commit
+/// is ONE undo step. In review mode the preview strikes the selection
+/// behind the composed text, as the commit marks it.
+#[test]
+fn a_composition_over_a_selection_replaces_it_in_the_preview() {
+    let mut e = engine_for("Hello world!");
+    let at6 = bpos_top(0, 6);
+    let start_caret = match apply(
+        &mut e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: at6.clone(),
+                end: at6.clone(),
+            },
+            caret: at6,
+        },
+    ) {
+        Event::SelectionChanged { caret, .. } => caret,
+        other => panic!("{other:?}"),
+    };
+    select(&mut e, 6, 11);
+    let (replaces, caret) = match apply(&mut e, Command::BeginComposition { at: None }) {
+        Event::CompositionUpdated {
+            at,
+            replaces,
+            caret,
+            ..
+        } => {
+            assert_eq!(at, bpos_top(0, 6), "anchored at the selection's start");
+            (replaces, caret)
+        }
+        other => panic!("{other:?}"),
+    };
+    let replaces = replaces.expect("the selection is replaced");
+    assert_eq!((replaces.start.offset, replaces.end.offset), (6, 11));
+    let caret = caret.expect("the caret at the composition");
+    assert!(
+        (caret.x - start_caret.x).abs() < 0.5,
+        "{caret:?} vs {start_caret:?}"
+    );
+    /* Composing has started: `world` is already gone from the preview. */
+    assert_eq!(preview_len(&e), utf8_len("Hello !"));
+    compose(&mut e, "日本");
+    assert_eq!(
+        preview_len(&e),
+        utf8_len("Hello 日本!"),
+        "no glyph for `world`"
+    );
+    assert_eq!(
+        preview_ranges(&e, |u, _| u),
+        vec![(6, 6 + utf8_len("日本"))],
+        "the underlined composition sits where the selection was"
+    );
+    /* An empty / cancelled commit: `world` is back, still selected. */
+    compose(&mut e, "");
+    match apply(&mut e, Command::EndComposition { commit: true }) {
+        Event::SelectionChanged { range, .. } => {
+            assert_eq!((range.start.offset, range.end.offset), (6, 11));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(preview_len(&e), utf8_len("Hello world!"));
+    assert_eq!(
+        e.undo.current().nth_paragraph(0).unwrap().text,
+        "Hello world!"
+    );
+
+    /* A commit replaces the selection as one undo step. */
+    let depth = e.undo.depth();
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(
+        e.undo.current().nth_paragraph(0).unwrap().text,
+        "Hello 日本!"
+    );
+    assert_eq!(e.undo.depth(), depth + 1, "one undo step");
+    apply(&mut e, Command::Undo);
+    assert_eq!(
+        e.undo.current().nth_paragraph(0).unwrap().text,
+        "Hello world!"
+    );
+
+    /* Review mode: the selection stays on screen, struck, after the
+    composed text — what the commit will produce. */
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    select(&mut e, 6, 11);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    let comp_end = 6 + utf8_len("日本");
+    assert_eq!(preview_len(&e), utf8_len("Hello 日本world!"));
+    assert_eq!(preview_ranges(&e, |_, s| s), vec![(comp_end, comp_end + 5)]);
+    compose(&mut e, "");
+    apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(
+        e.undo.current().nth_paragraph(0).unwrap().text,
+        "Hello world!"
+    );
+}
+
+fn utf8_len(s: &str) -> u32 {
+    s.len() as u32
+}
+
+/// Issues #571 / #598 — composing over a double-clicked word (the word and
+/// the separator after it) previews what the commit produces: the commit
+/// keeps that separator before the next word (`typing_replace_end`), so the
+/// preview does not glue the composed text to it.
+#[test]
+fn a_composition_over_a_double_clicked_word_keeps_its_trailing_space() {
+    let mut e = engine_for("one two three");
+    select(&mut e, 4, 8);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "X");
+    assert_eq!(preview_len(&e), utf8_len("one X three"));
+    apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(
+        e.undo.current().nth_paragraph(0).unwrap().text,
+        "one X three"
+    );
+}
+
+/// Issue #571 — the header / footer band previews through the same splice:
+/// composing over a selection in a header lays the band out without it.
+#[test]
+fn a_composition_over_a_header_selection_replaces_it_in_the_band() {
+    let mut e = engine_for("Body");
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: bridge::HeaderFooterArea::Header,
+        },
+    );
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "Head words".into(),
+        },
+    );
+    select(&mut e, 5, 10);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "X");
+    let (pages, ..) = e.build_pages(e.scale(), true, None).expect("layout");
+    let band = pages[0].header.as_ref().expect("the header band");
+    let Some(LayoutBlock::Paragraph(p)) = band.blocks.first() else {
+        panic!("a band paragraph");
+    };
+    let end = p
+        .lines
+        .iter()
+        .flat_map(|l| l.runs.iter())
+        .map(|r| r.source_range.end)
+        .max();
+    assert_eq!(end, Some(utf8_len("Head X")), "`words` is not laid out");
+}
+
+/* ------------------------------------------------------------------ */
+/* Row 14                                                              */
+
+/// `Due 10/23/2026 done` with a DATE field over `10/23/2026` ([4, 14)).
+fn date_field_engine() -> Engine {
+    let doc = DocumentTree::from_text("Due  done").insert_field_at(
+        engine::LogicalPos {
+            path: engine::BlockPath::top(0),
+            offset: 4,
+        },
+        "DATE",
+        "10/23/2026",
+    );
+    tests::test_engine_with_doc(doc)
+}
+
+/// `(anchor, caret)` offsets after `cmd`.
+fn selection_after(e: &mut Engine, cmd: Command) -> (u32, u32) {
+    match apply(e, cmd) {
+        Event::SelectionChanged { .. } => {
+            let s = e.selection.as_ref().expect("selection");
+            (s.anchor.offset, s.caret.offset)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn shift(direction: MoveDirection) -> Command {
+    Command::MoveCaret {
+        direction,
+        extend: true,
+    }
+}
+
+/// The paragraph's first field's result range.
+fn first_field(e: &Engine) -> (u32, u32) {
+    let f = &e.undo.current().nth_paragraph(0).unwrap().fields[0];
+    (f.start, f.end)
+}
+
+/// Issue #570 (memo §3) — fields are atomic for SELECTION, not for the
+/// caret: Right from just before a field lands one grapheme inside its
+/// result, Ctrl+Right stops inside it at a word-class change, a click in
+/// the result places a caret there, and typing there grows the field (the
+/// memo says nothing about typing in a result; #43's rule — Word keeps a
+/// field whose cached result you edit — stands). Shift+arrows still take
+/// the field whole unless both ends stay inside it.
+#[test]
+fn a_field_is_atomic_for_selection_but_not_for_the_caret() {
+    let mut e = date_field_engine();
+    assert_eq!(first_field(&e), (4, 14));
+
+    caret_at(&mut e, 4);
+    assert_eq!(press(&mut e, MoveDirection::Right), 5, "into the result");
+    assert_eq!(press(&mut e, MoveDirection::Right), 6);
+    caret_at(&mut e, 4);
+    assert_eq!(press(&mut e, MoveDirection::WordRight), 6, "`10` | `/`");
+
+    /* Shift+Right from the same place takes the field whole. */
+    caret_at(&mut e, 4);
+    assert_eq!(
+        selection_after(&mut e, shift(MoveDirection::Right)),
+        (4, 14)
+    );
+    /* Both ends inside the result: a partial selection of it. */
+    caret_at(&mut e, 6);
+    assert_eq!(selection_after(&mut e, shift(MoveDirection::Right)), (6, 7));
+    assert_eq!(selection_after(&mut e, shift(MoveDirection::Right)), (6, 8));
+    /* The focus leaves the field: the anchor grows over it. */
+    caret_at(&mut e, 13);
+    assert_eq!(
+        selection_after(&mut e, shift(MoveDirection::Right)),
+        (4, 14)
+    );
+
+    /* A click inside the result places a caret. */
+    let geom = e.document_geometry().expect("geometry");
+    let line = &geom[0];
+    let slot = line
+        .slots
+        .iter()
+        .find(|s| s.byte == 9)
+        .expect("a caret stop inside the result");
+    let y = line.y_top + line.height / 2.0;
+    let at = selection_after(
+        &mut e,
+        Command::PlaceCaretAtPoint {
+            page: 0,
+            at: BridgePoint { x: slot.x, y },
+        },
+    );
+    assert_eq!(at, (9, 9), "a caret, not the field selected");
+    /* Typing there edits the cached result; the field grows. */
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "X".into(),
+        },
+    );
+    assert_eq!(
+        e.undo.current().nth_paragraph(0).unwrap().text,
+        "Due 10/23X/2026 done"
+    );
+    assert_eq!(first_field(&e), (4, 15));
 }

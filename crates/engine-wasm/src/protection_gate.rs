@@ -359,13 +359,27 @@ impl Engine {
                 }
                 let raw = self.delete_target_raw(sel.caret.clone(), *forward, *by_word);
                 match self.delete_target(sel.caret.clone(), *forward, *by_word) {
-                    Some((start, end)) => TextIntent::Edit(TextTarget {
+                    Some(FieldDeleteStep::Delete(start, end)) => TextIntent::Edit(TextTarget {
                         start,
                         end,
                         edit: FormEdit::Text { inserts: false },
                         text: String::new(),
                         raw_delete: raw,
                     }),
+                    /* Issue #570 — next to a field the first press only
+                    selects it; gate it as the raw step, so a text form
+                    field's result (its caret sits at the result's end
+                    after filling it in) still loses one character. */
+                    Some(FieldDeleteStep::Select(..)) => match raw.clone() {
+                        Some((start, end)) => TextIntent::Edit(TextTarget {
+                            start,
+                            end,
+                            edit: FormEdit::Text { inserts: false },
+                            text: String::new(),
+                            raw_delete: raw,
+                        }),
+                        None => TextIntent::Inert,
+                    },
                     None => TextIntent::Inert,
                 }
             }
