@@ -86,11 +86,20 @@ fn hash_indent<H: Hasher>(indent: &engine::Indent, h: &mut H) {
         end_twips,
         first_line_twips,
         hanging_twips,
+        // Issue #819 — an explicit zero holds a list level's indent off
+        // (`effective_indent_twips`).
+        zero:
+            engine::IndentZero {
+                start: zero_start,
+                end: zero_end,
+                first_line: zero_first_line,
+            },
     } = indent;
     start_twips.hash(h);
     end_twips.hash(h);
     first_line_twips.hash(h);
     hanging_twips.hash(h);
+    (zero_start, zero_end, zero_first_line).hash(h);
 }
 
 fn hash_float_anchor<H: Hasher>(anchor: &engine::FloatAnchor, h: &mut H) {

@@ -5626,10 +5626,16 @@ fn props_to_layout_indents(props: &engine::ParaProperties, scale: f32) -> (f32, 
 /// (a ruler end-indent drag writes `{0, E, 0, 0}`; a docx pPr may carry only
 /// `w:ind w:end`) must not strip the level's start/hanging wholesale — that
 /// re-creates the issue-#50 invisible-marker collapse this fallback exists
-/// to fix. "Set" is approximated as non-zero, the same flat-struct
-/// trade-off documented on `ParaProperties::merged_with`. `firstLine`/
-/// `hanging` merge as a pair (mutually exclusive in OOXML — one side being
-/// set shadows both of the level's).
+/// to fix. "Set" is `Indent::names_*` (issue #819: an explicit zero is set —
+/// `<w:ind w:left="0" w:firstLine="0"/>` puts a list item flush at the
+/// margin). `firstLine` / `hanging` merge as a pair (mutually exclusive in
+/// OOXML — one side being set shadows both of the level's).
+///
+/// Word applies a numbering level between the paragraph STYLE and the
+/// paragraph's own formatting when the paragraph carries the `<w:numPr>`
+/// itself: "List Paragraph" indents every item by 0.5 in, and it is the
+/// level's indent that sets the second level of a list further in. A list
+/// the style binds keeps the style's own indent over the level's.
 ///
 /// The level indent is authored leading-edge-relative (OOXML logical
 /// start), so for an RTL paragraph it lands on the end slot before the
@@ -5659,17 +5665,30 @@ fn effective_indent_twips(
         ShapingDirection::Rtl => (li.end_twips, li.start_twips),
         ShapingDirection::Ltr => (li.start_twips, li.end_twips),
     };
-    let s = if d.start_twips != 0 {
+    /* What outranks the level: the paragraph's own indent, and the style's
+    when the style binds the list. */
+    let own = para.direct_overrides.indent;
+    let own_list = para.direct_overrides.list_item.is_some();
+    let over = |own: bool, any: bool, level: bool| own || (any && !(own_list && level));
+    let (li_start, li_end) = match base_direction {
+        ShapingDirection::Rtl => (li.names_end(), li.names_start()),
+        ShapingDirection::Ltr => (li.names_start(), li.names_end()),
+    };
+    let s = if over(own.names_start(), d.names_start(), li_start) {
         d.start_twips
     } else {
         li_start_slot
     };
-    let e = if d.end_twips != 0 {
+    let e = if over(own.names_end(), d.names_end(), li_end) {
         d.end_twips
     } else {
         li_end_slot
     };
-    let (fl, hang) = if d.first_line_twips != 0 || d.hanging_twips != 0 {
+    let (fl, hang) = if over(
+        own.names_first_line(),
+        d.names_first_line(),
+        li.names_first_line(),
+    ) {
         (d.first_line_twips, d.hanging_twips)
     } else {
         (li.first_line_twips, li.hanging_twips)
@@ -21635,16 +21654,16 @@ impl Engine {
                 });
             }
             if let Some(v) = p.indent_start_pt {
-                out.indent.start_twips = (v * 20.0).round() as i32;
+                out.indent.set_start((v * 20.0).round() as i32);
             }
             if let Some(v) = p.indent_end_pt {
-                out.indent.end_twips = (v * 20.0).round() as i32;
+                out.indent.set_end((v * 20.0).round() as i32);
             }
             if let Some(v) = p.first_line_pt {
                 if v >= 0.0 {
-                    out.indent.first_line_twips = (v * 20.0).round() as i32;
+                    out.indent.set_first_line((v * 20.0).round() as i32);
                 } else {
-                    out.indent.hanging_twips = (-v * 20.0).round() as i32;
+                    out.indent.set_hanging((-v * 20.0).round() as i32);
                 }
             }
             out
@@ -25837,6 +25856,7 @@ mod tests {
             end_twips: 0,
             first_line_twips: 0,
             hanging_twips: 360,
+            ..Default::default()
         });
         assert_eq!(
             effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
@@ -25944,6 +25964,7 @@ mod tests {
             end_twips: 0,
             first_line_twips: 0,
             hanging_twips: 360,
+            ..Default::default()
         });
         let path = BridgeBlockPath::top(0);
         let e = test_engine(para.clone());
@@ -25996,6 +26017,7 @@ mod tests {
             end_twips: 0,
             first_line_twips: 0,
             hanging_twips: 360,
+            ..Default::default()
         });
         let k3 = paragraph_layout_key(&para, &cfg, 1.0, 300.0, empty_sctx());
         assert_ne!(k_plain, k1);

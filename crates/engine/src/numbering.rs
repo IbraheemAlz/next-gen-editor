@@ -323,6 +323,7 @@ fn stock_bullet_levels() -> Vec<LvlDef> {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             },
             marker_font: None,
         })
@@ -358,6 +359,7 @@ fn stock_number_levels() -> Vec<LvlDef> {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             },
             marker_font: None,
         })

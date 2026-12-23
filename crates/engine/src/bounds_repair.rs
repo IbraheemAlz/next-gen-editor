@@ -154,6 +154,8 @@ fn repair_indent(i: &mut Indent) -> u32 {
         end_twips,
         first_line_twips,
         hanging_twips,
+        /* Issue #819 — flags beside a value; any combination is valid. */
+        zero: _,
     } = i;
     clamp_i32(start_twips, -MAX_TWIPS, MAX_TWIPS)
         + clamp_i32(end_twips, -MAX_TWIPS, MAX_TWIPS)

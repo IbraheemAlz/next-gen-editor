@@ -3752,6 +3752,13 @@ pub enum Alignment {
 /// `engine-wasm` boundary so the pure document model has no float-DPI
 /// dependency. `first_line` and `hanging` are mutually exclusive in OOXML;
 /// the reader sets the matching field and zeroes the other.
+///
+/// Issue #819 — the attributes cascade one by one (§17.3.1.12: an omitted
+/// one keeps what the level below set; `firstLine` / `hanging` are ONE, the
+/// first line's offset), and an explicit zero is a value: set them through
+/// [`Self::set_start`] / [`Self::set_end`] / [`Self::set_first_line`] /
+/// [`Self::set_hanging`], ask [`Self::names_start`] & co., fold with
+/// [`Self::over`].
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct Indent {
@@ -3759,6 +3766,114 @@ pub struct Indent {
     pub end_twips: i32,
     pub first_line_twips: i32,
     pub hanging_twips: i32,
+    /// The parts set to ZERO on purpose (see [`IndentZero`]). Not
+    /// serialized when default.
+    #[serde(skip_serializing_if = "IndentZero::is_default")]
+    pub zero: IndentZero,
+}
+
+/// Issue #819 — which parts of an [`Indent`] its level sets to zero
+/// explicitly (`<w:ind w:left="0"/>`), as [`SpacingZero`] does for the
+/// paragraph spacing: a flat `0` also means "this level says nothing".
+/// Read only where the value beside it is 0.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct IndentZero {
+    pub start: bool,
+    pub end: bool,
+    /// `w:firstLine="0"` / `w:hanging="0"`: no first-line offset.
+    pub first_line: bool,
+}
+
+impl IndentZero {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Indent {
+    pub fn set_start(&mut self, twips: i32) {
+        self.start_twips = twips;
+        self.zero.start = twips == 0;
+    }
+
+    pub fn set_end(&mut self, twips: i32) {
+        self.end_twips = twips;
+        self.zero.end = twips == 0;
+    }
+
+    /// The first line starts `twips` further in (clears a hanging indent).
+    pub fn set_first_line(&mut self, twips: i32) {
+        self.first_line_twips = twips;
+        self.hanging_twips = 0;
+        self.zero.first_line = twips == 0;
+    }
+
+    /// The first line starts `twips` further out (clears a first-line
+    /// indent).
+    pub fn set_hanging(&mut self, twips: i32) {
+        self.hanging_twips = twips;
+        self.first_line_twips = 0;
+        self.zero.first_line = twips == 0;
+    }
+
+    /// This level says something about the leading indent (a value, or an
+    /// explicit zero).
+    pub fn names_start(&self) -> bool {
+        self.start_twips != 0 || self.zero.start
+    }
+
+    /// [`Self::names_start`] for the trailing indent.
+    pub fn names_end(&self) -> bool {
+        self.end_twips != 0 || self.zero.end
+    }
+
+    /// [`Self::names_start`] for the first line's offset.
+    pub fn names_first_line(&self) -> bool {
+        self.first_line_twips != 0 || self.hanging_twips != 0 || self.zero.first_line
+    }
+
+    /// `self` over `base`: each part from `self` where it names it, else
+    /// `base`'s.
+    pub fn over(self, base: Indent) -> Indent {
+        let mut out = base;
+        if self.names_start() {
+            out.start_twips = self.start_twips;
+            out.zero.start = self.zero.start;
+        }
+        if self.names_end() {
+            out.end_twips = self.end_twips;
+            out.zero.end = self.zero.end;
+        }
+        if self.names_first_line() {
+            out.first_line_twips = self.first_line_twips;
+            out.hanging_twips = self.hanging_twips;
+            out.zero.first_line = self.zero.first_line;
+        }
+        out
+    }
+
+    /// `self` with every part left out that it only repeats from `base` and
+    /// `own` does not name (what the writer leaves to the cascade).
+    pub fn without_inherited(self, base: &Indent, own: &Indent) -> Indent {
+        let mut out = self;
+        if !own.names_start() && self.start_twips == base.start_twips {
+            out.start_twips = 0;
+            out.zero.start = false;
+        }
+        if !own.names_end() && self.end_twips == base.end_twips {
+            out.end_twips = 0;
+            out.zero.end = false;
+        }
+        if !own.names_first_line()
+            && (self.first_line_twips, self.hanging_twips)
+                == (base.first_line_twips, base.hanging_twips)
+        {
+            (out.first_line_twips, out.hanging_twips) = (0, 0);
+            out.zero.first_line = false;
+        }
+        out
+    }
 }
 
 /// Per-paragraph vertical spacing. Twips, matching `<w:spacing>`.
@@ -4160,14 +4275,9 @@ impl ParaProperties {
     /// the Phase 3 `format_docx::style_resolver` to fold a basedOn chain
     /// root → leaf and then drop direct `<w:pPr>` on top.
     ///
-    /// Issue #623 — `<w:spacing>` cascades per ATTRIBUTE (ECMA-376
-    /// §17.3.1.33: an omitted `w:before` / `w:after` keeps what the level
-    /// below set), and an explicit zero counts as set.
-    ///
-    /// **Known limitation.** `Indent` is still flat and replaced whole, so
-    /// we cannot distinguish "child specified 0" from "child inherited": a
-    /// child whose `<w:ind w:start="0"/>` is intentional will lose to a
-    /// parent's non-zero start.
+    /// Issues #623 / #819 — `<w:spacing>` and `<w:ind>` cascade per
+    /// ATTRIBUTE (ECMA-376 §17.3.1.33 / §17.3.1.12: an omitted one keeps
+    /// what the level below set), and an explicit zero counts as set.
     pub fn merged_with(self, patch: ParaProperties) -> ParaProperties {
         /* Issue #395 — borders cascade PER EDGE (evaluated first: the
         struct literal below moves both sides' borders). */
@@ -4205,11 +4315,7 @@ impl ParaProperties {
             },
             shading: patch.shading.or(self.shading),
             alignment: patch.alignment.or(self.alignment),
-            indent: if patch.indent == Indent::default() {
-                self.indent
-            } else {
-                patch.indent
-            },
+            indent: patch.indent.over(self.indent),
             spacing: Spacing {
                 before_twips,
                 after_twips,
@@ -9649,20 +9755,33 @@ impl DocumentTree {
         /* No `.max(0.0)` floor: negative start/end are first-class outdents
         (Bug B — "the grey area"). The Ruler clamps the drag to the page
         edge so the model never receives an outdent larger than the margin. */
-        let start_twips = (start_pt * 20.0).round() as i32;
-        let end_twips = (end_pt * 20.0).round() as i32;
-        let (first_line_twips, hanging_twips) = if first_line_pt >= 0.0 {
-            ((first_line_pt * 20.0).round() as i32, 0)
+        let mut want = Indent::default();
+        want.set_start((start_pt * 20.0).round() as i32);
+        want.set_end((end_pt * 20.0).round() as i32);
+        if first_line_pt >= 0.0 {
+            want.set_first_line((first_line_pt * 20.0).round() as i32);
         } else {
-            (0, (-first_line_pt * 20.0).round() as i32)
-        };
+            want.set_hanging((-first_line_pt * 20.0).round() as i32);
+        }
         let mut blocks = self.blocks.clone();
+        let cascade = self.style_cascade();
         let apply = |para: &mut Paragraph| {
-            let new_ind = Indent {
-                start_twips,
-                end_twips,
-                first_line_twips,
-                hanging_twips,
+            /* Issue #819 — a zero is spelled out only where it holds an
+            inherited indent off (the style's, or the list level's). */
+            let inherited = cascade
+                .para(&self.style_defaults, para.style_id.as_deref())
+                .indent;
+            let level = para.resolved_list_indent.unwrap_or_default();
+            let mut new_ind = want;
+            new_ind.zero = IndentZero {
+                start: want.zero.start
+                    && (inherited.start_twips != 0
+                        || level.start_twips != 0
+                        || level.end_twips != 0),
+                end: want.zero.end
+                    && (inherited.end_twips != 0 || level.start_twips != 0 || level.end_twips != 0),
+                first_line: want.zero.first_line
+                    && (inherited.names_first_line() || level.names_first_line()),
             };
             para.props.indent = new_ind;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
@@ -18726,6 +18845,7 @@ mod tests {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             }),
             "level-0 stock indent must ride along with the marker"
         );
@@ -18758,6 +18878,7 @@ mod tests {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             }),
             "level-1 stock indent must follow the demote"
         );

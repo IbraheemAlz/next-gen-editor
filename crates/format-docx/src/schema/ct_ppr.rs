@@ -121,19 +121,19 @@ fn attr_utwips(e: &BytesStart, key: &[u8]) -> Option<i32> {
 /// Also the numbering-level `<w:ind>` reader (`parts::numbering`).
 pub(crate) fn apply_ind(e: &BytesStart, ind: &mut Indent) {
     if let Some(v) = attr_twips(e, b"w:start").or_else(|| attr_twips(e, b"w:left")) {
-        ind.start_twips = v;
+        ind.set_start(v);
     }
     if let Some(v) = attr_twips(e, b"w:end").or_else(|| attr_twips(e, b"w:right")) {
-        ind.end_twips = v;
+        ind.set_end(v);
     }
     /* firstLine and hanging are mutually exclusive in OOXML — `<w:hanging>`
-    overrides `<w:firstLine>`. Engine stores both, zeroing the other. */
+    overrides `<w:firstLine>`. Engine stores both, zeroing the other.
+    Issue #819 — an explicit zero is recorded as one (`Indent::set_*`), so
+    it wins over an inherited indent. */
     if let Some(v) = attr_utwips(e, b"w:hanging") {
-        ind.hanging_twips = v;
-        ind.first_line_twips = 0;
+        ind.set_hanging(v);
     } else if let Some(v) = attr_utwips(e, b"w:firstLine") {
-        ind.first_line_twips = v;
-        ind.hanging_twips = 0;
+        ind.set_first_line(v);
     }
 }
 

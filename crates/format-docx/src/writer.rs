@@ -992,26 +992,7 @@ fn ppr_children(
         s.push_str("/>");
         ch.push(rank(b"w:spacing"), s);
     }
-    let ind = &props.indent;
-    if ind.start_twips != 0
-        || ind.end_twips != 0
-        || ind.first_line_twips != 0
-        || ind.hanging_twips != 0
-    {
-        let mut s = String::from("<w:ind");
-        if ind.start_twips != 0 {
-            s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
-        }
-        if ind.end_twips != 0 {
-            s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
-        }
-        if ind.first_line_twips != 0 {
-            s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
-        }
-        if ind.hanging_twips != 0 {
-            s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
-        }
-        s.push_str("/>");
+    if let Some(s) = ind_xml(&props.indent) {
         ch.push(rank(b"w:ind"), s);
     }
     if let Some(a) = props.alignment {
@@ -1487,7 +1468,8 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             suppress_line_numbers: _,
         } = props;
         omit!(alignment; direct.alignment.is_none());
-        omit!(indent; direct.indent == engine::Indent::default());
+        /* Issue #819 — each part of the indent on its own. */
+        p.indent = p.indent.without_inherited(&inherited.indent, &direct.indent);
         /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
         is left out on its own. */
         if !direct.names_space_before()
@@ -1520,6 +1502,29 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(borders, border_spelling; direct.borders.is_none());
         (p != *props).then_some(p)
     })
+}
+
+/// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
+/// set to zero on purpose is written as `"0"`: it holds an inherited indent
+/// off. Shared by paragraphs, styles and the numbering levels.
+pub(crate) fn ind_xml(ind: &engine::Indent) -> Option<String> {
+    if !(ind.names_start() || ind.names_end() || ind.names_first_line()) {
+        return None;
+    }
+    let mut s = String::from("<w:ind");
+    if ind.names_start() {
+        s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
+    }
+    if ind.names_end() {
+        s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
+    }
+    if ind.hanging_twips != 0 {
+        s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
+    } else if ind.names_first_line() {
+        s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
+    }
+    s.push_str("/>");
+    Some(s)
 }
 
 /// Issues #199 / #106 — the recorded source `<w:pPr>` still describes the
