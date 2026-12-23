@@ -758,3 +758,84 @@ fn forms_refused_composition_drops_the_preview() {
     assert!(e.composition.is_none());
     assert_eq!(text_of(&e, 0), "Please fill in the form below.");
 }
+
+/// The glyphs laid out for body paragraph `b` (the IME preview included).
+fn laid_out_glyphs(e: &Engine, b: usize) -> usize {
+    let (pages, ..) = e.build_pages(e.scale(), true, None).expect("layout");
+    pages[0].blocks[b]
+        .as_paragraph()
+        .expect("a paragraph")
+        .lines
+        .iter()
+        .flat_map(|l| l.runs.iter())
+        .map(|r| r.glyphs.len())
+        .sum()
+}
+
+/// Issue #727 — an IME commit the forms gate performs ITSELF (a text form
+/// field, a replacement from a run-level control's opener) ends the
+/// composition exactly like the handler: no composition is left, so the
+/// layout carries no preview over the committed text (the field used to
+/// show the composed text twice); the text is in the document once, as one
+/// undo step. Issue #663 — and the commit lands where it was composed when
+/// the selection moved while composing (a click into another field).
+#[test]
+fn forms_ime_commit_in_a_form_field_ends_the_composition() {
+    let compose = |e: &mut Engine, text: &str| {
+        let evt = apply(e, Command::BeginComposition { at: None });
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        let evt = apply(
+            e,
+            Command::UpdateComposition {
+                text: text.into(),
+                target_range: None,
+            },
+        );
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    };
+    let commit = |e: &mut Engine| {
+        let depth = e.undo.depth();
+        let evt = apply(e, Command::EndComposition { commit: true });
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+        assert_eq!(e.undo.depth(), depth + 1, "one undo step");
+        assert!(e.composition.is_none(), "the composition ended");
+    };
+    let mut e = forms_engine();
+    /* A fresh layout of the committed document, with no composition. */
+    let clean_glyphs = |e: &mut Engine, b: usize| {
+        let live = e.composition.take();
+        let n = laid_out_glyphs(e, b);
+        e.composition = live;
+        n
+    };
+
+    /* The text form field, selected whole (what a click does). */
+    select(&mut e, (2, 6), (2, 21));
+    compose(&mut e, "Cairo");
+    commit(&mut e);
+    assert_eq!(text_of(&e, 2), "City: Cairo");
+    assert_eq!(
+        laid_out_glyphs(&e, 2),
+        clean_glyphs(&mut e, 2),
+        "no preview laid out over the field"
+    );
+
+    /* The run-level control, replaced from its opener. */
+    select(&mut e, (1, 6), (1, 20));
+    compose(&mut e, "Ada");
+    commit(&mut e);
+    assert_eq!(text_of(&e, 1), "Name: Ada.");
+    assert_eq!(laid_out_glyphs(&e, 1), clean_glyphs(&mut e, 1));
+
+    /* Composing at the field's end, then a click into the control: the
+    text joins the field, the caret stays at the click. */
+    caret(&mut e, 2, 11);
+    compose(&mut e, "!");
+    caret(&mut e, 1, 7);
+    commit(&mut e);
+    assert_eq!(text_of(&e, 2), "City: Cairo!");
+    assert_eq!(text_of(&e, 1), "Name: Ada.");
+    let s = e.selection.clone().expect("selection");
+    assert_eq!((s.anchor, s.caret), (bpos_top(1, 7), bpos_top(1, 7)));
+    assert_eq!(laid_out_glyphs(&e, 2), clean_glyphs(&mut e, 2));
+}
