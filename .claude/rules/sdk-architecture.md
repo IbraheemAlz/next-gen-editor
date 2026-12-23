@@ -155,6 +155,37 @@ discipline.
       );
   };
   ```
+- **Menus have ONE primitive (issue #682).** A `role="menu"` popup is built
+  on `createMenu()` (`packages/ui/src/createMenu.ts`; the key decisions are the
+  pure, unit-tested `menuNav.ts`): spread `menu.trigger` on the trigger button
+  and `menu.list` on the list, render the list under `<Show when={menu.open()}>`,
+  and close from an item with `menu.close()`. It owns `aria-haspopup` /
+  `aria-expanded` / `aria-controls`, focus into the list on open (checked item,
+  else the first enabled one), the roving `tabindex`, Up / Down / Home / End
+  (disabled items skipped), Escape (this menu, focus back to the trigger), Tab
+  (whole tree, focus to the root trigger, Tab continues), submenus
+  (`createMenu({ parent })`: forward / back arrow, mirrored in RTL) and the
+  outside-press dismissal. Never re-add `onMouseLeave` or a `focusout` close
+  (the shell's hidden input re-grabs focus on `pointerup`, before an item's
+  click) and never hand-roll `aria-expanded` / Escape on a menu. A popover of
+  mixed controls is not a menu: give it `role="dialog"` + an `aria-label`.
+  A modal's focus trap is `createFocusTrap` (`focusTrap.ts`), shared by
+  `Dialog` and `TrapOverlay` (issue #683: focus seeds on "Reload engine", no
+  Escape binding on a crash overlay). e2e: `ts/e2e/menu-keyboard.spec.ts`.
+- **Colour tokens that carry text are text-grade (issue #684).**
+  `--nge-color-warning` / `-success` / `-accent-ins` are fill and border
+  colours (about 3.2 : 1 on white). Text uses `--nge-color-warning-text` /
+  `--nge-color-success-text`, a solid amber fill under white text uses
+  `--nge-color-warning-solid`, and a badge background is
+  `--nge-color-warning-tint`. `ts/src/theme-contrast.test.ts` computes
+  the WCAG ratio of every pair from the hex values in `theme.css`, requires a
+  declared role for every `--nge-color-*` token, and fails when a stylesheet
+  sets `color` / `background` from a decor-only token.
+- **Logical CSS properties only (issue #685).** Shelf stylesheets use
+  `inset-inline-start/end`, `margin-/padding-inline-*`, `border-inline-*`,
+  `border-start-end-radius`, `text-align: start/end`, so a `dir="rtl"` host
+  mirrors them. `left: 50%` centring and the Ruler's page-coordinate offsets
+  are direction-neutral and stay physical.
 - **Disabled states** must not visually disappear — `disabled` + reduced
   opacity + accessible `title` tooltip explaining why.
 - **Document protection (issue #449).** A control that dispatches a command
@@ -216,9 +247,9 @@ The matching CSS chip:
 ```css
 .nge-feature__badge {
     padding: 2px 6px;
-    background: rgba(217, 119, 6, 0.12);
+    background: var(--nge-color-warning-tint);
     border: 1px solid var(--nge-color-warning);
-    color: var(--nge-color-warning);
+    color: var(--nge-color-warning-text); /* >= 4.5 : 1 - issue #684 */
     border-radius: 999px;
     font-size: 10px;
     font-weight: 600;
@@ -251,7 +282,9 @@ When unsure, copy the existing shape:
   Track toggle were un-gated the same way). The pattern CSS chip survives
   in `FileMenu.css` for the next gated entry.
 - **Pinned bottom strip:** `StatusBar.tsx`.
-- **Crash overlay via Portal:** `TrapOverlay.tsx`.
+- **Crash overlay via Portal:** `TrapOverlay.tsx` (focus-trapped, issue #683).
+- **Menu / submenu / menu-button keyboard model:** `createMenu.ts`
+  (`StylesDropdown.tsx`, `FileMenu.tsx` for nested submenus).
 
 ## Migration anchor — `ts/src/sdk-bridge.tsx`
 

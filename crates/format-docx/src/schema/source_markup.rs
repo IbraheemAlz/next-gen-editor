@@ -1276,16 +1276,31 @@ fn parse_empty_element(xml: &str) -> Option<(Vec<u8>, RawAttrs)> {
 /// Issue #106 — the attribute bag for modeled property elements. For each
 /// regenerated `(rank, xml)` child that is a single empty element, find the
 /// first empty top-level child of the same name in `source` (the raw
-/// `<w:rPr>` / `<w:pPr>` the element was read from). When the source twin
-/// carries every regenerated attribute with the identical value and its
-/// only extras are attributes other than `w:val` (whose absence means
-/// "on" for toggles — `<w:b/>` must never adopt `<w:b w:val="0"/>`), the
-/// source bytes replace the regenerated ones: the unread attributes
-/// (`w:color` on `<w:u>`, `w:eastAsia` / `w:hint` on `<w:rFonts>`,
-/// `w:themeColor` on `<w:color>`, …) survive a formatting edit elsewhere
-/// in the element set. A changed modeled value fails the equality test,
-/// so a stale theme binding can never override a new explicit value.
-pub fn adopt_source_children(children: &mut [(u16, String)], source: &[u8]) {
+/// `<w:pPr>` / `<w:tblPr>` / `<w:trPr>` / `<w:tcPr>` the element was read
+/// from). When the source twin carries every regenerated attribute with
+/// the identical value, its only extras are attributes other than `w:val`
+/// (whose absence means "on" for toggles — `<w:b/>` must never adopt
+/// `<w:b w:val="0"/>`), and it READS as the regenerated child — `fold`,
+/// the container's own reader applied to one child, says the same of
+/// both — the source bytes replace the regenerated ones: the unread
+/// attributes (`w:themeFill` on `<w:shd>`, `w:afterLines` on
+/// `<w:spacing>`, …) survive a formatting edit elsewhere in the element
+/// set. A changed modeled value fails the equality test, so a stale theme
+/// binding can never override a new explicit value.
+///
+/// Issue #668 — the reading test is what keeps a CLEARED value cleared:
+/// the emitters leave a default out (`<w:spacing>` writes `w:before` /
+/// `w:after` only when non-zero, `w:line` / `w:lineRule` only with a line
+/// height; `<w:ind>` only its non-zero values), so once the user clears
+/// one the regenerated child is a strict subset of its twin and the
+/// twin's extra attribute is the very value the user removed. An extra
+/// the model owns refuses the adoption unless it only restates what the
+/// model holds (`w:after="0"`); one the model does not read never does.
+pub fn adopt_source_children<T: PartialEq>(
+    children: &mut [(u16, String)],
+    source: &[u8],
+    fold: impl Fn(&[u8]) -> Option<T>,
+) {
     let twins = top_level_children(source);
     if twins.is_empty() {
         return;
@@ -1312,6 +1327,7 @@ pub fn adopt_source_children(children: &mut [(u16, String)], source: &[u8]) {
             .all(|(sk, _)| sk.as_slice() != b"w:val");
         if superset
             && extras_ok
+            && fold(raw) == fold(xml.as_bytes())
             && let Ok(s) = std::str::from_utf8(raw)
         {
             *xml = s.to_owned();
@@ -1519,11 +1535,16 @@ mod tests {
         xs.iter().map(|x| (0u16, (*x).to_string())).collect()
     }
 
+    /// The attribute rule alone: a fold that reads nothing.
+    fn reads_nothing(_: &[u8]) -> Option<()> {
+        Some(())
+    }
+
     #[test]
     fn adopt_keeps_unread_attributes_of_an_unchanged_child() {
         let src = br#"<w:rPr><w:b/><w:u w:val="single" w:color="FF0000"/></w:rPr>"#;
         let mut ch = children(&[r#"<w:i/>"#, r#"<w:u w:val="single"/>"#]);
-        adopt_source_children(&mut ch, src);
+        adopt_source_children(&mut ch, src, reads_nothing);
         assert_eq!(ch[1].1, r#"<w:u w:val="single" w:color="FF0000"/>"#);
         assert_eq!(ch[0].1, "<w:i/>");
     }
@@ -1533,7 +1554,7 @@ mod tests {
         let src =
             br#"<w:rPr><w:b w:val="0"/><w:rFonts w:ascii="A" w:asciiTheme="minorHAnsi"/></w:rPr>"#;
         let mut ch = children(&[r#"<w:b/>"#, r#"<w:rFonts w:ascii="B"/>"#]);
-        adopt_source_children(&mut ch, src);
+        adopt_source_children(&mut ch, src, reads_nothing);
         assert_eq!(ch[0].1, "<w:b/>", "a w:val extra is semantic");
         assert_eq!(ch[1].1, r#"<w:rFonts w:ascii="B"/>"#, "changed font");
     }
@@ -1542,8 +1563,45 @@ mod tests {
     fn adopt_ignores_container_children() {
         let src = br#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>"#;
         let mut ch = children(&[r#"<w:tabs><w:tab w:val="left" w:pos="1440"/></w:tabs>"#]);
-        adopt_source_children(&mut ch, src);
+        adopt_source_children(&mut ch, src, reads_nothing);
         assert!(ch[0].1.contains("1440"));
+    }
+
+    /// Issue #668 — a twin whose extra attribute is a value the model owns
+    /// (the one the user cleared) does not read as the regenerated child:
+    /// refused. An extra that restates the default or that the model does
+    /// not read still adopts.
+    #[test]
+    fn adopt_refuses_a_twin_that_reads_otherwise() {
+        let ppr = crate::schema::ct_ppr::fold_ppr_child;
+        let regen = r#"<w:spacing w:after="120"/>"#;
+        let mut ch = children(&[regen]);
+        adopt_source_children(
+            &mut ch,
+            br#"<w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>"#,
+            ppr,
+        );
+        assert_eq!(ch[0].1, regen, "a cleared space before stays cleared");
+        let kept = r#"<w:spacing w:before="0" w:after="120" w:afterLines="5"/>"#;
+        adopt_source_children(&mut ch, format!("<w:pPr>{kept}</w:pPr>").as_bytes(), ppr);
+        assert_eq!(ch[0].1, kept, "reads the same");
+
+        /* The table containers go through the walk's own reader. */
+        let tr = |xml: &[u8]| crate::parts::table::fold_property_child(b"w:trPr", xml);
+        let regen = r#"<w:trHeight w:val="400"/>"#;
+        let mut ch = children(&[regen]);
+        adopt_source_children(
+            &mut ch,
+            br#"<w:trPr><w:trHeight w:val="400" w:hRule="exact"/></w:trPr>"#,
+            tr,
+        );
+        assert_eq!(ch[0].1, regen, "an at-least row never turns exact");
+        let tc = |xml: &[u8]| crate::parts::table::fold_property_child(b"w:tcPr", xml);
+        let mut ch = children(&[r#"<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>"#]);
+        let themed =
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="FF0000" w:themeFill="accent1"/>"#;
+        adopt_source_children(&mut ch, format!("<w:tcPr>{themed}</w:tcPr>").as_bytes(), tc);
+        assert_eq!(ch[0].1, themed, "an unread theme binding survives");
     }
 
     /// Issue #249 — rPr adoption is semantic: equal values keep the source

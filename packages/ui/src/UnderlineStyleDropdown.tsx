@@ -14,6 +14,7 @@ import {
     createEditorState,
     type UnderlineStyle,
 } from '@nge/core';
+import { createMenu } from './createMenu';
 import { protectionGate } from './protectionGate';
 import './UnderlineStyleDropdown.css';
 
@@ -33,7 +34,8 @@ export interface UnderlineStyleDropdownProps {
 export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [open, setOpen] = createSignal(false);
+    /* Issue #682 - the shared menu primitive (focus, arrow keys, Escape). */
+    const menu = createMenu();
     const [lastStyle, setLastStyle] = createSignal<UnderlineStyle>(
         props.defaultStyle ?? 'Single',
     );
@@ -59,7 +61,7 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
         if (style !== 'None') {
             setLastStyle(style);
         }
-        setOpen(false);
+        menu.close();
         await cmd.setUnderline(style);
     };
 
@@ -80,21 +82,15 @@ export const UnderlineStyleDropdown: Component<UnderlineStyleDropdownProps> = (p
             <button
                 class="nge-btn nge-underline__chevron"
                 type="button"
-                aria-haspopup="menu"
-                aria-expanded={open()}
                 aria-label="Underline style"
                 disabled={gate.locked()}
                 title={gate.title('Underline style')}
-                onClick={() => setOpen((v) => !v)}
+                {...menu.trigger}
             >
                 ▾
             </button>
-            <Show when={open()}>
-                <ul
-                    class="nge-underline__menu"
-                    role="menu"
-                    onMouseLeave={() => setOpen(false)}
-                >
+            <Show when={menu.open()}>
+                <ul class="nge-underline__menu" {...menu.list}>
                     <For each={STYLES}>
                         {(s) => (
                             <li role="none">
