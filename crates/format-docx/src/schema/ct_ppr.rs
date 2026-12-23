@@ -9,7 +9,7 @@
 //!
 //! Twip values land in the engine model verbatim; layout converts to px.
 
-use crate::schema::ct_rpr::{attr_val, parse_hex_color, schema_rank, toggle_on};
+use crate::schema::ct_rpr::{attr_val, on_off, parse_hex_color, schema_rank, toggle_on};
 use crate::schema::measure::{SIGNED_TWIPS, TWIPS, attr_measure_twips};
 use engine::{Alignment, Indent, LineHeight, ParaProperties, TextDirection};
 use quick_xml::events::BytesStart;
@@ -147,6 +147,14 @@ fn apply_spacing(e: &BytesStart, props: &mut ParaProperties) {
     if let Some(v) = attr_utwips(e, b"w:after") {
         props.set_space_after(v);
     }
+    /* Issue #818 — an automatic gap (`"0"` switches an inherited one off). */
+    let auto = |key: &[u8]| attr_val(e, key).map(|v| on_off(&v));
+    if let Some(on) = auto(b"w:beforeAutospacing") {
+        props.auto_spacing.before = Some(on);
+    }
+    if let Some(on) = auto(b"w:afterAutospacing") {
+        props.auto_spacing.after = Some(on);
+    }
     if let Some(line) = attr_twips(e, b"w:line") {
         props.line_height = Some(match attr_val(e, b"w:lineRule").as_deref() {
             Some("exact") => LineHeight::Exact { twips: line },
@@ -226,6 +234,10 @@ pub fn apply_ppr(name: &[u8], e: &BytesStart, props: &mut ParaProperties) {
         rides the grab bag verbatim (it is not in `ppr_child_is_modeled`),
         the model value feeds layout's widow / orphan control. */
         b"w:widowControl" => props.widow_control = Some(toggle_on(e)),
+        /* Issue #818 — read-only like `widowControl`: the direct element
+        rides the grab bag; layout drops the gap towards a neighbour of the
+        same style. */
+        b"w:contextualSpacing" => props.contextual_spacing = Some(toggle_on(e)),
         /* Issue #326 — read-only like `widowControl`: the direct element
         rides the grab bag; the cascaded value switches automatic
         hyphenation off for the paragraph. */

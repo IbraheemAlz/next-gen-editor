@@ -33,6 +33,7 @@ use layout::{
     paginate::{PageGeometry as PaginatorGeometry, Paginator},
 };
 use lru::LruCache;
+use paragraph_gap::Place;
 use render::atlas::GlyphAtlas;
 use render::canvas2d_backend::render_canvas2d;
 use render::dirty::DirtyTracker;
@@ -61,6 +62,7 @@ mod open_error;
 mod paragraph_cache;
 mod paragraph_cache_key;
 mod paragraph_decor;
+mod paragraph_gap;
 mod pdf_semantics;
 mod read_report;
 mod save_report;
@@ -3635,11 +3637,17 @@ impl<'a> StyleContext<'a> {
     /// this document (every flow's [`layout::StackCursor`] and the body
     /// paginator take it from here).
     fn gap_rule(&self) -> layout::GapRule {
-        if self.settings.is_some_and(|s| s.no_html_auto_spacing) {
+        if self.fixed_auto_spacing() {
             layout::GapRule::Sum
         } else {
             layout::GapRule::Larger
         }
+    }
+
+    /// `<w:doNotUseHTMLParagraphAutoSpacing/>`
+    /// ([`engine::DocumentSettings::no_html_auto_spacing`]).
+    fn fixed_auto_spacing(&self) -> bool {
+        self.settings.is_some_and(|s| s.no_html_auto_spacing)
     }
 
     /// Issue #355 — the layout font ids for a cascade-merged run style:
@@ -4443,7 +4451,7 @@ fn layout_story_blocks_cut(
                 cache,
             )),
         };
-        let (before, after) = block_spacing_px(block, scale);
+        let (before, after) = paragraph_gap::story_gaps_px(blocks, block_idx, scale, sctx);
         /* Issue #173 — a table keeps its jc / tblInd offset. */
         let mut o = lb.origin();
         o.x = lb.placement_dx();
@@ -5279,7 +5287,7 @@ fn lay_out_header_footer_box(
         other flow's; the last one's space-after counts in the band's
         height (`HeaderFooterBox::content_height`), so it takes the same
         room from the body as in a cell. */
-        let (before, after) = block_spacing_px(block, scale);
+        let (before, after) = paragraph_gap::story_gaps_px(blocks, block_idx, scale, sctx);
         stack.place(&mut lb, before, after);
         out.push(lb);
     }
@@ -7249,29 +7257,6 @@ fn cached_paragraph_is_consistent(
             .all(|l| l.source_start <= len && l.runs.iter().all(|r| r.source_range.end <= len))
 }
 
-/// Issue #623 — `para`'s resolved `<w:spacing>` in layout px, `(before,
-/// after)`: the ONE read of it for the body loop, the note / text-box
-/// story loop, the header / footer bands (#816) and the table cells. What
-/// it says is the paragraph's OWN spacing; how two neighbours' combine is
-/// `layout::GapRule` (#826). A cell passes the paragraph as it lays
-/// out ([`StyleContext::cell_paragraph`]), so its table style's spacing
-/// (Word's "Table Grid": after = 0) decides, not the model's `props`.
-fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
-    (
-        twips_to_layout_px(para.props.spacing.before_twips, scale),
-        twips_to_layout_px(para.props.spacing.after_twips, scale),
-    )
-}
-
-/// [`paragraph_spacing_px`] of a block of a story that is not a cell; a
-/// table has none of its own.
-fn block_spacing_px(block: &engine::Block, scale: f32) -> (f32, f32) {
-    match block {
-        engine::Block::Paragraph(p) => paragraph_spacing_px(p, scale),
-        engine::Block::Table(_) => (0.0, 0.0),
-    }
-}
-
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7305,6 +7290,7 @@ fn layout_cell_blocks(
     #356 — laid out (and stamped) as the cell's table style formats it. */
     let cell_paragraph = |tl: &mut TableLayout<'_, '_>,
                           p: &engine::Paragraph,
+                          place: Place<'_>,
                           layer: Option<&engine::TableCellLayer>| {
         let sctx = tl.sctx.in_cell(layer);
         let p = sctx.cell_paragraph(p);
@@ -7320,19 +7306,20 @@ fn layout_cell_blocks(
         paragraph_decor::stamp_paragraph_decor(&mut pb, &p);
         (
             LayoutBlock::Paragraph(pb),
-            paragraph_spacing_px(&p, tl.scale),
+            paragraph_gap::gaps_px(&p, place, tl.scale, sctx),
         )
     };
-    for b in blocks {
+    let at = |i: usize| blocks.get(i);
+    for (i, b) in blocks.iter().enumerate() {
         match b {
             engine::Block::Paragraph(p) => {
-                let (lb, spacing) = cell_paragraph(tl, p, layer);
+                let (lb, spacing) = cell_paragraph(tl, p, Place::in_cell(&at, i), layer);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let (lb, spacing) = cell_paragraph(tl, p, None);
+                    let (lb, spacing) = cell_paragraph(tl, p, Place::alone(), None);
                     stack(lb, spacing, &mut out);
                 }
             }
@@ -13871,7 +13858,12 @@ impl Engine {
                                 &mut cache,
                             )
                         };
-                        let (mut before_px, after_px) = paragraph_spacing_px(para, scale);
+                        let (mut before_px, after_px) = paragraph_gap::gaps_px(
+                            para,
+                            Place::in_story(&|i| doc.blocks.get(i), block_idx as usize),
+                            scale,
+                            sctx,
+                        );
                         let mut para_box = para_box;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes

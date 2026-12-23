@@ -6,7 +6,9 @@
 //! (after = 0) or "No Spacing" kept the template's 8 pt — harmless in a
 //! table while cells ignored spacing altogether.
 
-use crate::{LineHeight, ParaProperties, Paragraph, ParagraphStyle, Spacing, SpacingZero};
+use crate::{
+    AutoSpacing, LineHeight, ParaProperties, Paragraph, ParagraphStyle, Spacing, SpacingZero,
+};
 
 fn level(before: Option<i32>, after: Option<i32>) -> ParaProperties {
     let mut p = ParaProperties::default();
@@ -107,4 +109,49 @@ fn the_flag_is_additive_on_the_wire() {
     assert!(holds_key(&bytes));
     let back: ParaProperties = rmp_serde::from_slice(&bytes).expect("reads back");
     assert_eq!(back, zero);
+}
+
+/// Issue #818 — the automatic gaps cascade on their own, `"0"` switches an
+/// inherited one off, and while one is on the plain value beside it is
+/// ignored (14 pt; 5 / 10 pt under the compatibility setting).
+#[test]
+fn automatic_gaps_cascade_and_replace_the_plain_value() {
+    let auto = |before, after| ParaProperties {
+        auto_spacing: AutoSpacing { before, after },
+        ..level(Some(40), Some(60))
+    };
+    let twips = |s: Spacing| (s.before_twips, s.after_twips);
+    let web = auto(Some(true), Some(true));
+    assert_eq!(twips(web.gaps_twips(false)), (280, 280));
+    assert_eq!(twips(web.gaps_twips(true)), (100, 200));
+    let out = ParaProperties::cascade([&web, &auto(None, Some(false))]);
+    assert_eq!(twips(out.gaps_twips(false)), (280, 60));
+    /* A level that names only the plain value leaves the switch on (Word
+    writes the `"0"` beside it when the user types a number). */
+    let out = ParaProperties::cascade([&web, &level(Some(500), None)]);
+    assert_eq!(twips(out.gaps_twips(false)), (280, 280));
+}
+
+/// Issue #818 — `<w:contextualSpacing>` is tri-state: `w:val="0"` switches
+/// an inherited one off, a silent level keeps it.
+#[test]
+fn contextual_spacing_cascades_tri_state() {
+    let ctx = |v| ParaProperties {
+        contextual_spacing: v,
+        ..Default::default()
+    };
+    for (style, direct, want) in [
+        (Some(true), None, Some(true)),
+        (Some(true), Some(false), Some(false)),
+        (None, Some(true), Some(true)),
+        (None, None, None),
+    ] {
+        let out = ParaProperties::cascade([&ctx(style), &ctx(direct)]);
+        assert_eq!(out.contextual_spacing, want);
+    }
+    /* Neither field is in an older snapshot, nor written while default. */
+    let bytes = rmp_serde::to_vec_named(&ParaProperties::default()).expect("encode");
+    for key in ["auto_spacing", "contextual_spacing"] {
+        assert!(!bytes.windows(key.len()).any(|w| w == key.as_bytes()));
+    }
 }

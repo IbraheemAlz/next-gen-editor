@@ -964,14 +964,23 @@ fn ppr_children(
     omit the element entirely when none of its attributes are set. Issue
     #623 — an explicit zero IS set: it holds an inherited gap off. */
     let (before, after) = (props.names_space_before(), props.names_space_after());
-    if before || after || props.line_height.is_some() {
+    let auto = props.auto_spacing;
+    if before || after || auto != engine::AutoSpacing::default() || props.line_height.is_some() {
         let mut s = String::from("<w:spacing");
+        /* Issue #818 — an automatic gap beside its plain twin. */
+        let push_auto = |s: &mut String, name: &str, on: Option<bool>| {
+            if let Some(on) = on {
+                s.push_str(&format!(" w:{name}Autospacing=\"{}\"", u8::from(on)));
+            }
+        };
         if before {
             s.push_str(&format!(" w:before=\"{}\"", props.spacing.before_twips));
         }
+        push_auto(&mut s, "before", auto.before);
         if after {
             s.push_str(&format!(" w:after=\"{}\"", props.spacing.after_twips));
         }
+        push_auto(&mut s, "after", auto.after);
         if let Some(lh) = props.line_height {
             let (line, rule) = match lh {
                 LineHeight::Auto { twips } => (twips, "auto"),
@@ -1035,6 +1044,22 @@ fn ppr_children(
                 "<w:widowControl/>".into()
             } else {
                 "<w:widowControl w:val=\"0\"/>".into()
+            },
+        );
+    }
+    /* Issue #818 — a style's `<w:contextualSpacing>`; same contract as
+    `widowControl` above. */
+    if let Some(on) = props.contextual_spacing
+        && !engine::GrabBag::fragments_of(&props.grab_bag)
+            .iter()
+            .any(|f| f.starts_with(b"<w:contextualSpacing"))
+    {
+        ch.push(
+            rank(b"w:contextualSpacing"),
+            if on {
+                "<w:contextualSpacing/>".into()
+            } else {
+                "<w:contextualSpacing w:val=\"0\"/>".into()
             },
         );
     }
@@ -1118,6 +1143,7 @@ fn serialize_paragraph_body(
     let inherited_bidi = direction_is_inherited(para);
     let props = if para.props.outline_level.is_some()
         || para.props.widow_control.is_some()
+        || para.props.contextual_spacing.is_some()
         || para.props.suppress_auto_hyphens.is_some()
         || para.props.suppress_line_numbers.is_some()
         || inherited_bidi
@@ -1125,6 +1151,8 @@ fn serialize_paragraph_body(
         let mut p = para.props.clone();
         p.outline_level = None;
         p.widow_control = None;
+        /* Issue #818 — read-only likewise. */
+        p.contextual_spacing = None;
         /* Issue #326 — read-only like the two above (the direct element
         rides the grab bag; a style-inherited value is not baked in). */
         p.suppress_auto_hyphens = None;
@@ -1432,6 +1460,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             indent: _,
             spacing: _,
             spacing_zero: _,
+            auto_spacing: _,
             line_height: _,
             keep_next: _,
             keep_lines: _,
@@ -1453,6 +1482,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             // Read-only, cleared by `serialize_paragraph_body`.
             outline_level: _,
             widow_control: _,
+            contextual_spacing: _,
             suppress_auto_hyphens: _,
             suppress_line_numbers: _,
         } = props;
@@ -1469,6 +1499,17 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         if !direct.names_space_after() && p.spacing.after_twips == inherited.spacing.after_twips {
             p.spacing.after_twips = 0;
             p.spacing_zero.after = false;
+        }
+        /* Issue #818 — the automatic gaps likewise, each on its own. */
+        if direct.auto_spacing.before.is_none()
+            && p.auto_spacing.before == inherited.auto_spacing.before
+        {
+            p.auto_spacing.before = None;
+        }
+        if direct.auto_spacing.after.is_none()
+            && p.auto_spacing.after == inherited.auto_spacing.after
+        {
+            p.auto_spacing.after = None;
         }
         omit!(line_height; direct.line_height.is_none());
         omit!(keep_next; direct.keep_next.is_none());
@@ -1528,6 +1569,7 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
     let mut rec = sp.props.clone();
     rec.outline_level = None;
     rec.widow_control = None;
+    rec.contextual_spacing = None;
     /* Issue #326 — cleared on the live side too (read-only). */
     rec.suppress_auto_hyphens = None;
     rec.suppress_line_numbers = None;
@@ -8922,6 +8964,8 @@ mod tests {
                 after_twips: 240,
             },
             spacing_zero: Default::default(),
+            auto_spacing: Default::default(),
+            contextual_spacing: None,
             line_height: Some(LineHeight::Auto { twips: 360 }),
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),

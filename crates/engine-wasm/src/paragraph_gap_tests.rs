@@ -211,3 +211,201 @@ fn a_band_counts_its_outer_spacing() {
     let flat_overrun = (flat.header_offset + height(flat) - flat.margins.top).max(0.0);
     assert!((shift - (overrun - flat_overrun)).abs() < 0.01, "{shift}");
 }
+
+/* ------------------------------------------------------------------ */
+/* Issue #818 — contextual and automatic spacing. */
+
+/// The gap of `pair` in every flow, with `settings` applied to the
+/// document.
+fn gaps_of(styles: &[&str], pair: &dyn Fn() -> Vec<engine::Paragraph>) -> Vec<(&'static str, f32)> {
+    let mut doc = everywhere(pair);
+    for id in styles {
+        doc.styles.insert(
+            id.to_string(),
+            engine::ParagraphStyle {
+                id: id.to_string(),
+                name: id.to_string(),
+                is_default: *id == "Normal",
+                ..Default::default()
+            },
+        );
+    }
+    flows(&pages(doc)[0])
+        .iter()
+        .map(|(name, blocks)| (*name, gap(blocks)))
+        .collect()
+}
+
+fn assert_gaps(got: Vec<(&'static str, f32)>, want: f32, what: &str) {
+    for (name, g) in got {
+        assert!((g - want).abs() < 0.01, "{what}, {name}: {g}, not {want}");
+    }
+}
+
+fn contextual(mut p: engine::Paragraph, style: Option<&str>) -> engine::Paragraph {
+    p.props.contextual_spacing = Some(true);
+    p.style_id = style.map(str::to_string);
+    p
+}
+
+/// "List Paragraph" items (8 pt after, contextual) sit together; the same
+/// paragraphs of two styles keep the gap; each side drops only its OWN.
+#[test]
+fn contextual_spacing_drops_the_gap_between_paragraphs_of_one_style() {
+    const STYLES: &[&str] = &["Normal", "ListParagraph"];
+    let item = |t, before, after, style| contextual(spaced(t, before, after), style);
+    let list = Some("ListParagraph");
+    assert_gaps(
+        gaps_of(STYLES, &|| {
+            vec![item("one", 6, 8, list), item("two", 6, 8, list)]
+        }),
+        0.0,
+        "one style",
+    );
+    assert_gaps(
+        gaps_of(STYLES, &|| {
+            vec![item("one", 6, 8, list), item("two", 6, 8, Some("Normal"))]
+        }),
+        8.0,
+        "two styles",
+    );
+    /* No style, a style the document does not define and the default style
+    are one style. */
+    for unnamed in [None, Some("Missing")] {
+        assert_gaps(
+            gaps_of(STYLES, &|| {
+                vec![
+                    item("one", 6, 8, unnamed),
+                    item("two", 6, 8, Some("Normal")),
+                ]
+            }),
+            0.0,
+            "the default style",
+        );
+    }
+    /* Only the first one asks: the second's space-before stays. */
+    assert_gaps(
+        gaps_of(STYLES, &|| {
+            let mut two = spaced("two", 6, 8);
+            two.style_id = Some("ListParagraph".into());
+            vec![item("one", 0, 24, list), two]
+        }),
+        6.0,
+        "one-sided",
+    );
+}
+
+/// The gap towards what is NOT a paragraph of the same style stays: a
+/// table, a cell's edge, the container's end.
+#[test]
+fn contextual_spacing_keeps_the_outer_gaps() {
+    let mut doc = everywhere(&|| {
+        vec![
+            contextual(spaced("one", 10, 8), None),
+            contextual(spaced("two", 6, 12), None),
+        ]
+    });
+    doc.styles.insert(
+        "Normal".into(),
+        engine::ParagraphStyle {
+            id: "Normal".into(),
+            is_default: true,
+            ..Default::default()
+        },
+    );
+    let page = &pages(doc)[0];
+    let cell = &page
+        .blocks
+        .iter()
+        .find_map(LayoutBlock::as_table)
+        .expect("table")
+        .rows[0];
+    let content = &cell.cells[0].content;
+    assert_eq!(content[0].flow_spacing(), (10.0, 0.0));
+    assert_eq!(content[1].flow_spacing(), (0.0, 12.0));
+    let two = &page.blocks[1];
+    let table_top = page.blocks[2].origin().y;
+    assert!((table_top - (two.origin().y + two.size().height) - 12.0).abs() < 0.01);
+}
+
+fn automatic(text: &str) -> engine::Paragraph {
+    let mut p = spaced(text, 5, 5);
+    p.props.auto_spacing = engine::AutoSpacing {
+        before: Some(true),
+        after: Some(true),
+    };
+    p
+}
+
+/// `w:beforeAutospacing` / `w:afterAutospacing`: 14 pt, one gap between two
+/// neighbours, nothing at a cell's top and bottom; 5 + 10 pt under the
+/// compatibility setting.
+#[test]
+fn automatic_spacing_is_fourteen_points_and_none_at_a_cell_edge() {
+    let pair = || vec![automatic("one"), automatic("two")];
+    assert_gaps(gaps_of(&[], &pair), 14.0, "automatic");
+    let mut doc = everywhere(&pair);
+    let content = |doc: &DocumentTree| flows(&pages(doc.clone())[0])[1].1.clone();
+    let cell = content(&doc);
+    assert_eq!(cell[0].flow_spacing(), (0.0, 14.0));
+    assert_eq!(cell[1].flow_spacing(), (14.0, 0.0));
+    doc.settings.no_html_auto_spacing = true;
+    assert!((gap(&content(&doc)) - 15.0).abs() < 0.01);
+}
+
+/// The table cache: a neighbour's STYLE is a layout input of a contextual
+/// paragraph (it moves the gap without touching the paragraph itself).
+#[test]
+fn a_neighbours_style_relays_the_cached_table() {
+    let _strict = StrictLayoutNotes::on();
+    let doc = |second: Option<&str>| {
+        let mut d = everywhere(&|| {
+            let mut two = spaced("two", 0, 0);
+            two.style_id = second.map(str::to_string);
+            vec![contextual(spaced("one", 0, 8), None), two]
+        });
+        for (id, is_default) in [("Normal", true), ("Other", false)] {
+            d.styles.insert(
+                id.into(),
+                engine::ParagraphStyle {
+                    id: id.into(),
+                    is_default,
+                    ..Default::default()
+                },
+            );
+        }
+        d
+    };
+    let mut e = tests::test_engine_with_doc(doc(None));
+    let cell_gap = |e: &Engine| {
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        gap(&flows(&pages[0])[1].1)
+    };
+    assert!(cell_gap(&e).abs() < 0.01);
+    e.undo.push(doc(Some("Other")));
+    assert!((cell_gap(&e) - 8.0).abs() < 0.01);
+    assert!((cell_gap(&e) - 8.0).abs() < 0.01, "warm");
+}
+
+/// A drop-cap frame between two paragraphs is no neighbour.
+#[test]
+fn a_drop_cap_is_stepped_over() {
+    let item = |t| contextual(spaced(t, 6, 8), None);
+    let mut cap = engine::Paragraph::default();
+    cap.props.grab_bag = Some(Box::new(engine::GrabBag {
+        fragments: vec![
+            br#"<w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>"#
+                .to_vec(),
+        ],
+    }));
+    let blocks = vec![
+        engine::Block::Paragraph(item("one")),
+        engine::Block::Paragraph(cap),
+        engine::Block::Paragraph(item("two")),
+    ];
+    let doc = DocumentTree::new();
+    let sctx = StyleContext::of(&doc);
+    let gaps = |i| paragraph_gap::story_gaps_px(&blocks, i, 1.0, sctx);
+    assert_eq!(gaps(0), (6.0, 0.0));
+    assert_eq!(gaps(2), (0.0, 8.0));
+}

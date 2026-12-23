@@ -276,6 +276,8 @@ pub(crate) fn paragraph_layout_key(
         // Stacked around the box by `build_pages` / the cell stacker.
         spacing: _,
         spacing_zero: _,
+        auto_spacing: _,
+        contextual_spacing: _,
         direction,
         line_height,
         // Pagination (keep chains, page breaks, widow control).

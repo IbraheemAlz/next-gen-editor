@@ -526,8 +526,8 @@ fn carry_attrs(c: &SrcChild<'_>, live: &str) -> Option<String> {
 /// Whether the source attribute `k` of a changed `elem` survives: a theme
 /// binding never does (it would override the new value); `<w:shd>` and a
 /// border edge keep everything the model does not own; `<w:spacing>`
-/// keeps `w:beforeLines` / `w:beforeAutospacing` only while `w:before`
-/// is unchanged (likewise after); `<w:ind>` keeps a `*Chars` value only
+/// keeps `w:beforeLines` only while `w:before` is unchanged (likewise
+/// after; the automatic gaps are modeled, issue #818); `<w:ind>` keeps a `*Chars` value only
 /// while its twips twin is unchanged; every other element keeps nothing
 /// (its attributes are all owned).
 fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
@@ -541,8 +541,8 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
         b"w:top" | b"w:left" | b"w:start" | b"w:bottom" | b"w:right" | b"w:end" | b"w:between"
         | b"w:bar" => true,
         b"w:spacing" => match k {
-            b"w:beforeLines" | b"w:beforeAutospacing" => same(b"w:before"),
-            b"w:afterLines" | b"w:afterAutospacing" => same(b"w:after"),
+            b"w:beforeLines" => same(b"w:before"),
+            b"w:afterLines" => same(b"w:after"),
             _ => false,
         },
         b"w:ind" => match k {

@@ -3801,6 +3801,40 @@ impl SpacingZero {
     }
 }
 
+/// Issue #818 — a level's automatic gaps (`<w:spacing w:beforeAutospacing>`
+/// / `w:afterAutospacing`, §17.3.1.33): while on, the gap is the
+/// application's ("as an HTML `<p>` has it"), and the `w:before` /
+/// `w:after` beside it is ignored. Each cascades on its own; an explicit
+/// `"0"` switches an inherited one off.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct AutoSpacing {
+    pub before: Option<bool>,
+    pub after: Option<bool>,
+}
+
+impl AutoSpacing {
+    /// Word's automatic gap: 14 pt.
+    pub const TWIPS: i32 = 280;
+    /// The fixed automatic gaps under
+    /// [`DocumentSettings::no_html_auto_spacing`] (§17.15.3.21): 5 pt
+    /// before, 10 pt after.
+    pub const FIXED_BEFORE_TWIPS: i32 = 100;
+    pub const FIXED_AFTER_TWIPS: i32 = 200;
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn before_on(self) -> bool {
+        self.before == Some(true)
+    }
+
+    pub fn after_on(self) -> bool {
+        self.after == Some(true)
+    }
+}
+
 /// Per-paragraph line-height override (`<w:spacing w:line>` /
 /// `w:lineRule>`). `None` inherits the renderer's default line height.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -3917,6 +3951,19 @@ pub struct ParaProperties {
     /// [`SpacingZero`]). Not serialized when default.
     #[serde(skip_serializing_if = "SpacingZero::is_default")]
     pub spacing_zero: SpacingZero,
+    /// Issue #818 — the automatic gaps ([`AutoSpacing`]); read through
+    /// [`Self::gaps_twips`]. Not serialized when default.
+    #[serde(skip_serializing_if = "AutoSpacing::is_default")]
+    pub auto_spacing: AutoSpacing,
+    /// Issue #818 — `<w:contextualSpacing>` (§17.3.1.9, Word's "Don't add
+    /// space between paragraphs of the same style", part of its built-in
+    /// "List Paragraph"): the paragraph drops its own gap towards a
+    /// neighbour of the SAME style. Tri-state like [`Self::widow_control`],
+    /// and READ-ONLY like it: the direct element rides the grab bag
+    /// verbatim, a style definition emits it. Layout reads it where it
+    /// knows the neighbours (engine-wasm `paragraph_gap`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contextual_spacing: Option<bool>,
     pub direction: Option<TextDirection>,
     pub line_height: Option<LineHeight>,
     /// Issue #178 — `<w:keepNext>` resolved through the style cascade.
@@ -4071,6 +4118,32 @@ impl ParaProperties {
         self.spacing_zero.after = twips == 0;
     }
 
+    /// Issue #818 — the space above / below the paragraph, automatic gaps
+    /// resolved ([`AutoSpacing`]); `fixed_auto` is
+    /// [`DocumentSettings::no_html_auto_spacing`]. What a neighbour makes
+    /// of it (contextual spacing, the larger gap winning) is layout's.
+    pub fn gaps_twips(&self, fixed_auto: bool) -> Spacing {
+        let auto = |fixed| {
+            if fixed_auto {
+                fixed
+            } else {
+                AutoSpacing::TWIPS
+            }
+        };
+        Spacing {
+            before_twips: if self.auto_spacing.before_on() {
+                auto(AutoSpacing::FIXED_BEFORE_TWIPS)
+            } else {
+                self.spacing.before_twips
+            },
+            after_twips: if self.auto_spacing.after_on() {
+                auto(AutoSpacing::FIXED_AFTER_TWIPS)
+            } else {
+                self.spacing.after_twips
+            },
+        }
+    }
+
     /// Issue #623 — this level says something about the space above the
     /// paragraph (a value, or an explicit zero).
     pub fn names_space_before(&self) -> bool {
@@ -4145,6 +4218,11 @@ impl ParaProperties {
                 before: zero_before,
                 after: zero_after,
             },
+            auto_spacing: AutoSpacing {
+                before: patch.auto_spacing.before.or(self.auto_spacing.before),
+                after: patch.auto_spacing.after.or(self.auto_spacing.after),
+            },
+            contextual_spacing: patch.contextual_spacing.or(self.contextual_spacing),
             direction: patch.direction.or(self.direction),
             line_height: patch.line_height.or(self.line_height),
             /* Issue #178 — last explicit wins: the direct override
@@ -4287,6 +4365,8 @@ impl ParaProperties {
             indent,
             spacing,
             spacing_zero,
+            auto_spacing,
+            contextual_spacing,
             direction,
             line_height,
             keep_next,
@@ -4336,6 +4416,8 @@ impl ParaProperties {
             indent: pick!(indent),
             spacing,
             spacing_zero,
+            auto_spacing: pick!(auto_spacing),
+            contextual_spacing: pick!(contextual_spacing),
             direction: pick!(direction),
             line_height: pick!(line_height),
             keep_next: pick!(keep_next),
@@ -13288,6 +13370,13 @@ impl<'a> StyleCascade<'a> {
         style_id
             .and_then(|id| self.styles.get(id))
             .or(self.default_style)
+    }
+
+    /// Issue #818 — two paragraphs are of the same style (what
+    /// `<w:contextualSpacing/>` asks): their APPLIED styles, so a paragraph
+    /// naming no style and one naming the default style are.
+    pub fn same_style(&self, a: Option<&str>, b: Option<&str>) -> bool {
+        self.applied_style(a).map(|s| &s.id) == self.applied_style(b).map(|s| &s.id)
     }
 
     /// The applied style's `<w:basedOn>` chain, LEAF FIRST (callers fold
