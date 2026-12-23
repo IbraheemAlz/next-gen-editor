@@ -156,13 +156,16 @@ export async function settle(page: Page): Promise<void> {
  *    the real `wheel` event, then the scroll it would have performed
  *    (`scrollTop += dy`) - a synthetic wheel event has no default action
  *    of its own
+ *  - `{ click }`: a `click()` on the element the CSS selector `click`
+ *    matches (a toolbar button — its real handler), issue #600
  *  - any other string: an `insertText` beforeinput carrying that text */
 export type BurstStep =
     | string
     | { pointerdown: { x: number; y: number; page?: number; shift?: boolean; clicks?: number } }
     | { pointerup: true; page?: number }
     | { key: string; shift?: boolean; ctrl?: boolean }
-    | { wheel: { dy: number } };
+    | { wheel: { dy: number } }
+    | { click: string };
 
 /** Fire `steps` as ONE synchronous burst on the main thread (see the file
  *  header). Resolves once the burst has been POSTED; read results through
@@ -222,7 +225,11 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
         };
         for (const s of steps) {
             if (typeof s !== 'string') {
-                if ('wheel' in s) {
+                if ('click' in s) {
+                    const el = document.querySelector<HTMLElement>(s.click);
+                    if (!el) throw new Error(`burst click target ${s.click} missing`);
+                    el.click();
+                } else if ('wheel' in s) {
                     const v = document.querySelector<HTMLElement>('.editor-viewport');
                     if (!v) throw new Error('editor viewport missing');
                     v.dispatchEvent(
