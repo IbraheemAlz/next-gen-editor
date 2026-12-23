@@ -1055,6 +1055,7 @@ mod tests {
                 height: 800.0,
             },
             margins: Margins::uniform(50.0),
+            scale: 1.0,
             blocks,
             header: None,
             footer: None,

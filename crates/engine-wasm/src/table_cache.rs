@@ -754,7 +754,7 @@ fn cell_content_is_consistent(
             let p = sctx.in_cell(layer).cell_paragraph(p);
             matches!(b, Some(LayoutBlock::Paragraph(pb))
             if cached_paragraph_is_consistent(pb, &p, paragraph_width)
-                && paragraph_decor::decor_matches(pb, &p)
+                && paragraph_decor::decor_matches(pb, &p, scale)
                 && (pb.flow.space_before, pb.flow.space_after) == paragraph_spacing_px(&p, scale))
         };
     for block in blocks {

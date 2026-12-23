@@ -4474,7 +4474,7 @@ fn layout_story_blocks_cut(
                         })
                         .collect()
                 };
-                paragraph_decor::stamp_paragraph_decor(&mut p, para);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
                 LayoutBlock::Paragraph(p)
             }
             engine::Block::Table(t) => LayoutBlock::Table(layout_table_box(
@@ -4495,7 +4495,7 @@ fn layout_story_blocks_cut(
         let mut o = lb.origin();
         o.x = lb.placement_dx();
         lb.set_origin(o);
-        lb.stack_at(&mut y, before, after);
+        lb.stack_at(out.last_mut(), &mut y, before, after);
         out.push(lb);
     }
     out
@@ -4772,8 +4772,11 @@ impl DropCapCarry {
 
     /// The frame as it is pushed: zero flow height, its line moved so
     /// its baseline meets the anchor line's (and, for `margin`, left of
-    /// the column), kept with the anchor.
+    /// the column), kept with the anchor. `anchor` is stamped: its lines
+    /// already sit below its border room. The frame itself has no height,
+    /// so it paints no border box (issue #648).
     fn into_frame(mut self, anchor: &ParagraphBox) -> ParagraphBox {
+        self.frame.set_borders(None);
         let target = self.anchor_line(anchor).map(|l| l.origin.y + l.baseline);
         let cap_w = self.cap_width();
         let margin = self.cap.kind == engine::DropCapKind::Margin;
@@ -5056,7 +5059,7 @@ fn reshape_resolved_fields(
             /* Only a shape-stable swap is safe post-pagination: a
             rewrap would desync every later block's origin. */
             if new_box.lines.len() == pb.lines.len()
-                && (new_box.size.height - pb.size.height).abs() < 0.5
+                && (new_box.text_height() - pb.text_height()).abs() < 0.5
             {
                 transplant_reshaped_paragraph(pb, new_box, source);
             }
@@ -5071,9 +5074,10 @@ fn reshape_resolved_fields(
 /// body loop and the paginator stamped on the placed box stays — origin,
 /// source id, the field overlays with their per-page values, the
 /// page-break lines, the keep / widow / page-break-before flags and the
-/// spacing (a keep-with-next the paginator released stays released) —
-/// and the paint-only decorations are stamped from the model by the ONE
-/// helper every paragraph path shares (issue #455). The swap used to
+/// spacing (a keep-with-next the paginator released stays released), the
+/// borders with their room (the new lines are set below it) — and the
+/// paint-only decorations are stamped from the model by the helper every
+/// paragraph path shares (issue #455). The swap used to
 /// take the whole fresh box, a bare one out of the paragraph LRU: a
 /// bordered / shaded PAGE paragraph lost its rule and fill once its page
 /// number changed. The destructure is exhaustive (no `..`): a new
@@ -5096,16 +5100,20 @@ fn transplant_reshaped_paragraph(
         page_break_after_line: _,
         keep_next: _,
         flow: _,
-        /* Paint-only decorations: stamped from the model below. */
+        /* The bare box has none; the placed one keeps its own, with the
+        room and the join the paginator gave them (issue #648). */
         borders: _,
+        /* Paint-only decorations: stamped from the model below. */
         shading: _,
         review_mark: _,
     } = fresh;
+    let borders = placed.borders.take();
     placed.size = size;
     placed.lines = lines;
     placed.direction = direction;
     placed.marker = marker;
-    paragraph_decor::stamp_paragraph_decor(placed, source);
+    placed.set_borders(borders);
+    paragraph_decor::stamp_fill_and_mark(placed, source);
 }
 
 /// Splice every resolved field's text into a clone of `source`,
@@ -5310,7 +5318,7 @@ fn lay_out_header_footer_box(
                 loop never stamped them, so a bordered / shaded header or
                 footer paragraph painted bare; the #43 field reshape
                 re-lays a band through here, so its restamp is covered. */
-                paragraph_decor::stamp_paragraph_decor(&mut p, para);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
                 LayoutBlock::Paragraph(p)
             }
             /* Issue #72 — `<w:tbl>` inside a part rides the SAME table
@@ -5325,6 +5333,8 @@ fn lay_out_header_footer_box(
                 cache,
             )),
         };
+        /* Issue #648 — identically bordered neighbours are one box. */
+        y = layout::join_stacked(out.last_mut(), &mut lb, y);
         let mut o = lb.origin();
         o.y = y;
         lb.set_origin(o);
@@ -7337,7 +7347,7 @@ fn layout_cell_blocks(
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
     let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
-        lb.stack_at(&mut y, before, after);
+        lb.stack_at(out.last_mut(), &mut y, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -7358,7 +7368,7 @@ fn layout_cell_blocks(
             sctx,
             tl.cache,
         );
-        paragraph_decor::stamp_paragraph_decor(&mut pb, &p);
+        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
         (
             LayoutBlock::Paragraph(pb),
             paragraph_spacing_px(&p, tl.scale),
@@ -13588,6 +13598,7 @@ impl Engine {
                     emitted_pages.push(PageBox {
                         size: filler_geom.0,
                         margins: nominal.for_page(incoming, doc.settings.mirror_margins),
+                        scale,
                         blocks: Vec::new(),
                         header: None,
                         footer: None,
@@ -13733,6 +13744,9 @@ impl Engine {
                 /* Issue #354 — even-numbered pages swap the inside /
                 outside margins under `<w:mirrorMargins/>`. */
                 .with_mirror_margins(doc.settings.mirror_margins)
+                /* Issue #647 — the pages carry the layout scale: border
+                widths and separator rules follow the zoom / DPR. */
+                .with_scale(scale)
                 /* Issue #278 — a header / footer note an earlier
                 section's pages already carry is not placed again. */
                 .with_placed_band_notes(emitted_pages.iter().flat_map(|p| {
@@ -13821,7 +13835,15 @@ impl Engine {
                         let notes_pending = paginator
                             .as_ref()
                             .is_some_and(Paginator::has_pending_note_continuation);
-                        if balance_pending || notes_pending {
+                        /* Issue #648 — stopping between two paragraphs of
+                        one border box: the last one's bottom border goes
+                        once its follower is laid out under it. */
+                        let border_pending = block_idx > section.start_block
+                            && paragraph_decor::may_share_border_box(
+                                doc.blocks.get(block_idx as usize - 1),
+                                doc.blocks.get(block_idx as usize),
+                            );
+                        if balance_pending || notes_pending || border_pending {
                             open_from_page = Some(
                                 emitted_pages.len()
                                     + paginator.as_ref().map_or(0, |p| p.page_count_emitted()),
@@ -13996,11 +14018,12 @@ impl Engine {
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
                         the spacing above), baseline-aligned with line N. */
-                        if let (Some(c), Some(probe)) = (carry, drop_probe.as_ref()) {
+                        if let (Some(c), Some(mut probe)) = (carry, drop_probe.clone()) {
+                            paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
                             let prev_pages_in_pag = pag.page_count_emitted();
                             let cap_path = c.path.clone();
                             pag.push_block(
-                                LayoutBlock::Paragraph(c.into_frame(probe)),
+                                LayoutBlock::Paragraph(c.into_frame(&probe)),
                                 before_px,
                                 0.0,
                             );
@@ -14046,7 +14069,7 @@ impl Engine {
                         strokes, `<w:shd>` shading and the tracked-mark
                         pilcrow, stamped by the ONE helper every
                         paragraph path shares (issue #455). */
-                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para);
+                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para, scale);
                         /* Issue #95 / #178 / #179 — pagination
                         constraints from the resolved (style-cascaded)
                         properties. keepNext/keepLines are tri-state
@@ -14222,6 +14245,7 @@ impl Engine {
                     height: default_geom.height,
                 },
                 margins: default_geom.margins,
+                scale,
                 blocks: Vec::new(),
                 header: None,
                 footer: None,
@@ -14265,6 +14289,7 @@ impl Engine {
                 height: 0.0,
             },
             margins: A4Page::a4().margin,
+            scale,
             blocks: Vec::new(),
             header: None,
             footer: None,
@@ -32958,6 +32983,7 @@ mod tests {
                 height: 841.9,
             },
             margins: A4Page::a4().margin,
+            scale: 1.0,
             blocks: vec![LayoutBlock::Paragraph(p)],
             header: None,
             footer: None,
@@ -35466,7 +35492,11 @@ mod pdf_validate_fixtures_tests;
 
 /// Issue #328 — page borders, line numbers and drop caps, end to end.
 #[cfg(test)]
+mod border_scale_tests;
+#[cfg(test)]
 mod page_decor_tests;
+#[cfg(test)]
+mod paragraph_border_tests;
 
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
