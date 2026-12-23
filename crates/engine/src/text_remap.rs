@@ -32,8 +32,8 @@
 //! undo snapshot carries its own consistent copy.
 
 use crate::{
-    Block, BlockPath, DocumentTree, Hyperlink, LogicalPos, Paragraph, PathStep, Revision,
-    STALE_TEXT_LEN, SourceMarkup,
+    BlockPath, DocumentTree, Hyperlink, LogicalPos, Paragraph, PathStep, Revision, STALE_TEXT_LEN,
+    SourceMarkup,
 };
 
 /// One in-place replacement of paragraph bytes `[at, at + removed)` by
@@ -125,69 +125,15 @@ pub fn hyperlinks_through_edit(hyperlinks: &[Hyperlink], edit: TextEdit) -> Vec<
     out
 }
 
-impl DocumentTree {
-    /// Issue #283 — make every revision range satisfy
-    /// [`check_revision_ranges`]: clamp to the paragraph, snap both ends
-    /// down to a char boundary, drop what is left empty. A no-op (and no
-    /// copy) on a tree that already holds — anything the engine itself
-    /// built. Run on a restored snapshot, whose bytes may come from
-    /// anywhere.
-    pub fn repair_revision_ranges(&mut self) {
-        if check_revision_ranges(self).is_ok() {
-            return;
-        }
-        fn repair_blocks<'a>(blocks: impl Iterator<Item = &'a mut Block>, depth: u32) {
-            for b in blocks {
-                match b {
-                    Block::Paragraph(p) => {
-                        let len = p.text.len() as u32;
-                        let text = &p.text;
-                        let snap = |o: u32| {
-                            let mut o = o.min(len);
-                            while !text.is_char_boundary(o as usize) {
-                                o -= 1;
-                            }
-                            o
-                        };
-                        let mut revs = std::mem::take(&mut p.revisions);
-                        revs.retain_mut(|r| {
-                            r.start = snap(r.start);
-                            r.end = snap(r.end);
-                            r.start < r.end
-                        });
-                        p.revisions = revs;
-                    }
-                    Block::Table(t) if depth < crate::MAX_REVISION_TABLE_DEPTH => {
-                        for row in t.rows.iter_mut() {
-                            for cell in row.cells.iter_mut() {
-                                repair_blocks(cell.blocks.iter_mut(), depth + 1);
-                            }
-                        }
-                    }
-                    Block::Table(_) => {}
-                }
-            }
-        }
-        repair_blocks(self.blocks.iter_mut(), 0);
-        for part in self.headers.values_mut().chain(self.footers.values_mut()) {
-            repair_blocks(part.iter_mut(), 0);
-        }
-        for note in self
-            .footnote_stories
-            .values_mut()
-            .chain(self.endnote_stories.values_mut())
-        {
-            repair_blocks(note.body.iter_mut(), 0);
-        }
-    }
-}
-
 /// Issue #283 — every revision range of `doc` (body, table cells at any
 /// nesting depth up to [`crate::MAX_REVISION_TABLE_DEPTH`], headers,
 /// footers, notes) lies inside its paragraph, is non-empty and starts and
-/// ends on a UTF-8 char boundary. `Err` names the first offender. The
-/// fuzz targets check it after every command
-/// (`Engine::check_invariants_for_fuzzing`).
+/// ends on a UTF-8 char boundary. `Err` names the first offender. Issue
+/// #687: the fuzz invariant (`Engine::check_invariants_for_fuzzing`) and
+/// the restore repair now go through `crate::check_text_offsets` /
+/// `DocumentTree::repair_text_offsets`, which hold revisions to the same
+/// rule in EVERY story (text boxes and any table depth included) beside
+/// the spans, objects, links, fields and comment anchors.
 pub fn check_revision_ranges(doc: &DocumentTree) -> Result<(), String> {
     let mut err = None;
     let mut check = |story: &str, path: BlockPath, p: &Paragraph| {
