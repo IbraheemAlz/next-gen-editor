@@ -8388,11 +8388,13 @@ fn empty_list_item_exit(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<Doc
 
 /// The first (`at_end == false`) or last caret position of the story tree
 /// `doc` (the body, or the header / footer / note / text-box story being
-/// edited): offset 0 of its first paragraph, or the end of its last
-/// top-level paragraph. Issue #117 — a table-led / table-ended story has no
-/// paragraph at `top(0)` / at its end, so the walk descends into the first /
-/// last cell. ONE resolution for Ctrl+Home / Ctrl+End, Select All and (epic
-/// #555 row 18) Shift+Up / Shift+Down past the story's edge.
+/// edited): offset 0 of its first paragraph, or the end of its last one —
+/// both in document order. Issues #117 / #637 — a table-led / table-ended
+/// story starts / ends inside a cell, so the walk descends into the first /
+/// last laid-out one (never the last TOP-LEVEL paragraph, which may sit
+/// above a trailing table). ONE resolution for Ctrl+Home / Ctrl+End,
+/// Select All and (epic #555 row 18) Shift+Up / Shift+Down past the
+/// story's edge.
 fn story_edge_pos(doc: &DocumentTree, at_end: bool) -> BridgeLogicalPos {
     if !at_end {
         return BridgeLogicalPos {
@@ -8404,8 +8406,7 @@ fn story_edge_pos(doc: &DocumentTree, at_end: bool) -> BridgeLogicalPos {
         };
     }
     let last = doc
-        .path_to_last_top_paragraph()
-        .or_else(|| doc.path_to_last_paragraph_deep())
+        .path_to_last_paragraph_deep()
         .unwrap_or(EngineBlockPath::top(0));
     let offset = doc
         .paragraph_at_path(&last)
@@ -35422,3 +35423,7 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issues #637 / #638 — the end of a story that ends in a table.
+#[cfg(test)]
+mod story_end_tests;

@@ -111,6 +111,9 @@ pub mod fields;
 #[cfg(test)]
 mod list_binding_tests;
 mod revision_refs;
+/// Issues #637 / #638 — the first / last caret home of a story.
+#[cfg(test)]
+mod story_end_tests;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
@@ -8087,8 +8090,10 @@ impl DocumentTree {
         out
     }
 
+    /// The end of the document's last paragraph — inside a trailing table's
+    /// last cell when the document ends in one (issue #637).
     pub fn end_of_document(&self) -> LogicalPos {
-        let Some(path) = self.path_to_last_top_paragraph() else {
+        let Some(path) = self.path_to_last_paragraph_deep() else {
             return LogicalPos {
                 path: BlockPath::top(0),
                 offset: 0,
@@ -8144,7 +8149,7 @@ impl DocumentTree {
         let target_path = if doc.paragraph_at_path(&at.path).is_some() {
             at.path
         } else {
-            doc.path_to_last_top_paragraph()
+            doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
         let mut blocks = doc.blocks.clone();
@@ -13382,6 +13387,12 @@ fn block_at_descend<'a>(block: &'a Block, steps: &[PathStep]) -> Option<&'a Bloc
 /// descending into a table's cells row by row, depth-first. The ONE
 /// "first caret home" descent: the document's, a story's and a cell's
 /// (`DocumentTree::cell_paragraph_bounds`) all go through it.
+///
+/// Issue #638 — like every other deep walk ([`visit_rendered_paragraphs`],
+/// [`DocumentTree::range_targets`]) it skips a vertically merged
+/// continuation cell, whose content is never laid out (a caret there is
+/// drawn nowhere), and goes no deeper than [`MAX_REVISION_TABLE_DEPTH`]
+/// tables ([`descends_into`]).
 fn first_paragraph_in_blocks<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     base: &BlockPath,
@@ -13390,14 +13401,27 @@ fn first_paragraph_in_blocks<'a>(
         let child = base.clone().push(PathStep::Block(bi as u32));
         match b {
             Block::Paragraph(_) => return Some(child),
-            Block::Table(t) => {
+            Block::Table(t) if descends_into(&child) => {
                 if let Some(p) = first_cell_paragraph_path(t, &child) {
                     return Some(p);
                 }
             }
+            Block::Table(_) => {}
         }
     }
     None
+}
+
+/// Issue #638 — whether the caret-home descent enters the table at `path`:
+/// its nesting level (the cells `path` goes through) is one the deep walks
+/// visit (below [`MAX_REVISION_TABLE_DEPTH`]).
+fn descends_into(path: &BlockPath) -> bool {
+    let level = path
+        .steps
+        .iter()
+        .filter(|s| matches!(s, PathStep::Cell { .. }))
+        .count();
+    (level as u32) < MAX_REVISION_TABLE_DEPTH
 }
 
 /// Tail twin of [`first_paragraph_in_blocks`].
@@ -13410,11 +13434,12 @@ where
         let child = base.clone().push(PathStep::Block(bi as u32));
         match b {
             Block::Paragraph(_) => return Some(child),
-            Block::Table(t) => {
+            Block::Table(t) if descends_into(&child) => {
                 if let Some(p) = last_cell_paragraph_path(t, &child) {
                     return Some(p);
                 }
             }
+            Block::Table(_) => {}
         }
     }
     None
@@ -13425,6 +13450,9 @@ where
 fn first_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     for (ri, row) in t.rows.iter().enumerate() {
         for (ci, cell) in row.cells.iter().enumerate() {
+            if cell.props.v_merge == VMergeRole::Continue {
+                continue;
+            }
             let cell_base = base.clone().push(PathStep::Cell {
                 row: ri as u32,
                 col: ci as u32,
@@ -13441,6 +13469,9 @@ fn first_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
 fn last_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     for (ri, row) in t.rows.iter().enumerate().rev() {
         for (ci, cell) in row.cells.iter().enumerate().rev() {
+            if cell.props.v_merge == VMergeRole::Continue {
+                continue;
+            }
             let cell_base = base.clone().push(PathStep::Cell {
                 row: ri as u32,
                 col: ci as u32,
