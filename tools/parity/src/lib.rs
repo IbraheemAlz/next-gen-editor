@@ -9,7 +9,15 @@
 //! - **ui** — `data-nge-command` / `data-nge-pending-issue` attributes on
 //!   the shell's JSX elements (`packages/ui/src`, `packages/core/src`,
 //!   `ts/src`), plus every literal "Engine pending" badge;
-//! - **e2e** — wire names the Playwright suite (`ts/e2e`) dispatches;
+//! - **e2e** — two columns over the Playwright suite (`ts/e2e`), issue #693:
+//!   `e2e-any` (the wire name is a string literal anywhere in the suite —
+//!   a raw `__dispatch`, a command object, a selector, an event-type check,
+//!   a title) and `e2e-non-raw` (a literal that is neither inside a
+//!   `dispatch(...)` call's arguments nor the value of a `type:` command
+//!   property, so a command whose only presence is a setup / readback
+//!   dispatch does not count). Neither measures the user-facing path — see
+//!   [`scan_e2e_literals`]; the real measurement is the shell-origin command
+//!   trace of issue #724;
 //! - **fuzz** — whether `fuzz/src/command_gen.rs` has a curated generator
 //!   arm (every variant is reachable blind through `Arbitrary`).
 //!
@@ -39,9 +47,19 @@ pub const ERROR_TOAST: &str = "packages/ui/src/ErrorToast.tsx";
 pub const TELEMETRY_TS: &str = "ts/src/state/telemetry.ts";
 /// The fuzz generator holding the `classify_variants!` list.
 pub const FUZZ_GEN: &str = "fuzz/src/command_gen.rs";
-/// Ratchet: `Implemented` commands the e2e suite dispatches by wire name.
+/// Ratchet: `Implemented` commands whose wire name appears as a string
+/// literal anywhere in the e2e suite (`e2e-any`, the pre-#693 column).
 /// Raise it as coverage grows; never lower it.
 pub const E2E_IMPLEMENTED_FLOOR: usize = 45;
+/// Issue #693 ratchet: `Implemented` commands whose wire name appears as a
+/// literal that is NOT a raw command (`e2e-non-raw`: outside every
+/// `dispatch(...)` call and not a `type:` command-object value). Measured
+/// when the column was introduced - INSERT_TEXT, SNAPSHOT, OPEN_DOCUMENT,
+/// APPLY_FORMATTING, SET_ZOOM, REQUEST_PAINT, EXPAND_LAYOUT,
+/// DELETE_AT_CARET, PASTE_PLAIN - and a floor, not a goal: it mostly guards
+/// the scanner (a broken tokenizer reads 0). Raise it as coverage grows,
+/// never lower it.
+pub const E2E_NON_RAW_IMPLEMENTED_FLOOR: usize = 9;
 /// Gaps allowed to cite `bridge::UNFILED` instead of an issue number —
 /// none (mirrors `bridge::meta`'s own test; #396 / #397 filed the last
 /// four). File the issue before classifying a gap.
@@ -95,8 +113,15 @@ pub struct Sources {
     pub facade: BTreeMap<String, FacadeTarget>,
     pub members: BTreeMap<String, MemberTarget>,
     pub ui: Vec<UiElement>,
-    /// Wire names the e2e suite mentions as string literals.
+    /// Wire names the e2e suite mentions as string literals anywhere
+    /// (`e2e-any`: the pre-#693 substring test).
     pub e2e: BTreeSet<String>,
+    /// Issue #693 - wire names with a string literal that is not a raw
+    /// command (`e2e-non-raw`, see [`LiteralUse`]).
+    pub e2e_non_raw: BTreeSet<String>,
+    /// Issue #693 - e2e files the literal scanner lost sync in (unbalanced
+    /// brackets at EOF); each is a floor violation, never a silent skip.
+    pub e2e_scan_errors: Vec<String>,
     /// Variant names with a curated fuzz generator arm.
     pub fuzz_curated: BTreeSet<String>,
     /// Every variant name `classify_variants!` lists.
@@ -193,16 +218,35 @@ pub fn load(root: &Path) -> std::io::Result<Sources> {
         }
     }
     let mut e2e_text = String::new();
+    let mut e2e_non_raw_names = BTreeSet::new();
+    let mut e2e_scan_errors = Vec::new();
     let mut files = Vec::new();
     walk(&root.join(E2E_ROOT), &[".ts"], &mut files)?;
     for f in files {
-        e2e_text.push_str(&std::fs::read_to_string(&f)?);
+        let text = std::fs::read_to_string(&f)?;
+        match scan_e2e_literals(&text) {
+            Ok(lits) => e2e_non_raw_names.extend(
+                lits.into_iter()
+                    .filter(|(_, how)| *how == LiteralUse::Other)
+                    .map(|(name, _)| name),
+            ),
+            Err(why) => e2e_scan_errors.push(format!(
+                "{}: {why}",
+                f.strip_prefix(root).unwrap_or(&f).display()
+            )),
+        }
+        e2e_text.push_str(&text);
         e2e_text.push('\n');
     }
     let e2e = CommandKind::ALL
         .iter()
         .map(|k| k.wire_name())
         .filter(|w| e2e_text.contains(&format!("'{w}'")) || e2e_text.contains(&format!("\"{w}\"")))
+        .collect();
+    let e2e_non_raw = CommandKind::ALL
+        .iter()
+        .map(|k| k.wire_name())
+        .filter(|w| e2e_non_raw_names.contains(w))
         .collect();
     let (fuzz_listed, fuzz_curated) = parse_fuzz_classification(&read(root, FUZZ_GEN)?);
     let (toast_copy, own_presentation, presentation_keys) =
@@ -216,8 +260,216 @@ pub fn load(root: &Path) -> std::io::Result<Sources> {
         members,
         ui,
         e2e,
+        e2e_non_raw,
+        e2e_scan_errors,
         fuzz_curated,
         fuzz_listed,
+    })
+}
+
+/// Issue #693 - how a spec names a wire name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiteralUse {
+    /// Inside the arguments of a `dispatch(...)` call (any callee whose
+    /// name ends in `dispatch`: `window.__dispatch(`, `client.dispatch(`, a
+    /// spec's own `dispatch(` helper; `dispatchEvent(` is not one) or the
+    /// value of a `type:` property - a command OBJECT, which a spec builds
+    /// to hand to `__dispatch` (often through a `run(page, [...])` /
+    /// `d({...})` helper that hides the call). Either way a raw command
+    /// sent past the shell.
+    Raw,
+    /// Anywhere else: a `[data-nge-command="X"]` selector, an event-type
+    /// comparison (`evt.type === 'X'`), a list of names, a title.
+    Other,
+}
+
+/// Issue #693 - every string literal in a spec that looks like a wire name
+/// (`[A-Z0-9_]+`), each classified as [`LiteralUse`].
+///
+/// A small TypeScript tokenizer, not a parser: it skips line / block
+/// comments, regex literals and template-literal text (a script SHIPPED to
+/// the page as a template string is not a mention), reads `'…'` / `"…"`
+/// strings, and keeps a bracket stack so a literal knows the calls that
+/// enclose it. `Err` = the brackets did not balance (the scanner lost
+/// sync), reported as a floor violation instead of a silent miscount.
+///
+/// What the `Other` set means, honestly: it removes the false positive the
+/// audit named (a setup / readback `__dispatch` satisfying "covered") and
+/// nothing more. It is NOT a measure of UI-driven coverage: a command driven
+/// purely by keys / pointer / `burst` (typing, Enter, a toolbar button found
+/// by role) has no literal at all, and an event-type check reads as `Other`.
+/// The real measurement is a shell-origin command trace (issue #724).
+pub fn scan_e2e_literals(src: &str) -> Result<Vec<(String, LiteralUse)>, String> {
+    enum Open {
+        Paren(bool),
+        Bracket,
+        Brace,
+        TemplateExpr,
+    }
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out = Vec::new();
+    let mut stack: Vec<Open> = Vec::new();
+    let mut i = 0;
+    let mut prev: u8 = 0; // last significant byte outside strings / comments
+    let mut in_template_text = false;
+    let line_of = |at: usize| src[..at].bytes().filter(|&c| c == b'\n').count() + 1;
+    while i < n {
+        if in_template_text {
+            match b[i] {
+                b'\\' => i += 2,
+                b'`' => {
+                    in_template_text = false;
+                    prev = b'`';
+                    i += 1;
+                }
+                b'$' if b.get(i + 1) == Some(&b'{') => {
+                    stack.push(Open::TemplateExpr);
+                    in_template_text = false;
+                    prev = b'{';
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        let c = b[i];
+        match c {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < n && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < n && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b'/' if prev == 0 || b"(,=:[!&|?{};+-*%<>~^".contains(&prev) => {
+                /* A regex literal: skip to the closing `/` (a `/` inside a
+                class does not close it); a newline first means it was a
+                division after all. */
+                let mut j = i + 1;
+                let mut class = false;
+                let mut closed = false;
+                while j < n && b[j] != b'\n' {
+                    match b[j] {
+                        b'\\' => j += 1,
+                        b'[' => class = true,
+                        b']' => class = false,
+                        b'/' if !class => {
+                            closed = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if closed {
+                    i = j + 1;
+                    while i < n && b[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    prev = b'/';
+                } else {
+                    prev = b'/';
+                    i += 1;
+                }
+            }
+            b'\'' | b'"' => {
+                let start = i + 1;
+                let mut j = start;
+                while j < n && b[j] != c && b[j] != b'\n' {
+                    if b[j] == b'\\' {
+                        j += 1;
+                    }
+                    j += 1;
+                }
+                let end = j.min(n);
+                let text = &src[start.min(end)..end];
+                if !text.is_empty()
+                    && text
+                        .bytes()
+                        .all(|x| x.is_ascii_uppercase() || x.is_ascii_digit() || x == b'_')
+                {
+                    let in_dispatch = stack.iter().any(|o| matches!(o, Open::Paren(true)));
+                    let use_ = if in_dispatch || is_type_property_value(src, start - 1) {
+                        LiteralUse::Raw
+                    } else {
+                        LiteralUse::Other
+                    };
+                    out.push((text.to_string(), use_));
+                }
+                i = end + 1;
+                prev = c;
+            }
+            b'`' => {
+                in_template_text = true;
+                i += 1;
+            }
+            b'(' => {
+                let mut j = i;
+                while j > 0 && b[j - 1].is_ascii_whitespace() {
+                    j -= 1;
+                }
+                let end = j;
+                while j > 0
+                    && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_' || b[j - 1] == b'$')
+                {
+                    j -= 1;
+                }
+                stack.push(Open::Paren(src[j..end].ends_with("dispatch")));
+                prev = c;
+                i += 1;
+            }
+            b'[' => {
+                stack.push(Open::Bracket);
+                prev = c;
+                i += 1;
+            }
+            b'{' => {
+                stack.push(Open::Brace);
+                prev = c;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                match (stack.pop(), c) {
+                    (Some(Open::Paren(_)), b')')
+                    | (Some(Open::Bracket), b']')
+                    | (Some(Open::Brace), b'}') => {}
+                    (Some(Open::TemplateExpr), b'}') => in_template_text = true,
+                    _ => return Err(format!("unbalanced `{}` at line {}", c as char, line_of(i))),
+                }
+                prev = c;
+                i += 1;
+            }
+            _ => {
+                prev = c;
+                i += 1;
+            }
+        }
+    }
+    if !stack.is_empty() || in_template_text {
+        return Err(format!(
+            "{} bracket(s) / a template literal still open at end of file",
+            stack.len()
+        ));
+    }
+    Ok(out)
+}
+
+/// `type: '<here>'` - is the string literal whose opening quote sits at
+/// `quote` the value of a `type` property (bare or quoted key)?
+fn is_type_property_value(src: &str, quote: usize) -> bool {
+    let Some(head) = src[..quote].trim_end().strip_suffix(':') else {
+        return false;
+    };
+    let head = head.trim_end().trim_end_matches(['\'', '"']);
+    head.strip_suffix("type").is_some_and(|before| {
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.')
     })
 }
 
@@ -475,7 +727,10 @@ pub struct Row {
     pub ui_controls: usize,
     /// Issues cited by pending badges naming this command.
     pub ui_badges: Vec<u32>,
+    /// `e2e-any`: the wire name is a string literal somewhere in `ts/e2e`.
     pub e2e: bool,
+    /// `e2e-non-raw` (issue #693): a literal that is not a raw command.
+    pub e2e_non_raw: bool,
     pub fuzz_curated: bool,
 }
 
@@ -499,6 +754,7 @@ pub struct Counts {
     pub facade_members: usize,
     pub internal: usize,
     pub e2e_implemented: usize,
+    pub e2e_non_raw_implemented: usize,
     pub fuzz_curated: usize,
 }
 
@@ -591,6 +847,7 @@ impl Matrix {
                     ui_controls,
                     ui_badges,
                     e2e: sources.e2e.contains(&wire),
+                    e2e_non_raw: sources.e2e_non_raw.contains(&wire),
                     fuzz_curated: sources.fuzz_curated.contains(kind.name()),
                     wire,
                 }
@@ -623,6 +880,9 @@ impl Matrix {
             }
             if r.e2e && r.meta.status == CommandStatus::Implemented {
                 c.e2e_implemented += 1;
+            }
+            if r.e2e_non_raw && r.meta.status == CommandStatus::Implemented {
+                c.e2e_non_raw_implemented += 1;
             }
             if r.fuzz_curated {
                 c.fuzz_curated += 1;
@@ -823,10 +1083,25 @@ impl Matrix {
         }
 
         /* -- e2e --------------------------------------------------------- */
-        let e2e = self.counts().e2e_implemented;
+        let counts = self.counts();
+        let e2e = counts.e2e_implemented;
         if e2e < E2E_IMPLEMENTED_FLOOR {
             v.push(format!(
-                "e2e covers {e2e} implemented commands, below the floor of {E2E_IMPLEMENTED_FLOOR}"
+                "e2e-any covers {e2e} implemented commands, below the floor of \
+                 {E2E_IMPLEMENTED_FLOOR}"
+            ));
+        }
+        let non_raw = counts.e2e_non_raw_implemented;
+        if non_raw < E2E_NON_RAW_IMPLEMENTED_FLOOR {
+            v.push(format!(
+                "e2e-non-raw covers {non_raw} implemented commands, below the floor of \
+                 {E2E_NON_RAW_IMPLEMENTED_FLOOR}"
+            ));
+        }
+        for why in &s.e2e_scan_errors {
+            v.push(format!(
+                "the e2e literal scanner lost sync ({why}); fix the spec's brackets or the \
+                 scanner (`scan_e2e_literals`)"
             ));
         }
         v
@@ -851,7 +1126,11 @@ impl Matrix {
             out,
             "- Live (implemented + partial): **{} / {}**\n\
              - Exposed on the `@nge/core` facade: {} · internal-only: {} · stub: {}\n\
-             - Implemented commands the e2e suite dispatches: {} (floor {})\n\
+             - Implemented commands named as a literal anywhere in the e2e suite \
+             (`e2e-any`, incl. raw `__dispatch` setup): {} (floor {})\n\
+             - … of those, named other than as a raw command (`e2e-non-raw`, \
+             issue #693): {} (floor {}) - mostly readbacks and lists, not a measure of \
+             UI-driven coverage (that needs the trace of #724)\n\
              - Curated fuzz generator arms: {} (every variant is reachable blind)\n\
              - Gaps citing UNFILED: {} (cap {})\n",
             c.live,
@@ -861,6 +1140,8 @@ impl Matrix {
             c.stub,
             c.e2e_implemented,
             E2E_IMPLEMENTED_FLOOR,
+            c.e2e_non_raw_implemented,
+            E2E_NON_RAW_IMPLEMENTED_FLOOR,
             c.fuzz_curated,
             c.unfiled,
             MAX_UNFILED,
@@ -918,13 +1199,13 @@ impl Matrix {
         );
         let _ = writeln!(
             out,
-            "| Command | Status | Logged | Read-only | Story | Protection | Facade | UI | e2e | Fuzz |\n\
-             |---|---|---|---|---|---|---|---|---|---|"
+            "| Command | Status | Logged | Read-only | Story | Protection | Facade | UI | e2e-any | e2e-non-raw | Fuzz |\n\
+             |---|---|---|---|---|---|---|---|---|---|---|"
         );
         for r in &self.rows {
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 r.wire,
                 match r.meta.status {
                     CommandStatus::Implemented => "implemented".to_string(),
@@ -945,6 +1226,7 @@ impl Matrix {
                     (n, b) => format!("{n} control(s), {b} badge(s)"),
                 },
                 yes(r.e2e),
+                yes(r.e2e_non_raw),
                 if r.fuzz_curated { "curated" } else { "blind" },
             );
         }
@@ -1148,6 +1430,93 @@ mod tests {
         for class in ProtectionClass::ALL {
             assert!(!protection_cell(*class).is_empty());
         }
+    }
+
+    /// Issue #693 - the literal scanner separates raw commands (dispatch
+    /// arguments, `type:` command objects) from every other mention, and
+    /// does not mistake comments, template text or regexes for code.
+    #[test]
+    fn scan_e2e_literals_classifies_raw_commands() {
+        let src = r#"
+            // 'COMMENTED' is nothing, and neither is /* 'BLOCK' */
+            await page.evaluate(() => (window as any).__dispatch({ type: 'A_RAW', n: f('NESTED') }));
+            const cmds = [{ type: 'B_OBJECT' }, { "type": "C_QUOTED_KEY" }];
+            await run(page, cmds);
+            if (evt.type === 'D_EVENT') ok();
+            await client.dispatch({ type: 'E_CLIENT' });
+            ta.dispatchEvent(new Event('F_EVENT_HELPER'));
+            const names = ['G_LIST'];
+            const script = `window.__dispatch({ type: 'H_TEMPLATE' }); ${f('I_IN_EXPR')}`;
+            const re = /['"]J_REGEX['"]/;
+            await page.locator('[data-nge-command="K_SELECTOR"]').click();
+            expect(subtype).toBe('L_SUBTYPE');
+            const o = { subtype: 'M_SUBTYPE_KEY', mytype: 'N_SUFFIX_KEY' };
+        "#;
+        let lits = scan_e2e_literals(src).expect("balanced");
+        let how = |w: &str| lits.iter().find(|(n, _)| n == w).map(|(_, h)| *h);
+        assert_eq!(how("A_RAW"), Some(LiteralUse::Raw));
+        assert_eq!(
+            how("NESTED"),
+            Some(LiteralUse::Raw),
+            "inside the call's args"
+        );
+        assert_eq!(how("B_OBJECT"), Some(LiteralUse::Raw));
+        assert_eq!(how("C_QUOTED_KEY"), Some(LiteralUse::Raw));
+        assert_eq!(how("D_EVENT"), Some(LiteralUse::Other));
+        assert_eq!(how("E_CLIENT"), Some(LiteralUse::Raw));
+        assert_eq!(
+            how("F_EVENT_HELPER"),
+            Some(LiteralUse::Other),
+            "dispatchEvent is not dispatch"
+        );
+        assert_eq!(how("G_LIST"), Some(LiteralUse::Other));
+        assert_eq!(
+            how("I_IN_EXPR"),
+            Some(LiteralUse::Other),
+            "code inside `${{}}` is code"
+        );
+        for absent in ["COMMENTED", "BLOCK", "H_TEMPLATE", "J_REGEX", "K_SELECTOR"] {
+            assert_eq!(how(absent), None, "{absent} is not a standalone literal");
+        }
+        assert_eq!(how("L_SUBTYPE"), Some(LiteralUse::Other));
+        assert_eq!(
+            how("M_SUBTYPE_KEY"),
+            Some(LiteralUse::Other),
+            "`subtype:` is not `type:`"
+        );
+        assert_eq!(
+            how("N_SUFFIX_KEY"),
+            Some(LiteralUse::Other),
+            "`mytype:` is not `type:`"
+        );
+    }
+
+    /// A file whose brackets do not balance is an error, not a miscount.
+    #[test]
+    fn scan_e2e_literals_reports_lost_sync() {
+        assert!(scan_e2e_literals("foo(({ type: 'X' })").is_err());
+        assert!(scan_e2e_literals("foo()) ").is_err());
+        assert!(scan_e2e_literals("const t = `open ${a").is_err());
+        assert!(scan_e2e_literals("a.b(c)[0]({ d: 'E' });").is_ok());
+    }
+
+    /// Issue #693 - on this repository the second column is a strict
+    /// subset of the first (every raw-dispatch-only command drops out) and
+    /// the scanner stays in sync on every spec.
+    #[test]
+    fn e2e_non_raw_is_a_strict_subset_of_any() {
+        let m = repo_matrix();
+        assert!(
+            m.sources.e2e_scan_errors.is_empty(),
+            "{:?}",
+            m.sources.e2e_scan_errors
+        );
+        assert!(m.sources.e2e_non_raw.is_subset(&m.sources.e2e));
+        let c = m.counts();
+        assert!(c.e2e_non_raw_implemented < c.e2e_implemented, "{c:?}");
+        /* The audit's escape is closed: some command is in the suite only
+        as a raw dispatch, and the second column does not count it. */
+        assert!(m.rows.iter().any(|r| r.e2e && !r.e2e_non_raw));
     }
 
     #[test]
