@@ -181,6 +181,60 @@ fn a_picture_inside_deleted_text_is_live() {
     assert_eq!(state(&e), (OBJ.to_string(), vec![], vec![0]));
 }
 
+/// A copied picture arrives as HTML. Pasted over a selected word it is
+/// recorded where a typed character is: the word is marked deleted, the
+/// picture inserted, and Reject All gives the word back.
+#[test]
+fn a_picture_pasted_over_a_word_is_recorded_like_typing() {
+    let over_word = |cmd: Command| {
+        let mut e = engine_with(DocumentTree::from_text("one two three"));
+        track(&mut e, true);
+        ok(
+            &mut e,
+            Command::SetSelection {
+                range: BridgeLogicalRange {
+                    start: bpos_top(0, 4),
+                    end: bpos_top(0, 7),
+                },
+                caret: bpos_top(0, 7),
+            },
+        );
+        ok(&mut e, cmd);
+        e
+    };
+    let png = [b"\x89PNG\r\n\x1a\n".to_vec(), vec![7; 32]].concat();
+    let mut e = over_word(Command::PasteHtml {
+        html: format!(
+            "<img width=\"20\" height=\"10\" src=\"data:image/png;base64,{}\">",
+            engine::base64::encode(&png)
+        ),
+    });
+    /* Three bytes, as the sentinel. */
+    let typed = "\u{20AC}";
+    let t = over_word(Command::InsertText {
+        at: None,
+        text: typed.into(),
+    });
+
+    let ((text, mut revs, pics), (typed_text, mut typed_revs, _)) = (state(&e), state(&t));
+    revs.sort_by_key(|r| r.1);
+    typed_revs.sort_by_key(|r| r.1);
+    assert_eq!(text, typed_text.replace(typed, OBJ));
+    assert_eq!(revs, typed_revs);
+    let kinds: Vec<_> = revs.iter().map(|r| r.0).collect();
+    assert!(
+        kinds.contains(&Insert) && kinds.contains(&Delete),
+        "{revs:?}"
+    );
+    assert_eq!(pics, vec![text.find(OBJ).unwrap() as u32]);
+
+    ok(&mut e, Command::RejectAllRevisions);
+    assert_eq!(state(&e), ("one two three".to_string(), vec![], vec![]));
+    ok(&mut e, Command::Undo);
+    ok(&mut e, Command::AcceptAllRevisions);
+    assert_eq!(state(&e), (format!("one {OBJ} three"), vec![], vec![4]));
+}
+
 /// Deleting a picture marks it; an own pending picture goes outright.
 #[test]
 fn a_deleted_picture_is_marked_and_kept() {
