@@ -1,0 +1,104 @@
+/* LinkDialog — sibling stylesheet (issue #846). */
+
+.nge-link {
+    display: flex;
+    flex-direction: column;
+    gap: var(--nge-space-3);
+}
+
+.nge-link__field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--nge-space-1);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+}
+
+.nge-link__input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: var(--nge-space-2);
+    border: 1px solid var(--nge-color-border-strong);
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-bg);
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+}
+
+.nge-link__input:focus-visible,
+.nge-link__tab:focus-visible,
+.nge-link__place:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+.nge-link__tabs {
+    display: flex;
+    gap: var(--nge-space-3);
+    border-bottom: 1px solid var(--nge-color-border);
+}
+
+.nge-link__tab {
+    padding: var(--nge-space-2) 0;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--nge-color-text-muted);
+    font: 500 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+    cursor: pointer;
+}
+
+.nge-link__tab[aria-selected="true"] {
+    border-bottom-color: var(--nge-color-primary);
+    color: var(--nge-color-text);
+}
+
+.nge-link__places {
+    max-height: 240px;
+    overflow: auto;
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    padding: var(--nge-space-2);
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+}
+
+.nge-link__places summary {
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.nge-link__place {
+    display: block;
+    width: 100%;
+    padding-block: var(--nge-space-1);
+    padding-inline-end: var(--nge-space-2);
+    border: none;
+    border-radius: var(--nge-radius-sm);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.nge-link__place:hover {
+    background: var(--nge-color-surface-alt);
+}
+
+.nge-link__place[aria-pressed="true"] {
+    background: var(--nge-color-primary);
+    color: #ffffff;
+}
+
+.nge-link__none {
+    margin: var(--nge-space-1) var(--nge-space-2);
+    color: var(--nge-color-text-muted);
+}
+
+.nge-link__refusal {
+    min-height: 1.4em;
+    margin: 0;
+    color: var(--nge-color-danger);
+    font: 400 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+}

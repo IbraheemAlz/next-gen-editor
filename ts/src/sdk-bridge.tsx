@@ -53,6 +53,7 @@ import {
     InsertTableButton,
     HeaderFooterButtons,
     FieldButtons,
+    LinkButton,
     NoteButtons,
     TextBoxButton,
     HistoryButtons,
@@ -125,6 +126,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <InsertTableButton />
                         <HeaderFooterButtons />
                         <FieldButtons />
+                        <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />
                         <LayoutControls />

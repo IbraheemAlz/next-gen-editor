@@ -16,7 +16,7 @@ import { StoryModeOverlay } from './components/StoryModeOverlay';
 import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
-import { CommentHighlights } from '@nge/ui';
+import { CommentHighlights, LinkCard } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
@@ -444,6 +444,7 @@ export function App() {
                                 pageIdx={0}
                             />
                             <StoryModeOverlay store={store} pageIdx={0} />
+                            <LinkCard pageIdx={0} />
                             <HiddenInput client={client} store={store} />
                         </div>
                         {/* Extra pages live under a `booting` boundary: a

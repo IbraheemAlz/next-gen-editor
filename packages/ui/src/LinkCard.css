@@ -1,0 +1,60 @@
+/* LinkCard — sibling stylesheet (issue #846). `left` / `top` come from the
+ * engine's geometry (page-local, physical), like every canvas overlay. */
+
+.nge-linkcard {
+    position: absolute;
+    z-index: var(--nge-z-overlay);
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-1);
+    width: max-content;
+    max-width: 420px;
+    margin-top: var(--nge-space-1);
+    padding: var(--nge-space-2);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-lg);
+    background: var(--nge-color-bg);
+    box-shadow: var(--nge-shadow-md);
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+}
+
+.nge-linkcard__text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    margin-inline-end: var(--nge-space-2);
+}
+
+.nge-linkcard__title,
+.nge-linkcard__dead,
+.nge-linkcard__address {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.nge-linkcard__title {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--nge-color-primary);
+    font: 500 var(--nge-font-size-md)/1.4 var(--nge-font-ui);
+    text-align: start;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.nge-linkcard__title:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+/* The address is there to be checked before following it: it may wrap, it is
+ * never cut. */
+.nge-linkcard__address {
+    overflow-wrap: anywhere;
+    white-space: normal;
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+}

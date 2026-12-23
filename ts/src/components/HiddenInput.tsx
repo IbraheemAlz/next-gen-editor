@@ -6,7 +6,8 @@
  * (pointer-events:none). `beforeinput` is captured and mapped to engine
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
-import { headingShortcut, shortcutChord } from '@nge/core';
+import { headingShortcut, shortcutChord, type EngineHandle } from '@nge/core';
+import { linkDialogFor } from '@nge/ui';
 import type { EngineClient } from '../engine/engine-client';
 import type { Command, Event, FormattingToggle, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
@@ -210,6 +211,16 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            so the stale caret never flashes. The story is the one the next
            command runs in: a click that is still entering the picture's
            story counts as entered. */
+        /* Issue #846 — Ctrl+K on a selected picture: the link goes on the
+           picture. */
+        if (editShortcut(e) === 'link') {
+            const img = selectedImageForKeys();
+            if (img && storyMatches(img, activeStoryForKeys())) {
+                void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
+                    console.error('select the picture failed', err);
+                });
+            }
+        }
         if (!isModifierOnly(e.key)) {
             const img = selectedImageForKeys();
             const res = img
@@ -407,6 +418,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 break;
             case 'redo':
                 void props.client.dispatch({ type: 'REDO' });
+                break;
+            case 'link':
+                linkDialogFor(props.client as unknown as EngineHandle).show();
                 break;
             case 'paste-plain':
                 /* Paste Special: Unformatted Text. Bypass the HTML path so

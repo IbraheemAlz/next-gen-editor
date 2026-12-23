@@ -19,7 +19,7 @@ import { PageSelectionOverlay } from './PageSelectionOverlay';
 import { CaretOverlay } from './CaretOverlay';
 import { ImageHandlesOverlay } from './ImageHandlesOverlay';
 import { StoryModeOverlay } from './StoryModeOverlay';
-import { CommentHighlights } from '@nge/ui';
+import { CommentHighlights, LinkCard } from '@nge/ui';
 
 export interface ExtraPageCanvasProps {
     client: EngineClient;
@@ -78,6 +78,7 @@ export function ExtraPageCanvas(props: ExtraPageCanvasProps) {
                 pageIdx={props.pageIdx}
             />
             <StoryModeOverlay store={props.store} pageIdx={props.pageIdx} />
+            <LinkCard pageIdx={props.pageIdx} />
         </div>
     );
 }

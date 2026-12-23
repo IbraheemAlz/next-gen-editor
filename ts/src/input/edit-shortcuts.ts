@@ -15,7 +15,13 @@ export interface EditKeyEvent extends ChordKeyEvent {
 }
 
 /** What a shortcut does; a `FormattingToggle` toggles that attribute. */
-export type EditShortcut = 'select-all' | 'undo' | 'redo' | 'paste-plain' | FormattingToggle;
+export type EditShortcut =
+    | 'select-all'
+    | 'undo'
+    | 'redo'
+    | 'paste-plain'
+    | 'link'
+    | FormattingToggle;
 
 /** The shortcut this keydown is, or `undefined` (type it / leave it to the
  *  browser). */
@@ -32,6 +38,8 @@ export function editShortcut(e: EditKeyEvent): EditShortcut | undefined {
             return 'select-all';
         case 'KeyZ':
             return 'undo';
+        case 'KeyK':
+            return 'link';
         case 'KeyB':
             return 'Bold';
         case 'KeyI':

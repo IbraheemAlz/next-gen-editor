@@ -31,6 +31,7 @@ import type {
     BridgeCellBorders,
     BridgeStoryRef,
     BridgeFieldRef,
+    LinkInfo,
     BridgeCellProperties,
     BridgeFontSources,
     BridgeIndent,
@@ -269,6 +270,9 @@ export interface EditorState {
      * "Update fields" affordance in `FieldButtons`.
      */
     fieldAtCaret: Accessor<BridgeFieldRef | undefined>;
+    /** Issue #846 — the link the collapsed caret touches, with where it
+     *  leads and where it stands on the caret's line (`LinkInfo.rect`). */
+    linkAtCaret: Accessor<LinkInfo | undefined>;
     /**
      * Issue #52 — the ENGINE's user zoom fraction (`1` = 100 %), read
      * back from `SELECTION_CHANGED.zoom` (every `SET_ZOOM` /
@@ -782,6 +786,7 @@ export function createEditorState(): EditorState {
     const [fieldCodeView, setFieldCodeView] = createSignal(false);
     const [fieldAtCaret, setFieldAtCaret] =
         createSignal<BridgeFieldRef | undefined>(undefined);
+    const [linkAtCaret, setLinkAtCaret] = createSignal<LinkInfo | undefined>(undefined);
 
     /** Issue #557 — the caret the previous `SELECTION_CHANGED` left. */
     let lastPlacement: CaretPlacement | undefined;
@@ -818,6 +823,7 @@ export function createEditorState(): EditorState {
                 setEditingStory(evt.editing_story);
                 setFieldCodeView(evt.field_code_view);
                 setFieldAtCaret(evt.field_at_caret);
+                setLinkAtCaret(evt.link_at_caret);
                 /* Issue #387 — last, so a reveal effect reads the new caret.
                    Issue #557 — and only when the caret moved: a reply that
                    leaves it where it was keeps the view. */
@@ -910,6 +916,7 @@ export function createEditorState(): EditorState {
         editingStory,
         fieldCodeView,
         fieldAtCaret,
+        linkAtCaret,
         zoom: view.zoom,
         deviceScale: view.deviceScale,
         rendererDowngrade: view.rendererDowngrade,

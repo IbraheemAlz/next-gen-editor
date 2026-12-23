@@ -68,6 +68,8 @@ export {
 export type { ScrollView, ViewBox } from './caretReveal';
 
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
+export { openExternalLink, normalizeLinkAddress } from './linkAddress';
+export type { TypedLinkAddress } from './linkAddress';
 export { shortcutChord, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 
@@ -260,6 +262,10 @@ export type {
     RendererDowngradeReason,
     CommentHighlight,
     OutlineHeading,
+    DocumentPlace,
+    LinkAddress,
+    LinkDestination,
+    LinkInfo,
     OutlineBookmark,
     StyleGalleryEntry,
     StylePreview,

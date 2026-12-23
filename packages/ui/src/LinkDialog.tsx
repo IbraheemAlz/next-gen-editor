@@ -1,0 +1,290 @@
+/**
+ * LinkDialog — make a link or change one (issue #846): the text it shows and
+ * where it goes, either an address or a heading / bookmark of the document.
+ *
+ * The engine decides what the dialog is about (`getLinkContext`: the link at
+ * the caret, the selected text, or a new link). The boxes are there at once,
+ * so keys typed right behind Ctrl+K land in the address; the reply fills only
+ * a box the user has not touched.
+ */
+import { For, Show, createEffect, createMemo, createSignal, on, type Component } from 'solid-js';
+import {
+    createEditorCommands,
+    normalizeLinkAddress,
+    type DocumentPlace,
+    type LinkAddress,
+    type LinkInfo,
+    type OutlineBookmark,
+    type OutlineHeading,
+} from '@nge/core';
+import { Dialog } from './Dialog';
+import { focusEditorInput } from './focus';
+import './LinkDialog.css';
+
+export interface LinkDialogProps {
+    open: boolean;
+    onClose: () => void;
+}
+
+type Tab = 'address' | 'place';
+
+const samePlace = (a: DocumentPlace | undefined, b: DocumentPlace): boolean =>
+    a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+
+export const LinkDialog: Component<LinkDialogProps> = (props) => {
+    const cmd = createEditorCommands();
+    const [tab, setTab] = createSignal<Tab>('address');
+    const [link, setLink] = createSignal<LinkInfo>();
+    const [text, setText] = createSignal('');
+    const [address, setAddress] = createSignal('');
+    /* No one line of text to edit: several paragraphs, a picture. */
+    const [textShown, setTextShown] = createSignal(true);
+    const [textTouched, setTextTouched] = createSignal(false);
+    const [addressTouched, setAddressTouched] = createSignal(false);
+    const [place, setPlace] = createSignal<DocumentPlace>();
+    const [headings, setHeadings] = createSignal<OutlineHeading[]>([]);
+    const [bookmarks, setBookmarks] = createSignal<OutlineBookmark[]>([]);
+    const [refusal, setRefusal] = createSignal('');
+
+    const load = async (): Promise<void> => {
+        const evt = await cmd.getLinkContext();
+        if (!props.open || evt.type !== 'LINK_CONTEXT') return;
+        setLink(evt.link);
+        setTextShown(evt.text !== undefined);
+        if (!textTouched()) setText(evt.text ?? '');
+        if (!addressTouched()) setAddress(evt.link?.address ?? '');
+    };
+    const loadPlaces = async (): Promise<void> => {
+        const evt = await cmd.getDocumentOutline();
+        if (evt.type !== 'DOCUMENT_OUTLINE') return;
+        setHeadings(evt.headings);
+        setBookmarks(evt.bookmarks);
+    };
+
+    createEffect(
+        on(
+            () => props.open,
+            (open) => {
+                if (!open) return;
+                setTab('address');
+                setLink(undefined);
+                setText('');
+                setAddress('');
+                setTextShown(true);
+                setTextTouched(false);
+                setAddressTouched(false);
+                setPlace(undefined);
+                setRefusal('');
+                void load();
+                void loadPlaces();
+            },
+        ),
+    );
+
+    const typed = createMemo(() => normalizeLinkAddress(address()));
+    const ready = createMemo(() => {
+        if (tab() === 'place') return place() !== undefined;
+        const got = typed();
+        return got.ok || !got.empty;
+    });
+
+    const close = (): void => {
+        props.onClose();
+        focusEditorInput();
+    };
+
+    /** The new target; `undefined` keeps the edited link's address. */
+    const target = (): LinkAddress | undefined | 'refused' => {
+        if (tab() === 'place') {
+            const to = place();
+            return to === undefined ? 'refused' : { type: 'PLACE', place: to };
+        }
+        if (link() !== undefined && address() === link()?.address) return undefined;
+        const got = typed();
+        if (got.ok) return got.target;
+        setRefusal(got.reason);
+        return 'refused';
+    };
+
+    const submit = async (): Promise<void> => {
+        if (!ready()) return;
+        const to = target();
+        if (to === 'refused') return;
+        let shown = textShown() && textTouched() && text() !== '' ? text() : undefined;
+        /* A new link nobody named shows the address as it was typed. */
+        if (shown === undefined && link() === undefined && tab() === 'address' && text() === '') {
+            shown = address().trim();
+        }
+        const evt = await cmd.setLink(to, textShown() ? shown : undefined);
+        if (evt.type === 'ERROR' && evt.kind === 'InvalidArgument') {
+            setRefusal('This address cannot be used for a link.');
+            return;
+        }
+        if (evt.type === 'ERROR' && evt.kind === 'NoSuchTarget') {
+            setRefusal('This place is no longer in the document.');
+            return;
+        }
+        close();
+    };
+
+    const Place = (entry: { to: DocumentPlace; label: string; level: number }) => (
+        <button
+            type="button"
+            class="nge-link__place"
+            style={{ 'padding-inline-start': `${8 + 14 * (entry.level - 1)}px` }}
+            aria-pressed={samePlace(place(), entry.to)}
+            onClick={() => setPlace(entry.to)}
+            onDblClick={() => void submit()}
+        >
+            {entry.label}
+        </button>
+    );
+
+    const tabButton = (id: Tab, label: string) => (
+        <button
+            type="button"
+            role="tab"
+            id={`nge-link-tab-${id}`}
+            class="nge-link__tab"
+            aria-selected={tab() === id}
+            aria-controls="nge-link-panel"
+            tabindex={tab() === id ? 0 : -1}
+            onClick={() => setTab(id)}
+            onKeyDown={(e) => {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                e.preventDefault();
+                const other: Tab = tab() === 'address' ? 'place' : 'address';
+                setTab(other);
+                document.getElementById(`nge-link-tab-${other}`)?.focus();
+            }}
+        >
+            {label}
+        </button>
+    );
+
+    return (
+        <Dialog
+            open={props.open}
+            title="Link"
+            onClose={close}
+            footer={
+                <>
+                    <button class="nge-btn" type="button" onClick={close}>
+                        Cancel
+                    </button>
+                    <button
+                        class="nge-btn"
+                        data-active="true"
+                        type="submit"
+                        form="nge-link-form"
+                        disabled={!ready()}
+                    >
+                        {link() === undefined ? 'Insert' : 'Update'}
+                    </button>
+                </>
+            }
+        >
+            <form
+                id="nge-link-form"
+                class="nge-link"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    void submit();
+                }}
+            >
+                <Show when={textShown()}>
+                    <label class="nge-link__field">
+                        <span>Display text:</span>
+                        <input
+                            class="nge-link__input"
+                            type="text"
+                            dir="auto"
+                            autocomplete="off"
+                            value={text()}
+                            onInput={(e) => {
+                                setTextTouched(true);
+                                setText(e.currentTarget.value);
+                            }}
+                        />
+                    </label>
+                </Show>
+                <div class="nge-link__tabs" role="tablist" aria-label="Link to">
+                    {tabButton('address', 'Enter Link')}
+                    {tabButton('place', 'Headings and Bookmarks')}
+                </div>
+                <div
+                    id="nge-link-panel"
+                    role="tabpanel"
+                    aria-labelledby={`nge-link-tab-${tab()}`}
+                >
+                    <Show
+                        when={tab() === 'address'}
+                        fallback={
+                            <div class="nge-link__places">
+                                <details open>
+                                    <summary>Headings</summary>
+                                    <For
+                                        each={headings()}
+                                        fallback={
+                                            <p class="nge-link__none">
+                                                The document has no headings.
+                                            </p>
+                                        }
+                                    >
+                                        {(h) => (
+                                            <Place
+                                                to={{ type: 'HEADING', path: h.path }}
+                                                label={h.number ? `${h.number} ${h.text}` : h.text}
+                                                level={h.level}
+                                            />
+                                        )}
+                                    </For>
+                                </details>
+                                <details open>
+                                    <summary>Bookmarks</summary>
+                                    <For
+                                        each={bookmarks()}
+                                        fallback={
+                                            <p class="nge-link__none">
+                                                The document has no bookmarks.
+                                            </p>
+                                        }
+                                    >
+                                        {(b) => (
+                                            <Place
+                                                to={{ type: 'BOOKMARK', name: b.name }}
+                                                label={b.name}
+                                                level={1}
+                                            />
+                                        )}
+                                    </For>
+                                </details>
+                            </div>
+                        }
+                    >
+                        <input
+                            class="nge-link__input"
+                            type="text"
+                            dir="ltr"
+                            autofocus
+                            autocomplete="off"
+                            spellcheck={false}
+                            aria-label="Address"
+                            aria-invalid={refusal() !== ''}
+                            placeholder="Paste or type a link"
+                            value={address()}
+                            onInput={(e) => {
+                                setAddressTouched(true);
+                                setRefusal('');
+                                setAddress(e.currentTarget.value);
+                            }}
+                        />
+                    </Show>
+                </div>
+                <p class="nge-link__refusal" role="alert">
+                    {refusal()}
+                </p>
+            </form>
+        </Dialog>
+    );
+};
