@@ -1198,6 +1198,66 @@ pub enum Command {
     /// the link dialog's "Headings and Bookmarks" tab. A pure read; replies
     /// [`crate::Event::DocumentOutline`].
     GetDocumentOutline,
+
+    /// Issue #846 — make the live selection a link, or change the link the
+    /// caret touches or the selection lies in (its text keeps the formatting
+    /// it had). With a collapsed caret outside a link a new one is inserted
+    /// there. The caret goes to the link's end; one undo step. Refused with
+    /// `InvalidArgument` for an address no editor may open.
+    SetLink {
+        /// Where the link goes; absent keeps the edited link's address (only
+        /// the text changes).
+        #[serde(default)]
+        #[tsify(optional)]
+        target: Option<LinkAddress>,
+        /// The text it shows; absent (or empty) keeps the text there is, and
+        /// a new link at the caret shows its address, a heading its text.
+        #[serde(default)]
+        #[tsify(optional)]
+        text: Option<String>,
+    },
+    /// Issue #846 — the link the caret touches, or every link the selection
+    /// reaches, becomes plain text; the text stays.
+    RemoveLink,
+    /// Issue #846 — what [`Command::SetLink`] would act on, for the link
+    /// dialog. A pure read; replies [`crate::Event::LinkContext`].
+    GetLinkContext,
+    /// Issue #149 — the link under a point of page `page` (page-local device
+    /// px), in the story a click there would reach, without moving the caret.
+    /// A pure read; replies [`crate::Event::LinkTarget`].
+    ResolveLinkAtPoint {
+        page: u32,
+        at: Point,
+    },
+    /// Issues #149 / #850 — put the caret at a place of the document and
+    /// reveal it: a followed link, an entry of the navigation pane. Leaves a
+    /// header, note or text box; lays the document out as far as needed. A
+    /// place that is gone is `NoSuchTarget`.
+    GoToPlace {
+        place: DocumentPlace,
+    },
+}
+
+/// Issues #846 / #149 — a place inside the document.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DocumentPlace {
+    /// A bookmark; `_top` is the start of the document.
+    Bookmark { name: String },
+    /// A heading ([`crate::OutlineHeading::path`]).
+    Heading { path: BlockPath },
+}
+
+/// Issue #846 — where a link goes ([`Command::SetLink`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LinkAddress {
+    /// An absolute address with its scheme (`https://…`, `mailto:…`).
+    Url { url: String },
+    /// A heading gets a hidden `_Hlk…` bookmark when it has none.
+    Place { place: DocumentPlace },
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:

@@ -247,7 +247,10 @@ impl Engine {
     /// round aims one `LAYOUT_BUFFER_PT` past the bottom of the caret's
     /// page, so a walk down the document re-expands about once per buffer
     /// of travel, not once per line.
-    fn lazy_nav_reach_pos(&mut self, pos: &BridgeLogicalPos) -> Result<bool, Box<Event>> {
+    pub(crate) fn lazy_nav_reach_pos(
+        &mut self,
+        pos: &BridgeLogicalPos,
+    ) -> Result<bool, Box<Event>> {
         if !self.lazy_nav_active() {
             return Ok(false);
         }

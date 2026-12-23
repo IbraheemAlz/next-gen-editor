@@ -277,3 +277,328 @@ fn typing_at_the_edges_of_a_link_stays_outside_it() {
         .collect();
     assert_eq!(linked, "theZ site", "and only the link looks like one");
 }
+
+/* ---- the commands (issue #846) --------------------------------------- */
+
+use bridge::{DocumentPlace, LinkAddress, LinkDestination};
+
+fn url(url: &str) -> Option<LinkAddress> {
+    Some(LinkAddress::Url { url: url.into() })
+}
+
+fn set_link(e: &mut Engine, target: Option<LinkAddress>, text: Option<&str>) -> Event {
+    apply(
+        e,
+        Command::SetLink {
+            target,
+            text: text.map(Into::into),
+        },
+    )
+}
+
+fn caret_of(evt: &Event) -> (BridgeLogicalPos, bool) {
+    match evt {
+        Event::SelectionChanged { range, .. } => (range.end.clone(), range.start == range.end),
+        other => panic!("a SelectionChanged: {other:?}"),
+    }
+}
+
+/// The paragraph `block` of the tree the selection is in.
+fn edited(e: &Engine, block: usize) -> engine::Paragraph {
+    e.with_selection_doc(|d| d.blocks[block].as_paragraph().expect("a paragraph").clone())
+}
+
+#[test]
+fn a_selection_becomes_a_link_in_one_undo_step() {
+    let mut e = open(docx("<w:p><w:r><w:t>Read the manual now</w:t></w:r></w:p>"));
+    select(&mut e, 0, 5, 15);
+    let depth = e.undo.depth();
+    let evt = set_link(&mut e, url("https://example.com"), None);
+    assert_eq!(caret_of(&evt), (bpos_top(0, 15), true), "at the link's end");
+    assert_eq!(e.undo.depth(), depth + 1);
+    assert_eq!(
+        links(&para(&e, 0)),
+        [("the manual".into(), "https://example.com".into())]
+    );
+    assert_eq!(
+        para(&e, 0).style_at(6).char_style.as_deref(),
+        Some("Hyperlink")
+    );
+    /* The caret stands at the link's end, where typing continues outside. */
+    type_text(&mut e, "s");
+    let p = para(&e, 0);
+    assert_eq!(p.text, "Read the manuals now");
+    assert_eq!(links(&p)[0].0, "the manual");
+    assert_eq!(p.style_at(15).char_style, None);
+    run(&mut e, Command::Undo);
+    run(&mut e, Command::Undo);
+    assert_eq!(links(&para(&e, 0)), []);
+    assert_eq!(para(&e, 0).style_at(6).char_style, None);
+}
+
+#[test]
+fn a_link_at_the_caret_shows_its_text_or_its_address() {
+    let mut e = open(docx("<w:p><w:r><w:t>See </w:t></w:r></w:p>"));
+    select(&mut e, 0, 4, 4);
+    let evt = set_link(&mut e, url("https://example.com"), Some("here"));
+    assert_eq!(caret_of(&evt).0, bpos_top(0, 8));
+    assert_eq!(para(&e, 0).text, "See here");
+    let evt = set_link(&mut e, url("mailto:a@b.example"), Some(""));
+    assert!(
+        matches!(evt, Event::SelectionChanged { .. }),
+        "at a link's end the link itself is edited: {evt:?}"
+    );
+    assert_eq!(
+        links(&para(&e, 0)),
+        [("here".into(), "mailto:a@b.example".into())]
+    );
+}
+
+/// The dialog and the card read what the command acts on.
+#[test]
+fn the_context_and_the_caret_name_the_link() {
+    let mut e = open(docx(LINKED));
+    select(&mut e, 0, 6, 6);
+    let Event::LinkContext { link, text } = apply(&mut e, Command::GetLinkContext) else {
+        panic!("a LinkContext");
+    };
+    let link = link.expect("the link");
+    assert_eq!((link.start, link.end), (4, 12));
+    assert_eq!(link.address, SITE);
+    assert_eq!(link.destination, LinkDestination::Url { url: SITE.into() });
+    assert_eq!(link.tooltip.as_deref(), Some("Our site"));
+    assert_eq!(text.as_deref(), Some("the site"));
+    let Event::SelectionChanged { link_at_caret, .. } = e.selection_changed() else {
+        panic!("a SelectionChanged");
+    };
+    let at_caret = link_at_caret.expect("the link");
+    assert!(at_caret.rect.is_some_and(|r| r.w > 0.0 && r.h > 0.0));
+    select(&mut e, 0, 1, 1);
+    let Event::SelectionChanged { link_at_caret, .. } = e.selection_changed() else {
+        panic!("a SelectionChanged");
+    };
+    assert_eq!(link_at_caret, None);
+    /* A selection is what a new link would show. */
+    select(&mut e, 0, 0, 3);
+    let evt = apply(&mut e, Command::GetLinkContext);
+    let Event::LinkContext { link: None, text } = evt else {
+        panic!("no link: {evt:?}");
+    };
+    assert_eq!(text.as_deref(), Some("See"));
+}
+
+#[test]
+fn an_unsafe_or_missing_address_is_refused_and_changes_nothing() {
+    let mut e = open(docx(LINKED));
+    select(&mut e, 0, 0, 3);
+    let before = (e.undo.depth(), e.mutation_seq);
+    let missing = LinkAddress::Place {
+        place: DocumentPlace::Bookmark {
+            name: "Nowhere".into(),
+        },
+    };
+    let no_heading = LinkAddress::Place {
+        place: DocumentPlace::Heading {
+            path: BridgeBlockPath::top(9),
+        },
+    };
+    for (target, kind) in [
+        (url("javascript:alert(1)"), "InvalidArgument"),
+        (url("file:///etc/passwd"), "InvalidArgument"),
+        (url("/relative"), "InvalidArgument"),
+        (None, "InvalidArgument"),
+        (Some(missing), "NoSuchTarget"),
+        (Some(no_heading), "NoSuchTarget"),
+    ] {
+        let label = format!("{target:?}");
+        let evt = set_link(&mut e, target, None);
+        let Event::Error { kind: Some(k), .. } = &evt else {
+            panic!("{label}: {evt:?}");
+        };
+        assert_eq!(k.name(), kind, "{label}");
+    }
+    assert_eq!((e.undo.depth(), e.mutation_seq), before);
+}
+
+/// Every story: a link is made, read back, changed and removed where the caret
+/// is, and the caret can be sent back to a place in the body.
+#[test]
+fn links_work_in_every_story() {
+    use bridge::HeaderFooterArea as Area;
+    for area in [
+        Area::Header,
+        Area::Footer,
+        Area::Footnote,
+        Area::Endnote,
+        Area::TextBox,
+    ] {
+        let mut e = tests::test_engine_with_doc(DocumentTree::from_blocks(vec![
+            heading("Scope", 1),
+            body("body text"),
+        ]));
+        select(&mut e, 1, 4, 4);
+        let at = bpos_top(1, 4);
+        let enter = match area {
+            Area::Header | Area::Footer => Command::EnterHeaderFooter {
+                page: 0,
+                area,
+                slot: None,
+            },
+            Area::Footnote => Command::InsertFootnote { at },
+            Area::Endnote => Command::InsertEndnote { at },
+            Area::TextBox => Command::InsertTextBox {
+                at,
+                width_emu: 1_371_600,
+                height_emu: 685_800,
+            },
+        };
+        run(&mut e, enter);
+        let place = LinkAddress::Place {
+            place: DocumentPlace::Heading {
+                path: BridgeBlockPath::top(0),
+            },
+        };
+        let evt = set_link(&mut e, Some(place), None);
+        assert!(
+            matches!(evt, Event::SelectionChanged { .. }),
+            "{area:?}: {evt:?}"
+        );
+        let made = links(&edited(&e, 0));
+        assert_eq!(made.len(), 1, "{area:?}");
+        assert_eq!(made[0].0, "Scope", "{area:?}: a heading's own text");
+        assert!(made[0].1.starts_with("#_Hlk"), "{area:?}: {}", made[0].1);
+        assert!(
+            e.undo.current().link_style().is_some(),
+            "{area:?}: the style a save writes"
+        );
+        let Event::SelectionChanged {
+            link_at_caret: Some(link),
+            ..
+        } = &evt
+        else {
+            panic!("{area:?}: the link at the caret");
+        };
+        assert_eq!(
+            link.destination,
+            LinkDestination::Place {
+                name: made[0].1[1..].to_string(),
+                title: Some("Scope".into()),
+            },
+            "{area:?}"
+        );
+        run(
+            &mut e,
+            Command::SetLink {
+                target: url("https://example.com"),
+                text: Some("the site".into()),
+            },
+        );
+        assert_eq!(
+            links(&edited(&e, 0)),
+            [("the site".into(), "https://example.com".into())],
+            "{area:?}"
+        );
+        run(&mut e, Command::RemoveLink);
+        let p = edited(&e, 0);
+        assert_eq!(links(&p), [], "{area:?}");
+        assert!(p.text.ends_with("the site"), "{area:?}: {}", p.text);
+        let evt = run(
+            &mut e,
+            Command::GoToPlace {
+                place: DocumentPlace::Heading {
+                    path: BridgeBlockPath::top(0),
+                },
+            },
+        );
+        assert_eq!(caret_of(&evt), (bpos_top(0, 0), true), "{area:?}");
+        assert!(!e.story_active(), "{area:?}: back in the body");
+    }
+}
+
+/// Review mode records a changed link as a replacement; reject brings the
+/// original back.
+#[test]
+fn a_link_edit_is_recorded_in_review_mode() {
+    let mut e = open(docx(LINKED));
+    run(&mut e, Command::ToggleTrackChanges { enabled: true });
+    select(&mut e, 0, 6, 6);
+    run(&mut e, Command::RemoveLink);
+    let p = para(&e, 0);
+    assert_eq!(p.text, "See the sitethe site now");
+    assert_eq!(links(&p), [("the site".into(), SITE.into())]);
+    assert!(!p.revisions.is_empty());
+    run(&mut e, Command::RejectAllRevisions);
+    let p = para(&e, 0);
+    assert_eq!(p.text, "See the site now");
+    assert_eq!(links(&p), [("the site".into(), SITE.into())]);
+}
+
+/// Following a link to a place on a page that was not laid out yet lays it out
+/// and shows the caret there.
+#[test]
+fn a_far_place_is_laid_out_and_reached() {
+    let mut blocks: Vec<engine::Block> = (0..1500).map(|i| body(&format!("line {i}"))).collect();
+    blocks.push(heading("The end", 1));
+    let mut e = tests::test_engine_with_doc(DocumentTree::from_blocks(blocks));
+    let laid = |e: &Engine| {
+        let snap = e.layout_snapshot.borrow();
+        snap.as_ref().map_or(0, |s| s.pages.len())
+    };
+    select(&mut e, 0, 0, 0);
+    let before = laid(&e);
+    let evt = run(
+        &mut e,
+        Command::GoToPlace {
+            place: DocumentPlace::Heading {
+                path: BridgeBlockPath::top(1500),
+            },
+        },
+    );
+    assert!(laid(&e) > before, "{before} -> {}", laid(&e));
+    let Event::SelectionChanged { range, caret, .. } = evt else {
+        panic!("a SelectionChanged");
+    };
+    assert_eq!(range.start, bpos_top(1500, 0));
+    assert!(
+        caret.y > 5000.0,
+        "the real place, not a fallback: {caret:?}"
+    );
+}
+
+/// A point on a link's text answers the link; beside it, below the line and in
+/// the margin there is none, and the caret stays.
+#[test]
+fn the_link_under_a_point_is_found_without_moving_the_caret() {
+    let mut e = open(docx(LINKED));
+    select(&mut e, 0, 6, 6);
+    let Event::SelectionChanged {
+        link_at_caret: Some(link),
+        ..
+    } = e.selection_changed()
+    else {
+        panic!("the link");
+    };
+    let r = link.rect.expect("its place");
+    select(&mut e, 0, 0, 0);
+    let mut at = |x: f32, y: f32| {
+        let evt = apply(
+            &mut e,
+            Command::ResolveLinkAtPoint {
+                page: 0,
+                at: BridgePoint { x, y },
+            },
+        );
+        let Event::LinkTarget { link } = evt else {
+            panic!("a LinkTarget: {evt:?}");
+        };
+        link.map(|l| l.address)
+    };
+    let mid = r.y + r.h / 2.0;
+    assert_eq!(at(r.x + r.w / 2.0, mid).as_deref(), Some(SITE));
+    assert_eq!(at(r.x + 1.0, mid).as_deref(), Some(SITE));
+    assert_eq!(at(r.x - 4.0, mid), None);
+    assert_eq!(at(r.x + r.w + 4.0, mid), None);
+    assert_eq!(at(r.x + r.w / 2.0, r.y + r.h + 40.0), None);
+    let caret = e.selection.clone().expect("a selection").caret;
+    assert_eq!(caret, bpos_top(0, 0));
+}

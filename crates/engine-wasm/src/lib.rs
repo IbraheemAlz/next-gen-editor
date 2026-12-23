@@ -11326,6 +11326,11 @@ impl Engine {
             }
             Command::GetImageRects => self.do_get_image_rects(),
             Command::GetDocumentOutline => self.do_get_document_outline(),
+            Command::SetLink { target, text } => self.do_set_link(target, text),
+            Command::RemoveLink => self.do_remove_link(),
+            Command::GetLinkContext => self.do_get_link_context(),
+            Command::ResolveLinkAtPoint { page, at } => self.do_resolve_link_at_point(page, at),
+            Command::GoToPlace { place } => self.do_go_to_place(place),
             Command::GetStyleGallery => self.do_get_style_gallery(),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
@@ -17324,6 +17329,7 @@ impl Engine {
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
             pictures_not_pasted: Vec::new(),
+            link_at_caret: self.link_at_caret(&geom, &sel),
         }
     }
 

@@ -1971,6 +1971,11 @@ classify_variants! {
     GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
     GetDocumentOutline => false,
+    SetLink { .. } => false,
+    RemoveLink => false,
+    GetLinkContext => false,
+    ResolveLinkAtPoint { .. } => false,
+    GoToPlace { .. } => false,
 }
 
 thread_local! {
@@ -2771,7 +2776,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 116;
+        const EXPECTED_VARIANT_COUNT: usize = 121;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

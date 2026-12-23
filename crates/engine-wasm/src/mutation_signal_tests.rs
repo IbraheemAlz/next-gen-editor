@@ -592,6 +592,32 @@ fn query_cases() -> Vec<Case> {
         ),
         case("images: rects", text_doc, vec![], Command::GetImageRects),
         case("outline", text_doc, vec![], Command::GetDocumentOutline),
+        case("links: context", text_doc, vec![], Command::GetLinkContext),
+        case(
+            "links: under the pointer",
+            text_doc,
+            vec![],
+            Command::ResolveLinkAtPoint {
+                page: 0,
+                at: BridgePoint { x: 100.0, y: 100.0 },
+            },
+        ),
+        case(
+            "links: go to the top",
+            text_doc,
+            vec![],
+            Command::GoToPlace {
+                place: bridge::DocumentPlace::Bookmark {
+                    name: "_top".into(),
+                },
+            },
+        ),
+        case(
+            "links: none to remove",
+            text_doc,
+            vec![],
+            Command::RemoveLink,
+        ),
         case(
             "styles: gallery",
             text_doc,
