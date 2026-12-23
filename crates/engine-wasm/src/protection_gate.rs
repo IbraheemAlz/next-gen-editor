@@ -80,8 +80,7 @@ impl Engine {
         );
         self.announce(AnnouncementPriority::Assertive, message.clone());
         /* A refused IME commit must not leave its preview painted. */
-        if matches!(cmd, Command::EndComposition { .. }) && self.composition.take().is_some() {
-            self.invalidate_layout_snapshot();
+        if matches!(cmd, Command::EndComposition { .. }) && self.take_composition().is_some() {
             let _ = self.render_document(None);
         }
         Event::Error {
@@ -162,7 +161,9 @@ impl Engine {
                 FormEdit::Text { inserts: false },
             )
         {
-            return Some(self.fill_text_field(&doc, rs, re, field, ""));
+            return Some(
+                self.perform_form_edit(cmd, |e| e.fill_text_field(&doc, rs, re, field, "")),
+            );
         }
         let region = doc.form_region_for_edit(
             &to_engine_pos(target.start.clone()),
@@ -172,9 +173,9 @@ impl Engine {
         match region {
             None => Some(self.protection_refusal(mode, cmd, refuse_why)),
             Some(FormRegion::UnprotectedSection | FormRegion::BlockSdt) => None,
-            Some(FormRegion::TextField { field }) => {
-                Some(self.fill_text_field(&doc, &target.start, &target.end, field, &target.text))
-            }
+            Some(FormRegion::TextField { field }) => Some(self.perform_form_edit(cmd, |e| {
+                e.fill_text_field(&doc, &target.start, &target.end, field, &target.text)
+            })),
             Some(FormRegion::RunSdt { open, .. }) => {
                 let replaces_from_opener = !target.text.is_empty()
                     && target.start.offset == open
@@ -197,12 +198,29 @@ impl Engine {
                         path: target.start.path.clone(),
                         offset: target.start.offset + target.text.len() as u32,
                     };
-                    Some(self.commit_edit(new_doc, caret))
+                    Some(self.perform_form_edit(cmd, |e| e.commit_edit(new_doc, caret)))
                 } else {
                     None
                 }
             }
         }
+    }
+
+    /// Perform a form-content edit the generic handler cannot, for `cmd`.
+    /// Issue #727 — when `cmd` is an IME commit, the edit IS the commit:
+    /// the composition ends exactly as the handler ends it
+    /// ([`Engine::take_composition`], so the edit's repaint draws no
+    /// preview over the committed text) and commits through
+    /// [`Engine::commit_composition_with`] (issue #663: over the selection
+    /// it started with; a selection moved while composing stays where it
+    /// went).
+    fn perform_form_edit(&mut self, cmd: &Command, edit: impl FnOnce(&mut Self) -> Event) -> Event {
+        if matches!(cmd, Command::EndComposition { .. })
+            && let Some(c) = self.take_composition()
+        {
+            return self.commit_composition_with(c, edit);
+        }
+        edit(self)
     }
 
     /// Fill in the text form field `field` of the paragraph `start` sits in

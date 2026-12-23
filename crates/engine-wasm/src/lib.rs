@@ -451,7 +451,7 @@ struct CompositionState {
 /// selection moved while composing: a click ends a composition by blurring
 /// the hidden textarea, so its `PlaceCaretAtPoint` reaches the engine
 /// before the `EndComposition` the browser's `compositionend` posts. See
-/// [`Engine::commit_composition`].
+/// [`Engine::commit_composition_with`].
 #[derive(Clone, Default)]
 struct CompositionOrigin {
     /// The live selection when the composition began (`None`: there was
@@ -1306,6 +1306,12 @@ pub struct Engine {
     dirty: DirtyTracker,
     selection: Option<SelectionState>,
     composition: Option<CompositionState>,
+    /// Issue #728 — a story switch committed the live composition
+    /// ([`Engine::flush_composition_for_story_switch`]): the trailing
+    /// `UpdateComposition` / `EndComposition` the browser's
+    /// `compositionend` still posts for it are no-ops. Cleared by that
+    /// `EndComposition` or the next `BeginComposition`.
+    composition_flushed: bool,
     /// Sticky / pending formatting (Backlog #11). Armed when the toolbar
     /// dispatches `ApplyFormatting` over a collapsed caret; the next
     /// interactive `InsertText` overlays it onto the typed text. It persists
@@ -1554,6 +1560,7 @@ fn assemble_engine(
         dirty: DirtyTracker::new(),
         selection: None,
         composition: None,
+        composition_flushed: false,
         pending_format: None,
         layout_cache: new_layout_cache(),
         layout_snapshot: RefCell::new(None),
@@ -10450,14 +10457,7 @@ impl Engine {
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
         let step_before = self.undo.current_step();
-        /* Issue #663 — an IME commit's step starts where the composition
-        started (memo §10), even when the selection moved while composing. */
-        let selection_before = match (&cmd, &self.composition) {
-            (Command::EndComposition { commit: true }, Some(c)) => self
-                .composition_commit_selection(c)
-                .or_else(|| self.selection.clone()),
-            _ => self.selection.clone(),
-        };
+        let selection_before = self.step_selection_before(&cmd);
         let story_before = self.active_story.clone();
         /* Issue #469 - the ONE place an error reply is attributed to the
         command it answers (finite guard, story / protection gates and
@@ -10495,6 +10495,19 @@ impl Engine {
             *reveal_caret = reveals_caret;
         }
         evt
+    }
+
+    /// Epic #555 row 35 — the selection before `cmd`, for the undo step it
+    /// may push. Issue #663 — an IME commit's step starts where the
+    /// composition started (memo §10), even when the selection moved while
+    /// composing.
+    fn step_selection_before(&self, cmd: &Command) -> Option<SelectionState> {
+        match (cmd, &self.composition) {
+            (Command::EndComposition { commit: true }, Some(c)) => self
+                .composition_commit_selection(c)
+                .or_else(|| self.selection.clone()),
+            _ => self.selection.clone(),
+        }
     }
 
     /// Epic #555 row 35 (cursor memo §10) — after a command: when it
@@ -11254,6 +11267,7 @@ impl Engine {
         legacy append contract. */
         self.selection = None;
         self.composition = None;
+        self.composition_flushed = false;
         /* New document + config — drop every cached paragraph layout.
         The fresh stack restarts revision at 0, so the memo must drop
         explicitly too. */
@@ -11662,6 +11676,7 @@ impl Engine {
         self.pending_base_scale = None;
         self.selection = None;
         self.composition = None;
+        self.composition_flushed = false;
         self.pending_format = None;
         self.layout_cache = new_layout_cache();
         self.invalidate_layout_snapshot();
@@ -11824,6 +11839,7 @@ impl Engine {
         /* Replay side effects the user must not see twice: an IME preview
         cannot survive a worker, and 200 replayed edits must not narrate. */
         self.composition = None;
+        self.composition_flushed = false;
         self.pending_announcements.clear();
         self.a11y_cache = None;
         self.layout_cache.get_mut().clear();
@@ -12211,6 +12227,7 @@ impl Engine {
         self.review_date = s.review_date;
         self.document_name = s.document_name;
         self.composition = None;
+        self.composition_flushed = false;
         /* The fresh stack restarts its revision counter at 0 — every
         revision-keyed memo must go. */
         self.layout_cache.get_mut().clear();
@@ -17925,13 +17942,27 @@ impl Engine {
         }
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         self.ensure_layout_snapshot(self.scale(), false, target_y)?;
-        match self.note_entry_at(page_idx, at) {
+        let mut target = self.note_entry_at(page_idx, at);
+        let is_active = |e: &Self, anchor: engine::NoteAnchor| {
+            matches!(
+                &e.active_story,
+                StoryTarget::Note { kind, id, .. }
+                    if *kind == anchor.kind && i32::try_from(anchor.id) == Ok(*id)
+            )
+        };
+        let switches = match target {
+            Some(anchor) => !is_active(self, anchor),
+            None => matches!(self.active_story, StoryTarget::Note { .. }),
+        };
+        /* Issue #728 — as for a text box (`route_text_box_click`). */
+        if switches && self.composition.is_some() {
+            self.flush_composition_for_story_switch();
+            self.ensure_layout_snapshot(self.scale(), false, target_y)?;
+            target = self.note_entry_at(page_idx, at);
+        }
+        match target {
             Some(anchor) => {
-                let already = matches!(
-                    &self.active_story,
-                    StoryTarget::Note { kind, id, .. }
-                        if *kind == anchor.kind && i32::try_from(anchor.id) == Ok(*id)
-                );
+                let already = is_active(self, anchor);
                 if !already {
                     let section_block = self.note_reference_block(anchor);
                     self.enter_note_story(anchor, page_idx, section_block);
@@ -18110,6 +18141,11 @@ impl Engine {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
+        /* Issue #728 — a live composition commits in the body before the
+        note is entered: where it was composed, so the reference follows
+        the composed text, and the caret shifts past it with the text. */
+        self.flush_composition_for_story_switch();
+        let caret = self.selection.as_ref().map_or(caret, |s| s.caret.clone());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -18270,14 +18306,30 @@ impl Engine {
         }
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         self.ensure_layout_snapshot(self.scale(), false, target_y)?;
-        match self.text_box_at_point(page_idx, at) {
-            Some((host, box_at, inner)) => {
-                let already = matches!(
-                    &self.active_story,
-                    StoryTarget::TextBox { host: h, at: a, inner: i, .. }
-                        if *h == host && *a == box_at && *i == inner
-                );
-                if !already {
+        let mut target = self.text_box_at_point(page_idx, at);
+        let is_active = |e: &Self, (host, box_at, inner): &TextBoxAddr| {
+            matches!(
+                &e.active_story,
+                StoryTarget::TextBox { host: h, at: a, inner: i, .. }
+                    if h == host && a == box_at && i == inner
+            )
+        };
+        let switches = match &target {
+            Some(t) => !is_active(self, t),
+            None => matches!(self.active_story, StoryTarget::TextBox { .. }),
+        };
+        /* Issue #728 — commit a live composition in its own story first,
+        then route the press on the committed layout (the one the user
+        saw: the preview laid the composed text out in place). */
+        if switches && self.composition.is_some() {
+            self.flush_composition_for_story_switch();
+            self.ensure_layout_snapshot(self.scale(), false, target_y)?;
+            target = self.text_box_at_point(page_idx, at);
+        }
+        match target {
+            Some(t) => {
+                if !is_active(self, &t) {
+                    let (host, box_at, inner) = t;
                     let section_block = host.steps.first().map_or(0, |s| match s {
                         EnginePathStep::Block(i) => *i,
                         EnginePathStep::Cell { .. } => 0,
@@ -18412,7 +18464,7 @@ impl Engine {
                 "Insert text box: the caret does not address a paragraph",
             );
         }
-        let (new_doc, host, box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
+        let (new_doc, host, mut box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
         self.undo.push(new_doc);
         self.invalidate_layout_snapshot();
         /* The body caret lands right after the anchor so leaving the box
@@ -18432,6 +18484,30 @@ impl Engine {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
+        /* Issue #728 — a live composition commits in the body before the
+        box is entered (as for a note, `do_insert_note`); composed text in
+        front of the anchor moves it. */
+        if let Some(c) = &self.composition {
+            let from = self
+                .composition_commit_selection(c)
+                .map(|s| ordered(s.anchor, s.caret).0);
+            let host_len = |e: &Self| {
+                e.undo
+                    .current()
+                    .paragraph_at_path(&host)
+                    .map_or(0, |p| p.text.len() as i64)
+            };
+            let len_before = host_len(self);
+            self.flush_composition_for_story_switch();
+            if let Some(from) = from
+                && bridge_to_engine_path(from.path) == host
+                && from.offset <= box_at
+            {
+                box_at = u32::try_from(i64::from(box_at) + host_len(self) - len_before)
+                    .unwrap_or(box_at);
+            }
+        }
+        let caret = self.selection.as_ref().map_or(caret, |s| s.caret.clone());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -18607,7 +18683,11 @@ impl Engine {
         };
         let section_idx = self.section_index_of_block(section_block);
         let section = self.section_for_block_cached(section_block);
-        let rid = match self.resolved_hf_rid(section_idx, is_header, role) {
+        let resolved = self.resolved_hf_rid(section_idx, is_header, role);
+        /* Issue #728 — past every refusal: a live composition commits in
+        its own story before the band is materialized and entered. */
+        self.flush_composition_for_story_switch();
+        let rid = match resolved {
             Some((rid, _linked)) => rid,
             None => {
                 /* Blank chain → materialize on the edited section. */
@@ -18692,6 +18772,8 @@ impl Engine {
         if !self.story_active() {
             return self.selection_changed();
         }
+        /* Issue #728 — a live composition commits in the story first. */
+        self.flush_composition_for_story_switch();
         self.exit_story_to_body();
         self.announce(AnnouncementPriority::Polite, "Returned to document body");
         self.selection_changed()
@@ -19765,6 +19847,9 @@ impl Engine {
             Some(at) => (at, None),
             None => self.composition_anchor(),
         };
+        /* Issue #728 — a new composition: whatever a story switch flushed
+        is over. */
+        self.composition_flushed = false;
         self.composition = Some(CompositionState {
             at: at.clone(),
             text: String::new(),
@@ -19788,6 +19873,12 @@ impl Engine {
         text: String,
         target_range: Option<BridgeLogicalRange>,
     ) -> Event {
+        /* Issue #728 — the final text of a composition a story switch
+        already committed: it must not start a new one in the story the
+        switch entered (its `EndComposition` would commit it there too). */
+        if self.composition_flushed {
+            return self.selection_changed();
+        }
         let (at, replaces, origin) = match self.composition.take() {
             Some(c) => (c.at, c.replaces, c.origin),
             None => {
@@ -19857,7 +19948,7 @@ impl Engine {
     /// there was none), clamped into the tree it addresses. `None` when
     /// the composition's story is no longer the edited one: its paths
     /// address another tree, so the commit is dropped. The ONE answer for
-    /// the commit ([`Self::commit_composition`]) and the protection gate.
+    /// the commit ([`Self::commit_composition_with`]) and the protection gate.
     fn composition_commit_selection(&self, c: &CompositionState) -> Option<SelectionState> {
         if c.origin.story.part() != self.active_story.part() {
             return None;
@@ -19921,12 +20012,68 @@ impl Engine {
         }
     }
 
+    /// The ONE way a composition ends (issue #727): take it and drop the
+    /// layout memo — the preview lives outside the document, so the memo's
+    /// revision key cannot see it go — BEFORE whatever commits or refuses
+    /// it repaints. The handler, the protection gate's refusal and the
+    /// edits the gate performs itself all end it here.
+    fn take_composition(&mut self) -> Option<CompositionState> {
+        let c = self.composition.take();
+        if c.is_some() {
+            self.invalidate_layout_snapshot();
+        }
+        c
+    }
+
+    /// Issue #728 (clean-room cursor memo §10: the composition works
+    /// inside the run at the caret) — a command that switches the edited
+    /// story while a composition is live commits it first, into ITS OWN
+    /// story, exactly as `EndComposition { commit: true }` would (the
+    /// protection gate included), as one undo step whose carets are
+    /// recorded in that story; then the switch proceeds. A click ends a
+    /// composition by blurring the hidden textarea, so the browser's
+    /// `compositionend` reaches the engine after the click's command: its
+    /// trailing `UpdateComposition` / `EndComposition` find
+    /// `composition_flushed` and change nothing (the text would otherwise
+    /// be dropped — its positions address another tree — or committed a
+    /// second time in the story the switch entered).
+    ///
+    /// Call it right before the switch, after everything that can refuse
+    /// the command: a refused command must change nothing (issue #341).
+    fn flush_composition_for_story_switch(&mut self) {
+        if self.composition.is_none() {
+            return;
+        }
+        let cmd = Command::EndComposition { commit: true };
+        let step_before = self.undo.current_step();
+        let revision_before = self.undo.revision();
+        let selection_before = self.step_selection_before(&cmd);
+        let story_before = self.active_story.clone();
+        let _ = match self.protection_gate(&cmd) {
+            Some(handled) => handled,
+            None => self.do_end_composition(true),
+        };
+        self.record_undo_carets(step_before, selection_before, story_before, revision_before);
+        /* Whatever the commit answered, the composition is over. */
+        if self.take_composition().is_some() {
+            let _ = self.render_document(None);
+        }
+        self.composition_flushed = true;
+    }
+
     /// `Command::EndComposition` — commit the tracked composed text (when
-    /// `commit`) where the composition started ([`Self::commit_composition`]).
+    /// `commit`) where the composition started ([`Self::commit_composition_with`]).
     fn do_end_composition(&mut self, commit: bool) -> Event {
-        self.invalidate_layout_snapshot();
-        match self.composition.take() {
-            Some(c) if commit && !c.text.is_empty() => self.commit_composition(c),
+        /* Issue #728 — the end of a composition a story switch already
+        committed: nothing left to do. */
+        if std::mem::take(&mut self.composition_flushed) {
+            return self.selection_changed();
+        }
+        match self.take_composition() {
+            Some(c) if commit && !c.text.is_empty() => {
+                let (at, text) = (c.at.clone(), c.text.clone());
+                self.commit_composition_with(c, move |e| e.do_insert_text_interactive(at, text))
+            }
             _ => {
                 /* Cancelled or empty — drop the preview and repaint the
                 committed document so the canvas no longer shows it. */
@@ -19947,10 +20094,21 @@ impl Engine {
     /// shifted past the committed text when it lies after it in the same
     /// paragraph. (A commit that joins paragraphs renumbers the ones after
     /// it: the caret then stays after the committed text.) A composition
-    /// whose story is no longer the edited one is dropped.
-    fn commit_composition(&mut self, c: CompositionState) -> Event {
+    /// whose story is no longer the edited one is dropped (issue #728: a
+    /// story switch commits the composition first,
+    /// [`Self::flush_composition_for_story_switch`]).
+    ///
+    /// `edit` performs the commit over the selection the composition
+    /// started with: the interactive insert, or (issue #727) the edit the
+    /// forms-protection gate performs itself for a text form field or a
+    /// run-level content control.
+    fn commit_composition_with(
+        &mut self,
+        c: CompositionState,
+        edit: impl FnOnce(&mut Self) -> Event,
+    ) -> Event {
         if !self.composition_moved(&c) {
-            return self.do_insert_text_interactive(c.at, c.text);
+            return edit(self);
         }
         let live = self.selection.clone();
         let Some(origin) = self.composition_commit_selection(&c) else {
@@ -19969,7 +20127,7 @@ impl Engine {
         let revision_before = self.undo.revision();
         self.selection = Some(origin);
         self.pending_format = c.origin.pending;
-        let committed = self.do_insert_text_interactive(c.at, c.text);
+        let committed = edit(self);
         /* The caret left the run the formatting was armed in. */
         self.pending_format = None;
         let Some(live) = live else {
@@ -21290,6 +21448,7 @@ impl Engine {
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT.max(self.lazy_layout.viewport_h),
         };
         self.composition = None;
+        self.composition_flushed = false;
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.a11y_cache = None;
@@ -23368,6 +23527,7 @@ mod tests {
             dirty: DirtyTracker::new(),
             selection: None,
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24258,6 +24418,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24324,6 +24485,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24381,6 +24543,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -24520,6 +24683,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
@@ -25183,6 +25347,7 @@ mod tests {
                 dirty: DirtyTracker::new(),
                 selection: None,
                 composition: None,
+                composition_flushed: false,
                 pending_format: None,
                 layout_cache: new_layout_cache(),
                 layout_snapshot: RefCell::new(None),
@@ -28946,6 +29111,7 @@ mod tests {
                 kind: SelectionKind::Linear,
             }),
             composition: None,
+            composition_flushed: false,
             pending_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
