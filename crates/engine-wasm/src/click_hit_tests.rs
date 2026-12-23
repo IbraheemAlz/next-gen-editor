@@ -585,10 +585,7 @@ fn a_two_column_section_hit_tests_by_column_and_keeps_spacing_per_column() {
             .map(|i| spaced(&format!("column paragraph {i}"), 0, 12))
             .collect(),
     );
-    doc.body_section.columns = engine::ColumnSpec {
-        count: 2,
-        gutter_pt: 36.0,
-    };
+    doc.body_section.columns = engine::ColumnSpec::equal(2, 36.0);
     let mut e = tests::test_engine_with_doc(doc);
     let scale = e.scale();
     let geom = e.document_geometry().expect("geometry");

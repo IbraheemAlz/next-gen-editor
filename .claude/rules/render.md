@@ -72,6 +72,25 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   and nowhere else: body, bands, note bands, columns, floats, page
   decor, paint, PDF and hit-testing read `PageBox::margins`. Never swap
   on a call site; flag off is geometry-identical.
+- **A section's columns have ONE resolution (issue #460).**
+  `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
+  `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with
+  `w:equalWidth="0"` the `<w:col w:w w:space>` list `cols`, fitted
+  proportionally to the text area; `separator` = `w:sep`) and the
+  section's `<w:bidi/>` (`Section::bidi`: logical column 0 is the
+  RIGHTMOST) into bands; `ColumnLayout::column(i)` is THE "column i x +
+  width", text-area relative (so mirrored margins move the columns with
+  the text area). The paginator resolves it (`set_section_columns`) and
+  stamps the page's `PageDecor::columns` regions at flush; every later
+  reader goes through `PageBox::column_band_of(block)` — floats'
+  `relativeFrom="column"`, the engine-wasm click bands, the `w:sep` rule
+  (`ColumnRegion::separator_rules`, scene + PDF). Never re-derive
+  `(width - gutters) / n`. A paragraph fragment entering a column of
+  another width is re-laid at that width (`layout::ColumnReflow` →
+  engine-wasm `BodyColumnReflow`, `layout_paragraph_fragment`; verified:
+  the fresh box must cover exactly the fragment's bytes, else it keeps
+  its lines); equal columns never re-lay. An uneven continuous section
+  balances by AREA (`balance_uneven_columns`).
 
 ## Font substitution and line pitch (issue #329)
 
