@@ -85,3 +85,9 @@
     margin: var(--nge-space-1) 0 0;
     padding-left: var(--nge-space-4);
 }
+
+/* Issue #649 - why a Recover / Discard did not happen. */
+.nge-recovery-banner__error {
+    margin: var(--nge-space-2) 0 0;
+    color: var(--nge-color-danger);
+}

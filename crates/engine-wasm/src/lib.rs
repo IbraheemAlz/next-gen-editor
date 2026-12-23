@@ -19161,14 +19161,23 @@ impl Engine {
             plain: String::new(),
             html: String::new(),
             docx_fragment: Vec::new(),
+            range: None,
         };
         let Some(sel) = self.selection.clone() else {
             return empty;
         };
+        let linear = matches!(sel.kind, SelectionKind::Linear);
         let (start, end) = ordered(sel.anchor, sel.caret);
         if start == end {
             return empty;
         }
+        /* Issue #650 — the range an explicit `DeleteRange` must address to
+        remove exactly what is copied here: only a linear body selection
+        has one (`DeleteRange` is body-only and never a cell rectangle). */
+        let range = (linear && !self.story_active()).then(|| BridgeLogicalRange {
+            start: start.clone(),
+            end: end.clone(),
+        });
         /* Issue #72 — read through `selection_doc()` so a copy issued
         from inside a story serializes the story's paragraphs (not the
         body's). */
@@ -19217,6 +19226,7 @@ impl Engine {
             plain,
             html,
             docx_fragment,
+            range,
         }
     }
 
@@ -24687,6 +24697,7 @@ mod tests {
             plain: p_full,
             html: h_full,
             docx_fragment: d_full,
+            ..
         } = engine.do_get_selection_as_clipboard(true)
         else {
             panic!("expected ClipboardPayload");
@@ -24695,6 +24706,7 @@ mod tests {
             plain: p_lite,
             html: h_lite,
             docx_fragment: d_lite,
+            ..
         } = engine.do_get_selection_as_clipboard(false)
         else {
             panic!("expected ClipboardPayload");
@@ -32843,6 +32855,8 @@ mod cell_select_nested_tests;
 /// a cell rectangle).
 #[cfg(test)]
 mod cross_range_delete_tests;
+#[cfg(test)]
+mod cut_range_tests;
 
 /// Issues #563 / #562 / #566 — InsertTable in a cell nests the table there;
 /// Tab in a nested table's last cell grows THAT table; Tab between nested

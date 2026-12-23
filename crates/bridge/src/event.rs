@@ -625,6 +625,18 @@ pub enum Event {
         #[serde(with = "serde_bytes")]
         #[tsify(type = "Uint8Array")]
         docx_fragment: Vec<u8>,
+        /// Issue #650 — the range this payload was copied from, as an
+        /// explicit [`crate::Command::DeleteRange`] addresses it: the
+        /// ordered selection, present only for a non-empty LINEAR
+        /// selection in the BODY (`DeleteRange` is body-only and linear,
+        /// so a story selection or a `TABLE_CELLS` rectangle has no
+        /// explicit-range equivalent and leaves it `None`). The shell's
+        /// asynchronous cut deletes exactly this range when the selection
+        /// moved between the copy and the delete while the document did
+        /// not change. Additive: skipped on the wire when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
     },
 
     /// Sprint 10 — broadcast a short, human-readable message describing
