@@ -142,8 +142,12 @@ fn parts<'a>(
     para: &engine::ParaProperties,
     run: &engine::SpanStyle,
 ) -> StyleParts<'a> {
+    /* Issue #451 — a style's list binding is its `<w:numPr>`: written
+    (and compared, child by child) like every other pPr child, so a
+    changed binding is re-written and an unchanged one keeps its source
+    bytes. */
     let mut ppr = String::new();
-    emit_ppr(para, None, None, None, None, &mut ppr);
+    emit_ppr(para, None, para.list_item, None, None, &mut ppr);
     let mut rpr = String::new();
     emit_rpr(run, &mut rpr);
     StyleParts {
@@ -151,7 +155,7 @@ fn parts<'a>(
         based_on,
         next,
         ppr,
-        ppr_children: ppr_children(para, None, None, None).items,
+        ppr_children: ppr_children(para, None, para.list_item, None).items,
         rpr,
         rpr_children: rpr_children(run).items,
     }

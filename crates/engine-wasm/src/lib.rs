@@ -16262,14 +16262,25 @@ impl Engine {
     /// borders as a wire `BridgeCellBorders`, or `None` when the
     /// paragraph carries no borders. Feeds the border picker's prefill so
     /// it reflects the live document instead of a local optimistic guess.
+    /// Issue #432 — the edges it PAINTS: an explicit `none` edge (Word's
+    /// removal of a style's border, which `SetParagraphBorders` now
+    /// stores) is no border to the picker.
     fn paragraph_borders_for_caret(&self, path: &BridgeBlockPath) -> Option<BridgeCellBorders> {
         let engine_path = bridge_path_to_engine(path);
         self.with_selection_doc(|d| {
             let para = d.paragraph_at_path(&engine_path)?;
-            para.props
-                .borders
-                .as_ref()
-                .map(|b| engine_borders_to_bridge(Some(b)))
+            let painted = |e: &Option<engine::BorderStroke>| {
+                e.clone().filter(|s| s.style != engine::BorderStyle::None)
+            };
+            para.props.borders.as_ref().map(|b| {
+                engine_borders_to_bridge(Some(&engine::CellBorders {
+                    top: painted(&b.top),
+                    left: painted(&b.left),
+                    bottom: painted(&b.bottom),
+                    right: painted(&b.right),
+                    ..b.clone()
+                }))
+            })
         })
     }
 
@@ -32857,6 +32868,13 @@ mod shell_default_tests;
 /// cell follow the table's direction (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod empty_paragraph_direction_tests;
+
+/// Issues #630 / #432 - a style's list binds at once (`ApplyStyle`, list
+/// off on a style item) and a border set by the command survives a
+/// restyle; both lay out identically after `SaveDocx` + reopen
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod list_style_reopen_tests;
 
 /// Issue #503 (item 1) - the restore / replay door of the same bounds
 /// (`fuzz-native`).

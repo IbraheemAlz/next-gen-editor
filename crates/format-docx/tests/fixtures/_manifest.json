@@ -294,6 +294,24 @@
         "document_xml_drift_bytes": 141
       }
     },
+    "list_style_numbering.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 6,
+        "paragraph_texts": [
+          "Introduction",
+          "Chapter one",
+          "Tracked bullet",
+          "Styled bullet",
+          "Plain body text",
+          "Boxed paragraph"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "mirror_margins.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
