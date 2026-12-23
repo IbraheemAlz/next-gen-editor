@@ -1173,7 +1173,7 @@ impl DocumentTree {
 
 /// Restamp every paragraph in `blocks` — top level and table cells at
 /// every nesting depth (issue #697: a field in a nested table used to be
-/// skipped), bounded by [`crate::MAX_REVISION_TABLE_DEPTH`] like every
+/// skipped), bounded by [`crate::MAX_TABLE_NESTING`] like every
 /// other nested walk. Returns `None` when nothing changed. Every text
 /// replacement is appended to `edits` (in application order) for the
 /// caller's comment-anchor remap (issue #252).
@@ -1206,7 +1206,7 @@ fn restamp_block_list<'a>(
                 };
                 restamp_paragraph(p, &path, resolve, edits).map(Block::Paragraph)
             }
-            Block::Table(t) if depth < crate::MAX_REVISION_TABLE_DEPTH => {
+            Block::Table(t) if depth < crate::MAX_TABLE_NESTING => {
                 restamp_table(t, steps, depth, resolve, edits).map(Block::Table)
             }
             Block::Table(_) => None,
@@ -1368,7 +1368,7 @@ fn map_paragraphs_deep_slice(blocks: &[Block], f: &impl Fn(&Paragraph) -> Paragr
 fn map_block(block: &Block, f: &impl Fn(&Paragraph) -> Paragraph, depth: u32) -> Block {
     match block {
         Block::Paragraph(p) => Block::Paragraph(f(p)),
-        Block::Table(t) if depth < crate::MAX_REVISION_TABLE_DEPTH => {
+        Block::Table(t) if depth < crate::MAX_TABLE_NESTING => {
             let mut table = t.clone();
             for row in table.rows.iter_mut() {
                 for cell in row.cells.iter_mut() {

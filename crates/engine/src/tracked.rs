@@ -199,6 +199,11 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> (Self, LogicalPos) {
+        /* Issue #378 — fitted to the nesting bound FIRST (as
+        `insert_rich_blocks` would), so the marks counted below are the
+        blocks actually pasted. */
+        let fitted = crate::nesting::fit_fragment_at(blocks_in, &at.path);
+        let blocks_in: &[Block] = &fitted;
         let stamped: Vec<Block> = blocks_in
             .iter()
             .map(|b| stamp_inserted(b, author, date))
@@ -598,7 +603,7 @@ impl DocumentTree {
     /// recorded as deleted — every paragraph of its cells like text (the
     /// reviewer's own insertions removed), every mark but each cell's
     /// last swallowed, a nested table's rows (and, issue #440, its text)
-    /// deleted the same way, down to [`crate::MAX_REVISION_TABLE_DEPTH`]
+    /// deleted the same way, down to [`crate::MAX_TABLE_NESTING`]
     /// levels. A row `author` inserted is removed outright. `true` when
     /// the table itself left its container (every row was such a row).
     pub(crate) fn mark_rows_deleted(
@@ -679,7 +684,7 @@ impl DocumentTree {
     /// deleted: every paragraph like text (the reviewer's own insertions
     /// removed), every mark but the cell's last swallowed, a nested
     /// table's rows marked deleted ([`Self::mark_rows_deleted`]) down to
-    /// [`crate::MAX_REVISION_TABLE_DEPTH`] levels (issue #440).
+    /// [`crate::MAX_TABLE_NESTING`] levels (issue #440).
     fn tracked_delete_cell_content(
         &mut self,
         table: &BlockPath,
@@ -704,7 +709,7 @@ impl DocumentTree {
                         self.delete_mark(&cell.steps, k, author, date);
                     }
                 }
-                Block::Table(inner) if inner_depth < crate::MAX_REVISION_TABLE_DEPTH => {
+                Block::Table(inner) if inner_depth < crate::MAX_TABLE_NESTING => {
                     let rows = inner.rows.len() as u32;
                     if rows > 0 {
                         self.mark_rows_deleted(&path, 0, rows - 1, author, date);

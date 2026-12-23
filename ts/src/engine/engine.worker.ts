@@ -1567,13 +1567,21 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            U+FFFD the live session refused). The engine owns the rest of
            the text table (control characters, U+FFFE / U+FFFF). */
         const refusedText = refuseIllFormedText(msg.cmd);
+        /* Issue #742 - did THIS command move the engine's document
+           revision? Read around the dispatch on the very engine that ran
+           it (commands are serialized, so nothing else moves it in
+           between). The reply carries the answer so the main thread's
+           unsaved-changes fold reads the same signal as the log's marker. */
+        const ran = engine;
+        const revisionBefore = ran.document_mutation_seq();
         const evt = refusedText ?? (await dispatch(msg.cmd));
+        const documentChanged = ran.document_mutation_seq() !== revisionBefore;
         const elapsed = performance.now() - t0;
         notePaintVersion(evt);
-        self.postMessage({ id: msg.id, ok: true, evt, elapsed });
+        self.postMessage({ id: msg.id, ok: true, evt, elapsed, documentChanged });
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
-        noteCleanState(msg.cmd, evt);
+        noteCleanState(msg.cmd, evt, documentChanged);
         /* D2.8 backpressure (PHASE_2_BRIDGE_MEMORY.md §12 risk 5): persist to
            the event log OFF the critical path. The RPC response is already
            sent, so event-log latency never throttles command throughput. */
@@ -1845,8 +1853,8 @@ async function decodeAndRegisterMedia(): Promise<number> {
 }
 
 /** Issue #388 - persist a change of the document's clean state. */
-function noteCleanState(cmd: Command, evt: Event): void {
-    const next = nextCleanState(cleanState, cmd, evt);
+function noteCleanState(cmd: Command, evt: Event, documentChanged: boolean): void {
+    const next = nextCleanState(cleanState, cmd, evt, documentChanged);
     if (next === cleanState) return;
     cleanState = next;
     const write = writeCleanMarker(next).catch((e: unknown) =>

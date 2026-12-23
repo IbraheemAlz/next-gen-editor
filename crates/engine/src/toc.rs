@@ -896,7 +896,7 @@ fn collect_bookmark_names<'a>(
     out: &mut std::collections::HashSet<String>,
     depth: u32,
 ) {
-    if depth > crate::MAX_REVISION_TABLE_DEPTH {
+    if depth > crate::MAX_TABLE_NESTING {
         return;
     }
     for b in blocks {

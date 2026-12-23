@@ -5443,6 +5443,37 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #356 — a table formatted by a banded "Grid Table 4"
+        table style (shaded bold header row, banded rows, a bold first
+        column, `<w:tblLook>` in both spellings; the e2e
+        `table-style-conditional.spec.ts` opens it). Zero-edit drift 0:
+        the inherited conditional formatting is never written. */
+        PrebuiltFixture {
+            name: "banded_table_style.docx",
+            bytes: format_docx::test_fixtures::banded_table_style_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::BANDED_TABLE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #356 — the default table of every Word document: a
+        "Table Grid" table as Word for the web writes it (the style's base
+        `<w:tblBorders>` draw the whole grid, its base `<w:pPr>` takes the
+        cell paragraphs to single lines with no space after; no
+        conditional part). The e2e `table-style-conditional.spec.ts` opens
+        it. Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "table_grid.docx",
+            bytes: format_docx::test_fixtures::table_grid_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::TABLE_GRID_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
         /* Issue #460 — uneven `<w:cols w:equalWidth="0">` (three LTR
         columns with `w:sep`, then a right-to-left section of Word's
         "Right" preset; the e2e `uneven-columns.spec.ts` opens it).
