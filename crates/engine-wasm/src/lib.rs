@@ -1893,6 +1893,11 @@ struct RevisionOut {
     /// index in the top-level table at `block` (`start == end == 0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     row: Option<u32>,
+    /// Issue #382 — a tracked PARAGRAPH-PROPERTY change (`<w:pPrChange>`,
+    /// kind `format`), over the whole paragraph (`start == 0`, `end` = its
+    /// length); address it by `revision_id`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    para_props: bool,
     /// Issue #304 — the revision's stable id
     /// (`DocumentTree::revision_entries`): what `AcceptRevision` /
     /// `RejectRevision` take as `revision_id`. Unique per row, unchanged
@@ -1945,9 +1950,12 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 engine::RevisionSlot::Row { row, .. } => Some(row),
                 _ => None,
             };
+            let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
             let (start, end) = if mark {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
+            } else if para_props {
+                (0, e.paragraph.map_or(0, |p| p.text.len() as u32))
             } else if row.is_some() {
                 (0, 0)
             } else {
@@ -1963,6 +1971,7 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 move_name: r.move_name.clone(),
                 mark,
                 row,
+                para_props,
                 revision_id: e.id,
                 path: engine_to_bridge_path(e.at.path.clone()),
                 depth,
@@ -2673,13 +2682,14 @@ const REVISION_MOVE_COLOR: [u8; 4] = [0x6A, 0x1B, 0x9A, 0xFF];
 /// tracked change (paint-only review decoration), in the same tint as
 /// the matching text revision. Issue #303 — a mark carrying several
 /// changes shows its LATEST state (an inserted-then-deleted mark reads
-/// as deleted).
+/// as deleted). Issue #372 — a mark FORMATTING change tints nothing,
+/// like a text one (the overlay below skips `FormatChange`).
 fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
-    para.mark_revisions.last().map(|r| match r.kind {
-        engine::RevisionKind::Insert => REVISION_INSERT_COLOR,
-        engine::RevisionKind::Delete => REVISION_DELETE_COLOR,
-        engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => REVISION_MOVE_COLOR,
-        engine::RevisionKind::FormatChange => REVISION_INSERT_COLOR,
+    para.mark_revisions.iter().rev().find_map(|r| match r.kind {
+        engine::RevisionKind::Insert => Some(REVISION_INSERT_COLOR),
+        engine::RevisionKind::Delete => Some(REVISION_DELETE_COLOR),
+        engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => Some(REVISION_MOVE_COLOR),
+        engine::RevisionKind::FormatChange => None,
     })
 }
 
@@ -3241,7 +3251,7 @@ fn lay_text_box_frame(
                 }
             }
             let mut page = layout::story_frame_page(blocks, size, ctx.page_number);
-            let mut floats = layout::resolve_page_floats(&page, layout::ColumnLayout::default());
+            let mut floats = layout::resolve_page_floats(&page);
             /* Nested text boxes (under the cap) and — issue #197 —
             floating pictures: both are floats of the box story. A box
             past the cap keeps its place in the story unresolved. */
@@ -6445,6 +6455,43 @@ fn layout_paragraph_wrapped_uncached(
     sctx: StyleContext,
     cuts: &[layout::WrapCutout],
 ) -> ParagraphBox {
+    with_paragraph_config(para, fonts, cfg, scale, max_width, sctx, |para_cfg| {
+        lay_out_wrapped(para_cfg, cuts)
+    })
+}
+
+/// Issue #460 — bytes `range` of one engine paragraph (a fragment that
+/// moved into a column of another width) laid out at `max_width` with
+/// exactly the configuration the whole paragraph is laid out with
+/// ([`layout::layout_paragraph_fragment`]). Never cached: a fragment is
+/// a function of where the column broke the paragraph.
+fn layout_paragraph_fragment_uncached(
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    max_width: f32,
+    sctx: StyleContext,
+    range: std::ops::Range<usize>,
+) -> ParagraphBox {
+    with_paragraph_config(para, fonts, cfg, scale, max_width, sctx, |para_cfg| {
+        layout::layout_paragraph_fragment(para_cfg, range)
+    })
+}
+
+/// The ONE [`ParagraphConfig`] of an engine paragraph laid out as it
+/// stands (no IME preview) at `max_width`, handed to `lay_out` — the
+/// whole-paragraph composer and the #460 fragment composer share it, so a
+/// fragment can never be configured differently from its paragraph.
+fn with_paragraph_config<R>(
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    max_width: f32,
+    sctx: StyleContext,
+    lay_out: impl FnOnce(ParagraphConfig<'_>) -> R,
+) -> R {
     let base_direction = resolve_base_direction(para, cfg);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
     let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
@@ -6489,7 +6536,45 @@ fn layout_paragraph_wrapped_uncached(
         font_line,
         hyphenation: hyphenation.as_ref(),
     };
-    lay_out_wrapped(para_cfg, cuts)
+    lay_out(para_cfg)
+}
+
+/// Issue #460 — the body build's [`layout::ColumnReflow`]: re-lays a
+/// paragraph fragment the paginator moved into a column of another width
+/// (uneven `<w:cols>`). Only paragraphs laid out as they stand are
+/// registered — an IME preview, a paragraph cut by float wrap or a drop
+/// cap and its anchor keep their lines (the reflow declines).
+struct BodyColumnReflow<'a> {
+    doc: &'a DocumentTree,
+    fonts: &'a FontStack,
+    cfg: &'a RenderConfig,
+    scale: f32,
+    sctx: StyleContext<'a>,
+    /// `source_paragraph_id` → top-level block index.
+    blocks: std::cell::RefCell<HashMap<u32, u32>>,
+}
+
+impl BodyColumnReflow<'_> {
+    fn register(&self, source_paragraph_id: u32, block_idx: u32) {
+        self.blocks
+            .borrow_mut()
+            .insert(source_paragraph_id, block_idx);
+    }
+}
+
+impl layout::ColumnReflow for BodyColumnReflow<'_> {
+    fn relayout(
+        &self,
+        source_paragraph_id: u32,
+        range: std::ops::Range<usize>,
+        width: f32,
+    ) -> Option<ParagraphBox> {
+        let block_idx = *self.blocks.borrow().get(&source_paragraph_id)?;
+        let para = self.doc.blocks.get(block_idx as usize)?.as_paragraph()?;
+        Some(layout_paragraph_fragment_uncached(
+            para, self.fonts, self.cfg, self.scale, width, self.sctx, range,
+        ))
+    }
 }
 
 /// Issue #326 — the byte ranges of `para` automatic hyphenation may break
@@ -10816,33 +10901,24 @@ impl Engine {
             self.pending_format = Some(armed);
             return self.selection_changed();
         }
-        /* Sprint 14 (#14) — capture the pre-mutation `SpanStyle` at
-        the range's start before applying the patch; the
-        `FormatChange` revision carries it as `prev_attrs` so reject
-        can restore the original look. */
-        let prev_attrs_for_revision = if self.tracking_changes {
-            self.undo
-                .current()
-                .paragraph_at_path(&bridge_to_engine_path(range.start.path.clone()))
-                .map(|p| p.style_at(range.start.offset))
-                .unwrap_or_default()
-        } else {
-            SpanStyle::default()
-        };
         /* Issue #509 — every paragraph the range reaches (cells, rows,
         nested tables; the whole rectangle of a `TABLE_CELLS` selection),
         not the first one. */
         let targets = self.format_targets_in(self.undo.current(), &range.start, &range.end);
-        let new_doc = self.undo.current().apply_style_targets(&targets, patch);
+        /* Issue #381 — with review mode on, each stretch of uniformly
+        formatted text records its OWN pre-change formatting (the writer
+        serializes it as the run's `<w:rPrChange>`), and a change that
+        restores the recorded formatting drops the record. */
         let new_doc = if self.tracking_changes {
-            new_doc.tracked_format_change_targets(
+            let date = self.current_review_date();
+            self.undo.current().tracked_apply_style_targets(
                 &targets,
-                prev_attrs_for_revision,
-                self.review_author.clone(),
-                self.current_review_date(),
+                patch,
+                &self.review_author,
+                &date,
             )
         } else {
-            new_doc
+            self.undo.current().apply_style_targets(&targets, patch)
         };
         self.undo.push(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -12288,6 +12364,16 @@ impl Engine {
         /* Each top-level block is covered by at most one effective section. The
         paginator runs once across the whole document; section boundaries
         trigger a hard page break + geometry swap. */
+        /* Issue #460 — re-lays a paragraph fragment the paginator moves
+        into a column of another width (uneven `<w:cols>`). */
+        let column_reflow = BodyColumnReflow {
+            doc: &doc,
+            fonts: &font_stack,
+            cfg: &cfg,
+            scale,
+            sctx,
+            blocks: std::cell::RefCell::new(HashMap::new()),
+        };
         let mut paginator: Option<Paginator> = None;
         let mut page_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
         /* Issue #95 — `source_paragraph_id` → engine path of every body
@@ -12536,11 +12622,10 @@ impl Engine {
                 `set_columns` already resets `cur_column_index = 0`
                 which is the right answer for a continuous swap —
                 the new column layout starts fresh below the prior
-                content. `cur_y` is preserved by `set_columns`. */
-                pag.set_columns(
-                    section.columns.count.max(1),
-                    section.columns.gutter_pt * scale,
-                );
+                content. `cur_y` is preserved by `set_columns`. Issue
+                #460 — explicit widths and the section's direction ride
+                the descriptor. */
+                pag.set_section_columns(&section.columns, scale, section.bidi);
                 let doc_offset = emitted_pages.len() as u32;
                 pag.set_page_numbering(section.page_num, doc_offset);
                 pag.set_footnote_position(
@@ -12606,9 +12691,12 @@ impl Engine {
                 resolve against the shell-injected environment; the
                 field-code view freezes every field at its code text. */
                 .with_field_env(self.field_env())
-                .with_fields_frozen(mode == FieldMode::Codes);
+                .with_fields_frozen(mode == FieldMode::Codes)
+                /* Issue #460 — a fragment entering a column of another
+                width is re-laid at that width. */
+                .with_reflow(&column_reflow);
                 if section.columns.is_multi() {
-                    pag.set_columns(section.columns.count, section.columns.gutter_pt * scale);
+                    pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
                 /* Audit gap A.M11 — install pgNumType + doc-offset so
                 PAGE fields in this section render as section-relative
@@ -12955,6 +13043,13 @@ impl Engine {
                             after_keep_next = true;
                             processed_blocks += 1;
                             continue;
+                        }
+                        /* Issue #460 — a paragraph laid out as it stands
+                        can be re-laid when a fragment of it lands in a
+                        column of another width; an IME preview, a float
+                        wrap or a drop cap keeps its lines. */
+                        if comp.is_none() && cuts.is_empty() && drop_probe.is_none() {
+                            column_reflow.register(para_box.source_paragraph_id, block_idx);
                         }
                         let prev_pages_in_pag = pag.page_count_emitted();
                         pag.push_block(LayoutBlock::Paragraph(para_box), before_px, after_px);
@@ -14784,21 +14879,23 @@ impl Engine {
                 };
                 match layout_block {
                     LayoutBlock::Paragraph(para_box) => {
-                        /* The hit rectangle is the paragraph's COLUMN (its
-                        box: the paginator places it at the column's x and
-                        lays it out at the column's width) — the page's
-                        content width when the section has one column. Two
+                        /* The hit rectangle is the paragraph's COLUMN —
+                        issue #460: THE column band the page's column
+                        regions give block `i` (`PageBox::column_band_of`,
+                        the paginator's own `ColumnLayout`), the page's
+                        text area when the section has one column. Two
                         columns' lines share `y_top`; with a page-wide
                         rectangle the first-emitted column took every
                         click (memo §2: the column by x, split at the
                         middle of the gap). */
+                        let band = page.column_band_of(i);
                         collect_paragraph_line_geom(
                             para_box,
                             &LineFrame {
                                 x: content_x,
                                 y: content_y,
-                                left: content_x + para_box.origin.x,
-                                width: para_box.size.width,
+                                left: content_x + band.x,
+                                width: band.width,
                                 claim: claims.get(i).copied().unwrap_or(NO_CLAIM),
                                 cells: &[],
                             },
@@ -16105,7 +16202,7 @@ impl Engine {
             margin_bottom_pt: geo.margin_bottom,
             margin_left_pt: geo.margin_left,
             orientation,
-            columns: u32::from(section.columns.count.max(1)),
+            columns: section.columns.column_count() as u32,
             column_gutter_pt: section.columns.gutter_pt,
             section_index,
             section_count,
@@ -16151,14 +16248,25 @@ impl Engine {
     /// borders as a wire `BridgeCellBorders`, or `None` when the
     /// paragraph carries no borders. Feeds the border picker's prefill so
     /// it reflects the live document instead of a local optimistic guess.
+    /// Issue #432 — the edges it PAINTS: an explicit `none` edge (Word's
+    /// removal of a style's border, which `SetParagraphBorders` now
+    /// stores) is no border to the picker.
     fn paragraph_borders_for_caret(&self, path: &BridgeBlockPath) -> Option<BridgeCellBorders> {
         let engine_path = bridge_path_to_engine(path);
         self.with_selection_doc(|d| {
             let para = d.paragraph_at_path(&engine_path)?;
-            para.props
-                .borders
-                .as_ref()
-                .map(|b| engine_borders_to_bridge(Some(b)))
+            let painted = |e: &Option<engine::BorderStroke>| {
+                e.clone().filter(|s| s.style != engine::BorderStyle::None)
+            };
+            para.props.borders.as_ref().map(|b| {
+                engine_borders_to_bridge(Some(&engine::CellBorders {
+                    top: painted(&b.top),
+                    left: painted(&b.left),
+                    bottom: painted(&b.bottom),
+                    right: painted(&b.right),
+                    ..b.clone()
+                }))
+            })
         })
     }
 
@@ -30162,10 +30270,7 @@ mod tests {
     fn two_column_then_continuous(n: usize, tail: usize) -> DocumentTree {
         let mut d = prose_doc(n);
         let mut sect = d.body_section.clone();
-        sect.columns = engine::ColumnSpec {
-            count: 2,
-            gutter_pt: 36.0,
-        };
+        sect.columns = engine::ColumnSpec::equal(2, 36.0);
         if let Some(engine::Block::Paragraph(p)) = d.blocks.get_mut(n - 1) {
             p.section_end = Some(Box::new(sect));
         }
@@ -32728,6 +32833,13 @@ mod shell_default_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod empty_paragraph_direction_tests;
 
+/// Issues #630 / #432 - a style's list binds at once (`ApplyStyle`, list
+/// off on a style item) and a border set by the command survives a
+/// restyle; both lay out identically after `SaveDocx` + reopen
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod list_style_reopen_tests;
+
 /// Issue #503 (item 1) - the restore / replay door of the same bounds
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -32799,9 +32911,14 @@ mod pdf_validate_fixtures_tests;
 /// Issue #328 — page borders, line numbers and drop caps, end to end.
 #[cfg(test)]
 mod page_decor_tests;
+
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
+/// Issue #460 — uneven `<w:cols>`, the line between and RTL sections, end
+/// to end.
+#[cfg(test)]
+mod uneven_columns_tests;
 
 #[cfg(test)]
 mod a11y_note_tests;
@@ -32929,6 +33046,10 @@ mod nested_revision_tests;
 /// Issue #442 — structural edits tracked in review mode (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod tracked_structure_tests;
+
+/// Issue #381 — a tracked formatting change survives a save (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod tracked_format_save_tests;
 
 #[cfg(test)]
 mod revision_address_tests;

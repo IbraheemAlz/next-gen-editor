@@ -321,6 +321,38 @@ paths:
   paragraph's FINAL direction (`oriented_borders`) before folding, so a
   style's `<w:start>` lands where the paragraph's (cascaded) `<w:bidi>`
   says. Never fold paragraph properties with a bare `merged_with` loop.
+  Issue #432 — `SetParagraphBorders` stores the borders it sets as the
+  paragraph's DIRECT `<w:pBdr>` (`direct_overrides.borders`,
+  `engine::StyleCascade::set_direct_borders`): an edge left as shown keeps
+  what the paragraph had (its stroke with `w:space` / `w:shadow` /
+  `w:frame`, or inheritance), an edge set to the style's inherits, a
+  cleared style edge is Word's explicit `w:val="none"`, `<w:between>`
+  stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
+  `ModifyStyle` keep them and the writer has them; the picker's read-back
+  reports painted edges only.
+- **List bindings (issues #630 / #451).** The list a paragraph is in is
+  ONE rule, `ParaProperties::list_binding` over the cascade: its own
+  `<w:numPr>` (`direct_overrides.list_item`, which the reader fills;
+  `numId` 0 = Word's removal), else its style chain's. `Paragraph::list_item`
+  mirrors it — the reader, `StyleCascade::recompute` (ApplyStyle, the
+  `w:next` split, ModifyStyle, every minted paragraph) and the list
+  commands (`StyleCascade::bind_list`: ToggleList / ChangeListLevel /
+  list off are DIRECT formatting; leaving a style's list writes `numId` 0)
+  — and the callers re-stamp the markers (`with_list_markers_refreshed`;
+  a structural edit that mints a paragraph the cascade made a list item —
+  a default style carrying a `<w:numPr>` — through
+  `with_minted_list_markers`: table / row / column insert, split cell,
+  typing into an empty body).
+  The writer spells only the paragraph's own binding
+  (`Paragraph::direct_list_binding`: an inherited list stays on
+  `styles.xml`; a hand-built `list_item` with no direct record still
+  writes), `SourcePPr::list_item` records the direct one, and a changed
+  `<w:numPr>` splices child by child (`ppr_splice`): `<w:ilvl>` /
+  `<w:numId>` re-written, `<w:numberingChange>` / the tracked `<w:ins>`
+  kept. A style's binding is its `<w:numPr>` on every style writer
+  (`styles_patch` splice, an appended style, `build_styles_xml`,
+  docDefaults). Harness: `tools/roundtrip` step 70
+  (`list_style_numbering.docx`).
 - **The default paragraph style (issue #556).** `<w:style w:type=
   "paragraph" w:default="1">` (`Normal`, `a`, `Standard`, … — the LAST
   claimant in the part, §17.7.4.17; a self-closing `<w:style/>` is a
@@ -349,7 +381,8 @@ paths:
   empty container — comes from `DocumentTree::new_paragraph` /
   `new_paragraph_in_style` / `new_table_cell`
   (`StyleCascade::new_paragraph`: `props` = the cascade, nothing
-  direct), exactly what the reader builds for a `<w:p>` with no
+  direct; issue #630: its style's list binding too, with its marker),
+  exactly what the reader builds for a `<w:p>` with no
   `<w:pPr>`, so it lays out now as it does after save + reopen. Never
   mint an engine paragraph from `Paragraph::default()` (the bare
   `default_table_cell()` is for trees without a style table); Enter keeps
@@ -672,8 +705,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   held to it by `DocumentTree::repair_revision_ranges`.
 - **Paragraph-mark revisions (issues #262 / #303).** `<w:pPr><w:rPr><w:ins/>`
   (`<w:del/>`, `<w:moveFrom/>`, `<w:moveTo/>`) — ALL of them, in source
-  order (a mark one reviewer inserted and another deleted carries two) —
-  is lifted out of the mark-rPr grab-bag fragment into
+  order (a mark one reviewer inserted and another deleted carries two),
+  and, issue #372, its `<w:rPrChange>` (last) — is lifted out of the
+  mark-rPr grab-bag fragment into
   `Paragraph::mark_revisions` (`parts::document::split_mark_revisions`;
   `Paragraph::mark_revision()` is the first-change accessor) and recorded
   on `SourcePPr::mark_revisions`; the verified pPr passthrough requires
@@ -728,6 +762,50 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   the run (`parts::format_change`: `prev_attrs` = the recorded rPr) —
   the element still rides the grab bag; accepting drops it
   (`SpanStyle::for_typing`), rejecting restores `prev_attrs`.
+- **Tracked formatting made in the editor (issue #381).** With review
+  mode on, `ApplyFormatting` goes through
+  `DocumentTree::tracked_apply_style_targets` (engine `tracked_format.rs`):
+  one `FormatChange` per stretch of uniformly formatted text, each with
+  ITS own previous `SpanStyle`; bytes a pending `FormatChange` covers
+  record nothing (one record per run — the original); bytes a change
+  (tracked or not) returns to their recorded LOOK lose the record and a
+  source `<w:rPrChange>` bag element (unset on/off read as off over the
+  paragraph style's run formatting). The writer
+  (`writer_format_change.rs`) hands a covered segment whose style carries
+  no `<w:rPrChange>` one more grab-bag fragment — `<w:rPrChange w:id=
+  {token} w:author w:date>` + the recorded `<w:rPr>` through
+  `rpr_children` (`<w:rPr/>` when empty) — so every run path writes it at
+  its rank as a pure insertion. Never emit it outside that helper.
+  Harness: `tools/roundtrip` step 68.
+- **A paragraph MARK's tracked formatting (issue #372).** A covered mark
+  (`RangeTarget::mark`, #489) records ONE `FormatChange` in
+  `Paragraph::mark_revisions` (appended; `prev_attrs` = the old
+  `mark_style`, `None` when it had none), dropped when a later change
+  makes the mark LOOK as recorded (`tracked_format::Look`, the ONE text
+  fold; never for a record carrying unmodeled children). The reader lifts
+  a mark `<w:rPrChange>` out of the mark rPr fragment like its `<w:ins/>`
+  (`split_mark_revisions` → `format_change::mark_format_change`: modeled
+  `prev_attrs`, unmodeled recorded children in its bag); the writer
+  re-injects it as the mark `<w:rPr>`'s LAST child
+  (`with_mark_revisions` → `rpr_change_xml`; an engine-made record also
+  spells the mark's current unmodeled children — the editor never
+  changes them). The resolver's mark walk accepts (record dropped) or
+  rejects (`mark_style` = the record's modeled fields) it; it travels with
+  the mark (split → right half). A mark format change tints no pilcrow.
+  Harness: `tools/roundtrip` step 68e.
+- **Paragraph-property changes (issue #382).** `<w:pPrChange>` is
+  `ParaProperties::change` (`engine::ParaPropsChange`, `para_change.rs`;
+  an attachment like the bag — the direct level's, carried into `props`
+  by the cascade) AND still rides the pPr grab bag (the writer's source).
+  The reader reads the recorded `<w:pPr>` through the body parser
+  (`parts::format_change::para_props_change`, `reroot_in_body`; a
+  thread-local guard keeps a nested one unread). `revision_entries` lists
+  it as `RevisionSlot::Props` (row `para_props`, "Paragraph formatted");
+  `resolve_revisions` accepts (drop record + element) or rejects (restore
+  style / direct properties / list binding, keep the mark `<w:rPr>`,
+  re-cascade). Table-level `*PrChange` / `tblGridChange` stay verbatim
+  and unresolved (#660); editor-made paragraph changes record nothing
+  yet (#662). Harness: `tools/roundtrip` step 69.
 - **Recording structural tracked changes (issues #301 / #298).** Enter
   with review mode on (`DocumentTree::tracked_split_paragraph`, engine
   `crates/engine/src/tracked.rs`) records the NEW mark — the one ending

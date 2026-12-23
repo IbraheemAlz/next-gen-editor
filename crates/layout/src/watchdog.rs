@@ -722,6 +722,23 @@ pub fn geometry_fingerprint(pages: &[PageBox]) -> u64 {
                 hash_f32(&mut h, n.width);
             }
         }
+        /* Issue #460 — the column geometry is already in the blocks'
+        origins; only a `w:sep` line adds paint, and it joins ONLY when
+        present, so every earlier pinned value is unchanged. */
+        let rules: Vec<(f32, f32, f32)> = page
+            .decor
+            .columns
+            .iter()
+            .flat_map(|r| r.separator_rules())
+            .collect();
+        if !rules.is_empty() {
+            0x460_u64.hash(&mut h);
+            for (x, y0, y1) in rules {
+                hash_f32(&mut h, x);
+                hash_f32(&mut h, y0);
+                hash_f32(&mut h, y1);
+            }
+        }
     }
     h.finish()
 }
