@@ -1,0 +1,188 @@
+//! Issue #819 — `<w:ind>` per attribute with explicit zeros, as it lays
+//! out: a list item set flush at the margin, a list level inside "List
+//! Paragraph", and the ruler's command over an indented style.
+
+use super::story_tab_tests::{apply, engine_with};
+use super::*;
+use engine::{Indent, ListItem};
+
+fn indent(start: Option<i32>, first_line: Option<i32>, hanging: Option<i32>) -> Indent {
+    let mut i = Indent::default();
+    if let Some(v) = start {
+        i.set_start(v);
+    }
+    if let Some(v) = first_line {
+        i.set_first_line(v);
+    }
+    if let Some(v) = hanging {
+        i.set_hanging(v);
+    }
+    i
+}
+
+/// An item of a list whose level sets text at `level` twips with a 0.25 in
+/// hanging marker.
+fn item(style: Indent, direct: Indent, own_list: bool, level: i32) -> engine::Paragraph {
+    let li = ListItem { num_id: 1, ilvl: 1 };
+    let mut p = engine::Paragraph {
+        text: "item".into(),
+        list_item: Some(li),
+        resolved_marker: Some("a.".into()),
+        resolved_list_indent: Some(indent(Some(level), None, Some(360))),
+        ..Default::default()
+    };
+    p.props.indent = direct.over(style);
+    p.direct_overrides.indent = direct;
+    p.direct_overrides.list_item = own_list.then_some(li);
+    p
+}
+
+fn effective(p: &engine::Paragraph) -> (i32, i32, i32, i32) {
+    effective_indent_twips(p, ShapingDirection::Ltr)
+}
+
+/// "List Paragraph" (0.5 in) under a second-level item (1 in): the level
+/// the paragraph's own `<w:numPr>` names sets the indent, the paragraph's
+/// own `<w:ind>` beats both, part by part, zeros included.
+#[test]
+fn style_level_and_direct_indents_rank() {
+    let list_paragraph = indent(Some(720), None, None);
+    let none = Indent::default();
+    assert_eq!(
+        effective(&item(list_paragraph, none, true, 1440)),
+        (1440, 0, 0, 360),
+        "the level over the style"
+    );
+    assert_eq!(
+        effective(&item(list_paragraph, none, false, 1440)),
+        (720, 0, 0, 360),
+        "a list the style binds: the style's own indent"
+    );
+    assert_eq!(
+        effective(&item(
+            list_paragraph,
+            indent(Some(0), None, None),
+            true,
+            1440
+        )),
+        (0, 0, 0, 360),
+        "flush, the level's hanging kept"
+    );
+    assert_eq!(
+        effective(&item(
+            list_paragraph,
+            indent(Some(0), Some(0), None),
+            true,
+            1440
+        )),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(
+        effective(&item(none, indent(None, Some(200), None), true, 1440)),
+        (1440, 0, 200, 0),
+        "the first line alone"
+    );
+}
+
+/// A flush item (`<w:ind w:left="0" w:firstLine="0"/>`) has no room for its
+/// marker in front of the text: the marker stands at the margin and the
+/// first line clears it; the other lines start at the margin. Left to right
+/// and right to left.
+#[test]
+fn a_flush_list_item_keeps_its_marker_clear_of_the_text() {
+    for direction in [engine::TextDirection::Ltr, engine::TextDirection::Rtl] {
+        let mut p = item(
+            Indent::default(),
+            indent(Some(0), Some(0), None),
+            true,
+            1440,
+        );
+        p.text = "word ".repeat(60);
+        p.props.direction = Some(direction);
+        /* The level's leading indent lands on the end slot in an RTL
+        paragraph: hold that one off too. */
+        p.props.indent.set_end(0);
+        p.direct_overrides.indent = p.props.indent;
+        let mut doc = DocumentTree::new();
+        doc.blocks = vec![engine::Block::Paragraph(p)].into();
+        let e = engine_with(doc);
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        let LayoutBlock::Paragraph(b) = &pages[0].blocks[0] else {
+            panic!("paragraph");
+        };
+        let marker = b.marker.as_ref().expect("marker");
+        let (first, second) = (&b.lines[0], &b.lines[1]);
+        let (m0, m1) = (marker.origin.x, marker.origin.x + marker.width);
+        if direction == engine::TextDirection::Ltr {
+            assert_eq!(m0, 0.0);
+            assert!(first.origin.x > m1, "{} vs {m1}", first.origin.x);
+            assert!(second.origin.x.abs() < 0.01);
+        } else {
+            assert!((m1 - b.size.width).abs() < 0.01, "{m1}");
+            let end = first.origin.x + first.width;
+            assert!(end < m0, "{end} vs {m0}");
+        }
+    }
+}
+
+/// The ruler over a style that indents: 0 is stored as an explicit zero
+/// there (it used to snap back to the style's 0.5 in), and stays unsaid
+/// where nothing is inherited.
+#[test]
+fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
+    let mut doc = DocumentTree::from_paragraphs(["styled", "plain"].map(String::from));
+    doc.styles.insert(
+        "Indented".into(),
+        engine::ParagraphStyle {
+            id: "Indented".into(),
+            para: engine::ParaProperties {
+                indent: indent(Some(720), Some(360), None),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut e = engine_with(doc);
+    let at = |b| BridgeLogicalRange {
+        start: bpos_top(b, 0),
+        end: bpos_top(b, 0),
+    };
+    apply(
+        &mut e,
+        Command::ApplyStyle {
+            range: at(0),
+            style_id: Some("Indented".into()),
+        },
+    );
+    let set = |start_pt, first_line_pt| Command::SetParagraphIndent {
+        range: BridgeLogicalRange {
+            start: bpos_top(0, 0),
+            end: bpos_top(1, 0),
+        },
+        start_pt,
+        end_pt: 0.0,
+        first_line_pt,
+    };
+    apply(&mut e, set(0.0, 0.0));
+    let para = |i| {
+        e.undo
+            .current()
+            .nth_paragraph(i)
+            .expect("paragraph")
+            .clone()
+    };
+    let (styled, plain) = (para(0), para(1));
+    assert!(styled.direct_overrides.indent.zero.start);
+    assert!(styled.direct_overrides.indent.zero.first_line);
+    assert!(
+        !styled.direct_overrides.indent.zero.end,
+        "nothing inherited"
+    );
+    assert_eq!(plain.direct_overrides.indent, Indent::default());
+    /* A re-cascade (a style edit, save + reopen) keeps it. */
+    let doc = e.undo.current();
+    let mut again = styled.clone();
+    doc.style_cascade()
+        .recompute(&mut again, &doc.style_defaults);
+    assert_eq!(effective(&again), (0, 0, 0, 0));
+}

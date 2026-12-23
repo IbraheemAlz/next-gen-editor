@@ -77,13 +77,15 @@ pub use image_natural::{
 /// Issue #460 — section text columns and THE column-geometry resolution.
 mod columns;
 pub use columns::{ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, MAX_COLUMNS};
+/// Issue #815 — setting / reading a paragraph's space before / after.
+mod paragraph_spacing;
 mod point_bounds;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,
     column_gutter_in_bound, first_point_field_beyond_bound, fit_margins_to_text_area,
     indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound, margins_leave_text_area,
-    tab_position_in_bound,
+    paragraph_spacing_in_bound, tab_position_in_bound,
 };
 /// Issue #503 (residue) - Word's 2..=48 eighth-point border stroke width.
 mod border_bounds;

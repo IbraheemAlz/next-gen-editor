@@ -29,6 +29,7 @@ import {
     type Color,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { MAX_SPACING_PT, SPACING_STEP_PT, parseSpacingPt } from './spacingPt';
 import './StyleEditDialog.css';
 
 /** Small fixed swatch row — the discrete-palette discipline from
@@ -112,6 +113,9 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const [colorHex, setColorHex] = createSignal<string | undefined>(undefined);
     const [alignment, setAlignment] = createSignal<Alignment | ''>('');
     const [lineSpacing, setLineSpacing] = createSignal<'' | '1' | '1.15' | '1.5' | '2'>('');
+    /* Issue #815 — the style's space before / after, in points. */
+    const [spaceBefore, setSpaceBefore] = createSignal<number | undefined>(undefined);
+    const [spaceAfter, setSpaceAfter] = createSignal<number | undefined>(undefined);
     const [error, setError] = createSignal<string | null>(null);
 
     /* Re-blank every field each time the dialog reopens — the patch
@@ -125,6 +129,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         setColorHex(undefined);
         setAlignment('');
         setLineSpacing('');
+        setSpaceBefore(undefined);
+        setSpaceAfter(undefined);
         setError(null);
     });
 
@@ -134,7 +140,11 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         fontSize() !== undefined ||
         colorHex() !== undefined;
 
-    const paraTouched = () => alignment() !== '' || lineSpacing() !== '';
+    const paraTouched = () =>
+        alignment() !== '' ||
+        lineSpacing() !== '' ||
+        spaceBefore() !== undefined ||
+        spaceAfter() !== undefined;
 
     const touched = () =>
         runTouched() || paraTouched() || displayName().trim() !== '';
@@ -170,6 +180,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                   indent_start_pt: undefined,
                   indent_end_pt: undefined,
                   first_line_pt: undefined,
+                  space_before_pt: spaceBefore(),
+                  space_after_pt: spaceAfter(),
                   shading: undefined,
               }
             : undefined;
@@ -406,6 +418,54 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         <option value="1.5">1.5</option>
                         <option value="2">Double (2.0)</option>
                     </select>
+                </div>
+
+                <div class="nge-form__row">
+                    <label class="nge-form__label" for="nge-style-edit-space-before">
+                        Spacing before (pt)
+                    </label>
+                    <div class="nge-form__inline">
+                        <input
+                            id="nge-style-edit-space-before"
+                            class="nge-form__input nge-style-edit__size"
+                            type="number"
+                            min={0}
+                            max={MAX_SPACING_PT}
+                            step={SPACING_STEP_PT}
+                            placeholder="Leave unchanged"
+                            value={spaceBefore() ?? ''}
+                            onInput={(e) => setSpaceBefore(parseSpacingPt(e.currentTarget.value))}
+                        />
+                        <ResetButton
+                            when={spaceBefore() !== undefined}
+                            field="spacing before"
+                            onReset={() => setSpaceBefore(undefined)}
+                        />
+                    </div>
+                </div>
+
+                <div class="nge-form__row">
+                    <label class="nge-form__label" for="nge-style-edit-space-after">
+                        Spacing after (pt)
+                    </label>
+                    <div class="nge-form__inline">
+                        <input
+                            id="nge-style-edit-space-after"
+                            class="nge-form__input nge-style-edit__size"
+                            type="number"
+                            min={0}
+                            max={MAX_SPACING_PT}
+                            step={SPACING_STEP_PT}
+                            placeholder="Leave unchanged"
+                            value={spaceAfter() ?? ''}
+                            onInput={(e) => setSpaceAfter(parseSpacingPt(e.currentTarget.value))}
+                        />
+                        <ResetButton
+                            when={spaceAfter() !== undefined}
+                            field="spacing after"
+                            onReset={() => setSpaceAfter(undefined)}
+                        />
+                    </div>
                 </div>
 
                 <Show when={error()}>

@@ -409,3 +409,58 @@ fn a_drop_cap_is_stepped_over() {
     assert_eq!(gaps(0), (6.0, 0.0));
     assert_eq!(gaps(2), (0.0, 8.0));
 }
+
+/* ------------------------------------------------------------------ */
+/* The committed fixture, read from its `.docx` and laid out. */
+
+/// `paragraph_spacing.docx`: Word's default template with a heading, "List
+/// Paragraph" bullets on two levels, web paragraphs, an indented style and
+/// a spaced header (issues #826 / #816 / #818 / #819).
+#[test]
+fn the_fixture_lays_out_by_words_rules() {
+    let doc = format_docx::read_docx(&format_docx::test_fixtures::paragraph_spacing_docx())
+        .expect("read")
+        .document;
+    let page = &pages(doc)[0];
+    let gaps: Vec<f32> = page.blocks.windows(2).map(gap).collect();
+    let want = [
+        18.0, // the heading's 18 pt before swallows the template's 8 after
+        4.0,  // the heading's own after
+        0.0,  // "List Paragraph" items sit together
+        0.0,  // the nested one too
+        0.0,  // the item above drops its after; "Item apart" asks for none
+        14.0, // its 8 pt after stays, under an automatic 14
+        14.0, 14.0, // one automatic gap between two web paragraphs
+        6.0,  // the automatic gap below switched off
+        8.0, 8.0, 8.0,
+    ];
+    assert_eq!(gaps.len(), want.len());
+    for (i, (got, want)) in gaps.iter().zip(want).enumerate() {
+        assert!((got - want).abs() < 0.01, "gap {i}: {got}, not {want}");
+    }
+    let cell = &page.blocks[12].as_table().expect("the table").rows[0].cells[0];
+    assert_eq!(cell.content[0].flow_spacing(), (0.0, 0.0), "a cell's edges");
+    let header = page.header.as_ref().expect("header");
+    assert!((gap(&header.blocks) - 12.0).abs() < 0.01);
+
+    /* Where each paragraph's first line starts, in pt from the margin. */
+    let x = |i: usize| match &page.blocks[i] {
+        LayoutBlock::Paragraph(p) => p.lines[0].origin.x,
+        LayoutBlock::Table(_) => panic!("block {i} is the table"),
+    };
+    for (i, want, what) in [
+        (0, 0.0, "body text"),
+        (2, 36.0, "a first-level item"),
+        (
+            4,
+            72.0,
+            "a nested item: its level's indent, not List Paragraph's",
+        ),
+        (5, 36.0, "List Paragraph without a list"),
+        (9, 54.0, "the style's indent + first line"),
+        (10, 18.0, "left taken to 0, the style's first line kept"),
+        (11, 36.0, "first line taken to 0, the style's left kept"),
+    ] {
+        assert!((x(i) - want).abs() < 0.01, "{what}: {}, not {want}", x(i));
+    }
+}

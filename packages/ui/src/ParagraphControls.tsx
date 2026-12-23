@@ -1,7 +1,7 @@
 /**
  * ParagraphControls — toolbar shelf for paragraph-level formatting.
  *
- * Three controls:
+ * Four controls:
  *   1. Indent +/− buttons → `Command::SetParagraphIndent`. Each click
  *      bumps the `<w:start>` indent by `stepPt` (default 36 pt =
  *      0.5 inch — Word's stock step). Decrease resets to 0 (no
@@ -9,19 +9,24 @@
  *      issue #10 for the full state read-back fix).
  *   2. Line spacing dropdown → `Command::SetLineSpacing` with a
  *      multiplier (1.0 / 1.15 / 1.5 / 2.0).
- *   3. Paragraph shading swatch → `Command::SetParagraphShading`.
+ *   3. Space before / after boxes (issue #815, Word's Layout ribbon) →
+ *      `Command::SetParagraphSpacing`, one side per commit. They show what
+ *      the selection reads back, blank when its paragraphs differ.
+ *   4. Paragraph shading swatch → `Command::SetParagraphShading`.
  *      Hex picker + text input; blank clears.
  *
  * Disabled until a SELECTION_CHANGED arrives (engine command paths
  * throw without a caret).
  */
-import { createSignal, createMemo, type Component } from 'solid-js';
+import { createEffect, createSignal, createMemo, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
     type Color,
 } from '@nge/core';
+import { focusEditorInput } from './focus';
 import { protectionGate } from './protectionGate';
+import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
 import './ParagraphControls.css';
 
 const SPACINGS: { label: string; value: number }[] = [
@@ -40,6 +45,62 @@ function hexToColor(hex: string): Color | undefined {
     return { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff, a: 255 };
 }
 
+/** One spacing box: commits on Enter, blur and every step; a blank or
+ *  unchanged one goes back to what the selection has. */
+const SpacingBox: Component<{
+    label: string;
+    side: string;
+    value: number | undefined;
+    disabled: boolean;
+    title: string;
+    onCommit: (pt: number) => void;
+}> = (props) => {
+    let el: HTMLInputElement | undefined;
+    const shown = () => formatSpacingPt(props.value);
+    const show = () => {
+        if (el && el.value !== shown()) el.value = shown();
+    };
+    createEffect(show);
+    const commit = () => {
+        const pt = parseSpacingPt(el?.value ?? '');
+        if (pt === undefined || formatSpacingPt(pt) === shown()) {
+            show();
+            return;
+        }
+        if (el) el.value = formatSpacingPt(pt);
+        props.onCommit(pt);
+    };
+    return (
+        <label class="nge-pcontrols__field">
+            <span class="nge-pcontrols__label" aria-hidden="true">
+                {props.label}
+            </span>
+            <input
+                ref={el}
+                class="nge-pcontrols__number"
+                type="number"
+                min={0}
+                max={MAX_SPACING_PT}
+                step={SPACING_STEP_PT}
+                aria-label={`Spacing ${props.side} (pt)`}
+                title={props.title}
+                disabled={props.disabled}
+                data-nge-command="SET_PARAGRAPH_SPACING"
+                onChange={commit}
+                onKeyDown={(e) => {
+                    /* Enter commits (blur fires `change` when the text was
+                       edited) and goes back to the document, as in Word. */
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                        focusEditorInput();
+                    }
+                }}
+            />
+        </label>
+    );
+};
+
 export const ParagraphControls: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
@@ -51,6 +112,7 @@ export const ParagraphControls: Component = () => {
        protection mode (no tracked-change record for paragraph props). */
     const indentGate = protectionGate(state, 'increaseIndent', 'decreaseIndent');
     const spacingGate = protectionGate(state, 'setLineSpacing');
+    const gapGate = protectionGate(state, 'setParagraphSpacing');
     const shadingGate = protectionGate(state, 'setParagraphShading');
     /* Story editing v2 (#72) lifted the engine's story-mode gate for
      * every `Command::SetParagraph*` variant this shelf dispatches. */
@@ -122,6 +184,23 @@ export const ParagraphControls: Component = () => {
                     ))}
                 </select>
             </label>
+
+            <SpacingBox
+                label="Before"
+                side="before"
+                value={state.paragraphSpacing().before_pt}
+                disabled={!ready() || gapGate.locked()}
+                title={gapGate.title('Spacing before the paragraph, in points')}
+                onCommit={(pt) => void cmd.setParagraphSpacing({ beforePt: pt })}
+            />
+            <SpacingBox
+                label="After"
+                side="after"
+                value={state.paragraphSpacing().after_pt}
+                disabled={!ready() || gapGate.locked()}
+                title={gapGate.title('Spacing after the paragraph, in points')}
+                onCommit={(pt) => void cmd.setParagraphSpacing({ afterPt: pt })}
+            />
 
             <div class="nge-pcontrols__group" role="group" aria-label="Paragraph shading">
                 <input

@@ -16,6 +16,7 @@
 //! | `SetColumns` | `gutter_pt` | `0 ..= 1584` |
 //! | `SetParagraphIndent` | `start_pt` / `end_pt` / `first_line_pt` | `-1584 ..= 1584` |
 //! | `SetLineSpacing` | `multiplier` | `<= 0` (clear) or `0.06 ..= 132` |
+//! | `SetParagraphSpacing` | `before_pt`, `after_pt` | `0 ..= 1584` |
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
 //! | `SetTabStops` | `stops` (the list length) | at most 64 (issue #503 residue) |
 //! | `ModifyStyle` | `properties.para_props.{indent_start_pt, indent_end_pt, first_line_pt, line_spacing_multiplier}` | as the direct commands |
@@ -37,7 +38,7 @@ use bridge::{BridgeParaPropertiesPatch, Command, ErrorKind, Event};
 use engine::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS, MIN_LINE_SPACING_MULTIPLE,
     column_gutter_in_bound, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    tab_position_in_bound,
+    paragraph_spacing_in_bound, tab_position_in_bound,
 };
 
 /// A refused field: its name, value and the range it should have held.
@@ -103,6 +104,16 @@ fn multiple(field: &str, value: f32) -> Option<Refused> {
     })
 }
 
+/// Issue #815 — a paragraph's space before / after.
+fn paragraph_gap(field: &str, value: Option<f32>) -> Option<Refused> {
+    let value = value.filter(|v| !paragraph_spacing_in_bound(*v))?;
+    Some(Refused {
+        field: field.to_string(),
+        value,
+        range: format!("0..={MAX_POINT_FIELD_PT}, Word's paragraph spacing limits (22 in)"),
+    })
+}
+
 fn para_patch(patch: &BridgeParaPropertiesPatch) -> Option<Refused> {
     let base = "properties.para_props";
     patch
@@ -123,6 +134,8 @@ fn para_patch(patch: &BridgeParaPropertiesPatch) -> Option<Refused> {
                 .line_spacing_multiplier
                 .and_then(|v| multiple(&format!("{base}.line_spacing_multiplier"), v))
         })
+        .or_else(|| paragraph_gap(&format!("{base}.space_before_pt"), patch.space_before_pt))
+        .or_else(|| paragraph_gap(&format!("{base}.space_after_pt"), patch.space_after_pt))
 }
 
 fn first_refused(cmd: &Command) -> Option<Refused> {
@@ -147,6 +160,13 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .or_else(|| indent("end_pt", *end_pt))
             .or_else(|| indent("first_line_pt", *first_line_pt)),
         Command::SetLineSpacing { multiplier, .. } => multiple("multiplier", *multiplier),
+        Command::SetParagraphSpacing {
+            before_pt,
+            after_pt,
+            ..
+        } => {
+            paragraph_gap("before_pt", *before_pt).or_else(|| paragraph_gap("after_pt", *after_pt))
+        }
         Command::SetTabStops { stops, .. } => tab_count("stops (tab stop count)", stops.len())
             .or_else(|| {
                 stops

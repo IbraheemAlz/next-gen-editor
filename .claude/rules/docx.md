@@ -238,6 +238,7 @@ paths:
   REFUSES (`OutOfRange`, field named) `SetPageMargins` (0..=1584 each),
   `SetColumns.gutter_pt` (0..=1584), `SetParagraphIndent` (±1584),
   `SetLineSpacing.multiplier` (≤ 0 clears, else 0.06..=132),
+  `SetParagraphSpacing.{before_pt, after_pt}` (0..=1584 each, #815),
   `SetTabStops.stops[i].position_pt` (±1584) and `ModifyStyle`'s paragraph
   patch; `do_set_page_margins` also refuses margins that leave under 0.1 in
   of text area on THE SECTION'S page (`DocumentTree::section_geometry_at`).
@@ -376,8 +377,25 @@ paths:
   on its own, the writer spells a named zero, `without_inherited` leaves
   each inherited gap out on its own. "Table Grid", "No Spacing" and every
   Word heading rely on it. Set a gap through the setters, never by
-  assigning `spacing.after_twips = 0`. `<w:ind>` is still folded whole
-  (#819).
+  assigning `spacing.after_twips = 0`. The automatic gaps
+  (`w:beforeAutospacing` / `w:afterAutospacing`, `ParaProperties::
+  auto_spacing`, tri-state each) cascade the same way and win over the
+  number beside them (`gaps_twips`); `<w:contextualSpacing>` is
+  `contextual_spacing`, read-only like `widowControl` (the direct element
+  rides the bag, a style emits it) — issue #818.
+- **Indents cascade per attribute, zeros included (issue #819).**
+  `engine::Indent` records its explicit zeros (`Indent::zero`; set through
+  `set_start` / `set_end` / `set_first_line` / `set_hanging`), `Indent::over`
+  is the ONE fold (`firstLine` / `hanging` are one part, §17.3.1.12),
+  `writer::ind_xml` the one writer (paragraphs, styles, numbering levels),
+  `Indent::without_inherited` leaves each inherited part out. The ruler's
+  zero is spelled only where it holds an inherited indent off.
+- **A changed `<w:spacing>` / `<w:ind>` is spliced attribute by attribute
+  (issues #819 / #815, `ppr_splice::leave_to_cascade`).** What the source
+  did not spell and the edit did not change stays with the cascade: a line
+  spacing change no longer bakes the template's `w:after="160"` into the
+  paragraph. Harness: `tools/roundtrip` steps 90 - 92
+  (`paragraph_spacing.docx`).
 - **List bindings (issues #630 / #451).** The list a paragraph is in is
   ONE rule, `ParaProperties::list_binding` over the cascade: its own
   `<w:numPr>` (`direct_overrides.list_item`, which the reader fills;
@@ -671,7 +689,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   the source's ABSENCE: a value only the cascade supplies is never baked
   into direct formatting); a changed child is re-emitted from the live
   model, an empty one keeping the source twin's unowned attributes
-  (`w:theme*` dropped; `<w:spacing>` keeps `*Lines` / `*Autospacing`
+  (`w:theme*` dropped; `<w:spacing>` keeps `*Lines`
   only beside an unchanged before / after; `<w:ind>` keeps the `w:left`
   spelling and an unchanged `*Chars`); `<w:pBdr>` splices edge by edge,
   `<w:tabs>` stop by stop (keyed by `w:pos`); a removed child goes, a new

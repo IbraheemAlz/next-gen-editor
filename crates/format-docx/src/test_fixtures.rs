@@ -1589,6 +1589,10 @@ pub use columns::*;
 mod list_style;
 pub use list_style::*;
 
+#[path = "test_fixtures_paragraph_spacing.rs"]
+mod paragraph_spacing;
+pub use paragraph_spacing::*;
+
 /* Issue #730 — Word's symbol-font bullets, a Symbol run and a `<w:sym>`. */
 #[path = "test_fixtures_symbol_fonts.rs"]
 mod symbol_fonts;

@@ -540,6 +540,7 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetColumns { .. }
             | C::SetParagraphIndent { .. }
             | C::SetLineSpacing { .. }
+            | C::SetParagraphSpacing { .. }
             | C::SetTabStops { .. }
             | C::SetCellBorders { .. }
             | C::SetParagraphBorders { .. }

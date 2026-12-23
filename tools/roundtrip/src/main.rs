@@ -39,6 +39,7 @@ mod malformed;
 mod note_containers;
 mod package_families;
 mod paragraph_format;
+mod paragraph_spacing;
 mod ppr_splice;
 mod protection;
 mod reader_cascade;
@@ -429,6 +430,11 @@ fn run_default() -> Result<()> {
     regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
     #630's lists). */
     table_toggles::run_table_toggles_roundtrip()?;
+    /* Steps 90 - 92 — issues #818 / #819 / #815: contextual and automatic
+    spacing survive an edit beside them byte for byte, indents are written
+    part by part with their explicit zeros, the spacing command writes only
+    the gap it sets. */
+    paragraph_spacing::run_paragraph_spacing_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5517,6 +5523,21 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::list_style_numbering_docx(),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::LIST_STYLE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issues #826 / #816 / #818 / #819 / #815 — paragraph spacing and
+        indents on Word's default template: contextual and automatic gaps, a
+        spaced header, explicit zeros (the e2e `paragraph-spacing.spec.ts`
+        opens it; steps 90 - 92 edit it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "paragraph_spacing.docx",
+            bytes: format_docx::test_fixtures::paragraph_spacing_docx(),
+            entry: page_decor_fixture_entry(
+                /* The last text sits in the table's cell. */
+                format_docx::test_fixtures::PARAGRAPH_SPACING_TEXTS[..12]
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),

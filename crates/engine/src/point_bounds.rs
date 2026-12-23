@@ -78,6 +78,12 @@ pub fn column_gutter_in_bound(pt: f32) -> bool {
     (0.0..=MAX_POINT_FIELD_PT).contains(&pt)
 }
 
+/// Issue #815 — a paragraph's space before / after the command path
+/// accepts: `0 ..= 1584` pt.
+pub fn paragraph_spacing_in_bound(pt: f32) -> bool {
+    (0.0..=MAX_POINT_FIELD_PT).contains(&pt)
+}
+
 /// A "Multiple" line-spacing multiplier the command path accepts: at or
 /// below `0` (the documented "clear the override" sentinel) or inside
 /// [`MIN_LINE_SPACING_MULTIPLE`]`..=`[`MAX_LINE_SPACING_MULTIPLE`].

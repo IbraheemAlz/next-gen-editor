@@ -3165,11 +3165,13 @@ pub(crate) fn parse_document_xml_with_events(
                         if n == b"w:outlineLvl"
                             || n == b"w:suppressAutoHyphens"
                             || n == b"w:suppressLineNumbers"
+                            || n == b"w:contextualSpacing"
                         {
                             /* Issue #81 — also read it (TOC `\u`); the
                             grab bag stays the writer's source. Issue #326
                             — likewise the hyphenation switch; issue #487
-                            — and the line-numbering switch. */
+                            — and the line-numbering switch; issue #818 —
+                            and contextual spacing. */
                             apply_ppr(n, &e, &mut direct_ppr);
                         }
                         let end = reader.buffer_position() as usize;

@@ -11468,6 +11468,11 @@ impl Engine {
                 style_id,
                 properties,
             } => self.do_modify_style(style_id, properties),
+            Command::SetParagraphSpacing {
+                range,
+                before_pt,
+                after_pt,
+            } => self.do_set_paragraph_spacing(range, before_pt, after_pt),
             Command::SetLineSpacing { range, multiplier } => {
                 self.do_set_line_spacing(range, multiplier)
             }
@@ -17147,6 +17152,7 @@ impl Engine {
             cell_properties: self.cell_properties_for_caret(&sel.caret.path),
             tab_stops: self.tab_stops_for_caret(&sel.caret.path),
             paragraph_indent: self.indent_for_caret(&sel.caret.path),
+            paragraph_spacing: self.paragraph_spacing_over(&start, &end),
             is_tracking_changes: self.tracking_changes,
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&sel.caret.path),
@@ -17669,6 +17675,42 @@ impl Engine {
     /// footer / note story resolves against the same value.
     fn document_direction(&self) -> ShapingDirection {
         document_base_direction(self.undo.current(), self.layout_base_direction())
+    }
+
+    /// Issue #815 — the space before / after the paragraphs the range
+    /// reaches (the ones a paragraph command over it changes: a cell
+    /// rectangle's, any depth) — each `None` where they differ.
+    fn paragraph_spacing_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> bridge::BridgeParagraphSpacing {
+        let doc = &self.selection_doc();
+        let paths: Vec<EngineBlockPath> = if start == end {
+            vec![bridge_to_engine_path(start.path.clone())]
+        } else {
+            self.format_targets_in(doc, start, end)
+                .into_iter()
+                .map(|t| t.path)
+                .collect()
+        };
+        let mut gaps = paths.iter().filter_map(|p| doc.paragraph_gaps_at(p));
+        let Some(first) = gaps.next() else {
+            return bridge::BridgeParagraphSpacing::default();
+        };
+        let (mut before, mut after) = (Some(first.before_twips), Some(first.after_twips));
+        for g in gaps {
+            before = before.filter(|v| *v == g.before_twips);
+            after = after.filter(|v| *v == g.after_twips);
+            if before.is_none() && after.is_none() {
+                break;
+            }
+        }
+        let pt = |twips: i32| twips as f32 / 20.0;
+        bridge::BridgeParagraphSpacing {
+            before_pt: before.map(pt),
+            after_pt: after.map(pt),
+        }
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`
@@ -21653,6 +21695,22 @@ impl Engine {
                     twips: (m * 240.0).round() as i32,
                 });
             }
+            /* Issue #815 — a number switches an automatic gap the style
+            has off (only then: the switch is spelled into the style). */
+            let auto = {
+                let doc = self.undo.current();
+                doc.style_cascade()
+                    .para(&doc.style_defaults, Some(&style_id))
+                    .auto_spacing
+            };
+            if let Some(v) = p.space_before_pt {
+                out.set_space_before((v * 20.0).round() as i32);
+                out.auto_spacing.before = auto.before_on().then_some(false);
+            }
+            if let Some(v) = p.space_after_pt {
+                out.set_space_after((v * 20.0).round() as i32);
+                out.auto_spacing.after = auto.after_on().then_some(false);
+            }
             if let Some(v) = p.indent_start_pt {
                 out.indent.set_start((v * 20.0).round() as i32);
             }
@@ -21741,6 +21799,40 @@ impl Engine {
             self.fold_pieces(&start, &end, |d, s, e| d.set_line_spacing(s, e, multiplier));
         self.undo.push(new_doc);
         self.layout_cache.get_mut().clear();
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.selection_changed()
+    }
+
+    /// `Command::SetParagraphSpacing` (issue #815). Nothing to change: no
+    /// undo step, no repaint. No layout cache is cleared: spacing sits
+    /// around a paragraph box, and the table cache is keyed by it (#623).
+    fn do_set_paragraph_spacing(
+        &mut self,
+        range: BridgeLogicalRange,
+        before_pt: Option<f32>,
+        after_pt: Option<f32>,
+    ) -> Event {
+        let (start, end) = ordered(range.start, range.end);
+        if self.story_active() {
+            let caret = start.clone();
+            return self.story_mutate_changed(
+                move |d| {
+                    let (s, e) = (to_engine_pos(start), to_engine_pos(end));
+                    d.try_set_paragraph_spacing(s, e, before_pt, after_pt)
+                },
+                caret,
+                true,
+            );
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_spacing(s, e, before_pt, after_pt)
+        });
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -36189,6 +36281,14 @@ mod cell_spacing_tests;
 /// after and before, in every flow of a document (bands included).
 #[cfg(test)]
 mod paragraph_gap_tests;
+
+/// Issue #815 — `SetParagraphSpacing` and the selection's spacing read-back.
+#[cfg(test)]
+mod paragraph_spacing_command_tests;
+
+/// Issue #819 — indents per attribute, a list item flush at the margin.
+#[cfg(test)]
+mod indent_cascade_tests;
 
 /// Issue #607 — a nested table stays inside its host cell at every level.
 #[cfg(test)]

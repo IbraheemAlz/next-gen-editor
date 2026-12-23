@@ -524,6 +524,7 @@ command_meta! {
     ChangeListLevel { .. } => M::FORMAT ; (),
     SetParagraphIndent { .. } => M::FORMAT ; (),
     SetLineSpacing { .. } => M::FORMAT ; (),
+    SetParagraphSpacing { .. } => M::FORMAT ; (),
     SetParagraphShading { .. } => M::FORMAT ; (),
     ToggleTrackChanges { .. } => M::FORMAT.body_only().protection(P::ReviewToggle) ; (),
     AcceptRevision { .. } => M::EDIT.body_only() ; (),
@@ -789,7 +790,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 110;
+    const EXPECTED_VARIANT_COUNT: usize = 111;
 
     #[test]
     fn command_meta_is_exhaustive() {

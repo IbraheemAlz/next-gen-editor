@@ -419,6 +419,10 @@ pub enum Event {
         /// addressable paragraph (defensive — same contract as
         /// `tab_stops` being empty).
         paragraph_indent: BridgeIndent,
+        /// Issue #815 — the space before / after of the paragraphs the
+        /// selection reaches (what the Spacing boxes show).
+        #[serde(default)]
+        paragraph_spacing: BridgeParagraphSpacing,
         /// Sprint 14 (#14) — current engine track-changes recording
         /// state. The UI binds `ReviewControls`'s Track-Changes
         /// toggle to this field instead of carrying local Solid
@@ -1159,6 +1163,16 @@ pub struct BridgeIndent {
     pub end_pt: f32,
     /// Signed first-line offset: `> 0` → `<w:firstLine>`, `< 0` → `<w:hanging>`.
     pub first_line_pt: f32,
+}
+
+/// Issue #815 — the space before / after of the selected paragraphs, in
+/// points: each one's own (its style, its table's style and automatic gaps
+/// resolved; what a neighbour makes of it is not counted). `None`: the
+/// selection holds paragraphs that differ.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+pub struct BridgeParagraphSpacing {
+    pub before_pt: Option<f32>,
+    pub after_pt: Option<f32>,
 }
 
 /// Issue #70 — which band SLOT a story edits, mirroring the page role

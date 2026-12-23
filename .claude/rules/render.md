@@ -474,21 +474,43 @@ hard failure so CI catches a new loop instead of a silent recovery.
   #379 table key hashes the folded style, the look, the band sizes and
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
-- **Paragraph spacing inside a cell is the body's (issue #623).** Two
-  neighbours sit `after + before` apart, the first paragraph keeps its
-  space-before under the cell's top padding and the last its space-after
-  above the bottom padding. ONE read (`paragraph_spacing_px`: body loop,
-  note / text-box stories, cells — a cell passes the paragraph AS IT LAYS
-  OUT, `StyleContext::cell_paragraph`, so "Table Grid"'s after = 0 decides)
-  and ONE stacker (`LayoutBlock::stack_at`, which also stamps
-  `ParaFlow::space_before / space_after` for the hit bands and the row
-  cut). A cell's content height is `layout::stacked_height`, never a sum
-  of block heights (rows, `vAlign`). A row cut at a page boundary swallows
-  the gap it lands in: the upper part ends at its last text line, the
-  continuation opens without a space-before (the page-top rule of
-  `advance_with_keep_chain`), the last space-after counts in the last
-  part. The #379 table key hashes the spacing and the verified hit checks
-  it. Header / footer bands do not apply spacing yet (#816).
+- **The gap between two paragraphs has ONE rule, in every flow (issues
+  #826 / #623 / #816 / #818).** Word leaves the LARGER of the space after
+  the first and the space before the second (measured in Word for the web):
+  `layout::GapRule`, asked by the paginator (`Paginator::with_gap_rule`:
+  body, column balance, keep chains, a cut note's slices) and by
+  `layout::StackCursor`, the stacker of everything that does not paginate
+  (table cells, note / text-box stories, header / footer bands). Never add
+  `after + before` anywhere. `GapRule::Sum` is the compatibility setting
+  `<w:doNotUseHTMLParagraphAutoSpacing/>`
+  (`DocumentSettings::no_html_auto_spacing`), taken from
+  `StyleContext::gap_rule`.
+  What each paragraph asks for has ONE read too, engine-wasm
+  `paragraph_gap::gaps_px`: its cascaded `<w:spacing>`, an automatic gap as
+  14 pt (5 before / 10 after under that setting; none at a table cell's top
+  and bottom), and `<w:contextualSpacing/>` dropping the paragraph's OWN gap
+  towards a neighbour of the same applied style (`StyleCascade::same_style`;
+  a drop-cap frame is stepped over). A cell passes the paragraph AS IT LAYS
+  OUT (`StyleContext::cell_paragraph`: "Table Grid"'s after = 0 decides).
+  The boxes carry each paragraph's own gaps (`ParaFlow::space_before /
+  space_after`), not the resolved distance: whoever re-stacks them asks the
+  rule again, and the hit bands (`block_hit_claims`) give the upper one its
+  part first.
+  The outer gaps stay: the first paragraph's space-before under a page's /
+  cell's / band's top, the last one's space-after above a cell's bottom
+  padding and in a band's height (`layout::stacked_height`, never a sum of
+  block heights). A block that MOVED to a fresh page or column opens it
+  without its space-before; a row cut at a page boundary swallows the gap it
+  lands in (#821 is the open oracle check of these edges). The #379 table
+  key hashes the resolved gaps and the rule, and the verified hit checks
+  them.
+- **A list marker never prints over its text (issue #819).** A list item
+  with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
+  its first line behind the marker (`paragraph::marker_overrun`). Where the
+  indent comes from is `effective_indent_twips`: the paragraph's own
+  `<w:ind>` part by part, then the numbering level (when the paragraph names
+  the list itself; a list its STYLE binds ranks below the style's indent),
+  then the style.
 - **A nested table stays inside its host cell (issue #607).** A
   `<w:tblGrid>` width is a preference, never content (`GridRole`): a cell
   is at least as wide as its longest word and its nested tables' words

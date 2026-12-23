@@ -233,6 +233,7 @@ export type {
     BridgeTabKind,
     BridgeTabLeader,
     BridgeIndent,
+    BridgeParagraphSpacing,
     BridgeStyleProperties,
     BridgeSpanStylePatch,
     BridgeParaPropertiesPatch,

@@ -901,6 +901,16 @@ pub enum Command {
         range: LogicalRange,
         multiplier: f32,
     },
+    /// Issue #815 — set the space above (`<w:spacing w:before>`) and / or
+    /// below (`w:after`) every paragraph the range reaches, in points
+    /// (0 ..= 1584). `None` leaves that gap as it is; `0` is a value (it
+    /// holds the style's gap off). A command that changes nothing takes no
+    /// undo step.
+    SetParagraphSpacing {
+        range: LogicalRange,
+        before_pt: Option<f32>,
+        after_pt: Option<f32>,
+    },
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd w:fill>` paragraph
     /// background colour. `None` clears the shading.
     SetParagraphShading {
@@ -1416,6 +1426,11 @@ pub struct BridgeParaPropertiesPatch {
     pub indent_end_pt: Option<f32>,
     /// Positive = first-line indent, negative = hanging.
     pub first_line_pt: Option<f32>,
+    /// Issue #815 — the space above / below the style's paragraphs.
+    #[serde(default)]
+    pub space_before_pt: Option<f32>,
+    #[serde(default)]
+    pub space_after_pt: Option<f32>,
     pub shading: Option<Color>,
 }
 
