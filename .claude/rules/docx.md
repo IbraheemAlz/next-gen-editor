@@ -407,6 +407,13 @@ paths:
   writes), `SourcePPr::list_item` records the direct one, and a changed
   `<w:numPr>` splices child by child (`ppr_splice`): `<w:ilvl>` /
   `<w:numId>` re-written, `<w:numberingChange>` / the tracked `<w:ins>`
+  kept. Issue #744 — `SetListNumbering { Restart }` mints a num over the
+  item's abstract with a `<w:startOverride>` on EVERY level (Word restarts a
+  num's level only through one; #803 tracks the shared-abstract counter
+  model), `Continue` rebinds to an existing numId; issue #768 — moving a
+  whole list (`ShiftListIndent`) first gives it an abstract of its own when
+  another num shares it. A restart and a list move make `numbering.xml`
+  dirty (regenerated, #765); a continue only rebinds paragraphs.
   kept. A style's binding is its `<w:numPr>` on every style writer
   (`styles_patch` splice, an appended style, `build_styles_xml`,
   docDefaults). Harness: `tools/roundtrip` step 70

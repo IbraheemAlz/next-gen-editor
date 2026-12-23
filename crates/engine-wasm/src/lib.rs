@@ -4502,7 +4502,7 @@ fn layout_story_blocks_cut(
                         })
                         .collect()
                 };
-                paragraph_decor::stamp_paragraph_decor(&mut p, para);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
                 LayoutBlock::Paragraph(p)
             }
             engine::Block::Table(t) => LayoutBlock::Table(layout_table_box(
@@ -4523,7 +4523,7 @@ fn layout_story_blocks_cut(
         let mut o = lb.origin();
         o.x = lb.placement_dx();
         lb.set_origin(o);
-        lb.stack_at(&mut y, before, after);
+        lb.stack_at(out.last_mut(), &mut y, before, after);
         out.push(lb);
     }
     out
@@ -4565,7 +4565,7 @@ fn layout_note_paragraph_with_composition(
     /* Issue #731 — previews in the direction the commit gives the
     paragraph it lands in (the replaced selection taken out). */
     let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
-    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
+    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
     layout_paragraph(ParagraphConfig {
@@ -4800,8 +4800,11 @@ impl DropCapCarry {
 
     /// The frame as it is pushed: zero flow height, its line moved so
     /// its baseline meets the anchor line's (and, for `margin`, left of
-    /// the column), kept with the anchor.
+    /// the column), kept with the anchor. `anchor` is stamped: its lines
+    /// already sit below its border room. The frame itself has no height,
+    /// so it paints no border box (issue #648).
     fn into_frame(mut self, anchor: &ParagraphBox) -> ParagraphBox {
+        self.frame.set_borders(None);
         let target = self.anchor_line(anchor).map(|l| l.origin.y + l.baseline);
         let cap_w = self.cap_width();
         let margin = self.cap.kind == engine::DropCapKind::Margin;
@@ -5084,7 +5087,7 @@ fn reshape_resolved_fields(
             /* Only a shape-stable swap is safe post-pagination: a
             rewrap would desync every later block's origin. */
             if new_box.lines.len() == pb.lines.len()
-                && (new_box.size.height - pb.size.height).abs() < 0.5
+                && (new_box.text_height() - pb.text_height()).abs() < 0.5
             {
                 transplant_reshaped_paragraph(pb, new_box, source);
             }
@@ -5099,9 +5102,10 @@ fn reshape_resolved_fields(
 /// body loop and the paginator stamped on the placed box stays — origin,
 /// source id, the field overlays with their per-page values, the
 /// page-break lines, the keep / widow / page-break-before flags and the
-/// spacing (a keep-with-next the paginator released stays released) —
-/// and the paint-only decorations are stamped from the model by the ONE
-/// helper every paragraph path shares (issue #455). The swap used to
+/// spacing (a keep-with-next the paginator released stays released), the
+/// borders with their room (the new lines are set below it) — and the
+/// paint-only decorations are stamped from the model by the helper every
+/// paragraph path shares (issue #455). The swap used to
 /// take the whole fresh box, a bare one out of the paragraph LRU: a
 /// bordered / shaded PAGE paragraph lost its rule and fill once its page
 /// number changed. The destructure is exhaustive (no `..`): a new
@@ -5124,16 +5128,20 @@ fn transplant_reshaped_paragraph(
         page_break_after_line: _,
         keep_next: _,
         flow: _,
-        /* Paint-only decorations: stamped from the model below. */
+        /* The bare box has none; the placed one keeps its own, with the
+        room and the join the paginator gave them (issue #648). */
         borders: _,
+        /* Paint-only decorations: stamped from the model below. */
         shading: _,
         review_mark: _,
     } = fresh;
+    let borders = placed.borders.take();
     placed.size = size;
     placed.lines = lines;
     placed.direction = direction;
     placed.marker = marker;
-    paragraph_decor::stamp_paragraph_decor(placed, source);
+    placed.set_borders(borders);
+    paragraph_decor::stamp_fill_and_mark(placed, source);
 }
 
 /// Splice every resolved field's text into a clone of `source`,
@@ -5254,8 +5262,7 @@ fn lay_out_header_footer_box(
                     (Some(c), Some(p)) => composition_base_direction(&p.base, &c.text, cfg, sctx),
                     _ => resolve_base_direction(para, cfg, sctx),
                 };
-                let (ind_s, ind_e, ind_fl, ind_h) =
-                    effective_layout_indents(para, base_direction, scale);
+                let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
                 let (mut lh_px, lh_exact, font_line) =
                     paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
                 let (text, spans) = if let Some(p) = &preview {
@@ -5338,7 +5345,7 @@ fn lay_out_header_footer_box(
                 loop never stamped them, so a bordered / shaded header or
                 footer paragraph painted bare; the #43 field reshape
                 re-lays a band through here, so its restamp is covered. */
-                paragraph_decor::stamp_paragraph_decor(&mut p, para);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
                 LayoutBlock::Paragraph(p)
             }
             /* Issue #72 — `<w:tbl>` inside a part rides the SAME table
@@ -5353,6 +5360,8 @@ fn lay_out_header_footer_box(
                 cache,
             )),
         };
+        /* Issue #648 — identically bordered neighbours are one box. */
+        y = layout::join_stacked(out.last_mut(), &mut lb, y);
         let mut o = lb.origin();
         o.y = y;
         lb.set_origin(o);
@@ -5699,21 +5708,22 @@ fn props_to_layout_indents(props: &engine::ParaProperties, scale: f32) -> (f32, 
 /// `hanging` merge as a pair (mutually exclusive in OOXML — one side being
 /// set shadows both of the level's).
 ///
-/// The level indent is authored leading-edge-relative (OOXML logical
-/// start), so for an RTL paragraph it lands on the end slot before the
-/// merge — that is the slot `layout_paragraph` reads the leading offset
-/// from when the base direction is RTL; a direct indent keeps the legacy
-/// slot convention untouched.
+/// Issue #778 — both indents are LOGICAL (`w:ind` start / end, ECMA-376
+/// §17.3.1.12: `start` is the leading edge, the right one in a `w:bidi`
+/// paragraph), and so are the layout slots (`layout_paragraph` places an
+/// RTL line's right edge at `max_width − indent_start`). The level's
+/// start therefore stays in the start slot for every direction: an RTL
+/// list item is indented from the RIGHT margin with its marker in the
+/// right-hand hanging gutter. (It used to be swapped into the end slot,
+/// which indented the item from the left and drew the marker over the
+/// text.)
 ///
 /// Shared by [`effective_layout_indents`] (layout, converts to px) and
 /// `indent_for_caret` (the Ruler read-back, converts to pt) so the two can
 /// never diverge again — issue #58 was exactly that divergence, where the
 /// Ruler read raw `props.indent` and reported 0 for a toggled list whose
 /// rendered text was visibly indented.
-fn effective_indent_twips(
-    para: &engine::Paragraph,
-    base_direction: ShapingDirection,
-) -> (i32, i32, i32, i32) {
+fn effective_indent_twips(para: &engine::Paragraph) -> (i32, i32, i32, i32) {
     let d = para.props.indent;
     let Some(li) = para.resolved_list_indent else {
         return (
@@ -5723,19 +5733,15 @@ fn effective_indent_twips(
             d.hanging_twips,
         );
     };
-    let (li_start_slot, li_end_slot) = match base_direction {
-        ShapingDirection::Rtl => (li.end_twips, li.start_twips),
-        ShapingDirection::Ltr => (li.start_twips, li.end_twips),
-    };
     let s = if d.start_twips != 0 {
         d.start_twips
     } else {
-        li_start_slot
+        li.start_twips
     };
     let e = if d.end_twips != 0 {
         d.end_twips
     } else {
-        li_end_slot
+        li.end_twips
     };
     let (fl, hang) = if d.first_line_twips != 0 || d.hanging_twips != 0 {
         (d.first_line_twips, d.hanging_twips)
@@ -5749,15 +5755,11 @@ fn effective_indent_twips(
 /// the numbering-level fallback an interactively-toggled list lays out at
 /// indent 0 and `build_marker`'s clamp paints the bullet underneath the
 /// first text glyph — the invisible marker of issue #50.
-fn effective_layout_indents(
-    para: &engine::Paragraph,
-    base_direction: ShapingDirection,
-    scale: f32,
-) -> (f32, f32, f32, f32) {
+fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, f32, f32) {
     if para.resolved_list_indent.is_none() {
         return props_to_layout_indents(&para.props, scale);
     }
-    let (s, e, fl, hang) = effective_indent_twips(para, base_direction);
+    let (s, e, fl, hang) = effective_indent_twips(para);
     (
         twips_to_layout_px(s, scale),
         twips_to_layout_px(e, scale),
@@ -7168,7 +7170,7 @@ fn with_paragraph_config<R>(
     lay_out: impl FnOnce(ParagraphConfig<'_>) -> R,
 ) -> R {
     let base_direction = resolve_base_direction(para, cfg, sctx);
-    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
+    let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
     let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
@@ -7362,7 +7364,7 @@ fn layout_cell_blocks(
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
     let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
-        lb.stack_at(&mut y, before, after);
+        lb.stack_at(out.last_mut(), &mut y, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -7383,7 +7385,7 @@ fn layout_cell_blocks(
             sctx,
             tl.cache,
         );
-        paragraph_decor::stamp_paragraph_decor(&mut pb, &p);
+        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
         (
             LayoutBlock::Paragraph(pb),
             paragraph_spacing_px(&p, tl.scale),
@@ -8953,6 +8955,11 @@ enum CollapsedDelete {
     /// (Word for the web, 2026-12-23): nothing is deleted, the caret moves
     /// to this position, the start of the table's first cell.
     EnterNextTable(BridgeLogicalPos),
+    /// Issue #752 — Backspace at the start of the paragraph at this path,
+    /// a list item or an indented paragraph: undo one step of its list /
+    /// indent formatting ([`DocumentTree::backspace_outdent_at`]) instead
+    /// of joining it to the previous paragraph.
+    Outdent(EngineBlockPath),
 }
 
 /// Walk the document's paragraphs in linear order (depth-first into
@@ -10820,11 +10827,15 @@ impl Engine {
 
     /// Issue #664 — the ONE resolution of the Tab key
     /// ([`Command::TabKey`]), against the engine's own selection (the
-    /// shell's mirror lags the queue): a caret in a table cell moves to
-    /// the next / previous cell, a caret in a list item changes the level
-    /// of every list paragraph the selection covers, any other Tab inserts
-    /// a tab character at the caret. Shift+Tab outside cells and lists —
-    /// and any Tab with no selection — stays a `TabKey`, which
+    /// shell's mirror lags the queue). Issue #768 — Word's routing (oracle
+    /// E2 / E3 / M2 / M3; the full table is on [`Command::TabKey`]): a
+    /// caret at the START of a list item (or a selection from an item's
+    /// start / over several paragraphs) changes the level — or, on the
+    /// first item of its list, moves the whole list — also inside a table
+    /// cell; otherwise a caret in a cell moves to the next / previous cell;
+    /// otherwise Tab inserts a tab character (inside a list item's text
+    /// too) and Shift+Tab promotes a list item. Shift+Tab outside cells and
+    /// lists — and any Tab with no selection — stays a `TabKey`, which
     /// `apply_command` answers as a no-op. Every other command is returned
     /// unchanged.
     fn resolve_tab_key(&self, cmd: Command) -> Command {
@@ -10834,31 +10845,78 @@ impl Engine {
         let Some(sel) = self.selection.as_ref() else {
             return cmd;
         };
-        if sel
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let collapsed = start == end;
+        let in_cell = sel
             .caret
             .path
             .steps
             .iter()
-            .any(|s| matches!(s, BridgePathStep::Cell { .. }))
-        {
-            return Command::MoveCaret {
-                direction: if shift {
-                    MoveDirection::PrevCell
+            .any(|s| matches!(s, BridgePathStep::Cell { .. }));
+        let cell_span = !matches!(sel.kind, SelectionKind::Linear)
+            || (in_cell
+                && !engine::same_parent(
+                    &bridge_to_engine_path(start.path.clone()),
+                    &bridge_to_engine_path(end.path.clone()),
+                ));
+        let ilvl = self.list_ilvl_for_caret(&sel.caret.path);
+        let start_in_list = self.list_ilvl_for_caret(&start.path).is_some();
+        /* Word: only a Tab at an item's START (or over whole items)
+        changes the level; inside its text it is a tab character. */
+        let at_item_start = !cell_span
+            && ((start_in_list && start.offset == 0)
+                || (!collapsed && start.path != end.path && (start_in_list || ilvl.is_some())));
+        let level_range = BridgeLogicalRange {
+            start: start.clone(),
+            end,
+        };
+        let next_cell = Command::MoveCaret {
+            direction: if shift {
+                MoveDirection::PrevCell
+            } else {
+                MoveDirection::NextCell
+            },
+            extend: false,
+        };
+        if at_item_start {
+            if !shift {
+                let first = collapsed
+                    && self.with_selection_doc(|d| {
+                        d.is_first_list_item(&bridge_to_engine_path(start.path.clone()))
+                    });
+                return if first {
+                    Command::ShiftListIndent {
+                        at: start,
+                        delta: 1,
+                    }
                 } else {
-                    MoveDirection::NextCell
-                },
-                extend: false,
-            };
+                    Command::ChangeListLevel {
+                        range: level_range,
+                        delta: 1,
+                    }
+                };
+            }
+            /* A level-0 item in a cell has no level to give back: the
+            table takes the key. */
+            if !(in_cell && collapsed && ilvl == Some(0)) {
+                return Command::ChangeListLevel {
+                    range: level_range,
+                    delta: -1,
+                };
+            }
         }
-        if self.list_ilvl_for_caret(&sel.caret.path).is_some() {
-            let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-            return Command::ChangeListLevel {
-                range: BridgeLogicalRange { start, end },
-                delta: if shift { -1 } else { 1 },
-            };
+        if in_cell {
+            return next_cell;
         }
         if shift {
-            return cmd;
+            return if ilvl.is_some() {
+                Command::ChangeListLevel {
+                    range: level_range,
+                    delta: -1,
+                }
+            } else {
+                cmd
+            };
         }
         Command::InsertText {
             at: None,
@@ -10897,7 +10955,7 @@ impl Engine {
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
         let meta = cmd.meta();
-        let burst = undo_burst::burst_kind(&cmd, self.selection.as_ref());
+        let burst = self.burst_for(&cmd);
         let continued = burst.is_some_and(|k| self.burst_continues(k));
         if continued {
             self.undo.coalesce_next_push();
@@ -11517,6 +11575,26 @@ impl Engine {
             // numbering synthesizer ships.
             Command::ToggleList { range, kind } => self.do_toggle_list(range, kind),
             Command::ChangeListLevel { range, delta } => self.do_change_list_level(range, delta),
+            Command::ShiftListIndent { at, delta } => self.list_edit_at(
+                at,
+                move |d, p| d.shift_list_indent_at(p, delta),
+                if delta < 0 {
+                    "List indent decreased"
+                } else {
+                    "List indent increased"
+                },
+            ),
+            Command::SetListNumbering { at, mode } => self.list_edit_at(
+                at,
+                move |d, p| match mode {
+                    bridge::ListNumbering::Restart => d.restart_numbering_at(p),
+                    bridge::ListNumbering::Continue => d.continue_numbering_at(p),
+                },
+                match mode {
+                    bridge::ListNumbering::Restart => "Numbering restarted",
+                    bridge::ListNumbering::Continue => "Numbering continued",
+                },
+            ),
 
             // Sprint 6 (UI Edition) — paragraph indent, line spacing,
             // shading.
@@ -13635,6 +13713,7 @@ impl Engine {
                     emitted_pages.push(PageBox {
                         size: filler_geom.0,
                         margins: nominal.for_page(incoming, doc.settings.mirror_margins),
+                        scale,
                         blocks: Vec::new(),
                         header: None,
                         footer: None,
@@ -13780,6 +13859,9 @@ impl Engine {
                 /* Issue #354 — even-numbered pages swap the inside /
                 outside margins under `<w:mirrorMargins/>`. */
                 .with_mirror_margins(doc.settings.mirror_margins)
+                /* Issue #647 — the pages carry the layout scale: border
+                widths and separator rules follow the zoom / DPR. */
+                .with_scale(scale)
                 /* Issue #278 — a header / footer note an earlier
                 section's pages already carry is not placed again. */
                 .with_placed_band_notes(emitted_pages.iter().flat_map(|p| {
@@ -13868,7 +13950,15 @@ impl Engine {
                         let notes_pending = paginator
                             .as_ref()
                             .is_some_and(Paginator::has_pending_note_continuation);
-                        if balance_pending || notes_pending {
+                        /* Issue #648 — stopping between two paragraphs of
+                        one border box: the last one's bottom border goes
+                        once its follower is laid out under it. */
+                        let border_pending = block_idx > section.start_block
+                            && paragraph_decor::may_share_border_box(
+                                doc.blocks.get(block_idx as usize - 1),
+                                doc.blocks.get(block_idx as usize),
+                            );
+                        if balance_pending || notes_pending || border_pending {
                             open_from_page = Some(
                                 emitted_pages.len()
                                     + paginator.as_ref().map_or(0, |p| p.page_count_emitted()),
@@ -13979,7 +14069,7 @@ impl Engine {
                             let base_direction =
                                 composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
-                                effective_layout_indents(para, base_direction, scale);
+                                effective_layout_indents(para, scale);
                             let tab_stops_px = tab_stops_to_layout_px(&para.props.tab_stops, scale);
                             let (lh_px, lh_exact, font_line) = paragraph_line_rule(
                                 para,
@@ -14043,11 +14133,12 @@ impl Engine {
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
                         the spacing above), baseline-aligned with line N. */
-                        if let (Some(c), Some(probe)) = (carry, drop_probe.as_ref()) {
+                        if let (Some(c), Some(mut probe)) = (carry, drop_probe.clone()) {
+                            paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
                             let prev_pages_in_pag = pag.page_count_emitted();
                             let cap_path = c.path.clone();
                             pag.push_block(
-                                LayoutBlock::Paragraph(c.into_frame(probe)),
+                                LayoutBlock::Paragraph(c.into_frame(&probe)),
                                 before_px,
                                 0.0,
                             );
@@ -14093,7 +14184,7 @@ impl Engine {
                         strokes, `<w:shd>` shading and the tracked-mark
                         pilcrow, stamped by the ONE helper every
                         paragraph path shares (issue #455). */
-                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para);
+                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para, scale);
                         /* Issue #95 / #178 / #179 — pagination
                         constraints from the resolved (style-cascaded)
                         properties. keepNext/keepLines are tri-state
@@ -14269,6 +14360,7 @@ impl Engine {
                     height: default_geom.height,
                 },
                 margins: default_geom.margins,
+                scale,
                 blocks: Vec::new(),
                 header: None,
                 footer: None,
@@ -14312,6 +14404,7 @@ impl Engine {
                 height: 0.0,
             },
             margins: A4Page::a4().margin,
+            scale,
             blocks: Vec::new(),
             header: None,
             footer: None,
@@ -17391,17 +17484,15 @@ impl Engine {
     /// `props.indent`) read back as all-zero even though the paragraph
     /// visibly rendered indented. Routes through the same per-slot merge
     /// [`effective_layout_indents`] uses so the Ruler can never lie about
-    /// what was actually painted. `paragraph_direction_at` resolves the
-    /// same base-direction precedence `effective_layout_indents`' RTL
-    /// slot-swap depends on.
+    /// what was actually painted. Issue #778 — both are logical (`start`
+    /// is the right-hand edge of an RTL paragraph, as the Ruler draws it).
     fn indent_for_caret(&self, path: &BridgeBlockPath) -> BridgeIndent {
         let engine_path = bridge_path_to_engine(path);
-        let base_direction = self.paragraph_direction_at(path);
         self.with_selection_doc(|d| {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return BridgeIndent::default();
             };
-            let (s, e, fl, hang) = effective_indent_twips(para, base_direction);
+            let (s, e, fl, hang) = effective_indent_twips(para);
             /* twips → pt (20 twips = 1 pt). first_line/hanging are mutually
             exclusive in OOXML; at most one is non-zero, so the difference
             recovers the signed offset. */
@@ -18391,7 +18482,7 @@ impl Engine {
         }
         let plan = Self::collapsed_delete_plan(
             &temp,
-            sel.caret,
+            sel.caret.clone(),
             forward,
             by_word,
             self.tracking_changes,
@@ -18408,6 +18499,10 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
+            CollapsedDelete::Outdent(para) => match temp.backspace_outdent_at(&para) {
+                Some(new_doc) => self.commit_story_edit(&new_doc, sel.caret),
+                None => self.selection_changed(),
+            },
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
                 let new_doc =
@@ -20361,7 +20456,7 @@ impl Engine {
         }
         let plan = Self::collapsed_delete_plan(
             self.undo.current(),
-            sel.caret,
+            sel.caret.clone(),
             forward,
             by_word,
             self.tracking_changes,
@@ -20378,6 +20473,17 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
+            CollapsedDelete::Outdent(para) => match self.undo.current().backspace_outdent_at(&para)
+            {
+                Some(new_doc) => {
+                    /* The marker / indent moved: the layout caches key
+                    paragraphs by content, but a renumbered tail is
+                    cheaper to re-lay out whole (as the list commands do). */
+                    self.layout_cache.get_mut().clear();
+                    self.commit_edit(new_doc, sel.caret)
+                }
+                None => self.selection_changed(),
+            },
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
@@ -20680,6 +20786,15 @@ impl Engine {
         tracking: bool,
         code_view: bool,
     ) -> CollapsedDelete {
+        /* Issue #752 (Word and Google Docs, oracle C4 / C5) — Backspace at
+        a list item's start removes its number first, then its indent;
+        only a paragraph with neither joins the previous one. */
+        if !forward && caret.offset == 0 {
+            let path = bridge_to_engine_path(caret.path.clone());
+            if doc.backspace_outdents_at(&path) {
+                return CollapsedDelete::Outdent(path);
+            }
+        }
         let (start, end) = match Self::delete_target_in(doc, code_view, caret, forward, by_word) {
             None => return CollapsedDelete::Nothing,
             Some(FieldDeleteStep::Select(lo, hi)) => return CollapsedDelete::SelectField(lo, hi),
@@ -22347,6 +22462,35 @@ impl Engine {
                 "List level promoted"
             },
         );
+        self.selection_changed()
+    }
+
+    /// Issues #768 / #744 — a list edit addressed by the paragraph at
+    /// `at` (`Command::ShiftListIndent`, `Command::SetListNumbering`), in
+    /// the body or in the edited story: `edit` answers the new tree, or
+    /// `None` when nothing changes — then no undo step, no repaint, the
+    /// selection answered (#690).
+    fn list_edit_at(
+        &mut self,
+        at: BridgeLogicalPos,
+        edit: impl FnOnce(&DocumentTree, &EngineBlockPath) -> Option<DocumentTree>,
+        announcement: &str,
+    ) -> Event {
+        let path = bridge_to_engine_path(at.path.clone());
+        if self.story_active() {
+            /* Story branches skip `announce`. */
+            return self.story_mutate_changed(move |d| edit(d, &path), at, true);
+        }
+        let new_doc = edit(self.undo.current(), &path);
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
+        self.layout_cache.get_mut().clear();
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.announce(AnnouncementPriority::Polite, announcement);
         self.selection_changed()
     }
 
@@ -26220,9 +26364,10 @@ mod tests {
             line_height: 16.0,
             line_height_exact: false,
             alignment: Alignment::Start,
-            indent_start_px: 0.0,
-            /* leading (right) inset for RTL */
-            indent_end_px: 36.0,
+            /* Issue #778 — the LOGICAL start: the right-hand inset of an
+            RTL paragraph. */
+            indent_start_px: 36.0,
+            indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
             marker_text: Some("\u{2022}".to_string()),
@@ -26241,6 +26386,19 @@ mod tests {
         assert!(
             marker.origin.x + marker.width <= 300.0,
             "marker must stay inside the paragraph box"
+        );
+        /* Issue #778 — and clear of the text: the line ends `start` from
+        the right edge, the marker sits right of it. */
+        let line = &para.lines[0];
+        let text_right = line.origin.x + line.width;
+        assert!(
+            (text_right - (300.0 - 36.0)).abs() < 0.01,
+            "the RTL text is indented from the right: ends at {text_right}"
+        );
+        assert!(
+            marker.origin.x >= text_right,
+            "the marker ({}) must not overlap the text (ends {text_right})",
+            marker.origin.x
         );
     }
 
@@ -26375,8 +26533,8 @@ mod tests {
 
     /// Issue #50 — `effective_layout_indents`: the numbering level's
     /// indent applies only when the paragraph carries no direct `<w:ind>`,
-    /// and it is leading-edge-relative (RTL reads the leading offset from
-    /// the end slot).
+    /// and it is leading-edge-relative: issue #778 — `start` in both
+    /// directions (layout reads it as the right-hand inset of an RTL line).
     #[test]
     fn effective_indents_fall_back_to_list_level() {
         let mut para = engine::Paragraph {
@@ -26390,13 +26548,9 @@ mod tests {
             hanging_twips: 360,
         });
         assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
-            (36.0, 0.0, 0.0, 18.0)
-        );
-        assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Rtl, 1.0),
-            (0.0, 36.0, 0.0, 18.0),
-            "RTL reads the leading offset from the end slot"
+            effective_layout_indents(&para, 1.0),
+            (36.0, 0.0, 0.0, 18.0),
+            "the level's start is the LOGICAL start in either direction (#778)"
         );
         /* direct <w:ind> start wins per-slot; the level's hanging gutter
         survives (Word's per-attribute w:ind cascade) */
@@ -26404,10 +26558,7 @@ mod tests {
             start_twips: 1440,
             ..Default::default()
         };
-        assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
-            (72.0, 0.0, 0.0, 18.0)
-        );
+        assert_eq!(effective_layout_indents(&para, 1.0), (72.0, 0.0, 0.0, 18.0));
         /* a PARTIAL direct indent (ruler end-drag writes {0, E, 0, 0})
         must not strip the level's start indent + gutter — the issue-#50
         invisible-marker collapse */
@@ -26416,7 +26567,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
+            effective_layout_indents(&para, 1.0),
             (36.0, 36.0, 0.0, 18.0)
         );
         /* a direct hanging shadows the level's firstLine/hanging PAIR */
@@ -26424,10 +26575,7 @@ mod tests {
             hanging_twips: 240,
             ..Default::default()
         };
-        assert_eq!(
-            effective_layout_indents(&para, ShapingDirection::Ltr, 1.0),
-            (36.0, 0.0, 0.0, 12.0)
-        );
+        assert_eq!(effective_layout_indents(&para, 1.0), (36.0, 0.0, 0.0, 12.0));
     }
 
     /// Issue #58 — the Ruler read-back (`indent_for_caret`) must never
@@ -28478,8 +28626,11 @@ mod tests {
     }
 
     /// Issue #702 — a word that fits only without its trailing space no
-    /// longer wraps; was `0x517ada704ca16aef`.
-    const PINNED_SQUARE_WRAP_X2: u64 = 0x92644fc7172f7875;
+    /// longer wraps; was `0x517ada704ca16aef`. Issue #767 — the line
+    /// breaker measures the floating picture's anchor at the 0 px it is
+    /// drawn with (it was its glyph's shaped advance), so a line can hold
+    /// that much more text; was `0x92644fc7172f7875`.
+    const PINNED_SQUARE_WRAP_X2: u64 = 0xd816bdd2f69d2f04;
 
     /* ------------------------ Issue #83 — text boxes ------------------------ */
 
@@ -28610,8 +28761,10 @@ mod tests {
     }
 
     /// Issue #702 — a word that fits only without its trailing space no
-    /// longer wraps; was `0x1f94faae327b3643`.
-    const PINNED_TEXT_BOXES_X1: u64 = 0x60397ca22c911a06;
+    /// longer wraps; was `0x1f94faae327b3643`. Issue #767 — a floating
+    /// text box's anchor is measured at the 0 px it is drawn with; was
+    /// `0x60397ca22c911a06`.
+    const PINNED_TEXT_BOXES_X1: u64 = 0x9b846e0f8238e94e;
 
     /// An overflowing story is clipped at the shape's bottom edge (lines
     /// past it are culled from the scene) and a centred story shifts down
@@ -28837,7 +28990,9 @@ mod tests {
         assert_eq!(fp, PINNED_NESTED_TEXT_BOXES);
     }
 
-    const PINNED_NESTED_TEXT_BOXES: u64 = 0xd1bba4abc5dee080;
+    /// Issue #767 — a floating text box's / picture's anchor is measured at
+    /// the 0 px it is drawn with; was `0xd1bba4abc5dee080`.
+    const PINNED_NESTED_TEXT_BOXES: u64 = 0x5d9c523d0cfdc9c7;
 
     /// Issue #197 — a 0.75" × 0.5" square-wrapped floating picture
     /// anchored at the head of a story paragraph.
@@ -33033,6 +33188,7 @@ mod tests {
                 height: 841.9,
             },
             margins: A4Page::a4().margin,
+            scale: 1.0,
             blocks: vec![LayoutBlock::Paragraph(p)],
             header: None,
             footer: None,
@@ -35578,7 +35734,11 @@ mod pdf_validate_fixtures_tests;
 
 /// Issue #328 — page borders, line numbers and drop caps, end to end.
 #[cfg(test)]
+mod border_scale_tests;
+#[cfg(test)]
 mod page_decor_tests;
+#[cfg(test)]
+mod paragraph_border_tests;
 
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
@@ -35753,6 +35913,10 @@ mod revision_address_tests;
 
 #[cfg(test)]
 mod list_comment_noop_tests;
+/// Issues #752 / #744 / #778 — Backspace at an item's start, Restart /
+/// Continue numbering, RTL list geometry.
+#[cfg(test)]
+mod list_edit_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;

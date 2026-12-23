@@ -412,7 +412,19 @@ fn build_paragraph_box(
     // reader's `<w:br w:type="page"/>` mapping) forces a page flush after
     // its containing line, same as engine-wasm's `compute_page_break_lines`.
     pbox.page_break_after_line = compute_page_break_lines(&p.text, &pbox);
-    pbox.borders = props.borders.clone();
+    pbox.set_borders(props.borders.as_ref().and_then(|b| {
+        layout::ParagraphBorders::around_indents(
+            b,
+            direction,
+            [
+                twips_to_pt(indent.start_twips),
+                twips_to_pt(indent.end_twips),
+                twips_to_pt(indent.first_line_twips),
+                twips_to_pt(indent.hanging_twips),
+            ],
+            1.0,
+        )
+    }));
     pbox.shading = props.shading;
     pbox
 }
@@ -570,6 +582,7 @@ fn build_table_box(
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 for b in &cell.blocks {
                     let mut lb = build_layout_block(b, doc, fonts, content_w, para_texts, next_id);
+                    cy = layout::join_stacked(content_blocks.last_mut(), &mut lb, cy);
                     let mut origin = lb.origin();
                     origin.x = pad_l + lb.placement_dx();
                     origin.y = cy + pad_t;
