@@ -10,10 +10,11 @@ import { boot, documentText, settle } from './helpers/editor';
  * Before the fix `DocumentTree::delete_range` clamped a cross-container
  * range to its START paragraph (only `intro`'s tail went, the table was
  * untouched) and the clipboard's plain text was that tail alone. The rules
- * (memo §6 / §7, UX_BEHAVIOR_SPEC §IV.10 / §V.1): no paragraph merges
- * across a cell boundary, a row the range covers whole is removed, a cell
- * it reaches keeps its place and loses the covered text; the plain text
- * joins a row's cells with tabs and rows with newlines.
+ * (memo §6 / §7, UX_BEHAVIOR_SPEC §IV.3 / §IV.10 / §V.1): the selection
+ * snaps to the whole rows of a table it enters (#615), no paragraph merges
+ * across a cell boundary, Delete clears the entered rows (Backspace
+ * removes them, `table-row-snap.spec.ts`); the plain text joins a row's
+ * cells with tabs and rows with newlines.
  *
  * Setup only goes through `__dispatch` (the document, the cell texts, and a
  * SET_SELECTION that reads a click target's caret rect off the engine). */
@@ -129,7 +130,8 @@ async function clickInto(page: Page, steps: Step[], offset: number): Promise<voi
 }
 
 /** From `in|tro`, Shift+Down twice (into row 1's first cell) and Shift+End:
- *  a selection from body text to the end of `c1`. */
+ *  a selection from body text into `c1` — snapped to the end of its row,
+ *  after `d1` (#615). */
 async function selectFromIntroIntoRow1(page: Page): Promise<void> {
     await clickInto(page, INTRO, 2);
     await page.keyboard.press('Shift+ArrowDown');
@@ -137,7 +139,7 @@ async function selectFromIntroIntoRow1(page: Page): Promise<void> {
     await page.keyboard.press('Shift+End');
     const sel = await lastSelection(page);
     expect(sel.start).toEqual({ path: { steps: INTRO }, offset: 2 });
-    expect(sel.end).toEqual({ path: { steps: cell(1, 0) }, offset: 2 });
+    expect(sel.end).toEqual({ path: { steps: cell(1, 1) }, offset: 2 });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -159,16 +161,15 @@ test('typing over a Tab-selected cell replaces it; Delete over body text into th
     await settle(page);
     expect(await documentText(page)).toBe('intro\na1\tZ\nc1\td1\noutro');
 
-    /* `in|tro` .. `c1|`, then Delete: `intro` keeps its head and is NOT
-       merged into the cell; row 0 (covered whole) goes; `c1` (covered) is
-       emptied, its cell stays; `d1` and `outro` are untouched. Before the
-       fix only `tro` went. */
+    /* `in|tro` .. rows 0-1 (snapped), then Delete: `intro` keeps its head
+       and is NOT merged into the cell; the rows it entered are CLEARED and
+       kept (#615); `outro` is untouched. Before #561 only `tro` went. */
     await selectFromIntroIntoRow1(page);
     await page.keyboard.press('Delete');
     const caret = await lastSelection(page);
     expect(caret.end).toEqual({ path: { steps: INTRO }, offset: 2 });
     expect(caret.start).toEqual(caret.end);
-    expect(await documentText(page)).toBe('in\n\td1\noutro');
+    expect(await documentText(page)).toBe('in\n\t\n\t\noutro');
 
     /* One undo step brings all of it back. */
     await page.keyboard.press('Control+z');
@@ -204,10 +205,11 @@ test('Ctrl+C copies a Tab-selected cell, and a body selection into the table cel
     await page.keyboard.press('Control+c');
     await expect.poll(plain, { timeout: 10_000 }).toBe('b1');
 
-    /* Before the fix: `tro` — the start paragraph's tail alone. */
+    /* Before #561: `tro` — the start paragraph's tail alone. Since #615
+       the whole rows the selection entered. */
     await selectFromIntroIntoRow1(page);
     await page.keyboard.press('Control+c');
-    await expect.poll(plain, { timeout: 10_000 }).toBe('tro\na1\tb1\nc1');
+    await expect.poll(plain, { timeout: 10_000 }).toBe('tro\na1\tb1\nc1\td1');
     /* Copy leaves the document alone. */
     expect(await documentText(page)).toBe('intro\na1\tb1\nc1\td1\noutro');
 });

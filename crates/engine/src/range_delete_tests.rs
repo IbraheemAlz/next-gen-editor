@@ -1,12 +1,15 @@
 //! Issue #561 — deleting and copying a range whose ends sit in different
 //! containers (`range_delete.rs`): body ↔ cell, across cells and rows,
 //! whole rows, whole tables, and the #551 cell spans through a nested
-//! table. Rules: `range_delete.rs` module docs.
+//! table. Rules: `range_delete.rs` module docs. The #615 row snap and
+//! Delete-vs-Backspace rules: `row_snap_tests.rs`.
 
 use crate::{
-    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, Table, TableCell, TableRow,
-    VMergeRole,
+    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, RowDelete, Table, TableCell,
+    TableRow, VMergeRole,
 };
+
+const REMOVE: RowDelete = RowDelete::Remove;
 
 fn para(text: &str) -> Block {
     Block::Paragraph(Paragraph {
@@ -126,13 +129,13 @@ fn t(rows: &[&[&str]]) -> Shape {
 }
 
 #[test]
-fn body_into_a_cell_keeps_the_head_and_removes_the_whole_rows_it_covers() {
+fn body_into_a_cell_keeps_the_head_and_never_merges_into_the_table() {
     let d = body_doc();
     /* `in|tro` .. `C|`: the start paragraph keeps its head and is NOT
-    merged into the cell (memo §7); row 0 is covered whole and goes (memo
-    §6); `C`'s covered head goes, `D` is not covered. */
-    let (out, caret) = d.delete_range_at(at(&[b(0)], 2), at(&[b(1), c(1, 0), b(0)], 1));
-    assert_eq!(shape(&out), vec![p("in"), t(&[&["", "D"]]), p("outro")]);
+    merged into the cell (memo §7); the range snaps to the whole rows it
+    enters (#615) — here every row, so Backspace removes the table. */
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 2), at(&[b(1), c(1, 0), b(0)], 1), REMOVE);
+    assert_eq!(shape(&out), vec![p("in"), p("outro")]);
     assert_eq!(caret, at(&[b(0)], 2));
     /* `delete_range` is the same edit. */
     assert_eq!(
@@ -142,24 +145,23 @@ fn body_into_a_cell_keeps_the_head_and_removes_the_whole_rows_it_covers() {
 }
 
 #[test]
-fn a_cell_into_the_body_keeps_the_tail_and_removes_the_rows_after_the_start() {
+fn a_cell_into_the_body_keeps_the_tail() {
     let d = body_doc();
-    /* `A|` .. `out|ro`: row 1 is covered whole and goes; `B` is covered
-    whole but its row is not (A's head stays): it is emptied, the cell
-    stays. */
-    let (out, caret) = d.delete_range_at(at(&[b(1), c(0, 0), b(0)], 1), at(&[b(2)], 3));
-    assert_eq!(shape(&out), vec![p("intro"), t(&[&["A", ""]]), p("ro")]);
-    assert_eq!(caret, at(&[b(1), c(0, 0), b(0)], 1));
+    /* `A|` .. `out|ro`: snapped to row 0's start, every row goes; the tail
+    takes the table's place and holds the caret. */
+    let (out, caret) = d.delete_range_at(at(&[b(1), c(0, 0), b(0)], 1), at(&[b(2)], 3), REMOVE);
+    assert_eq!(shape(&out), vec![p("intro"), p("ro")]);
+    assert_eq!(caret, at(&[b(1)], 0));
 }
 
 #[test]
 fn a_range_from_a_tables_first_position_removes_the_table() {
     let d = body_doc();
-    let (out, caret) = d.delete_range_at(at(&[b(1), c(0, 0), b(0)], 0), at(&[b(2)], 2));
+    let (out, caret) = d.delete_range_at(at(&[b(1), c(0, 0), b(0)], 0), at(&[b(2)], 2), REMOVE);
     assert_eq!(shape(&out), vec![p("intro"), p("tro")]);
     assert_eq!(caret, at(&[b(1)], 0), "the tail took the table's place");
     /* From the body to the table's last position: removed too. */
-    let (out, caret) = d.delete_range_at(at(&[b(0)], 5), at(&[b(1), c(1, 1), b(0)], 1));
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 5), at(&[b(1), c(1, 1), b(0)], 1), REMOVE);
     assert_eq!(shape(&out), vec![p("intro"), p("outro")]);
     assert_eq!(caret, at(&[b(0)], 5));
 }
@@ -167,8 +169,11 @@ fn a_range_from_a_tables_first_position_removes_the_table() {
 #[test]
 fn a_range_across_rows_inside_one_table_empties_cells_and_keeps_them() {
     let d = body_doc();
-    let (out, caret) =
-        d.delete_range_at(at(&[b(1), c(0, 0), b(0)], 1), at(&[b(1), c(1, 1), b(0)], 0));
+    let (out, caret) = d.delete_range_at(
+        at(&[b(1), c(0, 0), b(0)], 1),
+        at(&[b(1), c(1, 1), b(0)], 0),
+        REMOVE,
+    );
     assert_eq!(
         shape(&out),
         vec![p("intro"), t(&[&["A", ""], &["", "D"]]), p("outro")]
@@ -179,8 +184,11 @@ fn a_range_across_rows_inside_one_table_empties_cells_and_keeps_them() {
 #[test]
 fn a_range_over_one_whole_row_removes_that_row() {
     let d = body_doc();
-    let (out, caret) =
-        d.delete_range_at(at(&[b(1), c(0, 0), b(0)], 0), at(&[b(1), c(0, 1), b(0)], 1));
+    let (out, caret) = d.delete_range_at(
+        at(&[b(1), c(0, 0), b(0)], 0),
+        at(&[b(1), c(0, 1), b(0)], 1),
+        REMOVE,
+    );
     assert_eq!(shape(&out), vec![p("intro"), t(&[&["C", "D"]]), p("outro")]);
     assert_eq!(
         caret,
@@ -192,8 +200,11 @@ fn a_range_over_one_whole_row_removes_that_row() {
 #[test]
 fn a_range_that_is_one_whole_table_leaves_an_empty_paragraph() {
     let d = body_doc();
-    let (out, caret) =
-        d.delete_range_at(at(&[b(1), c(0, 0), b(0)], 0), at(&[b(1), c(1, 1), b(0)], 1));
+    let (out, caret) = d.delete_range_at(
+        at(&[b(1), c(0, 0), b(0)], 0),
+        at(&[b(1), c(1, 1), b(0)], 1),
+        REMOVE,
+    );
     assert_eq!(shape(&out), vec![p("intro"), p(""), p("outro")]);
     assert_eq!(caret, at(&[b(1)], 0));
 }
@@ -250,7 +261,7 @@ fn deleting_a_cells_whole_span_through_a_nested_table_empties_the_cell() {
         ),
     ];
     for ((row, col), from, to) in cases {
-        let (out, caret) = d.delete_range_at(from, to);
+        let (out, caret) = d.delete_range_at(from, to, REMOVE);
         assert_eq!(
             outer_cell(&out, row, col),
             vec![p("")],
@@ -276,19 +287,18 @@ fn deleting_a_cells_whole_span_through_a_nested_table_empties_the_cell() {
 }
 
 #[test]
-fn a_partly_covered_nested_table_keeps_its_cells() {
+fn a_range_from_a_nested_table_into_its_cells_text_snaps_to_the_nested_rows() {
     let d = nested_doc();
-    /* `N|1` .. `af|ter`: the nested table is not covered whole. */
+    /* `N|1` .. `af|ter`, inside cell (0,1): the ends part at two blocks of
+    the CELL, so the nested table contributes whole rows (#615) — its one
+    row, so it goes; no paragraph merges across the nested cell boundary. */
     let (out, caret) = d.delete_range_at(
         at(&[b(1), c(0, 1), b(0), c(0, 0), b(0)], 1),
         at(&[b(1), c(0, 1), b(1)], 2),
+        REMOVE,
     );
-    assert_eq!(
-        outer_cell(&out, 0, 1),
-        vec![t(&[&["N", ""]]), p("ter")],
-        "no paragraph merges across the nested cell boundary"
-    );
-    assert_eq!(caret, at(&[b(1), c(0, 1), b(0), c(0, 0), b(0)], 1));
+    assert_eq!(outer_cell(&out, 0, 1), vec![p("ter")]);
+    assert_eq!(caret, at(&[b(1), c(0, 1), b(0)], 0));
 }
 
 #[test]
@@ -302,7 +312,9 @@ fn a_comment_in_a_removed_row_follows_the_row_that_takes_its_place() {
             "2026-01-01T00:00:00Z".into(),
         )
         .0;
-    let out = d.delete_range(at(&[b(0)], 2), at(&[b(1), c(1, 0), b(0)], 1));
+    /* Body into row 0: row 0 goes whole (#615 snap), row 1 moves up. */
+    let out = d.delete_range(at(&[b(0)], 2), at(&[b(1), c(0, 0), b(0)], 1));
+    assert_eq!(shape(&out), vec![p("in"), t(&[&["C", "D"]]), p("outro")]);
     let r = &out.comment_ranges[0];
     assert_eq!(r.start, at(&[b(1), c(0, 1), b(0)], 0), "row 1 moved up");
     assert_eq!(out.text_range(r.start.clone(), r.end.clone()), "D");
@@ -319,15 +331,16 @@ fn removing_the_row_that_starts_a_vertical_merge_restarts_it_below() {
         table(vec![
             vec![restart, cell(vec![para("x")])],
             vec![cont, cell(vec![para("y")])],
+            vec![cell(vec![para("z")]), cell(vec![para("w")])],
         ]),
         para("outro"),
     ]);
-    /* Body into (1,1): row 0 goes whole. */
-    let out = d.delete_range(at(&[b(0)], 5), at(&[b(1), c(1, 1), b(0)], 0));
+    /* Body into (0,1): row 0 goes whole (the #615 snap). */
+    let out = d.delete_range(at(&[b(0)], 5), at(&[b(1), c(0, 1), b(0)], 0));
     let Some(Block::Table(tb)) = out.blocks.get(1) else {
         panic!("the table survives");
     };
-    assert_eq!(tb.rows.len(), 1);
+    assert_eq!(tb.rows.len(), 2);
     assert_eq!(tb.rows[0].cells[0].props.v_merge, VMergeRole::Restart);
 }
 
@@ -442,9 +455,9 @@ fn a_cell_rectangles_plain_text_is_its_rows() {
 #[test]
 fn ends_that_address_no_paragraph_delete_nothing() {
     let d = body_doc();
-    let (out, _) = d.delete_range_at(at(&[b(1)], 0), at(&[b(1), c(1, 1), b(0)], 1));
+    let (out, _) = d.delete_range_at(at(&[b(1)], 0), at(&[b(1), c(1, 1), b(0)], 1), REMOVE);
     assert_eq!(shape(&out), shape(&d));
-    let (out, _) = d.delete_range_at(at(&[b(0)], 1), at(&[b(9), c(0, 0), b(0)], 1));
+    let (out, _) = d.delete_range_at(at(&[b(0)], 1), at(&[b(9), c(0, 0), b(0)], 1), REMOVE);
     assert_eq!(shape(&out), shape(&d));
     assert_eq!(d.text_range(at(&[b(1)], 0), at(&[b(2)], 1)), "");
 }
