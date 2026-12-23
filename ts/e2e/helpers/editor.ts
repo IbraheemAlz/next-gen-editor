@@ -141,6 +141,8 @@ export async function settle(page: Page): Promise<void> {
  *  - `'B'`: Ctrl/Cmd+B keydown on the hidden textarea
  *  - `'BTN'`: click on the toolbar Bold button
  *  - `'ENTER'`: an `insertLineBreak` beforeinput (the Enter key)
+ *  - `'CUT'`: a `cut` ClipboardEvent on the hidden textarea (what Ctrl+X
+ *    fires), through the shell's real `HiddenInput` cut handler (issue #650)
  *  - `{ pointerdown }`: a primary-button `pointerdown` (optionally with
  *    Shift) on page `page`'s canvas at page-local DEVICE px `(x, y)`,
  *    through the shell's real `pointer.ts` listener; with `clicks`, the
@@ -264,6 +266,14 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
                 const btn = document.querySelector<HTMLButtonElement>('.nge-tfmt__btn--bold');
                 if (!btn) throw new Error('bold button missing');
                 btn.click();
+            } else if (s === 'CUT') {
+                ta.dispatchEvent(
+                    new ClipboardEvent('cut', {
+                        clipboardData: new DataTransfer(),
+                        bubbles: true,
+                        cancelable: true,
+                    }),
+                );
             } else if (s === 'ENTER') {
                 ta.dispatchEvent(
                     new InputEvent('beforeinput', {

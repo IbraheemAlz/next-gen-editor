@@ -315,3 +315,216 @@ describe('recover', () => {
         expect(client.generation).toBe(2);
     });
 });
+
+/* ---- Issues #646 / #649: the archived previous session -------------------- */
+
+const insertText = (text: string): Command => ({ type: 'INSERT_TEXT', text }) as Command;
+
+/** Texts of the active log's command rows. */
+async function activeTexts(): Promise<string[]> {
+    return (await eventLog.loadRecoveryLog()).commands.map(
+        (c) => (c.cmd as { text?: string }).text ?? c.cmd.type,
+    );
+}
+
+/** An empty archive ring (fake-indexeddb is shared by every test here). */
+async function clearArchive(): Promise<void> {
+    for (const e of await eventLog.listArchive()) await eventLog.discardArchive(e.id);
+}
+
+/** What a page that typed and never saved leaves in the active log. */
+async function unsavedSession(text: string): Promise<void> {
+    await eventLog.appendCommand(1, insertText(text));
+    await eventLog.writeCleanMarker(false);
+}
+
+/** Fail every `put` into the `archive` store, as a full quota does. */
+function failArchiveWrites(): void {
+    const realPut = IDBObjectStore.prototype.put;
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+    ) {
+        if (this.name === 'archive') {
+            throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        }
+        return realPut.apply(this, args);
+    });
+}
+
+describe('a previous session that cannot be set aside (#646)', () => {
+    beforeEach(clearArchive);
+
+    it('is reopened in place (RECOVER), never cleared by INIT', async () => {
+        await unsavedSession('precious unsaved words');
+        failArchiveWrites();
+        const boot = worker();
+        const p = client.init(canvas());
+        const recover = await posted('RECOVER');
+        /* No new session was started over the log. */
+        expect(FakeWorker.instances.some((w) => w.byType('INIT'))).toBe(false);
+        expect(boot.terminated).toBe(true);
+        expect((recover.commands as eventLog.LoggedCommand[]).map((c) => c.seq)).toEqual([1]);
+        worker().reply(
+            recover.id,
+            { restored: false, appliedCommands: 1, logComplete: true },
+            recoveredEvt({ snapshot_restored: false, applied_commands: 1 }),
+        );
+        await p;
+        expect(client.lastRecovery?.cause).toBe('session-kept');
+        expect(client.hasUnsavedChanges).toBe(true);
+        /* The log still holds the session; nothing was offered. */
+        expect(await activeTexts()).toEqual(['precious unsaved words']);
+        expect(await eventLog.listArchive()).toEqual([]);
+        expect(client.previousSessions).toEqual([]);
+    });
+
+    it('a successful archive still offers it and starts a new session', async () => {
+        await unsavedSession('kept aside');
+        const p = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d' });
+        await p;
+        expect(client.previousSessions).toHaveLength(1);
+        expect(client.previousSessions[0]!.commandCount).toBe(1);
+    });
+
+    it('a clean log is neither archived nor reopened', async () => {
+        await eventLog.appendCommand(1, insertText('saved'));
+        failArchiveWrites();
+        const p = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d' });
+        await p;
+        expect(client.previousSessions).toEqual([]);
+    });
+});
+
+describe('Recover previous document (#649)', () => {
+    let oldId: string;
+
+    /** Archive an "old" unsaved session, then boot a fresh, clean one. */
+    beforeEach(async () => {
+        await clearArchive();
+        await unsavedSession('old words');
+        oldId = await eventLog.archiveLog();
+        await eventLog.openEventLog('doc');
+        const p = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d' });
+        await p;
+        expect(client.previousSessions.map((s) => s.id)).toEqual([oldId]);
+    });
+
+    /** The user types in the new session (the worker logs it). */
+    async function typeInCurrent(text: string): Promise<void> {
+        const sent = client.dispatch(insertText(text));
+        const w = worker();
+        const msg = await vi.waitFor(() => {
+            const m = w.sent.find((x) => (x.cmd as { text?: string } | undefined)?.text === text);
+            if (!m) throw new Error('not sent');
+            return m;
+        });
+        w.reply(msg.id, {}, { type: 'SELECTION_CHANGED' } as unknown as Event);
+        await sent;
+        await unsavedSession(text);
+        expect(client.hasUnsavedChanges).toBe(true);
+    }
+
+    /** Answer the RETIRE, then run what the shell's onCrash does
+     *  (`recover()` on a fresh canvas) and answer its RECOVER. */
+    async function retireAndRecover(opts: { answerRetire?: boolean } = {}): Promise<void> {
+        const retiring = worker();
+        const retire = await posted('RETIRE');
+        if (opts.answerRetire !== false) retiring.reply(retire.id);
+        await vi.waitFor(() => expect(onCrash).toHaveBeenCalled());
+        const r = client.recover(canvas());
+        await vi.waitFor(() => {
+            if (worker() === retiring) throw new Error('not respawned yet');
+        });
+        const rec = await posted('RECOVER');
+        worker().reply(rec.id, { restored: true, appliedCommands: 1 }, recoveredEvt());
+        await r;
+    }
+
+    it('sets the current unsaved session aside first: it becomes an offer, nothing is lost', async () => {
+        await typeInCurrent('current words');
+        const p = client.recoverPreviousSession(oldId);
+        await retireAndRecover();
+        await p;
+        expect(client.lastRecovery?.cause).toBe('session-restore');
+        expect(await activeTexts()).toEqual(['old words']);
+        const offers = client.previousSessions;
+        expect(offers).toHaveLength(1);
+        expect(offers[0]!.id).not.toBe(oldId);
+
+        /* ... and recovering THAT offer brings the current session back. */
+        onCrash.mockClear();
+        const back = client.recoverPreviousSession(offers[0]!.id);
+        await retireAndRecover();
+        await back;
+        expect(await activeTexts()).toEqual(['current words']);
+        /* The restored "old" session was unsaved by construction: set aside. */
+        expect(client.previousSessions).toHaveLength(1);
+    });
+
+    it('a clean current session is replaced without an offer of its own', async () => {
+        const p = client.recoverPreviousSession(oldId);
+        await retireAndRecover();
+        await p;
+        expect(await activeTexts()).toEqual(['old words']);
+        expect(client.previousSessions).toEqual([]);
+    });
+
+    it('a full ring never evicts the entry being recovered to make room for the current session', async () => {
+        for (const t of ['s2', 's3']) {
+            await eventLog.openEventLog('doc');
+            await unsavedSession(t);
+            await eventLog.archiveLog();
+        }
+        await eventLog.openEventLog('doc');
+        /* Refresh the offers: three entries, `oldId` the oldest. */
+        await client.discardPreviousSession('none');
+        expect(client.previousSessions.map((s) => s.id)).toContain(oldId);
+        expect(client.previousSessions).toHaveLength(3);
+        await typeInCurrent('current words');
+        const p = client.recoverPreviousSession(oldId);
+        await retireAndRecover();
+        await p;
+        expect(await activeTexts()).toEqual(['old words']);
+        /* s2 and s3 stay; the current session took the recovered one's place. */
+        expect(client.previousSessions).toHaveLength(3);
+        expect(client.previousSessions.map((s) => s.id)).not.toContain(oldId);
+    });
+
+    it('a retirement that times out: the old worker is terminated BEFORE the active log is swapped', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const realRestore = eventLog.restoreArchive;
+        const live = worker();
+        let terminatedAtSwap: boolean | undefined;
+        vi.spyOn(eventLog, 'restoreArchive').mockImplementation(async (id?: string) => {
+            terminatedAtSwap = live.terminated;
+            return realRestore(id);
+        });
+        const p = client.recoverPreviousSession(oldId);
+        await posted('RETIRE');
+        await vi.advanceTimersByTimeAsync(3000);
+        vi.useRealTimers();
+        await retireAndRecover({ answerRetire: false });
+        await p;
+        expect(terminatedAtSwap).toBe(true);
+        expect(await activeTexts()).toEqual(['old words']);
+    });
+
+    it('a current session that cannot be set aside is not replaced: Recover rejects, the session comes back', async () => {
+        await typeInCurrent('current words');
+        failArchiveWrites();
+        const p = client.recoverPreviousSession(oldId);
+        p.catch(() => undefined);
+        await retireAndRecover();
+        await expect(p).rejects.toThrow(/could not be set aside/);
+        expect(client.lastRecovery?.cause).toBe('engine-reload');
+        expect(await activeTexts()).toEqual(['current words']);
+        expect(client.previousSessions.map((s) => s.id)).toEqual([oldId]);
+    });
+});
