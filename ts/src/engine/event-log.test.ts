@@ -315,6 +315,36 @@ describe('clean marker and archived session (#388)', () => {
         expect(entries.every((e) => e.decision === 'undecided')).toBe(true);
     });
 
+    it('#649: archiveLog answers the new entry id; the entry a restore is about to take out is neither evicted nor counted', async () => {
+        const ids: string[] = [];
+        for (let n = 1; n <= 3; n++) {
+            await log.openEventLog(`doc-${n}`);
+            await log.appendCommand(1, insert(`s${n}`));
+            await log.writeCleanMarker(false);
+            ids.push(await log.archiveLog());
+            await new Promise((r) => setTimeout(r, 2)); // distinct archivedAt
+        }
+        expect(new Set(ids).size).toBe(3);
+        expect((await log.listArchive()).map((e) => e.id)).toEqual([...ids].reverse());
+        /* The current session is set aside while the OLDEST entry is being
+           recovered: a full ring, but that entry is about to leave it. */
+        await log.openEventLog('doc-current');
+        await log.appendCommand(1, insert('current'));
+        await log.writeCleanMarker(false);
+        const current = await log.archiveLog(undefined, { leaving: ids[0]! });
+        expect((await log.listArchive()).map((e) => e.id).sort()).toEqual([...ids, current].sort());
+        expect(await log.restoreArchive(ids[0]!)).toBe(true);
+        expect((await log.listArchive()).map((e) => e.id).sort()).toEqual(
+            [ids[1]!, ids[2]!, current].sort(),
+        );
+        /* Without the option the same archive evicts the oldest entry. */
+        await log.openEventLog('doc-next');
+        await log.appendCommand(1, insert('next'));
+        await log.writeCleanMarker(false);
+        await log.archiveLog();
+        expect((await log.listArchive()).map((e) => e.id)).not.toContain(ids[1]!);
+    });
+
     it('restoreArchive(id) restores that entry and leaves the others (#426)', async () => {
         await dirtySession();
         await log.archiveLog();

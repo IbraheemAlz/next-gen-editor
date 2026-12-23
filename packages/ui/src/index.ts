@@ -10,6 +10,16 @@
  * sibling .css import — no consumer wiring needed beyond the theme.
  */
 export { focusEditorInput } from './focus';
+export { createMenu } from './createMenu';
+export type {
+    CloseOptions as MenuCloseOptions,
+    MenuController,
+    MenuListProps,
+    MenuOptions,
+    MenuTriggerProps,
+} from './createMenu';
+export { createFocusTrap } from './focusTrap';
+export type { FocusTrapOptions } from './focusTrap';
 
 export { DevHud } from './DevHud';
 export type { DevHudProps } from './DevHud';

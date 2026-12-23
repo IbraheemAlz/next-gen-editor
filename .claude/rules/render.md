@@ -21,6 +21,33 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (`segment_by_script_class`) and shape each piece with
   `StyleSpan::face_for(complex)` — keep the two in step, and never read
   `span.px_size` / `span.bold` / `span.font_family` directly for a piece.
+- **A line's text has ONE shaping plan (issue #701).** `build_line`
+  (per BiDi run) and the width probe `measure_text` both shape through
+  `shape_stretch`: `plan_pieces` cuts the stretch at every script-class
+  change, style-span boundary and own-piece object (formatting units),
+  then consecutive text pieces with the same shaping inputs — script
+  class, resolved face, size — shape as ONE buffer (`shape_group`) and are
+  split back into one `VisualRun` per piece by cluster. Colour,
+  decorations, highlight, faux synthesis and baseline shift are paint:
+  a seam between them never changes a glyph (`كتاب` with a red teh keeps
+  its joined forms, `لا` still ligates — the ligature takes the colour of
+  its cluster's first character). A cluster straddling a seam belongs to
+  the piece its first byte is in; a seam INSIDE a grapheme (a haraka
+  painted apart from its letter) shapes at character cluster level so the
+  mark keeps its own run, colour and attachment. Where the face or size
+  really changes, each buffer gets the rest of the stretch as
+  pre- / post-context (`text_pipeline::ShapeContext`) so Arabic letters
+  keep their joining forms (a face's `calt` cannot see across). Never
+  shape a piece with a bare `shape_text` call in layout again.
+- **Kashida sites are cluster JUNCTIONS (issue #700).**
+  `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
+  cluster value), reads each cluster's joining off ALL its characters
+  (first non-mark letter receives, last one gives), treats mark-only
+  clusters as riding with the letter before them, and never stretches a
+  LAM-group letter into an ALEF-group one (`kashida_point`, the lam-alef
+  ligature even when a face draws it as two glyphs). The Tatweel gap sits
+  on the later letter's side facing the earlier one, so a mark is never
+  separated from its base.
 - **A run's formatting has ONE fold (issue #558).** `docDefaults <w:rPr>
   → pStyle chain <w:rPr>` (`StyleContext::run_base`) `→ the default
   character style (only when the run names no character style) → the

@@ -11,5 +11,5 @@
 .nge-vscript__btn sup,
 .nge-vscript__btn sub {
     font-size: 0.7em;
-    margin-left: 1px;
+    margin-inline-start: 1px;
 }

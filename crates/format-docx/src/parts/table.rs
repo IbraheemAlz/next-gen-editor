@@ -1264,6 +1264,47 @@ fn handle_property_empty(
     }
 }
 
+/// Issue #668 — what ONE `<w:tblPr>` / `<w:trPr>` / `<w:tcPr>` child
+/// (`parent`) says to the model: `xml` (a single empty element) read by
+/// the walk's own handler into default table / row / cell properties.
+/// `None` for anything else. The writer's source-twin adoption compares a
+/// twin's reading with the regenerated child's.
+pub(crate) fn fold_property_child(
+    parent: &[u8],
+    xml: &[u8],
+) -> Option<(
+    TableProperties,
+    engine::RowProperties,
+    engine::CellProperties,
+)> {
+    let mut reader = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    let mut props = TableProperties::default();
+    let mut row = Some(TableRow::default());
+    let mut cell = Some(TableCell::default());
+    match reader.read_event_into(&mut buf).ok()? {
+        Event::Empty(e) => handle_property_inner(
+            e.name().as_ref(),
+            &e,
+            &mut Vec::new(),
+            &mut props,
+            &mut row,
+            &mut cell,
+            parent,
+        ),
+        _ => return None,
+    }
+    buf.clear();
+    if !matches!(reader.read_event_into(&mut buf).ok()?, Event::Eof) {
+        return None;
+    }
+    Some((
+        props,
+        row.map(|r| r.props).unwrap_or_default(),
+        cell.map(|c| c.props).unwrap_or_default(),
+    ))
+}
+
 /// Shared between Start + Empty event handlers — every per-cell /
 /// per-row / per-table property element that's a leaf in OOXML.
 fn handle_property_inner(

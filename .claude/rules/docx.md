@@ -577,7 +577,15 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   EMPTY child adopts its source twin when the twin only adds attributes
   other than `w:val` (`schema::source_markup::adopt_source_children`) —
   `<w:u w:color>` survives a bold toggle, a changed font never inherits a
-  stale `w:asciiTheme`.
+  stale `w:asciiTheme`. Issue #668 — AND the twin READS as the
+  regenerated child (the container's own reader on one child:
+  `ct_ppr::fold_ppr_child`, `parts::table::fold_property_child`): the
+  emitters leave a default out (`w:before` / `w:after` only when non-zero,
+  an indent only when set), so a value the user CLEARED is an extra
+  attribute of the twin — refused; `w:after="0"`, `w:afterLines`, a
+  `w:themeFill` still keep their spelling. This path runs when the #419
+  splice cannot split the source (a comment / PI inside `<w:pPr>`) and in
+  every `build_minimal_docx` write.
 - **Per-child `<w:pPr>` reuse (issue #419).** A recorded pPr that is not
   current as a whole is SPLICED, not regenerated (`writer::ppr_splice`):
   the children `ppr_children` writes for the recorded state
@@ -757,7 +765,15 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   id two source parts already shared is left alone). A run split in two (sub-
   range formatting, a paragraph split, a writer cut) writes its
   `<w:rPrChange>` once with the source id; range markers are never
-  rewritten; a save that regenerates nothing is untouched. The reader
+  rewritten; a save that regenerates nothing is untouched. Issue #656 —
+  the token can never be forged by document content: it is spelled with
+  two C0 controls (U+0001 / U+0002) no XML part can carry, which
+  `push_escaped` / `push_escaped_attr` and the reader's repair replace,
+  and it is read (`finalize`, `detokenize`, `tokenize_annotations` share
+  ONE markup scan, `start_tags`: character data, comments, PIs and CDATA
+  skipped, attributes read as attributes) only as the WHOLE `w:id` value
+  of an annotation start tag. The old U+E000 / U+E001 delimiters were
+  ordinary text (icon fonts), and a save rewrote or deleted it. The reader
   also models a run's `<w:rPrChange>` as a `FormatChange` revision over
   the run (`parts::format_change`: `prev_attrs` = the recorded rPr) —
   the element still rides the grab bag; accepting drops it

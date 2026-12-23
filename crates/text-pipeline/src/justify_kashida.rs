@@ -11,7 +11,7 @@
 //! without a `layout` → `text-pipeline` → `layout` dependency cycle.
 
 use icu_properties::CodePointMapData;
-use icu_properties::props::JoiningType;
+use icu_properties::props::{JoiningGroup, JoiningType};
 
 /// Microsoft Arabic-typography Kashida priority band (PHASE_3_RENDER_RTL.md §6).
 ///
@@ -64,10 +64,23 @@ pub fn join_role(c: char) -> JoinRole {
 /// form and `next` a right-joining form. Returns the priority band, or `None`
 /// when the pair does not connect — which is how isolated or one-sided letters
 /// (e.g. ا د ر) are kept out of the candidate set.
+///
+/// Issue #700 — a lam followed by an alef never stretches: the pair is the
+/// obligatory lam-alef ligature (`لا`, `لأ`, `لإ`, `لآ`), whether a face
+/// draws it as one glyph or, like Amiri, as two glyphs designed to meet.
+/// Both letters are matched by `Joining_Group` (LAM / ALEF), so the
+/// extended lams and the wasla / wavy-hamza alefs are covered too.
 pub fn kashida_point(after: char, next: char) -> Option<KashidaPriority> {
     let data = CodePointMapData::<JoiningType>::new();
     let connects = connects_left(data.get(after)) && connects_right(data.get(next));
-    connects.then_some(priority_of(after))
+    (connects && !is_lam_alef(after, next)).then_some(priority_of(after))
+}
+
+/// `true` for a LAM-group letter followed by an ALEF-group letter — the
+/// pair Arabic shaping fuses into the lam-alef ligature.
+fn is_lam_alef(after: char, next: char) -> bool {
+    let group = CodePointMapData::<JoiningGroup>::new();
+    group.get(after) == JoiningGroup::Lam && group.get(next) == JoiningGroup::Alef
 }
 
 /// A letter extends a stroke on its left when it has an initial/medial form —
@@ -146,6 +159,31 @@ mod tests {
             Some(KashidaPriority::P4)
         );
         assert!(KashidaPriority::P1 < KashidaPriority::P5);
+    }
+
+    /// Issue #700 — never between the lam and the alef of a lam-alef,
+    /// whatever alef follows; a lam before any other letter still stretches.
+    #[test]
+    fn no_kashida_inside_lam_alef() {
+        for alef in ['\u{0627}', '\u{0623}', '\u{0625}', '\u{0622}', '\u{0671}'] {
+            assert_eq!(
+                kashida_point('\u{0644}', alef),
+                None,
+                "lam + U+{:04X}",
+                alef as u32
+            );
+        }
+        /* An extended lam (U+06B5, lam with small v) is a lam too. */
+        assert_eq!(kashida_point('\u{06B5}', '\u{0627}'), None);
+        assert_eq!(
+            kashida_point('\u{0644}', '\u{0645}'),
+            Some(KashidaPriority::P4)
+        );
+        /* A beh before an alef is an ordinary junction. */
+        assert_eq!(
+            kashida_point('\u{0628}', '\u{0627}'),
+            Some(KashidaPriority::P5)
+        );
     }
 
     #[test]

@@ -1,0 +1,336 @@
+/**
+ * createMenu — the ONE menu primitive of the shelf (issue #682), the way
+ * `Dialog.tsx` is the one modal. A `role="menu"` popup promises the
+ * keyboard model of a menu; this owns it so no component re-implements a
+ * piece of it (the audit found five menus with none of it).
+ *
+ * What a menu built on it does:
+ *   - the trigger carries `aria-haspopup="menu"` / `aria-expanded` /
+ *     `aria-controls`; the list is named by its trigger (`aria-labelledby`);
+ *   - opening (click, Enter, Space, ArrowDown on the trigger) moves focus
+ *     into the list: the checked item when there is one, else the first
+ *     enabled one (ArrowUp on the trigger: the last); a list with nothing
+ *     enabled takes focus itself so Escape still works;
+ *   - ArrowUp / ArrowDown / Home / End move focus through the ENABLED items
+ *     (wrapping) and the roving `tabindex` follows (exactly one item is 0);
+ *   - Escape closes and returns focus to the trigger; Tab closes the whole
+ *     tree, focuses the root trigger and lets the browser's Tab move on;
+ *   - a submenu (`parent` option) opens on the forward arrow (Right in LTR,
+ *     Left in RTL), leaves on the back arrow, and closes when its parent's
+ *     focus moves to another item or the parent closes;
+ *   - a press outside the list and the trigger closes WITHOUT taking focus
+ *     (the press decides where focus goes). There is deliberately no
+ *     `mouseleave` dismissal and no `focusout` dismissal: the shell's hidden
+ *     input re-grabs focus on `pointerup`, i.e. BEFORE the click of a menu
+ *     item, so a `focusout` close would unmount the item mid-click.
+ *   - closing hands focus back to the trigger unless focus already moved to
+ *     somewhere outside the menu (after a mouse click that is the editor's
+ *     input, so typing continues; after Enter on an item it is the trigger).
+ *
+ * The decisions (which key lands where) are the pure `menuNav.ts`; this file
+ * only turns them into focus moves and a signal write.
+ *
+ * Usage — spread `trigger` / `list` onto the elements you own:
+ *
+ *   const menu = createMenu();
+ *   <button class="…" {...menu.trigger}>Menu</button>
+ *   <Show when={menu.open()}>
+ *     <ul class="…" {...menu.list}>
+ *       <li role="none"><button role="menuitem" onClick={…}>Item</button></li>
+ *     </ul>
+ *   </Show>
+ *
+ * Items are any descendants with `role` `menuitem` / `menuitemradio` /
+ * `menuitemcheckbox` that belong to THIS list (items of a nested submenu
+ * list belong to that one). Disabled items are skipped by every move.
+ */
+import {
+    createEffect,
+    createSignal,
+    createUniqueId,
+    on,
+    onCleanup,
+    type Accessor,
+} from 'solid-js';
+import {
+    initialIndex,
+    menuKeyOutcome,
+    triggerKeyOutcome,
+    type MenuNavItem,
+    type TextDirection,
+} from './menuNav';
+
+export interface MenuOptions {
+    /** The menu this one is a submenu of: its trigger is an item of that
+     *  menu's list. Closing the parent closes this one. */
+    parent?: MenuController;
+}
+
+export interface CloseOptions {
+    /** Focus the trigger. Default: only when focus is inside the menu, on
+     *  the trigger, or lost to `<body>` (i.e. not already somewhere else). */
+    restoreFocus?: boolean;
+}
+
+/** Props to spread onto the trigger element (a `<button>`). */
+export interface MenuTriggerProps {
+    ref: (el: HTMLElement) => void;
+    'aria-haspopup': 'menu';
+    readonly 'aria-expanded': boolean;
+    readonly 'aria-controls': string | undefined;
+    onClick: () => void;
+    onKeyDown: (e: KeyboardEvent) => void;
+}
+
+/** Props to spread onto the popup list element. */
+export interface MenuListProps {
+    ref: (el: HTMLElement) => void;
+    id: string;
+    role: 'menu';
+    tabIndex: -1;
+    readonly 'aria-labelledby': string | undefined;
+    onKeyDown: (e: KeyboardEvent) => void;
+    onFocusIn: (e: FocusEvent) => void;
+}
+
+export interface MenuController {
+    /** Is the list open (mounted)? Drive a `<Show>` with it. */
+    readonly open: Accessor<boolean>;
+    /** Open and focus an item (`first`: the checked / first one). */
+    openMenu(edge?: 'first' | 'last'): void;
+    /** Close this menu (and every submenu of it). */
+    close(options?: CloseOptions): void;
+    toggle(): void;
+    readonly trigger: MenuTriggerProps;
+    readonly list: MenuListProps;
+    /** Internal — the submenu registry a child adds itself to. */
+    adopt(child: MenuController): () => void;
+    /** Internal — the outermost menu of this tree (itself when it is one). */
+    root(): MenuController;
+}
+
+const ITEM_SELECTOR =
+    '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]';
+
+/** The items that belong to `list` itself, in DOM order. */
+function ownedItems(list: HTMLElement): HTMLElement[] {
+    return Array.from(list.querySelectorAll<HTMLElement>(ITEM_SELECTOR)).filter(
+        (el) => el.closest('[role="menu"]') === list,
+    );
+}
+
+function toNavItem(el: HTMLElement): MenuNavItem {
+    return {
+        disabled:
+            el.hasAttribute('disabled') ||
+            el.getAttribute('aria-disabled') === 'true',
+        checked: el.getAttribute('aria-checked') === 'true',
+    };
+}
+
+/** Exactly one item is in the tab sequence (`active`, or the first enabled
+ *  one while nothing is focused). */
+function syncRoving(items: readonly HTMLElement[], active: HTMLElement | undefined) {
+    const fallback = active ?? items.find((el) => !toNavItem(el).disabled);
+    for (const el of items) el.tabIndex = el === fallback ? 0 : -1;
+}
+
+function directionOf(el: Element | undefined): TextDirection {
+    return el !== undefined && getComputedStyle(el).direction === 'rtl' ? 'rtl' : 'ltr';
+}
+
+export function createMenu(options: MenuOptions = {}): MenuController {
+    const [open, setOpenSignal] = createSignal(false);
+    const listId = createUniqueId();
+    const parent = options.parent;
+    let triggerEl: HTMLElement | undefined;
+    let listEl: HTMLElement | undefined;
+    let pendingEdge: 'first' | 'last' = 'first';
+    const children = new Set<MenuController>();
+
+    const focusInitial = (edge: 'first' | 'last') => {
+        if (!listEl) return;
+        const items = ownedItems(listEl);
+        const index = initialIndex(items.map(toNavItem), edge);
+        const target = index >= 0 ? items[index] : undefined;
+        syncRoving(items, target);
+        (target ?? listEl).focus();
+    };
+
+    const closeChildren = () => {
+        for (const child of children) child.close({ restoreFocus: false });
+    };
+
+    const focusIsInsideOrLost = (): boolean => {
+        const a = document.activeElement;
+        return (
+            a === null ||
+            a === document.body ||
+            a === triggerEl ||
+            (listEl !== undefined && listEl.contains(a))
+        );
+    };
+
+    const close = (o?: CloseOptions) => {
+        if (!open()) return;
+        const restore = o?.restoreFocus ?? focusIsInsideOrLost();
+        /* Focus first, then unmount: the list's focused item must not be
+           what disappears from under the browser's focus. */
+        if (restore) triggerEl?.focus();
+        setOpenSignal(false);
+    };
+
+    const openMenu = (edge: 'first' | 'last' = 'first') => {
+        if (open()) {
+            focusInitial(edge);
+            return;
+        }
+        pendingEdge = edge;
+        setOpenSignal(true);
+    };
+
+    const toggle = () => (open() ? close() : openMenu('first'));
+
+    /* While open: focus the starting item once the list is in the DOM, and
+       dismiss on a press outside. The effect runs after the render that
+       mounted the list (like Dialog's trap), so `listEl` is set. */
+    createEffect(() => {
+        if (!open()) return;
+        const edge = pendingEdge;
+        pendingEdge = 'first';
+        focusInitial(edge);
+        const onPointerDown = (e: PointerEvent) => {
+            const t = e.target;
+            if (!(t instanceof Node)) return;
+            if (listEl?.contains(t) || triggerEl?.contains(t)) return;
+            close({ restoreFocus: false });
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        onCleanup(() => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            listEl = undefined;
+        });
+    });
+
+    /* A submenu never outlives its parent's list. */
+    if (parent) {
+        createEffect(
+            on(
+                parent.open,
+                (isOpen) => {
+                    if (!isOpen) setOpenSignal(false);
+                },
+                { defer: true },
+            ),
+        );
+    }
+
+    const onListKeyDown = (e: KeyboardEvent) => {
+        if (!listEl) return;
+        /* Keys typed inside a nested list belong to that list's handler. */
+        const target = e.target;
+        if (!(target instanceof Element) || target.closest('[role="menu"]') !== listEl) {
+            return;
+        }
+        const items = ownedItems(listEl);
+        const outcome = menuKeyOutcome(e, {
+            items: items.map(toNavItem),
+            active: items.findIndex((el) => el === document.activeElement),
+            direction: directionOf(listEl),
+            isSubmenu: parent !== undefined,
+        });
+        switch (outcome.type) {
+            case 'focus': {
+                e.preventDefault();
+                e.stopPropagation();
+                const next = items[outcome.index];
+                /* The focus leaves the item a submenu hangs off. */
+                closeChildren();
+                syncRoving(items, next);
+                next?.focus();
+                break;
+            }
+            case 'close':
+                e.preventDefault();
+                e.stopPropagation();
+                close({ restoreFocus: true });
+                break;
+            case 'close-all':
+                /* No preventDefault: Tab continues from the root trigger. */
+                controller.root().close({ restoreFocus: true });
+                break;
+            case 'pass':
+                break;
+        }
+    };
+
+    const onListFocusIn = (e: FocusEvent) => {
+        if (!listEl || !(e.target instanceof HTMLElement)) return;
+        const items = ownedItems(listEl);
+        if (items.includes(e.target)) syncRoving(items, e.target);
+    };
+
+    const onTriggerKeyDown = (e: KeyboardEvent) => {
+        const outcome = triggerKeyOutcome(e, {
+            open: open(),
+            direction: directionOf(triggerEl),
+            isSubmenuTrigger: parent !== undefined,
+        });
+        if (outcome.type === 'open') {
+            e.preventDefault();
+            e.stopPropagation();
+            openMenu(outcome.edge);
+        } else if (outcome.type === 'close') {
+            e.preventDefault();
+            e.stopPropagation();
+            close({ restoreFocus: true });
+        }
+    };
+
+    const trigger: MenuTriggerProps = {
+        ref: (el) => {
+            triggerEl = el;
+            if (!el.id) el.id = `${listId}-trigger`;
+        },
+        'aria-haspopup': 'menu',
+        get 'aria-expanded'() {
+            return open();
+        },
+        get 'aria-controls'() {
+            return open() ? listId : undefined;
+        },
+        onClick: toggle,
+        onKeyDown: onTriggerKeyDown,
+    };
+
+    const list: MenuListProps = {
+        ref: (el) => {
+            listEl = el;
+        },
+        id: listId,
+        role: 'menu',
+        tabIndex: -1,
+        get 'aria-labelledby'() {
+            return triggerEl?.id || undefined;
+        },
+        onKeyDown: onListKeyDown,
+        onFocusIn: onListFocusIn,
+    };
+
+    const controller: MenuController = {
+        open,
+        openMenu,
+        close,
+        toggle,
+        trigger,
+        list,
+        adopt(child) {
+            children.add(child);
+            return () => children.delete(child);
+        },
+        root: () => (parent ? parent.root() : controller),
+    };
+
+    if (parent) onCleanup(parent.adopt(controller));
+    return controller;
+}
