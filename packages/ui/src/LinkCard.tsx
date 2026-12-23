@@ -7,7 +7,7 @@
  * Nothing is fetched for it, not even a page title. An external link is a real
  * `<a>` that opens beside the editor, never in its tab.
  */
-import { Show, createMemo, createSignal, onCleanup, onMount, type Component } from 'solid-js';
+import { Show, createEffect, createMemo, createSignal, onCleanup, onMount, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
@@ -29,6 +29,16 @@ export interface LinkCardProps {
 /** Pointer travel (CSS px) past which a press-release is a drag. */
 const CLICK_SLOP_PX = 4;
 
+/** Where the visible part of `el` ends (client px). */
+function visibleBottom(el: HTMLElement): number {
+    let bottom = window.innerHeight;
+    for (let up = el.parentElement; up; up = up.parentElement) {
+        if (getComputedStyle(up).overflowY === 'visible') continue;
+        bottom = Math.min(bottom, up.getBoundingClientRect().bottom);
+    }
+    return bottom;
+}
+
 const shortAddress = (url: string): string => url.replace(/^(?:https?:\/\/|mailto:|tel:)/i, '');
 
 export const LinkCard: Component<LinkCardProps> = (props) => {
@@ -43,17 +53,37 @@ export const LinkCard: Component<LinkCardProps> = (props) => {
     let anchorEl: HTMLSpanElement | undefined;
     let cardEl: HTMLDivElement | undefined;
 
-    /* The link and its place on this page, in page-local CSS px. */
-    const shown = createMemo(() => {
-        const link: LinkInfo | undefined = clicked() ? state.linkAtCaret() : undefined;
+    /* The part of a link on the caret's line, in page-local CSS px;
+       `undefined` when it is on another page. */
+    const boxOf = (link: LinkInfo | undefined) => {
         if (link?.rect === undefined) return undefined;
         const geo = state.pageGeometry();
         const top = geo.tops[props.pageIdx] ?? (props.pageIdx === 0 ? 0 : undefined);
         const height = geo.heights[props.pageIdx] ?? Number.POSITIVE_INFINITY;
-        const { x, y, h } = link.rect;
+        const { x, y, w, h } = link.rect;
         if (top === undefined || y < top || y >= top + height) return undefined;
         const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
-        return { link, x: x / ratio, y: (y + h - top) / ratio };
+        return { x: x / ratio, y: (y - top) / ratio, w: w / ratio, h: h / ratio };
+    };
+    const shown = createMemo(() => {
+        const link = clicked() ? state.linkAtCaret() : undefined;
+        const box = boxOf(link);
+        return link && box ? { link, box } : undefined;
+    });
+
+    /* Under the link; above it when the view ends there, and never past the
+       page's right edge (in a right-to-left text most links start there). */
+    const [at, setAt] = createSignal({ x: 0, y: 0 });
+    createEffect(() => {
+        const box = shown()?.box;
+        const page = anchorEl?.parentElement;
+        if (!box || !page || !cardEl) return;
+        const below = box.y + box.h;
+        const end = page.getBoundingClientRect().top + below + cardEl.offsetHeight;
+        setAt({
+            x: Math.max(0, Math.min(box.x, page.clientWidth - cardEl.offsetWidth)),
+            y: end > visibleBottom(page) ? box.y - cardEl.offsetHeight : below,
+        });
     });
 
     const hide = (): void => {
@@ -81,10 +111,17 @@ export const LinkCard: Component<LinkCardProps> = (props) => {
             if (e.shiftKey || e.ctrlKey || e.metaKey) return;
             if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > CLICK_SLOP_PX) return;
             const act = acts;
+            const origin = page.getBoundingClientRect();
+            const x = e.clientX - origin.left;
+            const y = e.clientY - origin.top;
             /* The query is queued behind the click's caret placement: once it
-               answers, the caret the state shows is the clicked one. */
-            void cmd.getLinkContext().then((evt) => {
-                if (act === acts && evt.type === 'LINK_CONTEXT' && evt.link) setClicked(true);
+               answers, the caret the state shows is the clicked one. A press
+               that placed none (a picture, another story) misses the link's
+               box. */
+            void cmd.getLinkContext().then(() => {
+                const box = act === acts ? boxOf(state.linkAtCaret()) : undefined;
+                if (!box || x < box.x || x > box.x + box.w) return;
+                if (y >= box.y && y <= box.y + box.h) setClicked(true);
             });
         };
         const onKey = (e: KeyboardEvent): void => {
@@ -173,7 +210,7 @@ export const LinkCard: Component<LinkCardProps> = (props) => {
         <>
             <span ref={anchorEl} hidden />
             <Show when={shown()}>
-                {(at) => (
+                {(now) => (
                     <div
                         ref={cardEl}
                         class="nge-linkcard"
@@ -182,12 +219,12 @@ export const LinkCard: Component<LinkCardProps> = (props) => {
                         style={{ left: `${at().x}px`, top: `${at().y}px` }}
                     >
                         <span class="nge-linkcard__icon" aria-hidden="true">
-                            {at().link.destination.type === 'URL' ? '🌐' : '🔖'}
+                            {now().link.destination.type === 'URL' ? '🌐' : '🔖'}
                         </span>
                         <div class="nge-linkcard__text">
-                            <Title link={at().link} />
+                            <Title link={now().link} />
                             <span class="nge-linkcard__address" dir="ltr">
-                                {at().link.address}
+                                {now().link.address}
                             </span>
                         </div>
                         <button
@@ -195,7 +232,7 @@ export const LinkCard: Component<LinkCardProps> = (props) => {
                             class="nge-btn nge-btn--icon"
                             aria-label="Copy link"
                             title={copied() ? 'Copied' : 'Copy link'}
-                            onClick={() => void copy(at().link)}
+                            onClick={() => void copy(now().link)}
                         >
                             <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
                         </button>

@@ -10,6 +10,9 @@ export interface LinkDialogState {
     open: Accessor<boolean>;
     show(): void;
     hide(): void;
+    /** Runs before the dialog asks the engine what it is about: a host that
+     *  keeps a selection of its own (a selected picture) hands it over. */
+    beforeShow: (() => void) | undefined;
 }
 
 const states = new WeakMap<object, LinkDialogState>();
@@ -19,7 +22,16 @@ export function linkDialogFor(engine: EngineHandle): LinkDialogState {
     if (existing) return existing;
     const state = createRoot(() => {
         const [open, setOpen] = createSignal(false);
-        return { open, show: () => setOpen(true), hide: () => setOpen(false) };
+        const dialog: LinkDialogState = {
+            open,
+            show: () => {
+                dialog.beforeShow?.();
+                setOpen(true);
+            },
+            hide: () => setOpen(false),
+            beforeShow: undefined,
+        };
+        return dialog;
     });
     states.set(engine, state);
     return state;

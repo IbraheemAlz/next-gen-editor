@@ -9,7 +9,6 @@
     gap: var(--nge-space-1);
     width: max-content;
     max-width: 420px;
-    margin-top: var(--nge-space-1);
     padding: var(--nge-space-2);
     border: 1px solid var(--nge-color-border);
     border-radius: var(--nge-radius-lg);

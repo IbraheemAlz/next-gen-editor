@@ -78,6 +78,17 @@ function mapInputEventToCommand(e: InputEvent): Command | null {
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
 
+    /* Issue #846 — a selected picture is the shell's; the link dialog asks
+       the engine about its selection. */
+    const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
+    linkDialog.beforeShow = () => {
+        const img = selectedImageForKeys();
+        if (!img || !storyMatches(img, activeStoryForKeys())) return;
+        void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
+            console.error('select the picture failed', err);
+        });
+    };
+
     /* Track the textarea to the caret so OS IME popups anchor at the caret. */
     createEffect(() => {
         const c = props.store.caret();
@@ -211,15 +222,13 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            so the stale caret never flashes. The story is the one the next
            command runs in: a click that is still entering the picture's
            story counts as entered. */
-        /* Issue #846 — Ctrl+K on a selected picture: the link goes on the
-           picture. */
-        if (editShortcut(e) === 'link') {
-            const img = selectedImageForKeys();
-            if (img && storyMatches(img, activeStoryForKeys())) {
-                void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
-                    console.error('select the picture failed', err);
-                });
-            }
+        /* Issue #846 — before the picture's own keys: a selected picture
+           stays selected and is what the link goes on. */
+        const shortcut = editShortcut(e);
+        if (shortcut === 'link') {
+            e.preventDefault();
+            linkDialog.show();
+            return;
         }
         if (!isModifierOnly(e.key)) {
             const img = selectedImageForKeys();
@@ -406,7 +415,6 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            (issue #678) - is left alone: the textarea types it and
            `beforeinput` delivers it. The default Ctrl+V is handled by the
            `onPaste` handler below via the native `paste` event. */
-        const shortcut = editShortcut(e);
         if (!shortcut) return;
         e.preventDefault();
         switch (shortcut) {
@@ -418,9 +426,6 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 break;
             case 'redo':
                 void props.client.dispatch({ type: 'REDO' });
-                break;
-            case 'link':
-                linkDialogFor(props.client as unknown as EngineHandle).show();
                 break;
             case 'paste-plain':
                 /* Paste Special: Unformatted Text. Bypass the HTML path so

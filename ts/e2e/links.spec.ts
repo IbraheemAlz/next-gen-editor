@@ -5,6 +5,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { documentXml, protectionSettingsXml, storedDocx, stylesXml } from './helpers/docx';
 import { partXml, saveThroughFileMenu } from './helpers/review';
+import { RED, clickRect, insertPng, waitForImages } from './helpers/images';
 import { block, caretRectAt, client, openDocx, p } from './helpers/tables';
 
 const STYLES = stylesXml(
@@ -297,4 +298,35 @@ test('a protected document opens no link dialog and says why (#846)', async ({ p
     await page.keyboard.press('Control+k');
     await expect(page.locator('.nge-toast__message')).toBeVisible();
     await expect(dialog(page)).toHaveCount(0);
+});
+
+test('Ctrl+K on a selected picture links the picture (#846)', async ({ page }) => {
+    await open(page, `${p('Above')}${p('Below')}`, 'Above\nBelow');
+    await caretRectAt(page, block(1), 0);
+    await insertPng(page, RED);
+    const [picture] = await waitForImages(page, 1);
+    /* The caret stays in the first paragraph; the click selects the picture. */
+    await caretRectAt(page, block(0), 2);
+    await clickRect(page, picture!.rect);
+    await page.keyboard.press('Control+k');
+    await expect(address(page)).toBeFocused();
+    await expect(shown(page)).toHaveCount(0);
+    await page.keyboard.type('example.com');
+    await page.keyboard.press('Enter');
+    await expect(modal(page)).toHaveCount(0);
+    expect(await documentText(page)).toBe('Above\nBelow');
+    const xml = partXml(await saveThroughFileMenu(page), 'word/document.xml');
+    expect(/<w:hyperlink [^>]*>(.*?)<\/w:hyperlink>/.exec(xml)?.[1]).toContain('<w:drawing>');
+});
+
+test('the card stays on the page beside a link at its right edge (#846)', async ({ page }) => {
+    const rtl = link('"https://example.com/a-long-address-to-show-in-the-card"', 'رابط');
+    await open(page, `<w:p><w:pPr><w:bidi/></w:pPr>${rtl}</w:p>`, 'رابط');
+    const at = await inText(page, 0, 4);
+    await page.mouse.click(at.x, at.y);
+    const box = await card(page).boundingBox();
+    const sheet = await page.locator('.editor-page').first().boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(sheet!.x + sheet!.width + 1);
+    expect(box!.x).toBeLessThan(at.x);
+    expect(box!.x + box!.width).toBeGreaterThan(at.x);
 });
