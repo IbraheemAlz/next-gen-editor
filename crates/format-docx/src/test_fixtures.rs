@@ -1564,6 +1564,11 @@ pub use default_char_style::*;
 mod settings;
 pub use settings::*;
 
+/* Issue #356 — a table formatted by a banded table style. */
+#[path = "test_fixtures_table_style.rs"]
+mod table_style;
+pub use table_style::*;
+
 /// Issue #382 — a paragraph centred by a tracked change whose
 /// `<w:pPrChange>` (`w:id="7"`, by Ann) records it right-aligned, then a
 /// plain paragraph. No styles part.

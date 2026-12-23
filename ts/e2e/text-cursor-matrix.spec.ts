@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
 import { caretBox } from './helpers/images';
 import {
     REL,
@@ -980,4 +980,92 @@ test('row 37 residue: a click while composing commits where it was composed; the
     await page.mouse.up();
     expect(await caretOffset(page)).toEqual({ block: 1, offset: 3 });
     expect(await paragraphs(page)).toEqual(['Alpha 日本', 'Gamma delta']);
+});
+
+/* Row 37 residue (#728) — memo §10: the composition works inside the run
+ * at the caret, so its commit belongs to the STORY it was composed in. A
+ * click that switches the edited story while composing used to drop the
+ * composed text (#663 committed at the composition only while its story was
+ * still the edited one). The switch now commits it first, in its own story,
+ * then moves. Real mouse input on the page canvas (`pointer.ts`) and
+ * composition events on the hidden textarea, in two orders: a
+ * `compositionend` that arrives after the whole double-click (an IME that
+ * commits late), and the browser's own order for a single press that
+ * re-anchors on `pointerdown` (press, the blur's `compositionend`, release).
+ * Text is read from the accessibility mirror: reading it back through the
+ * engine would select inside the active story. */
+test('row 37 residue (#728): switching the edited story while composing commits in the story it was composed in', async ({
+    page,
+}) => {
+    test.setTimeout(90_000);
+    await openText(page, 'Alpha beta');
+    const line = await caretAt(page, 0, 0);
+    const scale = line.x / 72;
+    const headerBand = await client(page, 450 * scale, 54 * scale);
+    const bodyPara = page.locator('.a11y-mirror > p').first();
+    const bandText = (role: 'banner' | 'contentinfo') =>
+        page.evaluate(
+            (r) => document.querySelector(`.a11y-mirror [role="${r}"]`)?.textContent ?? '',
+            role,
+        );
+
+    /* Body -> header: composing at `Alpha|`, a double-click on the header
+       band, then the late compositionend. */
+    await caretAt(page, 0, 5);
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionupdate', 'に'],
+        ['compositionupdate', '日本'],
+    ]);
+    await page.mouse.dblclick(headerBand.x, headerBand.y);
+    await compose(page, [['compositionend', '日本']]);
+    let s = await selection(page);
+    expect(s.story, 'the header entered').toBe('Header');
+    expect([s.start, s.end], 'the caret at the header home').toEqual([
+        { block: 0, offset: 0 },
+        { block: 0, offset: 0 },
+    ]);
+    await expect(bodyPara, 'committed in the body').toHaveText('Alpha日本 beta');
+    expect(await bandText('banner'), 'nothing in the header').toBe('');
+
+    /* Header -> body: composing in the header, a double-click on the body
+       line right of its text, then the late compositionend. */
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionupdate', 'ヘッダ'],
+    ]);
+    const bodyEnd = await client(page, 400 * scale, line.y + line.h / 2);
+    await page.mouse.dblclick(bodyEnd.x, bodyEnd.y);
+    await compose(page, [['compositionend', 'ヘッダ']]);
+    s = await selection(page);
+    expect(s.story, 'back in the body').toBeNull();
+    expect([s.start, s.end], 'the caret at the click').toEqual([
+        { block: 0, offset: utf8('Alpha日本 beta') },
+        { block: 0, offset: utf8('Alpha日本 beta') },
+    ]);
+    await expect(bodyPara).toHaveText('Alpha日本 beta');
+    await expect.poll(() => bandText('banner'), { message: 'committed in the header' }).toBe('ヘッダ');
+
+    /* Header -> footer with ONE press, in the browser's order: the press
+       in the footer band re-anchors on pointerdown, then the blur's
+       compositionend, then the release. */
+    await page.mouse.dblclick(headerBand.x, headerBand.y);
+    await expect.poll(async () => (await selection(page)).story).toBe('Header');
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionupdate', '語'],
+    ]);
+    const scroll = await viewportScroll(page);
+    await scrollViewportTo(page, scroll.scrollHeight - scroll.clientHeight);
+    const card = await page.locator('.editor-page[data-page-index="0"]').boundingBox();
+    if (!card) throw new Error('page 0 has no card');
+    await page.mouse.move(card.x + card.width / 2, card.y + card.height - 30);
+    await page.mouse.down();
+    await compose(page, [['compositionend', '語']]);
+    await page.mouse.up();
+    s = await selection(page);
+    expect(s.story, 'the footer entered').toBe('Footer');
+    await expect.poll(() => bandText('banner'), { message: 'committed in the header' }).toBe('語ヘッダ');
+    expect(await bandText('contentinfo'), 'nothing in the footer').toBe('');
+    await expect(bodyPara).toHaveText('Alpha日本 beta');
 });

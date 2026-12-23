@@ -188,3 +188,67 @@ test('forms protection: typing outside a field is refused, inside it lands', asy
     expect(text).toContain('Signature (office use only).');
     await expect(page.locator('.nge-trap')).toHaveCount(0);
 });
+
+/** Composition events on the hidden textarea (the real `HiddenInput`
+ *  handlers), then a worker round-trip. */
+async function compose(page: Page, events: Array<[string, string]>): Promise<void> {
+    await page.evaluate((evs) => {
+        const ta = document.querySelector<HTMLTextAreaElement>('textarea[data-nge-hidden-input]');
+        if (!ta) throw new Error('editor hidden input missing');
+        for (const [type, data] of evs) {
+            ta.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+        }
+    }, events);
+    await settle(page);
+}
+
+/** Opaque non-white pixels of page 0, read back worker-side (headless
+ *  Chrome never composites the interactive canvas). */
+async function pageInk(page: Page): Promise<number> {
+    await settle(page);
+    const all = await page.evaluate(() => (window as any).__engineClient.probePageInk());
+    return all[0] as number;
+}
+
+/* Issue #727 — under forms protection the engine performs an edit inside a
+ * text form field itself; an IME commit there used to leave the composition
+ * live, so the commit's repaint drew the composed text a second time as the
+ * underlined preview (`City: Cairoro`) until the next composition. The
+ * commit through the real `compositionend` now ends the composition: the
+ * page shows exactly what a fresh paint without a composition shows, and
+ * the text is in the document once. */
+test('forms protection: an IME commit inside a text form field leaves no preview (#727)', async ({
+    page,
+}) => {
+    test.setTimeout(45_000);
+    await boot(page);
+    const loaded = await openFixture(page, 'forms_protected.docx');
+    expect(loaded.type).toBe('DOCUMENT_LOADED');
+    await select(page, [2, 6], [2, 21]);
+    await burst(page, ['C', 'a', 'i']);
+    expect(await documentText(page)).toContain('City: Cai');
+    await select(page, [2, 9], [2, 9]);
+    const before = await pageInk(page);
+
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionupdate', 'r'],
+        ['compositionupdate', 'ro'],
+    ]);
+    await compose(page, [['compositionend', 'ro']]);
+    const committed = await pageInk(page);
+    expect(committed, 'the committed text is painted').toBeGreaterThan(before);
+    /* A composition that starts and is cancelled repaints with none: the
+       paint a document without a stale preview gets. */
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionend', ''],
+    ]);
+    expect(await pageInk(page), 'no preview was left over the field').toBe(committed);
+
+    const text = await documentText(page);
+    expect(text).toContain('City: Cairo');
+    expect(text).not.toContain('Cairoro');
+    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expect(page.locator('.nge-trap')).toHaveCount(0);
+});

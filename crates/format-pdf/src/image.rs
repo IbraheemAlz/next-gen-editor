@@ -113,12 +113,75 @@
 //!   sample layout we accept, RGBA8/CMYK8) and `ifd_value_size` to 64 KiB
 //!   (bounds a single forged tag's value array, e.g. `StripByteCounts`).
 
+//!
+//! ## Across pictures (issue #710)
+//!
+//! The per-image bounds above say nothing about a document with MANY
+//! pictures. The exporter therefore prepares, compresses and drops one
+//! picture at a time (`encode_image` in `lib.rs`: only the deflated
+//! streams outlive the decode, a JPEG is borrowed from its media blob), so
+//! its peak memory is one picture's working set however many it embeds,
+//! and two aggregate budgets bound the rest — [`MAX_EXPORT_IMAGE_PIXELS`]
+//! decoded (the work) and [`MAX_EXPORT_IMAGE_BYTES`] embedded (the file and
+//! the worker's copies of it). A picture past either is a typed
+//! [`ImageSkipReason::ExportBudgetExhausted`] skip, never a trap.
+
 use std::io::Cursor;
 
 /// Decoded-size cap: an image whose pixel count exceeds this is skipped
 /// ([`ImageSkipReason::TooLarge`]) rather than allocating an unbounded RGBA
 /// buffer inside the worker's wasm heap. 40 MP ≈ 160 MiB of RGBA scratch.
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+
+/// Issue #710 — the most pixels ONE export decodes, summed over its
+/// pictures (ten maximum-size images). The exporter prepares, compresses
+/// and drops one image at a time, so memory no longer grows with the
+/// picture count; this bounds the WORK instead — a package of a thousand
+/// tiny, highly compressible 40 MP PNGs would otherwise keep the worker
+/// decoding for minutes. Past it, every further decoded picture is skipped
+/// ([`ImageSkipReason::ExportBudgetExhausted`]); `/DCTDecode` JPEGs decode
+/// nothing and never count.
+pub const MAX_EXPORT_IMAGE_PIXELS: u64 = 10 * MAX_IMAGE_PIXELS;
+
+/// Issue #710 — the most image-stream bytes ONE export embeds (JPEGs as
+/// they are, decoded pictures once compressed). Twice the reader's 128 MiB
+/// whole-package budget (`format_docx::PackageLimits`), so every picture of
+/// any package that opens fits when it compresses like its source — but a
+/// small, well-compressed source whose pixels deflate badly (noise in a
+/// lossy WebP) can no longer grow the PDF, and the worker's copies of it,
+/// past the 2 GiB wasm heap. A picture that would cross it is skipped
+/// ([`ImageSkipReason::ExportBudgetExhausted`]); a smaller later one may
+/// still fit.
+pub const MAX_EXPORT_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: replace the export's aggregate image budgets (decoded
+    /// pixels, embedded bytes) on this thread, so a test can spend them
+    /// with a few small pictures.
+    pub(crate) static BUDGET_OVERRIDE: std::cell::Cell<Option<(u64, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Issue #710 — the export's aggregate image budgets: (decoded pixels,
+/// embedded bytes) — [`MAX_EXPORT_IMAGE_PIXELS`], [`MAX_EXPORT_IMAGE_BYTES`].
+pub(crate) fn export_image_budgets() -> (u64, u64) {
+    #[cfg(test)]
+    if let Some(budgets) = BUDGET_OVERRIDE.with(std::cell::Cell::get) {
+        return budgets;
+    }
+    (MAX_EXPORT_IMAGE_PIXELS, MAX_EXPORT_IMAGE_BYTES)
+}
+
+/// Issue #710 — which of an export's aggregate image budgets a skipped
+/// picture would have exceeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportImageBudget {
+    /// [`MAX_EXPORT_IMAGE_PIXELS`].
+    DecodedPixels,
+    /// [`MAX_EXPORT_IMAGE_BYTES`].
+    EmbeddedBytes,
+}
 
 /// How an image's alpha channel reaches the PDF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +213,10 @@ pub enum ImageSkipReason {
     Malformed { detail: String },
     /// The decoded image would exceed [`MAX_IMAGE_PIXELS`].
     TooLarge { width: u32, height: u32 },
+    /// Issue #710 — embedding the image would exceed the export's
+    /// aggregate `budget` ([`MAX_EXPORT_IMAGE_PIXELS`] decoded pixels or
+    /// [`MAX_EXPORT_IMAGE_BYTES`] of image streams).
+    ExportBudgetExhausted { budget: ExportImageBudget },
 }
 
 /// PDF colour space of a prepared image's samples.
@@ -163,7 +230,9 @@ pub enum ImageColor {
 /// Stream encoding of a prepared image's samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageEncoding {
-    /// `data` is the original JPEG file (`/DCTDecode`).
+    /// `data` is the original JPEG file (`/DCTDecode`) — from
+    /// [`prepare_image`]; the exporter's own path borrows the source bytes
+    /// instead of copying them (issue #711).
     Dct,
     /// `data` is raw 8-bit samples, row-major, uncompressed — the exporter
     /// deflates them (`/FlateDecode`).
@@ -247,6 +316,22 @@ pub fn sniff(data: &[u8], content_type: &str) -> MediaFormat {
 /// samples would be uncharacterized (and converting would need a full JPEG
 /// decoder).
 pub fn prepare_image(
+    data: &[u8],
+    content_type: &str,
+    alpha: AlphaMode,
+    allow_cmyk: bool,
+) -> Result<PreparedImage, ImageSkipReason> {
+    let mut img = prepare(data, content_type, alpha, allow_cmyk)?;
+    if img.encoding == ImageEncoding::Dct {
+        img.data = data.to_vec();
+    }
+    Ok(img)
+}
+
+/// [`prepare_image`] for the exporter: a `/DCTDecode` image comes back
+/// with an EMPTY `data` — its stream is the source JPEG itself, which the
+/// exporter borrows instead of copying (issue #711).
+pub(crate) fn prepare(
     data: &[u8],
     content_type: &str,
     alpha: AlphaMode,
@@ -401,7 +486,9 @@ fn prepare_jpeg(data: &[u8], allow_cmyk: bool) -> Result<PreparedImage, ImageSki
         height: frame.height,
         color,
         encoding: ImageEncoding::Dct,
-        data: data.to_vec(),
+        /* The caller owns the JPEG: `prepare_image` copies it in,
+        the exporter borrows it (issue #711). */
+        data: Vec::new(),
         invert_cmyk: color == ImageColor::Cmyk && frame.adobe,
         alpha: None,
     })

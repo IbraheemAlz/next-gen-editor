@@ -64,6 +64,9 @@ export {
 } from './caretReveal';
 export type { ScrollView, ViewBox } from './caretReveal';
 
+/* Issue #737 - page 0's width at 100 % zoom, from the engine's page size. */
+export { pageWidthAt100Css } from './pageWidth';
+
 export { createFontRegistry, normalizeScriptDefaults, SCRIPT_KEYS } from './createFontRegistry';
 export type {
     FontRegistry,
