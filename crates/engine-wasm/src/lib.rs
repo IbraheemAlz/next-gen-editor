@@ -48,6 +48,9 @@ use text_pipeline::{
 use wasm_bindgen::prelude::*;
 use web_sys::OffscreenCanvasRenderingContext2d;
 
+/// Issue #758 — the accessibility mirror's list items and the diff behind
+/// its deltas.
+mod a11y_delta;
 mod error_reply;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
@@ -10304,12 +10307,14 @@ fn build_a11y_note(
 /// from: the DOCUMENT's direction (every paragraph node's `direction`,
 /// [`Engine::document_direction`]) and [`paragraph_base_direction`]'s
 /// inputs (the body's style cascade — stories share the document's style
-/// table — and the layout config's base).
+/// table — and the layout config's base). Issue #628 — and its heading
+/// level, resolved from the same style table.
 #[derive(Clone, Copy)]
 struct A11yDirs<'a> {
     document: Direction,
     styles: engine::StyleCascade<'a>,
     base: ShapingDirection,
+    headings: &'a engine::toc::HeadingLevels<'a>,
 }
 
 /// Issue #165 — where a block list sits, for the text-box region ids its
@@ -10469,6 +10474,10 @@ fn push_a11y_paragraph(
     out.push(A11yNode::Paragraph(A11yParagraph {
         direction: dirs.document,
         resolved_direction,
+        /* Issue #628 — a heading by its outline level or style; issue
+        #758 — a list item with the marker the page shows. */
+        heading: dirs.headings.level(p),
+        list: a11y_delta::a11y_list_item(p),
         runs: a11y_runs(p, &a11y_inline_marks(p, scope, path), scope.sctx),
     }));
     push_a11y_text_boxes(out, p, dirs, scope, path);
@@ -10610,65 +10619,6 @@ fn build_a11y_table(
         rows.push(A11yRow { cells: out_cells });
     }
     A11yTable { block_index, rows }
-}
-
-/// Diff two accessibility node lists into the minimal patch set (Backlog
-/// #10).
-///
-/// A prefix/suffix trim: nodes equal at the front and back are skipped,
-/// leaving one changed region. Overlapping positions in that region become
-/// `Update`s; then the longer side contributes `Insert`s or `Remove`s — never
-/// both, since trimming leaves a single region that only grows or shrinks.
-/// Typing in paragraph K trims to `{K}` → one `Update`; pressing Enter in K
-/// yields `Update(K)` + `Insert(K+1)`.
-fn diff_a11y(prev: &[A11yNode], next: &[A11yNode]) -> Vec<A11yPatch> {
-    let max_common = prev.len().min(next.len());
-
-    /* Common prefix: nodes identical from the front. */
-    let mut pre = 0;
-    while pre < max_common && prev[pre] == next[pre] {
-        pre += 1;
-    }
-
-    /* Common suffix: nodes identical from the back, not overrunning the
-    prefix already matched on either side. */
-    let mut suf = 0;
-    while suf < max_common - pre && prev[prev.len() - 1 - suf] == next[next.len() - 1 - suf] {
-        suf += 1;
-    }
-
-    let old_mid = &prev[pre..prev.len() - suf];
-    let new_mid = &next[pre..next.len() - suf];
-    let overlap = old_mid.len().min(new_mid.len());
-
-    let mut patches: Vec<A11yPatch> = Vec::new();
-    /* Overlapping positions: replace where the node actually differs. */
-    for (j, (old, new)) in old_mid.iter().zip(new_mid.iter()).enumerate() {
-        if old != new {
-            patches.push(A11yPatch::Update {
-                index: (pre + j) as u32,
-                node: new.clone(),
-            });
-        }
-    }
-    /* The longer side: grow with `Insert`s or shrink with `Remove`s. */
-    if new_mid.len() > overlap {
-        for (j, node) in new_mid.iter().enumerate().skip(overlap) {
-            patches.push(A11yPatch::Insert {
-                index: (pre + j) as u32,
-                node: node.clone(),
-            });
-        }
-    } else {
-        /* Each removal shrinks the list, so the next stale node slides into
-        the same index — remove there repeatedly. */
-        for _ in overlap..old_mid.len() {
-            patches.push(A11yPatch::Remove {
-                index: (pre + overlap) as u32,
-            });
-        }
-    }
-    patches
 }
 
 /// Bridge `TextAttrsPatch` → engine `SpanStyle`. Shared by the body
@@ -21224,7 +21174,9 @@ impl Engine {
         let doc = self.undo.current();
         /* Issues #552 / #731 — the DOCUMENT's default direction, and what
         each paragraph resolves its own from. */
+        let headings = engine::toc::HeadingLevels::of(doc);
         let direction = A11yDirs {
+            headings: &headings,
             document: match self.document_direction() {
                 ShapingDirection::Rtl => Direction::Rtl,
                 ShapingDirection::Ltr => Direction::Ltr,
@@ -21343,7 +21295,7 @@ impl Engine {
                     nodes: next.clone(),
                 },
             }],
-            Some(prev) => diff_a11y(prev, &next),
+            Some(prev) => a11y_delta::diff_a11y(prev, &next),
         };
         self.a11y_cache = Some(next);
         patches
@@ -24701,6 +24653,7 @@ fn table_error_kind(e: &engine::TableError) -> bridge::ErrorKind {
 
 #[cfg(test)]
 mod tests {
+    use super::a11y_delta::diff_a11y;
     use super::*;
     /* Issue #213 — the clipboard fragment path now goes through
     `format_docx::build_clipboard_fragment_docx`; `build_minimal_docx`
@@ -25274,6 +25227,8 @@ mod tests {
         A11yNode::Paragraph(A11yParagraph {
             direction: Direction::Ltr,
             resolved_direction: Direction::Ltr,
+            heading: None,
+            list: None,
             runs: vec![A11yRun {
                 text: text.to_string(),
                 bold: false,
@@ -35708,6 +35663,11 @@ mod uneven_columns_tests;
 
 #[cfg(test)]
 mod a11y_note_tests;
+
+/// Issues #758 / #628 — list items, headings and style formatting in the
+/// accessibility mirror, and the size of the deltas that carry them.
+#[cfg(test)]
+mod a11y_semantics_tests;
 
 #[cfg(test)]
 mod a11y_object_tests;

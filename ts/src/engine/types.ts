@@ -13,6 +13,7 @@ export type {
     A11yRun,
     A11yTable,
     A11yTextBox,
+    A11yListItem,
     A11yNote,
     A11yNoteKind,
     A11yNoteRef,

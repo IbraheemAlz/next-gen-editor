@@ -1782,7 +1782,39 @@ pub struct A11yParagraph {
     /// Region paragraphs (text box, header / footer) resolve on their own
     /// and inherit nothing from their anchor. Additive.
     pub resolved_direction: Direction,
+    /// Issue #628 — the paragraph is a document heading of this level
+    /// (1–9): its own `<w:outlineLvl>`, else its style's outline level or
+    /// built-in `heading N` name — what a table of contents and the PDF
+    /// outline collect. The mirror renders `role="heading"` +
+    /// `aria-level`. Absent, and off the wire, on body text. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub heading: Option<u8>,
+    /// Issue #758 — the paragraph is a list item that shows a marker.
+    /// Absent, and off the wire, on every other paragraph. A numbered
+    /// heading carries both this and [`Self::heading`]; the mirror reads
+    /// it as a heading whose text starts with the number. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub list: Option<A11yListItem>,
     pub runs: Vec<A11yRun>,
+}
+
+/// Issue #758 — the list facts of one paragraph: enough for the mirror to
+/// rebuild the (nested) lists from a flat node list. How many items a list
+/// has, and which one this is, are NOT here: the mirror counts them, so an
+/// Enter in a long list does not re-send every item.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct A11yListItem {
+    /// The list the item belongs to (`<w:numId>`). Neighbouring items with
+    /// different ids are two lists (a restart, a bullet list right after a
+    /// numbered one).
+    pub num_id: u32,
+    /// The item's level, 1–9 (`<w:ilvl>` + 1) — `aria-level`.
+    pub level: u8,
+    /// The marker as the page shows it (`"1."`, `"a)"`, `"•"`), symbol-font
+    /// codes already read as their characters (issue #730).
+    pub marker: String,
 }
 
 /// One styled text run within an accessibility paragraph — a `<span>` in the
@@ -1849,7 +1881,8 @@ pub struct A11yCell {
 /// Patches in a delta apply in order against the current node list:
 /// every `Update` first, then either the `Insert`s (ascending index) or the
 /// `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
-/// region, so a single delta never mixes inserts and removes.
+/// region, so a single delta never mixes inserts and removes — and last the
+/// `Relabel`s, whose indices are therefore those of the final list.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum A11yPatch {
@@ -1864,6 +1897,12 @@ pub enum A11yPatch {
     Insert { index: u32, node: A11yNode },
     /// Remove the node at `index`, shifting later nodes up.
     Remove { index: u32 },
+    /// Issue #758 — only the list MARKER of the `markers.len()` paragraph
+    /// nodes from `index` on changed ([`A11yListItem::marker`]; all of them
+    /// are list items). An Enter at the top of a numbered list renumbers
+    /// every later item: this says so in a few bytes per item instead of
+    /// re-sending their text.
+    Relabel { index: u32, markers: Vec<String> },
 }
 
 #[cfg(test)]
@@ -2285,6 +2324,52 @@ mod a11y_note_wire_tests {
             back,
             Event::CanvasContext { lost_pages, losses: 0, restores: 0 } if lost_pages.is_empty()
         ));
+    }
+
+    /// Issues #758 / #628 — `heading` and `list` are additive: a plain
+    /// paragraph keeps its exact old wire shape and an old payload decodes.
+    #[test]
+    fn heading_and_list_are_additive_on_the_wire() {
+        let plain = A11yParagraph {
+            direction: Direction::Ltr,
+            resolved_direction: Direction::Ltr,
+            heading: None,
+            list: None,
+            runs: Vec::new(),
+        };
+        let json = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "direction": "Ltr", "resolved_direction": "Ltr", "runs": [] })
+        );
+        assert_eq!(
+            serde_json::from_value::<A11yParagraph>(json).unwrap(),
+            plain
+        );
+        let item = A11yParagraph {
+            heading: Some(2),
+            list: Some(A11yListItem {
+                num_id: 3,
+                level: 1,
+                marker: "1.".into(),
+            }),
+            ..plain
+        };
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["heading"], 2);
+        assert_eq!(
+            json["list"],
+            serde_json::json!({ "num_id": 3, "level": 1, "marker": "1." })
+        );
+        assert_eq!(serde_json::from_value::<A11yParagraph>(json).unwrap(), item);
+        assert_eq!(
+            serde_json::to_value(A11yPatch::Relabel {
+                index: 4,
+                markers: vec!["2.".into(), "3.".into()],
+            })
+            .unwrap(),
+            serde_json::json!({ "type": "RELABEL", "index": 4, "markers": ["2.", "3."] })
+        );
     }
 
     fn run(text: &str, note_ref: Option<A11yNoteRef>) -> A11yRun {
