@@ -21,6 +21,7 @@ use crate::parts::comments::{
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::numbering::build_numbering_xml;
+use crate::parts::omml;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
 use crate::schema::comment_anchors;
@@ -3079,6 +3080,11 @@ fn emit_inline_object(
             out.push_str(elem);
             out.push_str("/></w:r>");
         }
+        /* Issue #858 — a formula stands between the runs, and is always
+        written from its own bytes. */
+        InlineKind::Math { formula } => {
+            push_utf8(&omml::formula_xml(obj.source_xml.as_deref(), formula), out);
+        }
         /* Issue #357 — run-content leaves (the window walk normally
         writes them inside their source run, see `object_leaf_xml`). */
         InlineKind::Symbol { .. } | InlineKind::PositionalTab { .. } => {
@@ -4439,7 +4445,7 @@ fn mint_root(part: Vec<u8>) -> Vec<u8> {
 /// bound them must stay byte-identical.
 fn bindings_used_by(body: &str, needs_wps: bool) -> Vec<(&'static str, &'static str)> {
     let unbound = crate::schema::grab_bag::unbound_prefixes(body.as_bytes());
-    const CANDIDATES: [(&str, &str); 7] = [
+    const CANDIDATES: [(&str, &str); 8] = [
         ("w", crate::schema::NS_W),
         (
             "r",
@@ -4459,6 +4465,7 @@ fn bindings_used_by(body: &str, needs_wps: bool) -> Vec<(&'static str, &'static 
             "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing",
         ),
         ("wps", crate::parts::textbox::NS_WPS),
+        ("m", omml::NS_MATH),
     ];
     let family = WRITE_FAMILY.with(|f| f.get());
     CANDIDATES
@@ -8312,7 +8319,7 @@ mod tests {
 
     /// Issue #77 — pack `entries` into a minimal `.docx` (content
     /// types + `.rels` + the given parts) and parse it.
-    fn read_docx_from_parts(entries: &[(&str, &str)]) -> DocxArchive {
+    pub(super) fn read_docx_from_parts(entries: &[(&str, &str)]) -> DocxArchive {
         let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -12033,3 +12040,8 @@ mod opc_rows_tests;
 #[cfg(test)]
 #[path = "writer_spacing_zero_tests.rs"]
 mod spacing_zero_tests;
+
+/// Issue #858 — formulas are written from their own bytes.
+#[cfg(test)]
+#[path = "writer_formula_tests.rs"]
+mod formula_tests;

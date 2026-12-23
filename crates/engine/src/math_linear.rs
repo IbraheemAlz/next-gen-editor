@@ -28,10 +28,20 @@ impl MathFormula {
                 w.out.push('\n');
                 w.operand_open = false;
             }
-            w.row(line, false);
+            w.row(line, RowMarks::None);
         }
         w.out
     }
+}
+
+/// The characters of a row that are marks for the layout, not text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowMarks {
+    None,
+    /// A row of an equation array: `&` aligns it.
+    Aligned,
+    /// The same, with its number behind a `#`.
+    Numbered,
 }
 
 /// Characters an operand may hold without parentheses, and that would join
@@ -77,10 +87,14 @@ impl Linear<'_> {
         self.out.push(c);
     }
 
-    fn text(&mut self, text: &str, aligned: bool) {
+    fn text(&mut self, text: &str, marks: RowMarks) {
         let mut shown = text
             .chars()
-            .filter(|&c| !invisible(c) && !(aligned && c == '&'))
+            .filter(|&c| !invisible(c) && !(marks != RowMarks::None && c == '&'))
+            .map(|c| match (c, marks) {
+                ('#', RowMarks::Numbered) => ' ',
+                _ => c,
+            })
             .peekable();
         let Some(&first) = shown.peek() else {
             return;
@@ -92,13 +106,12 @@ impl Linear<'_> {
         self.out.extend(shown);
     }
 
-    /// The runs and objects of a row. `aligned`: the row of an equation
-    /// array, whose `&`s are alignment marks.
-    fn row(&mut self, at: usize, aligned: bool) {
+    /// The runs and objects of a row.
+    fn row(&mut self, at: usize, marks: RowMarks) {
         let formula = self.formula;
         for child in formula.children(at) {
             match &formula.node(child).kind {
-                MathKind::Run(run) => self.text(&run.text, aligned),
+                MathKind::Run(run) => self.text(&run.text, marks),
                 _ => self.object(child),
             }
         }
@@ -106,7 +119,7 @@ impl Linear<'_> {
 
     fn arg_row(&mut self, at: usize, arg: MathArg) {
         if let Some(arg) = self.formula.arg(at, arg) {
-            self.row(arg, false);
+            self.row(arg, RowMarks::None);
         }
     }
 
@@ -115,14 +128,14 @@ impl Linear<'_> {
     fn operand(&mut self, at: Option<usize>) {
         match at {
             Some(at) if self.is_word(at) => {
-                self.row(at, false);
+                self.row(at, RowMarks::None);
                 self.operand_open = true;
             }
             _ => {
                 self.lead();
                 self.out.push('(');
                 if let Some(at) = at {
-                    self.row(at, false);
+                    self.row(at, RowMarks::None);
                 }
                 self.out.push(')');
                 self.operand_open = false;
@@ -189,11 +202,11 @@ impl Linear<'_> {
             _ => false,
         };
         if bare {
-            self.row(base, false);
+            self.row(base, RowMarks::None);
         } else {
             self.lead();
             self.out.push('(');
-            self.row(base, false);
+            self.row(base, RowMarks::None);
             self.out.push(')');
         }
         self.operand_open = false;
@@ -218,7 +231,7 @@ impl Linear<'_> {
                 && letters == 1
         });
         if let (true, Some(mark), Some(base)) = (one_letter, combining, base) {
-            self.row(base, false);
+            self.row(base, RowMarks::None);
             self.out.push(mark);
             return;
         }
@@ -228,7 +241,7 @@ impl Linear<'_> {
         }
         self.out.push('(');
         if let Some(base) = base {
-            self.row(base, false);
+            self.row(base, RowMarks::None);
         }
         self.out.push(')');
         if let (None, Some(mark)) = (spacing, combining) {
@@ -238,7 +251,7 @@ impl Linear<'_> {
     }
 
     /// `rows` written one after another, `; ` between them.
-    fn rows(&mut self, at: usize, aligned: bool) {
+    fn rows(&mut self, at: usize, marks: RowMarks) {
         for (i, row) in self.formula.children(at).enumerate() {
             if i > 0 {
                 self.out.push_str("; ");
@@ -250,10 +263,10 @@ impl Linear<'_> {
                         self.out.push_str(", ");
                         self.operand_open = false;
                     }
-                    self.row(cell, false);
+                    self.row(cell, RowMarks::None);
                 }
             } else {
-                self.row(row, aligned);
+                self.row(row, marks);
             }
         }
     }
@@ -296,7 +309,7 @@ impl Linear<'_> {
                             out: String::new(),
                             operand_open: false,
                         };
-                        w.row(d, false);
+                        w.row(d, RowMarks::None);
                         w.out
                     })
                     .unwrap_or_default();
@@ -343,18 +356,24 @@ impl Linear<'_> {
                         self.out.extend(separator);
                         self.operand_open = false;
                     }
-                    self.row(term, false);
+                    self.row(term, RowMarks::None);
                 }
                 self.out.extend(close);
                 self.operand_open = false;
             }
             MathKind::Matrix { .. } => {
                 self.lead();
-                self.rows(at, false);
+                self.rows(at, RowMarks::None);
             }
-            MathKind::EquationArray { .. } => {
+            MathKind::EquationArray { full_width, .. } => {
                 self.lead();
-                self.rows(at, true);
+                self.rows(
+                    at,
+                    match full_width {
+                        true => RowMarks::Numbered,
+                        false => RowMarks::Aligned,
+                    },
+                );
             }
             MathKind::Function => {
                 self.split_words();

@@ -90,7 +90,13 @@ pub struct MathFormat {
     pub color: Option<[u8; 4]>,
     /// `<w:sz>` in half-points: the size at text level; scripts scale it.
     pub half_points: Option<u16>,
+    /// `<m:argPr><m:argSz>` of an argument: how many script levels larger
+    /// (positive) or smaller than usual it is set, -2 to 2.
+    pub size_step: i8,
 }
+
+/// The most levels `<m:argSz>` moves an argument by.
+const MAX_SIZE_STEP: i8 = 2;
 
 /// `<m:r>` — a run of characters sharing one style.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
@@ -288,10 +294,13 @@ pub enum MathKind {
     },
     MatrixRow,
     /// `<m:eqArr>`: one `Base` per row; `&` in a row's own runs marks where
-    /// the rows align.
+    /// the rows align. `full_width` (`maxDist`): the array takes the whole
+    /// width of the text, and what stands behind a `#` in a row — the number
+    /// of the equation — goes to its far end.
     EquationArray {
         align: MathBlockAlign,
         row_gap: MathGap,
+        full_width: bool,
     },
     /// `<m:func>`: `FunctionName`, `Base`.
     Function,
@@ -468,6 +477,7 @@ impl MathFormula {
                     size(crate::MAX_FONT_SIZE_PT),
                 );
             }
+            node.format.size_step = node.format.size_step.clamp(-MAX_SIZE_STEP, MAX_SIZE_STEP);
             match &mut node.kind {
                 MathKind::Matrix {
                     columns,
@@ -479,7 +489,11 @@ impl MathFormula {
                     row_gap.clamp();
                     column_gap.clamp();
                 }
-                MathKind::EquationArray { align: _, row_gap } => row_gap.clamp(),
+                MathKind::EquationArray {
+                    align: _,
+                    row_gap,
+                    full_width: _,
+                } => row_gap.clamp(),
                 _ => {}
             }
         }

@@ -12,6 +12,7 @@
 //!   optimisation; zero document.xml drift on untouched paragraphs).
 
 use crate::error::{DocxError, DocxWarning, warn};
+use crate::parts::omml;
 use crate::parts::table::parse_table_bytes_with_events;
 use crate::parts::textbox;
 use crate::schema::block_envelope::BlockEnvelopes;
@@ -2018,6 +2019,42 @@ pub(crate) fn parse_document_xml_with_events(
                         buf.clear();
                         continue;
                     }
+                    /* Issue #858 — a formula is ONE inline object
+                    (`parts::omml`), not runs to walk. Between two blocks,
+                    where the schema allows one too, it stays markup; so
+                    does one with nothing in it. */
+                    n if omml::is_formula(n)
+                        && (at_block_level || p_start_byte.is_some())
+                        && !in_ppr
+                        && !in_rpr =>
+                    {
+                        if let Some(frag) = capture_subtree(xml, prev_pos, &mut reader, &e)? {
+                            let at = (para_text.len() + run_text.len()) as u32;
+                            if at_block_level {
+                                envelopes.push_verbatim(frag);
+                            } else if field_code_hidden(&field_stack, &field_cap) {
+                                /* Field code: the field's own bytes. */
+                            } else if let Some(formula) = omml::formula_object(at, &frag, &ns) {
+                                comment_events.extend(omml::comment_events_in(
+                                    &frag,
+                                    out_blocks.len() as u32,
+                                    at,
+                                ));
+                                markup.object(at);
+                                if in_run {
+                                    run_text.push('\u{FFFC}');
+                                } else {
+                                    para_text.push('\u{FFFC}');
+                                }
+                                para_inline_objects.push(formula);
+                            } else {
+                                markup.marker(at, frag, &ns);
+                            }
+                        }
+                        prev_pos = reader.buffer_position() as usize;
+                        buf.clear();
+                        continue;
+                    }
                     b"w:sdtPr" | b"w:sdtEndPr" if in_para => {
                         let _ = capture_subtree(xml, prev_pos, &mut reader, &e)?;
                         prev_pos = reader.buffer_position() as usize;
@@ -2616,7 +2653,13 @@ pub(crate) fn parse_document_xml_with_events(
                             }
                         }
                     }
-                    n if in_para && !in_run && !in_ppr && ns.ignores_element(n) => {
+                    /* Issue #858 — `<m:oMath/>`: a formula with nothing in
+                    it is markup. */
+                    n if in_para
+                        && !in_run
+                        && !in_ppr
+                        && (ns.ignores_element(n) || omml::is_formula(n)) =>
+                    {
                         if let Some(frag) = slice_fragment(xml, prev_pos, here) {
                             markup.marker(para_text.len() as u32, frag, &ns);
                         }
@@ -2735,6 +2778,7 @@ pub(crate) fn parse_document_xml_with_events(
                     n if at_block_level
                         && (is_block_level_marker(n)
                             || ns.ignores_element(n)
+                            || omml::is_formula(n)
                             || n == b"mc:AlternateContent") =>
                     {
                         let end = reader.buffer_position() as usize;

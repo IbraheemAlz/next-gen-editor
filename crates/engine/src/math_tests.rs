@@ -10,6 +10,7 @@ type Row<'a> = &'a dyn Fn(&mut MathBuilder);
 const PLAIN: MathFormat = MathFormat {
     color: None,
     half_points: None,
+    size_step: 0,
 };
 
 fn text(b: &mut MathBuilder, text: &str) {
@@ -253,10 +254,22 @@ fn every_object_has_a_linear_spelling() {
                         MathKind::EquationArray {
                             align: MathBlockAlign::Center,
                             row_gap: MathGap::default(),
+                            full_width: false,
                         },
                         &[(Base, &t("&x, if x≥0")), (Base, &t("&-x, else"))],
                     )
                 })],
+            )
+        }),
+        ("E=m, (1)", &|b| {
+            object(
+                b,
+                MathKind::EquationArray {
+                    align: MathBlockAlign::Center,
+                    row_gap: MathGap::default(),
+                    full_width: true,
+                },
+                &[(Base, &t("E=m,#(1)"))],
             )
         }),
         ("sin x", &|b| {
@@ -473,12 +486,14 @@ fn sizes_and_distances_are_brought_into_range() {
         MathFormat {
             color: None,
             half_points: Some(u16::MAX),
+            size_step: i8::MIN,
         },
     );
     b.open(
         MathKind::EquationArray {
             align: MathBlockAlign::Top,
             row_gap: MathGap::Twips(u16::MAX),
+            full_width: false,
         },
         PLAIN,
     );
@@ -486,11 +501,13 @@ fn sizes_and_distances_are_brought_into_range() {
     b.close();
     let f = b.finish(false, MathJustify::default());
     assert_eq!(f.node(1).format.half_points, Some(3276), "1638 pt");
+    assert_eq!(f.node(1).format.size_step, -2);
     assert_eq!(
         f.node(2).kind,
         MathKind::EquationArray {
             align: MathBlockAlign::Top,
             row_gap: MathGap::Twips(MAX_GAP_TWIPS),
+            full_width: false,
         }
     );
 }

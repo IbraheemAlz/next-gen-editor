@@ -1599,3 +1599,7 @@ mirror describes. */
 #[path = "test_fixtures_lists_headings.rs"]
 mod lists_headings;
 pub use lists_headings::*;
+
+/// Issue #858 — Office Math.
+#[path = "test_fixtures_formulas.rs"]
+pub mod formulas;

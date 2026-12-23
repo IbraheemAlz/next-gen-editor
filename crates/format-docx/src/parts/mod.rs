@@ -13,6 +13,7 @@ pub mod footnotes;
 pub(crate) mod format_change;
 pub mod header;
 pub mod numbering;
+pub(crate) mod omml;
 pub mod rels;
 pub mod settings;
 pub mod styles;
