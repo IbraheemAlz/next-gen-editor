@@ -17,12 +17,48 @@
  * NotAllowedError). The write is therefore a hardened ladder: rich write →
  * plain-text write → guarded refocus + one plain-text retry → typed
  * `ClipboardWriteError`. Callers must observe the rejection and surface it
- * to the user — never `void` these promises. */
+ * to the user — never `void` these promises.
+ *
+ * Issue #579 — a picture travels by its BYTES: the engine's `text/html`
+ * writes each picture as `<img src="data:…">` (so another tab's document,
+ * Word or a browser editor gets the picture, and our own PASTE_HTML
+ * registers it under a key of the target document), `text/plain` leaves
+ * the picture out — a picture-only copy has an EMPTY plain text and is
+ * still a copy (`isEmptyPayload`) — and a lone PNG picture also goes on
+ * the clipboard as `image/png` (`pictureFlavour`) for applications that
+ * take an image but no HTML. */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
-import type { LogicalRange } from '../engine/types';
+import type { ClipboardMedia, LogicalRange } from '../engine/types';
 
 /** What `copy()` / `cut()` need from the engine client. */
 type ClipboardClient = Pick<EngineClient, 'dispatch' | 'sentWrites'>;
+
+/** The flavours a clipboard payload is written from. */
+export interface ClipboardFlavours {
+    plain: string;
+    html: string;
+    /** Issue #579 — the picture blobs `html` embeds (absent: none). */
+    media?: ClipboardMedia[] | undefined;
+}
+
+/** Issue #579 — nothing to copy. A selection of pictures alone has an
+ *  empty `plain` (a picture has no plain-text form) but a non-empty `html`,
+ *  so `plain === ''` alone no longer means "empty". */
+export function isEmptyPayload(p: { plain: string; html: string }): boolean {
+    return p.plain === '' && p.html === '';
+}
+
+/** Issue #579 — the `image/png` flavour of a copy that is exactly one PNG
+ *  picture (no text: an image-only target must not drop the text), or
+ *  `null`. The async Clipboard API writes `image/png` only. */
+export function pictureFlavour(p: ClipboardFlavours): Blob | null {
+    const media = p.media ?? [];
+    const only = media.length === 1 ? media[0] : undefined;
+    if (!only || p.plain !== '' || only.content_type !== 'image/png') return null;
+    /* Copy into a plain ArrayBuffer-backed view: the wasm reply's
+       `Uint8Array` may be a view on a larger (or shared) buffer. */
+    return new Blob([new Uint8Array(only.data)], { type: 'image/png' });
+}
 
 /** Typed failure for a totally-blocked clipboard write (issue #48).
  *  Thrown only after every fallback tier failed: rich write → plain-text
@@ -105,22 +141,45 @@ function refocusHiddenInput(): void {
     input.focus({ preventScroll: true });
 }
 
-/** Write the selection to the clipboard as `text/plain` + `text/html`.
- *  Resolves on rich OR plain-text-only success (acceptable degradation);
- *  rejects with `ClipboardWriteError` only when every tier failed. */
-async function writeRich(plain: string, html: string): Promise<void> {
+/** Write the selection to the clipboard as `text/plain` + `text/html`
+ *  (+ `image/png` for a lone PNG picture, issue #579). Resolves on rich OR
+ *  plain-text-only success (acceptable degradation); rejects with
+ *  `ClipboardWriteError` only when every tier failed. */
+export async function writeRich(p: ClipboardFlavours): Promise<void> {
+    const { plain, html } = p;
+    const text = (): Record<string, Blob> => ({
+        'text/plain': new Blob([plain], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+    });
     /* Tier 1 — one `ClipboardItem` carries every MIME at once; the target
        app reads whichever it understands. `write` can reject (permissions,
-       lost focus, no `ClipboardItem` support). */
-    try {
-        const item = new ClipboardItem({
-            'text/plain': new Blob([plain], { type: 'text/plain' }),
-            'text/html': new Blob([html], { type: 'text/html' }),
-        });
-        await navigator.clipboard.write([item]);
-        return;
-    } catch {
-        /* fall through to the plain-text tier */
+       lost focus, no `ClipboardItem` support, a picture the browser will
+       not re-encode). A picture flavour that is refused is retried without
+       it before the plain-text tiers, so the HTML (which carries the
+       picture too) still lands. */
+    const picture = pictureFlavour(p);
+    const items = picture ? [{ ...text(), 'image/png': picture }, text()] : [text()];
+    for (const flavours of items) {
+        try {
+            await navigator.clipboard.write([new ClipboardItem(flavours)]);
+            return;
+        } catch {
+            /* fall through to the next tier */
+        }
+    }
+    /* Issue #579 — a copy of pictures alone has NO plain text to fall back
+       to: an empty `writeText` would "succeed" with nothing on the
+       clipboard, and a cut would then delete the pictures
+       (write-before-delete). Refocus and retry the rich write once, else
+       fail. */
+    if (plain === '') {
+        refocusHiddenInput();
+        try {
+            await navigator.clipboard.write([new ClipboardItem(text())]);
+            return;
+        } catch (e: unknown) {
+            throw new ClipboardWriteError(e);
+        }
     }
     /* Tier 2 — plain-text-only write. */
     try {
@@ -146,7 +205,7 @@ async function writeRich(plain: string, html: string): Promise<void> {
  *  the event carries no `clipboardData` — the caller then takes the async
  *  path. Never awaits. */
 export function writeSync(
-    e: ClipboardEvent,
+    e: Pick<ClipboardEvent, 'clipboardData'>,
     payload: { plain: string; html: string },
 ): boolean {
     const data = e.clipboardData;
@@ -161,11 +220,11 @@ export function writeSync(
  *  write tier — callers surface the failure to the user. */
 export async function copy(client: ClipboardClient): Promise<void> {
     const evt = await client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
-    if (evt.type !== 'CLIPBOARD_PAYLOAD' || evt.plain === '') return;
+    if (evt.type !== 'CLIPBOARD_PAYLOAD' || isEmptyPayload(evt)) return;
     /* The worker round-trip above left the trusted copy-event window;
        re-establish focus (guarded) before the first write attempt. */
     if (!document.hasFocus()) refocusHiddenInput();
-    await writeRich(evt.plain, evt.html);
+    await writeRich(evt);
 }
 
 /** Copy the selection to the clipboard, then delete it from the document.
@@ -178,16 +237,17 @@ export async function copy(client: ClipboardClient): Promise<void> {
  *  Issue #650 — and the delete removes what was COPIED, never whatever is
  *  selected once the write resolves (`planCutDelete`). When nothing can
  *  address the copied content any more it deletes nothing and rejects with
- *  `CutNotDeletedError` (the copy did land). */
+ *  `CutNotDeletedError` (the copy did land). Issue #579 — a copy of
+ *  pictures alone (empty `plain`) is still a copy (`isEmptyPayload`). */
 export async function cut(client: ClipboardClient): Promise<void> {
     const copied = client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
     /* Read in the task that posted the copy: commands posted before it ran
        first, so they are part of what it copied. */
     const before = client.sentWrites;
     const evt = await copied;
-    if (evt.type !== 'CLIPBOARD_PAYLOAD' || evt.plain === '') return;
+    if (evt.type !== 'CLIPBOARD_PAYLOAD' || isEmptyPayload(evt)) return;
     if (!document.hasFocus()) refocusHiddenInput();
-    await writeRich(evt.plain, evt.html);
+    await writeRich(evt);
     /* The plan and the delete's post share one task: nothing can be posted
        between them. */
     const plan = planCutDelete(before, client.sentWrites, evt.range);

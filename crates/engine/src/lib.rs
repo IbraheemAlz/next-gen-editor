@@ -156,10 +156,16 @@ pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
 };
 pub use tracked::{TrackedDeletion, TrackedEditError};
+/// Issue #579 — the ONE base64 codec (clipboard `data:` URIs, the HTML
+/// export, MS-OFFCRYPTO key material).
+pub mod base64;
 /// Issue #487 — the `ST_Border` line styles, classified once.
 pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
 pub mod html;
+/// Issue #579 — picture blobs across the clipboard boundary (key minting,
+/// the size bound, the content fingerprint, the `data:` URI gate).
+pub mod media;
 pub mod numbering;
 pub mod package;
 pub mod page_decor;
@@ -4634,6 +4640,33 @@ impl Paragraph {
         snap_offset(&self.text, offset)
     }
 
+    /// Issue #579 — append the text of `[lo, hi)` (char-boundary byte
+    /// offsets) to `out`, leaving out the U+FFFC sentinel of every picture
+    /// anchored inside the range. Other inline objects' sentinels stay.
+    pub fn push_text_without_pictures(&self, lo: usize, hi: usize, out: &mut String) {
+        const SENTINEL: char = '\u{FFFC}';
+        let hi = hi.min(self.text.len());
+        let mut pictures: Vec<usize> = self
+            .inline_objects
+            .iter()
+            .filter(|o| matches!(o.kind, InlineKind::Image { .. }))
+            .map(|o| o.at as usize)
+            .filter(|&at| {
+                at >= lo && at < hi && self.text.get(at..).is_some_and(|t| t.starts_with(SENTINEL))
+            })
+            .collect();
+        pictures.sort_unstable();
+        let mut from = lo.min(hi);
+        for at in pictures {
+            if at < from {
+                continue;
+            }
+            out.push_str(&self.text[from..at]);
+            from = (at + SENTINEL.len_utf8()).min(hi);
+        }
+        out.push_str(&self.text[from..hi]);
+    }
+
     /// Byte range `[start, end)` of the word holding caret position
     /// `offset` — issue #598, the ONE word model ([`words`]): a text,
     /// punctuation or object unit plus the separators after it, so a
@@ -5979,6 +6012,51 @@ impl Table {
         } else {
             self.grid.len()
         }
+    }
+
+    /// Issue #716 — the rows each cell spans, indexed like
+    /// `rows[r].cells[c]`: the ONE reading of a vertical merge for every
+    /// consumer that writes a table as rows of spanning cells (the HTML
+    /// clipboard and export, the accessibility mirror, PDF tagging). A
+    /// `Continue` cell whose cell above — the one STARTING at the same
+    /// grid column, not the one at the same index (a `gridSpan` before it
+    /// shifts the index) — is part of a merge (`Restart` or `Continue`)
+    /// is covered: `0`, and its merge's first cell spans one row more.
+    /// Every other cell spans `1` plus the cells it covers — a `Continue`
+    /// with nothing above to continue reads as the start of its own merge.
+    pub fn row_spans(&self) -> Vec<Vec<u32>> {
+        let starts: Vec<Vec<usize>> = self
+            .rows
+            .iter()
+            .map(|row| row_extents(row).map(|(_, first, _)| first).collect())
+            .collect();
+        let mut spans: Vec<Vec<u32>> = self.rows.iter().map(|r| vec![1; r.cells.len()]).collect();
+        /* The merge owner `(row, cell)` of every covered cell. */
+        let mut owner: Vec<Vec<(usize, usize)>> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| (0..row.cells.len()).map(|c| (r, c)).collect())
+            .collect();
+        for r in 1..self.rows.len() {
+            for c in 0..self.rows[r].cells.len() {
+                if self.rows[r].cells[c].props.v_merge != VMergeRole::Continue {
+                    continue;
+                }
+                let g = starts[r][c];
+                let Some(above) = starts[r - 1].iter().position(|&s| s == g) else {
+                    continue;
+                };
+                if self.rows[r - 1].cells[above].props.v_merge == VMergeRole::None {
+                    continue;
+                }
+                let (or, oc) = owner[r - 1][above];
+                owner[r][c] = (or, oc);
+                spans[r][c] = 0;
+                spans[or][oc] += 1;
+            }
+        }
+        spans
     }
 
     /// Would adding `add_rows` rows and `add_cols` columns keep this table
@@ -9230,7 +9308,7 @@ impl DocumentTree {
     /// through every edit. It used to see top-level paragraphs only, so a
     /// Bullet applied to a cell paragraph set `list_item` and never got a
     /// marker to paint.
-    fn with_list_markers_refreshed(mut self) -> Self {
+    pub fn with_list_markers_refreshed(mut self) -> Self {
         /* The hot path (Enter / paste / merge in a document with no list):
         a non-allocating scan that stops at the first list paragraph. */
         if !has_rendered_list_paragraph(self.blocks.iter(), 0) {
@@ -9531,17 +9609,9 @@ impl DocumentTree {
         height_emu: i64,
     ) -> Self {
         let mut media = self.media.clone();
-        /* Find a rel_id not already in the media map. Walk a counter
-         * past any existing `nge_img_*` keys so removal-then-insert
-         * cycles never collide. */
-        let mut counter = media.len() as u32 + 1;
-        let rel_id = loop {
-            let candidate = format!("nge_img_{counter}");
-            if !media.contains_key(&candidate) {
-                break candidate;
-            }
-            counter = counter.saturating_add(1);
-        };
+        /* A rel_id not already in the media map (issue #579: the ONE
+        minting rule, shared with the rich paste). */
+        let rel_id = media::mint_media_key(media.len(), |k| media.contains_key(k));
         media.insert(rel_id.clone(), blob);
 
         let mut blocks = self.blocks.clone();
@@ -10851,15 +10921,16 @@ impl DocumentTree {
     /// Extract the text of the logical range `[start, end)` — every
     /// paragraph [`Self::range_targets`] reaches, tables and nested tables
     /// included, serialised by [`Self::targets_plain_text`] (paragraphs
-    /// joined by `\n`, a row's cells by `\t`, issue #561). Used for
-    /// clipboard copy.
+    /// joined by `\n`, a row's cells by `\t`, issue #561). Every inline
+    /// object's U+FFFC sentinel is part of the text — the clipboard's
+    /// `text/plain` ([`Self::targets_plain_text`]) leaves pictures out.
     pub fn text_range(&self, start: LogicalPos, end: LogicalPos) -> String {
         if self.paragraph_at_path(&start.path).is_none()
             || self.paragraph_at_path(&end.path).is_none()
         {
             return String::new();
         }
-        self.targets_plain_text(&self.range_targets(&start, &end))
+        self.targets_text(&self.range_targets(&start, &end), true)
     }
 
     /* ============================================================
