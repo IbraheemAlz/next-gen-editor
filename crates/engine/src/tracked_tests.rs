@@ -210,7 +210,9 @@ fn rejecting_a_tracked_enter_in_an_empty_heading_restores_the_heading() {
         vec![Some("Heading1".into()), Some("Normal".into())]
     );
     let right = t.nth_paragraph(1).unwrap();
-    let change = right.props_change().expect("the next-style switch is recorded");
+    let change = right
+        .props_change()
+        .expect("the next-style switch is recorded");
     assert_eq!(change.style_id.as_deref(), Some("Heading1"));
     assert_eq!(change.revision.author, ME);
     /* Reject all: exactly the original paragraph. */
@@ -218,7 +220,10 @@ fn rejecting_a_tracked_enter_in_an_empty_heading_restores_the_heading() {
     assert!(!rejected.has_revisions());
     assert_eq!(texts(&rejected), vec![""]);
     assert_eq!(styles(&rejected), vec![Some("Heading1".into())]);
-    let (a, b) = (rejected.nth_paragraph(0).unwrap(), d.nth_paragraph(0).unwrap());
+    let (a, b) = (
+        rejected.nth_paragraph(0).unwrap(),
+        d.nth_paragraph(0).unwrap(),
+    );
     assert_eq!(
         (&a.props, &a.direct_overrides, a.list_item),
         (&b.props, &b.direct_overrides, b.list_item)

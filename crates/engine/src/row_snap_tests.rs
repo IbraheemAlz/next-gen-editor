@@ -401,9 +401,10 @@ fn tracked_delete_marks_the_cells_text_and_backspace_the_rows() {
     /* Issue #755 — the WHOLE document: `Before` goes with its mark, as
     the untracked Delete removes it (the mark is recorded deleted). */
     assert!(
-        t.doc.blocks[0]
-            .as_paragraph()
-            .is_some_and(|p| p.mark_revisions.iter().any(|r| r.kind == RevisionKind::Delete)),
+        t.doc.blocks[0].as_paragraph().is_some_and(|p| p
+            .mark_revisions
+            .iter()
+            .any(|r| r.kind == RevisionKind::Delete)),
         "Before's mark is recorded as deleted"
     );
     assert_eq!(
@@ -435,7 +436,11 @@ fn tracked_delete_marks_the_cells_text_and_backspace_the_rows() {
     }
     let accepted = t.doc.resolve_all_revisions(true);
     let (removed, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 2, 2), RowDelete::Remove);
-    assert_eq!(shape(&accepted), shape(&removed), "accept == the untracked Backspace");
+    assert_eq!(
+        shape(&accepted),
+        shape(&removed),
+        "accept == the untracked Backspace"
+    );
     assert_eq!(shape(&accepted), r#"["c1" | "c2" | "c3"], "After""#);
     /* Reject gives the document back. */
     assert_eq!(shape(&t.doc.resolve_all_revisions(false)), shape(&d));
@@ -471,14 +476,29 @@ fn a_tracked_delete_into_a_table_takes_the_front_mark_by_the_untracked_rule() {
         grid(&[&["a1", "a2"], &["b1", "b2"]]),
         para("After"),
     ]);
-    let gone = check(&two, at(&[b(0)], 0), at(&[b(2), c(0, 1), b(0)], 2), RowDelete::Clear);
+    let gone = check(
+        &two,
+        at(&[b(0)], 0),
+        at(&[b(2), c(0, 1), b(0)], 2),
+        RowDelete::Clear,
+    );
     assert!(shape(&gone).starts_with('['), "{}", shape(&gone));
-    let gone = check(&two, at(&[b(0)], 0), at(&[b(2), c(0, 1), b(0)], 2), RowDelete::Remove);
+    let gone = check(
+        &two,
+        at(&[b(0)], 0),
+        at(&[b(2), c(0, 1), b(0)], 2),
+        RowDelete::Remove,
+    );
     assert_eq!(shape(&gone), r#"["b1" | "b2"], "After""#);
     /* The whole table removed and nothing after it: the paragraph holds
     the caret. */
     let last = doc_of(vec![para("Before"), grid(&[&["a1", "a2"], &["b1", "b2"]])]);
-    let held = check(&last, at(&[b(0)], 0), at(&[b(1), c(1, 1), b(0)], 2), RowDelete::Remove);
+    let held = check(
+        &last,
+        at(&[b(0)], 0),
+        at(&[b(1), c(1, 1), b(0)], 2),
+        RowDelete::Remove,
+    );
     assert_eq!(shape(&held), r#""""#);
     /* A section break on the mark: the paragraph stays. */
     let mut sect = oracle();

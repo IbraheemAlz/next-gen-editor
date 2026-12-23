@@ -221,7 +221,14 @@ fn centre(d: &DocumentTree, block: u32, review: Option<crate::ReviewStamp<'_>>) 
 
 /// What a rejection must give back: the style, the direct properties, the
 /// list binding (and the resolved view).
-fn state(p: &crate::Paragraph) -> (Option<String>, ParaProperties, ParaProperties, Option<crate::ListItem>) {
+fn state(
+    p: &crate::Paragraph,
+) -> (
+    Option<String>,
+    ParaProperties,
+    ParaProperties,
+    Option<crate::ListItem>,
+) {
     let mut direct = p.direct_overrides.clone();
     direct.change = None;
     let mut props = p.props.clone();
@@ -237,7 +244,10 @@ fn a_tracked_alignment_records_the_paragraph_as_it_was() {
     assert_eq!(p.props.alignment, Some(Alignment::Center));
     let c = p.props_change().expect("the change is recorded");
     assert_eq!(c.revision.kind, RevisionKind::FormatChange);
-    assert_eq!((c.revision.author.as_str(), c.revision.date.as_str()), (ME, WHEN));
+    assert_eq!(
+        (c.revision.author.as_str(), c.revision.date.as_str()),
+        (ME, WHEN)
+    );
     assert_eq!(c.revision.id, None, "an engine-made record has no w:id yet");
     assert_eq!(c.props.alignment, None, "recorded: no alignment of its own");
     assert_eq!(c.style_id, None);
@@ -334,11 +344,14 @@ fn accept_keeps_and_reject_restores_every_paragraph_command() {
         shadow: false,
         frame: false,
     };
-    type Cmd = Box<
-        dyn Fn(&DocumentTree, crate::LogicalPos, crate::LogicalPos) -> Option<DocumentTree>,
-    >;
+    type Cmd =
+        Box<dyn Fn(&DocumentTree, crate::LogicalPos, crate::LogicalPos) -> Option<DocumentTree>>;
     let commands: Vec<(&str, u32, Cmd)> = vec![
-        ("align", 0, Box::new(|d, s, e| Some(d.set_alignment(s, e, Alignment::Justify)))),
+        (
+            "align",
+            0,
+            Box::new(|d, s, e| Some(d.set_alignment(s, e, Alignment::Justify))),
+        ),
         (
             "direction",
             0,
@@ -369,7 +382,11 @@ fn accept_keeps_and_reject_restores_every_paragraph_command() {
             0,
             Box::new(|d, s, e| Some(d.set_paragraph_style(s, e, Some("Quote".into())))),
         ),
-        ("line spacing", 0, Box::new(|d, s, e| Some(d.set_line_spacing(s, e, 2.0)))),
+        (
+            "line spacing",
+            0,
+            Box::new(|d, s, e| Some(d.set_line_spacing(s, e, 2.0))),
+        ),
         (
             "shading",
             0,
@@ -403,8 +420,16 @@ fn accept_keeps_and_reject_restores_every_paragraph_command() {
                 .0
             }),
         ),
-        ("list level", 1, Box::new(|d, s, e| d.try_change_list_level_on_range(s, e, 1))),
-        ("list off", 1, Box::new(|d, s, e| d.try_clear_list_item_on_range(s, e))),
+        (
+            "list level",
+            1,
+            Box::new(|d, s, e| d.try_change_list_level_on_range(s, e, 1)),
+        ),
+        (
+            "list off",
+            1,
+            Box::new(|d, s, e| d.try_clear_list_item_on_range(s, e)),
+        ),
     ];
     for (name, block, f) in &commands {
         let t = command(&d, *block, stamp(), f);
@@ -441,5 +466,47 @@ fn a_change_read_from_the_file_is_the_record_that_stays() {
     let c = p.props_change().expect("kept");
     assert_eq!(c.revision.author, "Ann");
     assert_eq!(c.style_id.as_deref(), Some("Quote"));
-    assert_eq!(bag(&p.direct_overrides), vec![MARK_RPR.to_vec(), CHANGE_XML.to_vec()]);
+    assert_eq!(
+        bag(&p.direct_overrides),
+        vec![MARK_RPR.to_vec(), CHANGE_XML.to_vec()]
+    );
+}
+
+#[test]
+fn rejecting_list_off_gives_back_the_styles_list_not_a_direct_one() {
+    /* A paragraph in the list its STYLE binds (`List Bullet`); a tracked
+    "list off" writes Word's direct removal (`numId` 0). Rejecting it must
+    bring the style's list back as the style's — never baked in as the
+    paragraph's own `<w:numPr>`. */
+    let mut d = plain();
+    let item = crate::ListItem { num_id: 3, ilvl: 0 };
+    d.styles.insert(
+        "ListBullet".into(),
+        ParagraphStyle {
+            id: "ListBullet".into(),
+            name: "List Bullet".into(),
+            para: ParaProperties {
+                list_item: Some(item),
+                ..ParaProperties::default()
+            },
+            ..ParagraphStyle::default()
+        },
+    );
+    let d = d.set_paragraph_style(pos(0, 0), pos(0, 0), Some("ListBullet".into()));
+    let p = d.nth_paragraph(0).unwrap();
+    assert_eq!(
+        (p.list_item, p.direct_overrides.list_item),
+        (Some(item), None)
+    );
+    let t = command(&d, 0, stamp(), |d, s, e| {
+        d.try_clear_list_item_on_range(s, e)
+    });
+    let p = t.nth_paragraph(0).unwrap();
+    assert_eq!(p.list_item, None);
+    assert!(p.props_change().is_some());
+    let rejected = t.resolve_all_revisions(false);
+    let p = rejected.nth_paragraph(0).unwrap();
+    assert_eq!(p.list_item, Some(item), "back in the style's list");
+    assert_eq!(p.direct_overrides.list_item, None, "not as a direct numPr");
+    assert_eq!(p.direct_list_binding(), None);
 }

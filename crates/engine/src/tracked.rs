@@ -138,9 +138,7 @@ impl DocumentTree {
             let review = Some(ReviewStamp { author, date });
             let right = original.as_ref().and_then(|original| {
                 let mut right = out.paragraph_at_path(&right_path)?.clone();
-                right
-                    .settle_props_change(original, review)
-                    .then_some(right)
+                right.settle_props_change(original, review).then_some(right)
             });
             let mut blocks = out.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
@@ -508,7 +506,7 @@ impl DocumentTree {
                 && end_row.is_some()
                 && l >= s
                 && front.section_end.is_none()
-                && !(table_goes_whole && !is_para(e + 1))
+                && (!table_goes_whole || is_para(e + 1))
         });
         let mut end_idx = e;
         let mut end_off = e_off;

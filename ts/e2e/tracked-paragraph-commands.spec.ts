@@ -175,7 +175,7 @@ test('Enter in an empty Heading 1 with Track changes on, then Reject all, leaves
     expect(paras).toHaveLength(3);
     expect(paras[1]).toContain('<w:pStyle w:val="Heading1"/>');
     /* The new paragraph is Normal, its Heading 1 recorded as the change. */
-    expect(paras[2]).not.toMatch(/<w:pPr><w:pStyle w:val="Heading1"\/>/);
+    expect(paras[2]).toMatch(/^<w:p><w:pPr><w:pStyle w:val="Normal"\/>/);
     expect(paras[2]).toMatch(/<w:pPrChange [^>]*><w:pPr><w:pStyle w:val="Heading1"\/><\/w:pPr><\/w:pPrChange>/);
 
     const { refresh, rows } = reviewRows(page);

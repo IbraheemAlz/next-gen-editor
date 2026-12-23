@@ -101,7 +101,10 @@ fn push_original_rpr(prev: Option<&SpanStyle>, out: &mut String) {
 /// added to its grab bag; `None` when the paragraph has no change or its
 /// bag already carries the element (a change read from `.docx` writes its
 /// own bytes).
-pub(super) fn with_props_change(props: &ParaProperties, para: &Paragraph) -> Option<ParaProperties> {
+pub(super) fn with_props_change(
+    props: &ParaProperties,
+    para: &Paragraph,
+) -> Option<ParaProperties> {
     let change = para.props_change()?;
     let carries_one = engine::GrabBag::fragments_of(&props.grab_bag)
         .iter()
@@ -139,9 +142,8 @@ fn ppr_change_xml(change: &ParaPropsChange) -> String {
     let mut recorded = change.props.clone();
     recorded.change = None;
     if let Some(bag) = recorded.grab_bag.as_deref_mut() {
-        bag.fragments.retain(|f| {
-            !matches!(fragment_qname(f), b"w:pPrChange" | b"w:rPr" | b"w:sectPr")
-        });
+        bag.fragments
+            .retain(|f| !matches!(fragment_qname(f), b"w:pPrChange" | b"w:rPr" | b"w:sectPr"));
     }
     let children = ppr_children(
         &recorded,

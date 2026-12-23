@@ -70,8 +70,20 @@ fn props_rows(e: &Engine) -> usize {
 
 /// The paragraph's style, direct properties (record left out) and list
 /// binding — what a rejection must give back.
-fn state(e: &Engine, block: u32) -> (Option<String>, engine::ParaProperties, Option<engine::ListItem>) {
-    let p = e.undo.current().nth_paragraph(block).expect("paragraph").clone();
+fn state(
+    e: &Engine,
+    block: u32,
+) -> (
+    Option<String>,
+    engine::ParaProperties,
+    Option<engine::ListItem>,
+) {
+    let p = e
+        .undo
+        .current()
+        .nth_paragraph(block)
+        .expect("paragraph")
+        .clone();
     let mut direct = p.direct_overrides;
     direct.change = None;
     (p.style_id, direct, p.list_item)
@@ -177,13 +189,24 @@ fn every_paragraph_command_records_a_change_that_reject_undoes() {
         let mut e = tracking(two());
         let before = state(&e, 0);
         apply(&mut e, cmd);
-        assert_ne!(state(&e, 0), before, "{name}: the command changed the paragraph");
+        assert_ne!(
+            state(&e, 0),
+            before,
+            "{name}: the command changed the paragraph"
+        );
         let p = e.undo.current().nth_paragraph(0).expect("paragraph");
-        let change = p.props_change().unwrap_or_else(|| panic!("{name}: recorded"));
+        let change = p
+            .props_change()
+            .unwrap_or_else(|| panic!("{name}: recorded"));
         assert_eq!(change.revision.author, e.review_author, "{name}");
         assert_eq!(props_rows(&e), 1, "{name}: one row");
         assert!(
-            e.undo.current().nth_paragraph(1).unwrap().props_change().is_none(),
+            e.undo
+                .current()
+                .nth_paragraph(1)
+                .unwrap()
+                .props_change()
+                .is_none(),
             "{name}: the other paragraph records nothing"
         );
         let changed = state(&e, 0);
@@ -346,7 +369,8 @@ fn the_change_survives_save_and_reopen() {
 #[test]
 fn enter_in_an_empty_list_item_records_leaving_the_list() {
     let mut doc = two();
-    doc.blocks.push_back(engine::Block::Paragraph(engine::Paragraph::default()));
+    doc.blocks
+        .push_back(engine::Block::Paragraph(engine::Paragraph::default()));
     let mut e = tests::test_engine_with_doc(doc);
     apply(
         &mut e,
@@ -378,7 +402,8 @@ fn enter_in_an_empty_list_item_records_leaving_the_list() {
 #[test]
 fn reject_all_after_enter_in_an_empty_heading_restores_it() {
     let mut doc = two();
-    doc.blocks.push_back(engine::Block::Paragraph(engine::Paragraph::default()));
+    doc.blocks
+        .push_back(engine::Block::Paragraph(engine::Paragraph::default()));
     let mut e = tests::test_engine_with_doc(doc);
     apply(
         &mut e,
@@ -406,4 +431,49 @@ fn reject_all_after_enter_in_an_empty_heading_restores_it() {
     apply(&mut e, Command::RejectAllRevisions);
     assert_eq!(e.undo.current().paragraph_count(), 3);
     assert_eq!(state(&e, 2), before, "one empty Heading 1 again");
+}
+
+/// Issue #662 × #731 — Arabic typed into an EMPTY paragraph with review
+/// mode on makes it explicitly RTL in the same step; that stamp is a
+/// paragraph-property change like the toolbar's, so Reject All removes the
+/// text AND gives the paragraph its (unset) direction back, and Accept All
+/// keeps both.
+#[test]
+fn the_typed_rtl_stamp_is_recorded_in_review_mode() {
+    let mut doc = two();
+    doc.blocks
+        .push_back(engine::Block::Paragraph(engine::Paragraph::default()));
+    let mut e = tracking(doc);
+    let before = state(&e, 2);
+    assert_eq!(before.1.direction, None);
+    apply(
+        &mut e,
+        Command::SetSelection {
+            range: range(2),
+            caret: bpos_top(2, 0),
+        },
+    );
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "مرحبا".into(),
+        },
+    );
+    let p = e.undo.current().nth_paragraph(2).unwrap();
+    assert_eq!(p.props.direction, Some(engine::TextDirection::Rtl));
+    let change = p.props_change().expect("the direction stamp is recorded");
+    assert_eq!(change.props.direction, None);
+    assert_eq!(props_rows(&e), 1);
+    let mut accepted = tracking(e.undo.current().clone());
+    apply(&mut accepted, Command::AcceptAllRevisions);
+    let p = accepted.undo.current().nth_paragraph(2).unwrap();
+    assert_eq!(
+        (p.text.as_str(), p.props.direction),
+        ("مرحبا", Some(engine::TextDirection::Rtl))
+    );
+    apply(&mut e, Command::RejectAllRevisions);
+    let p = e.undo.current().nth_paragraph(2).unwrap();
+    assert_eq!(p.text, "");
+    assert_eq!(state(&e, 2), before, "the paragraph is as it was");
 }

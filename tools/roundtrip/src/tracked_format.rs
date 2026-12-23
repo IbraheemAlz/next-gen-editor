@@ -410,13 +410,16 @@ pub(crate) fn run_paragraph_change_roundtrip() -> Result<()> {
         })
         .context("step 69e: the command changed nothing")?;
     let (saved, got) = save_both("step 69e", &archive, &centred)?;
-    let recorded = format!(r#"" w:author="{REVIEWER}" w:date="{REVIEW_DATE}"><w:pPr/></w:pPrChange>"#);
+    let recorded =
+        format!(r#"" w:author="{REVIEWER}" w:date="{REVIEW_DATE}"><w:pPr/></w:pPrChange>"#);
     if !pure_insertion(xml.as_bytes(), got.as_bytes())
         || !got.contains(&recorded)
         || !got.contains(r#"<w:jc w:val="center"/>"#)
     {
-        bail!("step 69e: tracked centring
-{got}");
+        bail!(
+            "step 69e: tracked centring
+{got}"
+        );
     }
     let reread = read_docx(&saved).context("step 69e: reopen")?.document;
     let mine = reread
@@ -433,7 +436,9 @@ pub(crate) fn run_paragraph_change_roundtrip() -> Result<()> {
             .paragraph_at_path(&BlockPath::top(2))
             .context("step 69e: the paragraph after the table")?;
         if p.props_change().is_some()
-            || d.nth_paragraph(0).and_then(engine::Paragraph::props_change).is_none()
+            || d.nth_paragraph(0)
+                .and_then(engine::Paragraph::props_change)
+                .is_none()
         {
             bail!("step 69e: resolving the reviewer's change touched Ann's / kept its own");
         }

@@ -5441,26 +5441,28 @@ fn composition_base_direction(
 /// Stamp a [`typed_text_direction`] answer on the paragraphs `from..=to`
 /// (one paragraph when equal) as a direct override — `set_direction`, the
 /// toolbar's own write, so `ApplyStyle` keeps it and the writer emits it.
+/// Issue #662 — with `review` (review mode on, in the body) the stamp is a
+/// paragraph-property change like the toolbar's: recorded through the ONE
+/// recorder ([`DocumentTree::paragraph_command`]), so rejecting the typing
+/// gives the paragraph its direction back too.
 fn with_typed_direction(
     doc: DocumentTree,
     from: &BridgeBlockPath,
     to: &BridgeBlockPath,
     direction: Option<engine::TextDirection>,
+    review: Option<engine::ReviewStamp<'_>>,
 ) -> DocumentTree {
-    match direction {
-        Some(d) => doc.set_direction(
-            EnginePos {
-                path: bridge_to_engine_path(from.clone()),
-                offset: 0,
-            },
-            EnginePos {
-                path: bridge_to_engine_path(to.clone()),
-                offset: 0,
-            },
-            d,
-        ),
-        None => doc,
-    }
+    let Some(d) = direction else {
+        return doc;
+    };
+    let at = |path: &BridgeBlockPath| EnginePos {
+        path: bridge_to_engine_path(path.clone()),
+        offset: 0,
+    };
+    doc.paragraph_command(at(from), at(to), review, |doc, s, e| {
+        Some(doc.set_direction(s, e, d))
+    })
+    .unwrap_or(doc)
 }
 
 /// Issue #731 — [`typed_text_direction`] for a multi-line plain paste of
@@ -5504,6 +5506,7 @@ fn seeded_document(text: &str) -> DocumentTree {
         &top,
         &top,
         typed_text_direction(true, None, text),
+        None,
     )
 }
 
@@ -11300,7 +11303,7 @@ impl Engine {
             .and_then(|p| typed_text_direction(holds_no_text(&p.text), p.props.direction, &text));
         let at_path = engine_to_bridge_path(pos.path.clone());
         let new_doc = self.undo.current().insert_text(pos, &text);
-        let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed);
+        let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed, None);
         self.undo.push(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -17633,7 +17636,9 @@ impl Engine {
         /* Issue #731 — as in the body. */
         let typed = typed_direction_at(&base, &start.path, &text);
         let new_doc = base.insert_text(to_engine_pos(start.clone()), &text);
-        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
+        /* A story records no tracked change (#662: the review pane
+        resolves the body only). */
+        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, None);
         let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` is the live selection's start or
         `do_insert_text_interactive`'s `clamp_pos`'d `at`, never a raw wire
@@ -17840,6 +17845,7 @@ impl Engine {
                 &block_path_plus(&start.path, line),
                 &caret.path,
                 Some(d),
+                None,
             ),
             None => new_doc,
         };
@@ -19313,7 +19319,12 @@ impl Engine {
         } else {
             base.insert_text(to_engine_pos(start.clone()), &text)
         };
-        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
+        /* Issue #662 — with review mode on the stamp is recorded. */
+        let review = tracking.then_some(engine::ReviewStamp {
+            author: &author,
+            date: &date,
+        });
+        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, review);
         /* Issue #512 audit: `start` is the live selection's start (every
         selection store is clamped) or the `clamp_pos`'d `at` above - never a
         raw wire offset - so the add cannot wrap. */
@@ -19443,8 +19454,7 @@ impl Engine {
         let review = self.review_stamp(date.as_deref());
         if collapsed
             && (review.is_none() || !self.story_active())
-            && let Some(exited) =
-                self.with_selection_doc(|d| empty_list_item_exit(d, &at, review))
+            && let Some(exited) = self.with_selection_doc(|d| empty_list_item_exit(d, &at, review))
         {
             self.layout_cache.get_mut().clear();
             if self.story_active() {
@@ -20400,23 +20410,23 @@ impl Engine {
         let first = start.path.clone();
         /* Issue #366 — with review mode on, every pasted line is a
         tracked insertion and every newline an inserted paragraph mark. */
-        let (new_doc, caret) = if self.tracking_changes {
-            base.tracked_insert_multiline(
-                to_engine_pos(start),
-                &normalized,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.insert_multiline(to_engine_pos(start), &normalized)
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let (new_doc, caret) = match review {
+            Some(r) => {
+                base.tracked_insert_multiline(to_engine_pos(start), &normalized, r.author, r.date)
+            }
+            None => base.insert_multiline(to_engine_pos(start), &normalized),
         };
         let caret = to_bridge_pos(caret);
+        /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = match typed {
             Some((line, d)) => with_typed_direction(
                 new_doc,
                 &block_path_plus(&first, line),
                 &caret.path,
                 Some(d),
+                review,
             ),
             None => new_doc,
         };
@@ -20508,17 +20518,16 @@ impl Engine {
         let landing = start.path.clone();
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
-        let (new_doc, caret) = if self.tracking_changes {
-            base.tracked_insert_rich_blocks(
-                to_engine_pos(start),
-                &blocks_in,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.insert_rich_blocks(to_engine_pos(start), &blocks_in)
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let (new_doc, caret) = match review {
+            Some(r) => {
+                base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
+            }
+            None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
-        let new_doc = with_typed_direction(new_doc, &landing, &landing, typed);
+        /* Issue #662 — with review mode on the stamp is recorded. */
+        let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
         self.commit_edit(new_doc, to_bridge_pos(caret))
     }
 

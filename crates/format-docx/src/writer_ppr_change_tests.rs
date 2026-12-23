@@ -212,7 +212,10 @@ fn an_editor_made_change_is_written_and_reads_back() {
         ppr.ends_with(r#"" w:author="Rev &amp; Co" w:date="2026-12-23T00:00:00Z"><w:pPr><w:pStyle w:val="Quote"/><w:spacing w:after="120"/></w:pPr></w:pPrChange>"#),
         "{ppr}"
     );
-    assert!(!out.contains('\u{1}') && !out.contains('\u{2}'), "no id token left: {out}");
+    assert!(
+        !out.contains('\u{1}') && !out.contains('\u{2}'),
+        "no id token left: {out}"
+    );
     /* Pure insertion: the source paragraphs' bytes are all still there,
     in order (the pieces between the insertions). */
     let mut from = 0;
