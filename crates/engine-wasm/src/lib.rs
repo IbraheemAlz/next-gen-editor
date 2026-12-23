@@ -81,6 +81,9 @@ mod emu_guard;
 /// Issue #501 — the command-boundary font-size range guard (a run / mark /
 /// style size stays inside Word's 1..=1638 pt).
 mod font_size_guard;
+/// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case and
+/// the formatting keys.
+mod format_commands;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -128,7 +131,6 @@ struct RenderConfig {
 /// direction of its own and no `<w:docDefaults>` `<w:bidi>` falls back
 /// to, whatever its text, issue #731; it was RTL, which laid every empty paragraph
 /// and table cell out right to left in a Latin document).
-#[cfg(any(test, feature = "fuzz-native"))]
 const SHELL_PX_SIZE: f32 = 24.0;
 #[cfg(any(test, feature = "fuzz-native"))]
 const SHELL_LINE_HEIGHT: f32 = 36.0;
@@ -140,7 +142,6 @@ const SHELL_LINE_HEIGHT: f32 = 36.0;
 const SHELL_BASE_SCALE: f32 = (4.0_f64 / 3.0) as f32;
 /// The seed / fallback-root face id: the first Latin entry of
 /// `ts/public/fonts.json` `defaults_by_script`.
-#[cfg(any(test, feature = "fuzz-native"))]
 const SHELL_SEED_FONT_ID: &str = "liberation";
 
 #[cfg(any(test, feature = "fuzz-native"))]
@@ -309,6 +310,10 @@ struct EngineSnapshotV1 {
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
     pending_format: Option<SpanStyle>,
+    /// Issue #847 — the Format Painter's copied formatting. Absent while
+    /// nothing was copied (and in older snapshots).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copied_format: Option<engine::CopiedFormat>,
     caret_affinity: CaretAffinity,
     tracking_changes: bool,
     review_author: String,
@@ -1342,6 +1347,9 @@ pub struct Engine {
     /// interactive `InsertText` overlays it onto the typed text. It persists
     /// across keystrokes and is cleared only when the caret moves.
     pending_format: Option<SpanStyle>,
+    /// Issue #847 — the formatting the Format Painter carries
+    /// (`Command::CopyFormatting`), until the next copy or a new document.
+    copied_format: Option<engine::CopiedFormat>,
     /// Incremental-relayout cache (Backlog #13): memoizes `layout_paragraph`
     /// keyed by a content + render-config hash. An edit only re-shapes the
     /// changed paragraph; the rest are clones shifted by a Y delta. Issue
@@ -1608,6 +1616,7 @@ fn assemble_engine(
         composition: None,
         composition_flushed: false,
         pending_format: None,
+        copied_format: None,
         layout_cache: new_layout_cache(),
         layout_snapshot: RefCell::new(None),
         sections_memo: RefCell::new(None),
@@ -11412,6 +11421,11 @@ impl Engine {
             // `Table.dirty = true` so the writer regenerates on save.
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
             Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
+            Command::ClearFormatting { scope } => self.do_clear_formatting(scope),
+            Command::CopyFormatting => self.do_copy_formatting(),
+            Command::PasteFormatting => self.do_paste_formatting(),
+            Command::ChangeCase { to } => self.do_change_case(to),
+            Command::FormatSelection { op } => self.do_format_selection(op),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
                 table_path,
@@ -12570,6 +12584,7 @@ impl Engine {
             stashed_body_selection: self.stashed_body_selection.clone(),
             active_story: self.active_story.clone(),
             pending_format: self.pending_format.clone(),
+            copied_format: self.copied_format.clone(),
             caret_affinity: self.caret_affinity,
             tracking_changes: self.tracking_changes,
             review_author: self.review_author.clone(),
@@ -12835,6 +12850,7 @@ impl Engine {
         self.selection = s.selection;
         self.stashed_body_selection = s.stashed_body_selection;
         self.pending_format = s.pending_format;
+        self.copied_format = s.copied_format;
         self.mark_selection = s.mark_selection;
         /* Issue #615 — never persisted: a restored session extends from
         its (snapped) selection ends. */
@@ -15135,6 +15151,7 @@ impl Engine {
     /// reaches the nested paragraphs too.
     fn format_pieces(
         &self,
+        doc: &DocumentTree,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
     ) -> Vec<(EnginePos, EnginePos)> {
@@ -15142,11 +15159,7 @@ impl Engine {
         let Some(CellRect { table, rows, cols }) = self.cell_rect_for(start, end) else {
             return linear();
         };
-        let targets = self.undo.current().cell_rect_targets(
-            &bridge_to_engine_path(table.clone()),
-            rows,
-            cols,
-        );
+        let targets = doc.cell_rect_targets(&bridge_to_engine_path(table.clone()), rows, cols);
         /* The cell a path sits in: the table path plus the `Cell` step. */
         let cell_key = table.steps.len() + 1;
         let mut pieces: Vec<(EnginePos, EnginePos)> = Vec::new();
@@ -15194,16 +15207,30 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
-        let date = self.tracking_changes.then(|| self.current_review_date());
+        self.fold_pieces_in(self.undo.current(), start, end, true, &mut f)
+    }
+
+    /// [`Self::fold_changed_pieces`] over `doc`, the tree the selection
+    /// addresses (issue #848: the edited story's too); `record`: with review
+    /// mode on each changed paragraph records its change (the body's do).
+    fn fold_pieces_in(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        record: bool,
+        mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
+    ) -> Option<DocumentTree> {
+        let date = (record && self.tracking_changes).then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
-        let mut doc: Option<DocumentTree> = None;
-        for (s, e) in self.format_pieces(start, end) {
-            let base = doc.as_ref().unwrap_or(self.undo.current());
+        let mut changed: Option<DocumentTree> = None;
+        for (s, e) in self.format_pieces(doc, start, end) {
+            let base = changed.as_ref().unwrap_or(doc);
             if let Some(next) = base.paragraph_command(s, e, review, &mut f) {
-                doc = Some(next);
+                changed = Some(next);
             }
         }
-        doc
+        changed
     }
 
     /// Issue #662 — who records a tracked paragraph-property change:
@@ -22624,6 +22651,8 @@ impl Engine {
         self.composition = None;
         self.composition_flushed = false;
         self.pending_format = None;
+        /* Issue #847 — its styles and lists are the old document's. */
+        self.copied_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.a11y_cache = None;
         self.image_cache.clear();
@@ -24810,6 +24839,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -25709,6 +25739,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -25777,6 +25808,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -25836,6 +25868,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -25977,6 +26010,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -26653,6 +26687,7 @@ mod tests {
                 composition: None,
                 composition_flushed: false,
                 pending_format: None,
+                copied_format: None,
                 layout_cache: new_layout_cache(),
                 layout_snapshot: RefCell::new(None),
                 sections_memo: RefCell::new(None),
@@ -30426,6 +30461,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -35792,6 +35828,11 @@ mod toggle_formatting_tests;
 /// Oracle epic #733 — issues #777 / #747 / #748 / #785 / #773.
 #[cfg(test)]
 mod oracle_format_tests;
+
+/// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case, the
+/// formatting keys.
+#[cfg(test)]
+mod format_commands_tests;
 
 #[cfg(test)]
 mod complex_script_tests;
