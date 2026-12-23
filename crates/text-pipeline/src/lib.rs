@@ -7,6 +7,7 @@
 //! script detection + per-script font resolution, §13.A).
 //! Issue #329: `substitution` (metric-compatible font substitution table).
 //! Issue #730: `symbol_fonts` (Symbol / Wingdings code pages -> Unicode).
+//! Issue #845: `normalize` (Unicode decomposition for comparing text).
 
 pub mod bidi;
 pub mod fonts;
@@ -14,6 +15,7 @@ pub mod hyphenate;
 pub mod justify;
 pub mod justify_kashida;
 pub mod line_break;
+pub mod normalize;
 pub mod script;
 pub mod shape;
 pub mod substitution;
