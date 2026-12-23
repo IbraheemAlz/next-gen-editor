@@ -170,6 +170,8 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
             before_twips,
             after_twips,
         },
+        /* Issue #623 — flags beside a value; any combination is valid. */
+        spacing_zero: _,
         direction: _,
         line_height,
         keep_next: _,

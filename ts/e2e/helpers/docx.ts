@@ -49,19 +49,43 @@ export interface PackageParts {
     documentRels?: string;
 }
 
-/** A minimal OPC package around `document` (a full `word/document.xml`). */
-export function storedDocx(document: string, parts: PackageParts = {}): Uint8Array {
+/** A minimal OPC package around `document` (a full `word/document.xml`),
+ *  with a style part when `styles` (a full `word/styles.xml`) is given;
+ *  `parts` spells the package's own parts another way. */
+export function storedDocx(
+    document: string,
+    styles?: string,
+    parts: PackageParts = {},
+): Uint8Array {
     const enc = new TextEncoder();
-    let zip = emptyZip();
-    for (const [name, xml] of [
+    const entries: Array<[string, string]> = [
         ['[Content_Types].xml', parts.contentTypes ?? CONTENT_TYPES],
         ['_rels/.rels', DOT_RELS],
         ['word/document.xml', document],
         ['word/_rels/document.xml.rels', parts.documentRels ?? DOC_RELS],
-    ] as const) {
-        zip = appendStoredEntry(zip, name, enc.encode(xml));
+    ];
+    if (styles !== undefined) {
+        entries[0]![1] = entries[0]![1].replace(
+            '</Types>',
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
+        );
+        entries[3]![1] = entries[3]![1].replace(
+            '/>',
+            '><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+        );
+        entries.push(['word/styles.xml', styles]);
     }
+    let zip = emptyZip();
+    for (const [name, xml] of entries) zip = appendStoredEntry(zip, name, enc.encode(xml));
     return zip;
+}
+
+/** A `word/styles.xml` whose `<w:styles>` holds `body`. */
+export function stylesXml(body: string): string {
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        `<w:styles xmlns:w="${W_NS}">${body}</w:styles>`
+    );
 }
 
 /** Issue #467 - read one entry of a (deflate / stored) zip as UTF-8, e.g.

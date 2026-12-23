@@ -439,7 +439,19 @@ impl DocumentTree {
             .row_edge(t, re, true)
             .is_some_and(|p| p.path == to.path && self.snap_pos(to.clone()).offset >= p.offset);
         let whole = |r: u32| (r > rs || at_row_start) && (r < re || at_row_end);
-        let whole_rows: Vec<u32> = (rs..=re).filter(|&r| whole(r)).collect();
+        let mut whole_rows: Vec<u32> = (rs..=re).filter(|&r| whole(r)).collect();
+        /* Issue #638 — rows below the range's last one that hold nothing but
+        continuations of its vertical merges have no position of their own
+        (the descent skips them): they go with the row they continue. */
+        if whole(re) {
+            let merged = |r: &u32| {
+                table.rows[*r as usize]
+                    .cells
+                    .iter()
+                    .all(|c| c.props.v_merge == VMergeRole::Continue)
+            };
+            whole_rows.extend((re + 1..n_rows).take_while(merged));
+        }
         if whole_rows.len() as u32 == n_rows {
             return Some((self.clone(), TableCut::Whole));
         }

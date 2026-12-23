@@ -73,6 +73,7 @@ for (const { name, parts } of SPELLINGS) {
         await boot(page);
         const source = storedDocx(
             documentXml('<w:p><w:r><w:t>before the picture</w:t></w:r></w:p><w:sectPr/>'),
+            undefined,
             parts,
         );
         await open(page, 'bare-rels.docx', source);
