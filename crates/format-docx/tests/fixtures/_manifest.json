@@ -280,6 +280,24 @@
         "document_xml_drift_bytes": 141
       }
     },
+    "list_style_numbering.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 6,
+        "paragraph_texts": [
+          "Introduction",
+          "Chapter one",
+          "Tracked bullet",
+          "Styled bullet",
+          "Plain body text",
+          "Boxed paragraph"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "mirror_margins.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -752,6 +770,31 @@
         "paragraph_texts": [
           "Rows under review",
           "after"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "uneven_columns.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 13,
+        "paragraph_texts": [
+          "Leftmost Lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis.",
+          "Magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem.",
+          "Quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna.",
+          "Nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam.",
+          "Orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc.",
+          "Sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci.",
+          "Rightmost Sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci.",
+          "Justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum.",
+          "Nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae.",
+          "Dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus.",
+          "Magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem.",
+          "Orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc.",
+          "Ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta lacus orci nibh quam elit lorem ipsum dolor sit amet nunc vitae magna justo felis porta."
         ]
       },
       "roundtrip": {
