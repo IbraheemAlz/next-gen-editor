@@ -167,6 +167,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   on a call site; flag off is geometry-identical. The formatted number
   itself is `engine::PageNumType::number` (issue #732: saturating), for the
   stamp and the PAGE fields alike.
+- **Which side of a sheet a section opens on is ONE rule (issues #74 /
+  #876).** `section_start::SheetSides::blank_sheet_before` (engine-wasm)
+  puts an EMPTY sheet in front of an `evenPage` / `oddPage` section on the
+  wrong side and, in a two-sided document (`<w:mirrorMargins/>` or
+  `<w:evenAndOddHeaders/>`), of any section whose first number has the
+  parity of the page in front (a restart). The sheet takes the number it
+  skips, has no bands, text or page decoration (`blank_sheets`), and
+  counts: NUMPAGES is stamped over the whole document
+  (`layout::stamp_page_count`), not per section. A section without a
+  restart goes on from the NUMBER of the page in front, never from the
+  sheet count.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with

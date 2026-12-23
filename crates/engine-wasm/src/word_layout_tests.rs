@@ -1,6 +1,7 @@
 //! Small layout facts measured in Word's own page rendering (24 December
 //! 2026), end to end from a `.docx`: what justification stretches and what a
-//! soft break does to its line (issue #603).
+//! soft break does to its line (issue #603), and the empty sheet a two-sided
+//! document leaves in front of a restarted page number (issue #876).
 
 use super::*;
 use format_docx::test_fixtures::settings_docx;
@@ -79,13 +80,18 @@ fn build(e: &Engine) -> Vec<PageBox> {
     pages
 }
 
-/// An A4 `<w:sectPr>` with 1-inch margins and `extra` children in front.
-fn sect_pr(extra: &str) -> String {
+/// An A4 `<w:sectPr>` with 1-inch margins, `front` children before the page
+/// size and `back` children behind the margins.
+fn sect_pr_with(front: &str, back: &str) -> String {
     format!(
-        "<w:sectPr>{extra}<w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
+        "<w:sectPr>{front}<w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
          <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
-         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>{back}</w:sectPr>"
     )
+}
+
+fn sect_pr() -> String {
+    sect_pr_with("", "")
 }
 
 const TEXT_WIDTH: f32 = (11906 - 2 * 1440) as f32 / 20.0;
@@ -111,12 +117,12 @@ fn first_line_width(e: &Engine) -> f32 {
 /// switch is read, never written: a save without an edit gives the file back.
 #[test]
 fn a_soft_break_fills_a_justified_line_unless_the_document_says_no() {
-    let word = settings_docx(SOFT_BROKEN, &sect_pr(""), "", "");
+    let word = settings_docx(SOFT_BROKEN, &sect_pr(), "", "");
     let mut e = open(word.clone());
     near(first_line_width(&e), TEXT_WIDTH, "filled");
     assert_saves_unchanged(&mut e, &word);
 
-    let compat = settings_docx(SOFT_BROKEN, &sect_pr(""), "", "<w:doNotExpandShiftReturn/>");
+    let compat = settings_docx(SOFT_BROKEN, &sect_pr(), "", "<w:doNotExpandShiftReturn/>");
     let mut e = open(compat.clone());
     assert!(e.undo.current().settings.do_not_expand_shift_return);
     assert!(first_line_width(&e) < TEXT_WIDTH / 2.0, "as typed");
@@ -127,7 +133,7 @@ fn a_soft_break_fills_a_justified_line_unless_the_document_says_no() {
 /// never shares a cached box.
 #[test]
 fn the_shift_return_switch_is_in_the_paragraph_key() {
-    let e = open(settings_docx(SOFT_BROKEN, &sect_pr(""), "", ""));
+    let e = open(settings_docx(SOFT_BROKEN, &sect_pr(), "", ""));
     let cfg = e.layout_cfg.clone().expect("cfg");
     let doc = e.undo.current();
     let mut other = doc.clone();
@@ -139,4 +145,116 @@ fn the_shift_return_switch_is_in_the_paragraph_key() {
         paragraph_cache_key::paragraph_layout_key(p, &cfg, 1.0, 300.0, StyleContext::of(doc))
     };
     assert_ne!(key(doc), key(&other));
+}
+
+/* ---------------- issue #876: blank sheets ---------------- */
+
+/// One section: the page its paragraph `text` is on, `kind` (`w:type`) and
+/// the number it restarts at.
+struct Section(&'static str, &'static str, Option<u32>);
+
+/// A document of one-page sections, each with a page border, under the
+/// settings `toggles`. The last paragraph shows the page count.
+fn sections_docx(toggles: &str, sections: &[Section]) -> Vec<u8> {
+    let border = "<w:pgBorders><w:top w:val=\"single\" w:sz=\"8\" w:space=\"4\" \
+                  w:color=\"000000\"/></w:pgBorders>";
+    let sect = |s: &Section| {
+        let start =
+            s.2.map_or(String::new(), |n| format!("<w:pgNumType w:start=\"{n}\"/>"));
+        let kind = format!("<w:type w:val=\"{}\"/>", s.1);
+        sect_pr_with(&kind, &format!("{border}{start}"))
+    };
+    let (last, before) = sections.split_last().expect("a section");
+    let mut body: String = before
+        .iter()
+        .map(|s| {
+            format!(
+                "<w:p><w:pPr>{}</w:pPr><w:r><w:t>{}</w:t></w:r></w:p>",
+                sect(s),
+                s.0
+            )
+        })
+        .collect();
+    body.push_str(&format!(
+        "<w:p><w:r><w:t xml:space=\"preserve\">{} </w:t></w:r>\
+         <w:fldSimple w:instr=\" NUMPAGES \"><w:r><w:t>0</w:t></w:r></w:fldSimple></w:p>",
+        last.0
+    ));
+    settings_docx(&body, &sect(last), toggles, "")
+}
+
+/// The pages of `e` as `(number, blank)`.
+fn sheets(e: &Engine) -> Vec<(u32, bool)> {
+    build(e)
+        .iter()
+        .map(|p| (p.page_number, p.blocks.is_empty()))
+        .collect()
+}
+
+const NEXT: &str = "nextPage";
+const TWO_SIDED: [&str; 2] = ["<w:mirrorMargins/>", "<w:evenAndOddHeaders/>"];
+
+/// Word's rows: page 1 and a restart at 1 leave one empty sheet between them
+/// in a two-sided document and none in any other; a restart at 4 needs none.
+#[test]
+fn a_restart_on_the_same_side_leaves_a_blank_sheet_in_a_two_sided_document() {
+    let at_one = [Section("one", NEXT, None), Section("again", NEXT, Some(1))];
+    let at_four = [Section("one", NEXT, None), Section("four", NEXT, Some(4))];
+    for toggle in TWO_SIDED {
+        let e = open(sections_docx(toggle, &at_one));
+        assert_eq!(sheets(&e), [(1, false), (2, true), (1, false)], "{toggle}");
+        let e = open(sections_docx(toggle, &at_four));
+        assert_eq!(sheets(&e), [(1, false), (4, false)], "{toggle}");
+    }
+    let e = open(sections_docx("", &at_one));
+    assert_eq!(sheets(&e), [(1, false), (1, false)], "one-sided");
+}
+
+/// The rows behind the restarts: page 4 and an `evenPage` section leave the
+/// sheet 5 empty, page 6 and an `oddPage` section nothing. The section
+/// numbers go on from the page in front, also where the restarts moved them
+/// away from the sheet count.
+#[test]
+fn even_and_odd_sections_count_on_from_the_page_in_front() {
+    let all = [
+        Section("one", NEXT, None),
+        Section("again", NEXT, Some(1)),
+        Section("four", NEXT, Some(4)),
+        Section("six", "evenPage", None),
+        Section("seven", "oddPage", None),
+        Section("eight", NEXT, None),
+    ];
+    let tail = [(4, false), (5, true), (6, false), (7, false), (8, false)];
+    let e = open(sections_docx("<w:evenAndOddHeaders/>", &all));
+    let mut want = vec![(1, false), (2, true), (1, false)];
+    want.extend(tail);
+    assert_eq!(sheets(&e), want, "two-sided");
+    let e = open(sections_docx("", &all));
+    let mut want = vec![(1, false), (1, false)];
+    want.extend(tail);
+    assert_eq!(sheets(&e), want, "one-sided");
+}
+
+/// The sheet is really empty (no page border either), the page count counts
+/// it, and the PDF prints it.
+#[test]
+fn the_blank_sheet_is_empty_counted_and_printed() {
+    let e = open(sections_docx(
+        "<w:mirrorMargins/>",
+        &[Section("one", NEXT, None), Section("again", NEXT, Some(1))],
+    ));
+    let pages = build(&e);
+    let blank = &pages[1];
+    assert!(blank.header.is_none() && blank.footer.is_none() && blank.floats.is_empty());
+    assert!(blank.decor.borders.is_none(), "no page border");
+    assert!(pages[0].decor.borders.is_some() && pages[2].decor.borders.is_some());
+    let last = pages[2].blocks[0].as_paragraph().expect("a paragraph");
+    assert_eq!(last.fields[0].evaluated_text.as_deref(), Some("3"));
+
+    let mut e = e;
+    let conformance = bridge::PdfConformance::A1b;
+    match apply(&mut e, Command::ExportPdf { conformance }) {
+        Event::PdfExported { pages, .. } => assert_eq!(pages, 3, "printed sheets"),
+        other => panic!("export: {other:?}"),
+    }
 }

@@ -3273,47 +3273,48 @@ impl<'r> Paginator<'r> {
         while !self.cur_notes.is_empty() || !self.footnote_carry.is_empty() {
             self.flush_page();
         }
-        /* Phase 2 audit (gap D.1) — NUMPAGES second pass. The first
-        pass (in `flush_page`) only knows `pages.len() + 1`; the total
-        is only fixed once every page has flushed. Walk every emitted
-        page and stamp NUMPAGES on any field that hadn't already been
-        evaluated as PAGE. */
-        let total_pages = self.pages.len() as u32;
-        let total_env = engine::FieldEnv::default().with_page(None, Some(total_pages));
         /* Issue #77 — frozen fields (field-code view) skip the pass. */
-        let pages_to_stamp: &mut [PageBox] = if self.fields_frozen {
-            &mut []
-        } else {
-            &mut self.pages
-        };
-        for page in pages_to_stamp.iter_mut() {
-            let mut stamp = |para: &mut ParagraphBox| {
-                for f in para.fields.iter_mut() {
-                    let synthetic = engine::Field {
-                        start: f.byte_range.start,
-                        end: f.byte_range.end,
-                        instruction: f.instruction.clone(),
-                        span: None,
-                        source: None,
-                    };
-                    if synthetic.typed() == engine::TypedField::NumPages {
-                        f.evaluated_text = synthetic.evaluate_in(&total_env);
-                    }
-                }
-            };
-            for block in page.blocks.iter_mut() {
-                Self::for_each_paragraph_in_block(block, &mut stamp);
-            }
-            if let Some(hf) = page.header.as_mut() {
-                hf.for_each_paragraph_mut(&mut stamp);
-            }
-            if let Some(hf) = page.footer.as_mut() {
-                hf.for_each_paragraph_mut(&mut stamp);
-            }
-            page.footnotes.for_each_paragraph_mut(&mut stamp);
-            page.endnotes.for_each_paragraph_mut(&mut stamp);
+        if !self.fields_frozen {
+            let total = self.pages.len() as u32;
+            stamp_page_count(&mut self.pages, total);
         }
         std::mem::take(&mut self.pages)
+    }
+}
+
+/// Phase 2 audit (gap D.1) — the NUMPAGES pass: every field of `pages` that
+/// asks for the page count shows `total`, which is only fixed once every page
+/// has flushed. One paginator knows the pages of its own sections; a caller
+/// that puts a document together from several (issue #876) stamps the whole
+/// again, blank sheets included.
+pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
+    let env = engine::FieldEnv::default().with_page(None, Some(total));
+    let mut stamp = |para: &mut ParagraphBox| {
+        for f in para.fields.iter_mut() {
+            let synthetic = engine::Field {
+                start: f.byte_range.start,
+                end: f.byte_range.end,
+                instruction: f.instruction.clone(),
+                span: None,
+                source: None,
+            };
+            if synthetic.typed() == engine::TypedField::NumPages {
+                f.evaluated_text = synthetic.evaluate_in(&env);
+            }
+        }
+    };
+    for page in pages {
+        for block in page.blocks.iter_mut() {
+            Paginator::for_each_paragraph_in_block(block, &mut stamp);
+        }
+        for hf in [page.header.as_mut(), page.footer.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            hf.for_each_paragraph_mut(&mut stamp);
+        }
+        page.footnotes.for_each_paragraph_mut(&mut stamp);
+        page.endnotes.for_each_paragraph_mut(&mut stamp);
     }
 }
 

@@ -74,6 +74,7 @@ mod read_report;
 /// outcome of each tail command).
 mod replay_journal;
 mod save_report;
+mod section_start;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=48` eighths of a point, Word's 1/4 pt ..= 6 pt).
@@ -4879,7 +4880,8 @@ impl DropCapCarry {
 /// Issue #328 — fill every page's [`layout::PageDecor`]: the section's
 /// `<w:pgBorders>` box (per `w:display`) and its `<w:lnNumType>` line
 /// numbers. A page belongs to the section of its first block (a blank
-/// page to the previous page's); a block's lines are numbered under its
+/// page to the previous page's; one of the `blank_sheets` to none, issue
+/// #876); a block's lines are numbered under its
 /// own section, so a continuous section break mid-page switches
 /// numbering there. Tables, paragraphs with `w:suppressLineNumbers` and
 /// drop-cap frames are neither counted nor numbered (Word's rule);
@@ -4887,6 +4889,7 @@ impl DropCapCarry {
 #[allow(clippy::too_many_arguments)]
 fn apply_page_decor(
     pages: &mut [PageBox],
+    blank_sheets: &[usize],
     page_paths: &[Vec<EngineBlockPath>],
     sections: &[engine::Section],
     doc: &DocumentTree,
@@ -4934,6 +4937,9 @@ fn apply_page_decor(
     let mut counter: Option<u32> = None;
     let mut counted_sect: Option<usize> = None;
     for (pi, page) in pages.iter_mut().enumerate() {
+        if blank_sheets.contains(&pi) {
+            continue;
+        }
         let paths = page_paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
         let block_sects: Vec<Option<usize>> = (0..page.blocks.len())
             .map(|j| paths.get(j).and_then(top_block).and_then(section_of))
@@ -13496,6 +13502,8 @@ impl Engine {
         by `push_block` (paginator may emit prior pages first). */
         let mut emitted_pages: Vec<PageBox> = Vec::new();
         let mut emitted_paths: Vec<Vec<EngineBlockPath>> = Vec::new();
+        /* Issue #876 — the pages that are only the empty side of a sheet. */
+        let mut blank_sheets: Vec<usize> = Vec::new();
         /* Audit gap C.H1 — viewport-cull bookkeeping. `processed_blocks`
         is the running count of top-level blocks fully consumed by the
         paginator (paragraph or table). `total_blocks` is the doc-wide
@@ -13594,23 +13602,18 @@ impl Engine {
                 paths_taken.resize_with(consume, Vec::new);
                 emitted_paths.append(&mut paths_taken);
             }
-            /* Issue #74 — Even/OddPage section start: when the incoming
-            page's FORMATTED number has the wrong parity (and no
-            pgNumType restart forces a number), emit ONE blank filler
-            page. The filler consumes a page number — PAGE fields
-            count it — and paints as an empty sheet (issue contract:
-            no bands, no body). A restart with mismatched parity is
-            left as-is: a filler cannot fix a forced number. */
-            if sect_idx > 0
-                && matches!(
-                    section.section_type,
-                    engine::SectionType::EvenPage | engine::SectionType::OddPage
-                )
-                && section.page_num.start.is_none()
-            {
-                let incoming = emitted_pages.len() as u32 + 1;
-                let want_even = matches!(section.section_type, engine::SectionType::EvenPage);
-                if (incoming % 2 == 0) != want_even {
+            /* Issues #74 / #876 — an even / odd page section on the wrong
+            side, or (in a two-sided document) a restarted number of the
+            parity of the page in front: ONE blank sheet in between
+            (`SheetSides`). It consumes a page number — PAGE fields count
+            it — and paints as an empty sheet: no bands, no body, no page
+            decoration. */
+            if sect_idx > 0 && !is_continuous {
+                let previous = emitted_pages.last().map_or(0, |p| p.page_number);
+                if section_start::SheetSides::of(&doc.settings)
+                    .blank_sheet_before(section, previous)
+                {
+                    let incoming = previous.saturating_add(1);
                     let filler_geom = emitted_pages
                         .last()
                         .map(|p| (p.size, p.header_offset, p.footer_offset))
@@ -13645,6 +13648,7 @@ impl Engine {
                         floats: Vec::new(),
                         decor: Default::default(),
                     });
+                    blank_sheets.push(emitted_paths.len());
                     emitted_paths.push(Vec::new());
                 }
             }
@@ -13802,10 +13806,10 @@ impl Engine {
                 if section.columns.is_multi() {
                     pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
-                /* Audit gap A.M11 — install pgNumType + doc-offset so
-                PAGE fields in this section render as section-relative
-                / formatted numbers. */
-                let doc_offset = emitted_pages.len() as u32;
+                /* Audit gap A.M11 — install pgNumType + the number of the
+                page in front: a section without a restart goes on from it
+                (§17.6.12), whatever restarted before. */
+                let doc_offset = emitted_pages.last().map_or(0, |p| p.page_number);
                 pag.set_page_numbering(section.page_num, doc_offset);
                 /* Issue #80 — `<w:footnotePr><w:pos>` for this section. */
                 pag.set_footnote_position(
@@ -14222,6 +14226,12 @@ impl Engine {
             emitted_paths.append(&mut paths_taken);
         }
 
+        /* Issue #876 — each section's paginator counted its own pages;
+        NUMPAGES is the document's, the blank sheets included. */
+        if mode != FieldMode::Codes {
+            let total = emitted_pages.len() as u32;
+            layout::stamp_page_count(&mut emitted_pages, total);
+        }
         /* Issue #43 — the paginator stamped every field's resolved
         value into `LayoutField::evaluated_text`, but painted glyphs
         come from the text shaped BEFORE pagination — without this
@@ -14252,6 +14262,7 @@ impl Engine {
         the placed pages, never fed back into the flow. */
         apply_page_decor(
             &mut emitted_pages,
+            &blank_sheets,
             &emitted_paths,
             &sections,
             &doc,
