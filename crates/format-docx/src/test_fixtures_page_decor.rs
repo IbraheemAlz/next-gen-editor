@@ -113,6 +113,61 @@ pub fn page_borders_docx() -> Vec<u8> {
     )
 }
 
+/// Issue #487 — the `ST_Border` line styles `border_styles.docx` boxes
+/// one paragraph each in (`w:sz` eighths of a point, the paragraph text
+/// names the style).
+pub const BORDER_STYLE_PARAS: [(&str, u16); 11] = [
+    ("dashed", 8),
+    ("dotted", 8),
+    ("dashSmallGap", 8),
+    ("dotDash", 8),
+    ("dotDotDash", 8),
+    ("triple", 4),
+    ("thinThickSmallGap", 24),
+    ("thickThinLargeGap", 24),
+    ("thinThickThinMediumGap", 24),
+    ("wave", 6),
+    ("doubleWave", 6),
+];
+
+/// The text of the paragraph `border_styles.docx` boxes in `style`.
+pub fn border_style_text(style: &str) -> String {
+    format!("A paragraph boxed in a {style} border.")
+}
+
+/// Issue #487 — `<w:pgBorders w:offsetFrom="text">`: a 1.5 pt dark-red
+/// DOUBLE box 24 pt outside the text margins, and one paragraph per
+/// [`BORDER_STYLE_PARAS`] boxed in that `<w:pBdr>` style (dark blue),
+/// 12 pt apart (the source of the `border-styles` visual-diff golden).
+pub fn border_styles_docx() -> Vec<u8> {
+    let body: String = BORDER_STYLE_PARAS
+        .iter()
+        .map(|(style, sz)| {
+            let edge = |e: &str| {
+                format!("<w:{e} w:val=\"{style}\" w:sz=\"{sz}\" w:space=\"4\" w:color=\"1F3864\"/>")
+            };
+            format!(
+                "<w:p><w:pPr><w:pBdr>{}{}{}{}</w:pBdr><w:spacing w:after=\"240\"/>\
+                 </w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                edge("top"),
+                edge("left"),
+                edge("bottom"),
+                edge("right"),
+                border_style_text(style),
+            )
+        })
+        .collect();
+    package_with_sect_extra(
+        &body,
+        "<w:pgBorders>\
+         <w:top w:val=\"double\" w:sz=\"12\" w:space=\"24\" w:color=\"8B0000\"/>\
+         <w:left w:val=\"double\" w:sz=\"12\" w:space=\"24\" w:color=\"8B0000\"/>\
+         <w:bottom w:val=\"double\" w:sz=\"12\" w:space=\"24\" w:color=\"8B0000\"/>\
+         <w:right w:val=\"double\" w:sz=\"12\" w:space=\"24\" w:color=\"8B0000\"/>\
+         </w:pgBorders>",
+    )
+}
+
 /// Issue #328 — `<w:lnNumType w:countBy="1" w:distance="360">` (restart
 /// per page): the shared paragraphs, then a `w:suppressLineNumbers`
 /// paragraph and a one-cell table (neither counted), a numbered

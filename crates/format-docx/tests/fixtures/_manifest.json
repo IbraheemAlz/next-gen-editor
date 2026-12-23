@@ -46,6 +46,29 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "border_styles.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 11,
+        "paragraph_texts": [
+          "A paragraph boxed in a dashed border.",
+          "A paragraph boxed in a dotted border.",
+          "A paragraph boxed in a dashSmallGap border.",
+          "A paragraph boxed in a dotDash border.",
+          "A paragraph boxed in a dotDotDash border.",
+          "A paragraph boxed in a triple border.",
+          "A paragraph boxed in a thinThickSmallGap border.",
+          "A paragraph boxed in a thickThinLargeGap border.",
+          "A paragraph boxed in a thinThickThinMediumGap border.",
+          "A paragraph boxed in a wave border.",
+          "A paragraph boxed in a doubleWave border."
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "cell_paragraph_decor.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

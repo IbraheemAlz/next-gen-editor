@@ -4,6 +4,7 @@
 //! `LineBox` → `VisualRun` → `PositionedGlyph` — with parent-relative origins.
 //! `layout_paragraph` owns all geometry; the renderer is a pure tree walk.
 
+pub mod border_paint;
 pub mod boxes;
 pub mod decor;
 pub mod floats;
@@ -23,6 +24,7 @@ pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
 
+pub use border_paint::{BorderPiece, BorderSide, BorderUnits, border_pieces, table_cell_sides};
 pub use boxes::{
     CellAnchorRef, ComplexScriptAttrs, FloatAnchorRef, FloatBox, FloatGlyph, FloatOffsetPx,
     FloatSpec, FloatWrap, FontId, FootnoteEntry, HeaderFooterBox, LayoutBlock, LayoutField,
