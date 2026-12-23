@@ -3598,7 +3598,10 @@ fn run_toc_roundtrip() -> Result<()> {
     let reread = read_docx(&bytes_c).context("re-read regenerated TOC")?;
     let d = &reread.document;
     let regions = d.toc_regions();
-    if regions.len() != 1 || (regions[0].first, regions[0].last) != (0, 1) {
+    /* Issue #696 — Word's closing paragraph (the `end` alone at its start)
+    is not result: F9 keeps it, so the region still ends on it. */
+    if regions.len() != 1 || (regions[0].first, regions[0].last) != (0, 2) || !regions[0].tail_kept
+    {
         bail!("regenerated TOC re-read as {regions:?}");
     }
     let texts: Vec<&str> = (0..2)

@@ -583,6 +583,7 @@ impl Scenario {
                 day: 1,
                 hour: None,
                 minute: None,
+                second: None,
             }],
             Scenario::TextRangeCharBoundaryDeleteRange => vec![
                 // "ببب" — 3 Arabic BEH letters, 2 bytes each (char
@@ -1215,6 +1216,17 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                 None
             },
             minute: if u.ratio(1, 2).unwrap_or(false) {
+                Some(if u.ratio(1, 4).unwrap_or(false) {
+                    *u.choose(&[60u32, 99, 255]).ok()?
+                } else {
+                    small(u, 59)
+                })
+            } else {
+                None
+            },
+            /* Issue #695 — the clock's seconds (after every older field,
+            so the #187 seed's byte prefix still lands on its month). */
+            second: if u.ratio(1, 2).unwrap_or(false) {
                 Some(if u.ratio(1, 4).unwrap_or(false) {
                     *u.choose(&[60u32, 99, 255]).ok()?
                 } else {
@@ -2298,8 +2310,9 @@ mod tests {
         assert!(
             bad_date.iter().any(|c| matches!(
                 c,
-                Command::SetRenderDate { year, month, day, hour, minute }
-                    if engine::validate_render_date(*year, *month, *day, *hour, *minute).is_err()
+                Command::SetRenderDate { year, month, day, hour, minute, second }
+                    if engine::validate_render_date(*year, *month, *day, *hour, *minute, *second)
+                        .is_err()
             )),
             "repro_187_bad_render_date must still generate an invalid SetRenderDate"
         );
@@ -2526,6 +2539,7 @@ mod tests {
                 day: 1,
                 hour: None,
                 minute: None,
+                second: None,
             })
             .curated
         );

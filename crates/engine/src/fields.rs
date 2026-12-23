@@ -100,8 +100,19 @@ impl FieldInstruction {
             match tok {
                 Token::Word(w) => out.args.push(w),
                 Token::Switch(name) => {
+                    /* Issue #697 — a switch that takes no argument never
+                    absorbs the next word (`FILENAME \p foo`, `TOC \h
+                    Heading`); an optional one only a word it can read. */
+                    let takes = match switch_argument(&out.keyword, &name) {
+                        SwitchArgument::None => false,
+                        SwitchArgument::LevelRange => matches!(
+                            iter.peek(),
+                            Some(Token::Word(w)) if parse_level_range(Some(w)).is_some()
+                        ),
+                        SwitchArgument::Required => true,
+                    };
                     let arg = match iter.peek() {
-                        Some(Token::Word(_)) => match iter.next() {
+                        Some(Token::Word(_)) if takes => match iter.next() {
                             Some(Token::Word(w)) => Some(w),
                             _ => None,
                         },
@@ -134,6 +145,46 @@ enum Token {
     Switch(String),
 }
 
+/// What a switch takes after it (issue #697).
+enum SwitchArgument {
+    /// A flag: the next word is a positional argument.
+    None,
+    /// An optional level range (`TOC \o "1-3"`, `TOC \n 2-3`): the next
+    /// word is taken only when it reads as one.
+    LevelRange,
+    /// The next word, whatever it is (the general `\*` / `\#` / `\@`
+    /// switches, every switch of a kind not listed below).
+    Required,
+}
+
+/// Issue #697 — the argument rule of switch `name` of field `keyword`
+/// (ECMA-376 §17.16.5: the field-specific switches). Unlisted kinds and
+/// switches keep the pre-#697 rule — absorb the next word — so the
+/// instruction still round-trips verbatim either way (only `args` /
+/// `switch_arg` read the split).
+fn switch_argument(keyword: &str, name: &str) -> SwitchArgument {
+    let flag = match keyword {
+        "TOC" => {
+            if matches!(name, "o" | "n") {
+                return SwitchArgument::LevelRange;
+            }
+            matches!(name, "h" | "u" | "w" | "x" | "z")
+        }
+        "FILENAME" => name == "p",
+        "PAGEREF" | "NOTEREF" => matches!(name, "f" | "h" | "p"),
+        "REF" => matches!(name, "f" | "h" | "n" | "p" | "r" | "t" | "w"),
+        "HYPERLINK" => matches!(name, "m" | "n"),
+        "DATE" | "TIME" => matches!(name, "h" | "l" | "s"),
+        "SEQ" => matches!(name, "c" | "h" | "n"),
+        _ => false,
+    };
+    if flag {
+        SwitchArgument::None
+    } else {
+        SwitchArgument::Required
+    }
+}
+
 fn tokenize(text: &str) -> Vec<Token> {
     let mut out = Vec::new();
     let mut chars = text.chars().peekable();
@@ -143,13 +194,20 @@ fn tokenize(text: &str) -> Vec<Token> {
             continue;
         }
         if c == '"' {
+            /* A quoted argument. Issue #697 — `\\` and `\"` inside it are
+            escapes (Word: `HYPERLINK "C:\\dir\\f.docx"` names `C:\dir\f.docx`);
+            any other backslash is literal. An unterminated quote runs to
+            the end of the instruction (as Word reads it). */
             chars.next();
             let mut s = String::new();
-            for ch in chars.by_ref() {
-                if ch == '"' {
-                    break;
+            while let Some(ch) = chars.next() {
+                match ch {
+                    '"' => break,
+                    '\\' if matches!(chars.peek(), Some('\\' | '"')) => {
+                        s.extend(chars.next());
+                    }
+                    _ => s.push(ch),
                 }
-                s.push(ch);
             }
             out.push(Token::Word(s));
             continue;
@@ -362,6 +420,30 @@ impl Field {
         }
     }
 
+    /// Issue #697 — the field code `SetFieldInstruction` stores for this
+    /// field: trimmed, Word's code-view spelling `{ CODE }` (what Alt+F9
+    /// shows) unwrapped to `CODE`, and refused when the field's STRUCTURE
+    /// cannot serve the new kind: a TOC's result is several paragraphs
+    /// (a Head / Tail pair — Insert ▸ Table of Contents creates one), so a
+    /// paragraph-local field cannot become one (it would never generate
+    /// and F9 would call it current), and a TOC's Head cannot become
+    /// another kind (its Head / Tail pair would be orphaned: no pass
+    /// updates it).
+    pub fn normalized_code(&self, instruction: &str) -> Result<String, FieldCodeRefusal> {
+        let code = unwrap_code_view_braces(instruction.trim()).trim();
+        if code.is_empty() {
+            return Err(FieldCodeRefusal::Empty);
+        }
+        let new_is_toc = FieldInstruction::parse(code).keyword == "TOC";
+        match self.span {
+            None if new_is_toc => Err(FieldCodeRefusal::TocNeedsItsOwnParagraphs),
+            Some(crate::FieldSpan::Head) if self.keyword() == "TOC" && !new_is_toc => {
+                Err(FieldCodeRefusal::TocStaysToc)
+            }
+            _ => Ok(code.to_string()),
+        }
+    }
+
     /// Alt+F9 display form: `{ PAGE \* MERGEFORMAT }`.
     pub fn code_text(&self) -> String {
         format!("{{ {} }}", self.instruction)
@@ -370,29 +452,39 @@ impl Field {
     /// Live result for `env`, or `None` when the environment cannot
     /// resolve this kind (the cached result stands). This is THE
     /// evaluator — the paginator, F9 and the save restamp all route
-    /// through it.
+    /// through it ([`TypedField::evaluate_in`] for a caller that already
+    /// dispatched the keyword).
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
-        match self.typed() {
+        self.typed().evaluate_in(env)
+    }
+}
+
+impl TypedField {
+    /// [`Field::evaluate_in`] for an already-typed field, so a caller that
+    /// dispatches on the kind does not tokenize the instruction twice.
+    pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
+        match self {
             TypedField::Page => env.page.as_ref().and_then(|p| p.current.clone()),
             TypedField::NumPages => env
                 .page
                 .as_ref()
                 .and_then(|p| p.total)
                 .map(|t| t.to_string()),
-            TypedField::Date { picture } => env.date.map(|_| {
-                render_date_time_picture(
-                    picture.as_deref().unwrap_or("M/d/yyyy"),
-                    env.date,
-                    env.clock,
-                )
-            }),
-            TypedField::Time { picture } => env.clock.map(|_| {
-                render_date_time_picture(
-                    picture.as_deref().unwrap_or("h:mm am/pm"),
-                    env.date,
-                    env.clock,
-                )
-            }),
+            /* Issue #695 — `None` when the picture needs an input the
+            environment lacks (a DATE picture with seconds and no clock):
+            the cached result stands rather than a half-rendered one. */
+            TypedField::Date { picture } => render_date_time_picture(
+                picture.as_deref().unwrap_or("M/d/yyyy"),
+                env.date,
+                env.clock,
+                env.second,
+            ),
+            TypedField::Time { picture } => render_date_time_picture(
+                picture.as_deref().unwrap_or("h:mm am/pm"),
+                env.date,
+                env.clock,
+                env.second,
+            ),
             TypedField::FileName { .. } => env.document_name.clone(),
             TypedField::Author => env.author.clone(),
             /* The TOC result is regenerated structurally (several
@@ -400,6 +492,55 @@ impl Field {
             TypedField::Toc { .. } | TypedField::Other { .. } => None,
         }
     }
+}
+
+/// Issue #697 — why [`Field::normalized_code`] refuses a field code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldCodeRefusal {
+    /// Nothing but whitespace (or an empty `{ }`).
+    Empty,
+    /// A paragraph-local field cannot become a `TOC`.
+    TocNeedsItsOwnParagraphs,
+    /// A table of contents cannot become another kind of field.
+    TocStaysToc,
+}
+
+impl std::fmt::Display for FieldCodeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            FieldCodeRefusal::Empty => "the field code is empty",
+            FieldCodeRefusal::TocNeedsItsOwnParagraphs => {
+                "a table of contents needs paragraphs of its own — insert one \
+                 with Insert > Table of Contents"
+            }
+            FieldCodeRefusal::TocStaysToc => {
+                "a table of contents cannot be turned into another kind of field"
+            }
+        })
+    }
+}
+
+/// `CODE` for Word's code-view spelling `{ CODE }`: one outer brace pair
+/// that encloses the whole text (`{ A } x { B }` is left alone — its
+/// first brace closes early).
+fn unwrap_code_view_braces(text: &str) -> &str {
+    let Some(inner) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else {
+        return text;
+    };
+    let mut depth = 0i32;
+    for ch in inner.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return text;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth == 0 { inner } else { text }
 }
 
 /* ================================================================
@@ -427,6 +568,10 @@ pub struct FieldEnv {
     pub date: Option<(i32, u32, u32)>,
     /// Render clock `(hour 0–23, minute)`.
     pub clock: Option<(u32, u32)>,
+    /// Issue #695 — the render clock's seconds (`s` / `ss`), `None` when
+    /// the shell did not send them (a picture that needs them then keeps
+    /// its cached result).
+    pub second: Option<u32>,
     /// Document name as opened / to be saved (`FILENAME`).
     pub document_name: Option<String>,
     /// `docProps/core.xml` `dc:creator` (`AUTHOR`).
@@ -442,74 +587,188 @@ impl FieldEnv {
     }
 }
 
-/// Render a date/time through Word's picture language. Date tokens
-/// (`yyyy`, `yy`, `MM`, `M`, `dd`, `d`) need `date`; time tokens
-/// (`HH`, `H`, `hh`, `h`, `mm`, `m`, `am/pm`, `AM/PM`) need `clock`.
-/// A token whose input is absent passes through verbatim, as does any
-/// unrecognized character. Longest match, case-sensitive per Word
-/// (`M` = month, `m` = minute; `H` = 24-hour, `h` = 12-hour).
+/// English month names (ECMA-376 §17.16.4.1 `MMMM`; `MMM` is the first
+/// three letters). Issue #695 — the picture renderer is English-only:
+/// Word takes the names from the field's language / the system locale
+/// (Arabic, Hijri `\h`, Saka `\s` calendars), which the engine does not
+/// model yet (issue #782).
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// English weekday names, Sunday first (`dddd`; `ddd` = first three).
+const WEEKDAY_NAMES: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// Day of the week of a proleptic-Gregorian date, `0` = Sunday
+/// (Sakamoto's method). `None` for a month outside `1..=12`.
+fn weekday_of(year: i32, month: u32, day: u32) -> Option<usize> {
+    const T: [i64; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let t = *T.get(usize::try_from(month.checked_sub(1)?).ok()?)?;
+    let y = i64::from(year) - i64::from(month < 3);
+    let w = (y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + t + i64::from(day))
+        .rem_euclid(7);
+    usize::try_from(w).ok()
+}
+
+/// One item of the date-time picture language.
+#[derive(Clone, Copy)]
+enum PictureItem {
+    /// `d` / `dd` / `ddd` / `dddd`, `M` / `MM` / `MMM` / `MMMM`.
+    Day(u8),
+    Month(u8),
+    /// `yy` / `yyyy`.
+    Year(u8),
+    /// `H` / `HH` (24-hour), `h` / `hh` (12-hour).
+    Hour24(u8),
+    Hour12(u8),
+    /// `m` / `mm`.
+    Minute(u8),
+    /// `s` / `ss`.
+    Second(u8),
+    /// `am/pm` (`false`) / `AM/PM` (`true`).
+    AmPm(bool),
+}
+
+/// The picture item spelled at the start of `rest` and its byte length,
+/// longest first. Case-sensitive per Word: `M` = month, `m` = minute,
+/// `H` = 24-hour, `h` = 12-hour.
+fn picture_item(rest: &str) -> Option<(PictureItem, usize)> {
+    if rest.starts_with("am/pm") {
+        return Some((PictureItem::AmPm(false), 5));
+    }
+    if rest.starts_with("AM/PM") {
+        return Some((PictureItem::AmPm(true), 5));
+    }
+    let first = *rest.as_bytes().first()?;
+    let run = rest.bytes().take_while(|&b| b == first).count();
+    let (item, len) = match first {
+        b'd' => (PictureItem::Day(run.min(4) as u8), run.min(4)),
+        b'M' => (PictureItem::Month(run.min(4) as u8), run.min(4)),
+        b'y' if run >= 4 => (PictureItem::Year(4), 4),
+        b'y' if run >= 2 => (PictureItem::Year(2), 2),
+        b'H' => (PictureItem::Hour24(run.min(2) as u8), run.min(2)),
+        b'h' => (PictureItem::Hour12(run.min(2) as u8), run.min(2)),
+        b'm' => (PictureItem::Minute(run.min(2) as u8), run.min(2)),
+        b's' => (PictureItem::Second(run.min(2) as u8), run.min(2)),
+        _ => return None,
+    };
+    Some((item, len))
+}
+
+/// Render a date/time through Word's date-time picture language
+/// (ECMA-376 §17.16.4.1, the `\@` switch) — issue #695:
+///
+/// - `d` / `dd` day of the month (`dd` zero-padded), `ddd` / `dddd` the
+///   weekday's abbreviated / full name;
+/// - `M` / `MM` month number, `MMM` / `MMMM` its abbreviated / full name;
+/// - `yy` / `yyyy` two- / four-digit year;
+/// - `h` / `hh` 12-hour, `H` / `HH` 24-hour clock, `m` / `mm` minutes,
+///   `s` / `ss` seconds, `am/pm` / `AM/PM` the meridiem in that case;
+/// - text in single quotes is literal (`d 'de' MMMM`; an unterminated
+///   quote runs to the end), and every other character is literal.
+///
+/// Longest match at each position (`ddddd` = weekday + day). Date items
+/// need `date`, clock items `clock`, seconds `second`: `None` when a
+/// picture uses an item whose input is absent — the caller then keeps
+/// the cached result instead of writing a half-rendered one. Names are
+/// English (see [`MONTH_NAMES`]).
 pub fn render_date_time_picture(
     picture: &str,
     date: Option<(i32, u32, u32)>,
     clock: Option<(u32, u32)>,
-) -> String {
+    second: Option<u32>,
+) -> Option<String> {
     let mut out = String::with_capacity(picture.len() + 8);
-    let mut i = 0;
-    let bytes = picture.as_bytes();
+    let mut rest = picture;
     let h12 = |h: u32| -> u32 {
         let r = h % 12;
         if r == 0 { 12 } else { r }
     };
-    while i < bytes.len() {
-        let rest = &picture[i..];
-        macro_rules! emit {
-            ($tok:expr, $val:expr) => {{
-                if rest.starts_with($tok) {
-                    match $val {
-                        Some(s) => out.push_str(&s),
-                        None => out.push_str($tok),
-                    }
-                    i += $tok.len();
-                    continue;
-                }
-            }};
+    let pad = |v: u32, width: u8| -> String {
+        if width >= 2 {
+            format!("{v:02}")
+        } else {
+            v.to_string()
         }
-        emit!("yyyy", date.map(|(y, _, _)| format!("{y:04}")));
-        emit!(
-            "yy",
-            date.map(|(y, _, _)| format!("{:02}", y.rem_euclid(100)))
-        );
-        emit!("MM", date.map(|(_, m, _)| format!("{m:02}")));
-        emit!("M", date.map(|(_, m, _)| m.to_string()));
-        emit!("dd", date.map(|(_, _, d)| format!("{d:02}")));
-        emit!("d", date.map(|(_, _, d)| d.to_string()));
-        emit!("HH", clock.map(|(h, _)| format!("{h:02}")));
-        emit!("H", clock.map(|(h, _)| h.to_string()));
-        emit!("hh", clock.map(|(h, _)| format!("{:02}", h12(h))));
-        emit!("h", clock.map(|(h, _)| h12(h).to_string()));
-        emit!("mm", clock.map(|(_, m)| format!("{m:02}")));
-        emit!("m", clock.map(|(_, m)| m.to_string()));
-        emit!(
-            "am/pm",
-            clock.map(|(h, _)| if h < 12 {
-                "am".to_string()
-            } else {
-                "pm".to_string()
-            })
-        );
-        emit!(
-            "AM/PM",
-            clock.map(|(h, _)| if h < 12 {
-                "AM".to_string()
-            } else {
-                "PM".to_string()
-            })
-        );
-        let ch = rest.chars().next().expect("non-empty rest");
-        out.push(ch);
-        i += ch.len_utf8();
+    };
+    while let Some(ch) = rest.chars().next() {
+        if ch == '\'' {
+            let body = &rest[1..];
+            let close = body.find('\'').unwrap_or(body.len());
+            out.push_str(&body[..close]);
+            rest = body.get(close + 1..).unwrap_or("");
+            continue;
+        }
+        let Some((item, len)) = picture_item(rest) else {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+            continue;
+        };
+        rest = &rest[len..];
+        match item {
+            PictureItem::Day(n) => {
+                let (y, m, d) = date?;
+                match n {
+                    1 | 2 => out.push_str(&pad(d, n)),
+                    _ => {
+                        let name = WEEKDAY_NAMES[weekday_of(y, m, d)?];
+                        out.push_str(if n == 3 { &name[..3] } else { name });
+                    }
+                }
+            }
+            PictureItem::Month(n) => {
+                let (_, m, _) = date?;
+                match n {
+                    1 | 2 => out.push_str(&pad(m, n)),
+                    _ => {
+                        let name = MONTH_NAMES.get(usize::try_from(m.checked_sub(1)?).ok()?)?;
+                        out.push_str(if n == 3 { &name[..3] } else { name });
+                    }
+                }
+            }
+            PictureItem::Year(n) => {
+                let (y, _, _) = date?;
+                if n == 4 {
+                    out.push_str(&format!("{y:04}"));
+                } else {
+                    out.push_str(&format!("{:02}", y.rem_euclid(100)));
+                }
+            }
+            PictureItem::Hour24(n) => out.push_str(&pad(clock?.0, n)),
+            PictureItem::Hour12(n) => out.push_str(&pad(h12(clock?.0), n)),
+            PictureItem::Minute(n) => out.push_str(&pad(clock?.1, n)),
+            PictureItem::Second(n) => out.push_str(&pad(second?, n)),
+            PictureItem::AmPm(upper) => {
+                let pm = clock?.0 >= 12;
+                out.push_str(match (pm, upper) {
+                    (false, false) => "am",
+                    (true, false) => "pm",
+                    (false, true) => "AM",
+                    (true, true) => "PM",
+                });
+            }
+        }
     }
-    out
+    Some(out)
 }
 
 /* ================================================================
@@ -664,7 +923,9 @@ impl Paragraph {
             .into_iter()
             .map(|i| &self.fields[i])
             .filter(|f| f.start < f.end)
-            .map(|f| (f.start, f.end, f.code_text().len() as u32))
+            /* `code_text()` is `{ ` + instruction + ` }` — its length,
+            without building it on every caret mapping (issue #697). */
+            .map(|f| (f.start, f.end, f.instruction.len() as u32 + 4))
             .collect();
         v.sort_by_key(|t| t.0);
         v
@@ -779,16 +1040,15 @@ impl DocumentTree {
 
     /// Replace the instruction of the field a caret at `at` addresses
     /// (see [`Paragraph::field_index_at`]). `None` when `at` addresses
-    /// no field or the instruction is blank.
+    /// no field or [`Field::normalized_code`] refuses the instruction.
     pub fn set_field_instruction(&self, at: LogicalPos, instruction: &str) -> Option<Self> {
-        if instruction.trim().is_empty() {
-            return None;
-        }
         let para = self.paragraph_at_path(&at.path)?;
         let index = para.field_index_at(at.offset)?;
+        /* Issue #697 — normalised / refused by the field's structure. */
+        let code = para.fields[index].normalized_code(instruction).ok()?;
         let mut blocks = self.blocks.clone();
         crate::mutate_paragraph_in_top(&mut blocks, &at.path, |p| {
-            *p = p.with_field_instruction(index, instruction);
+            *p = p.with_field_instruction(index, &code);
         })?;
         let mut next = self.clone();
         next.blocks = blocks;
@@ -799,22 +1059,20 @@ impl DocumentTree {
     /// callers that resolved the field against a DERIVED paragraph (the
     /// field-code view) — indices are stable across
     /// [`Paragraph::with_field_codes`], offsets are not. `None` when
-    /// `path` addresses no paragraph, `index` no field, or the
-    /// instruction is blank.
+    /// `path` addresses no paragraph, `index` no field, or
+    /// [`Field::normalized_code`] refuses the instruction.
     pub fn set_field_instruction_at(
         &self,
         path: &BlockPath,
         index: usize,
         instruction: &str,
     ) -> Option<Self> {
-        if instruction.trim().is_empty() {
-            return None;
-        }
         let para = self.paragraph_at_path(path)?;
-        para.fields.get(index)?;
+        /* Issue #697 — normalised / refused by the field's structure. */
+        let code = para.fields.get(index)?.normalized_code(instruction).ok()?;
         let mut blocks = self.blocks.clone();
         crate::mutate_paragraph_in_top(&mut blocks, path, |p| {
-            *p = p.with_field_instruction(index, instruction);
+            *p = p.with_field_instruction(index, &code);
         })?;
         let mut next = self.clone();
         next.blocks = blocks;
@@ -913,62 +1171,104 @@ impl DocumentTree {
     }
 }
 
-/// Restamp every paragraph in `blocks` (top level + one cell level, the
-/// depth the overlay walks use). Returns `None` when nothing changed. Every
-/// text replacement is appended to `edits` (in application order) for the
+/// Restamp every paragraph in `blocks` — top level and table cells at
+/// every nesting depth (issue #697: a field in a nested table used to be
+/// skipped), bounded by [`crate::MAX_REVISION_TABLE_DEPTH`] like every
+/// other nested walk. Returns `None` when nothing changed. Every text
+/// replacement is appended to `edits` (in application order) for the
 /// caller's comment-anchor remap (issue #252).
 fn restamp_blocks(
     blocks: &Vector<Block>,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Vector<Block>> {
-    let mut changed_any = false;
-    let mut out = blocks.clone();
+    let mut steps = Vec::new();
+    restamp_block_list(blocks.iter(), &mut steps, 0, resolve, edits)
+        .map(|v| v.into_iter().collect())
+}
+
+/// [`restamp_blocks`] over one block list (`steps` = the path into it).
+fn restamp_block_list<'a>(
+    blocks: impl Iterator<Item = &'a Block>,
+    steps: &mut Vec<PathStep>,
+    depth: u32,
+    resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    edits: &mut Vec<(BlockPath, TextEdit)>,
+) -> Option<Vec<Block>> {
+    let blocks: Vec<&Block> = blocks.collect();
+    let mut out: Option<Vec<Block>> = None;
     for (bi, block) in blocks.iter().enumerate() {
-        match block {
+        steps.push(PathStep::Block(bi as u32));
+        let changed = match block {
             Block::Paragraph(p) => {
-                let path = BlockPath::top(bi as u32);
-                if let Some(np) = restamp_paragraph(p, &path, resolve, edits) {
-                    out.set(bi, Block::Paragraph(np));
-                    changed_any = true;
-                }
+                let path = BlockPath {
+                    steps: steps.clone(),
+                };
+                restamp_paragraph(p, &path, resolve, edits).map(Block::Paragraph)
             }
-            Block::Table(t) => {
-                let mut table = t.clone();
-                let mut table_changed = false;
-                for (ri, row) in t.rows.iter().enumerate() {
-                    for (ci, cell) in row.cells.iter().enumerate() {
-                        for (pi, nested) in cell.blocks.iter().enumerate() {
-                            let Block::Paragraph(p) = nested else {
-                                continue;
-                            };
-                            let path = BlockPath {
-                                steps: vec![
-                                    PathStep::Block(bi as u32),
-                                    PathStep::Cell {
-                                        row: ri as u32,
-                                        col: ci as u32,
-                                    },
-                                    PathStep::Block(pi as u32),
-                                ],
-                            };
-                            if let Some(np) = restamp_paragraph(p, &path, resolve, edits) {
-                                table.rows[ri].cells[ci].blocks[pi] = Block::Paragraph(np);
-                                table_changed = true;
-                            }
-                        }
-                    }
-                }
-                if table_changed {
-                    table.dirty = true;
-                    table.source_xml = None;
-                    out.set(bi, Block::Table(table));
-                    changed_any = true;
-                }
+            Block::Table(t) if depth < crate::MAX_REVISION_TABLE_DEPTH => {
+                restamp_table(t, steps, depth, resolve, edits).map(Block::Table)
+            }
+            Block::Table(_) => None,
+        };
+        steps.pop();
+        if let Some(nb) = changed {
+            let v = out.get_or_insert_with(|| blocks.iter().map(|b| (*b).clone()).collect());
+            v[bi] = nb;
+        }
+    }
+    out
+}
+
+/// The cells of `t` restamped; a table whose content changed (at any
+/// depth inside it) is dirtied so the writer regenerates it.
+fn restamp_table(
+    t: &crate::Table,
+    steps: &mut Vec<PathStep>,
+    depth: u32,
+    resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
+    edits: &mut Vec<(BlockPath, TextEdit)>,
+) -> Option<crate::Table> {
+    let mut table: Option<crate::Table> = None;
+    for (ri, row) in t.rows.iter().enumerate() {
+        for (ci, cell) in row.cells.iter().enumerate() {
+            steps.push(PathStep::Cell {
+                row: ri as u32,
+                col: ci as u32,
+            });
+            let changed = restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, edits);
+            steps.pop();
+            if let Some(blocks) = changed {
+                table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks = blocks;
             }
         }
     }
-    changed_any.then_some(out)
+    table.map(|mut t| {
+        t.dirty = true;
+        t.source_xml = None;
+        t
+    })
+}
+
+/// Issue #697 — the substitutions `(start, end, value)` of one
+/// paragraph's field results that splicing highest-start-first can apply:
+/// pairwise DISJOINT. A field nested in another one's result is replaced
+/// with the outer result (Word: updating a field replaces its whole
+/// result, nested fields included), so a substitution inside a kept one is
+/// dropped; a range that crosses a kept one (no proper nesting — never
+/// written by Word) is dropped too. Returned in splice order (highest
+/// start first). The ONE rule for every result splice: the F9 / save
+/// restamp and the layout-clone substitution.
+pub fn field_splice_order<T>(mut subs: Vec<(u32, u32, T)>) -> Vec<(u32, u32, T)> {
+    subs.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
+    let mut keep: Vec<(u32, u32, T)> = Vec::with_capacity(subs.len());
+    for sub in subs {
+        if !keep.iter().any(|(s, e, _)| sub.0 < *e && *s < sub.1) {
+            keep.push(sub);
+        }
+    }
+    keep.reverse();
+    keep
 }
 
 fn restamp_paragraph(
@@ -980,9 +1280,8 @@ fn restamp_paragraph(
     if p.fields.is_empty() {
         return None;
     }
-    /* Resolve against the ORIGINAL paragraph (stable indices + ranges),
-    then splice highest-offset first so earlier ranges stay valid. */
-    let mut subs: Vec<(usize, String)> = Vec::new();
+    /* Resolve against the ORIGINAL paragraph (stable indices + ranges). */
+    let mut subs: Vec<(u32, u32, String)> = Vec::new();
     for (i, f) in p.fields.iter().enumerate() {
         /* Issue #81 — multi-paragraph fields regenerate structurally
         (`DocumentTree::regenerate_tocs`), never by a string splice. */
@@ -992,24 +1291,40 @@ fn restamp_paragraph(
         if let Some(v) = resolve(path, i, f, p)
             && p.text.get(f.start as usize..f.end as usize) != Some(v.as_str())
         {
-            subs.push((i, v));
+            subs.push((f.start, f.end, v));
         }
     }
     if subs.is_empty() {
         return None;
     }
-    subs.sort_by_key(|(i, _)| std::cmp::Reverse(p.fields[*i].start));
+    /* Issue #697 — the splices below are only valid for DISJOINT ranges
+    (each one is applied to the text the previous ones left): see
+    [`field_splice_order`]. The overlay of a field nested in a replaced
+    result goes with that result. */
+    let keep = field_splice_order(subs);
+    let outers: Vec<(u32, u32)> = keep.iter().map(|(s, e, _)| (*s, *e)).collect();
     let mut para = p.clone();
-    for (i, v) in subs {
-        let f = &p.fields[i];
+    para.fields = p
+        .fields
+        .iter()
+        .filter(|f| {
+            !(f.is_local()
+                && outers
+                    .iter()
+                    .any(|&(s, e)| s <= f.start && f.end <= e && (s, e) != (f.start, f.end)))
+        })
+        .cloned()
+        .collect();
+    for (start, end, v) in keep {
         /* Issues #250 / #252 — `with_spliced_range` is the layout-clone
         primitive and leaves the source markup alone; this splice is a
         MODEL edit, so the markup and (via `edits`) the comment anchors
-        follow the same snapped replacement. */
+        follow the same snapped replacement. Issue #697 — ONE snapped
+        range feeds all three. */
         let old_len = para.text.len() as u32;
-        let s = para.snap_offset(f.start);
-        let e = para.snap_offset(f.end).max(s);
-        para = para.with_spliced_range(f.start, f.end, &v);
+        let s = para.snap_offset(start);
+        let e = para.snap_offset(end).max(s);
+        para = para.with_spliced_range(s, e, &v);
         SourceMarkup::note_replace(&mut para.source_markup, old_len, s, e, v.len() as u32);
         edits.push((
             path.clone(),
@@ -1025,76 +1340,46 @@ fn restamp_paragraph(
     Some(para)
 }
 
-/// Depth-first visit of every paragraph in `blocks` (top level + one
-/// cell level), with its story-rooted path.
+/// Depth-first visit of every paragraph in `blocks` — top level and
+/// table cells at every nesting depth (issue #697; it stopped after one
+/// cell level), with its story-rooted path. The walk is
+/// [`crate::for_each_paragraph_nested`]'s.
 pub fn for_each_paragraph_deep(blocks: &Vector<Block>, f: &mut impl FnMut(BlockPath, &Paragraph)) {
-    for (bi, block) in blocks.iter().enumerate() {
-        visit_block(bi as u32, block, f);
-    }
+    crate::for_each_paragraph_nested(blocks.iter(), &mut |path, p| f(path, p));
 }
 
 fn for_each_paragraph_deep_slice(blocks: &[Block], f: &mut impl FnMut(BlockPath, &Paragraph)) {
-    for (bi, block) in blocks.iter().enumerate() {
-        visit_block(bi as u32, block, f);
-    }
-}
-
-fn visit_block(bi: u32, block: &Block, f: &mut impl FnMut(BlockPath, &Paragraph)) {
-    match block {
-        Block::Paragraph(p) => f(BlockPath::top(bi), p),
-        Block::Table(t) => {
-            for (ri, row) in t.rows.iter().enumerate() {
-                for (ci, cell) in row.cells.iter().enumerate() {
-                    for (pi, nested) in cell.blocks.iter().enumerate() {
-                        if let Block::Paragraph(p) = nested {
-                            f(
-                                BlockPath {
-                                    steps: vec![
-                                        PathStep::Block(bi),
-                                        PathStep::Cell {
-                                            row: ri as u32,
-                                            col: ci as u32,
-                                        },
-                                        PathStep::Block(pi as u32),
-                                    ],
-                                },
-                                p,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
+    crate::for_each_paragraph_nested(blocks.iter(), &mut |path, p| f(path, p));
 }
 
 fn map_paragraphs_deep(
     blocks: &Vector<Block>,
     f: &impl Fn(&Paragraph) -> Paragraph,
 ) -> Vector<Block> {
-    blocks.iter().map(|b| map_block(b, f)).collect()
+    blocks.iter().map(|b| map_block(b, f, 0)).collect()
 }
 
 fn map_paragraphs_deep_slice(blocks: &[Block], f: &impl Fn(&Paragraph) -> Paragraph) -> Vec<Block> {
-    blocks.iter().map(|b| map_block(b, f)).collect()
+    blocks.iter().map(|b| map_block(b, f, 0)).collect()
 }
 
-fn map_block(block: &Block, f: &impl Fn(&Paragraph) -> Paragraph) -> Block {
+/// Structural map of one block — table cells at every nesting depth
+/// (issue #697), bounded like the other nested walks.
+fn map_block(block: &Block, f: &impl Fn(&Paragraph) -> Paragraph, depth: u32) -> Block {
     match block {
         Block::Paragraph(p) => Block::Paragraph(f(p)),
-        Block::Table(t) => {
+        Block::Table(t) if depth < crate::MAX_REVISION_TABLE_DEPTH => {
             let mut table = t.clone();
             for row in table.rows.iter_mut() {
                 for cell in row.cells.iter_mut() {
                     for nested in cell.blocks.iter_mut() {
-                        if let Block::Paragraph(p) = nested {
-                            *p = f(p);
-                        }
+                        *nested = map_block(nested, f, depth + 1);
                     }
                 }
             }
             Block::Table(table)
         }
+        Block::Table(t) => Block::Table(t.clone()),
     }
 }
 
@@ -1194,6 +1479,7 @@ mod tests {
             }),
             date: Some((2026, 9, 1)),
             clock: Some((14, 5)),
+            second: None,
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
         };
@@ -1239,23 +1525,125 @@ mod tests {
     fn date_time_picture_tokens() {
         let d = Some((2026, 7, 5));
         let c = Some((9, 7));
-        assert_eq!(render_date_time_picture("h:mm am/pm", d, c), "9:07 am");
+        let r = |pic: &str, d, c| render_date_time_picture(pic, d, c, None);
+        assert_eq!(r("h:mm am/pm", d, c).as_deref(), Some("9:07 am"));
         assert_eq!(
-            render_date_time_picture("hh:mm AM/PM", d, Some((0, 0))),
-            "12:00 AM"
+            r("hh:mm AM/PM", d, Some((0, 0))).as_deref(),
+            Some("12:00 AM")
         );
-        assert_eq!(render_date_time_picture("H:m", d, Some((23, 9))), "23:9");
+        assert_eq!(r("H:m", d, Some((23, 9))).as_deref(), Some("23:9"));
+        assert_eq!(r("d/M/yyyy H:mm", d, c).as_deref(), Some("5/7/2026 9:07"));
+        /* Issue #695 — a picture whose input is absent renders nothing
+        (the cached result stands): time items without a clock, date
+        items without a date. */
+        assert_eq!(r("d/M/yyyy HH:mm", d, None), None);
+        assert_eq!(r("yyyy h", None, c), None);
+        /* A picture with no items needs no input at all. */
+        assert_eq!(r("'Today'", None, None).as_deref(), Some("Today"));
+    }
+
+    /// Issue #695 — every ECMA-376 §17.16.4.1 item, table-driven. Sun 5
+    /// Jul 2026 and Fri 27 Nov 2026, 00:46:07 / 13:05:09.
+    #[test]
+    fn date_time_picture_items_table_issue_695() {
+        let jul = Some((2026, 7, 5));
+        let nov = Some((2026, 11, 27));
+        let night = (Some((0, 46)), Some(7));
+        let noon = (Some((13, 5)), Some(9));
+        #[allow(clippy::type_complexity)]
+        let rows: &[(
+            &str,
+            Option<(i32, u32, u32)>,
+            (Option<(u32, u32)>, Option<u32>),
+            &str,
+        )] = &[
+            /* Day: number, padded number, weekday abbreviation / name. */
+            ("d", jul, night, "5"),
+            ("dd", jul, night, "05"),
+            ("ddd", jul, night, "Sun"),
+            ("dddd", jul, night, "Sunday"),
+            ("ddddd", nov, night, "Friday27"),
+            /* Month: number, padded number, abbreviation / name. */
+            ("M", jul, night, "7"),
+            ("MM", jul, night, "07"),
+            ("MMM", jul, night, "Jul"),
+            ("MMMM", jul, night, "July"),
+            ("MMMM d, yyyy", nov, night, "November 27, 2026"),
+            ("d MMM yyyy", nov, night, "27 Nov 2026"),
+            ("dddd, d MMMM", nov, night, "Friday, 27 November"),
+            /* Year. */
+            ("yy", jul, night, "26"),
+            ("yyyy", jul, night, "2026"),
+            ("y", jul, night, "y"),
+            /* Hours (12 / 24), minutes, seconds, meridiem. */
+            ("h", jul, noon, "1"),
+            ("hh", jul, noon, "01"),
+            ("H", jul, noon, "13"),
+            ("HH", jul, night, "00"),
+            ("m", jul, noon, "5"),
+            ("mm", jul, noon, "05"),
+            ("s", jul, noon, "9"),
+            ("ss", jul, noon, "09"),
+            ("h:mm:ss am/pm", nov, night, "12:46:07 am"),
+            ("HH:mm:ss AM/PM", nov, noon, "13:05:09 PM"),
+            ("h:mm am/pm", nov, noon, "1:05 pm"),
+            /* Quoted literals: letters inside are not items; an
+            unterminated quote runs to the end. */
+            ("d 'de' MMMM", nov, night, "27 de November"),
+            ("'Day' d", nov, night, "Day 27"),
+            ("d 'of MMMM", nov, night, "27 of MMMM"),
+            /* Everything else is literal. */
+            ("yyyy-MM-dd", nov, night, "2026-11-27"),
+            ("dd.MM.yy", nov, night, "27.11.26"),
+            ("[d] ~ Q", nov, night, "[27] ~ Q"),
+        ];
+        for (picture, date, (clock, second), want) in rows {
+            assert_eq!(
+                render_date_time_picture(picture, *date, *clock, *second).as_deref(),
+                Some(*want),
+                "picture {picture:?}"
+            );
+        }
+        /* Seconds need the clock's seconds. */
         assert_eq!(
-            render_date_time_picture("d/M/yyyy H:mm", d, c),
-            "5/7/2026 9:07"
+            render_date_time_picture("h:mm:ss", nov, Some((1, 2)), None),
+            None
         );
-        /* Time tokens without a clock pass through verbatim. */
+        /* A month outside 1..=12 (an env that bypassed the door) never
+        panics: names are refused, numbers print. */
         assert_eq!(
-            render_date_time_picture("d/M/yyyy HH:mm", d, None),
-            "5/7/2026 HH:mm"
+            render_date_time_picture("MMMM", Some((2026, 13, 1)), None, None),
+            None
         );
-        /* Date tokens without a date pass through verbatim. */
-        assert_eq!(render_date_time_picture("yyyy h", None, c), "yyyy 9");
+        assert_eq!(
+            render_date_time_picture("dddd", Some((2026, 0, 1)), None, None),
+            None
+        );
+    }
+
+    /// Issue #695 — the audit's rows: month / weekday names and quoted
+    /// literals (ECMA-376 §17.16.4.1). 27 Nov 2026 is a Friday.
+    #[test]
+    fn date_picture_names_and_quoted_literals_issue_695() {
+        let env = FieldEnv {
+            date: Some((2026, 11, 27)),
+            clock: Some((0, 46)),
+            ..Default::default()
+        };
+        let rows: &[(&str, &str)] = &[
+            ("DATE \\@ \"MMMM d, yyyy\"", "November 27, 2026"),
+            ("DATE \\@ \"d MMM yyyy\"", "27 Nov 2026"),
+            ("DATE \\@ \"dddd, d MMMM\"", "Friday, 27 November"),
+            ("DATE \\@ \"d 'de' MMMM\"", "27 de November"),
+            ("DATE \\@ \"ddd dd/MM/yy\"", "Fri 27/11/26"),
+        ];
+        for (instruction, want) in rows {
+            assert_eq!(
+                field(0, 1, instruction).evaluate_in(&env).as_deref(),
+                Some(*want),
+                "{instruction}"
+            );
+        }
     }
 
     #[test]

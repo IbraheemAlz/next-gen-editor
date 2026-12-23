@@ -10846,12 +10846,16 @@ mod tests {
         let last_end = xml.rfind("w:fldCharType=\"end\"").unwrap();
         assert!(last_end > last_link_close, "TOC end follows the last link");
         crate::opc::archive::check_document_xml_well_formed(&bytes).expect("well-formed");
-        /* Re-read: the same TOC region and entries. */
+        /* Re-read: the same TOC region and entries. Issue #696 — Word's
+        closing paragraph (the `end` alone at its start) is not result:
+        F9 keeps it, so the region still ends there. */
         let again = read_docx(&bytes).expect("re-read");
         let d2 = &again.document;
         let regions = d2.toc_regions();
         assert_eq!(regions.len(), 1);
-        assert_eq!((regions[0].first, regions[0].last), (0, 1));
+        assert_eq!((regions[0].first, regions[0].last), (0, 2));
+        assert_eq!(d2.nth_paragraph(2).unwrap().text, "");
+        assert!(regions[0].tail_kept);
         assert_eq!(d2.nth_paragraph(0).unwrap().text, "Alpha\t3");
         assert_eq!(d2.nth_paragraph(1).unwrap().text, "BetaTwo\t4");
         assert_eq!(
@@ -10861,6 +10865,70 @@ mod tests {
         /* A second regeneration with the same numbers is a no-op. */
         let (_, changed) = d2.regenerate_tocs(&|ord| Some((ord + 3).to_string()));
         assert!(!changed, "a read-back regenerated TOC is already current");
+    }
+
+    /// Issue #696 — Word's TOC after the empty closing paragraph was
+    /// deleted: the `end` opens the first heading's paragraph. A user
+    /// bookmark (`_Ref5`, a REF target) sits inside the old result. F9 +
+    /// save keeps the heading paragraph whole (style, bookmark, text), the
+    /// bold lead text before the TOC, and the user bookmark; the saved
+    /// file reads back as the same live TOC.
+    const WORD_TOC_END_ON_HEADING_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Lead </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:hyperlink w:anchor="_Toc111" w:history="1"><w:r><w:t>Old</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>9</w:t></w:r></w:hyperlink></w:p>
+<w:p><w:pPr><w:pStyle w:val="TOC2"/></w:pPr><w:bookmarkStart w:id="5" w:name="_Ref5"/><w:r><w:t>Stale</w:t></w:r><w:bookmarkEnd w:id="5"/></w:p>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkStart w:id="0" w:name="_Toc111"/><w:r><w:t>Alpha</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>
+<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Beta</w:t></w:r></w:p>
+<w:sectPr/>
+</w:body>
+</w:document>"#;
+
+    #[test]
+    fn regenerated_toc_keeps_the_heading_holding_the_end_and_inner_bookmarks_issue_696() {
+        let parsed = read_docx_from_parts(&[("word/document.xml", WORD_TOC_END_ON_HEADING_XML)]);
+        let doc = &parsed.document;
+        let r = &doc.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 2, true));
+        let (doc, changed) = doc.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(changed);
+        let texts: Vec<String> = (0..doc.blocks.len() as u32)
+            .map(|i| doc.nth_paragraph(i).unwrap().text.clone())
+            .collect();
+        assert_eq!(texts, vec!["Lead Alpha\t1", "Beta\t2", "Alpha", "Beta"]);
+        let bytes = write_docx(&parsed, &doc).expect("write");
+        crate::opc::archive::check_document_xml_well_formed(&bytes).expect("well-formed");
+        let xml = written_document_xml(&bytes);
+        /* The heading paragraph is written whole, as read. */
+        assert!(
+            xml.contains(r#"<w:pStyle w:val="Heading1"/></w:pPr><w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkStart w:id="0" w:name="_Toc111"/><w:r><w:t>Alpha</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>"#),
+            "{xml}"
+        );
+        /* The user bookmark from inside the old result survives, both ends. */
+        assert!(
+            xml.contains(r#"<w:bookmarkStart w:id="5" w:name="_Ref5"/>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<w:bookmarkEnd w:id="5"/>"#), "{xml}");
+        assert!(!xml.contains("Stale"));
+        /* The lead text keeps its bold run before the field's begin. */
+        let lead = xml
+            .find(r#"<w:t xml:space="preserve">Lead </w:t>"#)
+            .expect("lead");
+        let begin = xml.find(r#"w:fldCharType="begin""#).expect("begin");
+        assert!(lead < begin);
+        assert!(xml[..lead].rfind("<w:b/>").is_some());
+        /* Reads back as the same live TOC, already current. */
+        let again = read_docx(&bytes).expect("re-read");
+        let d2 = &again.document;
+        let r = &d2.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 2, true));
+        assert_eq!(
+            d2.nth_paragraph(2).unwrap().style_id.as_deref(),
+            Some("Heading1")
+        );
+        let (_, again_changed) = d2.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        assert!(!again_changed, "the saved TOC is current");
     }
 
     #[test]

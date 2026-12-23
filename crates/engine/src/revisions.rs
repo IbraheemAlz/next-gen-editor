@@ -39,7 +39,7 @@ pub const MAX_REVISION_TABLE_DEPTH: u32 = 64;
 /// paragraphs, then — in document order — the paragraphs of every table
 /// cell, recursing through nested tables down to
 /// [`MAX_REVISION_TABLE_DEPTH`] levels (`fields::for_each_paragraph_deep`
-/// stops after one). The single walk behind `has_revisions`, the text
+/// delegates here since issue #697). The single walk behind `has_revisions`, the text
 /// pass of the resolver, the move-range-marker sweep and the #283 range
 /// invariant.
 pub fn for_each_paragraph_nested<'a>(
