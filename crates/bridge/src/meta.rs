@@ -526,6 +526,10 @@ command_meta! {
     SetPageOrientation { .. } => M::FORMAT.body_only() ; (),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
+    // Issue #768 - Tab on a list's first item (through TabKey).
+    ShiftListIndent { .. } => M::FORMAT ; (),
+    // Issue #744 - Restart at 1 / Continue numbering.
+    SetListNumbering { .. } => M::FORMAT ; (),
     SetParagraphIndent { .. } => M::FORMAT ; (),
     SetLineSpacing { .. } => M::FORMAT ; (),
     SetParagraphShading { .. } => M::FORMAT ; (),
@@ -548,6 +552,7 @@ command_meta! {
     // Epic #555 row 22 - the double / triple press and the drag after it.
     SelectUnitsInPage { .. } => M::SELECT.no_reveal() ; (),
     // Issue #664 - resolved into MoveCaret / ChangeListLevel / InsertText
+    // (issue #768: or ShiftListIndent)
     // before any gate (the resolved command meets the story / protection
     // gates); the class applies only to the unresolved form, the no-op
     // Shift+Tab in body text, which the engine answers before the gates.
@@ -795,7 +800,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 111;
+    const EXPECTED_VARIANT_COUNT: usize = 113;
 
     #[test]
     fn command_meta_is_exhaustive() {

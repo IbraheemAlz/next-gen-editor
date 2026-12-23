@@ -45,7 +45,7 @@ fn borders_of(
     scale: f32,
 ) -> Option<Box<layout::ParagraphBorders>> {
     let strokes = para.props.borders.as_ref()?;
-    let indents: [f32; 4] = effective_layout_indents(para, direction, scale).into();
+    let indents: [f32; 4] = effective_layout_indents(para, scale).into();
     layout::ParagraphBorders::around_indents(strokes, direction, indents, scale)
 }
 

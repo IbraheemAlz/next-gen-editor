@@ -78,6 +78,27 @@ pub(crate) fn burst_kind(cmd: &Command, selection: Option<&SelectionState>) -> O
 }
 
 impl Engine {
+    /// Issue #774 — [`burst_kind`] against the live document. Issue #752 —
+    /// a Backspace the collapsed-delete planner turns into
+    /// `CollapsedDelete::Outdent` (it takes a list item's number or a
+    /// paragraph's indent back, deleting nothing) is a formatting step of
+    /// its own: it neither opens nor continues a delete burst, so each
+    /// press undoes alone and the join that follows starts a burst of its
+    /// own. Decided from the document, so a replay groups the same way.
+    pub(crate) fn burst_for(&self, cmd: &Command) -> Option<BurstKind> {
+        let kind = burst_kind(cmd, self.selection.as_ref())?;
+        if let BurstKind::Delete { forward: false, .. } = kind
+            && let Some(sel) = self.selection.as_ref()
+            && sel.caret.offset == 0
+            && self.with_selection_doc(|d| {
+                d.backspace_outdents_at(&bridge_to_engine_path(sel.caret.path.clone()))
+            })
+        {
+            return None;
+        }
+        Some(kind)
+    }
+
     /// Issue #774 — whether a `kind` command now continues the burst the
     /// current undo step collects (see the module docs).
     pub(crate) fn burst_continues(&self, kind: BurstKind) -> bool {
