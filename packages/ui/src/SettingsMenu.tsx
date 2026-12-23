@@ -13,9 +13,18 @@
  * keyboard-averse can still find it. The HUD itself owns its
  * visibility signal; the SettingsMenu fires a `CustomEvent` on
  * `window` that the HUD subscribes to.
+ *
+ * Issue #682 / #685 - a real `role="menu"` on the shared `createMenu`
+ * primitive: the trigger announces `aria-haspopup="menu"`, every action is
+ * a `menuitem` (the telemetry opt-in a `menuitemcheckbox`, so it is
+ * operable like the rest instead of a form field inside a menu), the
+ * sections are `role="group"`s and the explanatory text is tied to its
+ * item with `aria-describedby`. Picking a renderer leaves the menu open (the
+ * switch restarts the engine and the user watches the result).
  */
-import { createSignal, onCleanup, Show, type Component } from 'solid-js';
+import { createSignal, createUniqueId, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, useEngine, useTelemetryConfig } from '@nge/core';
+import { createMenu } from './createMenu';
 import './SettingsMenu.css';
 
 export const SettingsMenu: Component = () => {
@@ -24,7 +33,16 @@ export const SettingsMenu: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const [switching, setSwitching] = createSignal(false);
-    const [open, setOpen] = createSignal(false);
+    const menu = createMenu();
+    const ids = {
+        renderer: createUniqueId(),
+        rendererCurrent: createUniqueId(),
+        rendererHint: createUniqueId(),
+        diagnostics: createUniqueId(),
+        coi: createUniqueId(),
+        telemetry: createUniqueId(),
+        telemetryHint: createUniqueId(),
+    };
 
     const switchRenderer = async (target: 'vello' | 'canvas2d') => {
         setSwitching(true);
@@ -39,17 +57,8 @@ export const SettingsMenu: Component = () => {
 
     const toggleHud = () => {
         window.dispatchEvent(new CustomEvent('nge-toggle-hud'));
-        setOpen(false);
+        menu.close();
     };
-
-    /* Click-away dismiss. */
-    const onAway = (e: MouseEvent) => {
-        if (!open()) return;
-        const root = (e.target as HTMLElement | null)?.closest('.nge-settings');
-        if (!root) setOpen(false);
-    };
-    window.addEventListener('mousedown', onAway);
-    onCleanup(() => window.removeEventListener('mousedown', onAway));
 
     /* Reads the engine's live value (the editor-state signal is seeded at
      * mount, possibly before INIT answered) but also tracks that signal and
@@ -68,25 +77,32 @@ export const SettingsMenu: Component = () => {
                 type="button"
                 aria-label="Settings"
                 title="Settings"
-                aria-expanded={open()}
-                onClick={() => setOpen((v) => !v)}
+                {...menu.trigger}
             >
                 ⚙
             </button>
-            <Show when={open()}>
-                <div class="nge-settings__menu" role="menu">
-                    <div class="nge-settings__section">
-                        <div class="nge-settings__heading">Renderer</div>
+            <Show when={menu.open()}>
+                <div class="nge-settings__menu" {...menu.list}>
+                    <div
+                        class="nge-settings__section"
+                        role="group"
+                        aria-labelledby={ids.renderer}
+                    >
+                        <div class="nge-settings__heading" id={ids.renderer}>
+                            Renderer
+                        </div>
                         <div class="nge-settings__row">
-                            <span class="nge-settings__current">
+                            <span class="nge-settings__current" id={ids.rendererCurrent}>
                                 Active: <strong>{isVello() ? 'Vello (WebGPU)' : 'Canvas2D'}</strong>
                             </span>
                         </div>
                         <Show when={cmd.canSetRenderer}>
-                            <div class="nge-settings__row">
+                            <div class="nge-settings__row" role="none">
                                 <button
                                     class="nge-btn nge-settings__action"
                                     type="button"
+                                    role="menuitem"
+                                    aria-describedby={`${ids.rendererCurrent} ${ids.rendererHint}`}
                                     data-nge-renderer-target="vello"
                                     disabled={isVello() || switching()}
                                     onClick={() => void switchRenderer('vello')}
@@ -96,6 +112,8 @@ export const SettingsMenu: Component = () => {
                                 <button
                                     class="nge-btn nge-settings__action"
                                     type="button"
+                                    role="menuitem"
+                                    aria-describedby={`${ids.rendererCurrent} ${ids.rendererHint}`}
                                     data-nge-renderer-target="canvas2d"
                                     disabled={!isVello() || switching()}
                                     onClick={() => void switchRenderer('canvas2d')}
@@ -103,46 +121,65 @@ export const SettingsMenu: Component = () => {
                                     Switch to Canvas2D…
                                 </button>
                             </div>
-                            <div class="nge-settings__hint">
+                            <div class="nge-settings__hint" id={ids.rendererHint}>
                                 Switching restarts the engine in place; your
                                 document, selection and undo history are kept.
                             </div>
                         </Show>
                     </div>
 
-                    <div class="nge-settings__separator" />
+                    <div class="nge-settings__separator" role="separator" />
 
-                    <div class="nge-settings__section">
-                        <div class="nge-settings__heading">Diagnostics</div>
-                        <div class="nge-settings__row">
+                    <div
+                        class="nge-settings__section"
+                        role="group"
+                        aria-labelledby={ids.diagnostics}
+                    >
+                        <div class="nge-settings__heading" id={ids.diagnostics}>
+                            Diagnostics
+                        </div>
+                        <div class="nge-settings__row" role="none">
                             <button
                                 class="nge-btn nge-settings__action"
                                 type="button"
+                                role="menuitem"
+                                aria-describedby={ids.coi}
                                 onClick={toggleHud}
                             >
                                 Toggle Dev HUD (Ctrl+Shift+D)
                             </button>
                         </div>
-                        <div class="nge-settings__hint">
+                        <div class="nge-settings__hint" id={ids.coi}>
                             COI: <strong>{engine.crossOriginIsolated ? 'on' : 'off'}</strong>
                         </div>
                     </div>
 
-                    <div class="nge-settings__separator" />
+                    <div class="nge-settings__separator" role="separator" />
 
-                    <div class="nge-settings__section">
-                        <div class="nge-settings__heading">Telemetry</div>
-                        <div class="nge-settings__row">
-                            <label class="nge-settings__checkbox">
-                                <input
-                                    type="checkbox"
-                                    checked={telemetry.enabled()}
-                                    onChange={(e) => telemetry.setEnabled(e.currentTarget.checked)}
-                                />
-                                Share anonymous performance telemetry
-                            </label>
+                    <div
+                        class="nge-settings__section"
+                        role="group"
+                        aria-labelledby={ids.telemetry}
+                    >
+                        <div class="nge-settings__heading" id={ids.telemetry}>
+                            Telemetry
                         </div>
-                        <div class="nge-settings__hint">
+                        <div class="nge-settings__row" role="none">
+                            <button
+                                class="nge-btn nge-settings__action nge-settings__check"
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={telemetry.enabled()}
+                                aria-describedby={ids.telemetryHint}
+                                onClick={() => telemetry.setEnabled(!telemetry.enabled())}
+                            >
+                                <span class="nge-settings__box" aria-hidden="true">
+                                    {telemetry.enabled() ? '☑' : '☐'}
+                                </span>
+                                <span>Share anonymous performance telemetry</span>
+                            </button>
+                        </div>
+                        <div class="nge-settings__hint" id={ids.telemetryHint}>
                             Opt-in only, off by default. Never carries document
                             content or personal data — see Issue #86.
                         </div>
