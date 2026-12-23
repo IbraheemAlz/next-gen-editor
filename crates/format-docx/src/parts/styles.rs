@@ -7,9 +7,17 @@
 //! - `<w:style w:type="paragraph">` and `<w:style w:type="character">` —
 //!   each becomes a [`StyleDef`] with its `<w:basedOn>` parent id (if any),
 //!   plus the `<w:pPr>` and `<w:rPr>` overrides it carries.
-//! - `<w:style w:type="table">` / `<w:type="numbering">` — captured by id
-//!   so a [`StyleDef::kind`] consumer can tell them apart, but their
-//!   properties are not currently folded into the engine model.
+//! - `<w:style w:type="numbering">` — captured by id so a
+//!   [`StyleDef::kind`] consumer can tell it apart; its properties are not
+//!   folded into the engine model.
+//! - Issue #356 — `<w:style w:type="table">`: the style-level `<w:pPr>` /
+//!   `<w:rPr>` / `<w:tcPr>` (shading, `<w:tcBorders>`) and `<w:tblPr>`
+//!   (`<w:tblBorders>`, the band sizes), plus every
+//!   `<w:tblStylePr w:type>` conditional part's `<w:pPr>` / `<w:rPr>` /
+//!   `<w:tcPr>`, into [`StyleDef::table`] (`engine::TableStyle`), which the
+//!   reader mirrors into `DocumentTree::table_styles` for the table-style
+//!   resolver. A part's children never leak into the style-level
+//!   properties.
 //!
 //! Issue #395 — a style's (and the docDefaults') `<w:pPr><w:pBdr>` is
 //! read into its paragraph properties like a paragraph's own: physical
@@ -24,13 +32,15 @@
 //! never serialises.
 
 use crate::error::DocxError;
+use crate::parts::table::parse_border_stroke;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::apply_ppr;
-use crate::schema::ct_rpr::{apply_rpr, attr_val};
-use engine::{ParaProperties, SpanStyle};
+use crate::schema::ct_rpr::{apply_rpr, attr_val, parse_hex_color};
+use crate::schema::ct_tbl;
+use engine::{CellBorders, ParaProperties, SpanStyle, TableRegion, TableStylePart};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Top of the cascade — every paragraph / run merges these first.
 #[derive(Debug, Clone, Default)]
@@ -66,6 +76,10 @@ pub struct StyleDef {
     pub next: Option<String>,
     pub para: ParaProperties,
     pub run: SpanStyle,
+    /// Issue #356 — a TABLE style's whole-table and conditional
+    /// formatting (`None` for every other kind). `para` / `run` above stay
+    /// the style-level `<w:pPr>` / `<w:rPr>` alone.
+    pub table: Option<Box<engine::TableStyle>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -90,6 +104,10 @@ pub struct StyleTable {
     /// it never enters a span (spans bake only the character style they
     /// name), so the writer never spells it.
     pub default_character: Option<String>,
+    /// Issue #356 — the id of the default TABLE style (`TableNormal` in
+    /// Word's files), same last-wins rule: the style of every table that
+    /// names none.
+    pub default_table: Option<String>,
 }
 
 impl StyleTable {
@@ -195,6 +213,19 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
 
     loop {
         match reader.read_event_into(&mut buf)? {
+            /* Issue #356 — a table style's own elements (`<w:tblStylePr>`,
+            the `<w:tblPr>` / `<w:tcPr>` properties) first. */
+            Event::Start(e)
+                if cur_style
+                    .as_mut()
+                    .is_some_and(|s| s.table_child(e.name().as_ref(), &e, &stack)) =>
+            {
+                stack.push(e.name().as_ref().to_owned());
+            }
+            Event::Empty(e)
+                if cur_style
+                    .as_mut()
+                    .is_some_and(|s| s.table_child(e.name().as_ref(), &e, &stack)) => {}
             Event::Start(e) => {
                 let name = e.name().as_ref().to_owned();
                 match name.as_slice() {
@@ -307,6 +338,12 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                             finish_style(s, &mut table);
                         }
                     }
+                    /* Issue #356 — back to the style-level properties. */
+                    b"w:tblStylePr" => {
+                        if let Some(s) = cur_style.as_mut() {
+                            s.table.slot = PartSlot::Style;
+                        }
+                    }
                     _ => {}
                 }
                 if stack.last().map(|n| n.as_slice()) == Some(name.as_slice()) {
@@ -333,10 +370,49 @@ fn finish_style(s: StyleScratch, table: &mut StyleTable) {
         match def.kind {
             StyleKind::Paragraph => table.default_paragraph = Some(def.id.clone()),
             StyleKind::Character => table.default_character = Some(def.id.clone()),
-            StyleKind::Table | StyleKind::Numbering => {}
+            StyleKind::Table => table.default_table = Some(def.id.clone()),
+            StyleKind::Numbering => {}
         }
     }
     table.by_id.insert(def.id.clone(), def);
+}
+
+/// Issue #356 — where a table style's `<w:pPr>` / `<w:rPr>` /
+/// `<w:tcPr>` children land: the style level, one conditional part, or
+/// nowhere (a `<w:tblStylePr>` whose `w:type` is no region).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum PartSlot {
+    #[default]
+    Style,
+    Part(TableRegion),
+    Ignored,
+}
+
+/// Issue #356 — a table style's properties while it is parsed.
+#[derive(Debug, Default)]
+struct TableScratch {
+    slot: PartSlot,
+    /// The style-level `<w:tblPr><w:tblBorders>`.
+    table_borders: Option<CellBorders>,
+    row_band_size: Option<u32>,
+    col_band_size: Option<u32>,
+    /// The style-level `<w:tcPr>` (shading, `<w:tcBorders>`).
+    cell: TableStylePart,
+    /// Each `<w:tblStylePr>`'s formatting and its logical `<w:pBdr>`
+    /// edges (folded by the part's own direction at the end).
+    parts: BTreeMap<TableRegion, (TableStylePart, PbdrLogical)>,
+}
+
+impl TableScratch {
+    /// The part a `<w:tcPr>` child lands in: the style-level cell
+    /// properties or the current `<w:tblStylePr>`'s.
+    fn cell_part(&mut self) -> Option<&mut TableStylePart> {
+        match self.slot {
+            PartSlot::Style => Some(&mut self.cell),
+            PartSlot::Part(region) => Some(&mut self.parts.entry(region).or_default().0),
+            PartSlot::Ignored => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -353,6 +429,8 @@ struct StyleScratch {
     pbdr_logical: PbdrLogical,
     /// Issue #556 — the start tag's `w:default` claim.
     is_default: bool,
+    /// Issue #356 — a table style's own properties.
+    table: TableScratch,
 }
 
 impl StyleScratch {
@@ -367,13 +445,133 @@ impl StyleScratch {
             run: SpanStyle::default(),
             pbdr_logical: PbdrLogical::default(),
             is_default: default_attr_on(e),
+            table: TableScratch::default(),
         }
     }
+
+    /// The paragraph properties (and their logical `<w:pBdr>` edges) a
+    /// `<w:pPr>` child of this style lands in: the style's own, or — in a
+    /// table style's `<w:tblStylePr>` — that part's. `None` inside a part
+    /// of no known region.
+    fn para_target(&mut self) -> Option<(&mut ParaProperties, &mut PbdrLogical)> {
+        match self.table.slot {
+            PartSlot::Style => Some((&mut self.para, &mut self.pbdr_logical)),
+            PartSlot::Part(region) => {
+                let (part, logical) = self.table.parts.entry(region).or_default();
+                Some((&mut part.para, logical))
+            }
+            PartSlot::Ignored => None,
+        }
+    }
+
+    /// The run properties a `<w:rPr>` child of this style lands in (see
+    /// [`Self::para_target`]).
+    fn run_target(&mut self) -> Option<&mut SpanStyle> {
+        match self.table.slot {
+            PartSlot::Style => Some(&mut self.run),
+            PartSlot::Part(region) => Some(&mut self.table.parts.entry(region).or_default().0.run),
+            PartSlot::Ignored => None,
+        }
+    }
+
+    /// Issue #356 — one start / empty element of a TABLE style that the
+    /// generic paragraph / run routing does not handle: `<w:tblStylePr>`
+    /// (switches the slot), the band sizes and `<w:tblBorders>` edges of
+    /// `<w:tblPr>`, the `<w:shd>` and `<w:tcBorders>` edges of `<w:tcPr>`.
+    /// `true` when consumed. `stack` is the open-element stack (the
+    /// element itself not yet pushed).
+    fn table_child(&mut self, name: &[u8], e: &BytesStart, stack: &[Vec<u8>]) -> bool {
+        if self.kind != Some(StyleKind::Table) {
+            return false;
+        }
+        let parent = stack.last().map(Vec::as_slice);
+        let grand = stack.len().checked_sub(2).map(|i| stack[i].as_slice());
+        let slot = self.table.slot;
+        let table = &mut self.table;
+        match (name, parent, grand) {
+            (b"w:tblStylePr", _, _) => {
+                table.slot = attr_val(e, b"w:type")
+                    .as_deref()
+                    .and_then(TableRegion::from_ooxml)
+                    .map_or(PartSlot::Ignored, PartSlot::Part);
+                true
+            }
+            (b"w:tblStyleRowBandSize", Some(b"w:tblPr"), _) => {
+                if slot == PartSlot::Style {
+                    table.row_band_size = ct_tbl::parse_band_size(e);
+                }
+                true
+            }
+            (b"w:tblStyleColBandSize", Some(b"w:tblPr"), _) => {
+                if slot == PartSlot::Style {
+                    table.col_band_size = ct_tbl::parse_band_size(e);
+                }
+                true
+            }
+            /* The style-level `<w:tblBorders>` are the table borders; a
+            part's (rare) sit under its `<w:tcBorders>`, which follow
+            them in schema order. */
+            (edge, Some(b"w:tblBorders"), Some(b"w:tblPr")) => {
+                let slot_borders = match slot {
+                    PartSlot::Style => Some(&mut table.table_borders),
+                    _ => table.cell_part().map(|p| &mut p.borders),
+                };
+                if let Some(borders) = slot_borders {
+                    set_border_edge(borders, edge, e);
+                }
+                true
+            }
+            (edge, Some(b"w:tcBorders"), Some(b"w:tcPr")) => {
+                if let Some(p) = table.cell_part() {
+                    set_border_edge(&mut p.borders, edge, e);
+                }
+                true
+            }
+            (b"w:shd", Some(b"w:tcPr"), _) => {
+                if let Some(p) = table.cell_part() {
+                    /* `w:fill="auto"` / malformed → no fill, as on a cell. */
+                    p.shading = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn into_def(self) -> Option<StyleDef> {
         let id = self.id?;
         let kind = self.kind?;
         let mut para = self.para;
         self.pbdr_logical.fold_into(&mut para);
+        /* Issue #356 — the whole-table part is the style-level formatting
+        with `<w:tblStylePr w:type="wholeTable">` on top. */
+        let table = (kind == StyleKind::Table).then(|| {
+            let scratch = self.table;
+            let mut parts = BTreeMap::new();
+            for (region, (mut part, logical)) in scratch.parts {
+                logical.fold_into(&mut part.para);
+                parts.insert(region, part);
+            }
+            let style_level = TableStylePart {
+                para: para.clone(),
+                run: self.run.clone(),
+                ..scratch.cell
+            };
+            let whole = TableStylePart::fold(
+                std::iter::once(&style_level).chain(parts.get(&TableRegion::WholeTable)),
+            );
+            parts.insert(TableRegion::WholeTable, whole);
+            parts.retain(|_, p| !p.is_empty());
+            Box::new(engine::TableStyle {
+                id: id.clone(),
+                based_on: self.based_on.clone(),
+                is_default: false,
+                table_borders: scratch.table_borders,
+                row_band_size: scratch.row_band_size,
+                col_band_size: scratch.col_band_size,
+                parts,
+            })
+        });
         Some(StyleDef {
             id,
             name: self.name,
@@ -382,8 +580,25 @@ impl StyleScratch {
             next: self.next,
             para,
             run: self.run,
+            table,
         })
     }
+}
+
+/// Issue #356 — one `<w:tblBorders>` / `<w:tcBorders>` edge child into
+/// `borders` (logical `start` / `end` = left / right, as on a cell).
+fn set_border_edge(borders: &mut Option<CellBorders>, edge: &[u8], e: &BytesStart) {
+    let b = borders.get_or_insert_with(CellBorders::default);
+    let slot = match edge {
+        b"w:top" => &mut b.top,
+        b"w:left" | b"w:start" => &mut b.left,
+        b"w:bottom" => &mut b.bottom,
+        b"w:right" | b"w:end" => &mut b.right,
+        b"w:insideH" => &mut b.inside_h,
+        b"w:insideV" => &mut b.inside_v,
+        _ => return,
+    };
+    *slot = Some(parse_border_stroke(e));
 }
 
 fn apply_to_rpr(
@@ -395,8 +610,8 @@ fn apply_to_rpr(
 ) {
     if in_doc_defaults && cur_style.is_none() {
         apply_rpr(name, e, &mut table.defaults.run);
-    } else if let Some(s) = cur_style.as_mut() {
-        apply_rpr(name, e, &mut s.run);
+    } else if let Some(run) = cur_style.as_mut().and_then(StyleScratch::run_target) {
+        apply_rpr(name, e, run);
     }
 }
 
@@ -409,8 +624,8 @@ fn apply_to_ppr(
 ) {
     if in_doc_defaults && cur_style.is_none() {
         apply_ppr(name, e, &mut table.defaults.para);
-    } else if let Some(s) = cur_style.as_mut() {
-        apply_ppr(name, e, &mut s.para);
+    } else if let Some((para, _)) = cur_style.as_mut().and_then(StyleScratch::para_target) {
+        apply_ppr(name, e, para);
     }
 }
 
@@ -427,8 +642,8 @@ fn apply_to_pbdr(
 ) {
     let (para, logical) = if in_doc_defaults && cur_style.is_none() {
         (&mut table.defaults.para, defaults_pbdr)
-    } else if let Some(s) = cur_style.as_mut() {
-        (&mut s.para, &mut s.pbdr_logical)
+    } else if let Some(target) = cur_style.as_mut().and_then(StyleScratch::para_target) {
+        target
     } else {
         return;
     };
@@ -452,8 +667,8 @@ fn apply_to_numpr_style(
 ) {
     let target = if in_doc_defaults && cur_style.is_none() {
         &mut defaults_para.list_item
-    } else if let Some(s) = cur_style.as_mut() {
-        &mut s.para.list_item
+    } else if let Some((para, _)) = cur_style.as_mut().and_then(StyleScratch::para_target) {
+        &mut para.list_item
     } else {
         return;
     };
@@ -608,5 +823,95 @@ mod tests {
         assert_eq!(none.default_paragraph, None, "no claimant");
         assert_eq!(none.applied_paragraph_style(None), None);
         assert_eq!(none.applied_paragraph_style(Some("Missing")), None);
+    }
+
+    /// Issue #356 — a table style's whole-table formatting (style-level
+    /// pPr / rPr / tcPr, tblPr borders + band sizes, wholeTable part) and
+    /// its conditional parts each land in their own slot; a part's rPr
+    /// never leaks into the style-level run; an unknown part type is
+    /// dropped; the last `w:default` table style is recorded.
+    #[test]
+    fn parses_table_style_parts() {
+        let xml = br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
+  <w:style w:type="table" w:styleId="GridTable4">
+    <w:name w:val="Grid Table 4"/>
+    <w:basedOn w:val="TableNormal"/>
+    <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+    <w:rPr><w:sz w:val="20"/></w:rPr>
+    <w:tblPr>
+      <w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="2"/>
+      <w:tblBorders><w:top w:val="single" w:sz="4" w:color="8EAADB"/><w:insideH w:val="single" w:sz="4" w:color="8EAADB"/></w:tblBorders>
+    </w:tblPr>
+    <w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:tcPr>
+    <w:tblStylePr w:type="firstRow">
+      <w:rPr><w:b/><w:bCs/><w:color w:val="FFFFFF"/></w:rPr>
+      <w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:color="4472C4"/><w:insideV w:val="nil"/></w:tcBorders><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr>
+    </w:tblStylePr>
+    <w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/></w:tcPr></w:tblStylePr>
+    <w:tblStylePr w:type="wholeTable"><w:pPr><w:jc w:val="center"/></w:pPr></w:tblStylePr>
+    <w:tblStylePr w:type="bogus"><w:rPr><w:i/></w:rPr></w:tblStylePr>
+  </w:style>
+</w:styles>"#;
+        let t = parse_styles_xml(xml).expect("parse");
+        assert_eq!(t.default_table.as_deref(), Some("TableNormal"));
+        let def = &t.by_id["GridTable4"];
+        assert_eq!(def.kind, StyleKind::Table);
+        assert_eq!(def.run.bold, None, "the firstRow rPr stays in its part");
+        assert_eq!(def.run.italic, None, "an unknown part is dropped");
+        let style = def.table.as_deref().expect("a table style");
+        assert_eq!(style.based_on.as_deref(), Some("TableNormal"));
+        assert_eq!(
+            (style.row_band_size, style.col_band_size),
+            (Some(1), Some(2))
+        );
+        let tb = style.table_borders.as_ref().expect("tblBorders");
+        assert_eq!(
+            tb.top.as_ref().unwrap().color,
+            Some([0x8E, 0xAA, 0xDB, 255])
+        );
+        assert!(tb.inside_h.is_some() && tb.left.is_none());
+        let whole = &style.parts[&TableRegion::WholeTable];
+        assert_eq!(whole.run.font_size, Some(10.0));
+        assert_eq!(whole.shading, Some([0xF2, 0xF2, 0xF2, 255]));
+        assert_eq!(
+            whole.para.alignment,
+            Some(Alignment::Center),
+            "wholeTable part"
+        );
+        assert_eq!(
+            whole.para.line_height,
+            Some(engine::LineHeight::Auto { twips: 240 }),
+            "style-level pPr"
+        );
+        let first = &style.parts[&TableRegion::FirstRow];
+        assert_eq!(first.run.bold, Some(true));
+        assert_eq!(first.run.color, Some([255, 255, 255, 255]));
+        assert_eq!(first.shading, Some([0x44, 0x72, 0xC4, 255]));
+        let fb = first.borders.as_ref().expect("tcBorders");
+        assert_eq!(
+            fb.top.as_ref().unwrap().color,
+            Some([0x44, 0x72, 0xC4, 255])
+        );
+        assert_eq!(
+            fb.inside_v.as_ref().map(|s| s.style.clone()),
+            Some(engine::BorderStyle::None)
+        );
+        assert_eq!(
+            style.parts[&TableRegion::Band1Horz].shading,
+            Some([0xD9, 0xE2, 0xF3, 255])
+        );
+        assert_eq!(style.parts.len(), 3, "whole table, first row, band 1");
+        assert!(
+            t.by_id["TableNormal"]
+                .table
+                .as_ref()
+                .unwrap()
+                .parts
+                .is_empty()
+        );
+        assert!(t.by_id["GridTable4"].para.borders.is_none());
+        let other_kinds = parse_styles_xml(SAMPLE).expect("parse");
+        assert!(other_kinds.by_id.values().all(|d| d.table.is_none()));
     }
 }
