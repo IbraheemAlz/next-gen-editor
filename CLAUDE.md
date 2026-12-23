@@ -259,7 +259,10 @@ D5.10 are external/human sign-offs, not code.
   them every 60 s — a **mock** transport (no live collector for the MVP).
 - **Release pipeline (D5.8).** `.github/workflows/release.yml` is
   tag-triggered (`v*`): builds the WASM artifact + static site + SBOM and
-  publishes a GitHub Release. Cosign signing is a commented-out stub.
+  publishes a GitHub Release, but only after its `ci` job (issue #691: ci.yml
+  reused through `workflow_call`, so the tagged commit runs the same blocking
+  `rust-native` / `wasm` / `e2e` gates as `main`) is green. Cosign signing is a
+  commented-out stub.
 - **CI.** A **non-blocking** `qa-harness` job in `ci.yml` runs the
   `tools/visual-diff --tier A` farm — non-blocking because golden
   pixel-reproducibility on the GitHub runner is unproven across machines;
@@ -418,7 +421,12 @@ Engine backlog" references a real issue.
 - `cargo run -p parity --release -- --verify-issues` (issue #342) — the
   Command parity matrix (`bridge::meta` × facade map × UI badges × e2e ×
   fuzz) into the `rust-native` job summary; its floor also runs as
-  `parity`'s unit tests in `cargo test --workspace`.
+  `parity`'s unit tests in `cargo test --workspace`. Issue #693: the e2e
+  column is two — `e2e-any` (a wire-name literal anywhere in `ts/e2e`, floor
+  45) and `e2e-non-raw` (a literal that is neither a `dispatch(...)` argument
+  nor a `type:` command-object value, `scan_e2e_literals`). Neither measures
+  the user-facing path (a key / pointer / `burst` driven command has no
+  literal); that needs the shell-origin command trace of issue #724.
 - `cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings`
   (issue #437) — the fuzz crate is its own workspace, so the workspace clippy
   run never lints it; `ci.yml`'s `rust-native` job runs this as its own step.
@@ -439,7 +447,14 @@ Engine backlog" references a real issue.
   export of the Latin + Arabic CFF / TrueType fixtures, capped at 2 min;
   its `cargo test -p format-pdf --lib --no-run` pre-build is a separate
   uncapped step) — the whole job stays non-blocking because golden pixel-reproducibility on the GitHub
-  runner's Chrome is still unproven across machines. Issue #486: the
+  runner's Chrome is still unproven across machines. Issue #698: non-blocking
+  no longer means invisible — the farm has an expected-case manifest
+  (`tools/visual-diff/expected-cases.json`, both renderers; `--check-manifest`
+  is the browser-less presence check that also covers the Vello goldens), a
+  missing / unlisted golden or an empty run is a hard failure, `CI` never
+  creates a golden, and every harness failure becomes a job-summary section +
+  a red annotation + a failing "QA verdict" step (`tools/lib/ci-report.mjs`)
+  while the workflow stays green. Issue #486: the
   visual-diff and pdf-validate steps start no dev server and pin no `URL` —
   each harness boots (and stops) its own Vite through `ensureDevServer` on
   the per-checkout port, with that boot inside the step's `timeout` cap.
