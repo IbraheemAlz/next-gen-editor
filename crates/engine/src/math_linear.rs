@@ -12,8 +12,10 @@
 //! `a, b; c, d`.
 
 use crate::math::{
-    FractionKind, MathArg, MathFormula, MathKind, MathRun, is_invisible_operator as invisible,
+    FractionKind, MathAlphabet, MathArg, MathFormula, MathKind, MathRun,
+    is_invisible_operator as invisible,
 };
+use crate::math_letters::{is_symbol_letter, styled_letter};
 
 impl MathFormula {
     /// The formula as one line of text (one per line of a display formula).
@@ -87,13 +89,22 @@ impl Linear<'_> {
         self.out.push(c);
     }
 
-    fn text(&mut self, text: &str, marks: RowMarks) {
-        let mut shown = text
+    fn text(&mut self, run: &MathRun, marks: RowMarks) {
+        let alphabet = run.alphabet;
+        /* `ℝ` is not `R`; an italic or a bold letter is the same letter. */
+        let letter = move |c| match alphabet {
+            MathAlphabet::Script | MathAlphabet::Fraktur | MathAlphabet::DoubleStruck => {
+                styled_letter(alphabet, false, false, c)
+            }
+            MathAlphabet::Roman | MathAlphabet::SansSerif | MathAlphabet::Monospace => c,
+        };
+        let mut shown = run
+            .text
             .chars()
             .filter(|&c| !invisible(c) && !(marks != RowMarks::None && c == '&'))
             .map(|c| match (c, marks) {
                 ('#', RowMarks::Numbered) => ' ',
-                _ => c,
+                _ => letter(c),
             })
             .peekable();
         let Some(&first) = shown.peek() else {
@@ -111,7 +122,7 @@ impl Linear<'_> {
         let formula = self.formula;
         for child in formula.children(at) {
             match &formula.node(child).kind {
-                MathKind::Run(run) => self.text(&run.text, marks),
+                MathKind::Run(run) => self.text(run, marks),
                 _ => self.object(child),
             }
         }
@@ -421,11 +432,14 @@ impl Linear<'_> {
     }
 }
 
-/// `true` for a run that reads as one thing: one letter, a number, or an
-/// upright name (`lim`).
+/// `true` for a run that reads as one thing: one letter, a number, or a name
+/// (upright, `lim`, or in a script whose letters are not symbols).
 fn is_unit(run: &MathRun) -> bool {
     let letters = run.text.chars().filter(|&c| !is_combining(c)).count();
     letters <= 1
         || run.text.chars().all(|c| c.is_numeric() || c == '.')
-        || (!run.italic && run.text.chars().all(char::is_alphabetic))
+        || run
+            .text
+            .chars()
+            .all(|c| c.is_alphabetic() && !(run.italic && is_symbol_letter(c)))
 }

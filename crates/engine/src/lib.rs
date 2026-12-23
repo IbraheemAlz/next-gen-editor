@@ -263,6 +263,7 @@ mod html_table;
 /// Issue #858 — Office Math formulas: the bounded, flat tree an
 /// [`InlineKind::Math`] object holds, and its one-line text form.
 pub mod math;
+pub mod math_letters;
 mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).

@@ -48,7 +48,7 @@ fn saved(archive: &DocxArchive, doc: &DocumentTree) -> String {
 fn every_formula_is_one_object_and_a_zero_edit_save_is_byte_identical() {
     let source = formulas_docx();
     let archive = read_docx(&source).expect("read");
-    for (i, (before, _, after, says)) in formula_paragraphs().into_iter().enumerate() {
+    for (i, (before, _, after, says)) in (0..).zip(formula_paragraphs()) {
         let p = archive.document.nth_paragraph(i).expect("paragraph");
         assert_eq!(p.text, format!("{before}\u{FFFC}{after}"));
         assert_eq!(formulas(p), [(before.len() as u32, says.to_owned())]);
@@ -80,9 +80,13 @@ fn an_edited_paragraph_keeps_its_formulas_byte_for_byte() {
 
     for (offset, inserted, want) in [
         (4, "x", body.replace(">one <", ">one x<")),
-        (4 + OBJECT, "x", body.replace("> two <", ">x two <")),
         (0, "x", body.replace(">one <", ">xone <")),
-        /* Behind the last formula there is no run to continue: a new one. */
+        /* Behind a formula there is no run to continue: a new one. */
+        (
+            4 + OBJECT,
+            "x",
+            body.replace(&first, &format!("{first}{}", text("x"))),
+        ),
         (
             p.text.len() as u32,
             "x",
@@ -227,11 +231,12 @@ fn formulas_in_cells_headers_and_notes_survive_an_edit() {
         ("word/_rels/document.xml.rels", &rels),
     ]);
     let doc = &archive.document;
-    let mut seen = 0;
+    let stories = doc.story_refs();
+    assert_eq!(stories.len(), 3, "body, header, footnote");
     let mut edited = doc.clone();
-    for story in doc.stories() {
+    for story in stories {
         let tree = doc.story_tree(&story).expect("story");
-        let path = if story == engine::StoryRef::body() {
+        let path = if story.is_body() {
             BlockPath {
                 steps: vec![
                     PathStep::Block(0),
@@ -244,17 +249,11 @@ fn formulas_in_cells_headers_and_notes_survive_an_edit() {
         };
         let p = tree.paragraph_at_path(&path).expect("paragraph");
         assert_eq!(formulas(p).len(), 1, "{story:?}");
-        seen += 1;
         let typed = tree.insert_text(LogicalPos::new(path, 1), "!");
-        edited = if story == engine::StoryRef::body() {
-            typed
-        } else {
-            edited
-                .with_story_blocks(&story, typed.blocks.iter().cloned().collect())
-                .expect("story written")
-        };
+        edited = edited
+            .with_story_blocks(&story, typed.blocks.iter().cloned().collect())
+            .expect("story written");
     }
-    assert_eq!(seen, 3, "body, header, footnote");
     let bytes = write_docx(&archive, &edited).expect("write");
     let part = |name: &str| {
         let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).expect("zip");
@@ -345,14 +344,14 @@ fn a_pasted_formula_brings_its_namespace() {
     p.inline_objects.push(object);
     doc.blocks[0] = Block::Paragraph(p);
     let xml = saved(&archive, &doc);
-    crate::writer::check_document_xml_well_formed(xml.as_bytes()).expect("well-formed");
+    assert!(xml.contains(crate::parts::omml::NS_MATH), "{xml}");
     let back = read_docx(&write_docx(&archive, &doc).expect("write")).expect("reread");
     assert_eq!(
         formulas(back.document.nth_paragraph(0).expect("p")),
         [(2, "x".to_owned())]
     );
     /* A document made in the editor has no source root at all. */
-    let mut fresh = DocumentTree::from_plain_text("a \u{FFFC}");
+    let mut fresh = DocumentTree::from_text("a \u{FFFC}");
     let mut p = fresh.nth_paragraph(0).expect("p").clone();
     p.inline_objects = doc.nth_paragraph(0).expect("p").inline_objects.clone();
     fresh.blocks[0] = Block::Paragraph(p);

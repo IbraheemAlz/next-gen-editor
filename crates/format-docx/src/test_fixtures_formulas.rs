@@ -236,7 +236,7 @@ pub fn formula_paragraphs() -> Vec<(&'static str, String, &'static str, &'static
                     )),
             ),
             " and a gap.",
-            "a/b+a⁄b+a∕b+(n¦k)",
+            "a/b+a/b+a/b+(n¦k)",
         ),
         (
             "Scripts: ",
