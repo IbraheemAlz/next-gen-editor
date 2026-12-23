@@ -132,9 +132,18 @@ mod count_tests;
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
 mod field_audit_tests;
+/// Issues #781 / #749 — other word processors' clipboard HTML.
+#[cfg(test)]
+mod html_paste_tests;
+/// Issues #752 / #768 / #744 — Backspace at an item's start, Tab on a
+/// list's first item, Restart / Continue numbering.
+mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+pub use list_edit::INDENT_STOP_TWIPS;
+#[cfg(test)]
+mod list_edit_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]
@@ -204,7 +213,7 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::ParaPropsChange;
+pub use para_change::{ParaPropsChange, ReviewStamp};
 use text_remap::join_at_seam;
 pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,

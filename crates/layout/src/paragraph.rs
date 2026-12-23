@@ -611,7 +611,7 @@ fn layout_paragraph_in(
     line layout — purely a side-car run. Issue #460 — only the fragment
     that starts the paragraph carries it. */
     let marker = if starts_paragraph {
-        build_marker(&cfg, leading_off, lines.first())
+        build_marker(&cfg, lines.first())
     } else {
         None
     };
@@ -818,7 +818,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         lines.extend(band.lines);
     }
 
-    let marker = build_marker(&cfg, leading_off, lines.first());
+    let marker = build_marker(&cfg, lines.first());
     let paragraph = ParagraphBox {
         origin: Point::default(),
         size: Size {
@@ -1070,11 +1070,15 @@ fn fit_segment_line(
     None
 }
 
-fn build_marker(
-    cfg: &ParagraphConfig<'_>,
-    leading_off: f32,
-    first_line: Option<&LineBox>,
-) -> Option<MarkerBox> {
+/// Issue #778 — the marker sits in the LEADING gutter, measured from the
+/// leading edge by the logical start indent (`indent_start_px`) in both
+/// directions: an LTR text column starts `start` from the left edge, an
+/// RTL one ends `start` from the right edge (the line placement above),
+/// so an RTL marker is mirrored into the right-hand hanging gutter. (The
+/// RTL path used to take the END indent — the physical-left inset — so
+/// the marker landed inside the text of a list item.)
+fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Option<MarkerBox> {
+    let leading_off = cfg.indent_start_px;
     let text = cfg.marker_text.as_deref()?;
     if text.is_empty() {
         return None;
