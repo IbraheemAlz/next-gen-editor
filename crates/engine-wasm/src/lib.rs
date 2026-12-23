@@ -28429,8 +28429,11 @@ mod tests {
     }
 
     /// Issue #702 — a word that fits only without its trailing space no
-    /// longer wraps; was `0x517ada704ca16aef`.
-    const PINNED_SQUARE_WRAP_X2: u64 = 0x92644fc7172f7875;
+    /// longer wraps; was `0x517ada704ca16aef`. Issue #767 — the line
+    /// breaker measures the floating picture's anchor at the 0 px it is
+    /// drawn with (it was its glyph's shaped advance), so a line can hold
+    /// that much more text; was `0x92644fc7172f7875`.
+    const PINNED_SQUARE_WRAP_X2: u64 = 0xd816bdd2f69d2f04;
 
     /* ------------------------ Issue #83 — text boxes ------------------------ */
 
@@ -28561,8 +28564,10 @@ mod tests {
     }
 
     /// Issue #702 — a word that fits only without its trailing space no
-    /// longer wraps; was `0x1f94faae327b3643`.
-    const PINNED_TEXT_BOXES_X1: u64 = 0x60397ca22c911a06;
+    /// longer wraps; was `0x1f94faae327b3643`. Issue #767 — a floating
+    /// text box's anchor is measured at the 0 px it is drawn with; was
+    /// `0x60397ca22c911a06`.
+    const PINNED_TEXT_BOXES_X1: u64 = 0x9b846e0f8238e94e;
 
     /// An overflowing story is clipped at the shape's bottom edge (lines
     /// past it are culled from the scene) and a centred story shifts down
@@ -28788,7 +28793,9 @@ mod tests {
         assert_eq!(fp, PINNED_NESTED_TEXT_BOXES);
     }
 
-    const PINNED_NESTED_TEXT_BOXES: u64 = 0xd1bba4abc5dee080;
+    /// Issue #767 — a floating text box's / picture's anchor is measured at
+    /// the 0 px it is drawn with; was `0xd1bba4abc5dee080`.
+    const PINNED_NESTED_TEXT_BOXES: u64 = 0x5d9c523d0cfdc9c7;
 
     /// Issue #197 — a 0.75" × 0.5" square-wrapped floating picture
     /// anchored at the head of a story paragraph.
