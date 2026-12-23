@@ -41,9 +41,10 @@ import {
     createMemo,
     createSignal,
     createUniqueId,
-    For,
+    Index,
     on,
     Show,
+    type Accessor,
     type Component,
 } from 'solid-js';
 import {
@@ -130,31 +131,35 @@ export const StylesDropdown: Component = () => {
         }
     };
 
-    const Row = (props: { entry: StyleGalleryEntry }) => (
+    /* Rows are keyed by POSITION (`<Index>`): opening the menu re-asks the
+       engine, and a reply that changed (a style materialized or renamed
+       since) updates the rows in place instead of re-creating them, so the
+       item the menu focused on open keeps the focus. */
+    const Row = (props: { entry: Accessor<StyleGalleryEntry> }) => (
         <li role="none" class="nge-styles__row">
             <button
                 class="nge-styles__item"
                 type="button"
                 role="menuitemradio"
-                aria-checked={model().activeId === props.entry.id}
-                data-nge-style={props.entry.id}
-                title={props.entry.latent ? `${props.entry.name} (Word built-in)` : undefined}
-                onClick={() => void apply(props.entry.id)}
+                aria-checked={model().activeId === props.entry().id}
+                data-nge-style={props.entry().id}
+                title={props.entry().latent ? `${props.entry().name} (Word built-in)` : undefined}
+                onClick={() => void apply(props.entry().id)}
             >
-                <span class="nge-styles__preview" style={previewCss(props.entry)}>
-                    {props.entry.name}
+                <span class="nge-styles__preview" style={previewCss(props.entry())}>
+                    {props.entry().name}
                 </span>
             </button>
-            <Show when={!props.entry.latent}>
+            <Show when={!props.entry().latent}>
                 <button
                     class="nge-styles__edit"
                     type="button"
                     role="menuitem"
-                    aria-label={`Edit style ${props.entry.name}`}
-                    title={`Edit the "${props.entry.name}" style definition`}
+                    aria-label={`Edit style ${props.entry().name}`}
+                    title={`Edit the "${props.entry().name}" style definition`}
                     onClick={() => {
                         menu.close();
-                        setEditTarget({ id: props.entry.id, label: props.entry.name });
+                        setEditTarget({ id: props.entry().id, label: props.entry().name });
                     }}
                 >
                     <span aria-hidden="true">✎</span>
@@ -178,7 +183,7 @@ export const StylesDropdown: Component = () => {
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-styles__menu" {...menu.list}>
-                    <For each={model().quick}>{(entry) => <Row entry={entry} />}</For>
+                    <Index each={model().quick}>{(entry) => <Row entry={entry} />}</Index>
                     <Show when={model().more.length > 0}>
                         <li role="separator" class="nge-styles__separator" />
                         <li role="none" class="nge-styles__section">
@@ -186,7 +191,9 @@ export const StylesDropdown: Component = () => {
                                 More styles
                             </span>
                             <ul role="group" class="nge-styles__group" aria-labelledby={moreLabelId}>
-                                <For each={model().more}>{(entry) => <Row entry={entry} />}</For>
+                                <Index each={model().more}>
+                                    {(entry) => <Row entry={entry} />}
+                                </Index>
                             </ul>
                         </li>
                     </Show>

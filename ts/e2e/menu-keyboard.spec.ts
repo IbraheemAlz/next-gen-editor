@@ -176,12 +176,11 @@ test('#682 Styles menu: keyboard-only, active item first, Enter applies, Escape 
     await expect(normal, await focusedName(page)).toBeFocused();
     await expect(normal).toHaveAttribute('aria-checked', 'true');
 
-    /* Row order is style, its edit button, next style ... */
-    await page.keyboard.press('ArrowDown');
-    await expect(page.getByRole('menuitem', { name: 'Edit style Normal' })).toBeFocused();
-    await page.keyboard.press('ArrowDown');
-    await expect(page.getByRole('menuitemradio', { name: 'Title' })).toBeFocused();
-    await page.keyboard.press('ArrowDown');
+    /* Issue #658 — the seeded document defines no style: the menu offers
+       Word's latent built-ins (Normal, Heading 1-3, Title, Subtitle), which
+       carry no edit button, so ArrowDown goes style to style (the
+       style / edit-button order of a document's own styles is covered by
+       style-gallery.spec.ts). */
     await page.keyboard.press('ArrowDown');
     const h1 = page.getByRole('menuitemradio', { name: 'Heading 1' });
     await expect(h1).toBeFocused();
@@ -205,7 +204,7 @@ test('#682 Styles menu: keyboard-only, active item first, Enter applies, Escape 
 
     /* ArrowUp opens on the last item. */
     await page.keyboard.press('ArrowUp');
-    await expect(page.getByRole('menuitem', { name: 'Edit style Heading 3' })).toBeFocused();
+    await expect(page.getByRole('menuitemradio', { name: 'Subtitle' })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(trigger).toBeFocused();
 });

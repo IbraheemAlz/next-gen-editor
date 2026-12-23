@@ -61,24 +61,28 @@ describe('styleMenuModel (issue #658)', () => {
 });
 
 describe('previewCss (issue #658)', () => {
-    it('renders size (pt at 96/72, clamped), weight, slant and colour', () => {
+    it('renders size (pt at 96/72, clamped), weight, slant, underline and colour', () => {
         const css = previewCss(
             entry('Heading1', 'Heading 1', {
                 preview: {
                     font_size_pt: 12,
                     bold: true,
                     italic: true,
+                    underline: true,
                     color: { r: 0x2f, g: 0x54, b: 0x96, a: 255 },
                 },
             }),
         );
-        expect(css).toBe('font-size: 16px; font-weight: 700; font-style: italic; color: #2f5496');
+        expect(css).toBe(
+            'font-size: 16px; font-weight: 700; font-style: italic; text-decoration: underline; color: #2f5496',
+        );
     });
 
     it('clamps a big title and a tiny caption to the row', () => {
-        const big = previewCss(entry('T', 'T', { preview: { font_size_pt: 28, bold: false, italic: false } }));
+        const plain = { bold: false, italic: false, underline: false };
+        const big = previewCss(entry('T', 'T', { preview: { ...plain, font_size_pt: 28 } }));
         expect(big).toBe(`font-size: ${PREVIEW_MAX_PX}px`);
-        const tiny = previewCss(entry('C', 'C', { preview: { font_size_pt: 6, bold: false, italic: false } }));
+        const tiny = previewCss(entry('C', 'C', { preview: { ...plain, font_size_pt: 6 } }));
         expect(tiny).toBe(`font-size: ${PREVIEW_MIN_PX}px`);
     });
 
@@ -87,7 +91,12 @@ describe('previewCss (issue #658)', () => {
         expect(
             previewCss(
                 entry('X', 'X', {
-                    preview: { bold: false, italic: false, color: { r: 0, g: 0, b: 0, a: 0 } },
+                    preview: {
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        color: { r: 0, g: 0, b: 0, a: 0 },
+                    },
                 }),
             ),
         ).toBe('');

@@ -35,6 +35,7 @@
     border: 1px solid var(--nge-color-border);
     border-radius: var(--nge-radius-md);
     box-shadow: var(--nge-shadow-md);
+    font-family: var(--nge-font-ui);
     /* Issue #658 — a document can define dozens of styles. */
     max-height: min(70vh, 520px);
     overflow-y: auto;
@@ -83,6 +84,9 @@
 }
 
 .nge-styles__preview {
+    /* Issue #658 — a row without a preview size (a latent built-in) reads
+       at about the size a body style previews at. */
+    font-size: var(--nge-font-size-lg);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

@@ -60,7 +60,7 @@ fn a_word_document_lists_its_styles_quick_first_with_display_names() {
             .is_some_and(|c| (c.r, c.g, c.b) == (0x2F, 0x54, 0x96))
     );
     let quote = rows[6].preview.as_ref().expect("preview");
-    assert!(quote.italic && !quote.bold);
+    assert!(quote.italic && !quote.bold && !quote.underline);
     assert_eq!(
         quote.font_size_pt,
         Some(11.0),

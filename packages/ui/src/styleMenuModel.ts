@@ -55,8 +55,8 @@ export const PREVIEW_MIN_PX = 11;
 export const PREVIEW_MAX_PX = 20;
 
 /** The inline CSS of a row's label: the style's size (points at 96 / 72
- *  CSS px, clamped to the row), weight, slant and colour; empty for a
- *  style without a preview (a latent built-in). */
+ *  CSS px, clamped to the row), weight, slant, underline and colour;
+ *  empty for a style without a preview (a latent built-in). */
 export function previewCss(entry: StyleGalleryEntry): string {
     const p = entry.preview;
     if (!p) return '';
@@ -67,6 +67,7 @@ export function previewCss(entry: StyleGalleryEntry): string {
     }
     if (p.bold) parts.push('font-weight: 700');
     if (p.italic) parts.push('font-style: italic');
+    if (p.underline) parts.push('text-decoration: underline');
     if (p.color && p.color.a > 0) {
         const hex = [p.color.r, p.color.g, p.color.b]
             .map((c) => c.toString(16).padStart(2, '0'))

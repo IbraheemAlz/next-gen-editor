@@ -825,6 +825,9 @@ pub struct StylePreview {
     pub font_size_pt: Option<f32>,
     pub bold: bool,
     pub italic: bool,
+    /// Any visible underline.
+    #[serde(default)]
+    pub underline: bool,
     /// The explicit text colour; absent for automatic (and theme-only)
     /// colours.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -19,6 +19,7 @@ impl Engine {
                     font_size_pt: run.font_size,
                     bold: run.bold.unwrap_or(false),
                     italic: run.italic.unwrap_or(false),
+                    underline: run.underline.is_some_and(|u| u.is_visible()),
                     color: run.color.map(rgba_to_bridge_color),
                 }),
                 id: entry.id,

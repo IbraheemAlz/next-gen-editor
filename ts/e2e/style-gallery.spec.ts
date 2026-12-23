@@ -132,7 +132,9 @@ test('the style menu lists the document styles Word-like and applies a custom Qu
     expect(await styleOf(page, 0)).toBeUndefined();
 });
 
-test('a style outside the gallery is applied from "More styles"', async ({ page }) => {
+test('keyboard: the rows are style, edit button, next style; a "More styles" entry applies', async ({
+    page,
+}) => {
     test.setTimeout(60_000);
     await boot(page);
     await page.locator('.nge-fm input[type="file"]').setInputFiles({
@@ -145,9 +147,28 @@ test('a style outside the gallery is applied from "More styles"', async ({ page 
     await page.keyboard.press('Control+Home');
     await settle(page);
 
-    await trigger(page).click();
-    await page.locator('.nge-styles__group .nge-styles__item[data-nge-style="FancyCustom"]').click();
+    const button = page.getByRole('button', { name: 'Paragraph style' });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    /* Opens on the checked style; a defined style is followed by its edit
+       button, a latent built-in has none. */
+    await expect(page.getByRole('menuitemradio', { name: 'Normal' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: 'Edit style Normal' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitemradio', { name: 'Heading 1' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitemradio', { name: 'Heading 2' })).toBeFocused();
+    /* End: the last row's edit button, in "More styles"; Up: its style. */
+    await page.keyboard.press('End');
+    await expect(page.getByRole('menuitem', { name: 'Edit style Fancy Custom' })).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    const fancy = page.locator('.nge-styles__group .nge-styles__item[data-nge-style="FancyCustom"]');
+    await expect(fancy).toBeFocused();
+    await page.keyboard.press('Enter');
     await settle(page);
+    await expect(page.locator('.nge-styles__menu')).toHaveCount(0);
     await expect(trigger(page)).toHaveText(/Fancy Custom/);
     expect(await styleOf(page, 0)).toBe('FancyCustom');
 });
