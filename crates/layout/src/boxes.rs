@@ -524,6 +524,17 @@ pub struct VisualRun {
     /// a Naskh face but takes Arial's — Liberation Sans's — line height, as
     /// Word lays it out with Arial). `None` uses `font`'s own metrics.
     pub metrics_font: Option<FontId>,
+    /// Issue #764 — the character the run's glyphs STAND FOR when it is not
+    /// the source text at [`Self::source_range`]: a symbol (`<w:sym>`, or
+    /// one code of a run in a symbol font no loaded face answers to) draws
+    /// its Unicode equivalent, while its source bytes are the private-use
+    /// code / the U+FFFC anchor. `None` for every other run. PDF text
+    /// extraction reads it (`format-pdf` `text_map::run_clusters`) so a
+    /// copied bullet is `•`, not `U+F0B7`. A `char`, not a string: one
+    /// symbol is one character, and an inline `Option<char>` keeps
+    /// `ParagraphBox` (whose marker holds a whole run inline) under the
+    /// `large_enum_variant` threshold of `LayoutBlock`.
+    pub reads_as: Option<char>,
 }
 
 /// One laid-out line. `origin` is relative to the parent [`ParagraphBox`];

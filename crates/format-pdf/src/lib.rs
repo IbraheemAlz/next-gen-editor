@@ -4970,6 +4970,7 @@ mod tests {
                 baseline_shift_px: 0.0,
             },
             metrics_font: None,
+            reads_as: None,
         };
         let para = ParagraphBox {
             origin: Point { x: 36.0, y: 0.0 },

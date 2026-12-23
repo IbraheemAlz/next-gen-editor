@@ -4063,6 +4063,7 @@ mod tests {
                 baseline_shift_px: 0.0,
             },
             metrics_font: None,
+            reads_as: None,
         });
         p
     }
@@ -5610,6 +5611,7 @@ mod tests {
                 baseline_shift_px: 0.0,
             },
             metrics_font: None,
+            reads_as: None,
         });
         p
     }
