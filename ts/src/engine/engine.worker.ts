@@ -28,7 +28,7 @@ import {
 } from './checkpoint-retry';
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
-import { journalSafe } from './journal-safe';
+import { journalEntry } from './journal-safe';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
 import type { LoggedCommand, RecoveryCandidate } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
@@ -1487,6 +1487,11 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                replayed commands the argument guards refused (skipped). */
             boundsRepaired: recovered?.bounds_repaired ?? 0,
             refusedCommands: recovered?.refused_commands ?? 0,
+            /* Issues #708 / #712 - replayed commands whose effect needed the
+               layout the replay lacks (degraded), and errors that changed
+               nothing (the live session got them too). */
+            layoutDependentCommands: recovered?.layout_dependent_commands ?? 0,
+            skippedCommands: recovered?.skipped_commands ?? 0,
             /* Issue #315 — when the restored snapshot was persisted, so
                the shell can say since when edits were lost. */
             ...(restored && base.takenAt !== undefined ? { baseTakenAt: base.takenAt } : {}),
@@ -1569,7 +1574,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            the event log OFF the critical path. The RPC response is already
            sent, so event-log latency never throttles command throughput. */
         if (refusedText === undefined && shouldLogCommand(msg.cmd)) {
-            const seq = logCommand(msg.cmd);
+            /* Issue #708 - a command resolved against the layout is
+               journalled as what it resolved to (the engine's answer, read
+               now: nothing else has reached the engine since the reply). */
+            const seq = logCommand(
+                journalEntry(msg.cmd, evt.type !== 'ERROR', (cmd, ok) =>
+                    engine!.journal_entry(cmd, ok) as Command,
+                ),
+            );
             /* Issue #268 — a new document: its first snapshot is pinned. */
             if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
                 snap.pinNextSnapshot = true;
@@ -1851,11 +1863,9 @@ function noteCleanState(cmd: Command, evt: Event): void {
  * `logSequence` increments synchronously so sequence order is preserved even
  * though the IndexedDB writes settle asynchronously. Returns the row's seq.
  */
-function logCommand(command: Command): number {
-    /* Issue #345 — an encrypted document's password never reaches the
-       durable log (a replay without it answers EncryptedDocument; the
-       snapshot pinned after the open restores the document instead). */
-    const cmd = journalSafe(command);
+function logCommand(cmd: Command): number {
+    /* Issue #345 / #708 — `cmd` is already the journal form
+       (`journalEntry`: secrets stripped, layout-resolved moves resolved). */
     const seq = ++logSequence;
     const write = appendCommand(seq, cmd).then(
         () => journal.noteWriteOk(),

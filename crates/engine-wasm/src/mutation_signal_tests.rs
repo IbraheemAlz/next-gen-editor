@@ -385,6 +385,7 @@ fn mutating_cases() -> Vec<Case> {
             vec![Command::EnterHeaderFooter {
                 page: 0,
                 area: HeaderFooterArea::Header,
+                slot: None,
             }],
             insert("head"),
         ),

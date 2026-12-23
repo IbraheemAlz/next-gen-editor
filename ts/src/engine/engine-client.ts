@@ -83,6 +83,10 @@ type WorkerReply = {
     boundsRepaired?: number;
     /** Issue #503 — RECOVER reply: see `RecoveryInfo.refusedCommands`. */
     refusedCommands?: number;
+    /** Issue #708 — RECOVER reply: see `RecoveryInfo.layoutDependentCommands`. */
+    layoutDependentCommands?: number;
+    /** Issue #712 — RECOVER reply: see `RecoveryInfo.skippedCommands`. */
+    skippedCommands?: number;
     /** Phase 8a — payload of a `GET_COMMENTS` side-channel reply. */
     comments?: CommentSnapshot[];
     /** Phase 8b — payload of a `GET_REVISIONS` side-channel reply. */
@@ -222,6 +226,17 @@ export interface RecoveryInfo {
      *  forbidden text): skipped, not applied
      *  (`Event::Recovered.refused_commands`). `0` = none. */
     refusedCommands: number;
+    /** Issue #708 — replayed commands whose effect needed the page layout
+     *  the replay does not have (a click logged as a pixel point by an
+     *  older journal, a field update / table of contents reading page
+     *  numbers): their result may differ from the live session's
+     *  (`Event::Recovered.layout_dependent_commands`). `0` = none. */
+    layoutDependentCommands: number;
+    /** Issue #712 — replayed commands that answered an error and changed
+     *  nothing: refusals the live session got too, or view commands with
+     *  no layout to act on. Nothing is lost (`Event::Recovered.
+     *  skipped_commands`). `0` = none. */
+    skippedCommands: number;
     /** Issue #270 — why the recovery ran: a worker `trap`, or the Dev
      *  HUD's in-place `renderer-retry` (a planned respawn, no crash). */
     cause: RecoveryCause;
@@ -1219,6 +1234,8 @@ export class EngineClient {
             journalGap: r.journalGap ?? 0,
             boundsRepaired: r.boundsRepaired ?? 0,
             refusedCommands: r.refusedCommands ?? 0,
+            layoutDependentCommands: r.layoutDependentCommands ?? 0,
+            skippedCommands: r.skippedCommands ?? 0,
             cause,
         };
         this.noteGenerationStart();

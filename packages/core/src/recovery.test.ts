@@ -112,6 +112,22 @@ describe('recoveryNotices (#315)', () => {
         expect(many[0]?.detail).toContain('2 logged edits outside Word’s limits were skipped');
     });
 
+    it('layout-dependent (#708): only for a positive count, pluralised', () => {
+        expect(kinds(report({ layoutDependentCommands: 0 }))).toEqual([]);
+        const one = recoveryNotices(report({ layoutDependentCommands: 1 }));
+        expect(one[0]?.kind).toBe('layout-dependent');
+        expect(one[0]?.title).toBe('Some edits may have been restored differently');
+        expect(one[0]?.detail).toContain('1 logged edit depends on the page layout');
+        expect(one[0]?.action).toContain('F9');
+        const many = recoveryNotices(report({ layoutDependentCommands: 3 }));
+        expect(many[0]?.detail).toContain('3 logged edits depend on the page layout');
+    });
+
+    it('skipped commands (#712) lost nothing: no notice', () => {
+        expect(kinds(report({ skippedCommands: 4 }))).toEqual([]);
+        expect(recoveryDegraded(report({ skippedCommands: 4 }))).toBe(false);
+    });
+
     it('renderer-downgrade needs BOTH the flag and the descriptor', () => {
         const downgrade = {
             from: 'vello',
@@ -137,6 +153,7 @@ describe('recoveryNotices (#315)', () => {
                 packageLost: true,
                 journalGap: 2,
                 refusedCommands: 1,
+                layoutDependentCommands: 2,
                 boundsRepaired: 4,
                 rendererDowngraded: true,
                 rendererDowngrade: {
@@ -154,6 +171,7 @@ describe('recoveryNotices (#315)', () => {
             'package-lost',
             'journal-gap',
             'commands-refused',
+            'layout-dependent',
             'bounds-repaired',
             'renderer-downgrade',
         ]);
@@ -172,6 +190,7 @@ describe('recoveryNotices (#315)', () => {
         ['journalGap', { journalGap: 1 }],
         ['boundsRepaired', { boundsRepaired: 1 }],
         ['refusedCommands', { refusedCommands: 1 }],
+        ['layoutDependentCommands', { layoutDependentCommands: 1 }],
     ] as const)('%s alone yields exactly one notice and counts as degraded', (_name, o) => {
         expect(recoveryNotices(report(o))).toHaveLength(1);
         expect(recoveryDegraded(report(o))).toBe(true);

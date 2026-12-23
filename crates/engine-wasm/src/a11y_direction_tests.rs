@@ -202,6 +202,7 @@ fn region_paragraphs_resolve_independently() {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     let evt = apply(

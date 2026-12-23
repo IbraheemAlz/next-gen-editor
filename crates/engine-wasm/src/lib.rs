@@ -63,6 +63,10 @@ mod paragraph_cache_key;
 mod paragraph_decor;
 mod pdf_semantics;
 mod read_report;
+/// Issues #708 / #712 — a crash-recovery journal that replays without
+/// layout (the resolved selection session, the layout audit, the replay
+/// outcome of each tail command).
+mod replay_journal;
 mod save_report;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
@@ -415,7 +419,7 @@ const CARET_WIDTH: f32 = 2.0;
 /// `MoveCaret` motion (Backlog #14). `Some` only while a Up/Down walk is in
 /// progress — every horizontal move, click, selection-set, or edit drops it
 /// by constructing a new `SelectionState` with `ideal_x: None`.
-#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
+#[derive(Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
 struct SelectionState {
     anchor: BridgeLogicalPos,
     caret: BridgeLogicalPos,
@@ -945,8 +949,10 @@ enum CaretAffinity {
 /// line's last character shows the caret at the start of the next line
 /// (no end-of-line stop) while End keeps it at the end of its own line.
 /// Display state only: not part of a snapshot (a restored caret starts
-/// at the default).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+/// at the default); issue #708 — but part of a journalled selection
+/// session (`replay_journal::SelectionSession`), so a replayed click at a
+/// wrap point draws its caret on the line that was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, ::serde::Serialize, ::serde::Deserialize)]
 enum LineHint {
     /// The start of the next line — the default.
     #[default]
@@ -1444,6 +1450,13 @@ pub struct Engine {
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #708 — counts the layout requests that could not be served
+    /// (no layout config / font: a crash-recovery replay), split into a
+    /// command's EFFECT and its display (paint, reply geometry), so
+    /// `do_recover` can tell a replayed command whose result needed the
+    /// layout from one whose reply merely could not be drawn
+    /// (`replay_journal::LayoutAudit`).
+    layout_audit: std::rc::Rc<replay_journal::LayoutAudit>,
 }
 
 /// A fresh, empty paragraph + table layout cache (issue #457: both are
@@ -1501,6 +1514,7 @@ fn assemble_engine(
         pending_base_scale: None,
         paint_geometry_seq: 0,
         mark_selection: None,
+        layout_audit: std::rc::Rc::default(),
     }
 }
 
@@ -1742,6 +1756,20 @@ impl Engine {
     /// after a pure zoom change.
     pub fn paint_geometry_seq(&self) -> f64 {
         self.paint_geometry_seq as f64
+    }
+
+    /// Issue #708 — the command the worker's event log records for `cmd`,
+    /// which this engine has JUST applied (`ok`: it did not answer an
+    /// error): `cmd` itself, or — for a command
+    /// `bridge::CommandMeta::journal` classifies `Resolved` — the
+    /// layout-free form of what it resolved to (see
+    /// `replay_journal::Engine::journal_entry_for`). Call it right after
+    /// the command, before any other command reaches the engine.
+    pub fn journal_entry(&self, cmd: JsValue, ok: bool) -> Result<JsValue, JsValue> {
+        let cmd: Command = serde_wasm_bindgen::from_value(cmd)
+            .map_err(|e| JsValue::from_str(&format!("decode command: {e}")))?;
+        serde_wasm_bindgen::to_value(&self.journal_entry_for(&cmd, ok))
+            .map_err(|e| JsValue::from_str(&format!("encode journal entry: {e}")))
     }
 
     /// Issue #557 — the live selection as the `Event::SelectionChanged` a
@@ -10390,6 +10418,8 @@ impl Engine {
                 to,
                 unit,
             } => self.do_select_units_in_page(page, from, to, unit),
+            /* Issue #708 — the journal form of a resolved selection move. */
+            Command::RestoreSelection { state } => self.do_restore_selection(&state),
             Command::SelectCellAt { at } => self.do_select_cell_at(at),
             Command::DeleteAtCaret { forward, by_word } => {
                 self.do_delete_at_caret(forward, by_word)
@@ -10470,7 +10500,9 @@ impl Engine {
             } => self.do_set_columns(at, count, gutter_pt),
             Command::InsertPageBreak { at } => self.do_insert_page_break(at),
             Command::InsertSectionBreak { at, kind } => self.do_insert_section_break(at, kind),
-            Command::EnterHeaderFooter { page, area } => self.do_enter_header_footer(page, area),
+            Command::EnterHeaderFooter { page, area, slot } => {
+                self.do_enter_header_footer(page, area, slot)
+            }
             Command::ExitHeaderFooter => self.do_exit_header_footer(),
             Command::SetHeaderFooterLink { linked } => self.do_set_header_footer_link(linked),
             Command::SetTitlePage { enabled } => self.do_set_title_page(enabled),
@@ -11144,6 +11176,11 @@ impl Engine {
         self.last_paint_dims = LastPaintDims::default();
         self.lazy_layout = LazyLayoutState::default();
         self.caret_affinity = CaretAffinity::default();
+        /* Issue #708 — the rest of the selection session, like
+        `caret_affinity` (a replayed `RestoreSelection` or the base
+        snapshot sets it again). */
+        self.caret_line_hint = LineHint::default();
+        self.mark_selection = None;
         self.pending_announcements.clear();
         self.tracking_changes = false;
         self.review_author = "You".to_string();
@@ -11214,23 +11251,22 @@ impl Engine {
                 }
             }
         };
-        /* A replayed open / load / seed replaces the base document, and
-        with it whatever package it lost. */
-        let tail_replaces_document = log_tail.iter().any(|c| {
-            matches!(
-                c,
-                Command::OpenDocument { .. }
-                    | Command::LoadDocx { .. }
-                    | Command::RenderPage { .. }
-            )
-        });
+        /* A replayed open / load / seed / close replaces the base
+        document, and with it whatever package it lost. Issue #712 — only
+        one that TOOK EFFECT: a replayed open that fails (an encrypted
+        document's password is never journalled, #345) leaves the base
+        document — and its lost package — in place. */
+        let mut tail_replaced_document = false;
 
         let mut stashed_cfg = self.layout_cfg.take();
         let mut pending_base_scale: Option<f32> = None;
         let mut pending_zoom: Option<f32> = None;
+        /* Issues #503 / #708 / #712 — every tail command lands in exactly
+        one bucket (`replay_journal::ReplayOutcome`). */
         let mut applied_commands: u32 = 0;
-        /* Issue #503 - logged commands the argument guards refuse. */
         let mut refused_commands: u32 = 0;
+        let mut layout_dependent_commands: u32 = 0;
+        let mut skipped_commands: u32 = 0;
         for cmd in log_tail {
             /* Issue #407 — a logged non-finite scale is refused by the
             replayed `apply` below; never let it reach the stashed config
@@ -11244,23 +11280,36 @@ impl Engine {
             }
             /* Replayed events are not observable: the shell rebuilds its
             mirrors (selection, a11y tree, paint dims) after recovery. */
+            let meta = cmd.meta();
+            let state_before = self.replay_state_key();
+            let audit_before = self.layout_audit.counts();
             let reply = Box::pin(self.apply(cmd)).await;
+            let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
             live command (finiteness #407, text #467, EMU #459, font size
             #501, point fields #503): a logged command they refuse (the
             live session was refused too - the worker logs a command
             whatever it answered - or the row is damaged) is SKIPPED, not
-            applied raw and not fatal to the recovery. It is counted so
-            the shell can say so. */
-            applied_commands += 1;
-            if matches!(
-                reply,
-                Event::Error {
-                    kind: Some(bridge::ErrorKind::OutOfRange | bridge::ErrorKind::InvalidArgument),
-                    ..
-                }
-            ) {
-                refused_commands += 1;
+            applied raw and not fatal to the recovery. Issue #708 - a
+            command whose effect needed the layout this replay does not
+            have is counted apart: the shell reports the recovery as
+            degraded. Issue #712 - a refused command is not "applied". */
+            let changed = state_before != self.replay_state_key();
+            let outcome = replay_journal::classify_replay(
+                meta,
+                &reply,
+                audit.effect - audit_before.effect,
+                audit.display - audit_before.display,
+                changed,
+            );
+            match outcome {
+                replay_journal::ReplayOutcome::Applied => applied_commands += 1,
+                replay_journal::ReplayOutcome::Refused => refused_commands += 1,
+                replay_journal::ReplayOutcome::LayoutDependent => layout_dependent_commands += 1,
+                replay_journal::ReplayOutcome::Skipped => skipped_commands += 1,
+            }
+            if meta.new_document && (outcome == replay_journal::ReplayOutcome::Applied || changed) {
+                tail_replaced_document = true;
             }
             /* A replayed `RenderPage` re-seeds the config; keep it stashed
             so the next replayed edit does not paint without fonts. */
@@ -11293,9 +11342,11 @@ impl Engine {
             zoom: self.user_zoom(),
             device_scale: self.layout_cfg.as_ref().map(|c| c.base_scale),
             renderer_downgrade,
-            package_lost: base_package_lost && !tail_replaces_document,
+            package_lost: base_package_lost && !tail_replaced_document,
             bounds_repaired,
             refused_commands,
+            layout_dependent_commands,
+            skipped_commands,
         }
     }
 
@@ -11666,9 +11717,19 @@ impl Engine {
         self.invalidate_layout_snapshot();
         self.a11y_cache = None;
         self.dirty.invalidate(full_page_rect(self.scale()));
-        /* Positions are untrusted input once they have been through
-        IndexedDB: re-resolve the story (exits to the body when its part
-        no longer exists) and clamp every caret into its document. */
+        self.revalidate_selection_session();
+        RestoreReport {
+            package_lost,
+            bounds_repaired,
+        }
+    }
+
+    /// Positions are untrusted input once they have been through
+    /// IndexedDB: re-resolve the story (exits to the body when its part
+    /// no longer exists) and clamp every caret into its document. Shared
+    /// by a snapshot restore and (issue #708) a journalled
+    /// `RestoreSelection`.
+    fn revalidate_selection_session(&mut self) {
         self.story_validity_guard();
         if let Some(sel) = self.selection.clone() {
             let clamped = self.with_selection_doc(|d| SelectionState {
@@ -11692,10 +11753,6 @@ impl Engine {
         for (a clamp that moved the selection drops it). */
         if self.live_mark_selection().is_none() {
             self.mark_selection = None;
-        }
-        RestoreReport {
-            package_lost,
-            bounds_repaired,
         }
     }
 
@@ -12217,6 +12274,8 @@ impl Engine {
         let cfg = match self.layout_cfg.as_ref().map(|c| c.for_document(&doc)) {
             Some(c) => c,
             None => {
+                /* Issue #708 — a crash-recovery replay runs here. */
+                self.layout_audit.note_refusal();
                 return Err(Box::new(Event::error_kind(
                     bridge::ErrorKind::NotReady,
                     "build_pages: no layout config cached",
@@ -12224,6 +12283,7 @@ impl Engine {
             }
         };
         if !self.fonts.contains_key(&cfg.font_id) {
+            self.layout_audit.note_refusal();
             return Err(Box::new(Event::error_kind(
                 bridge::ErrorKind::NotReady,
                 format!("font `{}` not loaded", cfg.font_id),
@@ -13146,6 +13206,8 @@ impl Engine {
     }
 
     fn render_document(&mut self, clip: Option<Rect>) -> Result<RenderStats, Box<Event>> {
+        /* Issue #708 — painting is display, never a command's effect. */
+        let _display = self.display_scope();
         /* Issue #86 — D5.7 real telemetry. Covers layout-if-stale (the
         `ensure_layout_snapshot` call just below, a no-op cache hit on the
         common path) plus the actual Vello/Canvas2D paint — "paint_ms" has
@@ -14319,13 +14381,18 @@ impl Engine {
             return (doc.clone(), toc_changed);
         }
         let env = self.field_env();
-        let page_values = self.page_field_values_of(doc);
+        /* Issue #708 — paginated only when a PAGE / NUMPAGES field asks
+        for it: a document whose fields read no page number never needs
+        the layout (so its F9 replays exactly in a crash recovery, which
+        has none). */
+        let mut page_values = None;
         let mut changed = toc_changed;
         let new_doc = doc.restamp_fields(&mut |site| {
             let value = match site.field.typed() {
                 engine::TypedField::Page | engine::TypedField::NumPages => {
                     let story = story_key(&site.story);
                     page_values
+                        .get_or_insert_with(|| self.page_field_values_of(doc))
                         .iter()
                         .find(|(s, p, i, _)| *s == story && p == site.path && *i == site.index)
                         .map(|(.., v)| v.clone())
@@ -15833,6 +15900,9 @@ impl Engine {
     }
 
     fn selection_changed(&self) -> Event {
+        /* Issue #708 — the reply's geometry is display: a replay without
+        layout answers `NotReady` here after the command took effect. */
+        let _display = self.display_scope();
         let Some(sel) = self.selection.clone() else {
             return Event::error_kind(
                 bridge::ErrorKind::NoSelection,
@@ -17155,6 +17225,30 @@ impl Engine {
         Ok(())
     }
 
+    /// Issue #80 / #83 — the page a note reference / text-box anchor at
+    /// `caret` landed on: the anchor page of the story an insert enters.
+    /// Issue #708 — DISPLAY state (`editing_story.page`; a note or
+    /// text-box story's geometry never reads it), so it is resolved in a
+    /// display scope and falls back to page 0 when there is no layout (a
+    /// crash-recovery replay): the insert still enters its story, exactly
+    /// as the live one did, and the caret-relative typing after it lands in
+    /// the note / box instead of the body.
+    fn anchor_page_of(&self, caret: &BridgeLogicalPos) -> u32 {
+        let _display = self.display_scope();
+        self.document_geometry()
+            .ok()
+            .and_then(|geom| {
+                geom.iter()
+                    .find(|l| {
+                        l.path == caret.path
+                            && l.start_byte <= caret.offset
+                            && caret.offset <= l.end_byte
+                    })
+                    .map(|l| self.page_index_at_y(l.y_top))
+            })
+            .unwrap_or(0)
+    }
+
     /// Issue #80 — the top-level body block carrying the first reference
     /// to `anchor` (0 for a dangling note).
     fn note_reference_block(&self, anchor: engine::NoteAnchor) -> u32 {
@@ -17299,17 +17393,7 @@ impl Engine {
             return *e;
         }
         /* Anchor page = the page the reference line landed on. */
-        let page = match self.document_geometry() {
-            Ok(geom) => geom
-                .iter()
-                .find(|l| {
-                    l.path == caret.path
-                        && l.start_byte <= caret.offset
-                        && caret.offset <= l.end_byte
-                })
-                .map_or(0, |l| self.page_index_at_y(l.y_top)),
-            Err(e) => return *e,
-        };
+        let page = self.anchor_page_of(&caret);
         let section_block = match at.path.steps.first() {
             Some(BridgePathStep::Block { idx }) => *idx,
             _ => 0,
@@ -17630,17 +17714,7 @@ impl Engine {
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
-        let page = match self.document_geometry() {
-            Ok(geom) => geom
-                .iter()
-                .find(|l| {
-                    l.path == caret.path
-                        && l.start_byte <= caret.offset
-                        && caret.offset <= l.end_byte
-                })
-                .map_or(0, |l| self.page_index_at_y(l.y_top)),
-            Err(e) => return *e,
-        };
+        let page = self.anchor_page_of(&caret);
         let section_block = host.steps.first().map_or(0, |s| match s {
             EnginePathStep::Block(i) => *i,
             EnginePathStep::Cell { .. } => 0,
@@ -17742,7 +17816,17 @@ impl Engine {
     ///   (design review M1 — attaching at the chain root planted
     ///   content on a structurally unrelated section and mismatched
     ///   Word's titlePg materialization), as ONE undo entry.
-    fn do_enter_header_footer(&mut self, page: u32, area: bridge::HeaderFooterArea) -> Event {
+    ///
+    /// Issue #708 — `slot` (the journal form, [`Engine::journal_entry`])
+    /// names the section and role `page` resolved to live; with it the
+    /// entry reads no layout, so a crash-recovery replay enters (and
+    /// materializes) exactly the band the live session did.
+    fn do_enter_header_footer(
+        &mut self,
+        page: u32,
+        area: bridge::HeaderFooterArea,
+        slot: Option<bridge::HeaderFooterSlot>,
+    ) -> Event {
         if matches!(
             area,
             bridge::HeaderFooterArea::Footnote | bridge::HeaderFooterArea::Endnote
@@ -17761,27 +17845,43 @@ impl Engine {
             );
         }
         let is_header = matches!(area, bridge::HeaderFooterArea::Header);
-        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
-        if let Err(e) = self.ensure_layout_snapshot(self.scale(), false, target_y) {
-            return *e;
-        }
-        /* Resolve the section owning `page`: the first laid-out block
-        on (or after) that page. Blank section-lead pages fall through
-        to the next page's first block; a fully-empty tail falls back
-        to block 0. */
-        let section_block: u32 = {
-            let snap_cell = self.layout_snapshot.borrow();
-            let snap = snap_cell
-                .as_ref()
-                .expect("ensure_layout_snapshot populated the memo");
-            snap.page_paths
-                .iter()
-                .skip(page as usize)
-                .find_map(|paths| paths.first())
-                .and_then(|p| p.last_block_index())
-                .unwrap_or(0)
+        let (section_block, role) = match slot {
+            /* Issue #708 — resolved already (a replayed journal entry):
+            clamp the block into the document like every untrusted
+            position. */
+            Some(slot) => (
+                slot.section_block
+                    .min(self.undo.current().block_count().saturating_sub(1)),
+                match slot.role {
+                    bridge::BridgeHfRole::Default => engine::HeaderFooterRole::Default,
+                    bridge::BridgeHfRole::First => engine::HeaderFooterRole::First,
+                    bridge::BridgeHfRole::Even => engine::HeaderFooterRole::Even,
+                },
+            ),
+            None => {
+                let target_y = Some(self.lazy_layout.min_target_y * self.scale());
+                if let Err(e) = self.ensure_layout_snapshot(self.scale(), false, target_y) {
+                    return *e;
+                }
+                /* Resolve the section owning `page`: the first laid-out
+                block on (or after) that page. Blank section-lead pages
+                fall through to the next page's first block; a
+                fully-empty tail falls back to block 0. */
+                let section_block: u32 = {
+                    let snap_cell = self.layout_snapshot.borrow();
+                    let snap = snap_cell
+                        .as_ref()
+                        .expect("ensure_layout_snapshot populated the memo");
+                    snap.page_paths
+                        .iter()
+                        .skip(page as usize)
+                        .find_map(|paths| paths.first())
+                        .and_then(|p| p.last_block_index())
+                        .unwrap_or(0)
+                };
+                (section_block, self.page_hf_role(page))
+            }
         };
-        let role = self.page_hf_role(page);
         let section_idx = self.section_index_of_block(section_block);
         let section = self.section_for_block_cached(section_block);
         let rid = match self.resolved_hf_rid(section_idx, is_header, role) {
@@ -18012,8 +18112,11 @@ impl Engine {
         if let Some((page, area)) = story {
             /* Re-run enter: the anchor page's role may have flipped
             between Default and First. May materialize (second undo
-            entry) — accepted, documented, tested. */
-            return self.do_enter_header_footer(page, area);
+            entry) — accepted, documented, tested. Issue #708: the role
+            comes from the layout, so a crash-recovery replay of this
+            re-entry is counted layout-dependent (journalling it resolved
+            is #750). */
+            return self.do_enter_header_footer(page, area, None);
         }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -18031,7 +18134,7 @@ impl Engine {
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Some((page, area)) = story {
-            return self.do_enter_header_footer(page, area);
+            return self.do_enter_header_footer(page, area, None);
         }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -22205,6 +22308,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            layout_audit: std::rc::Rc::default(),
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -23093,6 +23197,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            layout_audit: std::rc::Rc::default(),
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -23158,6 +23263,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            layout_audit: std::rc::Rc::default(),
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -23214,6 +23320,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            layout_audit: std::rc::Rc::default(),
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -23352,6 +23459,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            layout_audit: std::rc::Rc::default(),
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -24014,6 +24122,7 @@ mod tests {
                 pending_base_scale: None,
                 paint_geometry_seq: 0,
                 mark_selection: None,
+                layout_audit: std::rc::Rc::default(),
             }
         }
 
@@ -24939,7 +25048,7 @@ mod tests {
         assert!(message.contains("text box"), "{message}");
         let gated = engine.story_gate(&Command::InsertFootnote { at: bpos_top(0, 0) });
         assert!(matches!(gated, Some(Event::Error { .. })));
-        let enter = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::TextBox);
+        let enter = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::TextBox, None);
         assert!(matches!(enter, Event::Error { .. }));
     }
 
@@ -27459,7 +27568,7 @@ mod tests {
     #[test]
     fn enter_header_materializes_a_part_and_reroots_typing() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("body text"));
-        let evt = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        let evt = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         let Event::SelectionChanged {
             editing_story: Some(story),
             ..
@@ -27505,12 +27614,12 @@ mod tests {
         let evt = engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::NextPage);
         assert!(matches!(evt, Event::SelectionChanged { .. }));
 
-        let evt = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        let evt = engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         assert!(matches!(evt, Event::SelectionChanged { .. }));
         engine.do_insert_text_interactive(bpos_top(0, 0), "Header A".into());
         engine.do_exit_header_footer();
 
-        let evt = engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header);
+        let evt = engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header, None);
         let Event::SelectionChanged {
             editing_story: Some(story),
             ..
@@ -27580,13 +27689,13 @@ mod tests {
         part in place — the change shows on both sections; no fork,
         no undo push on enter. */
         let mut engine = test_engine_with_doc(DocumentTree::from_text("hello world"));
-        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         engine.do_insert_text_interactive(bpos_top(0, 0), "Shared".into());
         engine.do_exit_header_footer();
         engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::NextPage);
         let depth_before = engine.undo.depth();
 
-        let evt = engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header);
+        let evt = engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header, None);
         let Event::SelectionChanged {
             editing_story: Some(story),
             ..
@@ -27638,7 +27747,7 @@ mod tests {
         engine.do_exit_header_footer();
 
         /* First section can never link to previous. */
-        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         let evt = engine.do_set_header_footer_link(true);
         assert!(matches!(evt, Event::Error { .. }));
         engine.do_exit_header_footer();
@@ -27646,7 +27755,7 @@ mod tests {
     #[test]
     fn story_undo_past_materialize_falls_back_to_body() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("body"));
-        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         assert!(engine.story_active());
         /* One undo reverts the materialize push; the story's part is
         gone and the guard must exit story mode. */
@@ -27659,7 +27768,7 @@ mod tests {
     #[test]
     fn story_firewall_rejects_non_story_commands() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("body"));
-        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Footer);
+        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Footer, None);
         let rejected = engine.story_gate(&Command::InsertPageBreak { at: bpos_top(0, 0) });
         assert!(matches!(rejected, Some(Event::Error { .. })));
         let allowed = engine.story_gate(&Command::InsertText {
@@ -27681,7 +27790,7 @@ mod tests {
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
-        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         let sel = engine.selection.clone().unwrap();
         assert_eq!(sel.caret.offset, 0, "story caret starts at band origin");
         engine.do_exit_header_footer();
@@ -27764,6 +27873,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            layout_audit: std::rc::Rc::default(),
         }
     }
 
@@ -28218,11 +28328,11 @@ mod tests {
         (a bare exists-check left keystrokes flowing into the
         invisible part). */
         let mut engine = test_engine_with_doc(DocumentTree::from_text("hello world"));
-        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         engine.do_insert_text_interactive(bpos_top(0, 0), "Shared".into());
         engine.do_exit_header_footer();
         engine.do_insert_section_break(bpos_top(0, 5), SectionBreakKind::NextPage);
-        engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header);
+        engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header, None);
         engine.do_set_header_footer_link(false);
         let forked = match &engine.active_story {
             StoryTarget::Header { rid, .. } => rid.clone(),
@@ -28247,7 +28357,7 @@ mod tests {
     #[test]
     fn title_page_toggle_reanchors_the_story_to_first_role() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("body"));
-        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         let default_rid = match &engine.active_story {
             StoryTarget::Header { rid, role, .. } => {
                 assert_eq!(*role, engine::HeaderFooterRole::Default);
@@ -28284,7 +28394,7 @@ mod tests {
             panic!("expected SelectionChanged, got {evt:?}");
         };
         assert!(geom.even_odd_headers);
-        let evt = engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header);
+        let evt = engine.do_enter_header_footer(1, bridge::HeaderFooterArea::Header, None);
         let Event::SelectionChanged {
             editing_story: Some(story),
             ..
@@ -28326,7 +28436,7 @@ mod tests {
                 "ngeHf1",
             );
         let mut engine = test_engine_with_doc(doc);
-        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header);
+        engine.do_enter_header_footer(0, bridge::HeaderFooterArea::Header, None);
         let caret = engine.selection.as_ref().unwrap().caret.clone();
         assert_eq!(
             caret.path.steps.len(),
@@ -30810,6 +30920,7 @@ mod tests {
         let evt = engine.apply_sync(Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         });
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
         assert!(matches!(engine.active_story, StoryTarget::Header { .. }));
@@ -31395,8 +31506,11 @@ mod snapshot_tests {
                 package_lost,
                 bounds_repaired,
                 refused_commands,
+                layout_dependent_commands,
+                skipped_commands,
             } => {
                 assert_eq!(applied_commands, 2);
+                assert_eq!((layout_dependent_commands, skipped_commands), (0, 0));
                 assert!(snapshot_restored);
                 assert!(!package_lost, "an engine-authored document has no package");
                 assert_eq!((bounds_repaired, refused_commands), (0, 0));
@@ -32584,6 +32698,35 @@ mod snapshot_tests {
         );
         assert!(!lost(&evt), "a replayed open supersedes the base");
         assert!(b.undo.current().source_package.is_some());
+        /* Issue #712 — only an open that TOOK EFFECT supersedes it: the
+        journal strips an encrypted document's password (#345), so its
+        replayed open answers `EncryptedDocument` and the base — with its
+        lost package — stays. */
+        let (evt, b) = recover(
+            None,
+            vec![Command::OpenDocument {
+                bytes: format_docx::test_fixtures::encrypted_agile_docx(),
+                format: bridge::DocFormat::Docx,
+                name: None,
+                limits: None,
+                defaults: None,
+                password: None,
+            }],
+        );
+        assert!(lost(&evt), "a replayed open that failed supersedes nothing");
+        assert!(matches!(
+            evt,
+            Event::Recovered {
+                applied_commands: 0,
+                skipped_commands: 1,
+                ..
+            }
+        ));
+        assert_eq!(
+            b.undo.current().paragraph_text(4),
+            e.undo.current().paragraph_text(4),
+            "the base document stays"
+        );
     }
 
     /// Issue #212 — a document without a retained package detaches
@@ -32793,6 +32936,10 @@ mod toc_pdf_export_tests;
 /// images, a bordered/shaded table, justified Arabic (Kashida), and
 /// footnotes + endnotes, each a `#[ignore]`d regenerator in the same idiom
 /// as `toc_pdf_export_tests`'s own fixture generator.
+/// Issues #708 / #712 — the event log replays without layout.
+#[cfg(test)]
+mod replay_journal_tests;
+
 #[cfg(test)]
 mod pdf_validate_fixtures_tests;
 
