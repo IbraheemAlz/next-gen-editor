@@ -134,6 +134,31 @@ pub struct NumberingDefinitions {
 }
 
 impl NumberingDefinitions {
+    /// Issue #679 — every level definition the store holds: the abstract
+    /// numberings' levels and the instances' override levels.
+    pub fn levels(&self) -> impl Iterator<Item = &LvlDef> {
+        self.abstract_nums
+            .values()
+            .flat_map(|a| a.levels.iter())
+            .chain(
+                self.num_instances
+                    .values()
+                    .flat_map(|n| n.overrides.iter().filter_map(|o| o.lvl.as_ref())),
+            )
+    }
+
+    /// [`Self::levels`], mutably (the restore repair's list indents).
+    pub fn levels_mut(&mut self) -> impl Iterator<Item = &mut LvlDef> {
+        self.abstract_nums
+            .values_mut()
+            .flat_map(|a| a.levels.iter_mut())
+            .chain(
+                self.num_instances
+                    .values_mut()
+                    .flat_map(|n| n.overrides.iter_mut().filter_map(|o| o.lvl.as_mut())),
+            )
+    }
+
     /// Resolve `(num_id, ilvl)` → effective `LvlDef`. Override wins
     /// over the abstract definition.
     pub fn level_for(&self, num_id: u32, ilvl: u8) -> Option<&LvlDef> {

@@ -99,6 +99,8 @@ describe('recoveryNotices (#315)', () => {
         expect(many[0]?.detail).toContain('7 values outside Word’s limits were clamped');
         expect(many[0]?.detail).toContain('1638 pt');
         expect(many[0]?.detail).toContain('22 in');
+        /* Issue #686 - the count also covers offsets the restore repaired. */
+        expect(many[0]?.detail).toContain('pointed outside their text');
         expect(many[0]?.action).not.toBe('');
     });
 

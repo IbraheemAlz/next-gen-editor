@@ -412,6 +412,23 @@ fn grid_texts(t: &Table) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Issue #679 — a grid column is a twips measure held to Word's 22 in
+/// like every other: one cell from the leftmost to the rightmost edge an
+/// XAS can spell (each edge already within +-22 in) is 44 in wide; the
+/// imported column is clamped, so the model holds
+/// `first_point_field_beyond_bound` (the `doc_reader` fuzz invariant).
+#[test]
+fn a_grid_column_wider_than_22_inches_is_clamped() {
+    let spec = DocSpec::new(vec![
+        Para::cell("wide", Vec::new()),
+        Para::row_end(sprm::def_table(&[-32000, 32000], &[Tc::default()])),
+    ]);
+    let out = import(&spec);
+    let t = table_at(&out.document, 0);
+    assert_eq!(t.grid, vec![engine::MAX_POINT_FIELD_TWIPS]);
+    assert_eq!(engine::first_point_field_beyond_bound(&out.document), None);
+}
+
 #[test]
 fn a_2x2_table_imports_with_its_grid_widths_borders_and_rows() {
     /* Word's default table at the left margin: the first edge 108 twips

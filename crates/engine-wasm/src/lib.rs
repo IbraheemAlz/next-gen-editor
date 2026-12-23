@@ -11577,13 +11577,22 @@ impl Engine {
         detached: Option<&[u8]>,
     ) -> RestoreReport {
         let named_package = s.source_package.is_some() || s.package_hash.is_some();
+        /* Issue #687 (items 4-5) — the entry the rebuilt stack installs as
+        CURRENT, asked of the stack's own rule (`UndoStack::
+        history_current`: the cursor clamped to the window, past the
+        entries the cap drops). The package rehydrates against it and the
+        repairs are counted on it; a raw `doc_history[undo_cursor]` lost
+        the package of a snapshot whose cursor ran past its window, and
+        counted the repairs of an entry the cap then dropped. */
+        let current =
+            UndoStack::history_current(s.doc_history.len(), s.undo_cursor as usize, UNDO_CAP);
         /* Issue #134 — re-attach the once-persisted source package to every
         history entry (see `EngineSnapshotV1::source_package`). */
         /* Media entries were persisted by reference to the current
         entry's `media`; an unresolvable reference drops the package (the
         session then saves through the minimal-package writer). */
         let inline = s.source_package.take().and_then(|p| {
-            let media = &s.doc_history.get(s.undo_cursor as usize)?.media;
+            let media = &s.doc_history.get(current?)?.media;
             p.rehydrated_from(media).map(Arc::new)
         });
         /* Issue #212 — a detached snapshot names its package by key; the
@@ -11594,23 +11603,20 @@ impl Engine {
             (None, None) => None,
         };
         let package_lost = named_package && package.is_none();
-        /* Issue #283 — snapshot bytes may come from anywhere: hold every
-        revision range to the in-paragraph / char-boundary invariant. */
-        for d in &mut s.doc_history {
-            d.repair_revision_ranges();
-        }
-        /* Issue #503 - the same for sizes and points: a font size, margin,
-        indent, spacing, tab stop or gutter outside Word's limits (the
-        bounds every command / reader door already enforces) is clamped
-        before layout can see it. Every history entry is repaired (an
-        undo must not bring a hostile value back); only the CURRENT
-        document's values are counted, so the user is told what their
-        document lost, not how many undo steps shared it. */
-        let current = (s.undo_cursor as usize).min(s.doc_history.len().saturating_sub(1));
+        /* Snapshot bytes may come from anywhere. Issues #283 / #686 /
+        #687 — every byte offset (style spans, inline objects on their
+        U+FFFC, revisions, hyperlinks, fields, comment anchors) is held to
+        its paragraph, in every story; issue #503 / #679 — every font
+        size, point measure, drawing extent / offset and table measure is
+        clamped into the bounds every command / reader door enforces.
+        Every history entry is repaired (an undo must not bring a hostile
+        value back); only the CURRENT document's repairs are counted, so
+        the user is told what their document lost, not how many undo steps
+        shared it. */
         let mut bounds_repaired = 0u32;
         for (i, d) in s.doc_history.iter_mut().enumerate() {
-            let n = d.repair_bounds();
-            if i == current {
+            let n = d.repair_text_offsets().saturating_add(d.repair_bounds());
+            if Some(i) == current {
                 bounds_repaired = bounds_repaired.saturating_add(n);
             }
         }
@@ -21680,10 +21686,11 @@ impl Engine {
     /// Issue #341 — the engine's cheap structural invariants, checked after
     /// a restore + one `apply` round: the undo stack respects its cap, the
     /// live and the stashed selection resolve inside the document they
-    /// address, an active note / text-box story still exists and — issue
-    /// #283 — every tracked-change range lies inside its paragraph on char
-    /// boundaries (`engine::check_revision_ranges`). `Err` names the first
-    /// violation.
+    /// address, an active note / text-box story still exists and — issues
+    /// #283 / #686 / #687 — every byte offset (style spans, inline objects,
+    /// revisions, hyperlinks, fields, comment anchors) lies inside its
+    /// paragraph on char boundaries (`engine::check_text_offsets`). `Err`
+    /// names the first violation.
     pub fn check_invariants_for_fuzzing(&self) -> Result<(), String> {
         if self.undo.depth() as usize > self.undo.cap() {
             return Err(format!(
@@ -21710,9 +21717,34 @@ impl Engine {
         {
             return Err("the active note / text-box story no longer exists".to_string());
         }
-        /* Issue #283 — every revision range inside its paragraph, on
-        char boundaries. */
-        engine::check_revision_ranges(self.undo.current())?;
+        /* Issues #283 / #686 / #687 — every byte offset the document
+        addresses its text with (style spans, inline objects on their
+        U+FFFC, revisions, hyperlinks, fields — every story, any depth —
+        and the comment anchors) inside its paragraph, on char
+        boundaries. */
+        engine::check_text_offsets(self.undo.current())?;
+        Ok(())
+    }
+
+    /// Issue #687 (item 3) — the restore guarantees of EVERY undo-window
+    /// entry, not only the current document's: an Undo after a restore
+    /// installs an entry only the restore repair touched. Each entry holds
+    /// [`engine::check_text_offsets`], the font-size, point-field and
+    /// picture bounds. Kept apart from [`Self::check_invariants_for_fuzzing`]
+    /// (it walks the whole window): `snapshot_decode` asserts it right
+    /// after a restore. `Err` names the entry and the first violation.
+    pub fn check_history_for_fuzzing(&self) -> Result<(), String> {
+        let (entries, _) = self.undo.history_window(usize::MAX);
+        for (i, doc) in entries.iter().enumerate() {
+            let why = engine::check_text_offsets(doc)
+                .err()
+                .or_else(|| engine::first_font_size_beyond_bound(doc))
+                .or_else(|| engine::first_point_field_beyond_bound(doc))
+                .or_else(|| engine::first_image_beyond_bound(doc));
+            if let Some(why) = why {
+                return Err(format!("undo entry {i}: {why}"));
+            }
+        }
         Ok(())
     }
 
@@ -21721,11 +21753,15 @@ impl Engine {
     /// extent outside `0..=MAX_DRAWING_EMU` and no fixed offset outside
     /// +-`MAX_DRAWING_EMU` ([`engine::first_image_beyond_bound`]), and no
     /// image rect in the laid-out document (inline, floating, in a box) is
-    /// wider or taller than that bound at the current scale. Kept apart
-    /// from [`Self::check_invariants_for_fuzzing`]: a hostile snapshot may
-    /// legitimately restore to anything (`snapshot_decode`), the COMMAND
-    /// path must not produce it (`rpc_command`). `Err` names the first
-    /// violation; a document that has no layout yet checks the model only.
+    /// wider or taller than that bound at the current scale. Issue #679:
+    /// the model scan covers every drawing measure (text-box extents and
+    /// insets, outline widths, wrap distances, `simplePos`, polygon
+    /// vertices) and a restored snapshot is held to it too
+    /// (`DocumentTree::repair_bounds`), so `snapshot_decode` asserts it
+    /// after a restore and after `Command::Recover`. Kept apart from
+    /// [`Self::check_invariants_for_fuzzing`] (it may lay out). `Err` names
+    /// the first violation; a document that has no layout yet checks the
+    /// model only.
     pub fn check_image_bounds_for_fuzzing(&self) -> Result<(), String> {
         if let Some(why) = engine::first_image_beyond_bound(self.undo.current()) {
             return Err(format!(
@@ -32921,6 +32957,11 @@ mod tracked_command_tests;
 /// Issue #283 — revision ranges through real commands (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod revision_range_tests;
+
+/// Issues #686 / #687 / #679 — the restore door of the byte-offset tables
+/// and the drawing / table measures (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod offset_repair_tests;
 
 /// Issue #440 — revisions inside nested tables (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
