@@ -88,7 +88,7 @@ fn stack(paras: Vec<ParagraphBox>, gap: f32) -> Vec<LayoutBlock> {
     let mut y = 0.0;
     for p in paras {
         let mut b = block(p);
-        y = join_stacked(out.last_mut(), &mut b, y);
+        y = join_stacked(&mut out, &mut b, y);
         b.set_origin(Point { x: 0.0, y });
         y += b.size().height + gap;
         out.push(b);
@@ -287,7 +287,10 @@ fn other_borders_indents_or_a_table_start_a_new_box() {
     });
     let mut above = table;
     let mut below = block(para(1, 1, &boxed()));
-    assert_eq!(join_stacked(Some(&mut above), &mut below, 10.0), 10.0);
+    assert_eq!(
+        join_stacked(std::slice::from_mut(&mut above), &mut below, 10.0),
+        10.0
+    );
     assert_eq!(below.size().height, LINE + 12.0, "closed on both sides");
 }
 

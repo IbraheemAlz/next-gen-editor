@@ -47,6 +47,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         caps,
         small_caps,
         vert_align,
+        vanish,
         raw_font_family,
         font_theme,
         // The only layout read of the grab bag is `forces_complex_script()`
@@ -73,6 +74,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     caps.hash(h);
     small_caps.hash(h);
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
+    vanish.hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);

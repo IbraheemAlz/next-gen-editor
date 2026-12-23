@@ -35,8 +35,9 @@
 //! lets the layout post-pass compare page vectors across rounds.
 
 use crate::{
-    Block, DocumentTree, Field, FieldSpan, Hyperlink, Indent, LogicalPos, ParaProperties,
-    Paragraph, PathStep, Spacing, TabKind, TabLeader, TabStop, TocSwitches, TypedField,
+    Block, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,
+    ParaProperties, Paragraph, PathStep, Spacing, TabKind, TabLeader, TabStop, TocSwitches,
+    TypedField,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -178,8 +179,10 @@ impl<'d> HeadingLevels<'d> {
 /// Fold a heading paragraph's text into entry text (tabs, breaks and
 /// form feeds become spaces, object sentinels vanish, edges trimmed) —
 /// the TOC entry text, and (issue #360) the PDF outline entry title.
-pub fn entry_text(p: &Paragraph) -> String {
-    entry_text_of(&p.text)
+/// Issue #857 — the text a reader sees: a table of contents never prints
+/// what its heading hides.
+pub fn entry_text(p: &Paragraph, hidden: &HiddenText<'_>) -> String {
+    entry_text_of(&hidden.visible(p).text)
 }
 
 /// [`entry_text`] over a slice of a paragraph's text.
@@ -358,6 +361,7 @@ impl DocumentTree {
     /// are skipped (Word parity). Table-cell headings are not collected.
     pub fn toc_headings(&self, switches: &TocSwitches) -> Vec<TocHeading> {
         let mut out = Vec::new();
+        let hidden = self.hidden_text();
         for (ord, (b, from)) in self.toc_content_spans().into_iter().enumerate() {
             let Some(Block::Paragraph(p)) = self.blocks.get(b as usize) else {
                 continue;
@@ -365,7 +369,9 @@ impl DocumentTree {
             let Some(level) = self.toc_level_of(p, switches) else {
                 continue;
             };
-            let text = entry_text_of(p.text.get(p.snap_offset(from) as usize..).unwrap_or(""));
+            let shown = hidden.visible(p);
+            let from = shown.to_visible(p.snap_offset(from)) as usize;
+            let text = entry_text_of(shown.text.get(from..).unwrap_or(""));
             if text.is_empty() {
                 continue;
             }

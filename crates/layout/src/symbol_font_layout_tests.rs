@@ -41,6 +41,7 @@ fn span(len: usize, family: Option<&str>) -> StyleSpan {
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     }
 }
 

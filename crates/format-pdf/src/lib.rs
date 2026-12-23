@@ -3296,6 +3296,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }
     }
 
@@ -3435,6 +3436,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }];
         let para = layout_paragraph(ParagraphConfig {
             text: "hi",

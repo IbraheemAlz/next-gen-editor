@@ -399,6 +399,11 @@ fn layout_paragraph_in(
     cfg: ParagraphConfig<'_>,
     fragment: Option<std::ops::Range<usize>>,
 ) -> ParagraphBox {
+    /* Issue #857 — hidden text is not composed. */
+    if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        let fragment = fragment.map(|r| shown.range(r));
+        return shown.restore(shown.compose(cfg, |cfg| layout_paragraph_in(cfg, fragment)));
+    }
     /* `<w:ind w:start|end>` shrinks the available content width. First-line
     indent is applied per-line below. The remaining alignment math operates
     in the shrunken content space — alignment_origin_x positions inside it
@@ -710,6 +715,15 @@ pub fn layout_paragraph_wrapped_with_cap(
     cutouts: &[crate::wrap::WrapCutout],
     band_cap: usize,
 ) -> WrappedParagraph {
+    if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        let wrapped = shown.compose(cfg, |cfg| {
+            layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+        });
+        return WrappedParagraph {
+            paragraph: shown.restore(wrapped.paragraph),
+            ..wrapped
+        };
+    }
     if cutouts.is_empty() || cfg.text.is_empty() {
         return WrappedParagraph {
             paragraph: layout_paragraph(cfg),
@@ -2485,11 +2499,20 @@ fn shape_stretch<'f, 'o>(
         while j < pieces.len() && key(j) == Some(group_key) {
             j += 1;
         }
-        shaped.extend(
-            shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction)
-                .into_iter()
-                .map(Some),
-        );
+        let shape =
+            |j: usize| shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction);
+        let mut group = shape(j);
+        /* Issue #857 — a glyph over the place hidden text was taken out of
+        would stand for text on both sides of it: the piece behind the seam
+        then opens a buffer of its own. */
+        while let Some(k) = pieces[i..j].iter().zip(&group).position(|(p, (range, _))| {
+            let behind_seam = p.span.fx.seam && p.range.start == p.span.start;
+            behind_seam && range.start != p.range.start
+        }) {
+            j = i + k;
+            group = shape(j);
+        }
+        shaped.extend(group.into_iter().map(Some));
         i = j;
     }
     pieces
@@ -4181,6 +4204,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }
         .with_cs(crate::boxes::ComplexScriptAttrs {
             px_size: 20.0,
@@ -4295,6 +4319,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         };
         let max_width = 300.0;
         let para = layout_paragraph(ParagraphConfig {

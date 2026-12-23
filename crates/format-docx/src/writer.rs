@@ -447,6 +447,7 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         ("w:caps", style.caps),
         ("w:smallCaps", style.small_caps),
         ("w:strike", style.strike),
+        ("w:vanish", style.vanish),
     ] {
         match value {
             Some(true) => ch.push(rank(name.as_bytes()), format!("<{name}/>")),

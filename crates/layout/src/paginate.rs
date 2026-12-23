@@ -3352,7 +3352,7 @@ fn restack_blocks(blocks: &mut [LayoutBlock]) -> f32 {
         let (above, rest) = blocks.split_at_mut(i);
         let b = &mut rest[0];
         /* Issue #648 — the slice's own border boxes. */
-        y = para_border::join_stacked(above.last_mut(), b, y);
+        y = para_border::join_stacked(above, b, y);
         let x = b.placement_dx();
         b.set_origin(Point { x, y });
         y += b.size().height;
@@ -3392,7 +3392,7 @@ fn split_note_blocks(
         /* Issue #648 — stacked as it lands in the head: joined to the
         border box above it, its own box closed. */
         let mut c = b.clone();
-        let at = para_border::join_stacked(head.last_mut(), &mut c, y);
+        let at = para_border::join_stacked(&mut head, &mut c, y);
         let h = c.size().height;
         tail_first = idx as u32;
         if at + h <= budget {
@@ -3408,7 +3408,7 @@ fn split_note_blocks(
             LayoutBlock::Paragraph(p) => {
                 let (hd, tl) = split_paragraph_at_line(p, budget - y);
                 if hd.is_none()
-                    && let Some(last) = head.last_mut()
+                    && let Some(last) = LayoutBlock::last_shown(&mut head)
                 {
                     para_border::close_below(last);
                 }
@@ -3447,6 +3447,15 @@ fn split_note_blocks(
 /// of every carry-over loop. The third value is the tail's first block
 /// index (0 when the first block was cut, 1 when it went whole).
 fn first_note_slice(blocks: &[LayoutBlock]) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, u32) {
+    /* Issue #857 — a hidden paragraph is no slice: the first block that
+    shows is. */
+    let lead = blocks.iter().take_while(|b| b.is_collapsed()).count();
+    if lead > 0 && lead < blocks.len() {
+        let (shown, tail, tail_first) = first_note_slice(&blocks[lead..]);
+        let mut head = blocks[..lead].to_vec();
+        head.extend(shown);
+        return (head, tail, tail_first + lead as u32);
+    }
     let Some(first) = blocks.first() else {
         return (Vec::new(), Vec::new(), 0);
     };

@@ -74,6 +74,7 @@ impl<'a> Look<'a> {
             &mut s.strike,
             &mut s.caps,
             &mut s.small_caps,
+            &mut s.vanish,
         ] {
             flag.get_or_insert(false);
         }

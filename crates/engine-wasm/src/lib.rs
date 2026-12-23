@@ -3647,7 +3647,8 @@ fn text_box_note_anchors(
     story: &engine::TextBoxStory,
     sctx: StyleContext,
 ) -> Vec<(engine::NoteAnchor, String)> {
-    engine::note_references_in_blocks(&story.body, engine::NoteContainer::TextBox)
+    let container = engine::NoteContainer::TextBox;
+    engine::note_references_in_blocks(&story.body, container, sctx.hidden)
         .into_iter()
         .map(|r| {
             let mark = if r.custom_mark {
@@ -3694,6 +3695,9 @@ struct StyleContext<'a> {
     /// Issue #356 — the document's `<w:pPrDefault>`: the base of a cell
     /// paragraph's layered properties (`StyleCascade::cell_props`).
     para_defaults: &'a engine::ParaProperties,
+    /// Issue #857 — what the document hides, under the view the layout is
+    /// for ([`Self::with_hidden_shown`]).
+    hidden: engine::HiddenText<'a>,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3704,6 +3708,7 @@ impl<'a> StyleContext<'a> {
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
             cascade: doc.style_cascade(),
+            hidden: doc.hidden_text(),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -3789,8 +3794,15 @@ impl<'a> StyleContext<'a> {
         let base: StyleContext<'b> = self;
         StyleContext {
             cascade: base.cascade.in_table_cell(layer),
+            hidden: base.hidden.in_table_cell(layer),
             ..base
         }
+    }
+
+    /// Issue #857 — this context for the "show hidden text" view (`on`).
+    fn with_hidden_shown(mut self, on: bool) -> Self {
+        self.hidden = self.hidden.shown(on);
+        self
     }
 
     /// Issue #356 — `para` as it lays out under this context's cell
@@ -3865,13 +3877,22 @@ fn materialize_span(
         color: style.resolve_color(sctx.theme).unwrap_or(default_color),
         bold: style.bold.unwrap_or(false),
         italic: style.italic.unwrap_or(false),
-        underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
+        /* Issue #857 — the "show hidden text" view marks it like Word:
+        dotted underline. */
+        underline: match style.vanish {
+            Some(true) => engine::UnderlineStyle::Dotted,
+            _ => style.underline.unwrap_or(engine::UnderlineStyle::None),
+        },
         strike: style.strike.unwrap_or(false),
         bg_color: style.bg_color,
         font_family,
         caps_transform: false,
         baseline_shift_px,
         cs: None,
+        fx: layout::SpanFx {
+            hidden: sctx.hidden.hides(style),
+            ..Default::default()
+        },
     };
     /* Issues #359 / #104 / #249 — the complex-script twins, resolved
     through the same cascade (an unset twin takes the document
@@ -4122,6 +4143,7 @@ fn composition_layout_spans(
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     };
     /* Issue #359 — an Arabic composition previews at the complex-script
     size (and, #355, in the complex-script face) it will commit with. */
@@ -4451,6 +4473,7 @@ fn layout_story_blocks_cut(
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
+    let collapsed = sctx.hidden.collapsed(blocks);
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
@@ -4465,6 +4488,10 @@ fn layout_story_blocks_cut(
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
+                if comp.is_none() && collapsed.get(block_idx) == Some(&true) {
+                    out.push(collapsed_block(para, cfg, sctx, content_width, y));
+                    continue;
+                }
                 let cuts = plan
                     .get(&(block_idx as u32))
                     .map(Vec::as_slice)
@@ -4526,7 +4553,7 @@ fn layout_story_blocks_cut(
         let mut o = lb.origin();
         o.x = lb.placement_dx();
         lb.set_origin(o);
-        lb.stack_at(out.last_mut(), &mut y, before, after);
+        lb.stack_at(&mut out, &mut y, before, after);
         out.push(lb);
     }
     out
@@ -4613,7 +4640,7 @@ fn build_note_bodies(
     Option<layout::NoteBody>,
 ) {
     let mut bodies: HashMap<engine::NoteAnchor, layout::NoteBody> = HashMap::new();
-    for r in doc.note_references() {
+    for r in doc.note_references_under(sctx.hidden) {
         if bodies.contains_key(&r.anchor) {
             continue;
         }
@@ -4717,8 +4744,10 @@ fn note_table_at<'t>(
 /// reference in a cell or a text box counts at its host block, one in a
 /// header / footer part at the start block of the first section painting
 /// the part, so those endnotes trail with the rest.
+#[allow(clippy::too_many_arguments)]
 fn endnote_entries_for(
     doc: &DocumentTree,
+    hidden: engine::HiddenText,
     start: u32,
     end: u32,
     bodies: &HashMap<engine::NoteAnchor, layout::NoteBody>,
@@ -4726,7 +4755,7 @@ fn endnote_entries_for(
     placed: &mut std::collections::HashSet<engine::NoteAnchor>,
 ) -> Vec<(engine::NoteAnchor, String, layout::NoteBody)> {
     let mut out = Vec::new();
-    for r in doc.note_references() {
+    for r in doc.note_references_under(hidden) {
         if r.anchor.kind != engine::NoteKind::Endnote
             || r.top_block < start
             || r.top_block >= end
@@ -5230,6 +5259,7 @@ fn lay_out_header_footer_box(
 ) -> layout::HeaderFooterBox {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
+    let collapsed = sctx.hidden.collapsed(blocks);
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
@@ -5246,6 +5276,10 @@ fn lay_out_header_footer_box(
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
+                if comp.is_none() && collapsed.get(block_idx) == Some(&true) {
+                    out.push(collapsed_block(para, cfg, sctx, content_width, y));
+                    continue;
+                }
                 /* Issue #571 — the ONE splice (a replaced selection taken
                 out). */
                 let preview = comp.map(|c| {
@@ -5364,7 +5398,7 @@ fn lay_out_header_footer_box(
             )),
         };
         /* Issue #648 — identically bordered neighbours are one box. */
-        y = layout::join_stacked(out.last_mut(), &mut lb, y);
+        y = layout::join_stacked(&mut out, &mut lb, y);
         let mut o = lb.origin();
         o.y = y;
         lb.set_origin(o);
@@ -7346,6 +7380,24 @@ fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
     )
 }
 
+/// Issue #857 — the block of a hidden paragraph in a container whose boxes
+/// run parallel to its model blocks (a cell, a note, a text box, a header):
+/// no line, no spacing, nothing painted
+/// ([`layout::ParagraphBox::collapsed`]). The body, whose boxes carry their
+/// paths, skips such a paragraph instead. Which paragraphs these are is the
+/// container's rule, [`engine::HiddenText::collapsed`].
+fn collapsed_block(
+    para: &engine::Paragraph,
+    cfg: &RenderConfig,
+    sctx: StyleContext,
+    width: f32,
+    y: f32,
+) -> LayoutBlock {
+    let mut p = ParagraphBox::collapsed(width, resolve_base_direction(para, cfg, sctx));
+    p.origin.y = y;
+    LayoutBlock::Paragraph(p)
+}
+
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7369,8 +7421,9 @@ fn layout_cell_blocks(
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
+    let collapsed = tl.sctx.in_cell(layer).hidden.collapsed(blocks);
     let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
-        lb.stack_at(out.last_mut(), &mut y, before, after);
+        lb.stack_at(out, &mut y, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -7379,8 +7432,14 @@ fn layout_cell_blocks(
     #356 — laid out (and stamped) as the cell's table style formats it. */
     let cell_paragraph = |tl: &mut TableLayout<'_, '_>,
                           p: &engine::Paragraph,
-                          layer: Option<&engine::TableCellLayer>| {
+                          layer: Option<&engine::TableCellLayer>,
+                          collapsed: bool| {
         let sctx = tl.sctx.in_cell(layer);
+        if collapsed {
+            let width = content_width_px.max(1.0);
+            let lb = collapsed_block(p, tl.cfg, sctx, width, 0.0);
+            return (lb, (0.0, 0.0));
+        }
         let p = sctx.cell_paragraph(p);
         let mut pb = layout_paragraph_cached(
             &p,
@@ -7397,16 +7456,18 @@ fn layout_cell_blocks(
             paragraph_spacing_px(&p, tl.scale),
         )
     };
-    for b in blocks {
+    for (i, b) in blocks.iter().enumerate() {
         match b {
             engine::Block::Paragraph(p) => {
-                let (lb, spacing) = cell_paragraph(tl, p, layer);
+                let gone = collapsed.get(i) == Some(&true);
+                let (lb, spacing) = cell_paragraph(tl, p, layer, gone);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let (lb, spacing) = cell_paragraph(tl, p, None);
+                    let gone = tl.sctx.hidden.paragraph(p);
+                    let (lb, spacing) = cell_paragraph(tl, p, None, gone);
                     stack(lb, spacing, &mut out);
                 }
             }
@@ -13241,11 +13302,12 @@ impl Engine {
         point (`layout::converge_stamped`), then the last pass is kept
         with a `NoteRestartCap` note. Documents without the rule (the
         default) take the single-pass path untouched. */
-        let restart_rules = doc.each_page_note_numbering();
+        let hidden = self.hidden_text_of(&doc, bands);
+        let restart_rules = doc.each_page_note_numbering_under(hidden);
         let mut built = if restart_rules.is_empty() {
             wrap_converged(None)?
         } else {
-            let base = doc.note_markers();
+            let base = doc.note_markers_under(hidden);
             let mut last = None;
             let mut failure = None;
             let conv = layout::converge_stamped(
@@ -13278,9 +13340,9 @@ impl Engine {
         a reference mark inside a text box story shapes the same label
         its band entry shows. */
         let frame_markers = if restart_rules.is_empty() {
-            doc.note_markers()
+            doc.note_markers_under(hidden)
         } else {
-            page_restart_note_markers(&doc.note_markers(), &restart_rules, &built.0)
+            page_restart_note_markers(&doc.note_markers_under(hidden), &restart_rules, &built.0)
         };
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
@@ -13292,6 +13354,7 @@ impl Engine {
             scale,
             with_composition,
             &frame_markers,
+            hidden.is_shown(),
         );
         built
             .3
@@ -13339,6 +13402,7 @@ impl Engine {
         scale: f32,
         with_composition: bool,
         note_markers: &HashMap<engine::NoteAnchor, String>,
+        hidden_shown: bool,
     ) -> Vec<layout::LayoutDegradation> {
         /* Issues #552 / #731 — directions resolve like the body's. */
         let Some(cfg) = self.layout_cfg.clone() else {
@@ -13350,7 +13414,9 @@ impl Engine {
         {
             return Vec::new();
         }
-        let sctx = StyleContext::of(doc).with_note_markers(note_markers);
+        let sctx = StyleContext::of(doc)
+            .with_note_markers(note_markers)
+            .with_hidden_shown(hidden_shown);
         let mut cache = self.layout_cache.borrow_mut();
         let active = self.active_text_box();
         let mut notes: Vec<layout::LayoutDegradation> = Vec::new();
@@ -13459,11 +13525,13 @@ impl Engine {
         let note_markers: &HashMap<engine::NoteAnchor, String> = match markers {
             Some(m) => m,
             None => {
-                doc_markers = doc.note_markers();
+                doc_markers = doc.note_markers_under(self.hidden_text_of(&doc, bands));
                 &doc_markers
             }
         };
-        let sctx = StyleContext::of(&doc).with_note_markers(note_markers);
+        let sctx = StyleContext::of(&doc)
+            .with_note_markers(note_markers)
+            .with_hidden_shown(self.hidden_text_of(&doc, bands).is_shown());
         let mut cache = self.layout_cache.borrow_mut();
         let composition = if with_composition {
             self.composition.as_ref()
@@ -13861,6 +13929,14 @@ impl Engine {
                 page_paths.push(Vec::new());
             }
 
+            /* Issue #857 — the section's hidden paragraphs take no part in
+            the flow. */
+            let section_blocks = || (section.start_block..section.end_block).map_while(|i| doc.blocks.get(i as usize));
+            let collapsed = sctx.hidden.collapsed(section_blocks());
+            let is_collapsed =
+                |i: u32| collapsed.get((i - section.start_block) as usize) == Some(&true);
+            /* The last block of this section that took part in it. */
+            let mut placed: Option<u32> = None;
             for block_idx in section.start_block..section.end_block {
                 /* Audit gap C.H1 — viewport-cull stop. Check at the
                 top of every block (so we don't half-process a block).
@@ -13916,11 +13992,13 @@ impl Engine {
                         /* Issue #648 — stopping between two paragraphs of
                         one border box: the last one's bottom border goes
                         once its follower is laid out under it. */
-                        let border_pending = block_idx > section.start_block
-                            && paragraph_decor::may_share_border_box(
-                                doc.blocks.get(block_idx as usize - 1),
-                                doc.blocks.get(block_idx as usize),
-                            );
+                        let next = (block_idx..section.end_block).find(|&i| !is_collapsed(i));
+                        let border_pending = placed.zip(next).is_some_and(|(above, next)| {
+                            paragraph_decor::may_share_border_box(
+                                doc.blocks.get(above as usize),
+                                doc.blocks.get(next as usize),
+                            )
+                        });
                         if balance_pending || notes_pending || border_pending {
                             open_from_page = Some(
                                 emitted_pages.len()
@@ -13948,6 +14026,7 @@ impl Engine {
                             &mut cache,
                         );
                         assign_source_ids_table(&mut tb, &mut next_para_id);
+                        placed = Some(block_idx);
                         let prev_pages_in_pag = pag.page_count_emitted();
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
                         after_keep_next = false;
@@ -13992,6 +14071,12 @@ impl Engine {
                                 && para.text.is_char_boundary(off as usize))
                             .then_some((c, off, end))
                         });
+                        if comp.is_none() && is_collapsed(block_idx) {
+                            next_para_id += 1;
+                            processed_blocks += 1;
+                            continue;
+                        }
+                        placed = Some(block_idx);
                         /* Issue #82 — this paragraph's wrap cutouts
                         (the id `next_para_id` is about to be stamped). */
                         let mut owned_cuts: Vec<layout::WrapCutout> =
@@ -14172,11 +14257,10 @@ impl Engine {
                         section waits for it instead of taking flow. */
                         if let Some(dc) =
                             engine::page_decor::drop_cap_from_bag(&para.props.grab_bag)
-                            && block_idx + 1 < section.end_block
-                            && matches!(
-                                doc.blocks.get(block_idx as usize + 1),
-                                Some(engine::Block::Paragraph(_))
-                            )
+                            && (block_idx + 1..section.end_block)
+                                .find(|&i| !is_collapsed(i))
+                                .and_then(|i| doc.blocks.get(i as usize))
+                                .is_some_and(|b| b.as_paragraph().is_some())
                         {
                             drop_carry = Some(DropCapCarry {
                                 cap: dc,
@@ -14220,6 +14304,7 @@ impl Engine {
             {
                 let entries = endnote_entries_for(
                     &doc,
+                    sctx.hidden,
                     section.start_block,
                     section.end_block,
                     &note_table_at(
@@ -14247,6 +14332,7 @@ impl Engine {
         if !culled && let Some(pag) = paginator.as_mut() {
             let entries = endnote_entries_for(
                 &doc,
+                sctx.hidden,
                 0,
                 u32::MAX,
                 &note_table_at(
@@ -14678,10 +14764,12 @@ impl Engine {
             metadata: pdf_semantics::document_metadata(doc),
             ..Default::default()
         };
+        let hidden = doc.hidden_text();
         for b in doc.blocks.iter() {
             walk_block_texts(b, &mut para_texts);
             pdf_semantics::walk_block_semantics(
                 doc,
+                &hidden,
                 b,
                 pdf_semantics::Story::Body,
                 &mut semantics.paragraphs,
@@ -14762,6 +14850,7 @@ impl Engine {
                     walk_block_texts(b, &mut para_texts);
                     pdf_semantics::walk_block_semantics(
                         doc,
+                        &hidden,
                         b,
                         pdf_semantics::Story::Note,
                         &mut semantics.paragraphs,
@@ -26220,6 +26309,7 @@ mod tests {
                 caps_transform: false,
                 baseline_shift_px: 0.0,
                 cs: None,
+                fx: Default::default(),
             }];
             layout_paragraph(ParagraphConfig {
                 text: "hi",
@@ -26274,6 +26364,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }
     }
 

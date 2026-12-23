@@ -357,14 +357,14 @@ pub(crate) fn join_below(prev: &mut LayoutBlock, join: BorderJoin) {
     }
 }
 
-/// Stack `next` under `prev` (the block right above it in the same column
-/// or cell; `None` for the first one). `y` is where `next` goes when the
-/// two share no border box: `prev`'s bottom edge plus the spacing between
-/// them. Joins their boxes when they do, and returns where `next`'s top
-/// lands. The caller sets the origin.
-pub fn join_stacked(prev: Option<&mut LayoutBlock>, next: &mut LayoutBlock, y: f32) -> f32 {
+/// Stack `next` under `stacked` (the blocks above it in the same column or
+/// cell, in order; none for the first one). `y` is where `next` goes when
+/// it shares no border box with the one right above it — that one's bottom
+/// edge plus the spacing between them. Joins their boxes when they do, and
+/// returns where `next`'s top lands. The caller sets the origin.
+pub fn join_stacked(stacked: &mut [LayoutBlock], next: &mut LayoutBlock, y: f32) -> f32 {
     detach(next);
-    let Some(prev) = prev else {
+    let Some(prev) = LayoutBlock::last_shown(stacked) else {
         return y;
     };
     let join = border_join(prev, next);
@@ -429,6 +429,7 @@ pub fn paragraph_decor(
     members.extend(
         blocks[i + 1..]
             .iter()
+            .filter(|b| !b.is_collapsed())
             .map_while(LayoutBlock::as_paragraph)
             .take_while(|p| {
                 p.borders

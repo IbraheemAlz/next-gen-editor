@@ -28,6 +28,7 @@ pub fn rpr_child_is_modeled(name: &[u8]) -> bool {
             | b"w:caps"
             | b"w:smallCaps"
             | b"w:strike"
+            | b"w:vanish"
             | b"w:color"
             | b"w:sz"
             | b"w:szCs"
@@ -297,6 +298,11 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         b"w:strike" => style.strike = Some(toggle_on(e)),
         b"w:caps" => style.caps = Some(toggle_on(e)),
         b"w:smallCaps" => style.small_caps = Some(toggle_on(e)),
+        /* Issue #857 — hidden text. `<w:webHidden/>` (hidden in the web
+        layout only: Word puts it on a TOC's page numbers) and
+        `<w:specVanish/>` (a style separator's mark, always beside
+        `<w:vanish/>`) hide nothing here and ride the grab bag. */
+        b"w:vanish" => style.vanish = Some(toggle_on(e)),
         b"w:vertAlign" => {
             /* Audit gap A.M1 — `<w:vertAlign w:val="superscript|subscript|
             baseline"/>`. Unknown values collapse to `Baseline` (defensive). */

@@ -164,6 +164,20 @@ pub struct StyleSpan {
     /// formats exactly like the rest of the span (the engine leaves it
     /// `None` whenever the twins equal the Latin attributes).
     pub cs: Option<ComplexScriptAttrs>,
+    /// Issue #857 — what the run does to its text besides its face and
+    /// colour. `Default` is an ordinary run.
+    pub fx: SpanFx,
+}
+
+/// Issue #857 — see [`StyleSpan::fx`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SpanFx {
+    /// `<w:vanish/>`: the span's bytes are hidden and never composed
+    /// ([`crate::hidden`]).
+    pub hidden: bool,
+    /// Set by [`crate::hidden`] only: hidden bytes were taken out right in
+    /// front of this span, so no glyph may stand for text on both sides.
+    pub seam: bool,
 }
 
 /// Issues #359 / #104 / #249 — a [`StyleSpan`]'s complex-script attribute
@@ -737,6 +751,34 @@ pub struct ParaFlow {
 impl ParagraphBox {
     /// Sentinel for a paragraph not associated with a source-doc text.
     pub const NO_SOURCE_ID: u32 = u32::MAX;
+
+    /// Issue #857 — the box of a hidden paragraph: no line, no height. It
+    /// only keeps a container's boxes parallel to its model blocks; whoever
+    /// stacks it gives it no spacing, and the next block stands under the
+    /// one before it ([`LayoutBlock::last_shown`]).
+    pub fn collapsed(width: f32, direction: ShapingDirection) -> Self {
+        ParagraphBox {
+            origin: Point::default(),
+            size: Size { width, height: 0.0 },
+            lines: Vec::new(),
+            direction,
+            marker: None,
+            source_paragraph_id: Self::NO_SOURCE_ID,
+            fields: Vec::new(),
+            page_break_after_line: Vec::new(),
+            borders: None,
+            shading: None,
+            keep_next: false,
+            flow: ParaFlow::default(),
+            review_mark: None,
+        }
+    }
+
+    /// Issue #857 — whether this is a hidden paragraph's box
+    /// ([`Self::collapsed`]).
+    pub fn is_collapsed(&self) -> bool {
+        self.lines.is_empty() && self.size.height == 0.0
+    }
 }
 
 /// A shaped list marker living in the paragraph's leading-edge gutter.
@@ -835,12 +877,12 @@ impl LayoutBlock {
     /// the two gaps between neighbours add up, and the first / last block
     /// keeps its outer gap). The spacing is stamped on the box like the
     /// paginator stamps it, so the hit bands and a row cut at a page
-    /// boundary see it. `origin.x` is the caller's. Issue #648 — `above` is
-    /// the block stacked right before this one: identically bordered
-    /// neighbours are one box ([`crate::join_stacked`]).
+    /// boundary see it. `origin.x` is the caller's. Issue #648 — `stacked`
+    /// is what the container holds so far: identically bordered neighbours
+    /// are one box ([`crate::join_stacked`]).
     pub fn stack_at(
         &mut self,
-        above: Option<&mut LayoutBlock>,
+        stacked: &mut [LayoutBlock],
         y: &mut f32,
         before: f32,
         after: f32,
@@ -849,12 +891,26 @@ impl LayoutBlock {
             p.flow.space_before = before;
             p.flow.space_after = after;
         }
-        *y = crate::join_stacked(above, self, *y + before);
+        *y = crate::join_stacked(stacked, self, *y + before);
         let mut o = self.origin();
         o.y = *y;
         self.set_origin(o);
         *y += self.size().height + after;
     }
+
+    /// Issue #857 — whether this block is a hidden paragraph's
+    /// ([`ParagraphBox::collapsed`]).
+    pub fn is_collapsed(&self) -> bool {
+        self.as_paragraph().is_some_and(ParagraphBox::is_collapsed)
+    }
+
+    /// Issue #857 — the last of `stacked` that shows: what the next block
+    /// stands under. A hidden paragraph between two others does not
+    /// separate them.
+    pub fn last_shown(stacked: &mut [LayoutBlock]) -> Option<&mut LayoutBlock> {
+        stacked.iter_mut().rev().find(|b| !b.is_collapsed())
+    }
+
     pub fn as_paragraph(&self) -> Option<&ParagraphBox> {
         match self {
             LayoutBlock::Paragraph(p) => Some(p),

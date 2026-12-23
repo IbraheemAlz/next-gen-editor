@@ -67,7 +67,7 @@
 
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget, Table,
-    VMergeRole, order_positions, replace_block_in_top, row_extents, same_parent,
+    VMergeRole, order_positions, replace_block_in_top, row_extents, same_parent, visible_pieces,
 };
 
 /// Issue #615 — what a range deletion does with the rows of a table the
@@ -835,17 +835,31 @@ impl DocumentTree {
     /// object replacement character handed to another application — or
     /// pasted back through a text door — is an object with no object
     /// (#580); the picture itself travels in the HTML flavour.
+    ///
+    /// Issue #857 — hidden text is left out too, and a paragraph nothing
+    /// of which shows gives no line of its own.
     pub fn targets_plain_text(&self, targets: &[RangeTarget]) -> String {
-        self.targets_text(targets, false)
+        let hidden = self.hidden_text();
+        let shown: Vec<RangeTarget> = targets
+            .iter()
+            .filter(|t| {
+                self.paragraph_at_path(&t.path)
+                    .is_none_or(|p| !hidden.paragraph_at(self, &t.path, p))
+            })
+            .cloned()
+            .collect();
+        self.targets_text(&shown, false)
     }
 
     /// The walk behind [`Self::targets_plain_text`] and
-    /// [`Self::text_range`]: `keep_pictures` keeps every picture's
-    /// U+FFFC sentinel (the model's text as it is).
-    pub(crate) fn targets_text(&self, targets: &[RangeTarget], keep_pictures: bool) -> String {
+    /// [`Self::text_range`]: `stored` gives the model's text as it is —
+    /// every picture's U+FFFC sentinel and the hidden text (issue #857)
+    /// included.
+    pub(crate) fn targets_text(&self, targets: &[RangeTarget], stored: bool) -> String {
         let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
             return String::new();
         };
+        let hidden = self.hidden_text().shown(stored);
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* A cell (a step prefix ending in its `Cell` step) the range
         crosses: not every target lies inside it. */
@@ -883,17 +897,20 @@ impl DocumentTree {
             if lo >= hi {
                 continue;
             }
-            /* Issue #730 — a symbol-font run and a `<w:sym>` read as the
-            character they stand for; issue #579 — a picture's sentinel is
-            left out unless `keep_pictures`. */
-            let text = p.displayed_slice_with_symbols(lo, hi, keep_pictures);
-            if crossed(steps) {
-                out.extend(text.chars().map(|ch| match ch {
-                    '\n' | '\r' | '\t' => ' ',
-                    other => other,
-                }));
-            } else {
-                out.push_str(&text);
+            let seen = hidden.visible_at(self, &t.path, p);
+            for (lo, hi) in visible_pieces(seen.hidden(), lo as u32, hi as u32) {
+                /* Issue #730 — a symbol-font run and a `<w:sym>` read as
+                the character they stand for; issue #579 — a picture's
+                sentinel is left out of the reader's text. */
+                let text = p.displayed_slice_with_symbols(lo as usize, hi as usize, stored);
+                if crossed(steps) {
+                    out.extend(text.chars().map(|ch| match ch {
+                        '\n' | '\r' | '\t' => ' ',
+                        other => other,
+                    }));
+                } else {
+                    out.push_str(&text);
+                }
             }
         }
         out

@@ -56,7 +56,7 @@ fn cell(paras: &[(usize, f32, f32)], shift: f32) -> TableCellBox {
     let mut content: Vec<LayoutBlock> = Vec::new();
     for &(n, before, after) in paras {
         let mut b = paragraph(n);
-        b.stack_at(content.last_mut(), &mut y, before, after);
+        b.stack_at(&mut content, &mut y, before, after);
         content.push(b);
     }
     assert_eq!(stacked_height(&content), y);

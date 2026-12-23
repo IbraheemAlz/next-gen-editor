@@ -284,6 +284,7 @@ fn span_from_style(
         caps_transform: style.caps.unwrap_or(false),
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     };
     /* Issues #359 / #104 / #249 — complex-script text lays out with the
     run's complex-script twins, exactly as engine-wasm's
@@ -582,7 +583,7 @@ fn build_table_box(
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 for b in &cell.blocks {
                     let mut lb = build_layout_block(b, doc, fonts, content_w, para_texts, next_id);
-                    cy = layout::join_stacked(content_blocks.last_mut(), &mut lb, cy);
+                    cy = layout::join_stacked(&mut content_blocks, &mut lb, cy);
                     let mut origin = lb.origin();
                     origin.x = pad_l + lb.placement_dx();
                     origin.y = cy + pad_t;

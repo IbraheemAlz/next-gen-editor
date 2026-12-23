@@ -576,6 +576,7 @@ mod tests {
                 caps_transform: false,
                 baseline_shift_px: 0.0,
                 cs: None,
+                fx: Default::default(),
             }],
             base_direction: ShapingDirection::Ltr,
             max_width: 400.0,
