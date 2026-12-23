@@ -228,6 +228,7 @@ export type {
     A11yTree,
     A11yPatch,
     A11yTextBox,
+    A11yListItem,
     A11yNote,
     A11yNoteKind,
     A11yNoteRef,
