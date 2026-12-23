@@ -18,7 +18,10 @@
 //! | `<w:dir>` … `</w:dir>`   | LRE / RLE … PDF          | a UAX #9 embedding             |
 //! | `<w:bdo>` … `</w:bdo>`   | LRO / RLO … PDF          | a UAX #9 override              |
 
+use crate::{FontClass, SpanStyle};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use text_pipeline::SymbolFont;
 
 /// U+00AD SOFT HYPHEN — `<w:softHyphen/>` (ECMA-376 §17.3.3.29): an
 /// optional hyphenation point. Invisible while the line does not break
@@ -198,26 +201,18 @@ pub fn symbol_code(char_attr: &str) -> Option<u32> {
 }
 
 /// Issue #357 — the Unicode character a `<w:sym w:font w:char>` draws:
-/// the font's published Unicode equivalent of the code (Symbol: Adobe's
-/// Symbol encoding; Wingdings: the common bullets / boxes / marks), the
-/// code itself when it is an ordinary (non-private-use) character, else
+/// the symbol font's Unicode equivalent of the code (issue #730 — ONE
+/// table, `text_pipeline::symbol_fonts`: Symbol, Wingdings, Wingdings 2 and
+/// 3, both the `F0xx` private-use form and the bare byte), the code itself
+/// when it is an ordinary (non-private-use) character, else
 /// [`UNKNOWN_SYMBOL`]. A symbol font's code page lives in U+F000..U+F0FF;
 /// only the low byte selects the glyph.
 pub fn symbol_char(font: &str, char_attr: &str) -> char {
     let Some(code) = symbol_code(char_attr) else {
         return UNKNOWN_SYMBOL;
     };
-    let low = (code & 0xFF) as u8;
-    let pua = (0xF000..=0xF0FF).contains(&code) || code <= 0xFF;
-    let font = font.trim();
-    let mapped = if pua && font.eq_ignore_ascii_case("Symbol") {
-        symbol_font_char(low)
-    } else if pua && font.eq_ignore_ascii_case("Wingdings") {
-        wingdings_char(low)
-    } else {
-        None
-    };
-    mapped
+    SymbolFont::of_family(font)
+        .and_then(|f| f.char_for_symbol_code(code))
         .or_else(|| {
             /* A real character (not the symbol-font private-use page):
             draw it as itself. */
@@ -229,224 +224,32 @@ pub fn symbol_char(font: &str, char_attr: &str) -> char {
         .unwrap_or(UNKNOWN_SYMBOL)
 }
 
-/// The Symbol font's code page (Adobe Symbol encoding) → Unicode.
-fn symbol_font_char(b: u8) -> Option<char> {
-    let c = match b {
-        0x20 => ' ',
-        0x21 => '!',
-        0x22 => '\u{2200}',
-        0x23 => '#',
-        0x24 => '\u{2203}',
-        0x25 => '%',
-        0x26 => '&',
-        0x27 => '\u{220B}',
-        0x28 => '(',
-        0x29 => ')',
-        0x2A => '\u{2217}',
-        0x2B => '+',
-        0x2C => ',',
-        0x2D => '\u{2212}',
-        0x2E => '.',
-        0x2F => '/',
-        0x30..=0x39 => char::from(b),
-        0x3A => ':',
-        0x3B => ';',
-        0x3C => '<',
-        0x3D => '=',
-        0x3E => '>',
-        0x3F => '?',
-        0x40 => '\u{2245}',
-        0x41 => '\u{0391}',
-        0x42 => '\u{0392}',
-        0x43 => '\u{03A7}',
-        0x44 => '\u{0394}',
-        0x45 => '\u{0395}',
-        0x46 => '\u{03A6}',
-        0x47 => '\u{0393}',
-        0x48 => '\u{0397}',
-        0x49 => '\u{0399}',
-        0x4A => '\u{03D1}',
-        0x4B => '\u{039A}',
-        0x4C => '\u{039B}',
-        0x4D => '\u{039C}',
-        0x4E => '\u{039D}',
-        0x4F => '\u{039F}',
-        0x50 => '\u{03A0}',
-        0x51 => '\u{0398}',
-        0x52 => '\u{03A1}',
-        0x53 => '\u{03A3}',
-        0x54 => '\u{03A4}',
-        0x55 => '\u{03A5}',
-        0x56 => '\u{03C2}',
-        0x57 => '\u{03A9}',
-        0x58 => '\u{039E}',
-        0x59 => '\u{03A8}',
-        0x5A => '\u{0396}',
-        0x5B => '[',
-        0x5C => '\u{2234}',
-        0x5D => ']',
-        0x5E => '\u{22A5}',
-        0x5F => '_',
-        0x60 => '\u{203E}',
-        0x61 => '\u{03B1}',
-        0x62 => '\u{03B2}',
-        0x63 => '\u{03C7}',
-        0x64 => '\u{03B4}',
-        0x65 => '\u{03B5}',
-        0x66 => '\u{03C6}',
-        0x67 => '\u{03B3}',
-        0x68 => '\u{03B7}',
-        0x69 => '\u{03B9}',
-        0x6A => '\u{03D5}',
-        0x6B => '\u{03BA}',
-        0x6C => '\u{03BB}',
-        0x6D => '\u{03BC}',
-        0x6E => '\u{03BD}',
-        0x6F => '\u{03BF}',
-        0x70 => '\u{03C0}',
-        0x71 => '\u{03B8}',
-        0x72 => '\u{03C1}',
-        0x73 => '\u{03C3}',
-        0x74 => '\u{03C4}',
-        0x75 => '\u{03C5}',
-        0x76 => '\u{03D6}',
-        0x77 => '\u{03C9}',
-        0x78 => '\u{03BE}',
-        0x79 => '\u{03C8}',
-        0x7A => '\u{03B6}',
-        0x7B => '{',
-        0x7C => '|',
-        0x7D => '}',
-        0x7E => '\u{223C}',
-        0xA0 => '\u{20AC}',
-        0xA1 => '\u{03D2}',
-        0xA2 => '\u{2032}',
-        0xA3 => '\u{2264}',
-        0xA4 => '\u{2044}',
-        0xA5 => '\u{221E}',
-        0xA6 => '\u{0192}',
-        0xA7 => '\u{2663}',
-        0xA8 => '\u{2666}',
-        0xA9 => '\u{2665}',
-        0xAA => '\u{2660}',
-        0xAB => '\u{2194}',
-        0xAC => '\u{2190}',
-        0xAD => '\u{2191}',
-        0xAE => '\u{2192}',
-        0xAF => '\u{2193}',
-        0xB0 => '\u{00B0}',
-        0xB1 => '\u{00B1}',
-        0xB2 => '\u{2033}',
-        0xB3 => '\u{2265}',
-        0xB4 => '\u{00D7}',
-        0xB5 => '\u{221D}',
-        0xB6 => '\u{2202}',
-        0xB7 => '\u{2022}',
-        0xB8 => '\u{00F7}',
-        0xB9 => '\u{2260}',
-        0xBA => '\u{2261}',
-        0xBB => '\u{2248}',
-        0xBC => '\u{2026}',
-        0xBD => '\u{23D0}',
-        0xBE => '\u{23AF}',
-        0xBF => '\u{21B5}',
-        0xC0 => '\u{2135}',
-        0xC1 => '\u{2111}',
-        0xC2 => '\u{211C}',
-        0xC3 => '\u{2118}',
-        0xC4 => '\u{2297}',
-        0xC5 => '\u{2295}',
-        0xC6 => '\u{2205}',
-        0xC7 => '\u{2229}',
-        0xC8 => '\u{222A}',
-        0xC9 => '\u{2283}',
-        0xCA => '\u{2287}',
-        0xCB => '\u{2284}',
-        0xCC => '\u{2282}',
-        0xCD => '\u{2286}',
-        0xCE => '\u{2208}',
-        0xCF => '\u{2209}',
-        0xD0 => '\u{2220}',
-        0xD1 => '\u{2207}',
-        0xD2 | 0xE2 => '\u{00AE}',
-        0xD3 | 0xE3 => '\u{00A9}',
-        0xD4 | 0xE4 => '\u{2122}',
-        0xD5 => '\u{220F}',
-        0xD6 => '\u{221A}',
-        0xD7 => '\u{22C5}',
-        0xD8 => '\u{00AC}',
-        0xD9 => '\u{2227}',
-        0xDA => '\u{2228}',
-        0xDB => '\u{21D4}',
-        0xDC => '\u{21D0}',
-        0xDD => '\u{21D1}',
-        0xDE => '\u{21D2}',
-        0xDF => '\u{21D3}',
-        0xE0 => '\u{25CA}',
-        0xE1 => '\u{2329}',
-        0xE5 => '\u{2211}',
-        0xE6 => '\u{239B}',
-        0xE7 => '\u{239C}',
-        0xE8 => '\u{239D}',
-        0xE9 => '\u{23A1}',
-        0xEA => '\u{23A2}',
-        0xEB => '\u{23A3}',
-        0xEC => '\u{23A7}',
-        0xED => '\u{23A8}',
-        0xEE => '\u{23A9}',
-        0xEF => '\u{23AA}',
-        0xF1 => '\u{232A}',
-        0xF2 => '\u{222B}',
-        0xF3 => '\u{2320}',
-        0xF4 => '\u{23AE}',
-        0xF5 => '\u{2321}',
-        0xF6 => '\u{239E}',
-        0xF7 => '\u{239F}',
-        0xF8 => '\u{23A0}',
-        0xF9 => '\u{23A4}',
-        0xFA => '\u{23A5}',
-        0xFB => '\u{23A6}',
-        0xFC => '\u{23AB}',
-        0xFD => '\u{23AC}',
-        0xFE => '\u{23AD}',
-        _ => return None,
-    };
-    Some(c)
+/// Issue #730 — the symbol font `style` sets `text` in (Symbol, Wingdings,
+/// Wingdings 2 / 3), by the run's OWN family: the slot `text` is resolved
+/// through ([`FontClass::latin_for`] — `hAnsi` for a private-use code,
+/// `ascii` for a bare ASCII one), theme bindings left out (a symbol face is
+/// never a theme font). A family only the paragraph style or the document
+/// defaults name is not seen here — layout, which resolves the whole
+/// cascade, maps those runs on its own.
+pub fn symbol_font_of(style: &SpanStyle, text: &str) -> Option<SymbolFont> {
+    if style.font_family.is_none() && style.raw_font_family.is_none() {
+        return None;
+    }
+    style
+        .resolve_font(None, FontClass::latin_for(text), None)
+        .and_then(|r| SymbolFont::of_family(r.family.display_name()))
 }
 
-/// The Wingdings code page → Unicode, for the glyphs Word documents use
-/// as bullets, check boxes and marks (the rest has no single agreed
-/// Unicode equivalent and draws [`UNKNOWN_SYMBOL`]).
-fn wingdings_char(b: u8) -> Option<char> {
-    let c = match b {
-        0x21 => '\u{270F}',
-        0x22 => '\u{2702}',
-        0x28 => '\u{260E}',
-        0x2A => '\u{2709}',
-        0x45 => '\u{261C}',
-        0x46 => '\u{261E}',
-        0x4A => '\u{263A}',
-        0x4C => '\u{2639}',
-        0x54 => '\u{2744}',
-        0x58 => '\u{2720}',
-        0x5B => '\u{262F}',
-        0x6C => '\u{25CF}',
-        0x6E => '\u{25A0}',
-        0x6F => '\u{25A1}',
-        0x71 => '\u{2751}',
-        0x75 => '\u{25C6}',
-        0x76 => '\u{2756}',
-        0xA7 => '\u{25AA}',
-        0xA8 => '\u{25FB}',
-        0xD8 => '\u{27A2}',
-        0xE8 => '\u{2794}',
-        0xFB => '\u{2717}',
-        0xFC => '\u{2713}',
-        0xFD => '\u{2612}',
-        0xFE => '\u{2611}',
-        _ => return None,
-    };
-    Some(c)
+/// Issue #730 — `text`, a run of `style`, as a reader sees it: the
+/// characters a symbol font stands for replaced by their Unicode
+/// equivalent (U+F0B7 in Symbol reads `•`), every other run untouched
+/// (borrowed). The stored text never changes — this is what the a11y
+/// mirror and the clipboard's plain text carry.
+pub fn displayed_run_text<'a>(style: Option<&SpanStyle>, text: &'a str) -> Cow<'a, str> {
+    match style.and_then(|s| symbol_font_of(s, text)) {
+        Some(font) => font.map_text(text),
+        None => Cow::Borrowed(text),
+    }
 }
 
 #[cfg(test)]
@@ -459,14 +262,56 @@ mod tests {
         assert_eq!(symbol_char("Symbol", "61"), 'α');
         assert_eq!(symbol_char("symbol", "F0B7"), '•');
         assert_eq!(symbol_char("Symbol", "F0E5"), '∑');
-        assert_eq!(symbol_char("Wingdings", "F0FC"), '✓');
+        /* Issue #730 — Word's bullet set in Wingdings, and the other two
+        Wingdings faces. */
+        assert_eq!(symbol_char("Wingdings", "F0FC"), '\u{2714}');
         assert_eq!(symbol_char("Wingdings", "F0D8"), '➢');
+        assert_eq!(symbol_char("Wingdings", "F0A7"), '▪');
+        assert_eq!(symbol_char("Wingdings", "A7"), '▪');
+        assert_eq!(symbol_char("Wingdings", "F0F0"), '\u{21E8}');
+        assert_eq!(symbol_char("Wingdings 3", "F070"), '▲');
+        assert_ne!(symbol_char("Wingdings 2", "F052"), UNKNOWN_SYMBOL);
         /* Unknown code / font: the visible stand-in. */
-        assert_eq!(symbol_char("Wingdings", "F0F0"), UNKNOWN_SYMBOL);
+        assert_eq!(symbol_char("Wingdings", "F0FF"), UNKNOWN_SYMBOL);
         assert_eq!(symbol_char("Webdings", "F061"), UNKNOWN_SYMBOL);
         assert_eq!(symbol_char("Symbol", "zz"), UNKNOWN_SYMBOL);
         /* A real character draws as itself. */
         assert_eq!(symbol_char("Arial", "2192"), '→');
+    }
+
+    /* Issue #730 — the text of a run set in a symbol font reads as its
+    Unicode equivalent; the stored text is another matter (never touched). */
+    #[test]
+    fn a_symbol_font_run_displays_its_unicode_equivalent() {
+        let in_font = |family: &str| SpanStyle {
+            font_family: crate::FontFamily::from_display_name(family),
+            ..SpanStyle::default()
+        };
+        let symbol = in_font("Symbol");
+        assert_eq!(displayed_run_text(Some(&symbol), "\u{F0B7}"), "•");
+        assert_eq!(
+            displayed_run_text(Some(&in_font("Wingdings")), "\u{F0A7}"),
+            "▪"
+        );
+        /* A bare ASCII code in the face is the glyph at that code. */
+        assert_eq!(displayed_run_text(Some(&symbol), "ab"), "αβ");
+        /* Other faces and unstyled text are untouched, and borrowed. */
+        for style in [
+            None,
+            Some(&in_font("Courier New")),
+            Some(&SpanStyle::default()),
+        ] {
+            assert!(matches!(
+                displayed_run_text(style, "\u{F0B7} o"),
+                Cow::Borrowed("\u{F0B7} o")
+            ));
+        }
+        /* The unresolved-name slot (`raw_font_family`) counts too. */
+        let raw = SpanStyle {
+            raw_font_family: Some("Symbol".into()),
+            ..SpanStyle::default()
+        };
+        assert_eq!(displayed_run_text(Some(&raw), "\u{F0B7}"), "•");
     }
 
     #[test]
