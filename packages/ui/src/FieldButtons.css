@@ -12,7 +12,7 @@
 .nge-fields__menu {
     position: absolute;
     top: calc(100% + 4px);
-    left: 0;
+    inset-inline-start: 0;
     z-index: var(--nge-z-popover);
     min-width: 200px;
     margin: 0;
@@ -39,7 +39,8 @@
     cursor: pointer;
 }
 
-.nge-fields__item:hover {
+.nge-fields__item:hover,
+.nge-fields__item:focus-visible {
     background: var(--nge-color-primary);
     color: #ffffff;
 }
@@ -122,7 +123,7 @@
 .nge-fields__editor {
     position: absolute;
     top: calc(100% + 4px);
-    left: 0;
+    inset-inline-start: 0;
     z-index: var(--nge-z-popover);
     display: flex;
     flex-direction: column;
