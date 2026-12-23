@@ -302,7 +302,9 @@ fn a_new_or_regenerated_style_writes_its_numpr() {
     assert!(
         styles.contains(concat!(
             r#"<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/>"#,
-            r#"<w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
+            /* Issue #658 — the clone keeps `List Bullet`'s gallery flags. */
+            r#"<w:basedOn w:val="Normal"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/>"#,
+            r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
         )),
         "{styles}"
     );

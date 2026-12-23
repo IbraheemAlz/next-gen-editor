@@ -107,6 +107,7 @@ fn in_a_header_and_in_its_table() {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     takes_the_mark_then_the_letter(&mut e, "header");
