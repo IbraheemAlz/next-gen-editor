@@ -57,8 +57,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   hyphenation and the caret / toolbar read-back all go through it — never
   `run_base.merged_with(span)` by hand. The paragraph cache key hashes the
   default character style.
-- **Line composition (issues #702 / #703 / #706).** `compose_width_lines`
-  / `fit_segment_line` are the greedy breakers; three rules hold for both.
+- **Line composition (issues #702 / #703 / #706 / #760 / #761 / #767).**
+  `compose_width_lines` / `fit_segment_line` are the greedy breakers; these
+  rules hold for both.
   (1) White space a line ends with HANGS (#702): a segment fits when its
   INK does (`segment_fits`), the alignment offset and the justify target
   use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,
@@ -73,7 +74,22 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   on the fresh line — never defer it into the next segment's measurement
   (that cut the next word mid-word in every narrow cell). (3) Every line
   is reordered from ONE `ParagraphBidi` per composition (#706) — never
-  call `analyze_bidi` on a line's text.
+  call `analyze_bidi` on a line's text. (4) Every line is broken,
+  justified and aligned in ITS width (#760): `LineWidths::avail(i)` =
+  content width − `first_line_offset_px(i)` of the line's ABSOLUTE index
+  (soft-break lines counted; a #460 fragment that does not start the
+  paragraph has no first line). The fit test, the soft-hyphen and
+  automatic-hyphenation probes, the forced break, `justify_line`, the
+  alignment offset, the empty paragraph's line and the float-wrap
+  composer's first band all read it — never `cfg.max_width` or the bare
+  content width. (5) The width probe measures what is painted (#767): a
+  text glyph's advance is `text_glyph_advance` in both `build_line` and
+  `measure_text` (an in-line picture / text box its reserved width, a
+  floating object 0), and a forced break that reaches the end of a
+  segment's ink takes the whole segment (the picture overflows alone, its
+  space hangs). (6) Automatic hyphenation offers the WHOLE word's points
+  (#761): the word starts where its letters do — before `seg_from` when an
+  earlier line hyphenated it — and only points past `seg_from` qualify.
 - **Paragraph direction has ONE resolution (issues #195 / #552).**
   `paragraph_base_direction`: the paragraph's own `props.direction` (the
   reader folds style chain + `<w:docDefaults>` into it — for a paragraph
