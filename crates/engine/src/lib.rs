@@ -120,6 +120,12 @@ mod format_painter;
 #[cfg(test)]
 mod format_painter_tests;
 pub use format_painter::CopiedFormat;
+/// Issue #848 — font-size, alignment, indent and spacing steps from where
+/// each paragraph and run is.
+mod format_steps;
+#[cfg(test)]
+mod format_steps_tests;
+pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 /// Issue #630 — the list a paragraph is in: its own `<w:numPr>`, else
 /// its style's.
 #[cfg(test)]

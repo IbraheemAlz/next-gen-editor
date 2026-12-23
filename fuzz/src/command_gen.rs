@@ -1970,6 +1970,12 @@ classify_variants! {
     TabKey { .. } => false,
     GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
+    // #847 / #848 - no wire data but a unit enum: the blind draw reaches all.
+    ClearFormatting { .. } => false,
+    CopyFormatting => false,
+    PasteFormatting => false,
+    ChangeCase { .. } => false,
+    FormatSelection { .. } => false,
 }
 
 thread_local! {
@@ -2770,7 +2776,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 115;
+        const EXPECTED_VARIANT_COUNT: usize = 120;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
