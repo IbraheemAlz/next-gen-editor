@@ -172,11 +172,22 @@ test.describe('D5.7 telemetry transport (Issue #86)', () => {
             await (window as any).__dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'y' });
             await (window as any).__telemetryFlush();
         });
-        // Give any (incorrectly-fired) beacon a moment to land before
-        // asserting its absence.
-        await page.waitForTimeout(1_000);
-
+        // The page issued nothing while opted out (CDP delivers the request
+        // event before the evaluate's reply, so this is already settled).
         expect(sawTelemetryRequest).toBe(false);
-        expect(await received(page)).toEqual([]);
+
+        // Issue #699 - the sink-side absence used to be asserted after a
+        // fixed 1 s sleep, which passes vacuously when a stray beacon lands
+        // late AND when the sink is down. Replace it with a positive
+        // control: opt back in and flush; once THAT batch has landed, the
+        // sink must hold exactly it. A beacon sent while opted out was
+        // queued before the control and would make the count 2; a dead sink
+        // never delivers the control and fails the poll.
+        await page.evaluate(async () => {
+            (window as any).__setTelemetryEnabled(true);
+            await (window as any).__telemetryFlush();
+        });
+        await expect.poll(async () => (await received(page)).length, { timeout: 10_000 }).toBe(1);
+        expect(sampleTypes(await received(page))).toContain('ENGINE_STATS');
     });
 });

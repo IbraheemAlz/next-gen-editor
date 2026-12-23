@@ -16,6 +16,15 @@
  *   - "Discard document" is the only action that drops the log, behind an
  *     explicit confirmation: it reloads WITHOUT a carry-over.
  * Hosts may override any action with the matching prop.
+ *
+ * Issue #683 — it is `role="alertdialog" aria-modal="true"`, so it behaves
+ * like a modal: the `Dialog` focus trap (`focusTrap.ts`) seeds focus on
+ * "Reload engine" (the safest action — it loses nothing), cycles Tab inside
+ * the card and hands focus back through `focusEditorInput()` once the overlay
+ * closes after `RECOVERED`. Escape is deliberately NOT bound: there is no
+ * safe dismissal of a dead engine, and it must never reach the destructive
+ * action. Arming "Discard document" moves focus back to the safe action, so
+ * a held-down Enter cannot run straight through the two-step confirmation.
  */
 import {
     createEffect,
@@ -26,6 +35,7 @@ import {
 } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { useEngine } from '@nge/core';
+import { createFocusTrap, seedFocus } from './focusTrap';
 import './TrapOverlay.css';
 
 export interface TrapOverlayProps {
@@ -46,6 +56,20 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
     const [stack, setStack] = createSignal<string | null>(null);
     const [busy, setBusy] = createSignal(false);
     const [confirmDiscard, setConfirmDiscard] = createSignal(false);
+    let overlayEl: HTMLDivElement | undefined;
+
+    createFocusTrap({
+        active: () => stack() !== null,
+        container: () => overlayEl,
+    });
+
+    /* The discard button is swapped for its confirmation (a different
+       element), which drops the focus it held: put it back on the safe
+       action rather than on the destructive one. */
+    const armDiscard = () => {
+        setConfirmDiscard(true);
+        if (overlayEl) seedFocus(overlayEl);
+    };
 
     createEffect(() => {
         const unsub = engine.subscribe((evt) => {
@@ -88,7 +112,14 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
     return (
         <Show when={stack() !== null}>
             <Portal>
-                <div class="nge-trap" role="alertdialog" aria-modal="true" aria-labelledby="nge-trap-title">
+                <div
+                    ref={overlayEl}
+                    class="nge-trap"
+                    role="alertdialog"
+                    aria-modal="true"
+                    aria-labelledby="nge-trap-title"
+                    aria-describedby="nge-trap-lede"
+                >
                     <div class="nge-trap__card">
                         <header class="nge-trap__head">
                             <span class="nge-trap__icon" aria-hidden="true">✕</span>
@@ -96,12 +127,15 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
                                 Engine crash
                             </h2>
                         </header>
-                        <p class="nge-trap__lede">
+                        <p class="nge-trap__lede" id="nge-trap-lede">
                             The WASM engine trapped. Your document is kept in the
                             IndexedDB event log and is being restored; nothing is
                             cleared unless you choose to discard it.
                         </p>
-                        <pre class="nge-trap__stack">{stack()}</pre>
+                        {/* Focusable so a keyboard user can scroll a long stack. */}
+                        <pre class="nge-trap__stack" role="region" tabIndex={0} aria-label="Stack trace">
+                            {stack()}
+                        </pre>
                         <footer class="nge-trap__actions">
                             <Show
                                 when={confirmDiscard()}
@@ -110,7 +144,7 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
                                         class="nge-btn"
                                         type="button"
                                         disabled={busy()}
-                                        onClick={() => setConfirmDiscard(true)}
+                                        onClick={armDiscard}
                                     >
                                         Discard document
                                     </button>
@@ -145,6 +179,7 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
                                     <button
                                         class="nge-btn nge-btn--primary"
                                         type="button"
+                                        autofocus
                                         disabled={busy()}
                                         onClick={run(action())}
                                     >

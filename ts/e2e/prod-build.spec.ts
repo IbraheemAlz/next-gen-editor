@@ -125,7 +125,7 @@ test('a production build exposes no engine hooks on window (#340)', async ({ pag
            must not be a link/reload. */
         await page.getByRole('button', { name: 'Settings' }).click();
         await expect(page.locator('.nge-settings__menu')).toBeVisible();
-        await expect(page.getByRole('button', { name: /Switch to Vello/ })).toBeVisible();
+        await expect(page.getByRole('menuitem', { name: /Switch to Vello/ })).toBeVisible();
         /* Issue #428 - `?mockBackend=` is gated like the other debug URL
            parameters: the production INIT message never carries it. */
         const init = await page.evaluate(() => (window as any).__initMsgs as Array<Record<string, unknown>>);
@@ -174,7 +174,7 @@ test('a build made with VITE_NGE_DEV_HOOKS=1 installs the hooks (#340)', async (
             timeout: 15_000,
         });
         await page.getByRole('button', { name: 'Settings' }).click();
-        await expect(page.getByRole('button', { name: /Switch to Vello/ })).toBeVisible();
+        await expect(page.getByRole('menuitem', { name: /Switch to Vello/ })).toBeVisible();
         /* Issue #428 - under the flag the INIT message does carry it. */
         const init = await page.evaluate(() => (window as any).__initMsgs as Array<Record<string, unknown>>);
         expect(init.some((m) => m.mockBackend === 'vello')).toBe(true);
