@@ -3,6 +3,7 @@
     "canvas2d": [
         "a4-justified-mixed",
         "autofit-long-url-overflow",
+        "border-styles",
         "cell-paragraph-decor",
         "docx-round-trip",
         "drop-cap",
