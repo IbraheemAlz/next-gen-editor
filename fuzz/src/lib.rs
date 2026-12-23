@@ -287,6 +287,7 @@ pub fn check_roundtrip(bytes: &[u8]) {
         doc_a.to_plain_text() == archive_b.document.to_plain_text(),
         "docx_roundtrip: a zero-edit save changed the document text"
     );
+    check_inserted_picture(&archive_a);
     let doc_b = archive_b.document.clone();
     let Ok(written_b) = format_docx::write_docx(&archive_b, &doc_b) else {
         panic!("docx_roundtrip: second write_docx failed after a successful first round-trip");
@@ -1129,6 +1130,9 @@ pub fn well_formed_docx_seeds() -> Vec<(&'static str, Vec<u8>, WfOutcome)> {
 /// generator cannot spell them (`docx_gen` closes every element it opens),
 /// so they are packages built from `format_docx::test_fixtures`, written by
 /// `examples/regen-seeds`, pinned by `tests::cell_placement_seeds_are_committed`.
+/// Issue #620 — `repro_620_*`: the table's own structure, a cell in a cell /
+/// a row in a row (the inner one used to replace the outer, text and all)
+/// and a cell in no row.
 pub fn cell_placement_docx_seeds() -> Vec<(&'static str, Vec<u8>, &'static str)> {
     use format_docx::test_fixtures::package_with_document_xml_bytes as package;
     let root: Vec<u8> = [
@@ -1182,7 +1186,139 @@ pub fn cell_placement_docx_seeds() -> Vec<(&'static str, Vec<u8>, &'static str)>
             ),
             "outside a table cell",
         ),
+        (
+            "repro_620_cell_in_cell.docx",
+            package(
+                &cell(
+                    "<w:p><w:r><w:t>outer</w:t></w:r></w:p>\
+                     <w:tc><w:p><w:r><w:t>inner</w:t></w:r></w:p></w:tc>",
+                ),
+                &[],
+            ),
+            "a table cell at byte",
+        ),
+        (
+            "repro_620_row_in_row.docx",
+            package(
+                &table(
+                    "<w:tr><w:tc><w:p><w:r><w:t>outer</w:t></w:r></w:p></w:tc>\
+                     <w:tr><w:tc><w:p><w:r><w:t>inner</w:t></w:r></w:p></w:tc></w:tr></w:tr>",
+                ),
+                &[],
+            ),
+            "inside a table row",
+        ),
+        (
+            "repro_620_cell_outside_row.docx",
+            package(
+                &table(
+                    "<w:tc><w:p><w:r><w:t>outer</w:t></w:r></w:p></w:tc>\
+                     <w:tr><w:tc><w:p><w:r><w:t>inner</w:t></w:r></w:p></w:tc></w:tr>",
+                ),
+                &[],
+            ),
+            "outside a table row",
+        ),
     ]
+}
+
+/// Issue #636 — the raw-package `docx_roundtrip` seeds
+/// `corpus/docx_roundtrip/repro_636_*.docx`: `(file name, package bytes,
+/// whether a save can add a picture)`, one per spelling of the
+/// relationships / content-types root the row splice has to find (a
+/// self-closing one, prefixed ones, none at all). [`check_inserted_picture`]
+/// is the invariant they exercise. Written by `examples/regen-seeds`, pinned
+/// by `tests::package_row_seeds_are_committed`.
+pub fn package_row_docx_seeds() -> Vec<(&'static str, Vec<u8>, bool)> {
+    use std::io::Write;
+    let rels_ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let types_ns = "http://schemas.openxmlformats.org/package/2006/content-types";
+    let types = |p: &str| {
+        let decl = if p.is_empty() {
+            "xmlns".to_string()
+        } else {
+            format!("xmlns:{}", p.trim_end_matches(':'))
+        };
+        format!(
+            "<{p}Types {decl}=\"{types_ns}\">\
+             <{p}Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+             <{p}Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+             <{p}Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+             </{p}Types>"
+        )
+    };
+    let dot_rels = format!(
+        "<Relationships xmlns=\"{rels_ns}\"><Relationship Id=\"rId1\" \
+         Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" \
+         Target=\"word/document.xml\"/></Relationships>"
+    );
+    let document = wf_document(b"<w:p><w:r><w:t>picture here</w:t></w:r></w:p>");
+    let package = |types: &str, rels: &str| -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut out));
+        for (name, body) in [
+            ("[Content_Types].xml", types.as_bytes()),
+            ("_rels/.rels", dot_rels.as_bytes()),
+            ("word/document.xml", document.as_slice()),
+            ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .and_then(|()| zip.write_all(body).map_err(Into::into))
+                .expect("an in-memory zip");
+        }
+        zip.finish().expect("an in-memory zip");
+        out
+    };
+    vec![
+        (
+            "repro_636_self_closing_rels.docx",
+            package(&types(""), &format!("<Relationships xmlns=\"{rels_ns}\"/>")),
+            true,
+        ),
+        (
+            "repro_636_prefixed_roots.docx",
+            package(
+                &types("ct:"),
+                &format!("<r:Relationships xmlns:r=\"{rels_ns}\"></r:Relationships >"),
+            ),
+            true,
+        ),
+        (
+            "repro_636_no_rels_root.docx",
+            package(&types(""), "<!-- no root -->"),
+            false,
+        ),
+    ]
+}
+
+/// Issue #636 — a picture inserted into a document read from `archive`
+/// survives the save: the write either refuses (a rels / content-types part
+/// with no root to add a row to is a typed `MalformedXml`) or produces a
+/// package whose re-read finds the picture's bytes. `true` when it did.
+pub fn check_inserted_picture(archive: &format_docx::DocxArchive) -> bool {
+    const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nissue 636";
+    let doc = &archive.document;
+    if !matches!(doc.blocks.front(), Some(engine::Block::Paragraph(_))) {
+        return false;
+    }
+    let edited = doc.insert_inline_image_at(
+        engine::LogicalPos::new(engine::BlockPath::top(0), 0),
+        engine::ImageBlob {
+            content_type: "image/png".into(),
+            data: PICTURE.to_vec(),
+        },
+        914_400,
+        914_400,
+    );
+    let Ok(saved) = format_docx::write_docx(archive, &edited) else {
+        return false;
+    };
+    let back = format_docx::read_docx(&saved).expect("docx_roundtrip: a save with a picture reads");
+    assert!(
+        back.document.media.values().any(|b| b.data == PICTURE),
+        "docx_roundtrip: an inserted picture was lost by the save"
+    );
+    true
 }
 
 #[cfg(test)]
@@ -1233,6 +1369,26 @@ mod tests {
             assert!(message.contains(class), "{name}: {message}");
             assert!(!message.contains("outer") && !message.contains("inner"));
             assert_eq!(engine.state_fingerprint_for_fuzzing(), before, "{name}");
+        }
+    }
+
+    /// Issue #636 — the committed package-row seeds are exactly what
+    /// [`package_row_docx_seeds`] builds (re-run `examples/regen-seeds`),
+    /// hold the `docx_roundtrip` invariants, and take a picture — or refuse
+    /// the save when the rels part has no root.
+    #[test]
+    fn package_row_seeds_are_committed() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/docx_roundtrip");
+        for (name, bytes, takes_a_picture) in package_row_docx_seeds() {
+            let committed = std::fs::read(dir.join(name))
+                .unwrap_or_else(|e| panic!("{name}: {e} — run examples/regen-seeds"));
+            assert!(
+                committed == bytes,
+                "{name} is stale — run examples/regen-seeds"
+            );
+            run_docx_roundtrip(&bytes);
+            let archive = format_docx::read_docx(&bytes).expect("opens");
+            assert_eq!(check_inserted_picture(&archive), takes_a_picture, "{name}");
         }
     }
 

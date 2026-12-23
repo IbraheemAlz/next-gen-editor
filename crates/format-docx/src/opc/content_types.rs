@@ -55,6 +55,8 @@ fn attr_value(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
         .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
 }
 
+/// The rows of `[Content_Types].xml`, by LOCAL name (issue #636: the root may
+/// bind the content-types namespace to a prefix, `<ct:Types>`).
 pub fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, DocxError> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(true);
@@ -62,7 +64,7 @@ pub fn parse_content_types(xml: &[u8]) -> Result<ContentTypes, DocxError> {
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf)? {
-            Event::Empty(e) | Event::Start(e) => match e.name().as_ref() {
+            Event::Empty(e) | Event::Start(e) => match e.local_name().as_ref() {
                 b"Default" => {
                     if let (Some(extension), Some(content_type)) =
                         (attr_value(&e, b"Extension"), attr_value(&e, b"ContentType"))

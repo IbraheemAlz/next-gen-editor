@@ -41,22 +41,35 @@ export function documentXml(body: string): string {
     );
 }
 
+/** The package's own parts a spec may spell its own way (issue #636). */
+export interface PackageParts {
+    /** `[Content_Types].xml`. */
+    contentTypes?: string;
+    /** `word/_rels/document.xml.rels` (default: a self-closing root). */
+    documentRels?: string;
+}
+
 /** A minimal OPC package around `document` (a full `word/document.xml`),
- *  with a style part when `styles` (a full `word/styles.xml`) is given. */
-export function storedDocx(document: string, styles?: string): Uint8Array {
+ *  with a style part when `styles` (a full `word/styles.xml`) is given;
+ *  `parts` spells the package's own parts another way. */
+export function storedDocx(
+    document: string,
+    styles?: string,
+    parts: PackageParts = {},
+): Uint8Array {
     const enc = new TextEncoder();
     const entries: Array<[string, string]> = [
-        ['[Content_Types].xml', CONTENT_TYPES],
+        ['[Content_Types].xml', parts.contentTypes ?? CONTENT_TYPES],
         ['_rels/.rels', DOT_RELS],
         ['word/document.xml', document],
-        ['word/_rels/document.xml.rels', DOC_RELS],
+        ['word/_rels/document.xml.rels', parts.documentRels ?? DOC_RELS],
     ];
     if (styles !== undefined) {
-        entries[0]![1] = CONTENT_TYPES.replace(
+        entries[0]![1] = entries[0]![1].replace(
             '</Types>',
             '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
         );
-        entries[3]![1] = DOC_RELS.replace(
+        entries[3]![1] = entries[3]![1].replace(
             '/>',
             '><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
         );

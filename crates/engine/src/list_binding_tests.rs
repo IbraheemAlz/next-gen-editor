@@ -17,7 +17,7 @@ fn style(id: &str, list_item: Option<ListItem>, next: Option<&str>) -> Paragraph
         based_on: Some("Normal".into()),
         next: next.map(String::from),
         para: ParaProperties {
-            list_item,
+            list_item: list_item.map(NumPr::from),
             ..Default::default()
         },
         ..Default::default()
@@ -82,7 +82,7 @@ fn an_own_list_survives_any_restyle() {
     let d = d.toggle_list_on_range(at(2, 0), at(2, 0), ListSynthesisKind::Bullet);
     let own = para(&d, 2).list_item.expect("bullet");
     assert_ne!(own.num_id, num_id);
-    assert_eq!(para(&d, 2).direct_overrides.list_item, Some(own));
+    assert_eq!(para(&d, 2).direct_overrides.list_item, Some(own.into()));
     for style in ["ListNumber", "Normal"] {
         let r = d.set_paragraph_style(at(2, 0), at(2, 0), Some(style.into()));
         assert_eq!(para(&r, 2).list_item, Some(own), "{style}");
@@ -97,16 +97,13 @@ fn leaving_or_relevelling_a_style_list_is_direct_formatting() {
     let deeper = d.change_list_level_on_range(at(1, 0), at(1, 0), 1);
     let p = para(&deeper, 1);
     assert_eq!(p.list_item, Some(ListItem { num_id, ilvl: 1 }));
-    assert_eq!(p.direct_overrides.list_item, p.list_item);
+    assert_eq!(p.direct_overrides.list_item, p.list_item.map(NumPr::from));
     /* List off on the third: Word's removal over the style's list, kept
     through a restyle into the same style. */
     let off = d.clear_list_item_on_range(at(2, 0), at(2, 0));
     let p = para(&off, 2);
     assert_eq!(p.list_item, None);
-    assert_eq!(
-        p.direct_overrides.list_item,
-        Some(ListItem { num_id: 0, ilvl: 0 })
-    );
+    assert_eq!(p.direct_overrides.list_item, Some(NumPr::NO_LIST));
     assert_eq!(
         markers(&off),
         vec![Some("1.".into()), Some("2.".into()), None]
@@ -150,9 +147,9 @@ fn modifying_a_style_list_rebinds_its_paragraphs() {
     let d = d.modify_style(
         "ListNumber",
         Some(ParaProperties {
-            list_item: Some(ListItem {
-                num_id: bullet,
-                ilvl: 0,
+            list_item: Some(NumPr {
+                num_id: Some(bullet),
+                ilvl: None,
             }),
             ..Default::default()
         }),
@@ -185,10 +182,7 @@ fn direct_list_binding_is_the_own_numpr() {
     let styled = d.set_paragraph_style(at(0, 0), at(0, 0), Some("ListNumber".into()));
     assert_eq!(para(&styled, 0).direct_list_binding(), None);
     let off = styled.clear_list_item_on_range(at(0, 0), at(0, 0));
-    assert_eq!(
-        para(&off, 0).direct_list_binding(),
-        Some(ListItem { num_id: 0, ilvl: 0 })
-    );
+    assert_eq!(para(&off, 0).direct_list_binding(), Some(NumPr::NO_LIST));
     /* A hand-built paragraph (no direct record) writes its binding, and a
     re-cascade keeps it as its own. */
     let item = Some(ListItem { num_id, ilvl: 2 });
@@ -196,16 +190,84 @@ fn direct_list_binding_is_the_own_numpr() {
         list_item: item,
         ..Default::default()
     };
-    assert_eq!(legacy.direct_list_binding(), item);
+    assert_eq!(legacy.direct_list_binding(), item.map(NumPr::from));
     d.style_cascade().recompute(&mut legacy, &d.style_defaults);
     assert_eq!(legacy.list_item, item);
-    assert_eq!(legacy.direct_overrides.list_item, item);
+    assert_eq!(legacy.direct_overrides.list_item, item.map(NumPr::from));
     /* `numId` 0 is no list. */
     let none = ParaProperties {
-        list_item: Some(ListItem { num_id: 0, ilvl: 0 }),
+        list_item: Some(NumPr::NO_LIST),
         ..Default::default()
     };
     assert_eq!(none.list_binding(), None);
+}
+
+/// Issue #651 — `<w:ilvl>` and `<w:numId>` cascade apart: a level alone (on
+/// the paragraph, or on a style over a list style) moves within the list the
+/// level below names; without one it binds nothing, and over a removal it
+/// brings nothing back.
+#[test]
+fn a_level_alone_moves_within_the_inherited_list() {
+    let (mut d, num_id) = doc();
+    let level = |ilvl| {
+        Some(NumPr {
+            num_id: None,
+            ilvl: Some(ilvl),
+        })
+    };
+    let mut deeper = style("Deeper", None, None);
+    deeper.based_on = Some("ListNumber".into());
+    deeper.para.list_item = level(1);
+    d.styles.insert("Deeper".into(), deeper);
+    let mut level_in_no_list = style("Level", None, None);
+    level_in_no_list.para.list_item = level(1);
+    d.styles.insert("Level".into(), level_in_no_list);
+    let in_style = |style: &str, own: Option<NumPr>| {
+        let mut p = Paragraph {
+            style_id: Some(style.into()),
+            ..Default::default()
+        };
+        p.direct_overrides.list_item = own;
+        d.style_cascade().recompute(&mut p, &d.style_defaults);
+        p
+    };
+    let list = |ilvl| Some(ListItem { num_id, ilvl });
+    assert_eq!(in_style("Deeper", None).list_item, list(1));
+    assert_eq!(in_style("ListNumber", level(2)).list_item, list(2));
+    assert_eq!(in_style("Deeper", level(0)).list_item, list(0));
+    assert_eq!(in_style("Level", None).list_item, None);
+    assert_eq!(in_style("Normal", level(2)).list_item, None);
+    let own_list = NumPr {
+        num_id: Some(num_id + 1),
+        ilvl: None,
+    };
+    assert_eq!(
+        in_style("Deeper", Some(own_list)).list_item,
+        Some(ListItem {
+            num_id: num_id + 1,
+            ilvl: 1
+        }),
+        "the level is inherited like any other property"
+    );
+
+    /* Tab / Shift+Tab keep the paragraph's own spelling; leaving the list is
+    the full removal, and joining another list names it. */
+    let cascade = d.style_cascade();
+    let mut p = in_style("ListNumber", level(2));
+    cascade.bind_list(&mut p, &d.style_defaults, list(3));
+    assert_eq!(p.direct_overrides.list_item, level(3));
+    assert_eq!(p.list_item, list(3));
+    assert_eq!(p.props.list_binding(), list(3));
+    let other = ListItem {
+        num_id: num_id + 1,
+        ilvl: 0,
+    };
+    let mut q = p.clone();
+    cascade.bind_list(&mut q, &d.style_defaults, Some(other));
+    assert_eq!(q.direct_overrides.list_item, Some(other.into()));
+    cascade.bind_list(&mut p, &d.style_defaults, None);
+    assert_eq!(p.direct_overrides.list_item, Some(NumPr::NO_LIST));
+    assert_eq!(p.list_item, None);
 }
 
 /// Every rendered paragraph's marker, in the order list numbering runs
@@ -230,7 +292,7 @@ fn deep_markers(d: &DocumentTree) -> Vec<Option<String>> {
 fn minted_paragraphs_in_a_list_default_style_get_markers_at_once() {
     let (mut d, num_id) = doc();
     let normal = d.styles.get_mut("Normal").expect("Normal");
-    normal.para.list_item = Some(ListItem { num_id, ilvl: 0 });
+    normal.para.list_item = Some(ListItem { num_id, ilvl: 0 }.into());
     /* The three body paragraphs re-cascade into the default style's list
     (what the reader builds for them). */
     let d = d.set_paragraph_style(at(0, 0), at(2, 0), None);
