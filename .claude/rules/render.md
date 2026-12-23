@@ -273,8 +273,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
   paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
-  markers), never nothing — the shipped faces draw • ▪ ● ■ □ but no Dingbats
-  (#763). A symbol face that IS loaded shapes the text as stored.
+  markers), never nothing — the boot faces draw • ▪ ● ■ □, the Dingbats come
+  from the on-demand symbols face (#763). A symbol face that IS loaded shapes the text as stored.
 - **No character is ever blank (issues #861 / #790).** A text piece whose
   face answers with glyph 0 goes through `layout::glyph_fallback`
   (`fill_gaps`, called at the end of `shape_stretch`, so `build_line` and
@@ -296,6 +296,23 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   run's own face as `metrics_font`: it never makes a line taller. A piece
   without glyph 0 never enters the module, so covered text is
   glyph-identical.
+- **A big face loads when a character needs it (issue #763).** Never at boot
+  and never from a hand-kept list: `fonts.json` `on_demand` rows carry the
+  face's EXACT character map as `ranges` (`cargo test -p harness-fonts`
+  checks it, `NGE_UPDATE_FONT_RANGES=1` rewrites it). Every place that paints
+  the stand-in names the characters (`layout::missing_text`, a thread-local
+  set like the degradation notes); an opened document is read whole once
+  (`Engine::read_document_glyphs`), so far pages and a PDF export do not wait
+  for a scroll. The worker drains them BEFORE each reply
+  (`Event::MissingGlyphs`, each character once per document and set of
+  loaded faces: `LoadFont` starts over) and `createFontRegistry` fetches the
+  first face left to ask that declares each (`planOnDemand`), then sends one
+  `REQUEST_PAINT`; the worker re-broadcasts the selection after it. A face is
+  asked for once per engine (`reset()` on recovery), so nothing loops.
+  `registry.settled()` is what an export awaits. A new place that paints a
+  stand-in must call `note_text`. Declared after Liberation in
+  `defaults_by_script.common`, the symbols faces move nothing the boot faces
+  draw (`the_symbols_faces_add_dingbats_and_move_nothing`).
 - **Line pitch has ONE model (issue #475).** Every document — read from
   a Word package or built in the editor (the seeded page, `.txt` /
   `.html` opens, the `RenderPage` harness) — lays out with Word's

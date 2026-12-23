@@ -43,6 +43,7 @@
 //! * a piece with no gap, glyph for glyph — the nominal path never enters
 //!   this module.
 
+use crate::missing_text::note_text;
 use crate::paragraph::transform_for_shape;
 use engine::run_content::UNKNOWN_SYMBOL;
 use std::borrow::Cow;
@@ -97,7 +98,7 @@ pub(crate) fn fill_gaps<'f>(
     if gaps.is_empty() {
         return vec![text];
     }
-    let mut parts = plan(ctx, source, &gaps);
+    let mut parts = plan(ctx, text.resolved.face, source, &gaps);
     /* The `.notdef`s of a cluster whose base stays go: something is drawn
     after it. With no stand-in in any face there is nothing to draw, and the
     cluster keeps what the shaper answered. */
@@ -330,7 +331,12 @@ struct Part<'f> {
 
 /// Cut `source` at its `gaps` and choose who draws each (module docs). The
 /// parts are consecutive and cover the piece; two `Own` parts never touch.
-fn plan<'f>(ctx: &GapContext<'f, '_>, source: &str, gaps: &[Gap]) -> Vec<Part<'f>> {
+fn plan<'f>(
+    ctx: &GapContext<'f, '_>,
+    own: &LoadedFont,
+    source: &str,
+    gaps: &[Gap],
+) -> Vec<Part<'f>> {
     let mut parts: Vec<Part<'f>> = Vec::new();
     let mut own_from = 0;
     let mut cut = |own_from: &mut usize, range: Range<usize>, painter: Painter<'f>| {
@@ -349,6 +355,8 @@ fn plan<'f>(ctx: &GapContext<'f, '_>, source: &str, gaps: &[Gap]) -> Vec<Part<'f
             cut(&mut own_from, gap.cluster.clone(), Painter::Face(face));
             continue;
         }
+        /* The shell may have a face for what is missing (issue #763). */
+        note_text(&whole, |c| own.covers(c));
         if gap.drawn_end > gap.cluster.start {
             cut(
                 &mut own_from,

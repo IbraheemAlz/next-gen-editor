@@ -52,6 +52,7 @@ import {
 import {
     createEditorCommands,
     useEngine,
+    useFontRegistry,
     type Event,
     type PdfConformance,
 } from '@nge/core';
@@ -113,6 +114,7 @@ function triggerDownload(bytes: Uint8Array, mime: string, filename: string): voi
 
 export const FileMenu: Component<FileMenuProps> = (props) => {
     const cmd = createEditorCommands();
+    const fonts = useFontRegistry();
     const engine = useEngine();
     /* Issue #682 - the shared menu primitive, one controller per level:
      * File -> Export -> PDF. A submenu opens on the forward arrow, leaves
@@ -266,6 +268,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     const onExportPdf = async (conformance: PdfConformance) => {
         closeAll();
+        /* Issue #763 - a symbols or emoji face still on its way belongs in
+         * the file too: without it the export would hold boxes. */
+        await fonts.settled();
         await cmd.exportPdf(conformance);
     };
 

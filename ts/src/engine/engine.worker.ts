@@ -1583,6 +1583,9 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         const documentChanged = ran.document_mutation_seq() !== revisionBefore;
         const elapsed = performance.now() - t0;
         notePaintVersion(evt);
+        /* Issue #763 - ahead of the reply: whoever awaits the command (a PDF
+           export) can then wait for the faces it turned out to need. */
+        broadcastMissingGlyphs();
         self.postMessage({ id: msg.id, ok: true, evt, elapsed, documentChanged });
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
@@ -1695,6 +1698,15 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            the PREVIOUS document's rects: broadcast the new document's
            selection (never a reveal), after its page geometry above. */
         if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR' && evt.type !== 'SELECTION_CHANGED') {
+            broadcastSelection();
+        }
+        /* Issue #763 - a face that arrived while the document is open gives
+           text new advances, and the repaint that shows it moves no caret of
+           its own: the drawn caret and selection would stay where the boxes
+           ended. */
+        if (msg.cmd.type === 'LOAD_FONT') facesChanged = true;
+        if (facesChanged && evt.type === 'PAINTED') {
+            facesChanged = false;
             broadcastSelection();
         }
         /* Sprint 10 — drain queued aria-live announcements (queued by
@@ -1811,6 +1823,21 @@ function broadcastCommentHighlights(): void {
         }
     } catch (e: unknown) {
         console.warn('[worker] comment_highlights broadcast failed', e);
+    }
+}
+
+/** Issue #763 - a `LOAD_FONT` whose repaint has not run yet. */
+let facesChanged = false;
+
+/** Issues #861 / #763 - name the characters no loaded face draws to the shell
+ *  (`Event::MissingGlyphs`, id-less); nothing is posted when there is none. */
+function broadcastMissingGlyphs(): void {
+    if (!engine) return;
+    try {
+        const evt = engine.drain_missing_glyphs() as Event | undefined;
+        if (evt) self.postMessage({ evt });
+    } catch (e: unknown) {
+        console.warn('[worker] drain_missing_glyphs failed', e);
     }
 }
 

@@ -75,6 +75,7 @@ export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 export { pageWidthAt100Css } from './pageWidth';
 
 export { createFontRegistry, normalizeScriptDefaults, SCRIPT_KEYS } from './createFontRegistry';
+export type { OnDemandFont } from './onDemandFonts';
 export type {
     FontRegistry,
     FontDescriptor,

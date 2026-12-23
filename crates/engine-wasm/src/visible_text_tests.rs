@@ -171,3 +171,111 @@ fn covered_text_does_not_move() {
     let fp = layout::geometry_fingerprint(&pages);
     assert_eq!(fp, 0xa06e_eb27_eff7_7559, "{fp:#x}");
 }
+
+const SYMBOLS2: &[u8] = include_bytes!("../../../ts/public/fonts/NotoSansSymbols2-Regular.ttf");
+
+fn load_symbols(e: &mut Engine) {
+    ok(
+        e,
+        Command::LoadFont {
+            id: "noto-symbols2".into(),
+            bytes: SYMBOLS2.to_vec(),
+        },
+    );
+}
+
+fn reported(e: &mut Engine) -> Option<(String, String)> {
+    e.missing_glyphs_event().map(|evt| match evt {
+        Event::MissingGlyphs { text, emoji } => (text, emoji),
+        other => panic!("{other:?}"),
+    })
+}
+
+/// Issue #763 — typing a character no loaded face draws names it to the
+/// shell once, not on every keystroke after it; the face that has it draws
+/// it, and what is still missing is named again after the load.
+#[test]
+fn a_missing_character_is_reported_once_and_drawn_when_its_face_arrives() {
+    let mut e = engine_typed("ok ");
+    assert_eq!(reported(&mut e), None, "Latin text needs nothing");
+    type_text(&mut e, "\u{2714}\u{4E2D}");
+    assert_eq!(
+        reported(&mut e),
+        Some(("\u{2714}\u{4E2D}".into(), String::new()))
+    );
+    type_text(&mut e, " more \u{2714}");
+    assert_eq!(reported(&mut e), None);
+
+    load_symbols(&mut e);
+    ok(
+        &mut e,
+        Command::RequestPaint {
+            viewport: BridgeRect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            },
+            dirty: None,
+        },
+    );
+    let check = (
+        "noto-symbols2".to_string(),
+        glyph_of(&e, "noto-symbols2", '\u{2714}'),
+    );
+    assert_eq!(painted(&e).iter().filter(|g| **g == check).count(), 2);
+    assert_eq!(reported(&mut e), Some(("\u{4E2D}".into(), String::new())));
+}
+
+fn open(e: &mut Engine, bytes: Vec<u8>) {
+    ok(
+        e,
+        Command::OpenDocument {
+            bytes,
+            format: DocFormat::Docx,
+            name: None,
+            defaults: None,
+            limits: None,
+            password: None,
+        },
+    );
+}
+
+/// Issue #763 — an opened document is read whole: a symbol on a page nobody
+/// scrolled to is named right away, each time the document is opened.
+#[test]
+fn an_opened_document_names_what_its_far_pages_need() {
+    let text = format!("{}\u{265E}", "line\n".repeat(400));
+    let doc = format_docx::save_docx(&DocumentTree::from_text(&text)).expect("save");
+    let mut e = engine_with(DocumentTree::from_text(""));
+    for _ in 0..2 {
+        open(&mut e, doc.clone());
+        assert_eq!(reported(&mut e), Some(("\u{265E}".into(), String::new())));
+        assert_eq!(reported(&mut e), None);
+    }
+}
+
+/// Acceptance (#763) — Word's check-mark and arrowhead bullets are named
+/// when the document opens and paint their own glyphs once the symbols face
+/// is there.
+#[test]
+fn dingbat_bullets_paint_once_the_symbols_face_is_loaded() {
+    let mut e = engine_with(DocumentTree::from_text(""));
+    open(&mut e, format_docx::test_fixtures::symbol_bullets_docx());
+    let (text, _) = reported(&mut e).expect("a report");
+    assert!(
+        text.contains('\u{2714}') && text.contains('\u{27A2}'),
+        "{text:?}"
+    );
+    load_symbols(&mut e);
+    let drawn = painted(&e);
+    for bullet in ['\u{2714}', '\u{27A2}'] {
+        let glyph = (
+            "noto-symbols2".to_string(),
+            glyph_of(&e, "noto-symbols2", bullet),
+        );
+        assert!(drawn.contains(&glyph), "{bullet}");
+    }
+    let boxed = glyph_of(&e, "test-latin", engine::run_content::UNKNOWN_SYMBOL);
+    assert!(!drawn.contains(&("test-latin".to_string(), boxed)));
+}

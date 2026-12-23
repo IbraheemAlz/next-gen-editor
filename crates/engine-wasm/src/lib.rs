@@ -57,6 +57,7 @@ mod grapheme_slots;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
+mod missing_glyphs;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
 /// Issue #379 — the content-keyed table layout cache that survives
@@ -1473,6 +1474,12 @@ pub struct Engine {
     /// broadcast `Event::Announcement` so the TS shell's `aria-live`
     /// region narrates engine actions in order.
     pending_announcements: Vec<(AnnouncementPriority, String)>,
+    /// Issue #763 — the characters already named to the shell
+    /// (`missing_glyphs.rs`).
+    reported_missing: layout::MissingText,
+    /// Issue #763 — a document came in and its text was not read for such
+    /// characters yet.
+    document_unread: bool,
     /// Sprint 14 (#14) — track-changes RECORDING flag. When `true`,
     /// every text-mutation handler gates its work into a tracked
     /// `Revision` instead of mutating in place. Toggled via
@@ -1634,6 +1641,8 @@ fn assemble_engine(
         caret_line_hint: LineHint::default(),
         undo_carets: HashMap::new(),
         pending_announcements: Vec::new(),
+        reported_missing: layout::MissingText::default(),
+        document_unread: false,
         tracking_changes: false,
         review_author: "You".to_string(),
         review_date: String::new(),
@@ -1928,6 +1937,18 @@ impl Engine {
             .collect();
         serde_wasm_bindgen::to_value(&drained)
             .map_err(|e| JsValue::from_str(&format!("encode announcements: {e}")))
+    }
+
+    /// Issues #861 / #763 — the `Event::MissingGlyphs` broadcast: the
+    /// characters no loaded face draws that were not reported yet, or
+    /// `undefined`. The worker calls this after every command, before it
+    /// posts the reply.
+    pub fn drain_missing_glyphs(&mut self) -> Result<JsValue, JsValue> {
+        match self.missing_glyphs_event() {
+            Some(evt) => serde_wasm_bindgen::to_value(&evt)
+                .map_err(|e| JsValue::from_str(&format!("encode missing glyphs: {e}"))),
+            None => Ok(JsValue::UNDEFINED),
+        }
     }
 
     /// Phase 8b — flat snapshot of every tracked-change revision the
@@ -11117,6 +11138,9 @@ impl Engine {
         if let Some(handled) = self.protection_gate(&cmd) {
             return handled;
         }
+        if cmd.meta().new_document {
+            self.begin_document_glyphs();
+        }
         match cmd {
             Command::Ping => Event::Pong,
             /* Issue #664 — answered above, before the gates. */
@@ -11134,6 +11158,7 @@ impl Engine {
                         x_height: m.x_height,
                     };
                     self.fonts.insert(id.clone(), Arc::new(font));
+                    self.forget_reported_glyphs();
                     /* The font set feeds layout; stale boxes must not survive. */
                     self.layout_cache.get_mut().clear();
                     self.invalidate_layout_snapshot();
@@ -12260,6 +12285,7 @@ impl Engine {
         self.caret_line_hint = LineHint::default();
         self.mark_selection = None;
         self.pending_announcements.clear();
+        self.forget_reported_glyphs();
         self.tracking_changes = false;
         self.review_author = "You".to_string();
         self.review_date = String::new();
@@ -24801,6 +24827,8 @@ mod tests {
             caret_line_hint: LineHint::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
+            reported_missing: layout::MissingText::default(),
+            document_unread: false,
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -25700,6 +25728,8 @@ mod tests {
             caret_line_hint: LineHint::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
+            reported_missing: layout::MissingText::default(),
+            document_unread: false,
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -25768,6 +25798,8 @@ mod tests {
             caret_line_hint: LineHint::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
+            reported_missing: layout::MissingText::default(),
+            document_unread: false,
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -25827,6 +25859,8 @@ mod tests {
             caret_line_hint: LineHint::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
+            reported_missing: layout::MissingText::default(),
+            document_unread: false,
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -25968,6 +26002,8 @@ mod tests {
             caret_line_hint: LineHint::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
+            reported_missing: layout::MissingText::default(),
+            document_unread: false,
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -26644,6 +26680,8 @@ mod tests {
                 caret_line_hint: LineHint::default(),
                 undo_carets: HashMap::new(),
                 pending_announcements: Vec::new(),
+                reported_missing: layout::MissingText::default(),
+                document_unread: false,
                 tracking_changes: false,
                 review_author: "You".to_string(),
                 review_date: String::new(),
@@ -30416,6 +30454,8 @@ mod tests {
             caret_line_hint: LineHint::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
+            reported_missing: layout::MissingText::default(),
+            document_unread: false,
             tracking_changes: false,
             review_author: "You".to_string(),
             /* A fixed date keeps stamped revisions deterministic in
