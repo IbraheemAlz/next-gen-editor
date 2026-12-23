@@ -112,6 +112,9 @@ pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 mod minted_paragraph_tests;
 #[cfg(test)]
 mod para_border_cascade_tests;
+mod para_change;
+#[cfg(test)]
+mod para_change_tests;
 #[cfg(test)]
 mod paragraph_mark_tests;
 #[cfg(test)]
@@ -131,12 +134,16 @@ mod section_mark_tests;
 mod style_cascade_tests;
 mod text_remap;
 mod tracked;
+mod tracked_format;
+#[cfg(test)]
+mod tracked_format_tests;
 #[cfg(test)]
 mod tracked_paste_tests;
 #[cfg(test)]
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+pub use para_change::ParaPropsChange;
 pub use revisions::{MAX_REVISION_TABLE_DEPTH, for_each_paragraph_nested};
 use text_remap::join_at_seam;
 pub use text_remap::{
@@ -3917,6 +3924,16 @@ pub struct ParaProperties {
     /// [`page_decor::paragraph_suppresses_line_numbers`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppress_line_numbers: Option<bool>,
+    /// Issue #382 — the tracked change of these DIRECT properties
+    /// (`<w:pPrChange>`): what they were before a reviewer changed them
+    /// ([`ParaPropsChange`], `para_change`). Read from `.docx` on the
+    /// paragraph's direct `<w:pPr>`; the element itself still rides
+    /// [`Self::grab_bag`]. An attachment like the bag: the resolved
+    /// `props` carry the direct level's, style definitions never have
+    /// one. Layout-inert. Skipped when `None`, so an older snapshot
+    /// encodes unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<Box<ParaPropsChange>>,
 }
 
 impl ParaProperties {
@@ -4024,6 +4041,9 @@ impl ParaProperties {
             widow_control: patch.widow_control.or(self.widow_control),
             suppress_auto_hyphens: patch.suppress_auto_hyphens.or(self.suppress_auto_hyphens),
             suppress_line_numbers: patch.suppress_line_numbers.or(self.suppress_line_numbers),
+            /* Issue #382 — an attachment like the bag (only the direct
+            level has one). */
+            change: patch.change.or(self.change),
         }
     }
 
@@ -7661,69 +7681,26 @@ impl DocumentTree {
             .map_or_else(|_| self.clone(), |t| t.doc)
     }
 
-    /// Sprint 14 (#14) — track-changes-aware format-change stamp.
-    /// Records a `FormatChange` revision over the range carrying the
-    /// pre-mutation `SpanStyle` snapshot (so reject can restore it).
-    /// Caller still applies the formatting via the existing path —
-    /// this helper only adds the overlay.
-    ///
-    /// Issue #509 — one revision per paragraph the range reaches
-    /// ([`Self::range_targets`]), across cells, rows and nested tables
-    /// too (a cross-container range used to record nothing).
-    pub fn tracked_format_change(
+    /// Issue #381 — [`Self::apply_style`] with review mode on, over the
+    /// logical range `[start, end)`: the range form of
+    /// [`Self::tracked_apply_style_targets`] (each stretch of uniformly
+    /// formatted text records ITS own previous formatting — issue #667 —
+    /// and text a pending change already covers records nothing — issue
+    /// #670). The single-`prev_attrs` stamp this replaced restyled a
+    /// whole mixed range with its start's formatting on reject.
+    pub fn tracked_apply_style(
         &self,
         start: LogicalPos,
         end: LogicalPos,
-        prev_attrs: SpanStyle,
-        author: String,
-        date: String,
+        patch: SpanStyle,
+        author: &str,
+        date: &str,
     ) -> Self {
         if start == end {
             return self.clone();
         }
         let targets = self.range_targets(&start, &end);
-        self.tracked_format_change_targets(&targets, prev_attrs, author, date)
-    }
-
-    /// Issue #509 — [`Self::tracked_format_change`] over resolved
-    /// [`RangeTarget`]s (a `TABLE_CELLS` rectangle's too). Only the
-    /// covered bytes get a revision; an empty paragraph has none. A
-    /// covered paragraph MARK (issue #489) takes the formatting through
-    /// the same targets ([`Self::apply_style_targets`]) but records no
-    /// mark `<w:rPrChange>` yet (issue #372).
-    pub fn tracked_format_change_targets(
-        &self,
-        targets: &[RangeTarget],
-        prev_attrs: SpanStyle,
-        author: String,
-        date: String,
-    ) -> Self {
-        let live: Vec<&RangeTarget> = targets.iter().filter(|t| t.lo < t.hi).collect();
-        if live.is_empty() {
-            return self.clone();
-        }
-        let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
-        let mut blocks = self.blocks.clone();
-        mutate_paragraphs_in_top(&mut blocks, &paths, |k, para| {
-            /* Issue #115 — revision ranges are stored offsets the layout
-            slices by; snap them like every other stored offset. */
-            let r_start = para.snap_offset(live[k].lo);
-            let r_end = para.snap_offset(live[k].hi);
-            if r_end <= r_start {
-                return;
-            }
-            para.revisions.push(Revision {
-                start: r_start,
-                end: r_end,
-                kind: RevisionKind::FormatChange,
-                author: author.clone(),
-                date: date.clone(),
-                id: None,
-                prev_attrs: Some(prev_attrs.clone()),
-                move_name: None,
-            });
-        });
-        self.with_blocks(blocks)
+        self.tracked_apply_style_targets(&targets, patch, author, date)
     }
 
     pub fn insert_text(&self, at: LogicalPos, text: &str) -> Self {
@@ -7998,14 +7975,24 @@ impl DocumentTree {
         }
         let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
+        let cascade = self.style_cascade();
         mutate_paragraphs_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
+            /* Issues #381 / #372 — text (and a mark) formatted back to
+            what a tracked change recorded for it is no longer changed. */
+            let look = tracked_format::Look::new(
+                &cascade,
+                &self.style_run_defaults,
+                para.style_id.as_deref(),
+            );
             if target.lo < target.hi {
                 *para = para.apply_style(target.lo, target.hi, patch.clone());
+                let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
+                para.drop_restored_format_changes(lo, hi, &look);
             }
             if target.mark {
-                let mark = para.mark_style.as_deref().cloned().unwrap_or_default();
-                para.mark_style = Some(Box::new(mark.merged_with(patch.clone())));
+                para.patch_mark(&patch);
+                para.drop_restored_mark_change(&look);
             }
         });
         self.with_blocks(blocks)
@@ -14962,14 +14949,13 @@ mod tests {
     }
 
     #[test]
-    fn tracked_format_change_carries_prev_attrs() {
+    fn tracked_apply_style_carries_prev_attrs() {
         let d = tracked_doc();
-        let prev = SpanStyle {
-            bold: Some(false),
+        let bold = SpanStyle {
+            bold: Some(true),
             ..Default::default()
         };
-        let d =
-            d.tracked_format_change(pos0(0), pos0(5), prev.clone(), "Alice".into(), "t1".into());
+        let d = d.tracked_apply_style(pos0(0), pos0(5), bold, "Alice", "t1");
         let p = d.nth_paragraph(0).unwrap();
         let rev = p
             .revisions
@@ -14978,7 +14964,8 @@ mod tests {
         let rev = rev.expect("FormatChange revision present");
         assert_eq!(rev.start, 0);
         assert_eq!(rev.end, 5);
-        assert_eq!(rev.prev_attrs, Some(prev));
+        assert_eq!(rev.prev_attrs, Some(SpanStyle::default()));
+        assert_eq!(p.style_at(0).bold, Some(true));
     }
 
     #[test]
@@ -18552,13 +18539,7 @@ mod wire_validation_tests {
                         doc.apply_style(pos(0, a), pos(0, b), bold()),
                         doc.tracked_delete_range(pos(0, a), pos(0, b), "a".into(), "d".into()),
                         doc.tracked_insert_text(pos(0, a), "yz", "a".into(), "d".into()),
-                        doc.tracked_format_change(
-                            pos(0, a),
-                            pos(0, b),
-                            SpanStyle::default(),
-                            "a".into(),
-                            "d".into(),
-                        ),
+                        doc.tracked_apply_style(pos(0, a), pos(0, b), bold(), "a", "d"),
                         doc.insert_field_at(pos(0, a), "PAGE", "1"),
                         doc.insert_comment(
                             pos(0, a),
