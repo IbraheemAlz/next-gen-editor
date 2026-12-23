@@ -68,6 +68,9 @@ pub use emu_bounds::{
 };
 /// Issue #503 - Word's bounds for the page / paragraph point fields
 /// (margins, indents, gutters, tab stops, line-spacing multiples).
+/// Issue #460 — section text columns and THE column-geometry resolution.
+mod columns;
+pub use columns::{ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, MAX_COLUMNS};
 mod point_bounds;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,
@@ -767,50 +770,6 @@ pub fn resolve_hf_inheritance(sections: &[Section]) -> Vec<(HeaderFooterRefs, He
     out
 }
 
-/// Audit gap A.H2 — `<w:sectPr><w:cols/>` descriptor. Holds the column
-/// count and inter-column gutter for a section; equal-width snake flow
-/// is the only supported layout this sprint (uneven `<w:col>` child
-/// widths fall back to equal partitioning). Gutter is layout pixels
-/// converted from twips at parse time.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
-#[serde(default)]
-pub struct ColumnSpec {
-    pub count: u8,
-    pub gutter_pt: f32,
-}
-
-impl ColumnSpec {
-    /// Word's stock single-column body — `<w:cols>` absent or
-    /// `w:num="1"`; gutter is irrelevant when `count == 1`.
-    pub const fn single() -> Self {
-        Self {
-            count: 1,
-            gutter_pt: 0.0,
-        }
-    }
-
-    /// Build from raw twips. `<w:cols w:space>` defaults to 720 twips
-    /// (½ inch / 36 pt) per OOXML when absent; callers pass the parsed
-    /// value through unchanged. `num == 0` collapses to single column
-    /// — defensive against malformed files.
-    pub fn from_twips(num: u8, space_twips: i32) -> Self {
-        Self {
-            count: num.max(1),
-            gutter_pt: (space_twips as f32) / 20.0,
-        }
-    }
-
-    pub fn is_multi(self) -> bool {
-        self.count > 1
-    }
-}
-
-impl Default for ColumnSpec {
-    fn default() -> Self {
-        Self::single()
-    }
-}
-
 /// One OOXML `<w:sectPr>` worth of state. A section spans a contiguous
 /// half-open block range `[start, end)`; the page geometry is applied to
 /// every page the paginator emits while flowing those blocks. The
@@ -836,6 +795,10 @@ pub struct Section {
     /// single-column body; multi-column sections snake-flow inside the
     /// section's page geometry.
     pub columns: ColumnSpec,
+    /// Issue #460 — `<w:sectPr><w:bidi/>`: a right-to-left section (its
+    /// columns run right to left, §17.6.1).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bidi: bool,
     /// Audit gap A.M11 — `<w:pgNumType>` descriptor. Controls section-
     /// relative `PAGE` field rendering (start value + number format).
     /// `Default` keeps the doc-wide absolute page count.
@@ -967,23 +930,22 @@ pub enum SectionType {
 }
 
 impl Section {
-    /// Width of one column in this section's page geometry, in layout
-    /// pixels. For a single-column section that's just `content_width`.
-    pub fn column_width_pt(&self) -> f32 {
-        let cw = self.geometry.content_width();
-        let n = self.columns.count.max(1) as f32;
-        if n <= 1.0 {
-            return cw;
-        }
-        let gutters = (n - 1.0) * self.columns.gutter_pt;
-        ((cw - gutters) / n).max(0.0)
+    /// Issue #460 — this section's columns resolved against its own text
+    /// area, in points (THE resolution, [`ColumnLayout::resolve`]).
+    pub fn column_layout_pt(&self) -> ColumnLayout {
+        ColumnLayout::resolve(&self.columns, self.geometry.content_width(), 1.0, self.bidi)
     }
 
-    /// Distance (in layout pixels) from the section's content-area
-    /// leading edge to the leading edge of column `idx`.
+    /// Width of the FIRST column (the one text flows into first), in
+    /// points. For a single-column section that's just `content_width`.
+    pub fn column_width_pt(&self) -> f32 {
+        self.column_layout_pt().column(0).width
+    }
+
+    /// Distance (in points) from the text area's left edge to the left
+    /// edge of logical column `idx`.
     pub fn column_x_offset_pt(&self, idx: u8) -> f32 {
-        let cw = self.column_width_pt();
-        (idx.min(self.columns.count.saturating_sub(1)) as f32) * (cw + self.columns.gutter_pt)
+        self.column_layout_pt().column(usize::from(idx)).x
     }
 }
 
@@ -1016,6 +978,9 @@ pub struct SectionProps {
     pub title_pg: bool,
     /// `<w:cols>` descriptor.
     pub columns: ColumnSpec,
+    /// Issue #460 — `<w:bidi/>`: a right-to-left section.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bidi: bool,
     /// `<w:pgNumType>` descriptor.
     pub page_num: PageNumType,
     /// `<w:type w:val>` — how this section BEGINS relative to the
@@ -1056,6 +1021,7 @@ impl SectionProps {
             footer_refs: self.footer_refs,
             title_pg: self.title_pg,
             columns: self.columns,
+            bidi: self.bidi,
             page_num: self.page_num,
             section_type: self.section_type,
             footnote_props: self.footnote_props,
@@ -1083,7 +1049,8 @@ impl From<&Section> for SectionProps {
             header_refs: s.header_refs.clone(),
             footer_refs: s.footer_refs.clone(),
             title_pg: s.title_pg,
-            columns: s.columns,
+            columns: s.columns.clone(),
+            bidi: s.bidi,
             page_num: s.page_num,
             section_type: s.section_type,
             footnote_props: s.footnote_props,
@@ -8328,9 +8295,12 @@ impl DocumentTree {
     /// the new geometry up on the next reflow.
     pub fn set_section_columns_at(&self, pos: LogicalPos, count: u8, gutter_pt: f32) -> Self {
         self.update_section_props_at(&pos, |props| {
+            /* Issue #460 — the command sets EQUAL columns: explicit
+            `<w:col>` widths go (Word drops them the same way when "Equal
+            column width" is ticked); the separator line stays. */
             props.columns = ColumnSpec {
-                count: count.max(1),
-                gutter_pt,
+                separator: props.columns.separator,
+                ..ColumnSpec::equal(count, gutter_pt)
             };
         })
     }

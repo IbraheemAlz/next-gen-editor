@@ -5406,6 +5406,16 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issue #460 — uneven `<w:cols w:equalWidth="0">` (three LTR
+        columns with `w:sep`, then a right-to-left section of Word's
+        "Right" preset; the e2e `uneven-columns.spec.ts` opens it).
+        Zero-edit drift 0: both `<w:sectPr>`s re-parse to the same typed
+        columns, so their bytes replay verbatim. */
+        PrebuiltFixture {
+            name: "uneven_columns.docx",
+            bytes: format_docx::test_fixtures::uneven_columns_docx(),
+            entry: page_decor_fixture_entry(format_docx::test_fixtures::uneven_columns_texts()),
+        },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */
         PrebuiltFixture {
