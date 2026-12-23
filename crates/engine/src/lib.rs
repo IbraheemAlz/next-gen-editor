@@ -115,6 +115,10 @@ pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+/// Issue #697 — the field audit notes (restamp depth, overlapping
+/// results, field-code kinds, the instruction tokenizer, `_Toc` names).
+#[cfg(test)]
+mod field_audit_tests;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
@@ -219,8 +223,8 @@ pub mod toc;
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
 pub use fields::{
-    FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext, TocSwitches,
-    TypedField, render_date_time_picture,
+    FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
+    TocSwitches, TypedField, render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use protection::{DocumentProtection, FormEdit, FormRegion, ProtectionEdit};
@@ -3612,13 +3616,12 @@ impl Field {
 }
 
 /// Issue #43 — render `(year, month, day)` through Word's date-picture
-/// language: `yyyy`, `yy`, `MM`, `M`, `dd`, `d` (longest-match,
-/// case-sensitive per Word: `M` = month, `d` = day). Unrecognized
-/// characters (and time tokens — no clock here) pass through verbatim.
+/// language (`fields::render_date_time_picture`, issue #695: month /
+/// weekday names, quoted literals). A picture that also needs the clock
+/// (no clock here) comes back verbatim.
 pub fn render_date_picture(picture: &str, year: i32, month: u32, day: u32) -> String {
-    /* Issue #77 — date-only shim over the shared date/time renderer
-    (`fields::render_date_time_picture`); time tokens pass through. */
-    render_date_time_picture(picture, Some((year, month, day)), None)
+    render_date_time_picture(picture, Some((year, month, day)), None, None)
+        .unwrap_or_else(|| picture.to_string())
 }
 
 /// Phase 8b — kind of tracked-change revision.
@@ -6153,6 +6156,10 @@ pub enum DateError {
     MinuteOutOfRange {
         minute: u32,
     },
+    /// Issue #695 — the clock's seconds.
+    SecondOutOfRange {
+        second: u32,
+    },
 }
 
 impl std::fmt::Display for DateError {
@@ -6175,6 +6182,9 @@ impl std::fmt::Display for DateError {
             }
             DateError::MinuteOutOfRange { minute } => {
                 write!(f, "minute {minute} is out of range (must be 0..=59)")
+            }
+            DateError::SecondOutOfRange { second } => {
+                write!(f, "second {second} is out of range (must be 0..=59)")
             }
         }
     }
@@ -6207,9 +6217,9 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 }
 
 /// Validate a `Command::SetRenderDate` payload — issue #187. `hour` /
-/// `minute` are the optional TIME half (`SetRenderDate`'s "both or
-/// neither" contract is enforced by the caller, not here); when
-/// present each is range-checked independently. Order matches the
+/// `minute` (and, issue #695, `second`) are the optional TIME half
+/// (`SetRenderDate`'s "both or neither" contract is enforced by the
+/// caller, not here); when present each is range-checked independently. Order matches the
 /// field order a fuzzer / UI is most likely to get wrong first (year,
 /// then month, since `day` validity depends on both).
 pub fn validate_render_date(
@@ -6218,6 +6228,7 @@ pub fn validate_render_date(
     day: u32,
     hour: Option<u32>,
     minute: Option<u32>,
+    second: Option<u32>,
 ) -> Result<(), DateError> {
     if !(1..=9999).contains(&year) {
         return Err(DateError::YearOutOfRange { year });
@@ -6237,6 +6248,11 @@ pub fn validate_render_date(
         && m > 59
     {
         return Err(DateError::MinuteOutOfRange { minute: m });
+    }
+    if let Some(sec) = second
+        && sec > 59
+    {
+        return Err(DateError::SecondOutOfRange { second: sec });
     }
     Ok(())
 }
@@ -20282,52 +20298,60 @@ mod wire_validation_tests {
     fn validate_render_date_enforces_calendar_bounds() {
         // The #187 repro: a fuzzer-sent `month: 960_639_140`.
         assert!(matches!(
-            validate_render_date(2026, 960_639_140, 5, None, None),
+            validate_render_date(2026, 960_639_140, 5, None, None, None),
             Err(DateError::MonthOutOfRange { .. })
         ));
         assert!(matches!(
-            validate_render_date(0, 1, 1, None, None),
+            validate_render_date(0, 1, 1, None, None, None),
             Err(DateError::YearOutOfRange { year: 0 })
         ));
         assert!(matches!(
-            validate_render_date(10_000, 1, 1, None, None),
+            validate_render_date(10_000, 1, 1, None, None, None),
             Err(DateError::YearOutOfRange { year: 10_000 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 0, 1, None, None),
+            validate_render_date(2026, 0, 1, None, None, None),
             Err(DateError::MonthOutOfRange { month: 0 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 13, 1, None, None),
+            validate_render_date(2026, 13, 1, None, None, None),
             Err(DateError::MonthOutOfRange { month: 13 })
         ));
         // April has 30 days.
         assert!(matches!(
-            validate_render_date(2026, 4, 31, None, None),
+            validate_render_date(2026, 4, 31, None, None, None),
             Err(DateError::DayOutOfRange { .. })
         ));
         // 2026 is not a leap year; 2024 is.
         assert!(matches!(
-            validate_render_date(2026, 2, 29, None, None),
+            validate_render_date(2026, 2, 29, None, None, None),
             Err(DateError::DayOutOfRange { .. })
         ));
-        assert_eq!(validate_render_date(2024, 2, 29, None, None), Ok(()));
+        assert_eq!(validate_render_date(2024, 2, 29, None, None, None), Ok(()));
         assert!(matches!(
-            validate_render_date(2026, 1, 0, None, None),
+            validate_render_date(2026, 1, 0, None, None, None),
             Err(DateError::DayOutOfRange { day: 0, .. })
         ));
         assert!(matches!(
-            validate_render_date(2026, 7, 5, Some(24), Some(0)),
+            validate_render_date(2026, 7, 5, Some(24), Some(0), None),
             Err(DateError::HourOutOfRange { hour: 24 })
         ));
         assert!(matches!(
-            validate_render_date(2026, 7, 5, Some(0), Some(60)),
+            validate_render_date(2026, 7, 5, Some(0), Some(60), None),
             Err(DateError::MinuteOutOfRange { minute: 60 })
         ));
-        assert_eq!(validate_render_date(2026, 7, 5, Some(23), Some(59)), Ok(()));
-        assert_eq!(validate_render_date(2026, 7, 5, None, None), Ok(()));
-        assert_eq!(validate_render_date(1, 1, 1, None, None), Ok(()));
-        assert_eq!(validate_render_date(9999, 12, 31, None, None), Ok(()));
+        assert_eq!(
+            validate_render_date(2026, 7, 5, Some(23), Some(59), Some(59)),
+            Ok(())
+        );
+        /* Issue #695 — the seconds. */
+        assert!(matches!(
+            validate_render_date(2026, 7, 5, Some(0), Some(0), Some(60)),
+            Err(DateError::SecondOutOfRange { second: 60 })
+        ));
+        assert_eq!(validate_render_date(2026, 7, 5, None, None, None), Ok(()));
+        assert_eq!(validate_render_date(1, 1, 1, None, None, None), Ok(()));
+        assert_eq!(validate_render_date(9999, 12, 31, None, None, None), Ok(()));
     }
 
     #[test]
