@@ -1,6 +1,6 @@
 .nge-hud {
     position: fixed;
-    right: var(--nge-space-3);
+    inset-inline-end: var(--nge-space-3);
     bottom: var(--nge-space-3);
     z-index: var(--nge-z-hud);
     min-width: var(--nge-hud-min-width);
@@ -55,13 +55,13 @@
 
 .nge-hud__grid dd {
     margin: 0;
-    text-align: right;
+    text-align: end;
     font-variant-numeric: tabular-nums;
 }
 
 /* Issue #99 — crash-loop renderer fallback row. */
 .nge-hud__warn {
-    color: var(--nge-color-warning);
+    color: var(--nge-color-warning-text);
 }
 
 /* Issue #240 — "retry the GPU renderer" action under the fallback row. */
@@ -83,7 +83,7 @@
    lost (a separate modifier so `.nge-hud__warn` keeps naming the
    renderer-fallback row alone). */
 .nge-hud__recovery-losses--warn {
-    color: var(--nge-color-warning);
+    color: var(--nge-color-warning-text);
 }
 
 /* Issue #329 — font substitutions, one per line; closest-style (not
