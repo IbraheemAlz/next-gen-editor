@@ -1266,14 +1266,15 @@ fn finish_paragraph(
         .iter()
         .rev()
         .find(|f| f.tag == "li" || f.list.is_some());
+    let mut list = None;
     if item_or_list.is_some_and(|f| f.tag == "li")
         && let Some((ordered, source)) = frames.iter().rev().find_map(|f| f.list)
     {
         let depth = frames.iter().filter(|f| f.list.is_some()).count();
         let level = depth.saturating_sub(1).min(8) as u8;
-        p.list_item = target.list_item(ordered, level, source);
+        list = target.list_item(ordered, level, source);
     }
-    target.cascade(&mut p);
+    target.cascade(&mut p, list);
     Some(p)
 }
 
@@ -1526,10 +1527,20 @@ impl<'a> HtmlTarget<'a> {
     }
 
     /// Re-derive `p`'s resolved paragraph properties through the target's
-    /// style cascade (#560): its style, then what the markup set directly.
-    fn cascade(&self, p: &mut Paragraph) {
-        if let Some(doc) = self.doc {
-            doc.style_cascade().recompute(p, &doc.style_defaults);
+    /// style cascade (#560): its style, then what the markup set directly;
+    /// and put it in `list` — or, `None`, in no list — the way the list
+    /// commands do (issue #630, [`crate::StyleCascade::bind_list`]): the
+    /// markup says whether the paragraph is a list item, so a style that
+    /// binds a list does not make a pasted non-item one (its explicit
+    /// removal is recorded), and an item keeps its list whatever its style.
+    fn cascade(&self, p: &mut Paragraph, list: Option<ListItem>) {
+        match self.doc {
+            Some(doc) => {
+                let cascade = doc.style_cascade();
+                cascade.recompute(p, &doc.style_defaults);
+                cascade.bind_list(p, &doc.style_defaults, list);
+            }
+            None => p.list_item = list,
         }
     }
 }
@@ -3727,6 +3738,55 @@ mod tests {
                 .iter()
                 .all(|b| para_of(b).list_item.is_none())
         );
+    }
+
+    /// Issues #714 x #630 — the markup decides list membership: a pasted
+    /// paragraph whose style binds a list is NOT made a list item when the
+    /// markup does not say so (its explicit removal is recorded, as the
+    /// list commands record it), and an `<li>` keeps the list the fragment
+    /// names whatever its style.
+    #[test]
+    fn a_pasted_paragraph_is_a_list_item_only_when_the_markup_says_so() {
+        let mut target = crate::DocumentTree::from_blocks(Vec::new());
+        let numbered = target
+            .numbering
+            .synth_list_definition(crate::numbering::ListSynthesisKind::Number);
+        target.styles.insert(
+            "ListNumber".into(),
+            crate::ParagraphStyle {
+                id: "ListNumber".into(),
+                name: "List Number".into(),
+                para: ParaProperties {
+                    list_item: Some(ListItem {
+                        num_id: numbered,
+                        ilvl: 0,
+                    }),
+                    ..ParaProperties::default()
+                },
+                ..crate::ParagraphStyle::default()
+            },
+        );
+        let mut adopt = HtmlTarget::new(&target);
+        let parsed = from_html_blocks_into(
+            "<p data-nge-style=\"ListNumber\">plain</p>\
+             <ul><li data-nge-style=\"ListNumber\">bullet</li></ul>",
+            &mut adopt,
+        );
+        let numbering = adopt.finish().numbering.expect("a bullet list was added");
+        let plain = para_of(&parsed[0]);
+        assert_eq!(plain.style_id.as_deref(), Some("ListNumber"));
+        assert_eq!(plain.list_item, None, "not an item: the markup said so");
+        assert_eq!(
+            plain.direct_overrides.list_item,
+            Some(ListItem { num_id: 0, ilvl: 0 }),
+            "the style's list explicitly removed"
+        );
+        let bullet = para_of(&parsed[1]).list_item.expect("an item");
+        assert_ne!(bullet.num_id, numbered);
+        assert!(matches!(
+            numbering.level_for(bullet.num_id, 0).map(|l| &l.num_fmt),
+            Some(crate::numbering::NumFmt::Bullet)
+        ));
     }
 
     /// Issue #714 — another application's markup: `<h1>`, nested
