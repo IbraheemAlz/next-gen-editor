@@ -6,7 +6,9 @@
 //! source of truth) decides, before dispatch:
 //!
 //! - `Exempt` — queries, view / selection moves, document replacements
-//!   (load / close / recovery), undo / redo: handled normally.
+//!   (load / close / recovery), undo / redo: handled normally. One
+//!   selection move can be an edit: Tab in a table's last cell appends a
+//!   row, and then meets `InsertRow`'s class (issue #745).
 //! - a class the mode does not admit ([`bridge::ProtectionClass::
 //!   admitted_by`]) — refused with `Event::Error { kind: Protected }`
 //!   (plus an assertive `aria-live` announcement); nothing changes.
@@ -23,9 +25,12 @@
 //!     the generic path would type outside the caret-atomic field), and
 //!     so is a replacement that starts on a run-level control's opener
 //!     (inserted before the old text is removed, so it stays inside).
-//!   - while a header / footer / note / text-box story is active every
-//!     non-exempt command is refused (story content is never form
-//!     content, and story edits are not recorded as revisions).
+//!   - while a header / footer / note / text-box story is active, a class
+//!     passes only by [`bridge::ProtectionClass::admitted_in_story_by`]:
+//!     `trackedChanges` admits text edits and run formatting (recorded there
+//!     too, issue #368), every other mode refuses every non-exempt command
+//!     (story content is never form content, and comments live in the
+//!     body).
 //!
 //! The gate is the engine-side truth; the shell badges the mode
 //! (`SelectionChanged.protection`) and toasts the refusal.
@@ -90,15 +95,38 @@ impl Engine {
         }
     }
 
+    /// What `cmd` needs the protection to allow: its class in
+    /// `bridge::meta`, except for the one selection move that may be an
+    /// edit. Issue #745 — `MoveCaret { NextCell }` (what Tab becomes in a
+    /// cell) appends a row when it leaves a table's last cell, and is then
+    /// held to `InsertRow`'s class; every other cell step stays exempt.
+    fn protection_class(&self, cmd: &Command) -> ProtectionClass {
+        let appends_row = matches!(
+            cmd,
+            Command::MoveCaret {
+                direction: MoveDirection::NextCell,
+                ..
+            }
+        ) && self.selection.as_ref().is_some_and(|sel| {
+            let step = self.with_selection_doc(|d| cell_tab_step(d, &sel.anchor, &sel.caret, true));
+            matches!(step, CellTabStep::AppendRowAndMoveTo { .. })
+        });
+        if appends_row {
+            bridge::CommandKind::InsertRow.meta().protection
+        } else {
+            cmd.meta().protection
+        }
+    }
+
     /// The firewall (see the module docs). `Some(event)` = handled here
     /// (refused, or a form-field edit performed); `None` = dispatch
     /// normally.
     pub(crate) fn protection_gate(&mut self, cmd: &Command) -> Option<Event> {
-        let class = cmd.meta().protection;
+        let mode = bridge_protection_mode(self.protection_mode()?);
+        let class = self.protection_class(cmd);
         if class == ProtectionClass::Exempt {
             return None;
         }
-        let mode = bridge_protection_mode(self.protection_mode()?);
         if !class.admitted_by(mode) {
             let why = match mode {
                 ProtectionMode::ReadOnly => "it can be read but not edited.",
@@ -110,11 +138,11 @@ impl Engine {
             };
             return Some(self.protection_refusal(mode, cmd, why));
         }
-        if self.story_active() {
+        if self.story_active() && !class.admitted_in_story_by(mode) {
             return Some(self.protection_refusal(
                 mode,
                 cmd,
-                "headers, footers, notes and text boxes cannot be edited.",
+                "this is not available inside headers, footers, notes and text boxes.",
             ));
         }
         match (mode, class) {

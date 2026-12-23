@@ -219,7 +219,7 @@ fn adjacency_runs_in_numbering_order_through_tables() {
 /// undo step) — the toggle never fights `StyleCascade::recompute`.
 #[test]
 fn a_toggle_next_to_a_style_bound_list_continues_it() {
-    use crate::{ListItem, ParaProperties, ParagraphStyle};
+    use crate::{NumPr, ParaProperties, ParagraphStyle};
     let mut d = doc(&["one", "two"]);
     let num = d.numbering.start_new_list(ListSynthesisKind::Number);
     d.styles.insert(
@@ -238,9 +238,9 @@ fn a_toggle_next_to_a_style_bound_list_continues_it() {
             name: "ListNumber".into(),
             based_on: Some("Normal".into()),
             para: ParaProperties {
-                list_item: Some(ListItem {
-                    num_id: num,
-                    ilvl: 0,
+                list_item: Some(NumPr {
+                    num_id: Some(num),
+                    ilvl: None,
                 }),
                 ..Default::default()
             },
@@ -265,9 +265,9 @@ fn a_toggle_next_to_a_style_bound_list_continues_it() {
     let two = d.blocks[1].as_paragraph().expect("two");
     assert_eq!(
         two.direct_overrides.list_item,
-        Some(ListItem {
-            num_id: num,
-            ilvl: 0
+        Some(NumPr {
+            num_id: Some(num),
+            ilvl: Some(0)
         })
     );
     /* A restyle keeps the toggled binding. */

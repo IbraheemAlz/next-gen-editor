@@ -29,6 +29,19 @@
  * to its `TEXT_BOX` region's DOM id (`textBoxDomId`), the same way a note
  * reference links to its note region.
  *
+ * Issue #758: list items are real (nested) lists — `<ul role="list">` of
+ * `<li role="listitem" aria-level>`; the item holds its marker as text
+ * (`.a11y-marker`, "1. "), then the paragraph's own `<p dir>`, then the
+ * regions anchored in it, then its nested list. The engine sends a FLAT
+ * list of nodes; `lists.ts` works out who nests in whom and `arrange` moves
+ * only the elements that are not already in place, so a keystroke in an
+ * item replaces that item's `<p>` and an Enter inserts one `<li>`.
+ *
+ * Issue #628: a heading is a `<p role="heading" aria-level>`. A NUMBERED
+ * heading is a heading, not a list item (a list of one item before every
+ * chapter is noise): its number opens the heading's own text, so the
+ * screen reader's list of headings reads "1.2 Scope".
+ *
  * Phase 5 PR 3b: nodes are now `A11yNode` (`Paragraph | Table`), not flat
  * paragraphs. Tables render as `<table role="table">` with `<tr role="row">`
  * and `<td role="gridcell" aria-rowspan aria-colspan>`. Continue-rows of a
@@ -38,7 +51,8 @@
  * The reconciler owns `root`'s children outright — Solid renders `root` as a
  * bare `ref` host and never touches what is inside it. Patches are positional:
  * the engine's prefix/suffix diff emits Updates first, then either Inserts
- * (ascending index) or Removes, so applying them in array order is correct. */
+ * (ascending index) or Removes, then the Relabels (a list marker's text alone,
+ * by final index), so applying them in array order is correct. */
 import type {
     A11yCell,
     A11yNode,
@@ -48,6 +62,8 @@ import type {
     A11yPatch,
     A11yRun,
 } from '../engine/types';
+
+import { planLists, type NodeShape } from './lists';
 
 /** Inline CSS for a run, so a screen reader can announce its formatting. */
 function runStyle(r: A11yRun): string {
@@ -122,7 +138,30 @@ function buildRun(run: A11yRun): HTMLElement {
     return el;
 }
 
+/** Issue #758 — a list marker as the text a screen reader speaks before the
+ *  item ("1. "). */
+function buildMarker(marker: string): HTMLElement {
+    const el = document.createElement('span');
+    el.className = 'a11y-marker';
+    setMarker(el, marker);
+    return el;
+}
+
+function setMarker(el: HTMLElement, marker: string): void {
+    const text = `${marker} `;
+    if (el.textContent !== text) el.textContent = text;
+}
+
+/** Whether the paragraph shows anything a heading could be named by. */
+function hasContent(p: A11yParagraph): boolean {
+    return p.list !== undefined || p.runs.some((r) => r.object !== undefined || r.text.trim() !== '');
+}
+
 /** Build the `<p>` element for one accessibility paragraph.
+ *
+ *  Issue #628 — a heading is `role="heading"` with its `aria-level` (an
+ *  empty one is left a paragraph: "heading level 1, blank" helps nobody),
+ *  and issue #758 — a numbered heading starts with its number.
  *
  *  Issue #195 — `dir` is the paragraph's OWN resolved base direction
  *  (explicit bidi → its style cascade → the layout base — never its text,
@@ -134,6 +173,13 @@ function buildRun(run: A11yRun): HTMLElement {
 function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
     const el = document.createElement('p');
     el.dir = p.resolved_direction === 'Rtl' ? 'rtl' : 'ltr';
+    if (p.heading !== undefined) {
+        if (hasContent(p)) {
+            el.setAttribute('role', 'heading');
+            el.setAttribute('aria-level', String(p.heading));
+        }
+        if (p.list) el.appendChild(buildMarker(p.list.marker));
+    }
     /* Issue #357 — `<w:bdo>` / `<w:dir>` wrappers reach the mirror as the
        UAX #9 controls the engine encodes them with: each opens a
        `<bdo dir>` (override) / `<span dir>` (embedding) that the following
@@ -191,7 +237,7 @@ function buildCell(cell: A11yCell): HTMLTableCellElement {
     if (cell.col_span > 1) td.setAttribute('aria-colspan', String(cell.col_span));
     td.dataset.row = String(cell.row);
     td.dataset.col = String(cell.col);
-    for (const child of cell.nodes) td.appendChild(buildNode(child));
+    fill(td, cell.nodes);
     return td;
 }
 
@@ -222,7 +268,7 @@ function buildStory(node: Extract<A11yNode, { kind: 'STORY' }>): HTMLElement {
         node.header ? 'Page header' : 'Page footer',
     );
     el.dataset.rid = node.rid;
-    for (const child of node.nodes) el.appendChild(buildNode(child));
+    fill(el, node.nodes);
     return el;
 }
 
@@ -239,7 +285,7 @@ function buildTextBox(node: Extract<A11yNode, { kind: 'TEXT_BOX' }>): HTMLElemen
     if (node.description !== undefined) el.setAttribute('aria-description', node.description);
     el.id = textBoxDomId(node.id);
     el.dataset.storyId = node.id;
-    for (const child of node.nodes) el.appendChild(buildNode(child));
+    fill(el, node.nodes);
     return el;
 }
 
@@ -255,7 +301,7 @@ function buildNote(node: Extract<A11yNode, { kind: 'NOTE' }>): HTMLElement {
     el.setAttribute('aria-label', noteLabel(node.note_kind, node.marker));
     el.dataset.storyId = node.id;
     el.dataset.noteKind = endnote ? 'endnote' : 'footnote';
-    for (const child of node.nodes) el.appendChild(buildNode(child));
+    fill(el, node.nodes);
     return el;
 }
 
@@ -268,10 +314,142 @@ function buildNode(node: A11yNode): HTMLElement {
     return buildParagraph(node);
 }
 
-/** Stamp `data-pid` (the logical node index) for the DevTools inspector. */
-function stampPid(node: HTMLElement, index: number): HTMLElement {
-    node.dataset.pid = String(index);
-    return node;
+/** One node of a node list, as elements. */
+interface Slot {
+    /** The node's outermost element: the `<li>` of a list item, else what
+     *  `buildNode` made. */
+    el: HTMLElement;
+    shape: NodeShape;
+    /** Issue #758 — the list marker's element (a list item, a numbered
+     *  heading). */
+    marker: HTMLElement | null;
+    /** The paragraph inside a list item's `<li>`; `null` for the rest. */
+    para: HTMLElement | null;
+}
+
+/** Issue #758 — what `node` is to the list structure around it. */
+function shapeOf(node: A11yNode): NodeShape {
+    if (node.kind === 'TEXT_BOX') return { kind: 'region' };
+    if (node.kind === 'NOTE') return { kind: node.note_kind === 'Endnote' ? 'other' : 'region' };
+    if (node.kind !== 'PARAGRAPH' || !node.list) return { kind: 'other' };
+    const list = { numId: node.list.num_id, level: node.list.level, marker: node.list.marker };
+    return { kind: node.heading === undefined ? 'item' : 'other', list };
+}
+
+function sameShape(a: NodeShape, b: NodeShape): boolean {
+    const [x, y] = [a.kind === 'region' ? undefined : a.list, b.kind === 'region' ? undefined : b.list];
+    return (
+        a.kind === b.kind &&
+        x?.numId === y?.numId &&
+        x?.level === y?.level &&
+        x?.marker === y?.marker
+    );
+}
+
+function setAttr(el: HTMLElement, name: string, value: string | null): void {
+    if (value === null) el.removeAttribute(name);
+    else if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+
+/** Build the elements of one node. With `reuse` (the list item the node
+ *  replaces) the `<li>` stays and only its content changes, so a screen
+ *  reader's position in the list survives the edit. */
+function buildSlot(node: A11yNode, reuse?: Slot): Slot {
+    const shape = shapeOf(node);
+    const built = buildNode(node);
+    if (shape.kind !== 'item') {
+        const numbered = shape.kind === 'other' && shape.list !== undefined;
+        const marker = numbered ? built.querySelector<HTMLElement>(':scope > .a11y-marker') : null;
+        return { el: built, shape, marker, para: null };
+    }
+    const { list } = shape;
+    let el: HTMLElement;
+    let marker: HTMLElement;
+    if (reuse?.para && reuse.marker) {
+        ({ el, marker } = reuse);
+        setMarker(marker, list.marker);
+        reuse.para.replaceWith(built);
+    } else {
+        el = document.createElement('li');
+        el.setAttribute('role', 'listitem');
+        marker = buildMarker(list.marker);
+        el.append(marker, built);
+    }
+    setAttr(el, 'dir', built.dir);
+    setAttr(el, 'aria-level', String(list.level));
+    return { el, shape, marker, para: built };
+}
+
+/** Put every slot where the document order and the list structure want it,
+ *  moving only what is not there already. `lists` holds the `<ul>`s this
+ *  function owns under `container`; `endnotes` is the list the endnotes
+ *  are filed in (issue #203), which only the top level has. */
+function arrange(
+    container: HTMLElement,
+    slots: readonly Slot[],
+    lists: Set<HTMLElement>,
+    endnotes?: () => HTMLElement,
+): void {
+    const plan = planLists(slots.map((s) => s.shape));
+    const listEls: HTMLElement[] = [];
+    const kept = new Set<HTMLElement>();
+    /* The last element put into each parent: the next one goes after it. */
+    const tail = new Map<HTMLElement, Element>();
+    const put = (parent: HTMLElement, el: HTMLElement): void => {
+        const last = tail.get(parent);
+        const at = last ? last.nextSibling : parent.firstChild;
+        if (at !== el) parent.insertBefore(el, at);
+        tail.set(parent, el);
+    };
+    const itemEl = (i: number): HTMLElement => slots[i]?.el ?? container;
+    slots.forEach((slot, i) => {
+        const place = plan.places[i];
+        const { el, para } = slot;
+        if (!place) return;
+        if (place.list < 0) {
+            const parent = place.host >= 0 ? itemEl(place.host) : container;
+            put(endnotes && isEndnote(el) ? endnotes() : parent, el);
+            return;
+        }
+        let list = listEls[place.list];
+        if (!list) {
+            /* The list the item is in already, unless an earlier one of
+               this pass took it (a list cut in two). */
+            const current = el.parentElement;
+            list = current && lists.has(current) && !kept.has(current) ? current : newList(lists);
+            listEls[place.list] = list;
+            kept.add(list);
+            const host = plan.lists[place.list]?.host ?? -1;
+            put(host >= 0 ? itemEl(host) : container, list);
+        }
+        put(list, el);
+        /* What goes into an item goes behind its own paragraph. */
+        if (para) tail.set(el, para);
+        setAttr(el, 'aria-posinset', place.size ? String(place.pos) : null);
+        setAttr(el, 'aria-setsize', place.size ? String(place.size) : null);
+    });
+    for (const list of lists) {
+        if (kept.has(list)) continue;
+        list.remove();
+        lists.delete(list);
+    }
+}
+
+function newList(lists: Set<HTMLElement>): HTMLElement {
+    const el = document.createElement('ul');
+    /* Explicit: Safari drops a list's role when it shows no markers. */
+    el.setAttribute('role', 'list');
+    lists.add(el);
+    return el;
+}
+
+/** The nodes of a cell, story, text box or note. */
+function fill(container: HTMLElement, nodes: readonly A11yNode[]): void {
+    arrange(
+        container,
+        nodes.map((n) => buildSlot(n)),
+        new Set(),
+    );
 }
 
 /** Issue #203 — a top-level endnote lives in the `doc-endnotes` section. */
@@ -294,10 +472,12 @@ export interface A11yReconciler {
  */
 export function createA11yReconciler(root: HTMLElement): A11yReconciler {
     let activeStory: string | null = null;
-    /* The top-level node elements in engine order — what patch indices
-       address. Every slot is a child of `root`, except endnotes, which
-       are children of the section's list. */
-    const slots: HTMLElement[] = [];
+    /* The top-level nodes in engine order — what patch indices address.
+       Their elements are children of `root`, except list items (inside
+       their lists), the regions of a list item (inside it) and endnotes
+       (inside the section's list). */
+    let slots: Slot[] = [];
+    let lists = new Set<HTMLElement>();
     let endnotes: { section: HTMLElement; list: HTMLOListElement } | null = null;
 
     const endnoteList = (): HTMLOListElement => {
@@ -313,33 +493,18 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
         return endnotes.list;
     };
 
-    const dropEmptySection = (): void => {
+    /** Place every slot and stamp `data-pid` (the logical node index, for
+     *  the DevTools inspector). */
+    const settle = (): void => {
+        arrange(root, slots, lists, endnoteList);
+        slots.forEach(({ el }, i) => {
+            const pid = String(i);
+            if (el.dataset.pid !== pid) el.dataset.pid = pid;
+        });
         if (endnotes !== null && endnotes.list.childElementCount === 0) {
             endnotes.section.remove();
             endnotes = null;
         }
-    };
-
-    /** Put `slots[i]` into its container, before the next slot that
-     *  shares that container (the section always stays last in `root`). */
-    const place = (i: number): void => {
-        const el = slots[i];
-        if (!el) return;
-        const container: HTMLElement = isEndnote(el) ? endnoteList() : root;
-        for (let j = i + 1; j < slots.length; j++) {
-            const next = slots[j];
-            if (next && next.parentElement === container) {
-                container.insertBefore(el, next);
-                return;
-            }
-        }
-        const section = endnotes?.section ?? null;
-        if (container === root && section !== null) root.insertBefore(el, section);
-        else container.appendChild(el);
-    };
-
-    const reindex = (): void => {
-        slots.forEach((el, i) => stampPid(el, i));
     };
 
     const markActive = (): void => {
@@ -359,50 +524,59 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
     };
 
     const apply = (patches: A11yPatch[]): void => {
-        let shifted = false;
+        /* Whether anything but the inside of a node changed. */
+        let moved = false;
         for (const patch of patches) {
             switch (patch.type) {
                 case 'REPLACE': {
                     root.replaceChildren();
                     endnotes = null;
-                    slots.length = 0;
-                    patch.tree.nodes.forEach((n, i) => {
-                        slots.push(stampPid(buildNode(n), i));
-                        place(i);
-                    });
+                    lists = new Set();
+                    slots = patch.tree.nodes.map((n) => buildSlot(n));
+                    moved = true;
                     break;
                 }
                 case 'UPDATE': {
                     const old = slots[patch.index];
                     if (!old) break;
-                    const el = stampPid(buildNode(patch.node), patch.index);
-                    slots[patch.index] = el;
-                    if (isEndnote(el) === isEndnote(old)) {
-                        old.replaceWith(el);
-                    } else {
-                        old.remove();
-                        place(patch.index);
-                        dropEmptySection();
+                    const slot = buildSlot(patch.node, old);
+                    slots[patch.index] = slot;
+                    if (slot.el !== old.el) {
+                        slot.el.dataset.pid = String(patch.index);
+                        old.el.replaceWith(slot.el);
+                    }
+                    /* An item turned paragraph takes its nested list with
+                       it out of the DOM; `settle` puts the items back. */
+                    if (!sameShape(slot.shape, old.shape) || isEndnote(slot.el) !== isEndnote(old.el)) {
+                        moved = true;
                     }
                     break;
                 }
                 case 'INSERT': {
-                    const index = Math.min(patch.index, slots.length);
-                    slots.splice(index, 0, stampPid(buildNode(patch.node), index));
-                    place(index);
-                    shifted = true;
+                    slots.splice(Math.min(patch.index, slots.length), 0, buildSlot(patch.node));
+                    moved = true;
                     break;
                 }
                 case 'REMOVE': {
                     const [gone] = slots.splice(patch.index, 1);
-                    gone?.remove();
-                    dropEmptySection();
-                    shifted = true;
+                    gone?.el.remove();
+                    moved = true;
+                    break;
+                }
+                /* Issue #758 — another number, the same item. */
+                case 'RELABEL': {
+                    patch.markers.forEach((marker, k) => {
+                        const slot = slots[patch.index + k];
+                        if (!slot?.marker || slot.shape.kind === 'region' || !slot.shape.list) return;
+                        setMarker(slot.marker, marker);
+                        slot.shape = { ...slot.shape, list: { ...slot.shape.list, marker } } as NodeShape;
+                    });
+                    moved = true;
                     break;
                 }
             }
         }
-        if (shifted) reindex();
+        if (moved) settle();
         if (activeStory !== null) markActive();
     };
 

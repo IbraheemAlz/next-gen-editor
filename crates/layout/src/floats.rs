@@ -187,6 +187,7 @@ pub fn story_frame_page(blocks: Vec<LayoutBlock>, size: Size, page_number: u32) 
             bottom: 0.0,
             left: 0.0,
         },
+        scale: 1.0,
         blocks,
         header: None,
         footer: None,
@@ -279,8 +280,10 @@ fn collect_paragraph_floats(
                         glyph_x: line_x + pen,
                         line_top: para_y + line.origin.y,
                         line_height: line.height,
-                        para_top: para_y,
-                        para_height: para.size.height,
+                        /* Issue #648 — the paragraph frame is its text:
+                        a border's room is outside it. */
+                        para_top: para_y + para.text_top(),
+                        para_height: para.text_height(),
                         column_x,
                         column_w,
                     };
@@ -540,6 +543,7 @@ mod tests {
                 bottom: 70.0,
                 left: 80.0,
             },
+            scale: 1.0,
             blocks,
             header: None,
             footer: None,

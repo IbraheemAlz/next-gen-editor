@@ -6,7 +6,9 @@
 //! Issue #305 — ONE implementation: accept-all / reject-all and the
 //! single-revision path ([`DocumentTree::accept_revision_at`], the
 //! `revision_refs` addressing) are both [`DocumentTree::resolve_revisions`]
-//! with a different [`RevisionPick`].
+//! with a different [`RevisionPick`]. Issue #368 — and ONE for every story:
+//! a header, a footer, a note or a text box resolves as a tree of its own
+//! ([`DocumentTree::story_tree`]) through the pass the body takes.
 //!
 //! Every text removal goes through [`remove_text`] —
 //! [`Paragraph::splice_text`] plus the one overlay-shift rule — and the
@@ -20,6 +22,7 @@ use std::collections::HashSet;
 
 use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
 use crate::revision_refs::RevisionPick;
+use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
@@ -28,23 +31,21 @@ use crate::{
 };
 
 impl DocumentTree {
-    /// `true` when any body paragraph (table cells included) carries a
+    /// `true` when any paragraph of any story (table cells included; issue
+    /// #368 — the body, headers, footers, notes, text boxes) carries a
     /// tracked change — text overlay or paragraph mark — or, issue #365,
     /// any table row (nested tables included) a tracked row insertion /
     /// deletion.
     pub fn has_revisions(&self) -> bool {
-        let mut any = false;
-        for_each_paragraph_nested(&self.blocks, &mut |_, p| {
-            any |= !p.revisions.is_empty()
-                || !p.mark_revisions.is_empty()
-                || p.props_change().is_some();
-        });
-        any || self.blocks.iter().any(block_has_row_revisions)
+        self.stories()
+            .iter()
+            .any(|(_, blocks)| blocks_have_revisions(blocks))
     }
 
     /// Issue #262 — accept (`accept == true`) or reject every tracked
-    /// change of the body (table cells included), in document order, as
-    /// ONE new tree (one undo step):
+    /// change of the document (table cells included; issue #368 — every
+    /// story), as ONE new tree (one undo step). Per story, in document
+    /// order:
     ///
     /// 1. Text revisions, per paragraph: an accepted deletion / move
     ///    source or a rejected insertion / move destination removes its
@@ -55,7 +56,10 @@ impl DocumentTree {
     ///    moved-away mark, or a rejected inserted / moved-in one, merges
     ///    the paragraph with the next one; otherwise the mark just loses
     ///    its revision. A mark in front of a table or at the end of its
-    ///    container cannot merge and only loses its revision; a mark
+    ///    container cannot merge and only loses its revision (issue #755:
+    ///    an accepted deleted mark of a paragraph left EMPTY in front of a
+    ///    table removes the paragraph, as the untracked deletion does —
+    ///    [`Self::remove_emptied_before_table`]); a mark
     ///    carrying a section break merges by Word's rule (issue #367 —
     ///    [`Self::merge_paragraph_with_next`]: the text joins the
     ///    following section). A mark carrying several changes (issue #303)
@@ -82,7 +86,41 @@ impl DocumentTree {
     /// pending and travels with its text like every other overlay
     /// ([`remove_text`]); a resolved move drops only its own range
     /// markers.
+    ///
+    /// Issue #368 — story by story, a text box before the paragraph it is
+    /// anchored in (whose own text revisions may move or remove the
+    /// anchor), the body last. A story the pick does not reach is not
+    /// touched, so its part keeps its source bytes.
     pub fn resolve_revisions(&self, accept: bool, pick: &RevisionPick) -> Self {
+        let touched: Vec<StoryRef> = self
+            .stories()
+            .into_iter()
+            .rev()
+            .filter(|(at, blocks)| {
+                !at.is_body()
+                    && match pick {
+                        RevisionPick::All => blocks_have_revisions(blocks),
+                        RevisionPick::Only(set) => set.iter().any(|r| r.story == *at),
+                    }
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let mut out = self.clone();
+        for at in touched {
+            let resolved = out.story_tree(&at).and_then(|tree| {
+                let done = tree.resolve_own_revisions(accept, &pick.within(&at));
+                out.with_story_blocks(&at, done.blocks.into_iter().collect())
+            });
+            if let Some(next) = resolved {
+                out = next;
+            }
+        }
+        out.resolve_own_revisions(accept, &pick.within(&StoryRef::body()))
+    }
+
+    /// [`Self::resolve_revisions`] over this tree's own blocks — the body,
+    /// or the story the tree is rooted in.
+    fn resolve_own_revisions(&self, accept: bool, pick: &RevisionPick) -> Self {
         let mut out = self.clone();
         let mut moves = ResolvedMoves::default();
         let mut paths = Vec::new();
@@ -278,7 +316,10 @@ impl DocumentTree {
             .iter()
             .zip(&decided)
             .any(|(r, &d)| d && r.kind.removes_text(accept));
-        if !(removes && self.merge_paragraph_with_next(container, i)) {
+        let gone = removes
+            && (self.merge_paragraph_with_next(container, i)
+                || (accept && self.remove_emptied_before_table(container, i)));
+        if !gone {
             let mut top = self.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut top, &path, |p| {
                 if !accept {
@@ -437,6 +478,35 @@ impl DocumentTree {
         false
     }
 
+    /// Issue #755 — an ACCEPTED deleted mark of paragraph `i` of
+    /// `container` that cannot merge because a table follows it: when its
+    /// paragraph is left empty ([`vanishes_whole`]) and its mark ends no
+    /// section, the paragraph goes — the untracked deletion of a range
+    /// from a paragraph's start into a table removes it (#615,
+    /// `range_delete.rs`), and the accepted tracked one must leave the
+    /// same document. `false` — nothing done — otherwise (the mark just
+    /// loses its revision).
+    fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
+        let Some(blocks) = container_blocks(self, container) else {
+            return false;
+        };
+        let (Some(Block::Paragraph(head)), Some(Block::Table(_))) =
+            (blocks.get(i as usize), blocks.get(i as usize + 1))
+        else {
+            return false;
+        };
+        if !vanishes_whole(head) || head.section_end.is_some() {
+            return false;
+        }
+        let mut top = self.blocks.clone();
+        if delete_block_at_path(&mut top, &child(container, i)).is_none() {
+            return false;
+        }
+        self.blocks = top;
+        self.remap_block_splice(container, i, 1, 0);
+        true
+    }
+
     /// Remove the MARK of paragraph `i` of `container`: merge it with the
     /// paragraph after it (the merged paragraph ends with the tail's mark
     /// and its revisions), remapping the comment anchors. `false` — and
@@ -553,6 +623,17 @@ impl DocumentTree {
             }
         }
     }
+}
+
+/// A paragraph of `blocks` (table cells included) or a table row in them
+/// carries a tracked change.
+fn blocks_have_revisions(blocks: &[&Block]) -> bool {
+    let mut any = false;
+    for_each_paragraph_nested(blocks.iter().copied(), &mut |_, p| {
+        any |=
+            !p.revisions.is_empty() || !p.mark_revisions.is_empty() || p.props_change().is_some();
+    });
+    any || blocks.iter().any(|b| block_has_row_revisions(b))
 }
 
 /// Issue #365 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]

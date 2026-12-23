@@ -54,7 +54,7 @@
 
 use crate::{
     BlockPath, BorderStroke, BorderStyle, CellBorders, DocumentTree, MAX_STYLE_CHAIN,
-    ParaProperties, PathStep, SpanStyle, Table, VMergeRole, merged_borders,
+    ParaProperties, PathStep, SpanStyle, Table, TableProperties, VMergeRole, merged_borders,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -148,7 +148,8 @@ impl RegionSet {
 /// style apply. Read from either form — the `w:val` hex bitmask and the
 /// ISO 29500 attributes (an attribute wins over the mask). Read-only: the
 /// element rides the table's grab bag verbatim (the `<w:widowControl>` /
-/// `<w:outlineLvl>` pattern), so the writer never spells it from here.
+/// `<w:outlineLvl>` pattern), so the writer never spells it from here; a
+/// pasted table mints that bag element itself ([`Self::to_ooxml`]).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[serde(default)]
 pub struct TableLook {
@@ -179,6 +180,40 @@ impl TableLook {
             no_h_band: bits & Self::NO_H_BAND != 0,
             no_v_band: bits & Self::NO_V_BAND != 0,
         }
+    }
+
+    /// The `w:val` mask of these flags ([`Self::from_bits`]'s inverse).
+    pub fn to_bits(self) -> u16 {
+        [
+            (self.first_row, Self::FIRST_ROW),
+            (self.last_row, Self::LAST_ROW),
+            (self.first_column, Self::FIRST_COLUMN),
+            (self.last_column, Self::LAST_COLUMN),
+            (self.no_h_band, Self::NO_H_BAND),
+            (self.no_v_band, Self::NO_V_BAND),
+        ]
+        .into_iter()
+        .filter_map(|(on, bit)| on.then_some(bit))
+        .sum()
+    }
+
+    /// Issue #617 — the `<w:tblLook>` element of these flags, for the grab
+    /// bag of a table that has no source bytes for it (a paste): both
+    /// spellings, as Word writes it.
+    pub fn to_ooxml(self) -> Vec<u8> {
+        let flag = u8::from;
+        format!(
+            "<w:tblLook w:val=\"{:04X}\" w:firstRow=\"{}\" w:lastRow=\"{}\" \
+             w:firstColumn=\"{}\" w:lastColumn=\"{}\" w:noHBand=\"{}\" w:noVBand=\"{}\"/>",
+            self.to_bits(),
+            flag(self.first_row),
+            flag(self.last_row),
+            flag(self.first_column),
+            flag(self.last_column),
+            flag(self.no_h_band),
+            flag(self.no_v_band),
+        )
+        .into_bytes()
     }
 }
 
@@ -241,6 +276,10 @@ pub struct TableStyle {
     pub row_band_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub col_band_size: Option<u32>,
+    /// Issue #786 — the style-level `<w:tblPr><w:bidiVisual>`; an explicit
+    /// OFF overrides a parent style's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bidi_visual: Option<bool>,
     /// Region → formatting. [`TableRegion::WholeTable`] holds the
     /// style-level `<w:pPr>` / `<w:rPr>` / `<w:tcPr>` with
     /// `<w:tblStylePr w:type="wholeTable">` on top.
@@ -261,7 +300,23 @@ pub struct FoldedTableStyle {
     pub table_borders: Option<CellBorders>,
     pub row_band_size: Option<u32>,
     pub col_band_size: Option<u32>,
+    pub bidi_visual: Option<bool>,
     pub parts: BTreeMap<TableRegion, TableStylePart>,
+}
+
+impl TableProperties {
+    /// Issue #786 — `true` when the table is presented right-to-left
+    /// (`<w:bidiVisual>`): what the table spells itself, ON or OFF, else
+    /// its table style's (`styles`: the document's). The ONE reading of the
+    /// flag for layout, navigation, the read-back and the HTML writers.
+    pub fn is_bidi_visual(&self, styles: &HashMap<String, TableStyle>) -> bool {
+        if self.bidi_visual || self.bidi_visual_off || styles.is_empty() {
+            return self.bidi_visual;
+        }
+        fold_table_style(styles, self.table_style_id.as_deref())
+            .and_then(|s| s.bidi_visual)
+            .unwrap_or(false)
+    }
 }
 
 /// The style a table whose `<w:tblStyle>` is `style_id` is formatted
@@ -305,6 +360,7 @@ pub fn fold_table_style(
         out.table_borders = merged_borders(out.table_borders.take(), style.table_borders.clone());
         out.row_band_size = style.row_band_size.or(out.row_band_size);
         out.col_band_size = style.col_band_size.or(out.col_band_size);
+        out.bidi_visual = style.bidi_visual.or(out.bidi_visual);
     }
     for region in TableRegion::PRECEDENCE {
         let levels: Vec<&TableStylePart> =
@@ -372,6 +428,12 @@ impl TableFormat {
 }
 
 impl DocumentTree {
+    /// Issue #786 — [`TableProperties::is_bidi_visual`] under this
+    /// document's table styles.
+    pub fn table_is_bidi_visual(&self, table: &Table) -> bool {
+        table.props.is_bidi_visual(&self.table_styles)
+    }
+
     /// Issue #356 — the table-style formatting of `table` under this
     /// document's table styles ([`resolve_table_format`]).
     pub fn table_format(&self, table: &Table) -> TableFormat {

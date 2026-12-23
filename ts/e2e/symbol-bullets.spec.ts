@@ -68,7 +68,7 @@ async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void>
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(bytes),
     });
-    await expect(page.locator('.a11y-mirror > p').first()).toHaveText('Item', { timeout: 15_000 });
+    await expect(page.locator('.a11y-mirror p').first()).toHaveText('Item', { timeout: 15_000 });
 }
 
 /** What the first line's marker gutter holds: from 4 pt right of the left
@@ -170,8 +170,10 @@ test('a Symbol run and a Wingdings <w:sym> read as their characters; the stored 
     const source = bulletDocx(LIST_ITEM, numberingXml('\uF0B7', 'Symbol'));
     await openThroughFileMenu(page, source);
 
-    /* The a11y mirror: the Symbol run is `•`, the Wingdings `<w:sym>` `▪`. */
-    const paragraphs = page.locator('.a11y-mirror > p');
+    /* The a11y mirror: the list marker and the Symbol run are `•`, the
+       Wingdings `<w:sym>` `▪`. */
+    await expect(page.locator('.a11y-mirror .a11y-marker')).toHaveText('\u2022');
+    const paragraphs = page.locator('.a11y-mirror p');
     await expect(paragraphs.nth(1)).toHaveText('\u2022 after the symbol run');
     await expect(paragraphs.nth(2)).toHaveText('\u25AA after the sym');
 

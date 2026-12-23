@@ -361,6 +361,7 @@ pub(crate) fn table_content_key(
         table_style_id,
         layout,
         bidi_visual,
+        bidi_visual_off,
         grab_bag: _,
         look,
         row_band_size,
@@ -389,7 +390,9 @@ pub(crate) fn table_content_key(
     hash_debug(borders, &mut h);
     engine_align_disc(*alignment).hash(&mut h);
     indent_twips.hash(&mut h);
+    /* Issue #786 — with the folded style above: the effective direction. */
     bidi_visual.hash(&mut h);
+    bidi_visual_off.hash(&mut h);
     rows.len().hash(&mut h);
     for (ri, row) in rows.iter().enumerate() {
         let engine::TableRow {
@@ -660,6 +663,7 @@ pub(crate) fn cached_table_tree_is_consistent(
     with their table-style layer: checked against the same view. */
     let styled = (!sctx.table_styles.is_empty())
         .then(|| engine::resolve_table_layers(table, sctx.table_styles));
+    let rtl = table.props.is_bidi_visual(sctx.table_styles);
     let want_columns = match table.props.layout {
         engine::TableLayout::Autofit => autofit_column_count(table, table.grid.len()),
         engine::TableLayout::Fixed => table.grid.len(),
@@ -690,7 +694,7 @@ pub(crate) fn cached_table_tree_is_consistent(
             let pad_bottom = twips_to_layout_px(eff.bottom_twips, scale);
             let pad_left = twips_to_layout_px(eff.left_twips, scale);
             let pad_right = twips_to_layout_px(eff.right_twips, scale);
-            let (visual_left, visual_right) = if table.props.bidi_visual {
+            let (visual_left, visual_right) = if rtl {
                 (pad_right, pad_left)
             } else {
                 (pad_left, pad_right)
@@ -750,7 +754,7 @@ fn cell_content_is_consistent(
             let p = sctx.in_cell(layer).cell_paragraph(p);
             matches!(b, Some(LayoutBlock::Paragraph(pb))
             if cached_paragraph_is_consistent(pb, &p, paragraph_width)
-                && paragraph_decor::decor_matches(pb, &p)
+                && paragraph_decor::decor_matches(pb, &p, scale)
                 && (pb.flow.space_before, pb.flow.space_after) == paragraph_spacing_px(&p, scale))
         };
     for block in blocks {

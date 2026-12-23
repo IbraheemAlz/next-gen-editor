@@ -57,6 +57,7 @@ import type {
     FieldKind,
     TocSwitches,
     ListKind,
+    ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
 } from './types';
@@ -474,6 +475,12 @@ export interface EditorCommands {
      * paragraph the range spans; `Bullet` / `Number` run the engine's
      * idempotent `numbering.xml` synthesis (Sprint 13 #12). */
     toggleList(kind: ListKind, range?: LogicalRange): Promise<Event>;
+    /** Issue #744 — Word's "Restart at 1" (`'Restart'`) / "Continue
+     *  Numbering" (`'Continue'`) on the list item at `at` (default: the
+     *  caret): it and the rest of its list move to a fresh numbering
+     *  instance, or join the closest previous list of the same kind. A
+     *  request that changes nothing takes no undo step. */
+    setListNumbering(mode: ListNumbering, at?: LogicalPos): Promise<Event>;
 
     /* Paragraph formatting (Sprint 6 UI Edition). Units are points. */
     setParagraphIndent(
@@ -566,6 +573,12 @@ export interface EditorCommands {
      *  `applyStyle`); the engine re-cascades every dependent paragraph
      *  and regenerates styles.xml on the next save. */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
+    /** Issue #658 — the paragraph styles a style menu lists, in order
+     *  (`GET_STYLE_GALLERY` → `STYLE_GALLERY`): the document's own, quick
+     *  styles first, hidden ones left out, plus the latent Word built-ins
+     *  it does not define. Read-only; the reply also feeds
+     *  `createEditorState().styleGallery()`. */
+    getStyleGallery(): Promise<Event>;
 
     /* Page setup (Sprint 4 UI Edition). All margin units are points. */
     setPageMargins(
@@ -940,6 +953,12 @@ function build(
                 range: currentRange(range),
                 kind,
             }),
+        setListNumbering: (mode, at) =>
+            dispatch({
+                type: 'SET_LIST_NUMBERING',
+                at: at ?? currentCaret(),
+                mode,
+            }),
 
         setParagraphIndent: (start_pt, end_pt, first_line_pt, range) =>
             dispatch({
@@ -1046,6 +1065,7 @@ function build(
             }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
+        getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),
 
         setPageMargins: (at, top_pt, right_pt, bottom_pt, left_pt) =>
             dispatch({

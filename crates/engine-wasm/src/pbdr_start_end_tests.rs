@@ -38,11 +38,9 @@ fn rtl_start_border_paints_on_the_right_and_end_on_the_left() {
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     let scene = render::scene::build_document_scene(&pages, 0.0);
     let strokes = red_vertical_strokes(&scene);
-    assert_eq!(
-        strokes.len(),
-        4,
-        "one vertical border per paragraph: {strokes:?}"
-    );
+    /* Issue #648 — the last two paragraphs show the same physical left
+    border (an RTL `end` and a legacy `left`): one box, one line over both. */
+    assert_eq!(strokes.len(), 3, "one vertical border per box: {strokes:?}");
 
     /* The page's left content edge and right content edge in px. */
     let left_edge = strokes[0].0;
@@ -53,10 +51,6 @@ fn rtl_start_border_paints_on_the_right_and_end_on_the_left() {
     );
     /* LTR start, RTL end and the legacy physical `w:left` all paint left. */
     assert_eq!(strokes[2].0, left_edge, "RTL end → left: {strokes:?}");
-    assert_eq!(
-        strokes[3].0, left_edge,
-        "RTL physical left → left: {strokes:?}"
-    );
 
     /* Golden table (A4, 72 pt margins, 3 pt stroke at scale 1). */
     assert_eq!(
@@ -71,7 +65,10 @@ fn rtl_start_border_paints_on_the_right_and_end_on_the_left() {
     );
 }
 
-const GOLDEN_X: [i32; 4] = [72, 523, 72, 72];
+/// Issue #648 — 4 pt of `w:space` plus half the 3 pt line off the text.
+const GOLDEN_X: [i32; 3] = [67, 529, 67];
 /// Issue #329 — one line of the test face (Liberation Sans, 16 px) under
-/// Word's font-derived pitch: 18.4 px (was the configured 26 px).
-const GOLDEN_Y: [(i32, i32); 4] = [(72, 18), (90, 18), (109, 18), (127, 18)];
+/// Word's font-derived pitch: 18.4 px (was the configured 26 px). Issue
+/// #648 — a side line without a top or bottom one covers exactly its text;
+/// the last one covers two paragraphs.
+const GOLDEN_Y: [(i32, i32); 3] = [(72, 18), (90, 18), (109, 37)];

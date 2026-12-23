@@ -32,8 +32,8 @@ use crate::schema::source_markup::{
 };
 use crate::style_resolver::StyleResolver;
 use engine::{
-    Block, DocumentEnvelope, DocumentTree, HeaderFooterRefs, HeaderFooterRole, ListItem,
-    PageGeometry, ParaProperties, Paragraph, Section, SpanStyle, StyleRun,
+    Block, DocumentEnvelope, DocumentTree, HeaderFooterRefs, HeaderFooterRole, NumPr, PageGeometry,
+    ParaProperties, Paragraph, Section, SpanStyle, StyleRun,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -808,6 +808,16 @@ pub(crate) enum BlockPlace {
     OutsideCell,
     /// Inside a cell's `<w:tcPr>` (issue #564).
     InCellProperties,
+    /// A `<w:tc>` / `<w:tr>` inside an open cell (issue #620).
+    InCell,
+    /// A `<w:tr>` inside an open row (issue #620).
+    InRow,
+    /// A `<w:tc>` in no row (issue #620).
+    OutsideRow,
+    /// Inside a row's `<w:trPr>` (issue #620).
+    InRowProperties,
+    /// Inside a table's `<w:tblPr>` / `<w:tblGrid>` (issue #620).
+    InTableProperties,
 }
 
 impl BlockPlace {
@@ -829,6 +839,11 @@ impl BlockPlace {
             Self::OutsideBody => "outside the document body",
             Self::OutsideCell => "outside a table cell",
             Self::InCellProperties => "inside cell properties",
+            Self::InCell => "inside a table cell",
+            Self::InRow => "inside a table row",
+            Self::OutsideRow => "outside a table row",
+            Self::InRowProperties => "inside row properties",
+            Self::InTableProperties => "inside table properties",
         }
     }
 }
@@ -858,10 +873,19 @@ impl BlockPlace {
 /// reads as absent, a text-box story stays an opaque object). The message
 /// names an offset (part-relative, in the byte space the walk reads — the
 /// BOM-stripped part) and the defect class only, never document bytes.
+///
+/// Issue #620 — a table's own structure obeys the same rule (`block` is then
+/// `"table row"` / `"table cell"`): a `<w:tr>` stands in the table, not in a
+/// row or a cell; a `<w:tc>` in a row, not in a cell. A nested one used to
+/// replace the row / cell being read, whose text left the model silently.
 pub(crate) fn misplaced_block(block: &str, at: usize, place: BlockPlace) -> DocxError {
     let place = place.phrase();
+    let class = match block {
+        "paragraph" | "table" => "block",
+        part => part,
+    };
     DocxError::MalformedXml(format!(
-        "a {block} at byte {at} stands {place}, where no block may stand (no faithful repair)"
+        "a {block} at byte {at} stands {place}, where no {class} may stand (no faithful repair)"
     ))
 }
 
@@ -3709,22 +3733,18 @@ pub(crate) fn parse_document_xml_with_events(
                         OWN direction; the cascade turns them to the side
                         the RESOLVED direction names. */
                         std::mem::take(&mut pbdr_logical).fold_into(&mut direct_ppr);
-                        /* Compose the paragraph's OWN `ListItem` from the
-                        numPr accumulators; partial refs (numId without
-                        ilvl) default the missing level to 0 — Word treats
-                        an absent `<w:ilvl>` as level 0. An `ilvl` with no
-                        `numId` binds nothing of its own (the style's list
-                        stays). Issue #630 — it joins the direct pPr, so the
-                        engine tells the paragraph's own `<w:numPr>` from
-                        one its style gives (a restyle keeps it; the writer
-                        spells only it). */
-                        direct_ppr.list_item = match (list_num_id.take(), list_ilvl.take()) {
-                            (Some(num_id), ilvl) => Some(ListItem {
-                                num_id,
-                                ilvl: ilvl.unwrap_or(0),
-                            }),
-                            (None, _) => None,
+                        /* The paragraph's OWN `<w:numPr>`, each half as
+                        spelled (issue #651): a missing one comes from the
+                        style chain — `<w:ilvl>` alone moves within the
+                        style's list. Issue #630 — it joins the direct pPr,
+                        so the engine tells the paragraph's own `<w:numPr>`
+                        from one its style gives (a restyle keeps it; the
+                        writer spells only it). */
+                        let own = NumPr {
+                            num_id: list_num_id.take(),
+                            ilvl: list_ilvl.take(),
                         };
+                        direct_ppr.list_item = (own != NumPr::default()).then_some(own);
                         let direct_list_item = direct_ppr.list_item;
                         let direct_overrides_for_paragraph = direct_ppr.clone();
                         /* Paragraph cascade: bake direct_ppr on top of doc

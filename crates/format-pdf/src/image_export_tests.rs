@@ -154,6 +154,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             height: 842.0,
         },
         margins: Margins::uniform(72.0),
+        scale: 1.0,
         blocks: vec![LayoutBlock::Paragraph(para)],
         header: None,
         footer: None,

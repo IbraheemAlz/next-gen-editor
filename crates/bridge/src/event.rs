@@ -162,9 +162,14 @@ pub enum Event {
     },
     /// Reply to `Command::Recover` (issue #85).
     Recovered {
-        /// Replay-log commands replayed on top of the base snapshot: every
-        /// one handed to the engine, including those a guard refused
-        /// (`refused_commands` counts those, a subset of this number).
+        /// Replay-log commands that took effect on top of the base
+        /// snapshot. Issue #712 — a command that answered an error and
+        /// changed nothing is NOT counted (it used to be: every command
+        /// handed to the engine was); a reply-stage error after a
+        /// committed change (the replay has no layout to describe the new
+        /// caret with) still counts. Every tail command is counted in
+        /// exactly one of `applied_commands`, `refused_commands`,
+        /// `layout_dependent_commands` and `skipped_commands`.
         applied_commands: u32,
         /// `true` when a base snapshot was decoded and restored; `false`
         /// when none was supplied or it was unreadable (the engine then
@@ -220,11 +225,30 @@ pub enum Event {
         /// Issue #503 - replayed log-tail commands the argument guards
         /// refused (`OutOfRange` / `InvalidArgument`: a size or point
         /// outside Word's limits, a non-finite number, forbidden text):
-        /// skipped, never applied. A subset of `applied_commands` (which
-        /// has always counted every replayed command, refused or not).
-        /// `0` on an ordinary recovery.
+        /// skipped, never applied. Issue #712 — no longer also counted in
+        /// `applied_commands`. `0` on an ordinary recovery.
         #[serde(default)]
         refused_commands: u32,
+        /// Issue #708 — replayed commands that may change the document or
+        /// the selection and whose effect needed the page LAYOUT the
+        /// replay does not have (no layout config, no fonts): a pointer /
+        /// geometry selection move logged raw by an older journal, a field
+        /// update or table of contents that reads page numbers. Their
+        /// replayed result may differ from the live session's (the caret
+        /// where they left it, page numbers), so the shell reports a
+        /// degraded recovery. `0` on an ordinary recovery: the journal
+        /// records layout-dependent selection moves resolved.
+        #[serde(default)]
+        layout_dependent_commands: u32,
+        /// Issue #712 — replayed commands that answered an error and
+        /// changed nothing, other than the guard refusals
+        /// (`refused_commands`) and the layout-dependent ones: the live
+        /// session got the same refusal (the engine is deterministic and
+        /// the journal logs every command whatever it answered), or a
+        /// view-only command the replay has no layout for. Nothing is
+        /// lost; the Dev HUD shows the count.
+        #[serde(default)]
+        skipped_commands: u32,
     },
     /// Reply to `Command::Snapshot` (issue #85): the versioned snapshot
     /// envelope (`engine::snapshot`, magic + format version + payload).
@@ -536,6 +560,18 @@ pub enum Event {
         /// from producers that predate it.
         #[serde(default)]
         reveal_caret: bool,
+        /// Issue #616 — the pictures a rich paste (`PasteHtml`) carried
+        /// that did not come across, counted per reason (one entry per
+        /// reason, in [`PictureSkipReason`] order): over the clipboard's
+        /// size budget, a format the paste does not take, only linked to a
+        /// web address or a file the page cannot read (issue #614), or no
+        /// picture data at all. The text arrives either way; non-empty
+        /// means the shell must say what was left behind (`@nge/core`
+        /// `lastPasteNotes()`). Empty on every other reply. Additive:
+        /// skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        pictures_not_pasted: Vec<PictureNotPasted>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -634,6 +670,14 @@ pub enum Event {
     /// address. Empty when the document holds no images.
     ImageRects {
         images: Vec<ImageRect>,
+    },
+
+    /// Issue #658 — reply to [`crate::Command::GetStyleGallery`]: the
+    /// paragraph styles a style menu lists, in display order (quick styles
+    /// first). `engine::DocumentTree::style_gallery` decides membership,
+    /// order and names; the UI only renders the list.
+    StyleGallery {
+        paragraph_styles: Vec<StyleGalleryEntry>,
     },
 
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
@@ -780,6 +824,50 @@ macro_rules! error_kinds {
             }
         }
     };
+}
+
+/// Issue #658 — one row of [`Event::StyleGallery`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct StyleGalleryEntry {
+    /// The `w:styleId` `Command::ApplyStyle` takes.
+    pub id: String,
+    /// The name to show (`Heading 1` for Word's stored `heading 1`; any
+    /// other `<w:name>` as written; the id for an unnamed style).
+    pub name: String,
+    /// In the Quick Styles section (`w:qFormat`); `false` = "More styles".
+    pub quick: bool,
+    /// A Word built-in the document does not define (`Heading 1` in a
+    /// document without one); applying it sends its id like any other.
+    pub latent: bool,
+    /// The document's default paragraph style — what a paragraph naming no
+    /// style (`SelectionChanged.paragraph_style_id` absent) is in.
+    pub is_default: bool,
+    /// The style's resolved text formatting for a preview (for a latent
+    /// entry, the Word definition applying it materializes, #785).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub preview: Option<StylePreview>,
+}
+
+/// Issue #658 — what a style menu row previews: the style's text
+/// formatting through docDefaults → its `basedOn` chain → the default
+/// character style.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+pub struct StylePreview {
+    /// Font size in points; absent when no level of the cascade sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub font_size_pt: Option<f32>,
+    pub bold: bool,
+    pub italic: bool,
+    /// Any visible underline.
+    #[serde(default)]
+    pub underline: bool,
+    /// The explicit text colour; absent for automatic (and theme-only)
+    /// colours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub color: Option<Color>,
 }
 
 /// Issue #387 — one top-level comment's on-canvas highlight
@@ -1029,6 +1117,39 @@ pub struct ClipboardMedia {
     pub data: Vec<u8>,
 }
 
+/// Issue #616 - why a picture of a paste did not come across
+/// ([`PictureNotPasted`]). A stable code: never rename a variant, only add.
+#[derive(
+    Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PictureSkipReason {
+    /// Over the clipboard's picture budget (16 MiB): the copying editor
+    /// carried it by key only, or the picture itself is larger.
+    TooLarge,
+    /// A format the paste does not take (only PNG, JPEG, GIF and WebP):
+    /// EMF / WMF / TIFF / BMP / SVG, or picture data that does not decode.
+    UnsupportedFormat,
+    /// Issue #614 - only a web address (`http:` / `https:`): the editor
+    /// does not download pictures (it is cross-origin isolated, and a paste
+    /// must not reach out to the network on the user's behalf).
+    WebAddress,
+    /// Issue #614 - only a link to a file the page cannot read: Word's
+    /// `file:///…/clip_image001.png`, an e-mail's `cid:` attachment, a
+    /// `blob:` URL of another page, a relative path.
+    LinkedFile,
+    /// No picture data at all.
+    NoData,
+}
+
+/// Issue #616 - `count` pictures of one paste that did not come across for
+/// one `reason` ([`Event::SelectionChanged::pictures_not_pasted`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct PictureNotPasted {
+    pub reason: PictureSkipReason,
+    pub count: u32,
+}
+
 /// Issue #485 - one coalesced write decision on
 /// [`Event::DocumentSaved::notes`]: the bridge mirror of
 /// `format_docx::WriteNote`, one entry per kind (the engine sums the
@@ -1164,6 +1285,7 @@ pub struct BridgeIndent {
 /// Issue #70 — which band SLOT a story edits, mirroring the page role
 /// that was double-clicked (`engine::HeaderFooterRole` wire twin).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeHfRole {
     #[default]
     Default,
@@ -1760,7 +1882,39 @@ pub struct A11yParagraph {
     /// Region paragraphs (text box, header / footer) resolve on their own
     /// and inherit nothing from their anchor. Additive.
     pub resolved_direction: Direction,
+    /// Issue #628 — the paragraph is a document heading of this level
+    /// (1–9): its own `<w:outlineLvl>`, else its style's outline level or
+    /// built-in `heading N` name — what a table of contents and the PDF
+    /// outline collect. The mirror renders `role="heading"` +
+    /// `aria-level`. Absent, and off the wire, on body text. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub heading: Option<u8>,
+    /// Issue #758 — the paragraph is a list item that shows a marker.
+    /// Absent, and off the wire, on every other paragraph. A numbered
+    /// heading carries both this and [`Self::heading`]; the mirror reads
+    /// it as a heading whose text starts with the number. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub list: Option<A11yListItem>,
     pub runs: Vec<A11yRun>,
+}
+
+/// Issue #758 — the list facts of one paragraph: enough for the mirror to
+/// rebuild the (nested) lists from a flat node list. How many items a list
+/// has, and which one this is, are NOT here: the mirror counts them, so an
+/// Enter in a long list does not re-send every item.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct A11yListItem {
+    /// The list the item belongs to (`<w:numId>`). Neighbouring items with
+    /// different ids are two lists (a restart, a bullet list right after a
+    /// numbered one).
+    pub num_id: u32,
+    /// The item's level, 1–9 (`<w:ilvl>` + 1) — `aria-level`.
+    pub level: u8,
+    /// The marker as the page shows it (`"1."`, `"a)"`, `"•"`), symbol-font
+    /// codes already read as their characters (issue #730).
+    pub marker: String,
 }
 
 /// One styled text run within an accessibility paragraph — a `<span>` in the
@@ -1827,7 +1981,8 @@ pub struct A11yCell {
 /// Patches in a delta apply in order against the current node list:
 /// every `Update` first, then either the `Insert`s (ascending index) or the
 /// `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
-/// region, so a single delta never mixes inserts and removes.
+/// region, so a single delta never mixes inserts and removes — and last the
+/// `Relabel`s, whose indices are therefore those of the final list.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum A11yPatch {
@@ -1842,11 +1997,51 @@ pub enum A11yPatch {
     Insert { index: u32, node: A11yNode },
     /// Remove the node at `index`, shifting later nodes up.
     Remove { index: u32 },
+    /// Issue #758 — only the list MARKER of the `markers.len()` paragraph
+    /// nodes from `index` on changed ([`A11yListItem::marker`]; all of them
+    /// are list items). An Enter at the top of a numbered list renumbers
+    /// every later item: this says so in a few bytes per item instead of
+    /// re-sending their text.
+    Relabel { index: u32, markers: Vec<String> },
 }
 
 #[cfg(test)]
 mod a11y_note_wire_tests {
     use super::*;
+
+    /// Issue #616 - a paste's left-behind pictures are stable codes on the
+    /// wire: `{ reason: "WEB_ADDRESS", count }`, one per reason.
+    #[test]
+    fn pictures_not_pasted_wire_shape() {
+        let v = serde_json::to_value(vec![
+            PictureNotPasted {
+                reason: PictureSkipReason::TooLarge,
+                count: 2,
+            },
+            PictureNotPasted {
+                reason: PictureSkipReason::WebAddress,
+                count: 1,
+            },
+        ])
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!([
+                { "reason": "TOO_LARGE", "count": 2 },
+                { "reason": "WEB_ADDRESS", "count": 1 },
+            ])
+        );
+        for (reason, code) in [
+            (PictureSkipReason::UnsupportedFormat, "UNSUPPORTED_FORMAT"),
+            (PictureSkipReason::LinkedFile, "LINKED_FILE"),
+            (PictureSkipReason::NoData, "NO_DATA"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(reason).unwrap(),
+                serde_json::json!(code)
+            );
+        }
+    }
 
     /// Issue #348 — an untyped error keeps its pre-#348 wire shape (no
     /// `kind` key) and an old payload decodes; a typed one carries `kind`.
@@ -2229,6 +2424,52 @@ mod a11y_note_wire_tests {
             back,
             Event::CanvasContext { lost_pages, losses: 0, restores: 0 } if lost_pages.is_empty()
         ));
+    }
+
+    /// Issues #758 / #628 — `heading` and `list` are additive: a plain
+    /// paragraph keeps its exact old wire shape and an old payload decodes.
+    #[test]
+    fn heading_and_list_are_additive_on_the_wire() {
+        let plain = A11yParagraph {
+            direction: Direction::Ltr,
+            resolved_direction: Direction::Ltr,
+            heading: None,
+            list: None,
+            runs: Vec::new(),
+        };
+        let json = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "direction": "Ltr", "resolved_direction": "Ltr", "runs": [] })
+        );
+        assert_eq!(
+            serde_json::from_value::<A11yParagraph>(json).unwrap(),
+            plain
+        );
+        let item = A11yParagraph {
+            heading: Some(2),
+            list: Some(A11yListItem {
+                num_id: 3,
+                level: 1,
+                marker: "1.".into(),
+            }),
+            ..plain
+        };
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["heading"], 2);
+        assert_eq!(
+            json["list"],
+            serde_json::json!({ "num_id": 3, "level": 1, "marker": "1." })
+        );
+        assert_eq!(serde_json::from_value::<A11yParagraph>(json).unwrap(), item);
+        assert_eq!(
+            serde_json::to_value(A11yPatch::Relabel {
+                index: 4,
+                markers: vec!["2.".into(), "3.".into()],
+            })
+            .unwrap(),
+            serde_json::json!({ "type": "RELABEL", "index": 4, "markers": ["2.", "3."] })
+        );
     }
 
     fn run(text: &str, note_ref: Option<A11yNoteRef>) -> A11yRun {

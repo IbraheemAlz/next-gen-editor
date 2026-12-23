@@ -304,8 +304,9 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         line_numbering,
         source_xml: _,
     } = s;
-    /* `page_num.start` is a counter seed the reader takes as any `u32`
-    (issue #732). The note properties' `num_start` is seeded through
+    /* `page_num.start` is a counter seed the reader takes as any `u32`:
+    `PageNumType::number` saturates and `PageNumFormat::render` caps its
+    letters (issue #732). The note properties' `num_start` is seeded through
     `.max(1)` and counted with `saturating_add`. */
     let mut n = border_bounds::repair_page_borders(page_borders)
         + repair_geometry(geometry)
@@ -604,6 +605,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 table_style_id: _,
                 layout: _,
                 bidi_visual: _,
+                bidi_visual_off: _,
                 grab_bag: _,
                 /* Issue #356 — `<w:tblLook>` is six flags. A band size
                 is a row / column COUNT, not a measure: the table-style
@@ -689,6 +691,7 @@ fn repair_table_style(style: &mut TableStyle) -> u32 {
         (see `repair_table`). */
         row_band_size: _,
         col_band_size: _,
+        bidi_visual: _,
         parts,
     } = style;
     let mut n = border_bounds::repair_cell_borders(table_borders);

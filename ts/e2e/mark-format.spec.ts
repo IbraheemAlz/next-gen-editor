@@ -168,3 +168,37 @@ test('a selection that stops at the last character leaves the mark; a triple-cli
     expectNear(shrunk[0]!, before[0]! * (SMALL / original), 'first line (its mark selected)');
     expectNear(shrunk[1]!, before[1]!, 'second line (still its unselected mark)');
 });
+
+test('Enter in the size box applies the size it already shows: the mark takes it too (#609)', async ({
+    page,
+}) => {
+    await boot(page);
+    await typeTwoParagraphs(page);
+    const before = await selectAllLines(page, 2);
+    const original = Number(await sizeBox(page).inputValue());
+
+    /* The second paragraph's text at 8 pt, its mark still at the old size. */
+    await input(page).focus();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.press('Shift+Home');
+    await settle(page);
+    await setSizeFromToolbar(page, SMALL);
+    const kept = await selectAllLines(page, 2);
+    expectNear(kept[1]!, before[1]!, 'its mark was not selected');
+
+    /* A triple-click selects that paragraph WITH its mark. The box reads the
+       text, so it shows 8 already; entering 8 again must reach the mark. */
+    const second = await page
+        .locator('.editor-page[data-page-index="0"] .selection-rect')
+        .evaluateAll((els) => {
+            const r = els.map((el) => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)[1]!;
+            return { x: r.left + 6, y: r.top + r.height - 6 };
+        });
+    await page.mouse.click(second.x, second.y, { clickCount: 3 });
+    await settle(page);
+    await expect(sizeBox(page)).toHaveValue(String(SMALL));
+    await setSizeFromToolbar(page, SMALL);
+    const shrunk = await selectAllLines(page, 2);
+    expectNear(shrunk[1]!, before[1]! * (SMALL / original), 'the mark is 8 pt now');
+    expectNear(shrunk[0]!, before[0]!, 'the first paragraph (untouched)');
+});

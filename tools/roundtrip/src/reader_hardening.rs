@@ -1,7 +1,8 @@
 //! Reader hardening (issues #350 / #351): field phases and
 //! markup-compatibility branches. Each fixture must read into the
 //! visible text Word shows, save byte-identical with no edit, and save
-//! every edit as a pure insertion (issue #251) on both save paths.
+//! every edit as a pure insertion (issue #251) on both save paths. Plus a
+//! page-number restart at the top of its range (issue #732).
 
 use super::{
     INSERT_TEXT, assert_document_xml_well_formed, build_styled_docx, extract_doc_xml, read_docx,
@@ -274,5 +275,37 @@ pub(crate) fn run_alternate_content_roundtrip() -> Result<()> {
     println!(
         "[roundtrip] step 43c OK — block- and cell-level AlternateContent read one branch and keep both"
     );
+    Ok(())
+}
+
+/// Step 76 — issue #732: `<w:pgNumType w:start>` is any `u32`. One at the top
+/// of the range reads as written, its zero-edit save is byte-identical, and a
+/// page-setup change (which regenerates the `<w:sectPr>`) keeps it; the pages
+/// after it saturate instead of overflowing.
+pub(crate) fn run_page_number_range_roundtrip() -> Result<()> {
+    let restart = format!(r#"<w:pgNumType w:start="{}"/>"#, u32::MAX);
+    let xml = document(r#"<w:p><w:r><w:t>one</w:t></w:r></w:p>"#).replacen(
+        "<w:sectPr/>",
+        &format!("<w:sectPr>{restart}</w:sectPr>"),
+        1,
+    );
+    let archive = read_docx(&build_styled_docx(STYLES_XML, &xml)).context("step 76: read")?;
+    let doc = &archive.document;
+    let page_num = doc.body_section.page_num;
+    if page_num.start != Some(u32::MAX) || page_num.number(9, 2) != u32::MAX {
+        bail!("step 76: read {page_num:?}");
+    }
+    if extract_doc_xml(&write_docx(&archive, doc)?)? != xml.as_bytes() {
+        bail!("step 76: a zero-edit save changed the part");
+    }
+    let mut wider = doc.clone();
+    wider.body_section.geometry.margin_left = 90.0;
+    let bytes = write_docx(&archive, &wider)?;
+    assert_document_xml_well_formed(&bytes)?;
+    let saved = String::from_utf8(extract_doc_xml(&bytes)?)?;
+    if !saved.contains(&restart) || !saved.contains(r#"w:left="1800""#) {
+        bail!("step 76: a margin change lost the restart\n{saved}");
+    }
+    println!("[roundtrip] step 76 OK — a page-number restart at u32::MAX is kept and saturates");
     Ok(())
 }

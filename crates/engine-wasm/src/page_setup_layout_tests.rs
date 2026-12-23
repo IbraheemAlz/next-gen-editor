@@ -128,6 +128,7 @@ fn a_binding_gutter_takes_its_room_from_every_width_of_the_page() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     apply(
