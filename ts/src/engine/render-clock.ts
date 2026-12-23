@@ -39,6 +39,24 @@ export function clockFor(cmd: Command, now: () => Date = () => new Date()): Rend
     return commandMeta(cmd.type).reads_clock ? renderClock(now()) : undefined;
 }
 
+/** What becomes of the clock a command brought, once the command has run. */
+export type ClockAfter = 'restore' | 'repaint' | 'keep';
+
+/** DATE / TIME are painted live, with the clock in force, and the caret, the
+ *  selection and a click are measured against a layout made with it: the
+ *  clock must not move on without a paint.
+ *
+ *  - A save or an export only reads the document, and a refused command (its
+ *    `reply` is an `ERROR`) did nothing: the clock before it is put back, and
+ *    the pages stay as they were painted.
+ *  - A command that changed the document has repainted it.
+ *  - One that did not (an F9 that finds every stored result up to date) still
+ *    has the new time to show: repaint. */
+export function clockAfter(cmd: Command, reply: string, documentChanged: boolean): ClockAfter {
+    if (reply === 'ERROR' || commandMeta(cmd.type).read_only) return 'restore';
+    return documentChanged ? 'keep' : 'repaint';
+}
+
 /** The event-log rows of `cmd`, in replay order: the clock the engine
  *  accepted for it first (`undefined`: it carried none, or an unusable one),
  *  then the command. */

@@ -8,7 +8,8 @@ import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
  *  - #782: a DATE picture in an Arabic paragraph writes Arabic month and
  *    weekday names (they were always English);
  *  - #793: F9 and a save resolve against the clock at that moment (they kept
- *    the time the editor booted);
+ *    the time the editor booted), and the screen never disagrees with the
+ *    layout the caret is measured against;
  *  - #751: an F9 replayed after a crash stamps the time the live F9 did (the
  *    replay had no clock and kept the old cached text);
  *  - #126: a page number can be inserted in a table cell, and F9 / a save
@@ -88,6 +89,31 @@ async function editCode(page: Page, code: string): Promise<void> {
     await settle(page);
 }
 
+/** `At ` + a TIME field with seconds whose stored result is `cached`. */
+const timeParagraph = (cached: string): string =>
+    [
+        '<w:p><w:r><w:t xml:space="preserve">At </w:t></w:r>',
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>',
+        '<w:r><w:instrText xml:space="preserve"> TIME \\@ "h:mm:ss am/pm" </w:instrText></w:r>',
+        `<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>${cached}</w:t></w:r>`,
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
+    ].join('');
+
+/** What is on the canvas (opaque ink of page 1) and where the End key puts
+ *  the caret, which is measured against the engine's layout. */
+async function screenAtLineEnd(page: Page): Promise<{ ink: number; caretX: number }> {
+    await page.locator('textarea').first().focus();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('End');
+    await settle(page);
+    const box = await page.locator('.caret').first().boundingBox();
+    const ink = await page.evaluate(() => (window as any).__engineClient.probePageInk());
+    return { ink: ink[0], caretX: box!.x };
+}
+
+const repaint = (page: Page): Promise<any> =>
+    dispatch(page, { type: 'REQUEST_PAINT', viewport: { x: 0, y: 0, w: 0, h: 0 } });
+
 async function pressF9(page: Page): Promise<void> {
     await page.locator('textarea').first().focus();
     await page.keyboard.press('F9');
@@ -138,20 +164,48 @@ test('F9 and a save resolve a TIME field against the clock at that moment (#793)
     expect(await documentText(page)).toBe('At 10:30:12 am');
 });
 
+/* The live value is painted and laid out with the clock in force. A save used
+ * to move that clock without a paint: the canvas still read `9:59:59 am` while
+ * the caret behind the field was measured against `10:00:00 am`. */
+test('a save leaves the screen as it was painted (#793)', async ({ page }) => {
+    await boot(page);
+    await setClock(page, [2026, 12, 23], [9, 59, 59]);
+    await openDocx(page, timeParagraph('1:11:11 am'));
+    await pressF9(page);
+    const painted = await screenAtLineEnd(page);
+
+    /* One digit longer. */
+    await setClock(page, [2026, 12, 23], [10, 0, 0]);
+    expect(textOf(await savedXml(page)), 'the file has the time of the save').toBe(
+        'At 10:00:00 am',
+    );
+    expect(await screenAtLineEnd(page), 'the caret stays at the painted text').toEqual(painted);
+    await repaint(page);
+    expect(await screenAtLineEnd(page), 'nothing was waiting to be painted').toEqual(painted);
+});
+
+test('an F9 that finds the stored result up to date paints it (#793)', async ({ page }) => {
+    await boot(page);
+    await setClock(page, [2026, 12, 23], [9, 59, 59]);
+    /* On screen: the live `9:59:59 am`. */
+    await openDocx(page, timeParagraph('10:00:00 am'));
+    const early = await screenAtLineEnd(page);
+
+    await setClock(page, [2026, 12, 23], [10, 0, 0]);
+    await pressF9(page);
+    const painted = await screenAtLineEnd(page);
+    expect(painted.ink, 'F9 painted the new time').not.toBe(early.ink);
+    expect(painted.caretX).toBeGreaterThan(early.caretX);
+    await repaint(page);
+    expect(await screenAtLineEnd(page), 'nothing was waiting to be painted').toEqual(painted);
+    expect(await documentText(page)).toBe('At 10:00:00 am');
+});
+
 test('an F9 replayed after a crash stamps the time the live F9 did (#751)', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
     await setClock(page, [2026, 12, 23], [9, 5, 0]);
-    await openDocx(
-        page,
-        [
-            '<w:p><w:r><w:t xml:space="preserve">At </w:t></w:r>',
-            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>',
-            '<w:r><w:instrText xml:space="preserve"> TIME \\@ "h:mm:ss am/pm" </w:instrText></w:r>',
-            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1:11:11 am</w:t></w:r>',
-            '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
-        ].join(''),
-    );
+    await openDocx(page, timeParagraph('1:11:11 am'));
     expect(await documentText(page)).toBe('At 1:11:11 am');
     await caretAt(page, top(0, 0));
 

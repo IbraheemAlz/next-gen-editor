@@ -1,8 +1,8 @@
-/* Issues #793 / #751 - which commands carry a clock, what it holds, and the
- * event-log rows a clock-reading command leaves. */
+/* Issues #793 / #751 - which commands carry a clock, what it holds, what
+ * becomes of it, and the event-log rows a clock-reading command leaves. */
 import { describe, expect, it, vi } from 'vitest';
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
-import { clockFor, journalRows, renderClock } from './render-clock';
+import { clockAfter, clockFor, journalRows, renderClock } from './render-clock';
 
 const cmd = (type: string, extra: Record<string, unknown> = {}): Command =>
     ({ type, ...extra }) as unknown as Command;
@@ -43,6 +43,26 @@ describe('clockFor', () => {
             expect(clockFor(cmd(type), now), type).toBeUndefined();
         }
         expect(now).not.toHaveBeenCalled();
+    });
+});
+
+describe('clockAfter', () => {
+    it('is put back by a command that only reads the document', () => {
+        for (const type of ['SAVE_DOCX', 'SAVE_DOCUMENT', 'EXPORT_PDF']) {
+            expect(clockAfter(cmd(type), 'DOCUMENT_SAVED', false), type).toBe('restore');
+        }
+    });
+
+    it('is put back when the command was refused', () => {
+        for (const type of ['INSERT_FIELD', 'OPEN_DOCUMENT', 'UPDATE_FIELDS', 'SAVE_DOCX']) {
+            expect(clockAfter(cmd(type), 'ERROR', false), type).toBe('restore');
+        }
+    });
+
+    it('stays, with a repaint only when the command changed nothing', () => {
+        const update = cmd('UPDATE_FIELDS');
+        expect(clockAfter(update, 'SELECTION_CHANGED', true)).toBe('keep');
+        expect(clockAfter(update, 'SELECTION_CHANGED', false)).toBe('repaint');
     });
 });
 

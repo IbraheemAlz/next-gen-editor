@@ -29,7 +29,7 @@ import {
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { journalSafe } from './journal-safe';
-import { journalRows, renderClock, type RenderClock } from './render-clock';
+import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
 import type { LoggedCommand, RecoveryCandidate } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
@@ -200,6 +200,9 @@ const A4_TEXT =
     'The justify alignment should stretch each non-final line to reach both margins.';
 
 let engine: Engine | null = null;
+/* Issue #793 - the clock in force on the engine: what DATE / TIME are painted
+   and laid out with. A save or an export puts it back (`clockAfter`). */
+let clockInForce: RenderClock | undefined;
 
 /* Phase 2 §6 — event-log sequencing for the EngineClient command path. */
 let logSequence = 0;
@@ -466,7 +469,9 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
 
 async function dispatch(cmd: Command): Promise<Event> {
     if (!engine) throw new Error('engine not initialized');
-    return (await engine.dispatch(cmd)) as Event;
+    const evt = (await engine.dispatch(cmd)) as Event;
+    if (cmd.type === 'SET_RENDER_DATE' && evt.type !== 'ERROR') clockInForce = cmd;
+    return evt;
 }
 
 async function handleInit(msg: InitMsg): Promise<void> {
@@ -1560,6 +1565,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            brings the time it was issued: install it first (not a document
            change, so ahead of the revision read). A clock the engine
            refuses (a year past 9999) leaves the previous one in force. */
+        const clockBefore = clockInForce;
         const clock =
             refusedText === undefined &&
             msg.clock !== undefined &&
@@ -1607,6 +1613,12 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                    flags `trap: true` and closes the worker. */
                 engine.debug_force_trap();
             }
+        }
+        /* Issue #793 - the clock never moves on without a paint. */
+        if (clock !== undefined) {
+            const after = clockAfter(msg.cmd, evt.type, documentChanged);
+            if (after === 'repaint') await repaintAllPages();
+            if (after === 'restore' && clockBefore !== undefined) await dispatch(clockBefore);
         }
         /* Phase 7 / issue #506 — after a command that can have put a
            picture blob into the document (`OPEN_DOCUMENT` parses them,
