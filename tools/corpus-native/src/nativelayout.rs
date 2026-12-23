@@ -45,7 +45,7 @@
 //! round-trip regression, not an artifact of this module's simplifications.
 
 use layout::{HeaderBands, LayoutBlock, PageBox, Paginator, StyleSpan};
-use text_pipeline::{Alignment, FontStack, ShapingDirection, first_strong_direction};
+use text_pipeline::{Alignment, FontStack, ShapingDirection};
 
 /// Fallback body text size (pt) when a run/paragraph specifies none. Word's
 /// stock "Normal" style is 11pt Calibri; 12pt is the more common legacy
@@ -89,11 +89,16 @@ fn convert_alignment(a: Option<engine::Alignment>) -> Alignment {
     }
 }
 
-fn convert_direction(explicit: Option<engine::TextDirection>, text: &str) -> ShapingDirection {
+/// The paragraph's own direction, else the document default — never its
+/// text (issue #731, engine-wasm `paragraph_base_direction`).
+fn convert_direction(
+    explicit: Option<engine::TextDirection>,
+    document: ShapingDirection,
+) -> ShapingDirection {
     match explicit {
         Some(engine::TextDirection::Rtl) => ShapingDirection::Rtl,
         Some(engine::TextDirection::Ltr) => ShapingDirection::Ltr,
-        None => first_strong_direction(text).unwrap_or(ShapingDirection::Ltr),
+        None => document,
     }
 }
 
@@ -207,6 +212,7 @@ fn build_paragraph_box(
     p: &engine::Paragraph,
     fonts: &FontStack,
     content_width_pt: f32,
+    document_direction: ShapingDirection,
 ) -> layout::ParagraphBox {
     let text_len = p.text.len() as u32;
     let mut spans = resolve_style_spans(text_len, &p.spans);
@@ -219,7 +225,7 @@ fn build_paragraph_box(
             None => default_span(0, 0),
         });
     }
-    let direction = convert_direction(p.props.direction, &p.text);
+    let direction = convert_direction(p.props.direction, document_direction);
     let alignment = convert_alignment(p.props.alignment);
     let base_px = spans.first().map_or(DEFAULT_PX_SIZE, |s| s.px_size);
     let (line_height, line_height_exact) = resolve_line_height(&p.props, base_px);
@@ -257,10 +263,11 @@ fn push_paragraph(
     p: &engine::Paragraph,
     fonts: &FontStack,
     content_width_pt: f32,
+    document_direction: ShapingDirection,
     pag: &mut Paginator,
     para_texts: &mut Vec<String>,
 ) {
-    let mut pbox = build_paragraph_box(p, fonts, content_width_pt);
+    let mut pbox = build_paragraph_box(p, fonts, content_width_pt, document_direction);
     pbox.source_paragraph_id = para_texts.len() as u32;
     para_texts.push(p.text.clone());
     let before = twips_pt(p.props.spacing.before_twips);
@@ -276,12 +283,20 @@ fn push_one_block(
     block: &engine::Block,
     fonts: &FontStack,
     content_width_pt: f32,
+    document_direction: ShapingDirection,
     pag: &mut Paginator,
     para_texts: &mut Vec<String>,
     depth: u32,
 ) {
     match block {
-        engine::Block::Paragraph(p) => push_paragraph(p, fonts, content_width_pt, pag, para_texts),
+        engine::Block::Paragraph(p) => push_paragraph(
+            p,
+            fonts,
+            content_width_pt,
+            document_direction,
+            pag,
+            para_texts,
+        ),
         engine::Block::Table(t) => {
             if depth >= MAX_TABLE_NESTING {
                 return;
@@ -292,7 +307,15 @@ fn push_one_block(
                         continue;
                     }
                     for b in &cell.blocks {
-                        push_one_block(b, fonts, content_width_pt, pag, para_texts, depth + 1);
+                        push_one_block(
+                            b,
+                            fonts,
+                            content_width_pt,
+                            document_direction,
+                            pag,
+                            para_texts,
+                            depth + 1,
+                        );
                     }
                 }
             }
@@ -310,6 +333,12 @@ pub fn layout_document(
     fonts: &FontStack,
 ) -> (Vec<PageBox>, Vec<String>) {
     let sections = doc.effective_sections();
+    /* Issue #731 — a paragraph with no direction of its own takes the
+    document default (docDefaults + the default paragraph style). */
+    let document_direction = match doc.resolve_style_cascade(None).direction {
+        Some(engine::TextDirection::Rtl) => ShapingDirection::Rtl,
+        _ => ShapingDirection::Ltr,
+    };
     let mut pages: Vec<PageBox> = Vec::new();
     let mut para_texts: Vec<String> = Vec::new();
     for section in &sections {
@@ -325,7 +354,15 @@ pub fn layout_document(
         let start = section.start_block as usize;
         let end = (section.end_block as usize).max(start);
         for b in doc.blocks.iter().skip(start).take(end - start) {
-            push_one_block(b, fonts, content_w, &mut pag, &mut para_texts, 0);
+            push_one_block(
+                b,
+                fonts,
+                content_w,
+                document_direction,
+                &mut pag,
+                &mut para_texts,
+                0,
+            );
         }
         pages.extend(pag.finish());
     }

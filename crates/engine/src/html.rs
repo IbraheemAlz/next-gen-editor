@@ -267,8 +267,18 @@ fn css_px_to_emu(px: i64) -> i64 {
 /// `style="text-align:…"` (logical `start` / `end`, so an RTL paragraph's
 /// alignment means the same edge after the paste) and `data-nge-style` (the
 /// paragraph style id, which [`from_html`] restores).
-fn push_paragraph_attrs(p: &Paragraph, out: &mut String) {
-    match p.props.direction {
+///
+/// Issue #731 — `dir` is the direction the editor RESOLVES for the
+/// paragraph (engine-wasm `paragraph_base_direction`): its own
+/// `props.direction`, else what its applied style's cascade declares in
+/// the source document — never inferred from its text. A paragraph
+/// nothing gives a direction says nothing (HTML's LTR, the editor's).
+fn push_paragraph_attrs(p: &Paragraph, w: &Writer<'_>, out: &mut String) {
+    let direction = p.props.direction.or_else(|| {
+        w.source
+            .and_then(|d| d.style_cascade().direction(p.style_id.as_deref()))
+    });
+    match direction {
         Some(TextDirection::Rtl) => out.push_str(" dir=\"rtl\""),
         Some(TextDirection::Ltr) => out.push_str(" dir=\"ltr\""),
         None => {}
@@ -308,7 +318,7 @@ fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let tag = paragraph_tag(p, w);
     out.push('<');
     out.push_str(tag);
-    push_paragraph_attrs(p, out);
+    push_paragraph_attrs(p, w, out);
     out.push('>');
     emit_paragraph_content(p, w, out);
     out.push_str("</");
@@ -732,7 +742,7 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
             }
         }
         out.push_str("<li");
-        push_paragraph_attrs(p, out);
+        push_paragraph_attrs(p, w, out);
         out.push('>');
         emit_paragraph_content(p, w, out);
     }
@@ -2646,6 +2656,81 @@ mod tests {
             mark_style: None,
         };
         assert_eq!(to_html(&[p]), "<p>hello</p>");
+    }
+
+    /// Issues #731 x #714 — the clipboard writes the direction the editor
+    /// RESOLVES: a paragraph with no direction of its own takes its
+    /// applied style's (`Normal`'s `<w:bidi/>` here), and an Arabic
+    /// paragraph nothing gives a direction says nothing (no first-strong).
+    #[test]
+    fn the_clipboard_writes_the_resolved_direction_never_the_texts() {
+        let mut doc = crate::DocumentTree::from_text("");
+        doc.styles.insert(
+            "Normal".into(),
+            crate::ParagraphStyle {
+                id: "Normal".into(),
+                name: "Normal".into(),
+                is_default: true,
+                para: ParaProperties {
+                    direction: Some(TextDirection::Rtl),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let unstyled = Paragraph {
+            text: "Latin".into(),
+            ..Default::default()
+        };
+        let html = to_clipboard_html(&[Block::Paragraph(unstyled.clone())], &doc).html;
+        assert!(html.contains("dir=\"rtl\""), "{html}");
+        let plain_doc = crate::DocumentTree::from_text("");
+        let arabic = Paragraph {
+            text: "مرحبا".into(),
+            ..Default::default()
+        };
+        let html = to_clipboard_html(&[Block::Paragraph(arabic)], &plain_doc).html;
+        assert!(!html.contains("dir="), "{html}");
+    }
+
+    /// Issue #731 — a paragraph's direction is a property, never read
+    /// off its text: an explicit one rides the clipboard / HTML export as
+    /// `dir` and reads back as the same DIRECT direction, so an RTL
+    /// paragraph copied and pasted stays RTL; one with none says nothing.
+    #[test]
+    fn an_explicit_paragraph_direction_round_trips_as_dir() {
+        let mut rtl = Paragraph {
+            text: "مرحبا".into(),
+            ..Default::default()
+        };
+        rtl.props.direction = Some(TextDirection::Rtl);
+        let mut ltr = Paragraph {
+            text: "hello".into(),
+            ..Default::default()
+        };
+        ltr.props.direction = Some(TextDirection::Ltr);
+        let plain = Paragraph {
+            text: "plain".into(),
+            ..Default::default()
+        };
+        let html = to_html(&[rtl, ltr, plain]);
+        assert_eq!(
+            html,
+            "<p dir=\"rtl\">مرحبا</p><p dir=\"ltr\">hello</p><p>plain</p>"
+        );
+        let back = from_html(&html);
+        let dirs: Vec<_> = back
+            .iter()
+            .map(|p| (p.props.direction, p.direct_overrides.direction))
+            .collect();
+        assert_eq!(
+            dirs,
+            vec![
+                (Some(TextDirection::Rtl), Some(TextDirection::Rtl)),
+                (Some(TextDirection::Ltr), Some(TextDirection::Ltr)),
+                (None, None),
+            ]
+        );
     }
 
     #[test]

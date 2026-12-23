@@ -737,8 +737,11 @@ Phases 1–4 are complete; Phase 5's engineering deliverables shipped at
 the old backlog (now migrated to GitHub Issues) — rich-text decorations +
 bold/italic faces (with the Vello path now applying the same faux synthesis
 as Canvas2D), tatweel-glyph Kashida, incremental relayout, dynamic line
-height, paragraph auto-direction, discontinuous BiDi selection rects, the
-toolbar pickers, pending formatting, rich clipboard + the `.docx` `<w:rPr>`
+height, paragraph auto-direction (since issue #731 a WRITE-time decision:
+Arabic typed into an empty paragraph makes it explicitly RTL, saved as
+`<w:bidi/>`; a paragraph's direction is never inferred from its text at
+layout, as in Word — `.claude/rules/render.md`), discontinuous BiDi
+selection rects, the toolbar pickers, pending formatting, rich clipboard + the `.docx` `<w:rPr>`
 round-trip, PDF `FlateDecode` + `/ToUnicode`, fine-grained accessibility
 deltas, the Vello/WebGPU render-path activation, the inline IME composition
 preview, and core keyboard navigation (arrow keys with ideal-x, Shift-extend,

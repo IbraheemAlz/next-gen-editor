@@ -4099,13 +4099,13 @@ mod tests {
         });
         assert!(para.lines.len() > 2, "{} lines", para.lines.len());
         for line in &para.lines {
-            /* Issue #702 — a wrapped line's trailing space hangs past the
-            margin (it is in `width`); the INK must fit the column. */
-            let (_, hanging) = trailing_white_space(line, &text);
+            /* #702 — a wrapped line's trailing space HANGS past the
+            margin; only its ink has to fit the column. */
+            let (_, white) = trailing_white_space(line, &text);
+            let ink = line.width - white;
             assert!(
-                line.width - hanging <= max_width,
-                "a {} px line ({hanging} px of it hanging white space) in a {max_width} px column",
-                line.width
+                ink <= max_width,
+                "a {ink} px line (ink) in a {max_width} px column"
             );
             for run in &line.runs {
                 assert_eq!(run.font, "latin-bold");

@@ -115,8 +115,8 @@ struct RenderConfig {
 /// lines (logical; the line pitch itself is the font-derived one since
 /// #475, this is the nominal fallback), start alignment, an LTR document
 /// base (issue #552: Word's default - the direction a paragraph with no
-/// direction of its own, no strong character and no `<w:docDefaults>`
-/// `<w:bidi>` falls back to; it was RTL, which laid every empty paragraph
+/// direction of its own and no `<w:docDefaults>` `<w:bidi>` falls back
+/// to, whatever its text, issue #731; it was RTL, which laid every empty paragraph
 /// and table cell out right to left in a Latin document).
 #[cfg(any(test, feature = "fuzz-native"))]
 const SHELL_PX_SIZE: f32 = 24.0;
@@ -152,24 +152,6 @@ impl RenderConfig {
             scale: SHELL_BASE_SCALE,
             base_scale: SHELL_BASE_SCALE,
             zoom: 1.0,
-        }
-    }
-}
-
-impl RenderConfig {
-    /// Issue #552 — this config with `base_direction` resolved for `doc`
-    /// ([`document_base_direction`]: the document's `<w:docDefaults>`
-    /// direction folded with its default paragraph style's (#556), else
-    /// the boot base). Every layout pass and every
-    /// direction read-back (caret, toolbar, a11y mirror) runs on it, so a
-    /// paragraph with no direction and no strong character resolves the
-    /// same way everywhere — and, because the paragraph / table cache keys
-    /// hash the config they are handed, an entry laid out under one
-    /// document default never serves another.
-    fn for_document(&self, doc: &DocumentTree) -> RenderConfig {
-        RenderConfig {
-            base_direction: document_base_direction(doc, self.base_direction),
-            ..self.clone()
         }
     }
 }
@@ -4429,7 +4411,9 @@ fn layout_note_paragraph_with_composition(
             info.at += ins;
         }
     }
-    let base_direction = resolve_base_direction(para, cfg);
+    /* Issue #731 — previews in the direction the commit gives the
+    paragraph it lands in (the replaced selection taken out). */
+    let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
@@ -5097,11 +5081,6 @@ fn lay_out_header_footer_box(
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
-                let base_direction = resolve_base_direction(para, cfg);
-                let (ind_s, ind_e, ind_fl, ind_h) =
-                    effective_layout_indents(para, base_direction, scale);
-                let (mut lh_px, lh_exact, font_line) =
-                    paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
                 /* Issue #571 — the ONE splice (a replaced selection taken
                 out). */
                 let preview = comp.map(|c| {
@@ -5115,6 +5094,16 @@ fn lay_out_header_footer_box(
                         scale,
                     )
                 });
+                /* Issue #731 — a composition previews in the direction
+                its commit gives the paragraph it lands in. */
+                let base_direction = match (comp, &preview) {
+                    (Some(c), Some(p)) => composition_base_direction(&p.base, &c.text, cfg, sctx),
+                    _ => resolve_base_direction(para, cfg, sctx),
+                };
+                let (ind_s, ind_e, ind_fl, ind_h) =
+                    effective_layout_indents(para, base_direction, scale);
+                let (mut lh_px, lh_exact, font_line) =
+                    paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
                 let (text, spans) = if let Some(p) = &preview {
                     (p.text.clone(), p.spans.clone())
                 } else {
@@ -5320,64 +5309,217 @@ fn attach_block_paths(
 }
 
 /// Resolved base direction for a paragraph layout pass — Phase 9c fix
-/// (UX_BEHAVIOR_SPEC §III). UAX #9's first-strong inference is correct
-/// for paragraphs WITHOUT an explicit `<w:bidi>` setting, but when the
-/// user (or the source `.docx`) has explicitly set `props.direction`,
-/// that override MUST win over first-strong — otherwise the BiDi
-/// algorithm shapes neutrals (trailing `!!`, parentheses, digits)
-/// using the implicit character-level RTL of the Arabic glyphs even
-/// when the paragraph was explicitly LTR.
-///
-/// Precedence:
-/// 1. Paragraph's explicit `props.direction` (Word's `<w:bidi>`, the
-///    reader folds the style chain — the default paragraph style's for a
-///    paragraph naming none, #556 — and `<w:docDefaults>` into it).
-/// 2. `first_strong_direction(text)` — first-strong inference for
-///    paragraphs with no explicit setting.
-/// 3. `cfg.base_direction` — the DOCUMENT default: a layout pass runs on
-///    [`RenderConfig::for_document`], so this is the `<w:bidi>` the
-///    document's `<w:docDefaults>` + default paragraph style declare
-///    when they declare one, else the boot
-///    base (LTR in the editor since issue #552). An empty or neutral-only
-///    paragraph therefore never falls to a hard-coded RTL.
-fn resolve_base_direction(p: &engine::Paragraph, cfg: &RenderConfig) -> ShapingDirection {
-    paragraph_base_direction(p, cfg.base_direction)
+/// (UX_BEHAVIOR_SPEC §III), issues #552 / #731: [`paragraph_base_direction`]
+/// against the document's style table (`sctx`) and the layout config's
+/// base.
+fn resolve_base_direction(
+    p: &engine::Paragraph,
+    cfg: &RenderConfig,
+    sctx: StyleContext,
+) -> ShapingDirection {
+    paragraph_base_direction(p, &sctx.cascade, cfg.base_direction)
 }
 
-/// Issue #552 — the direction a paragraph with no direction of its own
-/// and no strong character takes in `doc`: the direction the cascade
-/// gives a paragraph that names no style — `<w:docDefaults>` folded with
-/// the DEFAULT paragraph style (issue #556: a `<w:bidi/>` that lives only
-/// on `Normal` counts, as it does in Word) through the one
-/// `DocumentTree::resolve_style_cascade` — else `base`, the layout
-/// config's boot direction. A paragraph read from `.docx` already
-/// carries the cascaded value in `props.direction`; this is what the
-/// paragraphs the ENGINE mints (a toolbar table's empty cells, its
-/// escape paragraph, a fresh document's paragraph) resolve to. There is
-/// no section-level paragraph direction to consult: `<w:sectPr><w:bidi>`
-/// orders a section's columns, it sets no paragraph's direction (and is
-/// not modelled).
+/// Issue #552 — the DOCUMENT's direction: the one an unstyled paragraph
+/// with no direction of its own takes in `doc` ([`paragraph_base_direction`]
+/// of such a paragraph) — `<w:docDefaults>` folded with the DEFAULT
+/// paragraph style (issue #556: a `<w:bidi/>` that lives only on `Normal`
+/// counts, as it does in Word), else `base`, the layout config's boot
+/// direction. What `SelectionChanged.direction` and the a11y mirror's
+/// document `direction` report. There is no section-level paragraph
+/// direction to consult: `<w:sectPr><w:bidi>` orders a section's columns,
+/// it sets no paragraph's direction (and is not modelled).
 fn document_base_direction(doc: &DocumentTree, base: ShapingDirection) -> ShapingDirection {
-    match doc.resolve_style_cascade(None).direction {
+    shaping_direction(doc.style_cascade().direction(None)).unwrap_or(base)
+}
+
+fn shaping_direction(d: Option<engine::TextDirection>) -> Option<ShapingDirection> {
+    d.map(|d| match d {
+        engine::TextDirection::Rtl => ShapingDirection::Rtl,
+        engine::TextDirection::Ltr => ShapingDirection::Ltr,
+    })
+}
+
+/// Issues #195 / #552 / #731 — THE paragraph direction resolution, shared
+/// by layout ([`resolve_base_direction`]), the caret's / toolbar's
+/// paragraph-direction read-back, the picture rects and the accessibility
+/// mirror, so the screen reader's `dir` can never disagree with the
+/// direction the paragraph was laid out in. Precedence:
+/// 1. The paragraph's own `props.direction` (Word's `<w:bidi>`; the
+///    reader folds `<w:docDefaults>`, the style chain — the default
+///    paragraph style's for a paragraph naming none, #556 — and the direct
+///    formatting into it, and so does every engine door that sets a style).
+/// 2. What its APPLIED style's cascade declares (`styles.direction`): for
+///    a paragraph whose props were never cascaded (an HTML paste, a seed
+///    page) — `Normal`'s `<w:bidi/>` for one naming no style, never
+///    `Normal`'s for one in a style outside `Normal`'s family (Word).
+/// 3. `base` — the layout config's boot base (LTR in the editor since
+///    issue #552).
+///
+/// There is NO first-strong step (issue #731): Word never infers a
+/// paragraph's direction from its text — a paragraph read from `.docx`
+/// with no `<w:bidi>` anywhere in its style chain is LTR whatever script
+/// it holds. Auto-direction is a WRITE-time decision instead
+/// ([`typed_text_direction`]): text typed into an empty paragraph makes
+/// it explicitly RTL when its first strong character is.
+fn paragraph_base_direction(
+    p: &engine::Paragraph,
+    styles: &engine::StyleCascade<'_>,
+    base: ShapingDirection,
+) -> ShapingDirection {
+    shaping_direction(
+        p.props
+            .direction
+            .or_else(|| styles.direction(p.style_id.as_deref())),
+    )
+    .unwrap_or(base)
+}
+
+/// Issue #731 — the ONE auto-direction rule, applied when text LANDS in a
+/// paragraph (never when one is read or laid out): a paragraph that held
+/// no text ([`holds_no_text`]) and has no direction of its own
+/// (`props.direction` — its cascade declares no `<w:bidi>`) becomes
+/// explicitly right-to-left when the first strong character of the text
+/// landing in it is RTL. The
+/// caller stamps the answer as a DIRECT override in the same undo step
+/// as the text ([`with_typed_direction`]), so the saved `.docx` carries
+/// `<w:bidi/>` and Word — and our own reopen — shows the same paragraph.
+/// A paragraph that already holds text, or whose direction is set (read
+/// from a file, chosen on the toolbar, inherited through Enter), is never
+/// flipped; Latin text decides nothing (the paragraph keeps the document
+/// default). Every typing door goes through it: `InsertText` (body,
+/// stories, the Phase-1 append — an IME commit and a one-line paste are
+/// `InsertText`s), the multi-line `PastePlain` line by line
+/// ([`multiline_typed_direction`]), `PasteHtml`'s landing paragraph, the
+/// `RenderPage` seed, and the IME preview (so the composition previews in
+/// the direction it commits with).
+fn typed_text_direction(
+    was_empty: bool,
+    own: Option<engine::TextDirection>,
+    text: &str,
+) -> Option<engine::TextDirection> {
+    (was_empty && own.is_none() && first_strong_direction(text) == Some(ShapingDirection::Rtl))
+        .then_some(engine::TextDirection::Rtl)
+}
+
+/// Issue #731 — "the paragraph holds no text yet" for
+/// [`typed_text_direction`]: nothing but whitespace and inline objects
+/// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
+/// the mark and a space, Word's empty-note shape).
+fn holds_no_text(text: &str) -> bool {
+    text.chars().all(|c| c == '\u{FFFC}' || c.is_whitespace())
+}
+
+/// [`typed_text_direction`] for `text` landing in the paragraph at `at`
+/// of `doc` (the tree BEFORE the insertion).
+fn typed_direction_at(
+    doc: &DocumentTree,
+    at: &BridgeBlockPath,
+    text: &str,
+) -> Option<engine::TextDirection> {
+    let p = doc.paragraph_at_path(&bridge_to_engine_path(at.clone()))?;
+    typed_text_direction(holds_no_text(&p.text), p.props.direction, text)
+}
+
+/// The base direction an IME composition previews with: the direction the
+/// commit will give the paragraph ([`typed_text_direction`]), else the
+/// paragraph's own resolution — so committing never flips the line.
+/// `para` is the paragraph the commit LANDS in: the preview's `base`
+/// (issue #571 — a replaced selection already taken out).
+fn composition_base_direction(
+    para: &engine::Paragraph,
+    composition: &str,
+    cfg: &RenderConfig,
+    sctx: StyleContext,
+) -> ShapingDirection {
+    match typed_text_direction(holds_no_text(&para.text), para.props.direction, composition) {
         Some(engine::TextDirection::Rtl) => ShapingDirection::Rtl,
-        Some(engine::TextDirection::Ltr) => ShapingDirection::Ltr,
-        None => base,
+        Some(engine::TextDirection::Ltr) | None => resolve_base_direction(para, cfg, sctx),
     }
 }
 
-/// The precedence of [`resolve_base_direction`] against an explicit
-/// document-base `fallback` — the single resolution shared by layout, the
-/// caret's paragraph-direction read-back and the accessibility mirror
-/// (issue #195), so the screen reader's `dir` can never disagree with the
-/// direction the paragraph was laid out in.
-fn paragraph_base_direction(p: &engine::Paragraph, fallback: ShapingDirection) -> ShapingDirection {
-    if let Some(d) = p.props.direction {
-        return match d {
-            engine::TextDirection::Ltr => ShapingDirection::Ltr,
-            engine::TextDirection::Rtl => ShapingDirection::Rtl,
-        };
+/// Stamp a [`typed_text_direction`] answer on the paragraphs `from..=to`
+/// (one paragraph when equal) as a direct override — `set_direction`, the
+/// toolbar's own write, so `ApplyStyle` keeps it and the writer emits it.
+fn with_typed_direction(
+    doc: DocumentTree,
+    from: &BridgeBlockPath,
+    to: &BridgeBlockPath,
+    direction: Option<engine::TextDirection>,
+) -> DocumentTree {
+    match direction {
+        Some(d) => doc.set_direction(
+            EnginePos {
+                path: bridge_to_engine_path(from.clone()),
+                offset: 0,
+            },
+            EnginePos {
+                path: bridge_to_engine_path(to.clone()),
+                offset: 0,
+            },
+            d,
+        ),
+        None => doc,
     }
-    first_strong_direction(&p.text).unwrap_or(fallback)
+}
+
+/// Issue #731 — [`typed_text_direction`] for a multi-line plain paste of
+/// `text` at `start` in `doc` (before the paste), decided as if the lines
+/// were TYPED with Enter between them: line 0 lands in the paragraph at
+/// `start`; every later line lands at the start of the paragraph the
+/// split opened, which holds the original paragraph's tail (empty when
+/// the paste is at the paragraph's end). The first line whose paragraph
+/// takes RTL stamps it and every paragraph after it (Enter copies the
+/// direction it would have inherited). Answers that line's index.
+fn multiline_typed_direction(
+    doc: &DocumentTree,
+    start: &BridgeLogicalPos,
+    text: &str,
+) -> Option<(u32, engine::TextDirection)> {
+    let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
+    let tail_empty = p
+        .text
+        .get(start.offset as usize..)
+        .is_none_or(holds_no_text);
+    text.split('\n').enumerate().find_map(|(i, line)| {
+        let was_empty = if i == 0 {
+            holds_no_text(&p.text)
+        } else {
+            tail_empty
+        };
+        typed_text_direction(was_empty, p.props.direction, line).map(|d| (i as u32, d))
+    })
+}
+
+/// Issue #731 — the one-paragraph document `RenderPage` seeds: `text`
+/// typed into a fresh document's empty paragraph, so the typing rule
+/// ([`typed_text_direction`]) decides its direction — an Arabic seed is an
+/// explicitly RTL paragraph, as if the user had typed it.
+fn seeded_document(text: &str) -> DocumentTree {
+    let top = BridgeBlockPath {
+        steps: vec![BridgePathStep::Block { idx: 0 }],
+    };
+    with_typed_direction(
+        DocumentTree::from_text(text),
+        &top,
+        &top,
+        typed_text_direction(true, None, text),
+    )
+}
+
+/// `path` with its last `Block` step moved `by` blocks forward — the
+/// paragraph a multi-line paste's line `by` landed in.
+fn block_path_plus(path: &BridgeBlockPath, by: u32) -> BridgeBlockPath {
+    let mut out = path.clone();
+    if let Some(BridgePathStep::Block { idx }) = out
+        .steps
+        .iter_mut()
+        .rev()
+        .find(|s| matches!(s, BridgePathStep::Block { .. }))
+    {
+        *idx = idx.saturating_add(by);
+    }
+    out
 }
 
 /// Pull the four Phase-2 indent fields off `para.props`, convert to layout
@@ -6720,7 +6862,7 @@ fn with_paragraph_config<R>(
     sctx: StyleContext,
     lay_out: impl FnOnce(ParagraphConfig<'_>) -> R,
 ) -> R {
-    let base_direction = resolve_base_direction(para, cfg);
+    let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
     let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
     let (lh_px, lh_exact, font_line) =
@@ -9730,14 +9872,14 @@ fn build_a11y_note(
     doc: &DocumentTree,
     anchor: engine::NoteAnchor,
     marker: &str,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
 ) -> Option<A11yNode> {
     let story = doc.note_story(anchor)?;
     let id = a11y_note_id(anchor);
     let id_prefix = format!("{id}:");
     let nodes = build_a11y_nodes_of(
         &story.body,
-        direction,
+        dirs,
         A11yScope {
             id_prefix: &id_prefix,
             self_marker: Some(marker),
@@ -9751,6 +9893,18 @@ fn build_a11y_note(
         marker: marker.to_string(),
         nodes,
     }))
+}
+
+/// Issue #731 — what every node of the a11y walk resolves its direction
+/// from: the DOCUMENT's direction (every paragraph node's `direction`,
+/// [`Engine::document_direction`]) and [`paragraph_base_direction`]'s
+/// inputs (the body's style cascade — stories share the document's style
+/// table — and the layout config's base).
+#[derive(Clone, Copy)]
+struct A11yDirs<'a> {
+    document: Direction,
+    styles: engine::StyleCascade<'a>,
+    base: ShapingDirection,
 }
 
 /// Issue #165 — where a block list sits, for the text-box region ids its
@@ -9868,7 +10022,7 @@ fn write_text_box_story(
 /// [`MAX_TEXT_BOX_LAYOUT_DEPTH`] (the layout / reader nesting cap).
 fn build_a11y_nodes_of<'b>(
     blocks: impl IntoIterator<Item = &'b engine::Block>,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
 ) -> Vec<A11yNode> {
     let mut out = Vec::new();
@@ -9876,10 +10030,10 @@ fn build_a11y_nodes_of<'b>(
         let path = format!("{}{i}", scope.path_prefix);
         match b {
             engine::Block::Paragraph(p) => {
-                push_a11y_paragraph(&mut out, p, direction, scope, &path);
+                push_a11y_paragraph(&mut out, p, dirs, scope, &path);
             }
             engine::Block::Table(t) => out.push(A11yNode::Table(build_a11y_table(
-                t, i as u32, direction, scope, &path,
+                t, i as u32, dirs, scope, &path,
             ))),
         }
     }
@@ -9891,26 +10045,23 @@ fn build_a11y_nodes_of<'b>(
 fn push_a11y_paragraph(
     out: &mut Vec<A11yNode>,
     p: &engine::Paragraph,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
     path: &str,
 ) {
     /* Issue #195 — the paragraph's OWN base direction (explicit bidi →
-    first-strong → document base), exactly as layout resolves it. */
-    let fallback = match direction {
-        Direction::Rtl => ShapingDirection::Rtl,
-        Direction::Ltr => ShapingDirection::Ltr,
-    };
-    let resolved_direction = match paragraph_base_direction(p, fallback) {
+    its style cascade → the layout base; issue #731: never its text),
+    exactly as layout resolves it. */
+    let resolved_direction = match paragraph_base_direction(p, &dirs.styles, dirs.base) {
         ShapingDirection::Rtl => Direction::Rtl,
         ShapingDirection::Ltr => Direction::Ltr,
     };
     out.push(A11yNode::Paragraph(A11yParagraph {
-        direction,
+        direction: dirs.document,
         resolved_direction,
         runs: a11y_runs(p, &a11y_inline_marks(p, scope, path)),
     }));
-    push_a11y_text_boxes(out, p, direction, scope, path);
+    push_a11y_text_boxes(out, p, dirs, scope, path);
     /* Issue #203 — the footnotes FIRST referenced in this paragraph
     follow it (after its text boxes), in reference order. Endnotes
     collect at the end of the tree instead (`build_a11y_nodes`). */
@@ -9928,7 +10079,7 @@ fn push_a11y_paragraph(
                 continue;
             }
             let marker = notes.markers.get(&anchor).cloned().unwrap_or_default();
-            if let Some(node) = build_a11y_note(notes.doc, anchor, &marker, direction) {
+            if let Some(node) = build_a11y_note(notes.doc, anchor, &marker, dirs) {
                 out.push(node);
             }
         }
@@ -9939,7 +10090,7 @@ fn push_a11y_paragraph(
 fn push_a11y_text_boxes(
     out: &mut Vec<A11yNode>,
     p: &engine::Paragraph,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
     path: &str,
 ) {
@@ -9961,7 +10112,7 @@ fn push_a11y_text_boxes(
         let inner_prefix = format!("{id}/");
         let nodes = build_a11y_nodes_of(
             &story.body,
-            direction,
+            dirs,
             A11yScope {
                 id_prefix: &inner_prefix,
                 path_prefix: "",
@@ -9985,7 +10136,7 @@ fn push_a11y_text_boxes(
 fn build_a11y_table(
     t: &engine::Table,
     block_index: u32,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
     path: &str,
 ) -> A11yTable {
@@ -10019,7 +10170,7 @@ fn build_a11y_table(
             for (j, b) in cell.blocks.iter().enumerate() {
                 if let engine::Block::Paragraph(p) = b {
                     let cell_path = format!("{path}.{r}x{c}.{j}");
-                    push_a11y_paragraph(&mut nodes, p, direction, scope, &cell_path);
+                    push_a11y_paragraph(&mut nodes, p, dirs, scope, &cell_path);
                 }
             }
             out_cells.push(A11yCell {
@@ -11087,7 +11238,7 @@ impl Engine {
     /// `cfg` so subsequent InsertText/Undo/Redo commands repaint without
     /// re-specifying params, then paint the first frame.
     fn render_page(&mut self, text: String, mut cfg: RenderConfig) -> Event {
-        self.install_undo_stack(UndoStack::new(DocumentTree::from_text(&text), 100));
+        self.install_undo_stack(UndoStack::new(seeded_document(&text), 100));
         /* Issue #239 — a `SetZoom` / `SetDeviceScale` sent before this,
         the engine's first `RenderPage`, had no layout config to fold into
         and was stashed as pending (see `do_set_zoom` / `do_set_device_scale`).
@@ -11132,7 +11283,16 @@ impl Engine {
         let pos = at
             .map(to_engine_pos)
             .unwrap_or_else(|| self.undo.current().end_of_document());
+        /* Issue #731 — text landing in an empty paragraph decides its
+        direction (the one typing rule). */
+        let typed = self
+            .undo
+            .current()
+            .paragraph_at_path(&pos.path)
+            .and_then(|p| typed_text_direction(holds_no_text(&p.text), p.props.direction, &text));
+        let at_path = engine_to_bridge_path(pos.path.clone());
         let new_doc = self.undo.current().insert_text(pos, &text);
+        let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed);
         self.undo.push(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -12519,8 +12679,8 @@ impl Engine {
         with_composition: bool,
         note_markers: &HashMap<engine::NoteAnchor, String>,
     ) -> Vec<layout::LayoutDegradation> {
-        /* Issue #552 — the document's default direction, like the body. */
-        let Some(cfg) = self.layout_cfg.as_ref().map(|c| c.for_document(doc)) else {
+        /* Issues #552 / #731 — directions resolve like the body's. */
+        let Some(cfg) = self.layout_cfg.clone() else {
             return Vec::new();
         };
         if !pages
@@ -12607,9 +12767,10 @@ impl Engine {
         ),
         Box<Event>,
     > {
-        /* Issue #552 — a paragraph with no direction and no strong
-        character takes the DOCUMENT's default (`for_document`). */
-        let cfg = match self.layout_cfg.as_ref().map(|c| c.for_document(&doc)) {
+        /* Issues #552 / #731 — a paragraph with no direction of its own
+        takes its style cascade's, else the config's base
+        (`paragraph_base_direction`). */
+        let cfg = match self.layout_cfg.clone() {
             Some(c) => c,
             None => {
                 return Err(Box::new(Event::error_kind(
@@ -13185,9 +13346,15 @@ impl Engine {
                         let para_box = if let Some((c, off, end)) = comp {
                             /* Issue #571 — the ONE splice (a replaced
                             selection taken out). */
-                            let CompositionPreview { text, spans, .. } =
-                                composition_preview(para, c, off, end, sctx, cfg.px_size, scale);
-                            let base_direction = resolve_base_direction(para, &cfg);
+                            let CompositionPreview {
+                                base: preview_base,
+                                text,
+                                spans,
+                            } = composition_preview(para, c, off, end, sctx, cfg.px_size, scale);
+                            /* Issue #731 — previews in the direction
+                            the commit gives the paragraph it lands in. */
+                            let base_direction =
+                                composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, base_direction, scale);
                             let tab_stops_px = tab_stops_to_layout_px(&para.props.tab_stops, scale);
@@ -15498,11 +15665,8 @@ impl Engine {
         resizes by `new_emu = emu × new_px / old_px`, so it needs the
         current EMU alongside the current px rect. */
         let doc = self.undo.current();
-        let fallback_dir = self
-            .layout_cfg
-            .as_ref()
-            .map(|c| c.base_direction)
-            .unwrap_or(ShapingDirection::Ltr);
+        let fallback_dir = self.layout_base_direction();
+        let styles = doc.style_cascade();
         /* Issue #206 — a box picture's path is rooted in its story: resolve
         each story tree once (keyed by its rid). Issue #573 — a band
         picture's in the part being edited. */
@@ -15535,7 +15699,7 @@ impl Engine {
             /* Issue #554 — the paragraph's effective base direction. */
             im.rtl = !im.floating
                 && para.is_some_and(|p| {
-                    paragraph_base_direction(p, fallback_dir) == ShapingDirection::Rtl
+                    paragraph_base_direction(p, &styles, fallback_dir) == ShapingDirection::Rtl
                 });
             let io = para.and_then(|p| p.inline_objects.iter().find(|io| io.at == im.at));
             if let Some(io) = io
@@ -16992,38 +17156,44 @@ impl Engine {
 
     /// Resolved base direction of the paragraph at `path`, used by the
     /// UAX #9 visual-arrow flip (UX_BEHAVIOR_SPEC §III.1). Falls back in
-    /// the same precedence the layout pass uses:
+    /// the same precedence the layout pass uses (issue #731: never the
+    /// paragraph's text):
     /// 1. Paragraph's explicit `props.direction` (Word's `<w:bidi>`).
-    /// 2. `first_strong_direction` over the paragraph text — the same
-    ///    inference layout applies when `props.direction` is `None`.
-    /// 3. The document's default direction ([`Self::document_direction`]:
+    /// 2. The document's default direction ([`Self::document_direction`]:
     ///    `<w:docDefaults>` `<w:bidi>`, else the boot base the TS shell
     ///    seeds — LTR since issue #552).
-    /// 4. `Ltr` if no `layout_cfg` is set (defensive — engine should
+    /// 3. `Ltr` if no `layout_cfg` is set (defensive — engine should
     ///    always carry a config once `render_document` has run).
     fn paragraph_direction_at(&self, path: &BridgeBlockPath) -> ShapingDirection {
         let engine_path = bridge_to_engine_path(path.clone());
-        let fallback = self.document_direction();
+        /* Styles are document-wide: a story paragraph resolves against
+        the body's style table. */
+        let styles = self.undo.current().style_cascade();
+        let base = self.layout_base_direction();
         self.with_selection_doc(|d| {
             d.paragraph_at_path(&engine_path)
-                .map(|p| paragraph_base_direction(p, fallback))
+                .map(|p| paragraph_base_direction(p, &styles, base))
         })
-        .unwrap_or(fallback)
+        .unwrap_or_else(|| self.document_direction())
+    }
+
+    /// Issue #552 — the layout config's base direction (the boot base the
+    /// shell seeds — LTR since issue #552; `Ltr` before the first
+    /// `RenderPage`): [`paragraph_base_direction`]'s last resort, exactly
+    /// as the layout pass uses it.
+    fn layout_base_direction(&self) -> ShapingDirection {
+        self.layout_cfg
+            .as_ref()
+            .map_or(ShapingDirection::Ltr, |c| c.base_direction)
     }
 
     /// Issue #552 — the document's default paragraph direction
     /// ([`document_base_direction`] of the body tree over the layout
-    /// config's boot base; `Ltr` before the first `RenderPage`). The
-    /// fallback of every direction read-back, exactly as
-    /// [`RenderConfig::for_document`] is the layout pass's. Document
-    /// defaults are document-wide, so a header / footer / note story
-    /// resolves against the same value.
+    /// config's base): what an unstyled paragraph with no direction of its
+    /// own resolves to. Document defaults are document-wide, so a header /
+    /// footer / note story resolves against the same value.
     fn document_direction(&self) -> ShapingDirection {
-        let base = self
-            .layout_cfg
-            .as_ref()
-            .map_or(ShapingDirection::Ltr, |c| c.base_direction);
-        document_base_direction(self.undo.current(), base)
+        document_base_direction(self.undo.current(), self.layout_base_direction())
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`
@@ -17093,7 +17263,7 @@ impl Engine {
     /// paint or when no face is loaded.
     fn caret_mark_extents(&self, path: &BridgeBlockPath) -> Option<(f32, f32)> {
         let real = self.undo.current();
-        let cfg = self.layout_cfg.as_ref()?.for_document(real);
+        let cfg = self.layout_cfg.clone()?;
         if self.fonts.is_empty() {
             return None;
         }
@@ -17103,7 +17273,7 @@ impl Engine {
         let engine_path = bridge_to_engine_path(path.clone());
         self.with_selection_doc(|doc| {
             let para = doc.paragraph_at_path(&engine_path)?;
-            let direction = resolve_base_direction(para, &cfg);
+            let direction = resolve_base_direction(para, &cfg, sctx);
             mark_caret_extents(para, &cfg, scale, sctx, &fonts, direction)
         })
     }
@@ -17446,7 +17616,10 @@ impl Engine {
             self.delete_range_in(&temp, &start, &end, RowDelete::Remove)
         };
         let was_empty = paragraph_is_empty(&base, &start);
+        /* Issue #731 — as in the body. */
+        let typed = typed_direction_at(&base, &start.path, &text);
         let new_doc = base.insert_text(to_engine_pos(start.clone()), &text);
+        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
         let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` is the live selection's start or
         `do_insert_text_interactive`'s `clamp_pos`'d `at`, never a raw wire
@@ -17639,10 +17812,22 @@ impl Engine {
         } else {
             self.delete_range_in(&temp, &start, &end, RowDelete::Remove)
         };
-        let (new_doc, caret_pos) = base.insert_multiline(to_engine_pos(start), &text);
+        /* Issue #731 — the lines decide their paragraphs' direction as
+        if typed. */
+        let typed = multiline_typed_direction(&base, &start, &text);
+        let (new_doc, caret_pos) = base.insert_multiline(to_engine_pos(start.clone()), &text);
         let caret = BridgeLogicalPos {
             path: engine_to_bridge_path(caret_pos.path),
             offset: caret_pos.offset,
+        };
+        let new_doc = match typed {
+            Some((line, d)) => with_typed_direction(
+                new_doc,
+                &block_path_plus(&start.path, line),
+                &caret.path,
+                Some(d),
+            ),
+            None => new_doc,
         };
         self.commit_story_edit(&new_doc, caret)
     }
@@ -19099,6 +19284,11 @@ impl Engine {
             self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
         };
         let was_empty = paragraph_is_empty(&base, &start);
+        /* Issue #731 — text typed into an empty paragraph with no
+        direction of its own makes it explicitly RTL when the text's first
+        strong character is (the IME commit and a one-line paste come
+        through here too). Same undo step as the text. */
+        let typed = typed_direction_at(&base, &start.path, &text);
         let mut new_doc = if tracking {
             base.tracked_insert_text(
                 to_engine_pos(start.clone()),
@@ -19109,6 +19299,7 @@ impl Engine {
         } else {
             base.insert_text(to_engine_pos(start.clone()), &text)
         };
+        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
         /* Issue #512 audit: `start` is the live selection's start (every
         selection store is clamped) or the `clamp_pos`'d `at` above - never a
         raw wire offset - so the add cannot wrap. */
@@ -19927,12 +20118,17 @@ impl Engine {
     /// directly. Phase 5 PR 3b: nested tables inside cells stay flat — the
     /// recursive `nodes` slot is empty for nested tables until PR 4.
     fn build_a11y_nodes(&self) -> Vec<A11yNode> {
-        /* Issue #552 — the DOCUMENT's default direction. */
-        let direction = match self.document_direction() {
-            ShapingDirection::Rtl => Direction::Rtl,
-            ShapingDirection::Ltr => Direction::Ltr,
-        };
         let doc = self.undo.current();
+        /* Issues #552 / #731 — the DOCUMENT's default direction, and what
+        each paragraph resolves its own from. */
+        let direction = A11yDirs {
+            document: match self.document_direction() {
+                ShapingDirection::Rtl => Direction::Rtl,
+                ShapingDirection::Ltr => Direction::Ltr,
+            },
+            styles: doc.style_cascade(),
+            base: self.layout_base_direction(),
+        };
         /* Issue #203 — the body walk carries the note context: reference
         marks read as their document-order markers, and each footnote's
         region follows the paragraph of its first reference. */
@@ -20179,6 +20375,10 @@ impl Engine {
             Ok(d) => d,
             Err(e) => return *e,
         };
+        /* Issue #731 — the lines decide their paragraphs' direction as
+        if typed with Enter between them. */
+        let typed = multiline_typed_direction(&base, &start, &normalized);
+        let first = start.path.clone();
         /* Issue #366 — with review mode on, every pasted line is a
         tracked insertion and every newline an inserted paragraph mark. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -20191,7 +20391,17 @@ impl Engine {
         } else {
             base.insert_multiline(to_engine_pos(start), &normalized)
         };
-        self.commit_edit(new_doc, to_bridge_pos(caret))
+        let caret = to_bridge_pos(caret);
+        let new_doc = match typed {
+            Some((line, d)) => with_typed_direction(
+                new_doc,
+                &block_path_plus(&first, line),
+                &caret.path,
+                Some(d),
+            ),
+            None => new_doc,
+        };
+        self.commit_edit(new_doc, caret)
     }
 
     /// Issue #366 — the tree a paste over `[start, end)` lands in: the
@@ -20269,6 +20479,14 @@ impl Engine {
         if let Some(numbering) = adopted.numbering {
             base.numbering = numbering;
         }
+        /* Issue #731 — the first pasted paragraph's text lands in the
+        paragraph at the caret: the typing rule decides that paragraph's
+        direction (the pasted paragraphs after it keep their own). */
+        let typed = match blocks_in.first() {
+            Some(engine::Block::Paragraph(p0)) => typed_direction_at(&base, &start.path, &p0.text),
+            _ => None,
+        };
+        let landing = start.path.clone();
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -20281,6 +20499,7 @@ impl Engine {
         } else {
             base.insert_rich_blocks(to_engine_pos(start), &blocks_in)
         };
+        let new_doc = with_typed_direction(new_doc, &landing, &landing, typed);
         self.commit_edit(new_doc, to_bridge_pos(caret))
     }
 
@@ -21145,19 +21364,24 @@ impl Engine {
         doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
     ) -> Event {
-        self.open_built_document(doc, defaults, true, Vec::new())
+        self.open_built_document(doc, defaults, true, true, Vec::new())
     }
 
     /// [`Self::open_synthesized_document`]'s body. `host_page_setup`:
     /// the host's default page size replaces the body section's geometry
     /// (a `.txt` / `.html` file says nothing about pages); `false` keeps
     /// the geometry the importer read (a `.doc` section's SEPX, issue
-    /// #567). `warnings` rides `DocumentLoaded` (issue #406).
+    /// #567). `auto_directions`: a `.txt` / `.html` file's paragraphs
+    /// take their typed direction (#339); a `.doc` says what direction
+    /// each paragraph has (`sprmPFBiDi`, absent = LTR), so its
+    /// paragraphs are never flipped by their text (issue #731).
+    /// `warnings` rides `DocumentLoaded` (issue #406).
     fn open_built_document(
         &mut self,
         mut doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
         host_page_setup: bool,
+        auto_directions: bool,
         warnings: Vec<bridge::ReadWarning>,
     ) -> Event {
         let page_size = match defaults.as_ref().and_then(|d| d.page_size) {
@@ -21170,7 +21394,9 @@ impl Engine {
         }
         doc.settings.default_page_size = page_size;
         doc.settings.widow_control_default = defaults.and_then(|d| d.widow_control).unwrap_or(true);
-        stamp_auto_directions(&mut doc);
+        if auto_directions {
+            stamp_auto_directions(&mut doc);
+        }
         let paragraph_count = doc.paragraph_count();
         self.tracking_changes = false;
         *self.detached_package.borrow_mut() = None;
@@ -21214,7 +21440,13 @@ impl Engine {
             self.document_name = n.map(|n| docx_name_for_legacy(&n));
         }
         let warnings = read_report::legacy_not_imported_warnings(&import.not_imported);
-        self.open_built_document(import.document, defaults, !import.has_page_setup, warnings)
+        self.open_built_document(
+            import.document,
+            defaults,
+            !import.has_page_setup,
+            false,
+            warnings,
+        )
     }
 
     /// Issue #338 — `Command::CloseDocument`: back to the seeded empty
@@ -24134,7 +24366,7 @@ mod tests {
             ctx: None,
             fonts: HashMap::new(),
             font_priority: HashMap::new(),
-            undo: UndoStack::new(DocumentTree::from_text("مرحبا"), 8),
+            undo: UndoStack::new(seeded_document("مرحبا"), 8),
             layout_cfg: None,
             atlas: GlyphAtlas::new(),
             vello: None,
@@ -24193,7 +24425,7 @@ mod tests {
             ctx: None,
             fonts: HashMap::new(),
             font_priority: HashMap::new(),
-            undo: UndoStack::new(DocumentTree::from_text("مرحبا"), 8),
+            undo: UndoStack::new(seeded_document("مرحبا"), 8),
             layout_cfg: None,
             atlas: GlyphAtlas::new(),
             vello: None,
@@ -34019,6 +34251,7 @@ mod doc_styles_tests;
 /// re-opens (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod minted_paragraph_tests;
+
 #[cfg(test)]
 mod part_media_tests;
 #[cfg(test)]
@@ -34030,6 +34263,11 @@ mod pbdr_style_cascade_tests;
 /// mirrorMargins (per-page margins), end to end.
 #[cfg(test)]
 mod settings_toggle_tests;
+/// Issue #731 — paragraph direction is a property, decided when text is
+/// typed into an empty paragraph, never inferred from text at read /
+/// layout time (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod typed_direction_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
