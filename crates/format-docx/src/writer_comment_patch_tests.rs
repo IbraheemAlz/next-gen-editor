@@ -694,7 +694,11 @@ fn a_splice_into_a_paragraph_with_tracked_changes_keeps_its_ids() {
         );
         let bytes = save(&archive, &doc);
         let out = document_xml_of(&bytes);
-        assert!(!out.contains('\u{E000}'), "an unresolved token: {out}");
+        /* Issue #656 — a token is spelled with U+0001 / U+0002. */
+        assert!(
+            !out.contains(['\u{1}', '\u{2}']),
+            "an unresolved token: {out}"
+        );
         assert!(pure_insertion(&xml, &out), "{lo}..{hi}: {out}");
         let ids = annotation_ids(&out);
         let mut unique = ids.clone();
