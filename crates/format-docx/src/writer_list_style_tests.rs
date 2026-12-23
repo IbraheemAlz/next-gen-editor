@@ -302,7 +302,9 @@ fn a_new_or_regenerated_style_writes_its_numpr() {
     assert!(
         styles.contains(concat!(
             r#"<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/>"#,
-            r#"<w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
+            /* Issue #658 — the clone keeps `List Bullet`'s gallery flags. */
+            r#"<w:basedOn w:val="Normal"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/>"#,
+            r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
         )),
         "{styles}"
     );
@@ -459,14 +461,17 @@ fn command_borders_survive_a_restyle_and_a_save() {
         .document
         .set_paragraph_borders(at(4), at(4), Some(bottom_rule()))
         .set_paragraph_style(at(4), at(4), Some("Heading1".into()));
+    /* The command carries no `w:space`; a new edge takes Word's 1 pt
+    (issue #648). */
+    let mut placed = bottom_rule();
+    placed.bottom.as_mut().expect("bottom").space_pt = Some(1);
     let p = para(&doc, 4);
-    assert_eq!(p.direct_overrides.borders, Some(bottom_rule()));
-    assert_eq!(p.props.borders, Some(bottom_rule()), "kept by the restyle");
+    assert_eq!(p.direct_overrides.borders, Some(placed.clone()));
+    assert_eq!(p.props.borders, Some(placed), "kept by the restyle");
     let (bytes, back) = save_and_reread(&archive, &doc);
-    assert!(
-        nth_p(&entry(&bytes, "word/document.xml"), 4)
-            .contains(r#"<w:pBdr><w:bottom w:val="double" w:sz="12" w:color="1F4E79"/></w:pBdr>"#)
-    );
+    assert!(nth_p(&entry(&bytes, "word/document.xml"), 4).contains(
+        r#"<w:pBdr><w:bottom w:val="double" w:sz="12" w:space="1" w:color="1F4E79"/></w:pBdr>"#
+    ));
     assert_eq!(para(&back.document, 4).props.borders, p.props.borders);
     assert_eq!(
         para(&back.document, 4).direct_overrides.borders,

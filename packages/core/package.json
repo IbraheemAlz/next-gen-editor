@@ -14,6 +14,10 @@
     "./command-meta": {
       "types": "./src/commandMeta.generated.ts",
       "import": "./src/commandMeta.generated.ts"
+    },
+    "./paste-notes": {
+      "types": "./src/pasteNotes.ts",
+      "import": "./src/pasteNotes.ts"
     }
   },
   "files": [

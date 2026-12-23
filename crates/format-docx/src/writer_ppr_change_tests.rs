@@ -168,3 +168,117 @@ fn a_change_nested_in_a_recorded_ppr_is_not_read() {
     assert!(change.props.change.is_none());
     assert_eq!(save(&archive, &archive.document), xml);
 }
+
+/* Issue #662 — a paragraph-property change made in the editor with review
+mode on is written as the paragraph's `<w:pPrChange>` (a FRESH id, the
+recorded `<w:pPr>`) and reads back as the same model. */
+
+const SOURCE: &str = r#"<w:p><w:pPr><w:pStyle w:val="Quote"/><w:spacing w:after="120"/><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>source</w:t></w:r></w:p>"#;
+
+fn tracked<'a>() -> Option<engine::ReviewStamp<'a>> {
+    Some(engine::ReviewStamp {
+        author: "Rev & Co",
+        date: "2026-12-23T00:00:00Z",
+    })
+}
+
+fn at(block: u32) -> LogicalPos {
+    LogicalPos {
+        path: BlockPath::top(block),
+        offset: 0,
+    }
+}
+
+#[test]
+fn an_editor_made_change_is_written_and_reads_back() {
+    let (xml, archive) = open(&format!("{SOURCE}{PLAIN}"));
+    let centred = archive
+        .document
+        .paragraph_command(at(0), at(0), tracked(), |d, s, e| {
+            Some(d.set_alignment(s, e, Alignment::Center))
+        })
+        .expect("changed");
+    let out = save(&archive, &centred);
+    /* The source `<w:pPr>` is spliced: its bytes stay, the new alignment
+    and the change record are insertions (the record last, after the
+    mark's `<w:rPr>`), with a resolved package-unique id. */
+    let ppr_start = out.find("<w:pPr>").unwrap();
+    let ppr = &out[ppr_start..ppr_start + out[ppr_start..].find("</w:pPr><w:r>").unwrap()];
+    assert!(
+        ppr.starts_with(r#"<w:pPr><w:pStyle w:val="Quote"/><w:spacing w:after="120"/><w:jc w:val="center"/><w:rPr><w:b/></w:rPr><w:pPrChange w:id=""#),
+        "{ppr}"
+    );
+    assert!(
+        ppr.ends_with(r#"" w:author="Rev &amp; Co" w:date="2026-12-23T00:00:00Z"><w:pPr><w:pStyle w:val="Quote"/><w:spacing w:after="120"/></w:pPr></w:pPrChange>"#),
+        "{ppr}"
+    );
+    assert!(
+        !out.contains('\u{1}') && !out.contains('\u{2}'),
+        "no id token left: {out}"
+    );
+    /* Pure insertion: the source paragraphs' bytes are all still there,
+    in order (the pieces between the insertions). */
+    let mut from = 0;
+    for piece in [
+        r#"<w:pPr><w:pStyle w:val="Quote"/><w:spacing w:after="120"/>"#,
+        "<w:rPr><w:b/></w:rPr>",
+        "</w:pPr><w:r><w:t>source</w:t></w:r></w:p>",
+        PLAIN,
+    ] {
+        assert!(xml.contains(piece), "{piece} is source bytes");
+        let found = out[from..]
+            .find(piece)
+            .unwrap_or_else(|| panic!("{piece} kept in order: {out}"));
+        from += found + piece.len();
+    }
+    /* Read back: the same record, listed, and accept / reject work. */
+    let again = reread(&archive, &centred);
+    let p = again.nth_paragraph(0).unwrap();
+    assert_eq!(p.props.alignment, Some(Alignment::Center));
+    let c = p.props_change().expect("read back");
+    assert_eq!(c.revision.author, "Rev & Co");
+    assert_eq!(c.style_id.as_deref(), Some("Quote"));
+    assert_eq!(c.props.alignment, None);
+    assert_eq!(c.props.spacing.after_twips, 120);
+    assert_eq!(again.revision_entries().len(), 1);
+    let rejected = again.resolve_all_revisions(false);
+    let p = rejected.nth_paragraph(0).unwrap();
+    assert_eq!(p.props.alignment, None);
+    assert_eq!(p.style_id.as_deref(), Some("Quote"));
+    assert!(!save(&archive, &rejected).contains("pPrChange"));
+    let accepted = again.resolve_all_revisions(true);
+    assert_eq!(
+        accepted.nth_paragraph(0).unwrap().props.alignment,
+        Some(Alignment::Center)
+    );
+    assert!(!save(&archive, &accepted).contains("pPrChange"));
+}
+
+#[test]
+fn an_editor_made_change_on_an_engine_paragraph_records_an_empty_ppr() {
+    /* A paragraph with no direct properties records `<w:pPr/>` (the
+    element is required); the minimal-package writer spells it too. */
+    let doc = engine::DocumentTree::from_paragraphs(["typed".to_string()]);
+    let changed = doc
+        .paragraph_command(at(0), at(0), tracked(), |d, s, e| {
+            Some(d.set_paragraph_indent(s, e, 36.0, 0.0, 0.0))
+        })
+        .expect("changed");
+    let bytes = crate::save_docx(&changed).expect("save");
+    let xml = document_xml_of(&bytes);
+    assert!(xml.contains(r#"<w:ind w:start="720"/>"#), "{xml}");
+    assert!(
+        xml.contains(r#"" w:author="Rev &amp; Co" w:date="2026-12-23T00:00:00Z"><w:pPr/></w:pPrChange></w:pPr>"#),
+        "{xml}"
+    );
+    let again = read_docx(&bytes).expect("re-read").document;
+    let p = again.nth_paragraph(0).unwrap();
+    let c = p.props_change().expect("read back");
+    assert_eq!(c.props.indent, engine::Indent::default());
+    assert_eq!(c.style_id, None);
+    let rejected = again.resolve_all_revisions(false);
+    assert_eq!(
+        rejected.nth_paragraph(0).unwrap().props.indent,
+        engine::Indent::default()
+    );
+}

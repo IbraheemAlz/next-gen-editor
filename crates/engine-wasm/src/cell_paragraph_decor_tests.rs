@@ -117,7 +117,7 @@ fn cell_paragraphs_carry_borders_shading_and_the_review_mark() {
     /* (0,0): yellow fill + a red bottom rule only. */
     let shaded = cell_para(t, 0, 0, 0);
     assert_eq!(shaded.shading, Some(YELLOW));
-    let b = shaded.borders.as_ref().expect("a bottom rule");
+    let b = &shaded.borders.as_ref().expect("a bottom rule").strokes;
     let bottom = b.bottom.as_ref().expect("bottom edge");
     assert_eq!(bottom.color, Some(RED_RULE));
     assert_eq!(bottom.size_eighth_pt, 12);
@@ -127,7 +127,7 @@ fn cell_paragraphs_carry_borders_shading_and_the_review_mark() {
     /* (0,1): a four-edge navy box over a pale-blue fill, then a bare one. */
     let boxed = cell_para(t, 0, 1, 0);
     assert_eq!(boxed.shading, Some(PALE_BLUE));
-    let b = boxed.borders.as_ref().expect("a box");
+    let b = &boxed.borders.as_ref().expect("a box").strokes;
     for edge in [&b.top, &b.left, &b.bottom, &b.right] {
         assert_eq!(edge.as_ref().and_then(|s| s.color), Some(NAVY_BOX));
     }
@@ -144,17 +144,27 @@ fn cell_paragraphs_carry_borders_shading_and_the_review_mark() {
 }
 
 #[test]
-fn the_decorations_paint_in_the_cell_and_never_move_a_box() {
+fn the_decorations_paint_in_the_cell_and_only_borders_take_room() {
     let engine = tests::test_engine_with_doc(fixture_doc());
     let pages = layout_of(&engine);
     let bare = layout_of(&tests::test_engine_with_doc(stripped_doc()));
 
-    /* Paint-only: the geometry is the decoration-free document's. */
+    /* Shading and review marks are paint-only: without the borders the
+    geometry is the decoration-free document's. */
+    let mut unbordered = fixture_doc();
+    for_each_cell_paragraph(&mut unbordered, |p| p.props.borders = None);
     assert_eq!(
-        layout::geometry_fingerprint(&pages),
+        layout::geometry_fingerprint(&layout_of(&tests::test_engine_with_doc(unbordered))),
         layout::geometry_fingerprint(&bare),
-        "decorations never move a box"
+        "a fill or a pilcrow never moves a box"
     );
+    /* Issue #648 — a border does: (0,0) grows by its rule (1 pt space +
+    1.5 pt line), (0,1) by both of its box's (1 + 1 pt each). */
+    let grew = |col: usize| {
+        cell_para(table_of(&pages), 0, col, 0).size.height
+            - cell_para(table_of(&bare), 0, col, 0).size.height
+    };
+    assert!((grew(0) - 2.5).abs() < 0.01 && (grew(1) - 4.0).abs() < 0.01);
     assert_eq!(
         format!("{:#018x}", layout::geometry_fingerprint(&pages)),
         PINNED_FINGERPRINT,
@@ -163,8 +173,10 @@ fn the_decorations_paint_in_the_cell_and_never_move_a_box() {
 
     let scene = render::scene::build_document_scene(&pages, 0.0);
 
-    /* The yellow fill is exactly the cell paragraph's rect. */
+    /* The yellow fill is the cell paragraph's rect down to the centre of
+    its bottom rule, the box's last 1.5 px. */
     let (x0, y0, x1, y1) = abs_rect(&pages, 0, 0, 0);
+    let rule_px = 1.5;
     let yellow = fills_of(&scene, YELLOW);
     assert_eq!(yellow.len(), 1, "{yellow:?}");
     let got = yellow[0];
@@ -172,30 +184,45 @@ fn the_decorations_paint_in_the_cell_and_never_move_a_box() {
         (got.0 - x0).abs() < 0.01
             && (got.1 - y0).abs() < 0.01
             && (got.2 - x1).abs() < 0.01
-            && (got.3 - y1).abs() < 0.01,
+            && (got.3 - (y1 - rule_px / 2.0)).abs() < 0.01,
         "fill {got:?} vs paragraph rect {:?}",
         (x0, y0, x1, y1)
     );
     assert!(y1 - y0 > 20.0, "a wrapped two-line paragraph: {}", y1 - y0);
 
-    /* The red bottom rule is centred on the paragraph's bottom edge and
-    spans its width (the stroke is a thin horizontal rect). */
+    /* The red bottom rule: across the text's width, below the text. */
     let rule = fills_of(&scene, RED_RULE);
     assert_eq!(rule.len(), 1, "{rule:?}");
     let r = rule[0];
     assert!((r.0 - x0).abs() < 0.01 && (r.2 - x1).abs() < 0.01, "{r:?}");
     assert!(
-        r.1 < y1 && r.3 > y1 && (r.3 - r.1) < 4.0,
-        "a hairline across y = {y1}: {r:?}"
+        (r.1 - (y1 - rule_px)).abs() < 0.01 && (r.3 - y1).abs() < 0.01,
+        "the last 1.5 px of the box ending at {y1}: {r:?}"
     );
 
-    /* The boxed paragraph: pale-blue fill + four navy strokes. */
+    /* The boxed paragraph: a pale-blue fill inside four navy strokes,
+    1 pt off the text on every side. */
     let (bx0, by0, bx1, by1) = abs_rect(&pages, 0, 1, 0);
     let pale = fills_of(&scene, PALE_BLUE);
     assert_eq!(pale.len(), 1, "{pale:?}");
-    assert!((pale[0].0 - bx0).abs() < 0.01 && (pale[0].3 - by1).abs() < 0.01);
-    assert!((pale[0].1 - by0).abs() < 0.01 && (pale[0].2 - bx1).abs() < 0.01);
-    assert_eq!(fills_of(&scene, NAVY_BOX).len(), 4, "four box edges");
+    let want = (bx0 - 1.5, by0 + 0.5, bx1 + 1.5, by1 - 0.5);
+    let p = pale[0];
+    assert!(
+        (p.0 - want.0).abs() < 0.01
+            && (p.1 - want.1).abs() < 0.01
+            && (p.2 - want.2).abs() < 0.01
+            && (p.3 - want.3).abs() < 0.01,
+        "{p:?} vs {want:?}"
+    );
+    let navy = fills_of(&scene, NAVY_BOX);
+    assert_eq!(navy.len(), 4, "four box edges");
+    let outer = navy
+        .iter()
+        .fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |o, r| {
+            (o.0.min(r.0), o.1.min(r.1), o.2.max(r.2), o.3.max(r.3))
+        });
+    assert!((outer.0 - (bx0 - 2.0)).abs() < 0.01 && (outer.1 - by0).abs() < 0.01);
+    assert!((outer.2 - (bx1 + 2.0)).abs() < 0.01 && (outer.3 - by1).abs() < 0.01);
 
     /* Each tracked mark adds its 4-rect pilcrow, nothing else. */
     let mut marks_off = fixture_doc();
@@ -429,5 +456,6 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
 /// Pinned with the fixture (A4, 72 pt margins, the 16 px test face at
 /// scale 1, Word's font-derived line pitch). Issue #702 — a word that
 /// fits only without its trailing space no longer wraps; was
-/// `0x2dffac664ee433f6`.
-const PINNED_FINGERPRINT: &str = "0x811551f768142d47";
+/// `0x2dffac664ee433f6`. Issue #648 — the first row grew by its
+/// paragraphs' border room (2.5 / 4 px); was `0x811551f768142d47`.
+const PINNED_FINGERPRINT: &str = "0x19574f8defb38e68";

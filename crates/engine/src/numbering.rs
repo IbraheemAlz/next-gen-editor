@@ -256,6 +256,155 @@ impl NumberingDefinitions {
         new_num_id
     }
 
+    /// Issue #744 — do the lists `a` and `b` number the same way, so that
+    /// "Continue numbering" may join one to the other: the same abstract
+    /// definition, or the same [`Self::list_kind_of`] (two decimal lists,
+    /// two bullet lists).
+    pub fn same_list_kind(&self, a: u32, b: u32) -> bool {
+        let abs = |n: u32| self.num_instances.get(&n).map(|i| i.abstract_num_id);
+        if abs(a).is_some() && abs(a) == abs(b) {
+            return true;
+        }
+        let kind = self.list_kind_of(a);
+        kind.is_some() && kind == self.list_kind_of(b)
+    }
+
+    /// Issue #744 — Word's "Restart at 1": a fresh `<w:num>` over
+    /// `num_id`'s abstract definition (its own level overrides kept) with
+    /// a `<w:startOverride>` on every level, set to that level's start.
+    /// Counters are kept per numId here, so the new num alone restarts
+    /// the count; Word keeps them per abstract definition and restarts a
+    /// num's level only through its start override (ECMA-376 §17.9.26),
+    /// which is why every level carries one — the saved document numbers
+    /// as the editor does. `None` for an unknown num. Sets `self.dirty`.
+    pub fn restart_list(&mut self, num_id: u32) -> Option<u32> {
+        let source = self.num_instances.get(&num_id)?.clone();
+        let abs = self.abstract_nums.get(&source.abstract_num_id)?;
+        let mut levels: Vec<u8> = abs.levels.iter().map(|l| l.ilvl).collect();
+        levels.extend(source.overrides.iter().map(|o| o.ilvl));
+        levels.sort_unstable();
+        levels.dedup();
+        let overrides = levels
+            .into_iter()
+            .map(|ilvl| LvlOverride {
+                ilvl,
+                start_override: Some(self.level_for(num_id, ilvl).map_or(1, |l| l.start)),
+                lvl: source.lvl_override(ilvl).and_then(|o| o.lvl.clone()),
+            })
+            .collect();
+        let new_num_id = self.next_num_id();
+        self.num_instances.insert(
+            new_num_id,
+            NumInstance {
+                num_id: new_num_id,
+                abstract_num_id: source.abstract_num_id,
+                overrides,
+            },
+        );
+        self.dirty = true;
+        Some(new_num_id)
+    }
+
+    /// Issue #768 — the distance one indent step moves an item at `ilvl`
+    /// of `num_id` (twips): the gap between its level's text indent and
+    /// the next level's (what a demotion would move it), else the
+    /// previous level's, else a quarter inch.
+    pub fn indent_step(&self, num_id: u32, ilvl: u8) -> i32 {
+        let start = |l: u8| self.level_for(num_id, l).map(|d| d.indent.start_twips);
+        let here = start(ilvl);
+        let next = ilvl.checked_add(1).and_then(start);
+        let prev = ilvl.checked_sub(1).and_then(start);
+        match (here, next, prev) {
+            (Some(h), Some(n), _) if n > h => n - h,
+            (Some(h), _, Some(p)) if h > p => h - p,
+            _ => 360,
+        }
+    }
+
+    /// Issue #768 — Word's Tab on the FIRST item of a list: every level
+    /// of `num_id` moves `delta` indent steps ([`Self::indent_step`] of
+    /// the item's level `ilvl`), so the whole list shifts and each item
+    /// keeps its level. A step left stops where some level's first line
+    /// would cross the margin; every indent stays inside Word's 22 in.
+    /// The list gets an abstract definition of its own first when another
+    /// num shares its abstract (the stock one every toggled list borrows),
+    /// so no other list moves. `false` when nothing moves. Sets
+    /// `self.dirty` when something does.
+    pub fn shift_list_indent(&mut self, num_id: u32, ilvl: u8, delta: i8) -> bool {
+        let max = crate::point_bounds::MAX_POINT_FIELD_TWIPS;
+        let Some(num) = self.num_instances.get(&num_id) else {
+            return false;
+        };
+        let abs_id = num.abstract_num_id;
+        let Some(abs) = self.abstract_nums.get(&abs_id) else {
+            return false;
+        };
+        let levels: Vec<Indent> = abs
+            .levels
+            .iter()
+            .map(|l| l.indent)
+            .chain(
+                num.overrides
+                    .iter()
+                    .filter_map(|o| o.lvl.as_ref().map(|l| l.indent)),
+            )
+            .collect();
+        let mut shift = self.indent_step(num_id, ilvl) * i32::from(delta);
+        if shift < 0 {
+            /* The first line of a level starts at start − hanging +
+            firstLine; none may leave the text area. */
+            let room = levels
+                .iter()
+                .map(|i| i.start_twips - i.hanging_twips + i.first_line_twips)
+                .min()
+                .unwrap_or(0)
+                .max(0);
+            shift = shift.max(-room);
+        } else {
+            let room = levels
+                .iter()
+                .map(|i| max - i.start_twips)
+                .min()
+                .unwrap_or(0)
+                .max(0);
+            shift = shift.min(room);
+        }
+        if shift == 0 {
+            return false;
+        }
+        let shared = self
+            .num_instances
+            .values()
+            .any(|n| n.num_id != num_id && n.abstract_num_id == abs_id);
+        let target = if shared {
+            let id = self.next_abstract_id();
+            let mut copy = abs.clone();
+            copy.id = id;
+            self.abstract_nums.insert(id, copy);
+            if let Some(n) = self.num_instances.get_mut(&num_id) {
+                n.abstract_num_id = id;
+            }
+            id
+        } else {
+            abs_id
+        };
+        let moved = |indent: &mut Indent| {
+            indent.start_twips = (indent.start_twips + shift).clamp(-max, max);
+        };
+        if let Some(abs) = self.abstract_nums.get_mut(&target) {
+            for lvl in &mut abs.levels {
+                moved(&mut lvl.indent);
+            }
+        }
+        if let Some(n) = self.num_instances.get_mut(&num_id) {
+            for lvl in n.overrides.iter_mut().filter_map(|o| o.lvl.as_mut()) {
+                moved(&mut lvl.indent);
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Smallest `u32` not present in `self.num_instances` (1-based —
     /// Word never uses `numId 0`).
     fn next_num_id(&self) -> u32 {

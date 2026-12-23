@@ -10,6 +10,18 @@
     overflow: hidden;
 }
 
+/* Issue #758 — the marker of a mirrored list item is text (`.a11y-marker`,
+   the marker the page shows), so the browser must not add its own; and the
+   item's paragraph flows on the marker's line, so a screen reader reads
+   "1. Switch off the power" as one line, not two. */
+.a11y-mirror ul[role='list'] {
+    list-style: none;
+}
+
+.a11y-mirror li[role='listitem'] > p {
+    display: inline;
+}
+
 /* Standard screen-reader-only pattern — clipped to nothing, never display:none
    (which would drop it from the accessibility tree too). */
 .visually-hidden {
