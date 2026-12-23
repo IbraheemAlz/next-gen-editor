@@ -45,6 +45,8 @@
 use crate::boxes::{
     FootnoteEntry, LayoutBlock, NoteBand, PageBox, ParagraphBox, TableBox, TextBoxFrame,
 };
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
 
 /// Escalation ladder. Ordered: a later stage is a stronger response.
@@ -152,6 +154,11 @@ pub enum DegradeReason {
     /// finite plan (every band consumes text or passes a cutout edge),
     /// so a note means the termination argument broke.
     FloatWrapCapped,
+    /// Issue #669 — the continuous-section column balance found no
+    /// arrangement of the section's blocks whose columns all end on the
+    /// page (a block taller than the page's room, already clipped by the
+    /// flow): the flow's own (unbalanced) placement was kept.
+    ColumnBalanceFallback,
 }
 
 impl DegradeReason {
@@ -179,6 +186,7 @@ impl DegradeReason {
             DegradeReason::NestingCapped => "NESTING_CAPPED",
             DegradeReason::TableCacheMismatch => "TABLE_CACHE_MISMATCH",
             DegradeReason::FloatWrapCapped => "FLOAT_WRAP_CAPPED",
+            DegradeReason::ColumnBalanceFallback => "COLUMN_BALANCE_FALLBACK",
         }
     }
 }
@@ -350,9 +358,11 @@ pub struct Watchdog {
     /// once per remaining column, so callers set this to the column
     /// count plus a margin.
     walk_threshold: u32,
-    /// Per-fingerprint round counters for the current block. Tiny: a
-    /// block spans a handful of distinct fingerprints at most.
-    attempts: Vec<(BlockFingerprint, u32)>,
+    /// Per-fingerprint round counters for the current block. Issue #666
+    /// — a block spanning P pages leaves one fingerprint per page (each
+    /// tail is smaller), so this is a map: a linear scan made a long
+    /// block's pagination O(P²).
+    attempts: HashMap<BlockFingerprint, u32>,
     stage: DegradeStage,
     notes: Vec<LayoutDegradation>,
     /// Test-only switch: every note becomes a hard failure so CI catches
@@ -373,7 +383,7 @@ impl Watchdog {
         Self {
             fresh_threshold: fresh_threshold.max(1),
             walk_threshold: walk_threshold.max(1),
-            attempts: Vec::new(),
+            attempts: HashMap::new(),
             stage: DegradeStage::Nominal,
             notes: Vec::new(),
             strict: false,
@@ -403,10 +413,7 @@ impl Watchdog {
     /// Rounds accumulated by `fp` in the current block (0 = first attempt
     /// or never seen).
     pub fn rounds(&self, fp: BlockFingerprint) -> u32 {
-        self.attempts
-            .iter()
-            .find(|(f, _)| *f == fp)
-            .map_or(0, |(_, r)| *r)
+        self.attempts.get(&fp).copied().unwrap_or(0)
     }
 
     /// A new top-level block enters the flow: forget churn state. Notes
@@ -418,15 +425,12 @@ impl Watchdog {
 
     /// Feed one placement attempt. Returns the stage in force for it.
     pub fn observe(&mut self, fp: BlockFingerprint) -> DegradeStage {
-        let rounds = match self.attempts.iter_mut().find(|(f, _)| *f == fp) {
-            Some((_, r)) => {
-                *r += 1;
-                *r
+        let rounds = match self.attempts.entry(fp) {
+            Entry::Occupied(mut r) => {
+                *r.get_mut() += 1;
+                *r.get()
             }
-            None => {
-                self.attempts.push((fp, 0));
-                0
-            }
+            Entry::Vacant(v) => *v.insert(0),
         };
         let threshold = if fp.fresh {
             self.fresh_threshold
