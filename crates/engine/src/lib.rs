@@ -112,6 +112,9 @@ pub mod fields;
 mod list_binding_tests;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+pub mod builtin_styles;
+#[cfg(test)]
+mod builtin_styles_tests;
 /// Issue #717 — the counts reach nested tables, text boxes and notes.
 #[cfg(test)]
 mod count_tests;
@@ -152,6 +155,9 @@ mod row_snap_tests;
 mod section_mark_tests;
 #[cfg(test)]
 mod style_cascade_tests;
+mod style_reset;
+#[cfg(test)]
+mod style_reset_tests;
 /// Issue #356 — table styles and their conditional formatting.
 mod table_style;
 #[cfg(test)]
@@ -4499,8 +4505,10 @@ pub struct Paragraph {
     /// Travel rules: `split_at` gives an EMPTY half the insertion
     /// formatting at the split point (Enter at the end of a bold run →
     /// the new empty paragraph types bold; Enter at a paragraph start →
-    /// the empty paragraph above takes the first character's format), a
-    /// non-empty half keeps the original; `concat` keeps the surviving
+    /// the empty paragraph above takes the first character's format) —
+    /// except superscript / subscript, which Enter at a paragraph's end
+    /// drops (issue #777, Word for the web) — a non-empty half keeps the
+    /// original; `concat` keeps the surviving
     /// paragraph's (the head's, the tail's when the head is empty);
     /// typing into an empty paragraph inherits it. Skipped when `None`,
     /// so a pre-#293 snapshot encodes unchanged. Boxed: `Paragraph`
@@ -4640,10 +4648,29 @@ impl Paragraph {
     /// Equal formatting keeps the current mark as is (`None` stays `None`
     /// for unformatted text), so an unformatted split adds no `<w:rPr>`.
     fn insertion_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
-        let style = SpanStyle {
+        self.mark_from(SpanStyle {
             grab_bag: None,
             ..self.typing_style_at(at)
-        };
+        })
+    }
+
+    /// Issue #777 — the mark of the NEW paragraph Enter at the end of this
+    /// one creates: [`Self::insertion_mark`] without superscript /
+    /// subscript. Word for the web carries bold, italic, size, colour… of
+    /// the last character into the new paragraph, but resets `vertAlign`
+    /// (`small mc` + superscript `2z`, Enter, `q` → `q` is plain).
+    fn enter_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+        self.mark_from(SpanStyle {
+            grab_bag: None,
+            vert_align: None,
+            ..self.typing_style_at(at)
+        })
+    }
+
+    /// `style` as a mark: the current mark as is when equal (`None` stays
+    /// `None` for unformatted text, so an unformatted split adds no
+    /// `<w:rPr>`), else a new one.
+    fn mark_from(&self, style: SpanStyle) -> Option<Box<SpanStyle>> {
         if style == self.mark_style.as_deref().cloned().unwrap_or_default() {
             self.mark_style.clone()
         } else {
@@ -5114,7 +5141,9 @@ impl Paragraph {
         mark takes the insertion formatting at the split point (Word: Enter
         at the end of a bold run types bold in the new paragraph; Enter at
         a paragraph start gives the empty paragraph above the first
-        character's format). A non-empty half keeps the original mark. */
+        character's format). A non-empty half keeps the original mark.
+        Issue #777 — the new paragraph after Enter at the END drops
+        superscript / subscript ([`Self::enter_mark`]). */
         let len = self.text.len() as u32;
         let (left_mark, right_mark) = (
             if at == 0 && len > 0 {
@@ -5123,7 +5152,7 @@ impl Paragraph {
                 self.mark_style.clone()
             },
             if at == len {
-                self.insertion_mark(at)
+                self.enter_mark(at)
             } else {
                 self.mark_style.clone()
             },
@@ -9675,17 +9704,35 @@ impl DocumentTree {
     /// back to `style_defaults ∪ direct_overrides`). Issue #630 — the
     /// list membership follows the new cascade too (a paragraph's own
     /// `<w:numPr>` stays; a binding only the old style gave goes), and
-    /// the markers are re-stamped.
+    /// the markers are re-stamped. Issue #747 — the paragraph's text
+    /// takes the style: direct CHARACTER formatting covering most of it
+    /// is removed, emphasis on part of it stays
+    /// ([`Paragraph::reset_direct_formatting_for_style`]).
     pub fn set_paragraph_style(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         style_id: Option<String>,
     ) -> Self {
+        /* Issue #785 — a Word built-in id the table lacks (every style of
+        an engine-authored document) resolves to the document's style of
+        that built-in name, else Word's definition is materialized, so the
+        paragraph shows it and Enter follows its `<w:next>`. */
+        if let Some(id) = style_id.as_deref()
+            && !self.styles.contains_key(id)
+        {
+            let (with_def, resolved) = self.with_style_for(id);
+            if with_def.styles.contains_key(&resolved) {
+                return with_def.set_paragraph_style(start, end, Some(resolved));
+            }
+        }
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
         let apply = |para: &mut Paragraph| {
+            /* Issue #747 — the text takes the style: direct character
+            formatting covering most of the paragraph goes (Word). */
+            *para = para.reset_direct_formatting_for_style();
             para.style_id = style_id.clone();
             cascade.recompute(para, &self.style_defaults);
         };
@@ -11261,6 +11308,11 @@ impl DocumentTree {
         if p.snap_offset(at.offset) as usize == p.text.len()
             && let Some(next) = self.next_style_after(right.style_id.as_deref())
         {
+            /* Issue #747 — the next style is APPLIED to the new paragraph:
+            its mark's direct formatting goes like any paragraph's (Word,
+            oracle M7: Ctrl+A, 10 pt on a heading, Enter at its end → a
+            Normal paragraph at Normal's size). */
+            right = right.reset_direct_formatting_for_style();
             right.style_id = Some(next);
             recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
         }
