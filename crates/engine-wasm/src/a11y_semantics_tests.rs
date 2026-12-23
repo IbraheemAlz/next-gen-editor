@@ -231,7 +231,7 @@ fn applying_a_heading_style_sends_the_level() {
         apply(
             &mut e,
             Command::ApplyStyle {
-                range: range(1, 1),
+                range: Some(range(1, 1)),
                 style_id: style.map(Into::into),
             },
         );
