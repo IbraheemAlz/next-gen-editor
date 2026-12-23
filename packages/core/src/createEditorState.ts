@@ -23,6 +23,7 @@ import { useEngine, type EngineHandle } from './EngineProvider';
 import type { EditorCommands } from './createEditorCommands';
 import { errorCommand } from './errorCommand';
 import { layoutCacheStatsFrom, type LayoutCacheStats } from './layoutCaches';
+import { pageIndexAt, type PageCount } from './pageStack';
 import { pageWidthAt100Css } from './pageWidth';
 import { methodRefusal, type ProtectionRefusal } from './protection';
 import type {
@@ -43,6 +44,7 @@ import type {
     EngineStats,
     ErrorKind,
     Event,
+    ExportNote,
     FontSlot,
     FontSubstitution,
     LayoutDegraded,
@@ -169,6 +171,20 @@ export interface EditorState {
      * last paint still positions against the live geometry.
      */
     pageGeometry: Accessor<{ tops: number[]; heights: number[]; widths: number[] }>;
+    /**
+     * Issue #850 — how many pages the document has, as far as the engine has
+     * laid it out: `complete: false` means "at least this many" (the layout
+     * follows the view), and a page counter must say so rather than show a
+     * number that grows while the user scrolls. `undefined` before the first
+     * paginated paint. Shared like `zoom`.
+     */
+    pageCount: Accessor<PageCount | undefined>;
+    /**
+     * Issue #850 — the page the caret is on: its position in the document,
+     * 1-based (not the number printed on it, which a section can restart).
+     * `undefined` before the first paginated paint.
+     */
+    caretPage: Accessor<number | undefined>;
     /**
      * Issue #737 — page 0's width in CSS px AT 100 % ZOOM (A4 portrait:
      * 793.73), derived from the engine's own page width on `PAINTED` and the
@@ -371,6 +387,19 @@ export interface EditorState {
      */
     lastSaveNotes: Accessor<SaveNote[]>;
     /**
+     * Issue #190 - what the LAST PDF export left out of the file
+     * (`PDF_EXPORTED.notes`, one entry per kind): pictures a PDF cannot
+     * carry, damaged or oversized ones, characters no font draws. A print
+     * is a PDF export (#849), so it reports here too. `[]` for a complete
+     * PDF, before the first export, after a document open / close and
+     * after a restored previous session; non-empty means the PDF differs
+     * from the document on screen and the UI must say so (`@nge/ui`
+     * `RecoveryBanner`; feed entries to `describeExportNote()`). Every
+     * export replaces it with a NEW array, so a dismissed notice reappears
+     * for the next incomplete one. Shared like `zoom`.
+     */
+    lastExportNotes: Accessor<ExportNote[]>;
+    /**
      * Issue #616 - the pictures the LAST paste that left any behind could
      * not bring in, counted per reason: from the engine's rich-paste reply
      * (`SELECTION_CHANGED.pictures_not_pasted`: over the clipboard budget,
@@ -471,6 +500,7 @@ interface PageGeometryState {
 interface ViewState {
     zoom: Accessor<number>;
     pageGeometry: Accessor<PageGeometryState>;
+    pageCount: Accessor<PageCount | undefined>;
     pageWidthAt100: Accessor<number | undefined>;
     commentHighlights: Accessor<CommentHighlight[]>;
     deviceScale: Accessor<number | undefined>;
@@ -483,6 +513,7 @@ interface ViewState {
     previousSession: Accessor<PreviousSessionInfo | undefined>;
     openWarnings: Accessor<ReadWarning[]>;
     lastSaveNotes: Accessor<SaveNote[]>;
+    lastExportNotes: Accessor<ExportNote[]>;
     lastPasteNotes: Accessor<PictureNotPasted[]>;
     clearOpenWarnings: () => void;
     previousSessions: Accessor<PreviousSessionInfo[]>;
@@ -547,6 +578,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
         /* Issue #485 - the last save's write notes; a new document (open,
            close, restored session) leaves nothing to report about. */
         const [lastSaveNotes, setLastSaveNotes] = createSignal<SaveNote[]>([]);
+        /* Issue #190 - the last PDF export's missing pictures and text. */
+        const [lastExportNotes, setLastExportNotes] = createSignal<ExportNote[]>([]);
         /* Issue #616 - the last paste's left-behind pictures (engine reply
            or the client's own picture paste); a new document drops them. */
         const [lastPasteNotes, setLastPasteNotes] = createSignal<PictureNotPasted[]>([]);
@@ -558,6 +591,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             if (report.cause === 'session-restore') {
                 setOpenWarnings([]);
                 setLastSaveNotes([]);
+                setLastExportNotes([]);
                 setLastPasteNotes([]);
             }
         });
@@ -599,6 +633,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
             heights: [],
             widths: [],
         });
+        /* Issue #850 — an equal count is no change: every keystroke paints. */
+        const [pageCount, setPageCount] = createSignal<PageCount | undefined>(undefined, {
+            equals: (a, b) => a?.laid === b?.laid && a?.complete === b?.complete,
+        });
         /* Issue #737 — page 0's width at 100 %, from the paint's own zoom. */
         const [pageWidthAt100, setPageWidthAt100] = createSignal<number | undefined>(undefined);
         /* Issue #387 — every commented range's highlight rects. */
@@ -615,6 +653,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
                     heights: evt.page_heights,
                     widths: evt.page_widths ?? [],
                 });
+                setPageCount({ laid: evt.page_tops.length, complete: evt.is_full_layout });
                 /* Issue #737 - the reply to a `SET_ZOOM` fans out BEFORE its
                    repaint's `PAINTED`, so `zoom()` here is the zoom this
                    paint was made at (the shell's `ratio` capture relies on
@@ -632,6 +671,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
                    repopulates; until then nothing stale is drawn. */
                 setCommentHighlights([]);
                 setLastSaveNotes([]);
+                setLastExportNotes([]);
                 setStyleGallery(undefined);
                 setLastPasteNotes([]);
             } else if (evt.type === 'STYLE_GALLERY') {
@@ -640,6 +680,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 /* Issue #485 - every save replaces the report (a clean
                    save, an HTML / plain-text export, sends none). */
                 setLastSaveNotes(evt.notes ?? []);
+            } else if (evt.type === 'PDF_EXPORTED') {
+                /* Issue #190 - every export (a print too) replaces the
+                   report; a complete one sends none. */
+                setLastExportNotes([...(evt.notes ?? [])]);
             }
             if (evt.type === 'ERROR') {
                 errorCount += 1;
@@ -707,6 +751,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
         return {
             zoom,
             pageGeometry,
+            pageCount,
             pageWidthAt100,
             commentHighlights,
             deviceScale,
@@ -719,11 +764,14 @@ function viewStateFor(engine: EngineHandle): ViewState {
             previousSession,
             openWarnings,
             lastSaveNotes,
+            lastExportNotes,
             lastPasteNotes,
             clearOpenWarnings: () => {
                 setOpenWarnings([]);
                 /* Issue #485 - and the closed document's save report. */
                 setLastSaveNotes([]);
+                /* Issue #190 - and what its last PDF left out. */
+                setLastExportNotes([]);
                 /* Issue #658 - and its style list. */
                 setStyleGallery(undefined);
                 /* Issue #616 - and its last paste report. */
@@ -896,6 +944,12 @@ export function createEditorState(): EditorState {
         estimatedDocumentHeight,
         layoutDegraded,
         pageGeometry: view.pageGeometry,
+        pageCount: view.pageCount,
+        caretPage: () => {
+            const at = caret();
+            const index = at ? pageIndexAt(view.pageGeometry(), at.y) : undefined;
+            return index === undefined ? undefined : index + 1;
+        },
         pageWidthAt100: view.pageWidthAt100,
         renderer,
         sectionGeometry,
@@ -921,6 +975,7 @@ export function createEditorState(): EditorState {
         previousSession: view.previousSession,
         openWarnings: view.openWarnings,
         lastSaveNotes: view.lastSaveNotes,
+        lastExportNotes: view.lastExportNotes,
         lastPasteNotes: view.lastPasteNotes,
         previousSessions: view.previousSessions,
         fontSubstitutions: view.fontSubstitutions,

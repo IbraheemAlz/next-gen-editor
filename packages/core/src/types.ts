@@ -99,6 +99,8 @@ export type {
     ReadWarningKind,
     SaveNote,
     SaveNoteKind,
+    ExportNote,
+    ExportNoteKind,
     StyleGalleryEntry,
     StylePreview,
     PictureNotPasted,
