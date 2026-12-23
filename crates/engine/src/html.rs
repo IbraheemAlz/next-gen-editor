@@ -14,15 +14,15 @@
 
 use std::collections::HashMap;
 
+use crate::html_table;
 use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
     media_fingerprint, mint_media_key,
 };
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily,
-    Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph,
-    RowProperties, SpanStyle, StyleRun, Table, TableCell, TableProperties, TableRow, TextDirection,
-    VMergeRole,
+    Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph, SpanStyle,
+    StyleRun, Table, TableCell, TableProperties, TableRow, TextDirection, VMergeRole,
 };
 
 /// `<w:sz>` is in eighths of a point. CSS borders are typed in CSS px;
@@ -377,7 +377,7 @@ pub fn escape_attr_into(value: &str, out: &mut String) {
 }
 
 /// Write ` name="value"` with `value` through [`escape_attr_into`].
-fn push_attr(out: &mut String, name: &str, value: &str) {
+pub(crate) fn push_attr(out: &mut String, name: &str, value: &str) {
     out.push(' ');
     out.push_str(name);
     out.push_str("=\"");
@@ -775,6 +775,22 @@ pub fn to_html(paras: &[Paragraph]) -> String {
     out
 }
 
+/// A stroke as a CSS `border-*` shorthand value; `none` is the engine's
+/// source of truth for "this edge is off". Read back by
+/// [`parse_border_shorthand`].
+pub(crate) fn border_css(stroke: &BorderStroke) -> String {
+    let style = border_css_style(&stroke.style);
+    if matches!(style, "none") {
+        return style.to_string();
+    }
+    let px = eighth_pt_to_css_px(stroke.size_eighth_pt);
+    let color = stroke
+        .color
+        .map(color_to_hex)
+        .unwrap_or_else(|| "#000000".to_string());
+    format!("{px}px {style} {color}")
+}
+
 /// CSS declarations for a cell's shading + per-edge borders, its vertical
 /// alignment and (issue #716) a fixed width. Returns `None` when the cell
 /// carries no styling (avoid an empty `style=""`).
@@ -793,19 +809,7 @@ fn cell_style_attr(props: &CellProperties) -> Option<String> {
             (&borders.right, "right"),
         ] {
             if let Some(stroke) = edge {
-                let style = border_css_style(&stroke.style);
-                if matches!(style, "none") {
-                    /* `border-X: none` is the engine's source of truth
-                    for "this edge is off"; emit it. */
-                    css.push_str(&format!("border-{side}:none;"));
-                    continue;
-                }
-                let px = eighth_pt_to_css_px(stroke.size_eighth_pt);
-                let color = stroke
-                    .color
-                    .map(color_to_hex)
-                    .unwrap_or_else(|| "#000000".to_string());
-                css.push_str(&format!("border-{side}:{px}px {style} {color};"));
+                css.push_str(&format!("border-{side}:{};", border_css(stroke)));
             }
         }
     }
@@ -822,7 +826,7 @@ fn cell_style_attr(props: &CellProperties) -> Option<String> {
 
 /// Twips as an exact CSS `pt` length (1 pt = 20 twips): `4513` →
 /// `225.65pt`, read back by [`css_length_to_twips`] to the same twips.
-fn twips_to_css_pt(tw: i32) -> String {
+pub(crate) fn twips_to_css_pt(tw: i32) -> String {
     let (whole, frac) = (tw / 20, (tw % 20).abs() * 5);
     if frac == 0 {
         format!("{whole}pt")
@@ -835,19 +839,15 @@ fn twips_to_css_pt(tw: i32) -> String {
 /// Issue #716 — a table with its column grid (`<colgroup>`, exact
 /// widths), every merge (`colspan` from `gridSpan`, `rowspan` from a
 /// vertical merge — [`Table::row_spans`]; the cells a merge covers are
-/// not written, as HTML wants) and its cells' styling.
+/// not written, as HTML wants) and its cells' styling. Issue #617 — the
+/// table's own formatting (style, look, borders, width, …) and its rows'
+/// ride along, and with a source document each cell carries the borders
+/// and shading it PAINTS ([`crate::html_table`]).
 fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
-    /* Outer style: collapse borders so cell borders abut without
-    doubling. Word's default. */
+    let painted = w.source.map(|d| html_table::PaintedTable::new(t, d));
     out.push_str("<table");
-    let rtl = match w.source {
-        Some(doc) => doc.table_is_bidi_visual(t),
-        None => t.props.bidi_visual,
-    };
-    if rtl {
-        out.push_str(" dir=\"rtl\"");
-    }
-    out.push_str(" style=\"border-collapse:collapse;\">");
+    html_table::push_table_attrs(t, w.source, out);
+    out.push('>');
     if !t.grid.is_empty() {
         out.push_str("<colgroup>");
         for tw in &t.grid {
@@ -858,9 +858,11 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
         out.push_str("</colgroup>");
     }
     let spans = t.row_spans();
-    for (row, row_spans) in t.rows.iter().zip(&spans) {
-        out.push_str("<tr>");
-        for (cell, &rowspan) in row.cells.iter().zip(row_spans) {
+    for (r, (row, row_spans)) in t.rows.iter().zip(&spans).enumerate() {
+        out.push_str("<tr");
+        html_table::push_row_attrs(&row.props, out);
+        out.push('>');
+        for (c, (cell, &rowspan)) in row.cells.iter().zip(row_spans).enumerate() {
             if rowspan == 0 {
                 /* Covered by the merge's first cell above. */
                 continue;
@@ -872,9 +874,11 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
             if rowspan > 1 {
                 out.push_str(&format!(" rowspan=\"{rowspan}\""));
             }
-            if let Some(css) = cell_style_attr(&cell.props) {
+            let (shown, list) = html_table::painted_cell(&cell.props, painted.as_ref(), (r, c));
+            if let Some(css) = cell_style_attr(&shown) {
                 push_attr(out, "style", &css);
             }
+            list.write(out);
             out.push('>');
             emit_blocks_into(&cell.blocks, w, out);
             out.push_str("</td>");
@@ -2098,7 +2102,7 @@ fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
 /// Parse one CSS `border-X: Wpx STYLE COLOR;` shorthand into a
 /// `BorderStroke`. Lenient: missing tokens default; `none` style returns
 /// `None` (caller represents "no border" by absence on `CellBorders`).
-fn parse_border_shorthand(v: &str) -> Option<BorderStroke> {
+pub(crate) fn parse_border_shorthand(v: &str) -> Option<BorderStroke> {
     let parts: Vec<&str> = v.split_ascii_whitespace().collect();
     if parts.is_empty() {
         return None;
@@ -2334,8 +2338,8 @@ fn find_tag_outside_tables(s: &str, from: usize, name: &str, close: bool) -> Opt
 /// and content. Rows of a table nested in a cell stay inside that cell.
 /// Tolerant of malformed input: an unclosed row ends at the next row or
 /// the table's end.
-fn split_rows(table_body: &str) -> Vec<&str> {
-    let mut rows: Vec<&str> = Vec::new();
+fn split_rows(table_body: &str) -> Vec<(&str, &str)> {
+    let mut rows: Vec<(&str, &str)> = Vec::new();
     let mut from = 0;
     while let Some(open_at) = find_tag_outside_tables(table_body, from, "tr", false) {
         /* Skip to the end of the `<tr ...>` opening tag. */
@@ -2347,7 +2351,10 @@ fn split_rows(table_body: &str) -> Vec<&str> {
         let close = find_tag_outside_tables(table_body, body_start, "tr", true)
             .filter(|&c| next_row.is_none_or(|n| c < n));
         let close_at = close.or(next_row).unwrap_or(table_body.len());
-        rows.push(&table_body[body_start..close_at]);
+        rows.push((
+            &table_body[open_at + "<tr".len()..body_start - 1],
+            &table_body[body_start..close_at],
+        ));
         from = match close {
             Some(c) => table_body[c..]
                 .find('>')
@@ -2473,7 +2480,22 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
     let mut rows: Vec<TableRow> = Vec::new();
     let mut open: Vec<Option<OpenRowSpan>> = Vec::new();
     let mut max_cols: usize = 0;
-    for row_inner in split_rows(inner) {
+    /* Issue #617 — the table's own formatting, when our clipboard wrote
+    it, and whether it inherits its style's here. */
+    let mut props = TableProperties {
+        bidi_visual: matches!(
+            declared_direction(table_attrs),
+            Some(Some(TextDirection::Rtl))
+        ),
+        ..TableProperties::default()
+    };
+    let inherits = html_table::read_table_attrs(
+        extract_attr(table_attrs, "data-nge-table-style"),
+        extract_attr(table_attrs, "data-nge-table").as_deref(),
+        target.doc,
+        &mut props,
+    );
+    for (row_attrs, row_inner) in split_rows(inner) {
         let mut cells_out: Vec<TableCell> = Vec::new();
         let mut g = 0usize;
         /* Cover the grid columns a merge from above still holds, from
@@ -2521,6 +2543,9 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
             let rowspan = extract_attr(tag_body, "rowspan")
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .unwrap_or(1);
+            if let Some(list) = extract_attr(tag_body, "data-nge-cell") {
+                html_table::read_cell_attrs(&list, inherits, &mut props);
+            }
             props.grid_span = colspan as u8;
             if rowspan != 1 {
                 props.v_merge = VMergeRole::Restart;
@@ -2562,7 +2587,7 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
         }
         max_cols = max_cols.max(g);
         rows.push(TableRow {
-            props: RowProperties::default(),
+            props: html_table::read_row_attrs(extract_attr(row_attrs, "data-nge-row").as_deref()),
             cells: cells_out,
             source_markup: None,
         });
@@ -2579,16 +2604,9 @@ fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) ->
             let per_col = (crate::DEFAULT_A4_CONTENT_TWIPS / max_cols.max(1) as i32).max(720);
             vec![per_col; max_cols]
         });
-    let bidi_visual = matches!(
-        declared_direction(table_attrs),
-        Some(Some(TextDirection::Rtl))
-    );
     Some(Table {
         grid,
-        props: TableProperties {
-            bidi_visual,
-            ..TableProperties::default()
-        },
+        props,
         rows,
         /* Pasted tables are engine-synthesised — no source bytes. */
         dirty: true,
@@ -3138,6 +3156,7 @@ fn inherit_direction(block: &mut Block, dir: TextDirection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RowProperties;
 
     fn red() -> [u8; 4] {
         [255, 0, 0, 255]

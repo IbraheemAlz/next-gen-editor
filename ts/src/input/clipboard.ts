@@ -223,7 +223,9 @@ export function writeSync(
  *  Rejects with `ClipboardWriteError` when the browser blocked every
  *  write tier — callers surface the failure to the user. */
 export async function copy(client: ClipboardClient): Promise<void> {
-    const evt = await client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
+    /* `include_docx: false`: the fragment is never put on the clipboard
+       (above), so the engine need not build it (#57). */
+    const evt = await client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD', include_docx: false });
     if (evt.type !== 'CLIPBOARD_PAYLOAD' || isEmptyPayload(evt)) return;
     /* The worker round-trip above left the trusted copy-event window;
        re-establish focus (guarded) before the first write attempt. */
@@ -244,7 +246,7 @@ export async function copy(client: ClipboardClient): Promise<void> {
  *  `CutNotDeletedError` (the copy did land). Issue #579 — a copy of
  *  pictures alone (empty `plain`) is still a copy (`isEmptyPayload`). */
 export async function cut(client: ClipboardClient): Promise<void> {
-    const copied = client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
+    const copied = client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD', include_docx: false });
     /* Read in the task that posted the copy: commands posted before it ran
        first, so they are part of what it copied. */
     const before = client.sentWrites;

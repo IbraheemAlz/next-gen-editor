@@ -488,3 +488,78 @@ fn a_comment_in_a_cleared_cell_collapses_onto_its_start() {
     assert_eq!(r.start, at(&[b(1), c(0, 1), b(0)], 0));
     assert_eq!(r.end, r.start);
 }
+
+/// Issue #810 — the rectangle's columns are GRID columns: in a row with a
+/// `gridSpan` cell the cell index is another number, and Delete used to
+/// clear a cell outside the selection and spare one inside it.
+#[test]
+fn a_rectangle_beside_merged_cells_clears_by_grid_column() {
+    let merged = |text: &str, span: u8, v_merge: VMergeRole| {
+        let mut out = cell(vec![para(text)]);
+        out.props.grid_span = span;
+        out.props.v_merge = v_merge;
+        out
+    };
+    let plain = VMergeRole::None;
+    let clear = |t: &Block, rows: (u32, u32), cols: (u32, u32)| {
+        let d = doc_of(vec![t.clone()]);
+        let (out, home) = d
+            .clear_cell_rect(&BlockPath::top(0), rows, cols)
+            .expect("cells there");
+        let Some(Block::Table(t)) = out.blocks.front() else {
+            panic!("the table stays");
+        };
+        let texts: Vec<String> = t
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .map(|c| {
+                c.blocks
+                    .iter()
+                    .filter_map(Block::as_paragraph)
+                    .map(|p| p.text.as_str())
+                    .collect()
+            })
+            .collect();
+        (texts.join(","), home.path)
+    };
+    let home = |row, col| path(&[b(0), PathStep::Cell { row, col }, b(0)]);
+
+    /* `ab` spans two columns, then `c`; `d e f` below. */
+    let wide = table(vec![
+        vec![merged("ab", 2, plain), merged("c", 1, plain)],
+        vec![
+            merged("d", 1, plain),
+            merged("e", 1, plain),
+            merged("f", 1, plain),
+        ],
+    ]);
+    assert_eq!(
+        clear(&wide, (0, 1), (2, 2)),
+        ("ab,,d,e,".to_string(), home(0, 1))
+    );
+    assert_eq!(
+        clear(&wide, (0, 1), (0, 1)),
+        (",c,,,f".to_string(), home(0, 0))
+    );
+
+    /* The `vMerge` twin: `ab` is two rows tall as well; its continuation
+    holds nothing and is left alone. */
+    let tall = table(vec![
+        vec![merged("ab", 2, VMergeRole::Restart), merged("c", 1, plain)],
+        vec![merged("^", 2, VMergeRole::Continue), merged("d", 1, plain)],
+        vec![
+            merged("e", 1, plain),
+            merged("f", 1, plain),
+            merged("g", 1, plain),
+        ],
+    ]);
+    assert_eq!(
+        clear(&tall, (0, 1), (2, 2)),
+        ("ab,,^,,e,f,g".to_string(), home(0, 1))
+    );
+    assert_eq!(
+        clear(&tall, (0, 2), (0, 1)),
+        (",c,^,d,,,g".to_string(), home(0, 0))
+    );
+}

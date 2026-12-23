@@ -186,6 +186,7 @@ fn a_story_selection_reports_no_range() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

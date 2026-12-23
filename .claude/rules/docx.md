@@ -1204,6 +1204,14 @@ Harness: `tools/roundtrip` step 58 (`styles_patch.docx`);
 `tools/corpus-native`'s `style_check` (bold toggled on `Heading1` or the
 first paragraph style: only that element of `styles.xml` may change).
 
+Issue #658 — a style's user-interface children (`<w:uiPriority>`,
+`<w:qFormat>`, `<w:semiHidden>`, `<w:unhideWhenUsed>`, `<w:hidden>`) are
+read for every style type into `StyleDef::gallery` and mirrored onto
+`engine::ParagraphStyle::gallery` (what `DocumentTree::style_gallery`, the
+style menu's list, orders and filters by). No command edits them: the
+patch keeps a source style's bytes, and `emit_paragraph_style` writes the
+model's flags (CT_Style order) for a style it builds from the table.
+
 ## Table source markup (issue #248)
 
 A *regenerated* (dirty) table stays byte-close to its source through

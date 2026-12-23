@@ -258,6 +258,8 @@ export type {
     RendererDowngrade,
     RendererDowngradeReason,
     CommentHighlight,
+    StyleGalleryEntry,
+    StylePreview,
 } from './types';
 
 /* Issue #312 - a zoom keeps the caret (or the viewport centre) where it is:
