@@ -41,18 +41,46 @@ export function documentXml(body: string): string {
     );
 }
 
-/** A minimal OPC package around `document` (a full `word/document.xml`). */
-export function storedDocx(document: string): Uint8Array {
+/** A `word/settings.xml` that enforces `<w:documentProtection w:edit>`. */
+export function protectionSettingsXml(
+    edit: 'readOnly' | 'comments' | 'trackedChanges' | 'forms',
+): string {
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        `<w:settings xmlns:w="${W_NS}">` +
+        `<w:documentProtection w:edit="${edit}" w:enforcement="1"/></w:settings>`
+    );
+}
+
+/** A minimal OPC package around `document` (a full `word/document.xml`),
+ *  with `settings` as its `word/settings.xml` when given. */
+export function storedDocx(document: string, settings?: string): Uint8Array {
     const enc = new TextEncoder();
-    let zip = emptyZip();
-    for (const [name, xml] of [
-        ['[Content_Types].xml', CONTENT_TYPES],
+    const parts: Array<readonly [string, string]> = [
+        [
+            '[Content_Types].xml',
+            settings === undefined
+                ? CONTENT_TYPES
+                : CONTENT_TYPES.replace(
+                      '</Types>',
+                      '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>',
+                  ),
+        ],
         ['_rels/.rels', DOT_RELS],
         ['word/document.xml', document],
-        ['word/_rels/document.xml.rels', DOC_RELS],
-    ] as const) {
-        zip = appendStoredEntry(zip, name, enc.encode(xml));
-    }
+        [
+            'word/_rels/document.xml.rels',
+            settings === undefined
+                ? DOC_RELS
+                : DOC_RELS.replace(
+                      '/>',
+                      '><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>',
+                  ),
+        ],
+    ];
+    if (settings !== undefined) parts.push(['word/settings.xml', settings]);
+    let zip = emptyZip();
+    for (const [name, xml] of parts) zip = appendStoredEntry(zip, name, enc.encode(xml));
     return zip;
 }
 

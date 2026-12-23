@@ -2459,6 +2459,22 @@ fn cell_tab_step(
     }
 }
 
+/// Issues #442 / #601 — `doc` with a new row at `at` in the table at
+/// `table`: the ONE row insertion behind `InsertRow` and Tab past the last
+/// cell, so both record the row as inserted by `stamp` (author, date) in
+/// review mode ([`Engine::row_insert_stamp`]).
+fn row_inserted(
+    doc: &DocumentTree,
+    table: EngineBlockPath,
+    at: usize,
+    stamp: Option<&(String, String)>,
+) -> DocumentTree {
+    match stamp {
+        Some((author, date)) => doc.tracked_insert_row(table, at, author, date),
+        None => doc.insert_row(table, at),
+    }
+}
+
 /// Build cell-rectangular highlight rects for `TableCells` selection
 /// — one rect per spanned cell, the union of every line band that
 /// belongs to a paragraph inside that cell. Issue #484 — the rectangle is
@@ -16518,9 +16534,16 @@ impl Engine {
                         the outer one), so its first cell exists. Should
                         the landing cell still not resolve, the step is
                         refused — the caret never lands on a clamp
-                        fallback outside the table. */
-                        let grown =
-                            doc.insert_row(bridge_to_engine_path(table_path.clone()), at_row);
+                        fallback outside the table. Issue #601 — in
+                        review mode it is an inserted row, like
+                        `InsertRow`'s. (An enforced protection refused
+                        the step already, issue #745.) */
+                        let grown = row_inserted(
+                            &doc,
+                            bridge_to_engine_path(table_path.clone()),
+                            at_row,
+                            self.row_insert_stamp().as_ref(),
+                        );
                         if grown
                             .paragraph_at_path(&bridge_to_engine_path(caret.path.clone()))
                             .is_none()
@@ -22703,6 +22726,12 @@ impl Engine {
         self.announce(AnnouncementPriority::Polite, "Table deleted");
         self.push_table_edit(new_doc, None)
     }
+    /// Issue #442 — who and when a new row is recorded as inserted by, for
+    /// [`row_inserted`]; `None` with review mode off.
+    fn row_insert_stamp(&self) -> Option<(String, String)> {
+        self.tracking_changes
+            .then(|| (self.review_author.clone(), self.current_review_date()))
+    }
     fn do_insert_row(
         &mut self,
         path: bridge::BlockPath,
@@ -22729,10 +22758,7 @@ impl Engine {
         }) {
             return *e;
         }
-        /* Issue #442 — review mode on: the new row is an inserted row. */
-        let tracked = self
-            .tracking_changes
-            .then(|| (self.review_author.clone(), self.current_review_date()));
+        let stamp = self.row_insert_stamp();
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
             let caret = self
@@ -22741,22 +22767,13 @@ impl Engine {
                 .map(|s| s.caret.clone())
                 .unwrap_or_else(|| bpos_top(0, 0));
             return self.story_mutate(
-                move |d| match &tracked {
-                    Some((author, date)) => d.tracked_insert_row(epath, at, author, date),
-                    None => d.insert_row(epath, at),
-                },
+                move |d| row_inserted(d, epath, at, stamp.as_ref()),
                 caret,
                 false,
             );
         }
         let epath = bridge_to_engine_path(path);
-        let new_doc = match &tracked {
-            Some((author, date)) => self
-                .undo
-                .current()
-                .tracked_insert_row(epath, at, author, date),
-            None => self.undo.current().insert_row(epath, at),
-        };
+        let new_doc = row_inserted(self.undo.current(), epath, at, stamp.as_ref());
         self.announce(AnnouncementPriority::Polite, "Row inserted");
         self.push_table_edit(new_doc, None)
     }
@@ -34666,6 +34683,10 @@ mod list_comment_noop_tests;
 mod story_delete_tests;
 #[cfg(test)]
 mod story_tab_tests;
+/// Issues #745 / #601 — Tab past the last cell appends a row: an edit the
+/// protection gate, the document revision and review mode all see.
+#[cfg(test)]
+mod tab_append_row_tests;
 #[cfg(test)]
 mod tab_key_tests;
 
