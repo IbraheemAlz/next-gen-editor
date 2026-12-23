@@ -197,7 +197,7 @@ test('a browser that will not print a frame gets the PDF in a tab, or a button f
     const opened = context.waitForEvent('page');
     await page.keyboard.press('ControlOrMeta+p');
     const tab = await opened;
-    expect(tab.url()).toMatch(/^blob:http/);
+    await tab.waitForURL(/^blob:http/);
     await expect(page.locator('iframe')).toHaveCount(0);
     await tab.close();
 
@@ -215,7 +215,7 @@ test('a browser that will not print a frame gets the PDF in a tab, or a button f
     await expect(notice).toContainText('The browser blocked the tab');
     const second = context.waitForEvent('page');
     await notice.getByRole('button', { name: 'Open it' }).click();
-    expect((await second).url()).toMatch(/^blob:http/);
+    await (await second).waitForURL(/^blob:http/);
     await expect(notice).toHaveText('');
     expect((await prints(page)).page).toBe(0);
 });

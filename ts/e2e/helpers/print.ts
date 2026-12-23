@@ -126,7 +126,9 @@ export async function heldSent(page: Page): Promise<number> {
     return page.evaluate(() => (window as any).__held.sent as number);
 }
 
+/** Let the held replies through, once the engine has answered. */
 export async function releaseReplies(page: Page): Promise<void> {
+    await page.waitForFunction(() => (window as any).__held.release.length > 0);
     await page.evaluate(() => {
         for (const resolve of (window as any).__held.release.splice(0)) resolve();
     });

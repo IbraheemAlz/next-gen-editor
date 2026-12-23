@@ -1,12 +1,12 @@
 /**
  * Which engine refusals are shown by the control that asked for them.
  *
- * Every `Event::Error` reaches the File menu's banner and, when it has copy,
- * the `ErrorToast`. A control that shows the refusal itself, where the user
- * is looking (the page box under the page number, the print and export
- * messages), would then say it two or three times. Those commands are
- * listed here, by wire name, and skipped by both; the Dev HUD's last-error
- * row and telemetry still see every error.
+ * Every `Event::Error` reaches the File menu's banner, the `ErrorToast` when
+ * it has copy, and the shell's screen-reader announcement. A control that
+ * shows the refusal itself, where the user is looking (the page box under the
+ * page number, the print and export messages), would then say it two or three
+ * times. Those commands are listed here, by wire name, and skipped by all
+ * three; the Dev HUD's last-error row and telemetry still see every error.
  */
 import { errorCommand, type ErrorEventLike } from '@nge/core';
 
