@@ -28,7 +28,7 @@ test('#428: Settings switch to Canvas2D and back restarts in place and keeps the
     expect(await renderer(page)).toBe('vello');
 
     await page.getByRole('button', { name: 'Settings' }).click();
-    await page.getByRole('button', { name: /Switch to Canvas2D/ }).click();
+    await page.getByRole('menuitem', { name: /Switch to Canvas2D/ }).click();
     await expect.poll(() => renderer(page), { timeout: 20_000 }).toBe('canvas2d');
     await page.waitForFunction(() => (window as any).__paintIdle === true);
 
@@ -40,7 +40,7 @@ test('#428: Settings switch to Canvas2D and back restarts in place and keeps the
     if (!(await page.locator('.nge-settings__menu').isVisible())) {
         await page.getByRole('button', { name: 'Settings' }).click();
     }
-    await page.getByRole('button', { name: /Switch to Vello/ }).click();
+    await page.getByRole('menuitem', { name: /Switch to Vello/ }).click();
     await expect.poll(() => renderer(page), { timeout: 20_000 }).toBe('vello');
     expect(await page.evaluate(() => (window as any).__sameDocument)).toBe('yes');
     await expect.poll(() => documentText(page)).toContain('kept across the switch');

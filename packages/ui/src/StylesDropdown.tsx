@@ -29,6 +29,7 @@ import {
     STYLE_PRESETS,
     type ParagraphStyleId,
 } from '@nge/core';
+import { createMenu } from './createMenu';
 import { protectionGate } from './protectionGate';
 import { StyleEditDialog } from './StyleEditDialog';
 import './StylesDropdown.css';
@@ -44,7 +45,9 @@ const STYLES: { id: ParagraphStyleId; label: string }[] = [
 export const StylesDropdown: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [open, setOpen] = createSignal(false);
+    /* Issue #682 - the shared menu primitive owns open state, focus,
+     * the arrow-key model, Escape / Tab and the outside-press dismissal. */
+    const menu = createMenu();
     /* #29 — optimistic echo shown between the click and the engine's
      * SELECTION_CHANGED read-back. Never the source of truth. */
     const [optimistic, setOptimistic] = createSignal<ParagraphStyleId | undefined>(
@@ -73,7 +76,7 @@ export const StylesDropdown: Component = () => {
 
     const apply = async (id: ParagraphStyleId) => {
         setOptimistic(id);
-        setOpen(false);
+        menu.close();
         /* Sprint 12 — real engine path: writes `<w:pStyle>` + folds
          * the style cascade. `Normal` detaches by passing the same
          * id (engine treats it as a regular style; if the loaded
@@ -106,22 +109,16 @@ export const StylesDropdown: Component = () => {
             <button
                 class="nge-btn nge-styles__trigger"
                 type="button"
-                aria-haspopup="menu"
-                aria-expanded={open()}
                 aria-label="Paragraph style"
                 disabled={!ready() || gate.locked()}
                 title={gate.title('Paragraph style')}
-                onClick={() => setOpen((v) => !v)}
+                {...menu.trigger}
             >
                 <span>{activeLabel()}</span>
                 <span class="nge-styles__chevron" aria-hidden="true">▾</span>
             </button>
-            <Show when={open()}>
-                <ul
-                    class="nge-styles__menu"
-                    role="menu"
-                    onMouseLeave={() => setOpen(false)}
-                >
+            <Show when={menu.open()}>
+                <ul class="nge-styles__menu" {...menu.list}>
                     <For each={STYLES}>
                         {(s) => (
                             <li role="none" class="nge-styles__row">
@@ -146,7 +143,7 @@ export const StylesDropdown: Component = () => {
                                     aria-label={`Edit style ${s.label}`}
                                     title={`Edit the "${s.label}" style definition`}
                                     onClick={() => {
-                                        setOpen(false);
+                                        menu.close();
                                         setEditTarget({ id: s.id, label: s.label });
                                     }}
                                 >
