@@ -518,7 +518,13 @@ fn build_table(rows: Vec<RowIn>) -> Table {
     }
 
     let grid: Vec<i32> = if gridded {
-        grid_edges.windows(2).map(|w| w[1] - w[0]).collect()
+        /* Issue #679 — each edge is within +-22 in, so a column between
+        two of them can span 44: a grid column is held to 22 in like the
+        `.docx` reader's `w:gridCol` (`TWIPS`). */
+        grid_edges
+            .windows(2)
+            .map(|w| (w[1] - w[0]).min(MAX_POINT_FIELD_TWIPS))
+            .collect()
     } else {
         let per_col =
             (DEFAULT_TABLE_TWIPS / max_cells.min(DEFAULT_TABLE_TWIPS as usize) as i32).max(720);

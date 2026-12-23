@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { settle } from './editor';
+import { documentText, settle } from './editor';
 
 /* Shared helpers for the picture specs (issues #506 / #554):
  * `image-insert-keys.spec.ts` and `image-selection-flows.spec.ts`.
@@ -15,6 +15,7 @@ export const RED = '#d02020';
 export const GREEN = '#20b040';
 
 export interface Img {
+    path: { steps: { kind: string; idx: number }[] };
     at: number;
     rect: { x: number; y: number; w: number; h: number };
     media_key: string;
@@ -31,6 +32,39 @@ export async function images(page: Page): Promise<Img[]> {
     const evt = await dispatch(page, { type: 'GET_IMAGE_RECTS' });
     if (evt.type !== 'IMAGE_RECTS') throw new Error(`GET_IMAGE_RECTS -> ${evt.type}`);
     return evt.images as Img[];
+}
+
+/** {@link documentText} with every body picture's `U+FFFC` put back where it
+ *  sits. The clipboard text the helper reads leaves pictures out (issue #579),
+ *  so a spec that asserts WHERE a picture is next to the text rebuilds the
+ *  sentinel from `GET_IMAGE_RECTS`: `path` names the paragraph, `at` the byte
+ *  offset inside it (an earlier sentinel in the same paragraph is 3 bytes in
+ *  the model and 1 character here). Body paragraphs with ASCII text only, no
+ *  tables. */
+export async function textWithPictures(page: Page): Promise<string> {
+    const text = await documentText(page);
+    /* A table's plain text is several lines (cells `\t`, rows `\n`) for ONE
+       block, so line N is no longer block N: refuse instead of misplacing. */
+    if (text.includes('\t')) throw new Error('textWithPictures: a document with a table / tab');
+    const lines = text.split('\n');
+    const rects = await images(page);
+    const byBlock = new Map<number, number[]>();
+    for (const img of rects) {
+        const [step, ...deeper] = img.path.steps;
+        if (step?.kind !== 'BLOCK' || deeper.length > 0 || step.idx >= lines.length) {
+            throw new Error(`textWithPictures: not a body paragraph picture: ${JSON.stringify(img.path)}`);
+        }
+        byBlock.set(step.idx, [...(byBlock.get(step.idx) ?? []), img.at]);
+    }
+    for (const [idx, ats] of byBlock) {
+        let line = lines[idx]!;
+        ats.sort((a, b) => a - b).forEach((at, earlier) => {
+            const i = at - 2 * earlier;
+            line = `${line.slice(0, i)}\u{FFFC}${line.slice(i)}`;
+        });
+        lines[idx] = line;
+    }
+    return lines.join('\n');
 }
 
 /** What `insertPng` can vary about the PNG it feeds in. */

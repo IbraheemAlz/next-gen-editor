@@ -958,7 +958,147 @@ pub fn snapshot_seeds() -> Vec<(&'static str, Vec<u8>)> {
     if let Some((bytes, _, _)) = capture(&mut e, true) {
         seeds.push(("seed_v2_no_package", seed_bytes(&bytes, None)));
     }
+    // Issues #686 / #687 / #679 — a snapshot whose offsets and measures
+    // no door would have produced.
+    let mut e = engine_wasm::Engine::new_headless(hostile_offsets_document());
+    if let Some((bytes, _, _)) = capture(&mut e, false) {
+        seeds.push(("repro_686_offsets", seed_bytes(&bytes, None)));
+    }
     seeds
+}
+
+/// Issues #686 / #687 / #679 — the `repro_686_offsets` seed's document:
+/// what a planted or corrupted IndexedDB row can carry and no command or
+/// reader builds. A middle body paragraph (cloned WHOLE by the clipboard
+/// slice) with a style span four billion bytes long, one ending inside `é`,
+/// overlapping spans, an inline object inside `é`, one on a letter and two
+/// on one sentinel, a link past the text and an inverted field; a text box
+/// (inside a table cell) whose story repeats the span and carries a
+/// revision past its text, with an outline / inset / wrap distance far
+/// past 22 in; a table with a 1e9-twip grid column; a comment anchored on
+/// a block that does not exist. Restoring it must repair every one of them
+/// (`DocumentTree::repair_text_offsets` / `repair_bounds`) — before #686
+/// the first copy (or paint) trapped.
+pub fn hostile_offsets_document() -> engine::DocumentTree {
+    use engine::{
+        Block, Field, FloatAnchor, Hyperlink, InlineKind, InlineObject, Paragraph, Revision,
+        RevisionKind, ShapeOutline, SpanStyle, StyleRun, Table, TableCell, TableRow, TextBoxStory,
+    };
+    let bold = || SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let span = |start, end| StyleRun {
+        start,
+        end,
+        style: bold(),
+    };
+    let image = |at| InlineObject {
+        at,
+        kind: InlineKind::Image {
+            rel_id: "rIdMissing".into(),
+            width_emu: 914_400,
+            height_emu: 914_400,
+            media_key: None,
+        },
+        anchor: None,
+        source_xml: None,
+    };
+    let mut middle = Paragraph {
+        text: "aé\u{FFFC}z".into(),
+        ..Default::default()
+    };
+    middle.spans = vec![span(0, 4_000_000_000), span(1, 2), span(0, 3)];
+    middle.inline_objects = vec![image(2), image(3), image(3), image(6)];
+    middle.hyperlinks.push(Hyperlink {
+        start: 1,
+        end: 1 << 30,
+        target: "https://example.invalid".into(),
+        attrs: Vec::new(),
+    });
+    middle.fields.push(Field {
+        start: 7,
+        end: 2,
+        instruction: "PAGE".into(),
+        span: None,
+        source: None,
+    });
+    let mut boxed = Paragraph {
+        text: "é".into(),
+        ..Default::default()
+    };
+    boxed.spans.push(span(0, 1));
+    boxed.revisions.push(Revision {
+        start: 0,
+        end: 77,
+        kind: RevisionKind::Insert,
+        author: "Mallory".into(),
+        date: String::new(),
+        id: None,
+        prev_attrs: None,
+        move_name: None,
+    });
+    let mut host = Paragraph {
+        text: "\u{FFFC}".into(),
+        ..Default::default()
+    };
+    host.inline_objects.push(InlineObject {
+        at: 0,
+        kind: InlineKind::TextBox {
+            width_emu: i64::MAX,
+            height_emu: 457_200,
+            story: Box::new(TextBoxStory {
+                body: vec![Block::Paragraph(boxed)],
+                inset_left_emu: i64::MIN,
+                outline: Some(ShapeOutline {
+                    color: [0, 0, 0, 255],
+                    width_emu: i64::MAX,
+                }),
+                ..Default::default()
+            }),
+        },
+        anchor: Some(Box::new(FloatAnchor {
+            dist_left_emu: i64::MAX,
+            ..Default::default()
+        })),
+        source_xml: None,
+    });
+    let table = Table {
+        grid: vec![1_000_000_000],
+        rows: vec![TableRow {
+            cells: vec![TableCell {
+                blocks: vec![Block::Paragraph(host)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let plain = |t: &str| {
+        Block::Paragraph(Paragraph {
+            text: t.into(),
+            ..Default::default()
+        })
+    };
+    let mut doc = engine::DocumentTree::from_blocks([
+        plain("first"),
+        Block::Paragraph(middle),
+        Block::Table(table),
+        plain("last"),
+    ]);
+    doc.comment_defs.insert(1, engine::CommentDef::default());
+    doc.comment_ranges.push(engine::CommentRange {
+        id: 1,
+        start: engine::LogicalPos {
+            path: engine::BlockPath::top(0),
+            offset: 0,
+        },
+        end: engine::LogicalPos {
+            path: engine::BlockPath::top(9),
+            offset: 4,
+        },
+    });
+    doc
 }
 
 #[cfg(test)]

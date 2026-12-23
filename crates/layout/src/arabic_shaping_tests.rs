@@ -118,7 +118,7 @@ fn config<'a>(
 fn justified(fonts: &FontStack, text: &str, extra: f32) -> LineBox {
     let spans = [span(0, text.len())];
     let cfg = config(fonts, text, &spans, Alignment::Justify, 10_000.0);
-    let mut line = build_line(&cfg, 0, text.len());
+    let mut line = build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len());
     let target = line.width + extra;
     justify_line(&mut line, target, text, fonts);
     line
@@ -372,7 +372,7 @@ fn glyph_geometry(line: &LineBox) -> Vec<(u16, i32, i32, i32)> {
 
 fn line_with(fonts: &FontStack, text: &str, spans: &[StyleSpan]) -> LineBox {
     let cfg = config(fonts, text, spans, Alignment::Start, 10_000.0);
-    build_line(&cfg, 0, text.len())
+    build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len())
 }
 
 fn measured(fonts: &FontStack, text: &str, spans: &[StyleSpan]) -> f32 {
@@ -549,14 +549,14 @@ fn a_colour_change_keeps_latin_kerning() {
             base_direction: ShapingDirection::Ltr,
             ..config(&fonts, text, &spans, Alignment::Start, 10_000.0)
         };
-        build_line(&cfg, 0, text.len())
+        build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len())
     };
     let spans = coloured(text, &[(1, 2)]);
     let cfg = ParagraphConfig {
         base_direction: ShapingDirection::Ltr,
         ..config(&fonts, text, &spans, Alignment::Start, 10_000.0)
     };
-    let line = build_line(&cfg, 0, text.len());
+    let line = build_line(&cfg, &paragraph_bidi(&cfg), 0, text.len());
     assert_eq!(glyph_geometry(&line), glyph_geometry(&plain));
     assert_eq!(colour_at(&line, 1), RED);
 }

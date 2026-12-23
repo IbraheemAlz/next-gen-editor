@@ -1,5 +1,6 @@
-//! Paragraph layout: greedy logical-order line break, per-line BiDi reorder,
-//! per-line shaping, optional justify. Produces a [`ParagraphBox`] — the
+//! Paragraph layout: greedy logical-order line break, paragraph-level BiDi
+//! levels reordered per line (issue #706), per-line shaping, optional
+//! justify. Produces a [`ParagraphBox`] — the
 //! hierarchical box tree of PHASE_3_RENDER_RTL.md §5.
 //!
 //! `layout_paragraph` owns all geometry: it positions every line within the
@@ -18,7 +19,8 @@ use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
 use std::mem::take;
 use text_pipeline::{
-    Alignment, FontStack, JustifyMode, Script, ShapingDirection, analyze_bidi, break_opportunities,
+    Alignment, FontStack, JustifyMode, ParagraphBidi, Script, ShapingDirection,
+    break_opportunities, grapheme_boundaries,
     justify::is_arabic_codepoint,
     justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
     segment_by_script_class, shape_text,
@@ -420,7 +422,7 @@ fn layout_paragraph_in(
     let mut lines: Vec<LineBox> = Vec::with_capacity(composed.len());
     let mut y = 0.0_f32;
     let last_line = composed.len().saturating_sub(1);
-    for (i, (mut line, _)) in composed.into_iter().enumerate() {
+    for (i, (mut line, broke)) in composed.into_iter().enumerate() {
         let (ascent, descent) = line_extents(
             &line,
             cfg.fonts,
@@ -440,12 +442,12 @@ fn layout_paragraph_in(
             cfg.first_line_indent_px,
             hanging_for_lines,
         );
-        let inner_origin = alignment_origin_x(
-            line.width,
-            (content_width - first_line_extra).max(0.0),
-            line.alignment,
-            cfg.base_direction,
-        );
+        let avail = (content_width - first_line_extra).max(0.0);
+        /* Issue #702 — the white space a wrapped line ends with hangs past
+        the trailing margin: only the ink is aligned. */
+        let hang = hanging_advance(&line, cfg.text, broke, avail);
+        let inner_origin =
+            alignment_origin_x(line.width, hang, avail, line.alignment, cfg.base_direction);
         /* The first-line indent insets the LEADING edge. For LTR that edge is
         the physical LEFT, so the line origin shifts right by `first_line_extra`.
         For RTL the leading edge is the physical RIGHT: the shrunken width above
@@ -480,7 +482,7 @@ fn layout_paragraph_in(
     caller passes (`crate::mark`), not from the document default. */
     if lines.is_empty() {
         let inner_origin =
-            alignment_origin_x(0.0, content_width, cfg.alignment, cfg.base_direction);
+            alignment_origin_x(0.0, 0.0, content_width, cfg.alignment, cfg.base_direction);
         let (baseline, height) = crate::mark::empty_line_extents(
             cfg.fonts,
             cfg.spans.first(),
@@ -658,6 +660,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
     let breaks = break_opportunities(cfg.text);
     let soft = soft_break_segments(cfg.text);
+    let bidi = paragraph_bidi(&cfg);
 
     let mut lines: Vec<LineBox> = Vec::new();
     let mut y = 0.0_f32;
@@ -686,6 +689,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         let mut query_h = band_h;
         let mut band = compose_band(
             &cfg,
+            &bidi,
             &breaks,
             &soft,
             soft_idx,
@@ -704,6 +708,7 @@ pub fn layout_paragraph_wrapped_with_cap(
                 query_h = b.height;
                 band = compose_band(
                     &cfg,
+                    &bidi,
                     &breaks,
                     &soft,
                     soft_idx,
@@ -775,6 +780,7 @@ struct Band {
 #[allow(clippy::too_many_arguments)]
 fn compose_band(
     cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
     breaks: &[usize],
     soft: &[(usize, usize)],
     mut soft_idx: usize,
@@ -809,12 +815,12 @@ fn compose_band(
             zero-width placeholder line for the caret. */
             (hi, false, LineHyphen::None)
         } else {
-            match fit_segment_line(cfg, breaks, start, hi, seg.width(), full) {
+            match fit_segment_line(cfg, bidi, breaks, start, hi, seg.width(), full) {
                 Some(fit) => fit,
                 None => continue,
             }
         };
-        let mut line = build_line(cfg, start, end);
+        let mut line = build_line(cfg, bidi, start, end);
         if !hyphen.is_none() {
             append_break_hyphen(&mut line, cfg.fonts, end, hyphen);
         }
@@ -862,7 +868,15 @@ fn compose_band(
         );
         ascent = ascent.max(a);
         descent = descent.max(d);
-        let inner = alignment_origin_x(line.width, seg.width(), line.alignment, cfg.base_direction);
+        /* Issue #702 — see `layout_paragraph`. */
+        let hang = hanging_advance(&line, cfg.text, broke, seg.width());
+        let inner = alignment_origin_x(
+            line.width,
+            hang,
+            seg.width(),
+            line.alignment,
+            cfg.base_direction,
+        );
         line.origin = Point {
             x: seg.x0 + inner,
             y,
@@ -899,6 +913,7 @@ fn compose_band(
 /// [`compose_width_lines`].
 fn fit_segment_line(
     cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
     breaks: &[usize],
     start: usize,
     hi: usize,
@@ -921,7 +936,7 @@ fn fit_segment_line(
             cfg.base_direction,
             cfg.inline_objects,
         );
-        if acc + w <= width {
+        if segment_fits(cfg, width, acc, seg_from, b, w) {
             acc += w;
             seg_from = b;
             /* Issue #335 — see `compose_width_lines`. */
@@ -944,7 +959,7 @@ fn fit_segment_line(
             cfg.base_direction,
             cfg.inline_objects,
         );
-        if acc + w <= width {
+        if segment_fits(cfg, width, acc, seg_from, hi, w) {
             last_fit = hi;
         }
     }
@@ -966,7 +981,7 @@ fn fit_segment_line(
             .find(|&b| b > start && b <= hi)
             .unwrap_or(hi);
         return Some((
-            char_break_fit_width(cfg, start, next_break, width),
+            char_break_fit_width(cfg, bidi, start, next_break, width),
             true,
             LineHyphen::None,
         ));
@@ -1147,6 +1162,9 @@ fn compose_fragment_with_width(
     }
     let breaks = break_opportunities(scoped.text);
     let segments = soft_break_segments(scoped.text);
+    /* Issue #706 — the WHOLE paragraph's levels; the fragment's lines are
+    reordered from them. */
+    let bidi = paragraph_bidi(&scoped);
     let last_seg = segments.len() - 1;
     let mut lines: Vec<(LineBox, bool)> = vec![];
     for (si, &(lo, hi)) in segments.iter().enumerate() {
@@ -1162,9 +1180,9 @@ fn compose_fragment_with_width(
             }
             (clo, chi)
         };
-        let mut seg_lines = compose_width_lines(&scoped, &breaks, clo, chi);
+        let mut seg_lines = compose_width_lines(&scoped, &bidi, &breaks, clo, chi);
         if seg_lines.is_empty() {
-            seg_lines.push((build_line(&scoped, clo, chi), false));
+            seg_lines.push((build_line(&scoped, &bidi, clo, chi), false));
         }
         if let Some(last_line) = seg_lines.last_mut() {
             if chi < hi {
@@ -1706,13 +1724,14 @@ fn compose_lines(cfg: &ParagraphConfig<'_>) -> Vec<(LineBox, bool)> {
     }
     let breaks = break_opportunities(cfg.text);
     let segments = soft_break_segments(cfg.text);
+    let bidi = paragraph_bidi(cfg);
 
     /* Fast path — no soft break (the overwhelmingly common case). One hard
     segment spanning the whole text; delegate straight to the width-breaker
     so output stays byte-identical to the pre-soft-break composer and the
     visual-diff goldens hold at 0.000 %. */
     if segments.len() == 1 {
-        return compose_width_lines(cfg, &breaks, 0, cfg.text.len());
+        return compose_width_lines(cfg, &bidi, &breaks, 0, cfg.text.len());
     }
 
     /* Each U+2028 LINE SEPARATOR (inserted by Shift+Enter) forces a line
@@ -1728,12 +1747,12 @@ fn compose_lines(cfg: &ParagraphConfig<'_>) -> Vec<(LineBox, bool)> {
     let mut lines: Vec<(LineBox, bool)> = vec![];
     let last_seg = segments.len() - 1;
     for (si, &(lo, hi)) in segments.iter().enumerate() {
-        let mut seg_lines = compose_width_lines(cfg, &breaks, lo, hi);
+        let mut seg_lines = compose_width_lines(cfg, &bidi, &breaks, lo, hi);
         if seg_lines.is_empty() {
             /* Empty hard segment (doubled separators, or a soft break at the
             very start / end) — emit a zero-width placeholder line so the
             caret can rest on the blank line. */
-            seg_lines.push((build_line(cfg, lo, hi), false));
+            seg_lines.push((build_line(cfg, &bidi, lo, hi), false));
         }
         if si != last_seg {
             if let Some(last_line) = seg_lines.last_mut() {
@@ -1794,13 +1813,27 @@ fn soft_break_segments(text: &str) -> Vec<(usize, usize)> {
 /// the range (`false`) — only opportunity-broken non-final lines are
 /// justified.
 ///
-/// Each inter-break segment is measured exactly once and accumulated into a
-/// running line total — so the greedy walk is O(breaks) per range, not the
+/// Each inter-break segment is measured and accumulated into a running
+/// line total — so the greedy walk is O(breaks) per range, not the
 /// O(breaks²) of re-measuring every growing prefix. Segment widths sum
 /// cleanly because break opportunities fall on spaces, where no ligature,
 /// kerning or cursive join crosses the boundary.
+///
+/// Issue #702 — the white space a segment ends with hangs: a segment fits
+/// when its INK does ([`segment_fits`]), so spaces never push a word onto
+/// the next line and are never force-broken.
+///
+/// Issue #703 — a line committed while a segment is being placed (an
+/// ordinary wrap, a hyphenation, a forced break inside an over-long word)
+/// never defers the rest of that segment to the next one: the rest is
+/// re-tested on the fresh line at once. Measured together with the next
+/// word, it used to overflow as ONE unbreakable piece and the next word
+/// was cut mid-word. The range's own end is the last candidate — a range
+/// cut by a soft break has no UAX #14 opportunity there (the break comes
+/// after the separator), and its last word must wrap at its space too.
 fn compose_width_lines(
     cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
     breaks: &[usize],
     lo: usize,
     hi: usize,
@@ -1817,230 +1850,324 @@ fn compose_width_lines(
     let mut seg_from = start;
     let mut line_width = 0.0_f32;
 
-    for &b in breaks.iter() {
-        /* Bound the opportunities to this hard segment: anything at or
-        before the line start is behind us; anything past `hi` belongs to
-        a later segment (a soft break splits them). */
-        if b <= start || b > hi {
-            continue;
-        }
-        let seg_width = measure_text(
-            cfg.fonts,
-            &cfg.text[seg_from..b],
-            seg_from as u32,
-            cfg.spans,
-            cfg.base_direction,
-            cfg.inline_objects,
-        );
-
-        if line_width + seg_width <= cfg.max_width {
-            line_width += seg_width;
-            seg_from = b;
-            /* Issue #335 — a line may END right after a U+00AD only when
-            the hyphen it then draws fits too; the text still continues
-            past it at its natural (invisible) width. */
-            if !ends_at_soft_hyphen(cfg.text, b)
-                || line_width + break_hyphen_advance(cfg, start, b) <= cfg.max_width
-            {
-                last_fit_end = b;
-            }
-        } else {
-            /* Issue #326 — the overflowing word may hyphenate: the line
-            ends inside it with a drawn hyphen and the rest of the word
-            opens the next line. */
-            if let Some(hy) = cfg.hyphenation
-                && let Some(at) = crate::hyphen::auto_hyphen_point(
-                    cfg, hy, &lines, start, seg_from, b, line_width,
-                )
-            {
-                let mut line = build_line(cfg, start, at);
-                append_break_hyphen(&mut line, cfg.fonts, at, LineHyphen::Auto);
-                lines.push((line, true));
-                start = at;
-                let rest = measure_text(
-                    cfg.fonts,
-                    &cfg.text[at..b],
-                    at as u32,
-                    cfg.spans,
-                    cfg.base_direction,
-                    cfg.inline_objects,
-                );
-                if rest <= cfg.max_width {
-                    line_width = rest;
-                    seg_from = b;
-                    last_fit_end = if !ends_at_soft_hyphen(cfg.text, b)
-                        || rest + break_hyphen_advance(cfg, start, b) <= cfg.max_width
-                    {
-                        b
-                    } else {
-                        start
-                    };
-                } else {
-                    line_width = 0.0;
-                    seg_from = at;
-                    last_fit_end = at;
-                }
-                continue;
-            }
-            /* Overflow. Commit whatever fit so far. */
-            if last_fit_end > start {
-                lines.push((broken_line(cfg, start, last_fit_end), true));
-                start = last_fit_end;
-                seg_from = start;
-                line_width = 0.0;
-            } else {
-                /* Single segment doesn't fit on a fresh line. Force a
-                character-level break so the word wraps instead of
-                overflowing the page (CSS `overflow-wrap: anywhere`). */
-                let force = char_break_fit(cfg, start, b);
-                lines.push((build_line(cfg, start, force), true));
-                start = force;
-                last_fit_end = force;
-                seg_from = force;
-                line_width = 0.0;
-                /* The unconsumed remainder `[force..b]` rides onto the
-                next outer iteration's segment measurement — when `b'`
-                advances past `b`, the prefix `[force..b']` is
-                re-measured and broken again if needed. */
-            }
-        }
-    }
-
-    if start < hi {
-        /* The final tail may itself overflow (e.g. a giant trailing
-        URL) — keep force-breaking until it fits. */
-        while start < hi {
-            let end = hi;
-            let w = measure_text(
+    /* Bound the opportunities to this hard segment: anything at or before
+    its start is behind us; anything past `hi` belongs to a later segment (a
+    soft break splits them). */
+    let candidates = breaks
+        .iter()
+        .copied()
+        .filter(|&b| b > lo && b < hi)
+        .chain(std::iter::once(hi));
+    for b in candidates {
+        while seg_from < b {
+            let seg_width = measure_text(
                 cfg.fonts,
-                &cfg.text[start..end],
-                start as u32,
+                &cfg.text[seg_from..b],
+                seg_from as u32,
                 cfg.spans,
                 cfg.base_direction,
                 cfg.inline_objects,
             );
-            if w <= cfg.max_width {
-                lines.push((build_line(cfg, start, end), false));
+            if segment_fits(cfg, cfg.max_width, line_width, seg_from, b, seg_width) {
+                line_width += seg_width;
+                seg_from = b;
+                /* Issue #335 — a line may END right after a U+00AD only when
+                the hyphen it then draws fits too; the text still continues
+                past it at its natural (invisible) width. */
+                if !ends_at_soft_hyphen(cfg.text, b)
+                    || line_width + break_hyphen_advance(cfg, start, b) <= cfg.max_width
+                {
+                    last_fit_end = b;
+                }
                 break;
             }
-            let force = char_break_fit(cfg, start, end);
-            lines.push((build_line(cfg, start, force), true));
+            /* Issue #326 — the overflowing word may hyphenate: the line ends
+            inside it with a drawn hyphen and the rest of the word opens the
+            next line. */
+            if let Some(hy) = cfg.hyphenation
+                && let Some(at) = crate::hyphen::auto_hyphen_point(
+                    cfg, hy, &lines, start, seg_from, b, line_width,
+                )
+                && at > start
+            {
+                let mut line = build_line(cfg, bidi, start, at);
+                append_break_hyphen(&mut line, cfg.fonts, at, LineHyphen::Auto);
+                lines.push((line, true));
+                start = at;
+                seg_from = at;
+                last_fit_end = at;
+                line_width = 0.0;
+                continue;
+            }
+            if last_fit_end > start {
+                /* Overflow. Commit whatever fit so far. */
+                lines.push((broken_line(cfg, bidi, start, last_fit_end), true));
+                start = last_fit_end;
+                seg_from = start;
+                line_width = 0.0;
+                continue;
+            }
+            /* Not even the segment's first piece fits on a fresh line. Force
+            a break inside it so the word wraps instead of overflowing the
+            page (CSS `overflow-wrap: anywhere`). */
+            let force = char_break_fit(cfg, bidi, start, b);
+            lines.push((build_line(cfg, bidi, start, force), true));
             start = force;
+            seg_from = force;
+            last_fit_end = force;
+            line_width = 0.0;
         }
+    }
+
+    /* Everything up to `hi` is accepted onto the current line by now. */
+    if start < hi {
+        lines.push((build_line(cfg, bidi, start, hi), false));
     }
     lines
 }
 
-/// UAX #9 for the line `text[start..end]`. Issue #357 — a `<w:dir>` /
-/// `<w:bdo>` wrapper (an embedding / override control in the text) may
-/// open on an earlier line: the controls still open at `start` are
-/// re-applied in front of the line, so every line of the wrapper resolves
-/// inside it, and the runs are mapped back to the line's own bytes. A
-/// paragraph without wrapper controls takes the plain per-line analysis.
-fn analyze_line_bidi(
-    text: &str,
-    start: usize,
-    end: usize,
-    base: ShapingDirection,
-) -> text_pipeline::BidiAnalysis {
-    use engine::run_content::{BidiWrapper, POP_DIRECTIONAL};
-    let line_text = &text[start..end];
-    /* U+202A..U+202E encode as E2 80 AA..AE. */
-    let has_control = |s: &str| {
-        s.as_bytes()
-            .windows(3)
-            .any(|w| w[0] == 0xE2 && w[1] == 0x80 && (0xAA..=0xAE).contains(&w[2]))
-    };
-    if start == 0 || !has_control(&text[..start]) {
-        return analyze_bidi(line_text, base);
+/// Issue #702 — the characters a line's trailing white space is made of:
+/// the breaking space separators (a no-break space never ends a line, a
+/// tab takes its advance from its stop).
+fn is_hanging_space(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\u{1680}' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' | '\u{205F}' | '\u{3000}'
+    )
+}
+
+/// Issue #702 — the end of the ink of `text[from..to]`: `to` minus the
+/// white space the range ends with.
+fn ink_end(text: &str, from: usize, to: usize) -> usize {
+    from + text[from..to].trim_end_matches(is_hanging_space).len()
+}
+
+/// Issue #702 — does the segment `[seg_from..b]` (natural width
+/// `seg_width`) fit on a line already holding `line_width`? The white space
+/// the segment ends with would end the line, where it hangs past the
+/// margin: only the segment's INK has to fit. The common case — the whole
+/// segment fits — measures nothing more.
+fn segment_fits(
+    cfg: &ParagraphConfig<'_>,
+    max_width: f32,
+    line_width: f32,
+    seg_from: usize,
+    b: usize,
+    seg_width: f32,
+) -> bool {
+    if line_width + seg_width <= max_width {
+        return true;
     }
-    let mut open: Vec<char> = Vec::new();
-    for ch in text[..start].chars() {
-        if BidiWrapper::of_opener(ch).is_some() {
-            open.push(ch);
-        } else if ch == POP_DIRECTIONAL {
-            open.pop();
-        }
+    let ink = ink_end(cfg.text, seg_from, b);
+    if ink == b {
+        return false;
     }
-    if open.is_empty() {
-        return analyze_bidi(line_text, base);
+    if ink == seg_from {
+        /* Nothing but white space: the line's ink does not grow. */
+        return true;
     }
-    let prefix: String = open.into_iter().collect();
-    let shift = prefix.len();
-    let mut analysis = analyze_bidi(&format!("{prefix}{line_text}"), base);
-    analysis.visual_runs = analysis
-        .visual_runs
-        .into_iter()
-        .filter(|r| r.range.end > shift)
-        .map(|mut r| {
-            r.range = r.range.start.max(shift) - shift..r.range.end - shift;
-            r
+    let ink_width = measure_text(
+        cfg.fonts,
+        &cfg.text[seg_from..ink],
+        seg_from as u32,
+        cfg.spans,
+        cfg.base_direction,
+        cfg.inline_objects,
+    );
+    line_width + ink_width <= max_width
+}
+
+/// Issue #702 — `(ink end, advance)` of the white space `line` ends with:
+/// the byte where it starts and the summed advance of its glyphs.
+fn trailing_white_space(line: &LineBox, text: &str) -> (usize, f32) {
+    let start = line.source_start as usize;
+    let end = line
+        .runs
+        .iter()
+        .map(|r| r.source_range.end as usize)
+        .max()
+        .unwrap_or(start)
+        .max(start);
+    let ink = ink_end(text, start, end);
+    if ink >= end {
+        return (end, 0.0);
+    }
+    let advance = line
+        .runs
+        .iter()
+        .flat_map(|r| {
+            r.glyphs
+                .iter()
+                .filter(move |g| (r.source_range.start + g.cluster) as usize >= ink)
         })
-        .collect();
-    analysis
+        .map(|g| g.x_advance)
+        .sum();
+    (ink, advance)
+}
+
+/// Issue #702 — how much of `line`'s trailing white space hangs past the
+/// trailing margin of an `avail`-wide line: all of it on a line that
+/// wrapped (`broke`), else (the paragraph's last line, a line ended by a
+/// soft break — Word aligns the blanks typed there) only what would
+/// overflow.
+fn hanging_advance(line: &LineBox, text: &str, broke: bool, avail: f32) -> f32 {
+    let (_, white) = trailing_white_space(line, text);
+    if broke {
+        white
+    } else {
+        (line.width - avail).clamp(0.0, white)
+    }
+}
+
+/// Issue #706 — the UAX #9 levels of the paragraph, resolved once per
+/// composition; every line of it is reordered from them
+/// ([`ParagraphBidi::line`]). A `<w:cr/>` (U+000D) is the model's LINE
+/// break, exactly like U+2028: it is classified as the white space U+2028
+/// is (same byte length, so every offset holds), not as the class-B
+/// paragraph separator that would end the embeddings and the W / N rules.
+fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
+    const CR: char = engine::run_content::CARRIAGE_RETURN;
+    if cfg.text.contains(CR) {
+        ParagraphBidi::new(&cfg.text.replace(CR, " "), cfg.base_direction)
+    } else {
+        ParagraphBidi::new(cfg.text, cfg.base_direction)
+    }
 }
 
 /// Issue #335 — [`build_line`] for a line that ended at a break
 /// opportunity: one ending right after a U+00AD SOFT HYPHEN draws the
 /// synthetic break hyphen ([`crate::hyphen::append_break_hyphen`]).
-fn broken_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
-    let mut line = build_line(cfg, start, end);
+fn broken_line(
+    cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
+    start: usize,
+    end: usize,
+) -> LineBox {
+    let mut line = build_line(cfg, bidi, start, end);
     if ends_at_soft_hyphen(cfg.text, end) {
         append_break_hyphen(&mut line, cfg.fonts, end, LineHyphen::Soft);
     }
     line
 }
 
-/// Largest character-boundary position in `[start..hard_end]` whose
-/// rendered text fits within `cfg.max_width`. When even one character
-/// is too wide, returns the first char boundary past `start` so the
-/// loop always makes progress (a single huge glyph then overflows the
-/// page by itself — better than an infinite loop).
-fn char_break_fit(cfg: &ParagraphConfig<'_>, start: usize, hard_end: usize) -> usize {
-    char_break_fit_width(cfg, start, hard_end, cfg.max_width)
+/// Largest forced-break position in `[start..hard_end]` whose rendered
+/// text fits within `cfg.max_width` ([`char_break_fit_width`]).
+fn char_break_fit(
+    cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
+    start: usize,
+    hard_end: usize,
+) -> usize {
+    char_break_fit_width(cfg, bidi, start, hard_end, cfg.max_width)
 }
 
 /// [`char_break_fit`] against an explicit width — issue #82's segment
 /// composer fits into a line segment narrower than the content box.
+///
+/// Issue #703 — only [`forced_break_stops`] qualify, never an arbitrary
+/// character boundary. The widest grapheme prefix that fits is found first
+/// (the scan stops at the first one that does not, so an unbroken word of
+/// any length costs one line's worth of measuring); the stops are then
+/// read off a window shaped a few clusters past it, so a ligature reaching
+/// across the candidate is seen whole. When not even the first stop fits,
+/// that stop is taken so the composer always makes progress (the piece
+/// then overflows the line by itself — better than an infinite loop or a
+/// split cluster).
 fn char_break_fit_width(
     cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
     start: usize,
     hard_end: usize,
     max_width: f32,
 ) -> usize {
-    let mut accept: Option<usize> = None;
-    let mut first_char_end: Option<usize> = None;
-    let mut iter = cfg.text[start..hard_end].char_indices();
-    iter.next();
-    for (offset, _) in iter {
-        let abs = start + offset;
-        if first_char_end.is_none() {
-            first_char_end = Some(abs);
+    let mut fit: Option<usize> = None;
+    let mut first: Option<usize> = None;
+    let mut overflow_at = hard_end;
+    for off in grapheme_boundaries(&cfg.text[start..hard_end]).skip(1) {
+        let at = start + off;
+        if at >= hard_end {
+            break;
         }
+        first.get_or_insert(at);
         let w = measure_text(
             cfg.fonts,
-            &cfg.text[start..abs],
+            &cfg.text[start..at],
             start as u32,
             cfg.spans,
             cfg.base_direction,
             cfg.inline_objects,
         );
         if w <= max_width {
-            accept = Some(abs);
+            fit = Some(at);
         } else {
+            overflow_at = at;
             break;
         }
     }
-    accept.or(first_char_end).unwrap_or_else(|| {
-        /* Single-char segment that overflows — push it whole and
-        let it overshoot rather than emit a zero-width line. */
-        cfg.text[start..]
-            .char_indices()
-            .nth(1)
-            .map(|(o, _)| start + o)
-            .unwrap_or(hard_end)
-    })
+    let lookahead = grapheme_boundaries(&cfg.text[overflow_at..hard_end])
+        .skip(1)
+        .take(FORCED_BREAK_LOOKAHEAD)
+        .last()
+        .unwrap_or(0);
+    let stops = forced_break_stops(cfg, bidi, start, overflow_at + lookahead);
+    fit.and_then(|f| stops.iter().rev().find(|&&s| s <= f).copied())
+        .or(stops.first().copied())
+        .or(first)
+        .unwrap_or(hard_end)
 }
+
+/// Issue #703 — how many grapheme clusters past the first prefix that
+/// does not fit [`char_break_fit_width`] shapes, so a ligature that starts
+/// at or before the candidate break is seen whole.
+const FORCED_BREAK_LOOKAHEAD: usize = 4;
+
+/// Issue #703 — where a forced break may fall strictly inside
+/// `[start..end)`, ascending: a grapheme-cluster boundary
+/// ([`grapheme_boundaries`] — never between a base and its marks, inside a
+/// ZWJ sequence, a flag, before a variation selector) that also starts a
+/// glyph cluster of the range as [`build_line`] shapes it (never inside a
+/// ligature glyph) and does not part a lam from the alef after it (the
+/// mandatory lam-alef ligature, which a face may draw as two contextual
+/// glyphs — Amiri does). A range whose text shaped to no glyph at all (no
+/// face resolved) takes the grapheme boundaries alone.
+fn forced_break_stops(
+    cfg: &ParagraphConfig<'_>,
+    bidi: &ParagraphBidi,
+    start: usize,
+    end: usize,
+) -> Vec<usize> {
+    let line = build_line(cfg, bidi, start, end);
+    let mut clusters: Vec<usize> = line
+        .runs
+        .iter()
+        .flat_map(|r| {
+            r.glyphs
+                .iter()
+                .map(move |g| (r.source_range.start + g.cluster) as usize)
+        })
+        .collect();
+    clusters.sort_unstable();
+    clusters.dedup();
+    let graphemes: Vec<usize> = grapheme_boundaries(&cfg.text[start..end]).collect();
+    graphemes
+        .windows(2)
+        .map(|w| (start + w[0], start + w[1]))
+        .filter(|&(_, b)| b < end)
+        .filter(|&(_, b)| clusters.is_empty() || clusters.binary_search(&b).is_ok())
+        .filter(|&(prev, b)| {
+            /* The grapheme before `b` starts with its base letter. */
+            let base = cfg.text[prev..].chars().next();
+            let next = cfg.text[b..].chars().next();
+            !(base == Some(ARABIC_LAM) && next.is_some_and(|c| ARABIC_ALEFS.contains(&c)))
+        })
+        .map(|(_, b)| b)
+        .collect()
+}
+
+/// Issue #703 — U+0644 ARABIC LETTER LAM, and the alefs it forms the
+/// mandatory lam-alef ligature with (U+0622 / U+0623 / U+0625 / U+0627).
+const ARABIC_LAM: char = '\u{0644}';
+const ARABIC_ALEFS: [char; 4] = ['\u{0622}', '\u{0623}', '\u{0625}', '\u{0627}'];
 
 /// Issue #701 — one piece of a stretch of text: one script class
 /// (issues #359 / #104 / #249), one style span, and either no own-piece
@@ -2324,14 +2451,20 @@ fn shape_group(
     out
 }
 
-/// Shape one logical byte range into a [`LineBox`]. Runs UAX #9 BiDi on the
-/// slice and shapes each visual run with its resolved direction through
+/// Shape one logical byte range into a [`LineBox`]. Reorders the slice from
+/// the paragraph's UAX #9 levels (issue #706, [`ParagraphBidi::line`]) and
+/// shapes each visual run with its resolved direction through
 /// [`shape_stretch`]: one [`VisualRun`] per formatting piece, in visual
 /// order. Geometry (`origin`/`baseline`/`height`) is left zeroed for
 /// [`layout_paragraph`] to fill.
-fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
+fn build_line(
+    cfg: &ParagraphConfig<'_>,
+    para_bidi: &ParagraphBidi,
+    start: usize,
+    end: usize,
+) -> LineBox {
     let line_text = &cfg.text[start..end];
-    let bidi = analyze_line_bidi(cfg.text, start, end, cfg.base_direction);
+    let bidi = para_bidi.line(cfg.text, start..end);
 
     let mut runs: Vec<VisualRun> = Vec::new();
     for brun in &bidi.visual_runs {
@@ -2854,29 +2987,45 @@ pub(crate) fn measure_text(
 /// `Center` centres the line; `End` flushes it to the writing-direction
 /// trailing edge; `Start` / `Justify` flush to the leading edge — which is the
 /// right edge for an RTL base, so a short RTL line still hugs the margin.
+///
+/// Issue #702 — `hang` is the advance of the line's trailing white space
+/// that hangs past the trailing margin ([`hanging_advance`]): only the INK
+/// (`line_width - hang`) is aligned. After UAX #9 L1 that white space has
+/// the paragraph level, so it is the visually rightmost part of an LTR line
+/// and the LEFTMOST of an RTL one — whose origin therefore sits `hang` left
+/// of its aligned ink. `hang == 0` is the pre-#702 offset, bit for bit.
 fn alignment_origin_x(
     line_width: f32,
+    hang: f32,
     content_width: f32,
     alignment: Alignment,
     base: ShapingDirection,
 ) -> f32 {
     let rtl = matches!(base, ShapingDirection::Rtl);
+    let ink = line_width - hang;
     match alignment {
-        Alignment::Center => (content_width - line_width) / 2.0,
+        Alignment::Center => {
+            let ink_left = (content_width - ink) / 2.0;
+            if rtl { ink_left - hang } else { ink_left }
+        }
         /* `End` — the trailing edge: visual-right for an LTR base, visual-left
         (offset 0) for RTL. */
         Alignment::End => {
             if rtl {
-                0.0
+                0.0 - hang
             } else {
-                content_width - line_width
+                content_width - ink
             }
         }
         /* `Start` leads; `Justify` already stretched the line to the full
-        width, so its leftover offset follows the same leading-edge rule. */
+        width, so its leftover offset follows the same leading-edge rule. An
+        RTL line's leading (right) edge is its ink's, whatever hangs on the
+        left. */
         Alignment::Start | Alignment::Justify => {
-            if rtl && line_width < content_width - 0.5 {
+            if rtl && ink < content_width - 0.5 {
                 content_width - line_width
+            } else if rtl {
+                0.0 - hang
             } else {
                 0.0
             }
@@ -2915,11 +3064,18 @@ fn line_glyph_slots(line: &LineBox, source_text: &str) -> Vec<JustifySlot> {
 /// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
 /// a weighted split for mixed — and stretch the line to `target_width`.
 fn justify_line(line: &mut LineBox, target_width: f32, source_text: &str, fonts: &FontStack) {
-    let extra = target_width - line.width;
+    /* Issue #702 — the white space the line ends with hangs past the
+    margin: it is neither part of the width to fill nor a stretch target. */
+    let (ink_end, hang) = trailing_white_space(line, source_text);
+    let extra = target_width - (line.width - hang);
     if extra <= 0.0 {
         return;
     }
-    let slots = line_glyph_slots(line, source_text);
+    let mut slots = line_glyph_slots(line, source_text);
+    slots.retain(|s| {
+        let run = &line.runs[s.run];
+        ((run.source_range.start + run.glyphs[s.glyph].cluster) as usize) < ink_end
+    });
     if slots.is_empty() {
         return;
     }
