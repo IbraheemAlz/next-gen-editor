@@ -159,6 +159,33 @@ paths:
   section), seeds `fuzz/corpus/docx_roundtrip/repro_564_*.docx`
   (`fuzz::cell_placement_docx_seeds`, written by `examples/regen-seeds`),
   e2e `open-damaged.spec.ts`.
+- **A run's content needs an open paragraph (issue #719).** The
+  paragraph-content half of the placement rule: a `<w:r>` that CARRIES
+  content (text, a break / tab, a symbol, a picture or note-reference
+  anchor — i.e. a non-empty `run_text` at its `</w:r>`) with no `<w:p>` open
+  — between blocks, before / after `<w:body>`, directly in a header / footer
+  root or a block-level `<w:sdtContent>`, inside the body's `<w:sectPr>` —
+  is refused by `parts::document::misplaced_run` (`DocxError::MalformedXml`,
+  "a run at byte N stands outside a paragraph / inside section properties,
+  where no run may stand"; the same refusal path as a misplaced block: main
+  part = `DocumentUnreadable`, header / footer / note = absent, text box =
+  opaque object). Its text used to fall into the paragraph accumulator and
+  land on the NEXT paragraph that closed, while the writer replays no bytes
+  for a run between blocks (body-level markup is only the
+  `is_block_level_marker` elements), so a zero-edit save lost it. NOT
+  refused: a run with no content (`<w:r/>`, properties only, field
+  characters only — #358 reports those as `StrayFieldChar` and they add no
+  text), and a run inside `<w:pPr>` (its text is read into the paragraph and
+  a regenerating save hoists the run into the paragraph's content, so
+  nothing is lost or doubled — measured). The table walker reads no text
+  from a run outside a cell paragraph, so it needs no rule. Same family:
+  `<w:footnoteReference>` / `<w:endnoteReference>` / `<w:footnoteRef/>` /
+  `<w:endnoteRef/>` are run content (`in_run`), like `<w:t>` (#482) —
+  outside a run they are ignored, never an inline object with no U+FFFC.
+  Tests `reader_block_placement_tests` (#719 section, fixture
+  `tests/fixtures/malformed/issue_719.docx`), seed
+  `fuzz/corpus/docx_roundtrip/repro_719` (pinned by the fuzz crate's
+  `the_536_cluster_reproducers_open_as_document_unreadable`).
 - **Measures (issue #349).** Page geometry, `<w:ind>`, `<w:spacing>` and
   table widths go through `schema::measure` (`attr_measure*`): integer or
   decimal twips, ECMA universal-measure units (`in` / `cm` / `mm` / `pt` /
