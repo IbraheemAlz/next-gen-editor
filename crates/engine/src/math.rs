@@ -472,10 +472,8 @@ impl MathFormula {
         let size = |pt: f32| (pt * 2.0) as u16;
         for node in &mut self.nodes {
             if let Some(half_points) = &mut node.format.half_points {
-                *half_points = (*half_points).clamp(
-                    size(crate::MIN_FONT_SIZE_PT),
-                    size(crate::MAX_FONT_SIZE_PT),
-                );
+                *half_points = (*half_points)
+                    .clamp(size(crate::MIN_FONT_SIZE_PT), size(crate::MAX_FONT_SIZE_PT));
             }
             node.format.size_step = node.format.size_step.clamp(-MAX_SIZE_STEP, MAX_SIZE_STEP);
             match &mut node.kind {
@@ -695,8 +693,7 @@ impl MathBuilder {
             next: at + 1,
             end: self.nodes.len(),
         };
-        !self.nodes[at].kind.repeats()
-            && children.any(|c| self.nodes[c].kind == MathKind::Arg(arg))
+        !self.nodes[at].kind.repeats() && children.any(|c| self.nodes[c].kind == MathKind::Arg(arg))
     }
 
     /// Close the node [`Self::open`] opened last.

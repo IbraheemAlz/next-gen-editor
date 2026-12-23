@@ -81,9 +81,7 @@ fn every_element_is_read() {
         ),
         (
             "sSubSup",
-            format!(
-                "<m:sSubSup><m:e>{x}</m:e><m:sub>{a}</m:sub><m:sup>{b}</m:sup></m:sSubSup>"
-            ),
+            format!("<m:sSubSup><m:e>{x}</m:e><m:sub>{a}</m:sub><m:sup>{b}</m:sup></m:sSubSup>"),
             "x_a^b",
         ),
         (
@@ -183,9 +181,7 @@ fn every_element_is_read() {
         ("acc", format!("<m:acc><m:e>{x}</m:e></m:acc>"), "x\u{302}"),
         (
             "acc, a vector",
-            format!(
-                "<m:acc><m:accPr><m:chr m:val=\"\u{20D7}\"/></m:accPr><m:e>{x}</m:e></m:acc>"
-            ),
+            format!("<m:acc><m:accPr><m:chr m:val=\"\u{20D7}\"/></m:accPr><m:e>{x}</m:e></m:acc>"),
             "x\u{20D7}",
         ),
         (
@@ -207,14 +203,12 @@ fn every_element_is_read() {
             format!("<m:groupChr><m:e>{}</m:e></m:groupChr>", r("a+b")),
             "⏟(a+b)",
         ),
-        (
-            "phant",
-            format!("<m:phant><m:e>{a}</m:e></m:phant>"),
-            "a",
-        ),
+        ("phant", format!("<m:phant><m:e>{a}</m:e></m:phant>"), "a"),
         (
             "something newer than the reader",
-            format!("<m:novel><m:novelPr><m:chr m:val=\"q\"/></m:novelPr><m:e>{a}</m:e>{b}</m:novel>"),
+            format!(
+                "<m:novel><m:novelPr><m:chr m:val=\"q\"/></m:novelPr><m:e>{a}</m:e>{b}</m:novel>"
+            ),
             "ab",
         ),
     ];
@@ -444,9 +438,7 @@ fn runs_carry_their_style_and_formatting() {
     /* So does a word run that stands in a formula. */
     let word = run_of("<w:r><w:rPr><w:i/></w:rPr><w:t>where</w:t></w:r>");
     assert!(word.normal_text && word.italic && !word.bold);
-    let marks = run_of(
-        "<m:r><m:rPr><m:lit/><m:aln/></m:rPr><m:t>=</m:t></m:r>",
-    );
+    let marks = run_of("<m:r><m:rPr><m:lit/><m:aln/></m:rPr><m:t>=</m:t></m:r>");
     assert!(marks.literal && marks.align_here);
 
     let f = read(
@@ -540,7 +532,11 @@ fn a_display_formula_knows_its_place_and_its_lines() {
     let b = omath(&r("b"));
     assert_eq!(para(&format!("{one}{b}")).linear_text(), "a\nb");
     assert_eq!(
-        para(&format!("{}{b}", omath(&format!("{}<m:r><w:br/></m:r>", r("a"))))).linear_text(),
+        para(&format!(
+            "{}{b}",
+            omath(&format!("{}<m:r><w:br/></m:r>", r("a")))
+        ))
+        .linear_text(),
         "a\nb"
     );
     /* A break inside a formula, two of them, one at its end. */
@@ -548,7 +544,9 @@ fn a_display_formula_knows_its_place_and_its_lines() {
     assert_eq!(broken("<w:br/>").lines().count(), 2);
     assert_eq!(broken("<w:br/><w:br/>").lines().count(), 3);
     assert_eq!(
-        para(&omath(&format!("{}<m:r><w:br/></m:r>", r("a")))).lines().count(),
+        para(&omath(&format!("{}<m:r><w:br/></m:r>", r("a"))))
+            .lines()
+            .count(),
         1
     );
     /* `<m:brk>` starts a line at an operator. */
@@ -593,8 +591,14 @@ fn torture() {
     };
     let wide = |n: usize| omath(&r("ab").repeat(n));
     let cases = [
-        ("deep fractions", deep(5_000, "<m:f><m:num>", "</m:num><m:den/></m:f>")),
-        ("deep radicals", deep(5_000, "<m:rad><m:deg/><m:e>", "</m:e></m:rad>")),
+        (
+            "deep fractions",
+            deep(5_000, "<m:f><m:num>", "</m:num><m:den/></m:f>"),
+        ),
+        (
+            "deep radicals",
+            deep(5_000, "<m:rad><m:deg/><m:e>", "</m:e></m:rad>"),
+        ),
         ("deep unknown", deep(50_000, "<m:zz>", "</m:zz>")),
         (
             "deep alternates",
@@ -604,17 +608,27 @@ fn torture() {
                 "</mc:Fallback></mc:AlternateContent>",
             ),
         ),
-        ("200 levels", deep(200, "<m:sSup><m:e>", "</m:e><m:sup/></m:sSup>")),
+        (
+            "200 levels",
+            deep(200, "<m:sSup><m:e>", "</m:e><m:sup/></m:sSup>"),
+        ),
         ("wide", wide(100_000)),
         (
             "a matrix of 40 000 cells",
             omath(&format!(
                 "<m:m>{}</m:m>",
-                format!("<m:mr>{}</m:mr>", format!("<m:e>{}</m:e>", r("1")).repeat(200)).repeat(200)
+                format!(
+                    "<m:mr>{}</m:mr>",
+                    format!("<m:e>{}</m:e>", r("1")).repeat(200)
+                )
+                .repeat(200)
             )),
         ),
         ("one long text", omath(&r(&"long".repeat(100_000)))),
-        ("never closed", format!("<m:oMath>{}", "<m:f><m:num>".repeat(5_000))),
+        (
+            "never closed",
+            format!("<m:oMath>{}", "<m:f><m:num>".repeat(5_000)),
+        ),
     ];
     std::thread::Builder::new()
         .stack_size(256 * 1024)

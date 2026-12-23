@@ -178,7 +178,9 @@ fn every_object_has_a_linear_spelling() {
                 &[(Sub, &t("a")), (Sup, &t("b")), (Base, &t("X"))],
             )
         }),
-        ("√2", &|b| object(b, MathKind::Radical, &[(Base, &t("2"))])),
+        ("√2", &|b| {
+            object(b, MathKind::Radical, &[(Base, &t("2"))])
+        }),
         ("∛(x+y)", &|b| {
             object(
                 b,

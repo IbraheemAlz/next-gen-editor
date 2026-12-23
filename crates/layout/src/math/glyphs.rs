@@ -302,12 +302,7 @@ impl<'a> Faces<'a> {
         own.unwrap_or((base.width + base.italic) / 2.0)
     }
 
-    pub(super) fn kern(
-        &self,
-        base: &Piece,
-        corner: text_pipeline::KernCorner,
-        height: f32,
-    ) -> f32 {
+    pub(super) fn kern(&self, base: &Piece, corner: text_pipeline::KernCorner, height: f32) -> f32 {
         match (base.glyph.filter(|_| base.own_face), self.math) {
             (Some((glyph, px)), Some(m)) if px > 0.0 => {
                 m.font.math_kern(glyph, corner, height / px) * px

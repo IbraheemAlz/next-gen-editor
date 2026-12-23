@@ -230,16 +230,13 @@ impl Linear<'_> {
         let base = formula.arg(at, MathArg::Base);
         let one_letter = base.is_some_and(|base| {
             let mut letters = 0usize;
-            formula
-                .children(base)
-                .all(|c| match &formula.node(c).kind {
-                    MathKind::Run(r) => {
-                        letters += r.text.chars().filter(|&c| !is_combining(c)).count();
-                        true
-                    }
-                    _ => false,
-                })
-                && letters == 1
+            formula.children(base).all(|c| match &formula.node(c).kind {
+                MathKind::Run(r) => {
+                    letters += r.text.chars().filter(|&c| !is_combining(c)).count();
+                    true
+                }
+                _ => false,
+            }) && letters == 1
         });
         if let (true, Some(mark), Some(base)) = (one_letter, combining, base) {
             self.row(base, RowMarks::None);

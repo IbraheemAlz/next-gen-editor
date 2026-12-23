@@ -463,6 +463,7 @@ pub(crate) fn harvest(
                     add_leader_mappings(run, fonts, map);
                     add_kashida_mappings(run, fonts, map);
                     add_hyphen_mappings(line, run, fonts, map);
+                    crate::formula::add_mappings(run, &mut h.maps);
                 }
             }
             /* Issue #360 (found by veraPDF on a tagged list) — the list

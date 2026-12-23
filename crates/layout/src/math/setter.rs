@@ -65,12 +65,11 @@ impl Piece {
                 _ => self.runs.push(run),
             }
         }
-        self.rules
-            .extend(child.rules.into_iter().map(|r| MathRule {
-                x: r.x + x,
-                y: r.y + y,
-                ..r
-            }));
+        self.rules.extend(child.rules.into_iter().map(|r| MathRule {
+            x: r.x + x,
+            y: r.y + y,
+            ..r
+        }));
     }
 
     /// A filled rectangle; `y` is its top.
@@ -178,11 +177,7 @@ pub(super) struct Setter<'a> {
 }
 
 impl<'a> Setter<'a> {
-    pub(super) fn new(
-        formula: &'a MathFormula,
-        fonts: &'a FontStack,
-        base: &MathBase<'a>,
-    ) -> Self {
+    pub(super) fn new(formula: &'a MathFormula, fonts: &'a FontStack, base: &MathBase<'a>) -> Self {
         Self {
             formula,
             faces: Faces::new(fonts, base),
@@ -573,10 +568,9 @@ impl<'a> Setter<'a> {
         let (up, down);
         let rule = k.fraction_rule * px;
         if kind == FractionKind::Bar {
-            up = (k.num_shift[d] * px)
-                .max(axis + rule / 2.0 + k.num_gap_min[d] * px + num.descent);
-            down = (k.den_shift[d] * px)
-                .max(den.ascent + k.den_gap_min[d] * px + rule / 2.0 - axis);
+            up = (k.num_shift[d] * px).max(axis + rule / 2.0 + k.num_gap_min[d] * px + num.descent);
+            down =
+                (k.den_shift[d] * px).max(den.ascent + k.den_gap_min[d] * px + rule / 2.0 - axis);
         } else {
             let (top, bottom) = (k.stack_top_shift[d] * px, k.stack_bottom_shift[d] * px);
             let gap = (top - num.descent) + (bottom - den.ascent);
@@ -627,8 +621,7 @@ impl<'a> Setter<'a> {
         if let (Some(sub), Some(sup)) = (sub, sup) {
             let short = k.sub_sup_gap_min * px - ((up - sup.descent) + (down - sub.ascent));
             if short > 0.0 {
-                let raise = (k.sup_bottom_max_with_sub * px - (up - sup.descent))
-                    .clamp(0.0, short);
+                let raise = (k.sup_bottom_max_with_sub * px - (up - sup.descent)).clamp(0.0, short);
                 up += raise;
                 down += short - raise;
             }
@@ -697,11 +690,7 @@ impl<'a> Setter<'a> {
         let sup = self.arg(at, MathArg::Sup, style.script());
         let px = self.px(style);
         let (down, up) = self.script_shifts(&base, sub.as_ref(), sup.as_ref(), px, style);
-        let width = sub
-            .iter()
-            .chain(&sup)
-            .map(|p| p.width)
-            .fold(0.0, f32::max);
+        let width = sub.iter().chain(&sup).map(|p| p.width).fold(0.0, f32::max);
         let class = (base.left, base.right);
         let mut out = Piece::default();
         if let Some(sub) = sub {
@@ -838,8 +827,8 @@ impl<'a> Setter<'a> {
             out.place(over, x, -(ascent + rise));
         }
         if let Some(under) = under {
-            let drop = (k.lower_limit_gap_min * px + under.ascent)
-                .max(k.lower_limit_drop_min * px * 0.7);
+            let drop =
+                (k.lower_limit_gap_min * px + under.ascent).max(k.lower_limit_drop_min * px * 0.7);
             let x = (width - under.width) / 2.0 - lean;
             out.place(under, x.max(0.0), descent + drop);
         }
@@ -915,13 +904,7 @@ impl<'a> Setter<'a> {
 
     /// Where the baselines of `rows` (ascent, descent) stand around the
     /// formula's baseline.
-    fn stacked(
-        &self,
-        rows: &[(f32, f32)],
-        gap: f32,
-        align: MathBlockAlign,
-        px: f32,
-    ) -> Vec<f32> {
+    fn stacked(&self, rows: &[(f32, f32)], gap: f32, align: MathBlockAlign, px: f32) -> Vec<f32> {
         let mut y = 0.0_f32;
         let mut baselines = Vec::with_capacity(rows.len());
         for (i, (ascent, descent)) in rows.iter().enumerate() {

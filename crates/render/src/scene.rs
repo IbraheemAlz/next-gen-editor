@@ -933,6 +933,9 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                         paint: Paint::solid(Color::from_rgba8(br, bgc, bb, ba)),
                     });
                 }
+                if let Some(math) = &run.math {
+                    push_formula(cmds, math, run_x0, run_baseline);
+                }
                 if !glyphs.is_empty() {
                     cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
                         font: run.font.clone(),
@@ -1001,6 +1004,38 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                 color,
             );
         }
+    }
+}
+
+/// Issue #858 — a formula: its glyph runs and its rules, around the baseline.
+fn push_formula(cmds: &mut Vec<DisplayCmd>, math: &layout::math::MathBox, x: f64, baseline: f64) {
+    let solid = |[r, g, b, a]: [u8; 4]| Paint::solid(Color::from_rgba8(r, g, b, a));
+    for run in &math.runs {
+        cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
+            font: run.font.clone(),
+            px_size: run.px_size,
+            paint: solid(run.color),
+            glyphs: run
+                .glyphs
+                .iter()
+                .filter(|g| g.id != 0)
+                .map(|g| RunGlyph {
+                    glyph_id: g.id,
+                    x: x + f64::from(g.x),
+                    y: baseline + f64::from(g.y),
+                })
+                .collect(),
+            faux_bold: run.faux_bold,
+            faux_italic: run.faux_italic,
+            bg_color: None,
+        }));
+    }
+    for rule in &math.rules {
+        let (x, y) = (x + f64::from(rule.x), baseline + f64::from(rule.y));
+        cmds.push(DisplayCmd::FillRect {
+            rect: Rect::new(x, y, x + f64::from(rule.width), y + f64::from(rule.height)),
+            paint: solid(rule.color),
+        });
     }
 }
 

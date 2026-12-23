@@ -31,9 +31,7 @@ pub fn alphabet(scr: &str, sty: &str, text: &str) -> String {
 
 /// Ordinary text in a formula.
 pub fn words(text: &str) -> String {
-    format!(
-        "<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space=\"preserve\">{text}</m:t></m:r>"
-    )
+    format!("<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space=\"preserve\">{text}</m:t></m:r>")
 }
 
 fn e(content: &str) -> String {
@@ -120,10 +118,7 @@ pub fn equations(properties: &str, rows: &[String]) -> String {
 }
 
 pub fn function(name: &str, argument: &str) -> String {
-    format!(
-        "<m:func><m:fName>{name}</m:fName>{}</m:func>",
-        e(argument)
-    )
+    format!("<m:func><m:fName>{name}</m:fName>{}</m:func>", e(argument))
 }
 
 pub fn limit_below(base: &str, limit: &str) -> String {
@@ -198,8 +193,13 @@ pub fn quadratic() -> String {
 }
 
 fn sum_and_integral() -> String {
-    nary('∑', "undOvr", &run("i=1"), &run("n"), &sup(&run("i"), &run("2")))
-        + &run("=")
+    nary(
+        '∑',
+        "undOvr",
+        &run("i=1"),
+        &run("n"),
+        &sup(&run("i"), &run("2")),
+    ) + &run("=")
         + &nary(
             '∫',
             "subSup",
@@ -229,11 +229,7 @@ pub fn formula_paragraphs() -> Vec<(&'static str, String, &'static str, &'static
                     + &run("+")
                     + &fraction("lin", &run("a"), &run("b"))
                     + &run("+")
-                    + &delimited(
-                        "(",
-                        ")",
-                        &[fraction("noBar", &run("n"), &run("k"))],
-                    )),
+                    + &delimited("(", ")", &[fraction("noBar", &run("n"), &run("k"))])),
             ),
             " and a gap.",
             "a/b+a/b+a/b+(n¦k)",

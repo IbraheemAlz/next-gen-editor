@@ -1782,6 +1782,9 @@ pub struct A11yNoteRef {
 pub enum A11yObjectKind {
     Image,
     TextBox,
+    /// Issue #858 — a formula: `alt` is what it reads as in one line
+    /// (`x=(-b±√(b^2-4ac))/2a`), `id` is empty.
+    Math,
 }
 
 /// Issue #215 — the inline image / text box a run's `U+FFFC` placeholder

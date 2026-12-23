@@ -197,6 +197,7 @@ use text_pipeline::{FontStack, LoadedFont};
 mod cff_test_font;
 mod font_descriptor;
 mod font_program;
+mod formula;
 mod image;
 #[cfg(test)]
 mod image_export_tests;
@@ -718,8 +719,10 @@ pub fn export_pdf_document(
             }
             for line in &para.lines {
                 for run in &line.runs {
-                    if !used.iter().any(|u| u == &run.font) {
-                        used.push(run.font.clone());
+                    for font in std::iter::once(&run.font).chain(formula::fonts(run)) {
+                        if !used.iter().any(|u| u == font) {
+                            used.push(font.clone());
+                        }
                     }
                 }
             }
@@ -2164,6 +2167,13 @@ fn emit_paragraph_text(
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
+            if let Some(math) = &run.math {
+                let at = [line_x + pen, baseline - run.attrs.baseline_shift_px];
+                let byte = run.source_range.start;
+                formula::show(content, page_h, math, id, byte, at, res);
+                pen += run_advance(run);
+                continue;
+            }
             let src = RunSource::body(para, text, line, run, res.stack);
             pen += show_run(content, page_h, run, &src, line_x + pen, baseline, res);
         }
@@ -2172,6 +2182,7 @@ fn emit_paragraph_text(
         sem.text_end(content);
     }
     content.end_text();
+    formula::rules(content, page_h, para, para_x, para_y, res);
 
     /* Issue #144 — tab leaders (`<w:tab w:leader>`, e.g. TOC dot
     leaders). `show_run` draws nothing for a leadered tab glyph (see
@@ -5048,6 +5059,7 @@ mod tests {
             },
             metrics_font: None,
             reads_as: None,
+            math: None,
         };
         let para = ParagraphBox {
             origin: Point { x: 36.0, y: 0.0 },

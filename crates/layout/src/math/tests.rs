@@ -72,7 +72,12 @@ fn all(b: &MathBox, c: char) -> Vec<(f32, f32, f32)> {
     };
     b.runs
         .iter()
-        .flat_map(|r| r.glyphs.iter().filter(|g| is(g)).map(|g| (g.x, g.y, r.px_size)))
+        .flat_map(|r| {
+            r.glyphs
+                .iter()
+                .filter(|g| is(g))
+                .map(|g| (g.x, g.y, r.px_size))
+        })
         .collect()
 }
 
@@ -85,7 +90,10 @@ fn one(b: &MathBox, c: char) -> (f32, f32, f32) {
 #[test]
 fn a_row_stands_on_its_baseline_and_operators_have_room() {
     each(&omml::run("a=b+c"), |b| {
-        let at: Vec<_> = "a=b+c".chars().map(|c| one(b, if c == '+' { '+' } else { c })).collect();
+        let at: Vec<_> = "a=b+c"
+            .chars()
+            .map(|c| one(b, if c == '+' { '+' } else { c }))
+            .collect();
         assert!(at.windows(2).all(|w| w[0].0 < w[1].0), "{at:?}");
         assert!(at.iter().all(|g| g.1 == 0.0 && g.2 == PX));
         assert!(b.width > at[4].0 && b.ascent > 0.4 * PX && b.descent < 0.4 * PX);
@@ -104,7 +112,10 @@ fn a_fraction_stands_on_the_axis() {
     let check = |b: &MathBox, script: bool| {
         let (n, d, rule) = (one(b, 'n'), all(b, 'd'), b.rules[0]);
         let middle = rule.y + rule.height / 2.0;
-        assert!(middle < -0.15 * PX && middle > -0.35 * PX, "the axis: {rule:?}");
+        assert!(
+            middle < -0.15 * PX && middle > -0.35 * PX,
+            "the axis: {rule:?}"
+        );
         assert!(n.1 < rule.y, "the numerator stands above the rule");
         assert!(d[0].1 > rule.y + rule.height + 0.2 * PX);
         assert_eq!(n.2 < PX, script);
@@ -125,7 +136,10 @@ fn scripts_are_smaller_and_stand_beside_their_base() {
         assert!(two.2 < 0.85 * PX && i.2 == two.2);
         assert!(two.0 > x.0 + 0.3 * PX && i.0 > x.0 + 0.3 * PX);
     });
-    let nested = omml::sup(&omml::run("e"), &omml::sup(&omml::run("x"), &omml::run("2")));
+    let nested = omml::sup(
+        &omml::run("e"),
+        &omml::sup(&omml::run("x"), &omml::run("2")),
+    );
     each(&nested, |b| {
         let (x, two) = (one(b, 'x'), one(b, '2'));
         assert!(two.1 < x.1 && two.2 < x.2 && x.2 < PX);
@@ -165,7 +179,13 @@ fn a_radical_covers_its_content() {
 #[test]
 fn limits_stand_above_and_below_in_a_display_formula_only() {
     let sum = |place: &str| {
-        omml::nary('∑', place, &omml::run("k"), &omml::run("n"), &omml::run("x"))
+        omml::nary(
+            '∑',
+            place,
+            &omml::run("k"),
+            &omml::run("n"),
+            &omml::run("x"),
+        )
     };
     each_display("", &sum("undOvr"), |b| {
         let (s, k, n, x) = (one(b, '∑'), one(b, 'k'), one(b, 'n'), one(b, 'x'));
@@ -224,7 +244,10 @@ fn rows_align_at_their_marks() {
     each_display("", &numbered, |b| {
         assert_eq!(b.width, 1000.0);
         let (e, close) = (one(b, 'E'), one(b, ')'));
-        assert!(e.0 > 400.0 && e.0 < 500.0 && close.0 > 940.0, "{e:?} {close:?}");
+        assert!(
+            e.0 > 400.0 && e.0 < 500.0 && close.0 > 940.0,
+            "{e:?} {close:?}"
+        );
     });
 }
 
@@ -269,8 +292,14 @@ fn every_element_is_drawn_inside_its_box() {
             assert!(b.width > 0.0 && b.ascent > 0.0, "{says}");
             let glyphs = b.runs.iter().flat_map(|r| &r.glyphs);
             for g in glyphs.clone() {
-                assert!(g.x > -0.3 * PX && g.x <= b.width + 0.1 * PX, "{says}: {g:?}");
-                assert!(g.y >= -b.ascent && g.y <= b.descent + 8.0 * PX, "{says}: {g:?}");
+                assert!(
+                    g.x > -0.3 * PX && g.x <= b.width + 0.1 * PX,
+                    "{says}: {g:?}"
+                );
+                assert!(
+                    g.y >= -b.ascent && g.y <= b.descent + 8.0 * PX,
+                    "{says}: {g:?}"
+                );
             }
             let missing = glyphs.filter(|g| g.ch == Some('□')).count();
             let math = fonts.math_face().is_some();

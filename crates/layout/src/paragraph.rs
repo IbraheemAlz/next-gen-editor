@@ -99,6 +99,8 @@ pub enum InlineObjectInfoKind {
         relative_to: engine::run_content::PTabRelativeTo,
         leader: engine::run_content::PTabLeader,
     },
+    /// Issue #858 — a formula, already set ([`crate::math::layout_formula`]).
+    Math(std::sync::Arc<crate::math::MathBox>),
 }
 
 /// Issue #80 — note markers shape at this fraction of the span size…
@@ -110,13 +112,15 @@ pub const NOTE_MARK_RAISE: f32 = 0.33;
 const SENTINEL_LEN: u32 = 3;
 
 /// `true` for the objects whose sentinel shapes as a piece of its own:
-/// note markers (issue #80), symbols and positional tabs (issue #357).
+/// note markers (issue #80), symbols and positional tabs (issue #357),
+/// formulas (issue #858).
 fn is_own_piece(kind: &InlineObjectInfoKind) -> bool {
     matches!(
         kind,
         InlineObjectInfoKind::NoteMarker { .. }
             | InlineObjectInfoKind::Symbol { .. }
             | InlineObjectInfoKind::PositionalTab { .. }
+            | InlineObjectInfoKind::Math(_)
     )
 }
 
@@ -1212,6 +1216,7 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
             },
             metrics_font: None,
             reads_as: None,
+            math: None,
         },
         width,
         text: text.to_string(),
@@ -1686,6 +1691,10 @@ fn line_extents(
             font_ascent = font_ascent.max(m.ascent);
             font_descent = font_descent.max(m.descent.abs());
         }
+        if let Some(math) = &run.math {
+            font_ascent = font_ascent.max(math.ascent);
+            font_descent = font_descent.max(math.descent);
+        }
         /* Phase 7 — inline images can grow the line beyond `line_height`. */
         for g in &run.glyphs {
             if g.inline_image_rel_id.is_some() {
@@ -1773,6 +1782,11 @@ fn font_line_extents(
             ascent = ascent.max(a);
             descent = descent.max(d);
             measured = true;
+        }
+        /* Issue #858 — a formula stands on the baseline like one letter. */
+        if let Some(math) = &run.math {
+            ascent = ascent.max(math.ascent);
+            descent = descent.max(math.descent);
         }
         for g in &run.glyphs {
             if g.inline_image_rel_id.is_some() {
@@ -2747,17 +2761,23 @@ fn build_line(
                 ));
                 continue;
             }
+            let math = match marker.map(|m| &m.kind) {
+                Some(InlineObjectInfoKind::Math(math)) => Some(math),
+                _ => None,
+            };
             if let Some(info) = marker
-                && matches!(info.kind, InlineObjectInfoKind::PositionalTab { .. })
+                && (math.is_some()
+                    || matches!(info.kind, InlineObjectInfoKind::PositionalTab { .. }))
             {
                 /* Issue #357 — a positional tab: one glyph that draws
                 nothing (id 0 is never painted) and takes its advance
-                (and leader) from `apply_tab_advances`. */
+                (and leader) from `apply_tab_advances`. Issue #858 — a
+                formula: the same, as wide as its box. */
                 runs.push(VisualRun {
                     glyphs: vec![PositionedGlyph {
                         id: 0,
                         cluster: 0,
-                        x_advance: 0.0,
+                        x_advance: math.map_or(0.0, |m| m.width),
                         y_advance: 0.0,
                         x_offset: 0.0,
                         y_offset: 0.0,
@@ -2785,6 +2805,7 @@ fn build_line(
                     },
                     metrics_font: metrics_font.clone(),
                     reads_as: None,
+                    math: math.cloned(),
                 });
                 continue;
             }
@@ -2900,6 +2921,7 @@ fn build_line(
                 },
                 metrics_font: metrics_font.clone(),
                 reads_as: None,
+                math: None,
             });
         }
     }
@@ -3005,6 +3027,7 @@ fn shape_note_marker(
         },
         metrics_font: None,
         reads_as: None,
+        math: None,
     }
 }
 
@@ -3085,6 +3108,7 @@ fn shape_symbol(
         },
         metrics_font: None,
         reads_as: Some(reads_as),
+        math: None,
     }
 }
 
@@ -3202,6 +3226,7 @@ pub(crate) fn measure_text(
                         shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)
                             .total_advance
                     }
+                    Some(InlineObjectInfoKind::Math(math)) => math.width,
                     _ => 0.0,
                 };
             }
@@ -3819,6 +3844,7 @@ mod tests {
             attrs: test_attrs(),
             metrics_font: None,
             reads_as: None,
+            math: None,
         }];
         LineBox {
             origin: Point::default(),

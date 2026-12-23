@@ -386,14 +386,12 @@ impl Walk {
     /// Text of the open run. A line end inside it is white space of the
     /// file; an object's sentinel stands for nothing here.
     fn push_text(&mut self, text: &str) {
-        self.run.text.extend(
-            text.chars()
-                .filter(|&c| c != '\u{FFFC}')
-                .map(|c| match c {
-                    '\n' | '\r' | '\t' => ' ',
-                    c => c,
-                }),
-        );
+        self.run
+            .text
+            .extend(text.chars().filter(|&c| c != '\u{FFFC}').map(|c| match c {
+                '\n' | '\r' | '\t' => ' ',
+                c => c,
+            }));
     }
 
     fn enter(&mut self, e: &BytesStart) -> Enter {

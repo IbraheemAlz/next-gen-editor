@@ -53,10 +53,7 @@ fn every_formula_is_one_object_and_a_zero_edit_save_is_byte_identical() {
         assert_eq!(p.text, format!("{before}\u{FFFC}{after}"));
         assert_eq!(formulas(p), [(before.len() as u32, says.to_owned())]);
     }
-    assert_eq!(
-        saved(&archive, &archive.document),
-        document_xml_of(&source)
-    );
+    assert_eq!(saved(&archive, &archive.document), document_xml_of(&source));
     /* And when every paragraph is written anew. */
     let report = super::regen_check::regen_check(&archive, &archive.document).expect("probe");
     assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
@@ -108,7 +105,10 @@ fn an_edited_paragraph_keeps_its_formulas_byte_for_byte() {
 
     /* Deleting one takes its bytes and leaves the other. */
     let deleted = archive.document.delete_range(at(0, 4), at(0, 4 + OBJECT));
-    assert_eq!(deleted.nth_paragraph(0).expect("p").text, "one  two \u{FFFC}");
+    assert_eq!(
+        deleted.nth_paragraph(0).expect("p").text,
+        "one  two \u{FFFC}"
+    );
     let xml = saved(&archive, &deleted);
     assert!(!xml.contains(&first), "{xml}");
     assert!(xml.contains(&second), "{xml}");
@@ -128,8 +128,13 @@ fn formulas_inside_every_wrapper_survive_an_edit() {
     let wrapped = [
         format!("<w:ins w:id=\"1\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\">{f}</w:ins>"),
         format!("<w:del w:id=\"2\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\">{f}</w:del>"),
-        format!("<w:hyperlink w:anchor=\"b\">{}{f}</w:hyperlink>", text("link ")),
-        format!("<w:sdt><w:sdtPr><w:id w:val=\"7\"/></w:sdtPr><w:sdtContent>{f}</w:sdtContent></w:sdt>"),
+        format!(
+            "<w:hyperlink w:anchor=\"b\">{}{f}</w:hyperlink>",
+            text("link ")
+        ),
+        format!(
+            "<w:sdt><w:sdtPr><w:id w:val=\"7\"/></w:sdtPr><w:sdtContent>{f}</w:sdtContent></w:sdt>"
+        ),
         format!("<w:smartTag w:element=\"e\">{f}</w:smartTag>"),
         format!("<w:fldSimple w:instr=\"QUOTE\">{f}</w:fldSimple>"),
         format!("<w:bookmarkStart w:id=\"3\" w:name=\"n\"/>{f}<w:bookmarkEnd w:id=\"3\"/>"),
@@ -261,7 +266,11 @@ fn formulas_in_cells_headers_and_notes_survive_an_edit() {
         std::io::Read::read_to_string(&mut zip.by_name(name).expect(name), &mut s).expect("utf-8");
         s
     };
-    for name in ["word/document.xml", "word/header1.xml", "word/footnotes.xml"] {
+    for name in [
+        "word/document.xml",
+        "word/header1.xml",
+        "word/footnotes.xml",
+    ] {
         let xml = part(name);
         assert!(xml.contains(&f), "{name}: {xml}");
         assert!(xml.contains(">a! <"), "{name}: {xml}");
