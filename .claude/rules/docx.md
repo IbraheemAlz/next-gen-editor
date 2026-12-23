@@ -270,8 +270,8 @@ paths:
 - **Restore and replay are doors too (issue #503, item 1).** A crash-recovery
   snapshot's bytes are neither guarded nor read by the reader, so
   `Engine::restore_snapshot` runs `DocumentTree::repair_bounds`
-  (`engine::bounds_repair`, beside `repair_revision_ranges` #283) over EVERY
-  undo-window entry: every run / mark / tracked-format / style / document-
+  (`engine::bounds_repair`, beside `repair_text_offsets` #686, which
+  superseded #283's `repair_revision_ranges`) over EVERY undo-window entry: every run / mark / tracked-format / style / document-
   default font size into 1..=1638 pt (a NaN size becomes unset), every margin
   / page side / header offset / gutter / indent / spacing / line height / tab
   stop into the `point_bounds` limits (a NaN resets to the A4 value; margins
@@ -294,6 +294,44 @@ paths:
   `commands-refused` `recoveryNotices()` and a Dev HUD "Losses" entry. A NEW
   model field that holds a font size or a point measure must be repaired in
   `bounds_repair.rs` AND scanned in the matching `first_*_beyond_bound`.
+  **Issue #679** — the walk is an EXHAUSTIVE destructure of every struct it
+  visits (`Paragraph`, `ParaProperties`, `SpanStyle`, `InlineObject` + kinds,
+  `FloatAnchor`, `TextBoxStory`, `Table` / `TableRow` / `TableCell` + their
+  properties, `SectionProps`, `PageGeometry`, `LineNumbering`): a new field
+  does not compile until it is repaired or classified with the reason it
+  needs no bound. It also holds every drawing measure (extents, insets,
+  outline width, fixed offsets, `simplePos`, wrap distances, polygon vertices
+  — the reader's `EMU_EXTENT` / `EMU_COORD`, scanned by
+  `first_image_beyond_bound`, which now walks headers / footers / notes too),
+  every table measure (grid columns, preferred `dxa` widths, cell margins,
+  row heights: `TWIPS`; the indent: `SIGNED_TWIPS` — scanned by
+  `first_point_field_beyond_bound`; the `.doc` importer clamps a grid column
+  to 22 in too), the line-number distance and the list indents (numbering
+  levels + `Paragraph::resolved_list_indent`). Not bounded, by design:
+  `grid_span` (every consumer reads `.max(1)`), the equal-width column count
+  (every door takes 1..=255 — #729; #460 holds only the explicit `<w:col>`
+  list to `MAX_COLUMNS`, repaired + scanned with its widths / spaces), `pgNumType w:start` (#732), a drop cap (derived from
+  the grab bag, clamped there). `snapshot_decode` asserts the picture scan
+  after a restore and `Engine::check_history_for_fuzzing` (every undo-window
+  entry holds every scan) right after it.
+  **Issues #686 / #687 — byte offsets are a door too.** `restore_snapshot`
+  also runs `DocumentTree::repair_text_offsets` (`engine::offset_repair`, ONE
+  worklist pass over body, cells and text boxes at any depth, headers,
+  footers, notes): style spans clamped + snapped to char boundaries, sorted,
+  made disjoint, empties dropped; an inline object whose `at` is not the
+  start of a U+FFFC (or a second object on one sentinel) DROPPED — never a
+  sentinel inserted, which would shift every other offset table; revisions /
+  hyperlinks clamped + snapped, empties dropped; fields clamped + snapped
+  (`start <= end`, empty kept); a comment range whose end addresses no body
+  paragraph dropped, offsets snapped. It supersedes `repair_revision_ranges`
+  (which skipped text boxes and deep tables). The count joins
+  `bounds_repaired`, taken on the entry `UndoStack::history_current` says the
+  rebuilt stack installs (the inline package rehydrates against the same
+  entry). `engine::check_text_offsets` is the executable rule, asserted by
+  `Engine::check_invariants_for_fuzzing`; `snapshot_decode` also copies the
+  restored document (Select All + `GetSelectionAsClipboard`). Seed:
+  `fuzz/corpus/snapshot_decode/repro_686_offsets`. e2e:
+  `restore-hostile-offsets.spec.ts`.
 - **Namespace prefixes (issues #325 / #394).** The parsers match literal
   qnames (`w:p`), so every WordprocessingML part the reader walks — the
   main part, `styles.xml`, `numbering.xml`, `settings.xml`, the note
@@ -721,8 +759,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   note) use `engine::revisions_through_edit`. Never hand-roll a revision
   shift loop. `engine::check_revision_ranges` (in-paragraph, non-empty,
   char boundaries; body, cells at every depth, headers / footers, notes)
-  runs in `Engine::check_invariants_for_fuzzing`; a restored snapshot is
-  held to it by `DocumentTree::repair_revision_ranges`.
+  runs in `Engine::check_invariants_for_fuzzing` (through
+  `engine::check_text_offsets`, which holds revisions to it in every story,
+  text boxes and any table depth included — issue #687); a restored snapshot
+  is held to it by `DocumentTree::repair_text_offsets` (#686).
 - **Paragraph-mark revisions (issues #262 / #303).** `<w:pPr><w:rPr><w:ins/>`
   (`<w:del/>`, `<w:moveFrom/>`, `<w:moveTo/>`) — ALL of them, in source
   order (a mark one reviewer inserted and another deleted carries two),
@@ -1077,6 +1117,27 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   fresh row / cell has none and is written plainly; the property bytes
   re-verify at every write. Never add an index-keyed side table.
 - Harness: `tools/roundtrip` step 30 (`table_source_markup.docx`).
+- **Row flags are `CT_OnOff` (issue #735).** `<w:cantSplit>` / `<w:tblHeader>`
+  read through `ct_rpr::toggle_on` — the ONE ST_OnOff parser (bare element,
+  `true` / `1` / `on` = ON; `false` / `0` / `off` = OFF), like `<w:bidiVisual>`
+  and every run toggle; the model stays a `bool` (`RowProperties::cant_split`
+  / `header`). An absent flag and an explicit OFF read the same, so a
+  regenerated `<w:trPr>` writes an off flag only when its SOURCE spelled an
+  explicit OFF (`schema::source_markup::explicit_off_twin`: the last such
+  top-level child of the source `<w:trPr>`, replayed at its rank) — the
+  override of a table style's value is the document's statement, but a row
+  that never said anything gets nothing. Turning a flag ON writes it bare.
+- **Document text in a regenerated table attribute is escaped (issue #736).**
+  The `<w:tblStyle>` id and an artwork border name (`BorderStyle::Other`,
+  every `emit_border_edge` caller: `<w:tblBorders>`, `<w:tcBorders>`,
+  `<w:pBdr>`, `<w:pgBorders>`) go through `push_escaped_attr`; the reader holds
+  them UNESCAPED, and a raw `&` / `"` made the #468 save gate refuse the whole
+  part. Every other table attribute is a number, a fixed token or a hex colour
+  (`<w:tblW>`, `<w:tblInd>`, `<w:tblCellMar>`, `<w:gridCol>`, `<w:trHeight>`,
+  `<w:gridSpan>`, `<w:vMerge>`, `<w:shd>`, `<w:vAlign>`, `<w:jc>`,
+  `<w:tblLayout>`); a new one that carries document text must be escaped too.
+  Harness: `tools/roundtrip` step 71 (`table_toggles.rs`); e2e
+  `table-row-toggles.spec.ts`.
 
 ## Complex-script run properties (issues #359 / #104 / #249)
 

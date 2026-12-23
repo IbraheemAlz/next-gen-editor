@@ -1,9 +1,11 @@
 //! Issue #195 — every accessibility paragraph carries its OWN resolved base
 //! direction (`A11yParagraph.resolved_direction`), from the same precedence
 //! layout uses (`resolve_base_direction`): explicit `<w:bidi>` / paragraph
-//! direction first, then UAX #9 first-strong auto-direction, then the
-//! document base direction. The mirror writes `dir` from it per `<p>`, so
-//! an RTL paragraph in an LTR document (and vice versa) reads right.
+//! direction first, then the document base direction — never the text
+//! (issue #731: a paragraph with no direction of its own is the document
+//! default whatever script it holds, as in Word). The mirror writes `dir`
+//! from it per `<p>`, so an RTL paragraph in an LTR document (and vice
+//! versa) reads right.
 
 use super::*;
 use bridge::HeaderFooterArea;
@@ -65,8 +67,9 @@ fn doc_of(blocks: Vec<engine::Block>) -> DocumentTree {
 
 const ARABIC: &str = "مرحبا بالعالم";
 
-/// The mixed-direction fixture: LTR Latin, auto-RTL Arabic, explicit-RTL
-/// Latin, explicit-LTR Arabic, neutral digits (→ document base).
+/// The mixed-direction fixture: Latin and Arabic with no direction of
+/// their own (→ document base, issue #731), explicit-RTL Latin,
+/// explicit-LTR Arabic, neutral digits (→ document base).
 fn mixed_doc() -> DocumentTree {
     use engine::TextDirection::{Ltr, Rtl};
     doc_of(vec![
@@ -96,8 +99,8 @@ fn each_paragraph_carries_its_resolved_direction_in_an_ltr_document() {
     assert_eq!(
         resolved,
         vec![
-            Direction::Ltr, // Latin, auto
-            Direction::Rtl, // Arabic, auto (first strong)
+            Direction::Ltr, // Latin, no direction → document base
+            Direction::Ltr, // Arabic, no direction → document base (#731)
             Direction::Rtl, // explicit bidi wins over Latin text
             Direction::Ltr, // explicit LTR wins over Arabic text
             Direction::Ltr, // neutral → document base
@@ -108,7 +111,7 @@ fn each_paragraph_carries_its_resolved_direction_in_an_ltr_document() {
 }
 
 #[test]
-fn neutral_paragraphs_follow_an_rtl_document_base() {
+fn undirected_paragraphs_follow_an_rtl_document_base() {
     let e = engine_with(mixed_doc(), ShapingDirection::Rtl);
     let resolved: Vec<Direction> = paragraph_dirs(&e.build_a11y_nodes())
         .iter()
@@ -117,7 +120,7 @@ fn neutral_paragraphs_follow_an_rtl_document_base() {
     assert_eq!(
         resolved,
         vec![
-            Direction::Ltr, // Latin first-strong beats the RTL base
+            Direction::Rtl, // Latin, no direction → document base (#731)
             Direction::Rtl,
             Direction::Rtl,
             Direction::Ltr,
@@ -137,7 +140,7 @@ fn a11y_direction_matches_the_layout_resolution() {
         let (engine::Block::Paragraph(p), A11yNode::Paragraph(a)) = (block, node) else {
             panic!("fixture is paragraphs only");
         };
-        let layout = match resolve_base_direction(p, &cfg) {
+        let layout = match resolve_base_direction(p, &cfg, StyleContext::of(&doc)) {
             ShapingDirection::Rtl => Direction::Rtl,
             ShapingDirection::Ltr => Direction::Ltr,
         };
@@ -340,9 +343,9 @@ fn style_inherited_bidi_drives_layout_a11y_and_caret() {
     for base in [ShapingDirection::Ltr, ShapingDirection::Rtl] {
         let e = open_style_bidi(base);
         let expected = vec![
-            ShapingDirection::Rtl, // style RTL beats the Latin first-strong
+            ShapingDirection::Rtl, // style RTL over Latin-first text
             ShapingDirection::Ltr, // direct w:val="0" beats the style
-            ShapingDirection::Ltr, // unstyled Latin → first strong
+            base,                  // unstyled, no bidi → the document base (#731)
             ShapingDirection::Rtl, // style RTL, digits first
         ];
         assert_eq!(layout_dirs(&e), expected, "layout, base {base:?}");

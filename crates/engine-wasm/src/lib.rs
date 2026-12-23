@@ -23,8 +23,8 @@ double-click and the drag by words read it through `Paragraph::word_bounds`). */
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
-    FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, SpanStyle,
-    UndoStack,
+    FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, RowDelete,
+    SpanStyle, UndoStack,
 };
 use kurbo::Rect;
 use layout::{
@@ -115,8 +115,8 @@ struct RenderConfig {
 /// lines (logical; the line pitch itself is the font-derived one since
 /// #475, this is the nominal fallback), start alignment, an LTR document
 /// base (issue #552: Word's default - the direction a paragraph with no
-/// direction of its own, no strong character and no `<w:docDefaults>`
-/// `<w:bidi>` falls back to; it was RTL, which laid every empty paragraph
+/// direction of its own and no `<w:docDefaults>` `<w:bidi>` falls back
+/// to, whatever its text, issue #731; it was RTL, which laid every empty paragraph
 /// and table cell out right to left in a Latin document).
 #[cfg(any(test, feature = "fuzz-native"))]
 const SHELL_PX_SIZE: f32 = 24.0;
@@ -152,24 +152,6 @@ impl RenderConfig {
             scale: SHELL_BASE_SCALE,
             base_scale: SHELL_BASE_SCALE,
             zoom: 1.0,
-        }
-    }
-}
-
-impl RenderConfig {
-    /// Issue #552 — this config with `base_direction` resolved for `doc`
-    /// ([`document_base_direction`]: the document's `<w:docDefaults>`
-    /// direction folded with its default paragraph style's (#556), else
-    /// the boot base). Every layout pass and every
-    /// direction read-back (caret, toolbar, a11y mirror) runs on it, so a
-    /// paragraph with no direction and no strong character resolves the
-    /// same way everywhere — and, because the paragraph / table cache keys
-    /// hash the config they are handed, an entry laid out under one
-    /// document default never serves another.
-    fn for_document(&self, doc: &DocumentTree) -> RenderConfig {
-        RenderConfig {
-            base_direction: document_base_direction(doc, self.base_direction),
-            ..self.clone()
         }
     }
 }
@@ -1522,6 +1504,26 @@ pub struct Engine {
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #615 — the ends the user placed for the live selection when
+    /// [`Engine::store_selection`] snapped it to whole table rows: Shift+
+    /// click and Shift+arrows extend from them ([`Engine::extension_ends`]),
+    /// so the snapped edge never traps the moving end. Honoured only while
+    /// the live selection is still the snapped form they produced, in the
+    /// same story and document revision; never persisted (a restored
+    /// session extends from its snapped ends).
+    placed_ends: Option<PlacedEnds>,
+}
+
+/// Issue #615 — see [`Engine::placed_ends`].
+#[derive(Clone)]
+struct PlacedEnds {
+    /// The stored (snapped) selection, anchor and caret, they produced.
+    shown: (BridgeLogicalPos, BridgeLogicalPos),
+    /// The document revision and story they were placed in.
+    revision: u64,
+    story: StoryTarget,
+    anchor: BridgeLogicalPos,
+    caret: BridgeLogicalPos,
 }
 
 /// A fresh, empty paragraph + table layout cache (issue #457: both are
@@ -1579,6 +1581,7 @@ fn assemble_engine(
         pending_base_scale: None,
         paint_geometry_seq: 0,
         mark_selection: None,
+        placed_ends: None,
     }
 }
 
@@ -2495,6 +2498,27 @@ fn table_cell_rects(
             .or_insert(line_rect);
     }
     by_cell.into_values().collect()
+}
+
+/// Issue #615 — a selection's `(anchor, caret)` snapped to whole rows of
+/// every table it enters from outside ([`DocumentTree::snap_range_to_rows`],
+/// Word for the web: body text into the middle of a table selects whole
+/// rows), each end keeping its role. Unchanged inside one container or
+/// across the cells of one table.
+fn snap_selection_ends(
+    doc: &DocumentTree,
+    anchor: &BridgeLogicalPos,
+    caret: &BridgeLogicalPos,
+) -> (BridgeLogicalPos, BridgeLogicalPos) {
+    let anchor_first = ordered(anchor.clone(), caret.clone()).0 == *anchor;
+    let (start, end) =
+        doc.snap_range_to_rows(to_engine_pos(anchor.clone()), to_engine_pos(caret.clone()));
+    let (start, end) = (to_bridge_pos(start), to_bridge_pos(end));
+    if anchor_first {
+        (start, end)
+    } else {
+        (end, start)
+    }
 }
 
 /// Derive the selection flavour from the two endpoints. PR 4: both
@@ -4387,7 +4411,9 @@ fn layout_note_paragraph_with_composition(
             info.at += ins;
         }
     }
-    let base_direction = resolve_base_direction(para, cfg);
+    /* Issue #731 — previews in the direction the commit gives the
+    paragraph it lands in (the replaced selection taken out). */
+    let base_direction = composition_base_direction(&preview.base, &c.text, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
@@ -5055,11 +5081,6 @@ fn lay_out_header_footer_box(
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
-                let base_direction = resolve_base_direction(para, cfg);
-                let (ind_s, ind_e, ind_fl, ind_h) =
-                    effective_layout_indents(para, base_direction, scale);
-                let (mut lh_px, lh_exact, font_line) =
-                    paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
                 /* Issue #571 — the ONE splice (a replaced selection taken
                 out). */
                 let preview = comp.map(|c| {
@@ -5073,6 +5094,16 @@ fn lay_out_header_footer_box(
                         scale,
                     )
                 });
+                /* Issue #731 — a composition previews in the direction
+                its commit gives the paragraph it lands in. */
+                let base_direction = match (comp, &preview) {
+                    (Some(c), Some(p)) => composition_base_direction(&p.base, &c.text, cfg, sctx),
+                    _ => resolve_base_direction(para, cfg, sctx),
+                };
+                let (ind_s, ind_e, ind_fl, ind_h) =
+                    effective_layout_indents(para, base_direction, scale);
+                let (mut lh_px, lh_exact, font_line) =
+                    paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
                 let (text, spans) = if let Some(p) = &preview {
                     (p.text.clone(), p.spans.clone())
                 } else {
@@ -5278,64 +5309,217 @@ fn attach_block_paths(
 }
 
 /// Resolved base direction for a paragraph layout pass — Phase 9c fix
-/// (UX_BEHAVIOR_SPEC §III). UAX #9's first-strong inference is correct
-/// for paragraphs WITHOUT an explicit `<w:bidi>` setting, but when the
-/// user (or the source `.docx`) has explicitly set `props.direction`,
-/// that override MUST win over first-strong — otherwise the BiDi
-/// algorithm shapes neutrals (trailing `!!`, parentheses, digits)
-/// using the implicit character-level RTL of the Arabic glyphs even
-/// when the paragraph was explicitly LTR.
-///
-/// Precedence:
-/// 1. Paragraph's explicit `props.direction` (Word's `<w:bidi>`, the
-///    reader folds the style chain — the default paragraph style's for a
-///    paragraph naming none, #556 — and `<w:docDefaults>` into it).
-/// 2. `first_strong_direction(text)` — first-strong inference for
-///    paragraphs with no explicit setting.
-/// 3. `cfg.base_direction` — the DOCUMENT default: a layout pass runs on
-///    [`RenderConfig::for_document`], so this is the `<w:bidi>` the
-///    document's `<w:docDefaults>` + default paragraph style declare
-///    when they declare one, else the boot
-///    base (LTR in the editor since issue #552). An empty or neutral-only
-///    paragraph therefore never falls to a hard-coded RTL.
-fn resolve_base_direction(p: &engine::Paragraph, cfg: &RenderConfig) -> ShapingDirection {
-    paragraph_base_direction(p, cfg.base_direction)
+/// (UX_BEHAVIOR_SPEC §III), issues #552 / #731: [`paragraph_base_direction`]
+/// against the document's style table (`sctx`) and the layout config's
+/// base.
+fn resolve_base_direction(
+    p: &engine::Paragraph,
+    cfg: &RenderConfig,
+    sctx: StyleContext,
+) -> ShapingDirection {
+    paragraph_base_direction(p, &sctx.cascade, cfg.base_direction)
 }
 
-/// Issue #552 — the direction a paragraph with no direction of its own
-/// and no strong character takes in `doc`: the direction the cascade
-/// gives a paragraph that names no style — `<w:docDefaults>` folded with
-/// the DEFAULT paragraph style (issue #556: a `<w:bidi/>` that lives only
-/// on `Normal` counts, as it does in Word) through the one
-/// `DocumentTree::resolve_style_cascade` — else `base`, the layout
-/// config's boot direction. A paragraph read from `.docx` already
-/// carries the cascaded value in `props.direction`; this is what the
-/// paragraphs the ENGINE mints (a toolbar table's empty cells, its
-/// escape paragraph, a fresh document's paragraph) resolve to. There is
-/// no section-level paragraph direction to consult: `<w:sectPr><w:bidi>`
-/// orders a section's columns, it sets no paragraph's direction (and is
-/// not modelled).
+/// Issue #552 — the DOCUMENT's direction: the one an unstyled paragraph
+/// with no direction of its own takes in `doc` ([`paragraph_base_direction`]
+/// of such a paragraph) — `<w:docDefaults>` folded with the DEFAULT
+/// paragraph style (issue #556: a `<w:bidi/>` that lives only on `Normal`
+/// counts, as it does in Word), else `base`, the layout config's boot
+/// direction. What `SelectionChanged.direction` and the a11y mirror's
+/// document `direction` report. There is no section-level paragraph
+/// direction to consult: `<w:sectPr><w:bidi>` orders a section's columns,
+/// it sets no paragraph's direction (and is not modelled).
 fn document_base_direction(doc: &DocumentTree, base: ShapingDirection) -> ShapingDirection {
-    match doc.resolve_style_cascade(None).direction {
+    shaping_direction(doc.style_cascade().direction(None)).unwrap_or(base)
+}
+
+fn shaping_direction(d: Option<engine::TextDirection>) -> Option<ShapingDirection> {
+    d.map(|d| match d {
+        engine::TextDirection::Rtl => ShapingDirection::Rtl,
+        engine::TextDirection::Ltr => ShapingDirection::Ltr,
+    })
+}
+
+/// Issues #195 / #552 / #731 — THE paragraph direction resolution, shared
+/// by layout ([`resolve_base_direction`]), the caret's / toolbar's
+/// paragraph-direction read-back, the picture rects and the accessibility
+/// mirror, so the screen reader's `dir` can never disagree with the
+/// direction the paragraph was laid out in. Precedence:
+/// 1. The paragraph's own `props.direction` (Word's `<w:bidi>`; the
+///    reader folds `<w:docDefaults>`, the style chain — the default
+///    paragraph style's for a paragraph naming none, #556 — and the direct
+///    formatting into it, and so does every engine door that sets a style).
+/// 2. What its APPLIED style's cascade declares (`styles.direction`): for
+///    a paragraph whose props were never cascaded (an HTML paste, a seed
+///    page) — `Normal`'s `<w:bidi/>` for one naming no style, never
+///    `Normal`'s for one in a style outside `Normal`'s family (Word).
+/// 3. `base` — the layout config's boot base (LTR in the editor since
+///    issue #552).
+///
+/// There is NO first-strong step (issue #731): Word never infers a
+/// paragraph's direction from its text — a paragraph read from `.docx`
+/// with no `<w:bidi>` anywhere in its style chain is LTR whatever script
+/// it holds. Auto-direction is a WRITE-time decision instead
+/// ([`typed_text_direction`]): text typed into an empty paragraph makes
+/// it explicitly RTL when its first strong character is.
+fn paragraph_base_direction(
+    p: &engine::Paragraph,
+    styles: &engine::StyleCascade<'_>,
+    base: ShapingDirection,
+) -> ShapingDirection {
+    shaping_direction(
+        p.props
+            .direction
+            .or_else(|| styles.direction(p.style_id.as_deref())),
+    )
+    .unwrap_or(base)
+}
+
+/// Issue #731 — the ONE auto-direction rule, applied when text LANDS in a
+/// paragraph (never when one is read or laid out): a paragraph that held
+/// no text ([`holds_no_text`]) and has no direction of its own
+/// (`props.direction` — its cascade declares no `<w:bidi>`) becomes
+/// explicitly right-to-left when the first strong character of the text
+/// landing in it is RTL. The
+/// caller stamps the answer as a DIRECT override in the same undo step
+/// as the text ([`with_typed_direction`]), so the saved `.docx` carries
+/// `<w:bidi/>` and Word — and our own reopen — shows the same paragraph.
+/// A paragraph that already holds text, or whose direction is set (read
+/// from a file, chosen on the toolbar, inherited through Enter), is never
+/// flipped; Latin text decides nothing (the paragraph keeps the document
+/// default). Every typing door goes through it: `InsertText` (body,
+/// stories, the Phase-1 append — an IME commit and a one-line paste are
+/// `InsertText`s), the multi-line `PastePlain` line by line
+/// ([`multiline_typed_direction`]), `PasteHtml`'s landing paragraph, the
+/// `RenderPage` seed, and the IME preview (so the composition previews in
+/// the direction it commits with).
+fn typed_text_direction(
+    was_empty: bool,
+    own: Option<engine::TextDirection>,
+    text: &str,
+) -> Option<engine::TextDirection> {
+    (was_empty && own.is_none() && first_strong_direction(text) == Some(ShapingDirection::Rtl))
+        .then_some(engine::TextDirection::Rtl)
+}
+
+/// Issue #731 — "the paragraph holds no text yet" for
+/// [`typed_text_direction`]: nothing but whitespace and inline objects
+/// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
+/// the mark and a space, Word's empty-note shape).
+fn holds_no_text(text: &str) -> bool {
+    text.chars().all(|c| c == '\u{FFFC}' || c.is_whitespace())
+}
+
+/// [`typed_text_direction`] for `text` landing in the paragraph at `at`
+/// of `doc` (the tree BEFORE the insertion).
+fn typed_direction_at(
+    doc: &DocumentTree,
+    at: &BridgeBlockPath,
+    text: &str,
+) -> Option<engine::TextDirection> {
+    let p = doc.paragraph_at_path(&bridge_to_engine_path(at.clone()))?;
+    typed_text_direction(holds_no_text(&p.text), p.props.direction, text)
+}
+
+/// The base direction an IME composition previews with: the direction the
+/// commit will give the paragraph ([`typed_text_direction`]), else the
+/// paragraph's own resolution — so committing never flips the line.
+/// `para` is the paragraph the commit LANDS in: the preview's `base`
+/// (issue #571 — a replaced selection already taken out).
+fn composition_base_direction(
+    para: &engine::Paragraph,
+    composition: &str,
+    cfg: &RenderConfig,
+    sctx: StyleContext,
+) -> ShapingDirection {
+    match typed_text_direction(holds_no_text(&para.text), para.props.direction, composition) {
         Some(engine::TextDirection::Rtl) => ShapingDirection::Rtl,
-        Some(engine::TextDirection::Ltr) => ShapingDirection::Ltr,
-        None => base,
+        Some(engine::TextDirection::Ltr) | None => resolve_base_direction(para, cfg, sctx),
     }
 }
 
-/// The precedence of [`resolve_base_direction`] against an explicit
-/// document-base `fallback` — the single resolution shared by layout, the
-/// caret's paragraph-direction read-back and the accessibility mirror
-/// (issue #195), so the screen reader's `dir` can never disagree with the
-/// direction the paragraph was laid out in.
-fn paragraph_base_direction(p: &engine::Paragraph, fallback: ShapingDirection) -> ShapingDirection {
-    if let Some(d) = p.props.direction {
-        return match d {
-            engine::TextDirection::Ltr => ShapingDirection::Ltr,
-            engine::TextDirection::Rtl => ShapingDirection::Rtl,
-        };
+/// Stamp a [`typed_text_direction`] answer on the paragraphs `from..=to`
+/// (one paragraph when equal) as a direct override — `set_direction`, the
+/// toolbar's own write, so `ApplyStyle` keeps it and the writer emits it.
+fn with_typed_direction(
+    doc: DocumentTree,
+    from: &BridgeBlockPath,
+    to: &BridgeBlockPath,
+    direction: Option<engine::TextDirection>,
+) -> DocumentTree {
+    match direction {
+        Some(d) => doc.set_direction(
+            EnginePos {
+                path: bridge_to_engine_path(from.clone()),
+                offset: 0,
+            },
+            EnginePos {
+                path: bridge_to_engine_path(to.clone()),
+                offset: 0,
+            },
+            d,
+        ),
+        None => doc,
     }
-    first_strong_direction(&p.text).unwrap_or(fallback)
+}
+
+/// Issue #731 — [`typed_text_direction`] for a multi-line plain paste of
+/// `text` at `start` in `doc` (before the paste), decided as if the lines
+/// were TYPED with Enter between them: line 0 lands in the paragraph at
+/// `start`; every later line lands at the start of the paragraph the
+/// split opened, which holds the original paragraph's tail (empty when
+/// the paste is at the paragraph's end). The first line whose paragraph
+/// takes RTL stamps it and every paragraph after it (Enter copies the
+/// direction it would have inherited). Answers that line's index.
+fn multiline_typed_direction(
+    doc: &DocumentTree,
+    start: &BridgeLogicalPos,
+    text: &str,
+) -> Option<(u32, engine::TextDirection)> {
+    let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
+    let tail_empty = p
+        .text
+        .get(start.offset as usize..)
+        .is_none_or(holds_no_text);
+    text.split('\n').enumerate().find_map(|(i, line)| {
+        let was_empty = if i == 0 {
+            holds_no_text(&p.text)
+        } else {
+            tail_empty
+        };
+        typed_text_direction(was_empty, p.props.direction, line).map(|d| (i as u32, d))
+    })
+}
+
+/// Issue #731 — the one-paragraph document `RenderPage` seeds: `text`
+/// typed into a fresh document's empty paragraph, so the typing rule
+/// ([`typed_text_direction`]) decides its direction — an Arabic seed is an
+/// explicitly RTL paragraph, as if the user had typed it.
+fn seeded_document(text: &str) -> DocumentTree {
+    let top = BridgeBlockPath {
+        steps: vec![BridgePathStep::Block { idx: 0 }],
+    };
+    with_typed_direction(
+        DocumentTree::from_text(text),
+        &top,
+        &top,
+        typed_text_direction(true, None, text),
+    )
+}
+
+/// `path` with its last `Block` step moved `by` blocks forward — the
+/// paragraph a multi-line paste's line `by` landed in.
+fn block_path_plus(path: &BridgeBlockPath, by: u32) -> BridgeBlockPath {
+    let mut out = path.clone();
+    if let Some(BridgePathStep::Block { idx }) = out
+        .steps
+        .iter_mut()
+        .rev()
+        .find(|s| matches!(s, BridgePathStep::Block { .. }))
+    {
+        *idx = idx.saturating_add(by);
+    }
+    out
 }
 
 /// Pull the four Phase-2 indent fields off `para.props`, convert to layout
@@ -6677,7 +6861,7 @@ fn with_paragraph_config<R>(
     sctx: StyleContext,
     lay_out: impl FnOnce(ParagraphConfig<'_>) -> R,
 ) -> R {
-    let base_direction = resolve_base_direction(para, cfg);
+    let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, base_direction, scale);
     let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
     let (lh_px, lh_exact, font_line) =
@@ -8369,9 +8553,14 @@ enum CollapsedDelete {
     /// `[start, end)` (the step widened over the field); the next press
     /// deletes it.
     SelectField(BridgeLogicalPos, BridgeLogicalPos),
-    /// Delete at the end of the paragraph before a table: join the
-    /// paragraph at this path into the table's first cell.
+    /// Delete in an EMPTY paragraph right before a table (untracked): the
+    /// paragraph at this path goes — joined into the table's first cell,
+    /// where the caret lands.
     JoinNextTable(EngineBlockPath),
+    /// Delete at the end of a non-empty paragraph right before a table
+    /// (Word for the web, 2026-12-23): nothing is deleted, the caret moves
+    /// to this position, the start of the table's first cell.
+    EnterNextTable(BridgeLogicalPos),
 }
 
 /// Walk the document's paragraphs in linear order (depth-first into
@@ -8980,42 +9169,29 @@ fn selection_rects_geom(
     end: &BridgeLogicalPos,
 ) -> Vec<BridgeRect> {
     use core::cmp::Ordering;
-    /* Cross-container selection (Backlog table-trap bug). A linear
-    drag from a body paragraph BEFORE a table to a body paragraph
-    AFTER it should shade the entire table — not just the
-    text-spans inside each cell, which would otherwise look like
-    fragmented strips with white gutters between cells (broken).
-    Detect tables whose top-level block index sits strictly
-    between `start.path` and `end.path`, and whose `end.path` is
-    NOT a descendant of the table (otherwise the selection ends
-    INSIDE the table — partial-cell highlight, not whole-table).
-    For lines inside a bracketed table, paint a cell-full-width
-    rect (`hit_left .. hit_left + hit_width`) instead of clipping
-    against the line's text-spans. Each line still emits its own
-    rect, so the highlight tracks line wraps + spans pages
-    correctly. */
-    let mut bracketed_tables: std::collections::BTreeSet<u32> = Default::default();
-    {
-        let mut considered: std::collections::BTreeSet<u32> = Default::default();
-        for line in geom {
-            let Some(BridgePathStep::Block { idx: t_idx }) = line.path.steps.first() else {
-                continue;
-            };
-            if !matches!(line.path.steps.get(1), Some(BridgePathStep::Cell { .. })) {
-                continue;
+    /* Cross-container selection (Backlog table-trap bug; issue #615). A
+    linear range that brackets a table (body text before it to body text
+    after it), or ENTERS one from outside (the selection snaps to its
+    whole rows, `snap_selection_ends`), shades the cells it covers whole —
+    not just the text-spans inside each cell, which would otherwise look
+    like fragmented strips with white gutters (and nothing at all for an
+    empty cell). A line inside a cell of a table that does not hold BOTH
+    ends of the range, and that the range covers from its start to its
+    end, paints a cell-full-width rect (`hit_left .. hit_left +
+    hit_width`); every other line clips against its text-spans (a range
+    inside one cell, or across the cells of one table, is unchanged).
+    Each line still emits its own rect, so the highlight tracks line
+    wraps and spans pages. */
+    let in_crossed_table = |path: &BridgeBlockPath| {
+        path.steps.iter().enumerate().any(|(p, step)| {
+            matches!(step, BridgePathStep::Cell { .. }) && {
+                let table = BridgeBlockPath {
+                    steps: path.steps[..p].to_vec(),
+                };
+                !(table.is_ancestor_of(&start.path) && table.is_ancestor_of(&end.path))
             }
-            if !considered.insert(*t_idx) {
-                continue;
-            }
-            let table_path = BridgeBlockPath::top(*t_idx);
-            let strictly_after_start = table_path.cmp_doc_order(&start.path) == Ordering::Greater;
-            let strictly_before_end = table_path.cmp_doc_order(&end.path) == Ordering::Less
-                && !table_path.is_ancestor_of(&end.path);
-            if strictly_after_start && strictly_before_end {
-                bracketed_tables.insert(*t_idx);
-            }
-        }
-    }
+        })
+    };
     let mut rects: Vec<BridgeRect> = Vec::new();
     for line in geom {
         /* Skip lines whose paragraph sits before start or after end in
@@ -9025,20 +9201,9 @@ fn selection_rects_geom(
         if cmp_start == Ordering::Less || cmp_end == Ordering::Greater {
             continue;
         }
-        /* Bracketed-table cell line → full-cell-width rect (one per line
-        of cell content). Skip the per-run text-span clip path entirely
-        so cell gutters/padding don't leak white between rects. */
-        let in_bracketed = line
-            .path
-            .steps
-            .first()
-            .and_then(|s| match s {
-                BridgePathStep::Block { idx } => Some(*idx),
-                BridgePathStep::Cell { .. } => None,
-            })
-            .is_some_and(|t_idx| bracketed_tables.contains(&t_idx))
-            && matches!(line.path.steps.get(1), Some(BridgePathStep::Cell { .. }));
-        if in_bracketed {
+        let whole_line = (cmp_start == Ordering::Greater || start.offset <= line.start_byte)
+            && (cmp_end == Ordering::Less || end.offset >= line.end_byte);
+        if whole_line && in_crossed_table(&line.path) {
             rects.push(BridgeRect {
                 x: line.hit_left,
                 y: line.y_top,
@@ -9215,11 +9380,15 @@ fn ordered(a: BridgeLogicalPos, b: BridgeLogicalPos) -> (BridgeLogicalPos, Bridg
     if swap { (b, a) } else { (a, b) }
 }
 
-/// Issue #598 — where text typed over the selection `[start, end)` stops
-/// replacing: a selection that ends in the separators after a word, right
-/// before the next word (a double-clicked word), keeps them, so the typed
-/// text does not glue onto the next word (`engine::words::typing_replace_end`).
-/// Only inside one paragraph; any other range is replaced whole.
+/// Issues #598 / #605 — where text typed or pasted over the selection
+/// `[start, end)` stops replacing: a selection that ends in the separators
+/// after a word, right before the next word (a double-clicked word), keeps
+/// them, so the inserted text does not glue onto the next word
+/// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
+/// the LAST paragraph of a multi-paragraph paste. Only inside one
+/// paragraph; any other range is replaced whole. Every replace of the
+/// selection goes through it: typing, an IME commit (and its preview), a
+/// single- or multi-line plain paste and an HTML paste, body and stories.
 fn typing_replace_end(
     doc: &DocumentTree,
     start: &BridgeLogicalPos,
@@ -9241,6 +9410,22 @@ fn typing_replace_end(
     BridgeLogicalPos {
         path: end.path,
         offset: kept as u32,
+    }
+}
+
+/// Issue #605 — the text an HTML paste ends with: its last paragraph's
+/// (in document order, through tables), what the separators kept by
+/// [`typing_replace_end`] would otherwise touch. Empty when the fragment
+/// ends in no paragraph.
+fn pasted_blocks_tail(blocks: &[engine::Block]) -> &str {
+    match blocks.last() {
+        Some(engine::Block::Paragraph(p)) => &p.text,
+        Some(engine::Block::Table(t)) => t
+            .rows
+            .last()
+            .and_then(|row| row.cells.last())
+            .map_or("", |cell| pasted_blocks_tail(&cell.blocks)),
+        None => "",
     }
 }
 
@@ -9684,14 +9869,14 @@ fn build_a11y_note(
     doc: &DocumentTree,
     anchor: engine::NoteAnchor,
     marker: &str,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
 ) -> Option<A11yNode> {
     let story = doc.note_story(anchor)?;
     let id = a11y_note_id(anchor);
     let id_prefix = format!("{id}:");
     let nodes = build_a11y_nodes_of(
         &story.body,
-        direction,
+        dirs,
         A11yScope {
             id_prefix: &id_prefix,
             self_marker: Some(marker),
@@ -9705,6 +9890,18 @@ fn build_a11y_note(
         marker: marker.to_string(),
         nodes,
     }))
+}
+
+/// Issue #731 — what every node of the a11y walk resolves its direction
+/// from: the DOCUMENT's direction (every paragraph node's `direction`,
+/// [`Engine::document_direction`]) and [`paragraph_base_direction`]'s
+/// inputs (the body's style cascade — stories share the document's style
+/// table — and the layout config's base).
+#[derive(Clone, Copy)]
+struct A11yDirs<'a> {
+    document: Direction,
+    styles: engine::StyleCascade<'a>,
+    base: ShapingDirection,
 }
 
 /// Issue #165 — where a block list sits, for the text-box region ids its
@@ -9822,7 +10019,7 @@ fn write_text_box_story(
 /// [`MAX_TEXT_BOX_LAYOUT_DEPTH`] (the layout / reader nesting cap).
 fn build_a11y_nodes_of<'b>(
     blocks: impl IntoIterator<Item = &'b engine::Block>,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
 ) -> Vec<A11yNode> {
     let mut out = Vec::new();
@@ -9830,10 +10027,10 @@ fn build_a11y_nodes_of<'b>(
         let path = format!("{}{i}", scope.path_prefix);
         match b {
             engine::Block::Paragraph(p) => {
-                push_a11y_paragraph(&mut out, p, direction, scope, &path);
+                push_a11y_paragraph(&mut out, p, dirs, scope, &path);
             }
             engine::Block::Table(t) => out.push(A11yNode::Table(build_a11y_table(
-                t, i as u32, direction, scope, &path,
+                t, i as u32, dirs, scope, &path,
             ))),
         }
     }
@@ -9845,26 +10042,23 @@ fn build_a11y_nodes_of<'b>(
 fn push_a11y_paragraph(
     out: &mut Vec<A11yNode>,
     p: &engine::Paragraph,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
     path: &str,
 ) {
     /* Issue #195 — the paragraph's OWN base direction (explicit bidi →
-    first-strong → document base), exactly as layout resolves it. */
-    let fallback = match direction {
-        Direction::Rtl => ShapingDirection::Rtl,
-        Direction::Ltr => ShapingDirection::Ltr,
-    };
-    let resolved_direction = match paragraph_base_direction(p, fallback) {
+    its style cascade → the layout base; issue #731: never its text),
+    exactly as layout resolves it. */
+    let resolved_direction = match paragraph_base_direction(p, &dirs.styles, dirs.base) {
         ShapingDirection::Rtl => Direction::Rtl,
         ShapingDirection::Ltr => Direction::Ltr,
     };
     out.push(A11yNode::Paragraph(A11yParagraph {
-        direction,
+        direction: dirs.document,
         resolved_direction,
         runs: a11y_runs(p, &a11y_inline_marks(p, scope, path)),
     }));
-    push_a11y_text_boxes(out, p, direction, scope, path);
+    push_a11y_text_boxes(out, p, dirs, scope, path);
     /* Issue #203 — the footnotes FIRST referenced in this paragraph
     follow it (after its text boxes), in reference order. Endnotes
     collect at the end of the tree instead (`build_a11y_nodes`). */
@@ -9882,7 +10076,7 @@ fn push_a11y_paragraph(
                 continue;
             }
             let marker = notes.markers.get(&anchor).cloned().unwrap_or_default();
-            if let Some(node) = build_a11y_note(notes.doc, anchor, &marker, direction) {
+            if let Some(node) = build_a11y_note(notes.doc, anchor, &marker, dirs) {
                 out.push(node);
             }
         }
@@ -9893,7 +10087,7 @@ fn push_a11y_paragraph(
 fn push_a11y_text_boxes(
     out: &mut Vec<A11yNode>,
     p: &engine::Paragraph,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
     path: &str,
 ) {
@@ -9915,7 +10109,7 @@ fn push_a11y_text_boxes(
         let inner_prefix = format!("{id}/");
         let nodes = build_a11y_nodes_of(
             &story.body,
-            direction,
+            dirs,
             A11yScope {
                 id_prefix: &inner_prefix,
                 path_prefix: "",
@@ -9939,7 +10133,7 @@ fn push_a11y_text_boxes(
 fn build_a11y_table(
     t: &engine::Table,
     block_index: u32,
-    direction: Direction,
+    dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
     path: &str,
 ) -> A11yTable {
@@ -9973,7 +10167,7 @@ fn build_a11y_table(
             for (j, b) in cell.blocks.iter().enumerate() {
                 if let engine::Block::Paragraph(p) = b {
                     let cell_path = format!("{path}.{r}x{c}.{j}");
-                    push_a11y_paragraph(&mut nodes, p, direction, scope, &cell_path);
+                    push_a11y_paragraph(&mut nodes, p, dirs, scope, &cell_path);
                 }
             }
             out_cells.push(A11yCell {
@@ -10290,6 +10484,10 @@ impl Engine {
         only the commands that leave that very selection in place. */
         if self.mark_selection.is_some() && self.live_mark_selection().is_none() {
             self.mark_selection = None;
+        }
+        /* Issue #615 — likewise the ends a snapped selection was placed at. */
+        if self.placed_ends.is_some() && self.live_placed_ends().is_none() {
+            self.placed_ends = None;
         }
         /* Issue #260 — a handler builds its `SelectionChanged` reply
         before the bump above lands, so stamp the revision the command
@@ -11037,7 +11235,7 @@ impl Engine {
     /// `cfg` so subsequent InsertText/Undo/Redo commands repaint without
     /// re-specifying params, then paint the first frame.
     fn render_page(&mut self, text: String, mut cfg: RenderConfig) -> Event {
-        self.install_undo_stack(UndoStack::new(DocumentTree::from_text(&text), 100));
+        self.install_undo_stack(UndoStack::new(seeded_document(&text), 100));
         /* Issue #239 — a `SetZoom` / `SetDeviceScale` sent before this,
         the engine's first `RenderPage`, had no layout config to fold into
         and was stashed as pending (see `do_set_zoom` / `do_set_device_scale`).
@@ -11082,7 +11280,16 @@ impl Engine {
         let pos = at
             .map(to_engine_pos)
             .unwrap_or_else(|| self.undo.current().end_of_document());
+        /* Issue #731 — text landing in an empty paragraph decides its
+        direction (the one typing rule). */
+        let typed = self
+            .undo
+            .current()
+            .paragraph_at_path(&pos.path)
+            .and_then(|p| typed_text_direction(holds_no_text(&p.text), p.props.direction, &text));
+        let at_path = engine_to_bridge_path(pos.path.clone());
         let new_doc = self.undo.current().insert_text(pos, &text);
+        let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed);
         self.undo.push(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -11900,13 +12107,22 @@ impl Engine {
         detached: Option<&[u8]>,
     ) -> RestoreReport {
         let named_package = s.source_package.is_some() || s.package_hash.is_some();
+        /* Issue #687 (items 4-5) — the entry the rebuilt stack installs as
+        CURRENT, asked of the stack's own rule (`UndoStack::
+        history_current`: the cursor clamped to the window, past the
+        entries the cap drops). The package rehydrates against it and the
+        repairs are counted on it; a raw `doc_history[undo_cursor]` lost
+        the package of a snapshot whose cursor ran past its window, and
+        counted the repairs of an entry the cap then dropped. */
+        let current =
+            UndoStack::history_current(s.doc_history.len(), s.undo_cursor as usize, UNDO_CAP);
         /* Issue #134 — re-attach the once-persisted source package to every
         history entry (see `EngineSnapshotV1::source_package`). */
         /* Media entries were persisted by reference to the current
         entry's `media`; an unresolvable reference drops the package (the
         session then saves through the minimal-package writer). */
         let inline = s.source_package.take().and_then(|p| {
-            let media = &s.doc_history.get(s.undo_cursor as usize)?.media;
+            let media = &s.doc_history.get(current?)?.media;
             p.rehydrated_from(media).map(Arc::new)
         });
         /* Issue #212 — a detached snapshot names its package by key; the
@@ -11917,23 +12133,20 @@ impl Engine {
             (None, None) => None,
         };
         let package_lost = named_package && package.is_none();
-        /* Issue #283 — snapshot bytes may come from anywhere: hold every
-        revision range to the in-paragraph / char-boundary invariant. */
-        for d in &mut s.doc_history {
-            d.repair_revision_ranges();
-        }
-        /* Issue #503 - the same for sizes and points: a font size, margin,
-        indent, spacing, tab stop or gutter outside Word's limits (the
-        bounds every command / reader door already enforces) is clamped
-        before layout can see it. Every history entry is repaired (an
-        undo must not bring a hostile value back); only the CURRENT
-        document's values are counted, so the user is told what their
-        document lost, not how many undo steps shared it. */
-        let current = (s.undo_cursor as usize).min(s.doc_history.len().saturating_sub(1));
+        /* Snapshot bytes may come from anywhere. Issues #283 / #686 /
+        #687 — every byte offset (style spans, inline objects on their
+        U+FFFC, revisions, hyperlinks, fields, comment anchors) is held to
+        its paragraph, in every story; issue #503 / #679 — every font
+        size, point measure, drawing extent / offset and table measure is
+        clamped into the bounds every command / reader door enforces.
+        Every history entry is repaired (an undo must not bring a hostile
+        value back); only the CURRENT document's repairs are counted, so
+        the user is told what their document lost, not how many undo steps
+        shared it. */
         let mut bounds_repaired = 0u32;
         for (i, d) in s.doc_history.iter_mut().enumerate() {
-            let n = d.repair_bounds();
-            if i == current {
+            let n = d.repair_text_offsets().saturating_add(d.repair_bounds());
+            if Some(i) == current {
                 bounds_repaired = bounds_repaired.saturating_add(n);
             }
         }
@@ -11977,6 +12190,9 @@ impl Engine {
         self.stashed_body_selection = s.stashed_body_selection;
         self.pending_format = s.pending_format;
         self.mark_selection = s.mark_selection;
+        /* Issue #615 — never persisted: a restored session extends from
+        its (snapped) selection ends. */
+        self.placed_ends = None;
         self.caret_affinity = s.caret_affinity;
         self.tracking_changes = s.tracking_changes;
         self.review_author = s.review_author;
@@ -12450,8 +12666,8 @@ impl Engine {
         with_composition: bool,
         note_markers: &HashMap<engine::NoteAnchor, String>,
     ) -> Vec<layout::LayoutDegradation> {
-        /* Issue #552 — the document's default direction, like the body. */
-        let Some(cfg) = self.layout_cfg.as_ref().map(|c| c.for_document(doc)) else {
+        /* Issues #552 / #731 — directions resolve like the body's. */
+        let Some(cfg) = self.layout_cfg.clone() else {
             return Vec::new();
         };
         if !pages
@@ -12538,9 +12754,10 @@ impl Engine {
         ),
         Box<Event>,
     > {
-        /* Issue #552 — a paragraph with no direction and no strong
-        character takes the DOCUMENT's default (`for_document`). */
-        let cfg = match self.layout_cfg.as_ref().map(|c| c.for_document(&doc)) {
+        /* Issues #552 / #731 — a paragraph with no direction of its own
+        takes its style cascade's, else the config's base
+        (`paragraph_base_direction`). */
+        let cfg = match self.layout_cfg.clone() {
             Some(c) => c,
             None => {
                 return Err(Box::new(Event::error_kind(
@@ -13116,9 +13333,15 @@ impl Engine {
                         let para_box = if let Some((c, off, end)) = comp {
                             /* Issue #571 — the ONE splice (a replaced
                             selection taken out). */
-                            let CompositionPreview { text, spans, .. } =
-                                composition_preview(para, c, off, end, sctx, cfg.px_size, scale);
-                            let base_direction = resolve_base_direction(para, &cfg);
+                            let CompositionPreview {
+                                base: preview_base,
+                                text,
+                                spans,
+                            } = composition_preview(para, c, off, end, sctx, cfg.px_size, scale);
+                            /* Issue #731 — previews in the direction
+                            the commit gives the paragraph it lands in. */
+                            let base_direction =
+                                composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, base_direction, scale);
                             let tab_stops_px = tab_stops_to_layout_px(&para.props.tab_stops, scale);
@@ -14545,13 +14768,7 @@ impl Engine {
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.caret_line_hint = LineHint::Following;
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(anchor, caret, None);
         self.selection_changed()
     }
 
@@ -14627,13 +14844,7 @@ impl Engine {
                 self.widen_selection_over_fields(sel.anchor.clone(), sel.caret.clone(), None)
             };
             if anchor != sel.anchor || caret != sel.caret {
-                let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-                self.selection = Some(SelectionState {
-                    anchor,
-                    caret,
-                    ideal_x: None,
-                    kind,
-                });
+                self.store_selection(anchor, caret, None);
             }
         }
         /* The layout memo is keyed on the flag, but the paragraph LRU
@@ -15441,11 +15652,8 @@ impl Engine {
         resizes by `new_emu = emu × new_px / old_px`, so it needs the
         current EMU alongside the current px rect. */
         let doc = self.undo.current();
-        let fallback_dir = self
-            .layout_cfg
-            .as_ref()
-            .map(|c| c.base_direction)
-            .unwrap_or(ShapingDirection::Ltr);
+        let fallback_dir = self.layout_base_direction();
+        let styles = doc.style_cascade();
         /* Issue #206 — a box picture's path is rooted in its story: resolve
         each story tree once (keyed by its rid). Issue #573 — a band
         picture's in the part being edited. */
@@ -15478,7 +15686,7 @@ impl Engine {
             /* Issue #554 — the paragraph's effective base direction. */
             im.rtl = !im.floating
                 && para.is_some_and(|p| {
-                    paragraph_base_direction(p, fallback_dir) == ShapingDirection::Rtl
+                    paragraph_base_direction(p, &styles, fallback_dir) == ShapingDirection::Rtl
                 });
             let io = para.and_then(|p| p.inline_objects.iter().find(|io| io.at == im.at));
             if let Some(io) = io
@@ -15681,6 +15889,75 @@ impl Engine {
         self.do_extend_selection(pos)
     }
 
+    /// Issue #615 — the ONE place a selection the user makes is stored
+    /// (`SetSelection`, `ExtendSelection[ToPoint]`, Shift+arrows, Tab,
+    /// `SelectUnitsInPage` / `SelectWordAt` / `SelectParagraphAt`,
+    /// `SelectCellAt`, the re-clamp after an edit): snapped to whole rows
+    /// of every table it enters from outside ([`snap_selection_ends`]), so
+    /// the overlay, the clipboard and every command over the selection see
+    /// the snapped range, then classified ([`derive_selection_kind`]: two
+    /// cells of one table make a `TABLE_CELLS` selection, never snapped).
+    /// The ends as placed are kept for the next extension
+    /// ([`Engine::extension_ends`]) — re-storing the snapped selection
+    /// itself (the shell echoing it back) keeps them.
+    fn store_selection(
+        &mut self,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+        ideal_x: Option<f32>,
+    ) {
+        let echo = self
+            .live_placed_ends()
+            .is_some_and(|p| p.shown.0 == anchor && p.shown.1 == caret);
+        let (shown_anchor, shown_caret) =
+            self.with_selection_doc(|d| snap_selection_ends(d, &anchor, &caret));
+        if !echo {
+            self.placed_ends =
+                (shown_anchor != anchor || shown_caret != caret).then(|| PlacedEnds {
+                    shown: (shown_anchor.clone(), shown_caret.clone()),
+                    revision: self.undo.revision(),
+                    story: self.active_story.clone(),
+                    anchor,
+                    caret,
+                });
+        }
+        let kind =
+            self.with_selection_doc(|d| derive_selection_kind(d, &shown_anchor, &shown_caret));
+        self.selection = Some(SelectionState {
+            anchor: shown_anchor,
+            caret: shown_caret,
+            ideal_x,
+            kind,
+        });
+    }
+
+    /// Issue #615 — [`Engine::placed_ends`], while the live selection is
+    /// still the snapped form they produced (same story, same revision).
+    fn live_placed_ends(&self) -> Option<&PlacedEnds> {
+        let p = self.placed_ends.as_ref()?;
+        let sel = self.selection.as_ref()?;
+        (p.revision == self.undo.revision()
+            && p.story == self.active_story
+            && p.shown.0 == sel.anchor
+            && p.shown.1 == sel.caret)
+            .then_some(p)
+    }
+
+    /// Issue #615 — the `(anchor, caret)` an extension of the selection
+    /// (Shift+click, Shift+arrows) moves from: the ends the user placed
+    /// when the live selection was snapped to whole rows, else the live
+    /// ones. Extending from the snapped edge would trap the moving end
+    /// (Shift+Left from a row's end steps back into the row and snaps
+    /// straight back).
+    fn extension_ends(&self) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
+        if let Some(p) = self.live_placed_ends() {
+            return Some((p.anchor.clone(), p.caret.clone()));
+        }
+        self.selection
+            .as_ref()
+            .map(|s| (s.anchor.clone(), s.caret.clone()))
+    }
+
     /// `Command::SetSelection` — set the selection to `range`, caret at `caret`.
     fn do_set_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
         /* Issue #117 — the wire range is a REQUEST. The engine owns the
@@ -15720,13 +15997,7 @@ impl Engine {
         SelectAll, paste, or type starts a fresh visual journey from
         the leading slot at a seam. */
         self.caret_affinity = CaretAffinity::default();
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(anchor, caret, None);
         self.selection_changed()
     }
 
@@ -15734,10 +16005,11 @@ impl Engine {
     fn do_extend_selection(&mut self, to: BridgeLogicalPos) -> Event {
         /* Issue #117 — same clamp as `SetSelection`. */
         let to = self.with_selection_doc(|d| clamp_pos(d, to));
+        /* Issue #615 — from the anchor the user placed, not a row edge
+        the selection snapped it to. */
         let anchor = self
-            .selection
-            .as_ref()
-            .map_or_else(|| to.clone(), |s| s.anchor.clone());
+            .extension_ends()
+            .map_or_else(|| to.clone(), |(anchor, _)| anchor);
         /* Issues #77 / #570 — the moving end snaps out of a field AWAY
         from the anchor (and an anchor left inside a field the moving end
         is not in grows away from it), so every field the range reaches
@@ -15749,13 +16021,7 @@ impl Engine {
         reset affinity so the new caret position renders at the
         leading-x seam slot. */
         self.caret_affinity = CaretAffinity::default();
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &to));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret: to,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(anchor, to, None);
         self.selection_changed()
     }
 
@@ -15921,13 +16187,7 @@ impl Engine {
             return self.do_select_all();
         };
         self.pending_format = None;
-        let kind = derive_selection_kind(&doc, &start, &end);
-        self.selection = Some(SelectionState {
-            anchor: start,
-            caret: end,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(start, end, None);
         /* Issue #489 — a cell selection includes its end-of-cell mark. */
         self.note_selection_includes_its_mark();
         self.selection_changed()
@@ -15962,12 +16222,18 @@ impl Engine {
     /// and snap to the slot nearest the stored ideal-x. `extend: true` keeps
     /// the anchor put so the gesture extends the selection (Shift + Arrow).
     fn do_move_caret(&mut self, direction: MoveDirection, extend: bool) -> Event {
-        let sel = self.selection.clone().unwrap_or(SelectionState {
+        let mut sel = self.selection.clone().unwrap_or(SelectionState {
             anchor: bpos_top(0, 0),
             caret: bpos_top(0, 0),
             ideal_x: None,
             kind: SelectionKind::Linear,
         });
+        /* Issue #615 — Shift+arrows move the end the user placed, not the
+        row edge a selection entering a table snapped it to. */
+        if extend && let Some((anchor, caret)) = self.extension_ends() {
+            sel.anchor = anchor;
+            sel.caret = caret;
+        }
         /* Phase 3 (#39) — story-aware document view; word-steps + doc-end
         must walk the story's paragraphs, not the body's. */
         let doc = self.selection_doc();
@@ -16240,13 +16506,7 @@ impl Engine {
             self.pending_format = None;
             self.caret_affinity = new_affinity;
             self.caret_line_hint = LineHint::Following;
-            let kind = self.with_selection_doc(|d| derive_selection_kind(d, &start, &end));
-            self.selection = Some(SelectionState {
-                anchor: start,
-                caret: end,
-                ideal_x: None,
-                kind,
-            });
+            self.store_selection(start, end, None);
             return self.selection_changed();
         }
         self.pending_format = None;
@@ -16258,15 +16518,9 @@ impl Engine {
         } else {
             (new_caret.clone(), new_caret)
         };
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &new_caret));
         self.caret_affinity = new_affinity;
         self.caret_line_hint = new_hint;
-        self.selection = Some(SelectionState {
-            anchor,
-            caret: new_caret,
-            ideal_x: new_ideal,
-            kind,
-        });
+        self.store_selection(anchor, new_caret, new_ideal);
         self.selection_changed()
     }
 
@@ -16909,38 +17163,44 @@ impl Engine {
 
     /// Resolved base direction of the paragraph at `path`, used by the
     /// UAX #9 visual-arrow flip (UX_BEHAVIOR_SPEC §III.1). Falls back in
-    /// the same precedence the layout pass uses:
+    /// the same precedence the layout pass uses (issue #731: never the
+    /// paragraph's text):
     /// 1. Paragraph's explicit `props.direction` (Word's `<w:bidi>`).
-    /// 2. `first_strong_direction` over the paragraph text — the same
-    ///    inference layout applies when `props.direction` is `None`.
-    /// 3. The document's default direction ([`Self::document_direction`]:
+    /// 2. The document's default direction ([`Self::document_direction`]:
     ///    `<w:docDefaults>` `<w:bidi>`, else the boot base the TS shell
     ///    seeds — LTR since issue #552).
-    /// 4. `Ltr` if no `layout_cfg` is set (defensive — engine should
+    /// 3. `Ltr` if no `layout_cfg` is set (defensive — engine should
     ///    always carry a config once `render_document` has run).
     fn paragraph_direction_at(&self, path: &BridgeBlockPath) -> ShapingDirection {
         let engine_path = bridge_to_engine_path(path.clone());
-        let fallback = self.document_direction();
+        /* Styles are document-wide: a story paragraph resolves against
+        the body's style table. */
+        let styles = self.undo.current().style_cascade();
+        let base = self.layout_base_direction();
         self.with_selection_doc(|d| {
             d.paragraph_at_path(&engine_path)
-                .map(|p| paragraph_base_direction(p, fallback))
+                .map(|p| paragraph_base_direction(p, &styles, base))
         })
-        .unwrap_or(fallback)
+        .unwrap_or_else(|| self.document_direction())
+    }
+
+    /// Issue #552 — the layout config's base direction (the boot base the
+    /// shell seeds — LTR since issue #552; `Ltr` before the first
+    /// `RenderPage`): [`paragraph_base_direction`]'s last resort, exactly
+    /// as the layout pass uses it.
+    fn layout_base_direction(&self) -> ShapingDirection {
+        self.layout_cfg
+            .as_ref()
+            .map_or(ShapingDirection::Ltr, |c| c.base_direction)
     }
 
     /// Issue #552 — the document's default paragraph direction
     /// ([`document_base_direction`] of the body tree over the layout
-    /// config's boot base; `Ltr` before the first `RenderPage`). The
-    /// fallback of every direction read-back, exactly as
-    /// [`RenderConfig::for_document`] is the layout pass's. Document
-    /// defaults are document-wide, so a header / footer / note story
-    /// resolves against the same value.
+    /// config's base): what an unstyled paragraph with no direction of its
+    /// own resolves to. Document defaults are document-wide, so a header /
+    /// footer / note story resolves against the same value.
     fn document_direction(&self) -> ShapingDirection {
-        let base = self
-            .layout_cfg
-            .as_ref()
-            .map_or(ShapingDirection::Ltr, |c| c.base_direction);
-        document_base_direction(self.undo.current(), base)
+        document_base_direction(self.undo.current(), self.layout_base_direction())
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`
@@ -17010,7 +17270,7 @@ impl Engine {
     /// paint or when no face is loaded.
     fn caret_mark_extents(&self, path: &BridgeBlockPath) -> Option<(f32, f32)> {
         let real = self.undo.current();
-        let cfg = self.layout_cfg.as_ref()?.for_document(real);
+        let cfg = self.layout_cfg.clone()?;
         if self.fonts.is_empty() {
             return None;
         }
@@ -17020,7 +17280,7 @@ impl Engine {
         let engine_path = bridge_to_engine_path(path.clone());
         self.with_selection_doc(|doc| {
             let para = doc.paragraph_at_path(&engine_path)?;
-            let direction = resolve_base_direction(para, &cfg);
+            let direction = resolve_base_direction(para, &cfg, sctx);
             mark_caret_extents(para, &cfg, scale, sctx, &fonts, direction)
         })
     }
@@ -17360,10 +17620,13 @@ impl Engine {
         let (base, start) = if start == end {
             (temp, start)
         } else {
-            self.delete_range_in(&temp, &start, &end)
+            self.delete_range_in(&temp, &start, &end, RowDelete::Remove)
         };
         let was_empty = paragraph_is_empty(&base, &start);
+        /* Issue #731 — as in the body. */
+        let typed = typed_direction_at(&base, &start.path, &text);
         let new_doc = base.insert_text(to_engine_pos(start.clone()), &text);
+        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
         let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` is the live selection's start or
         `do_insert_text_interactive`'s `clamp_pos`'d `at`, never a raw wire
@@ -17402,7 +17665,7 @@ impl Engine {
                     (temp, start)
                 } else {
                     /* Issue #561 — split where the range's start landed. */
-                    self.delete_range_in(&temp, &start, &end)
+                    self.delete_range_in(&temp, &start, &end, RowDelete::Remove)
                 }
             }
             None => (temp, at),
@@ -17438,8 +17701,11 @@ impl Engine {
         };
         let (start, end) = ordered(sel.anchor, sel.caret.clone());
         if start != end {
-            /* Issue #561 — the one range deletion (and its caret). */
-            let (new_doc, caret) = self.delete_range_in(&temp, &start, &end);
+            /* Issue #561 — the one range deletion (and its caret); issue
+            #615 — Delete clears the whole rows a selection entered,
+            Backspace removes them. */
+            let (new_doc, caret) =
+                self.delete_range_in(&temp, &start, &end, RowDelete::for_key(forward));
             return self.commit_story_edit(&new_doc, caret);
         }
         let plan = Self::collapsed_delete_plan(
@@ -17452,6 +17718,7 @@ impl Engine {
         );
         match plan {
             CollapsedDelete::Nothing => self.selection_changed(),
+            CollapsedDelete::EnterNextTable(to) => self.enter_next_table(to),
             CollapsedDelete::JoinNextTable(para) => {
                 match temp.join_paragraph_into_next_table(&para) {
                     Some((new_doc, caret)) => {
@@ -17545,16 +17812,31 @@ impl Engine {
             return self.story_vanished();
         };
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — a double-clicked word's trailing separators stay
+        before the next word, as for typing. */
+        let end = typing_replace_end(&temp, &start, end, &text);
         /* Issue #561 — pasted where the range's start landed. */
         let (base, start) = if start == end {
             (temp, start)
         } else {
-            self.delete_range_in(&temp, &start, &end)
+            self.delete_range_in(&temp, &start, &end, RowDelete::Remove)
         };
-        let (new_doc, caret_pos) = base.insert_multiline(to_engine_pos(start), &text);
+        /* Issue #731 — the lines decide their paragraphs' direction as
+        if typed. */
+        let typed = multiline_typed_direction(&base, &start, &text);
+        let (new_doc, caret_pos) = base.insert_multiline(to_engine_pos(start.clone()), &text);
         let caret = BridgeLogicalPos {
             path: engine_to_bridge_path(caret_pos.path),
             offset: caret_pos.offset,
+        };
+        let new_doc = match typed {
+            Some((line, d)) => with_typed_direction(
+                new_doc,
+                &block_path_plus(&start.path, line),
+                &caret.path,
+                Some(d),
+            ),
+            None => new_doc,
         };
         self.commit_story_edit(&new_doc, caret)
     }
@@ -19008,9 +19290,14 @@ impl Engine {
                 Err(e) => return *e,
             }
         } else {
-            self.delete_range_in(self.undo.current(), &start, &end)
+            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
         };
         let was_empty = paragraph_is_empty(&base, &start);
+        /* Issue #731 — text typed into an empty paragraph with no
+        direction of its own makes it explicitly RTL when the text's first
+        strong character is (the IME commit and a one-line paste come
+        through here too). Same undo step as the text. */
+        let typed = typed_direction_at(&base, &start.path, &text);
         let mut new_doc = if tracking {
             base.tracked_insert_text(
                 to_engine_pos(start.clone()),
@@ -19021,6 +19308,7 @@ impl Engine {
         } else {
             base.insert_text(to_engine_pos(start.clone()), &text)
         };
+        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed);
         /* Issue #512 audit: `start` is the live selection's start (every
         selection store is clamped) or the `clamp_pos`'d `at` above - never a
         raw wire offset - so the add cannot wrap. */
@@ -19078,7 +19366,7 @@ impl Engine {
             }
         } else {
             /* Issue #561 — inserted where the range's start landed. */
-            self.delete_range_in(self.undo.current(), &start, &end)
+            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
         };
         let new_doc = if tracking {
             base.tracked_insert_text(to_engine_pos(start.clone()), &text, author, date)
@@ -19113,7 +19401,7 @@ impl Engine {
                 Err(e) => return *e,
             }
         } else {
-            self.delete_range_in(self.undo.current(), &start, &end)
+            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
         };
         self.commit_edit(new_doc, caret)
     }
@@ -19176,7 +19464,7 @@ impl Engine {
                     }
                 } else {
                     /* Issue #561 — split where the range's start landed. */
-                    self.delete_range_in(self.undo.current(), &start, &end)
+                    self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
                 }
             }
             None => (self.undo.current().clone(), at),
@@ -19213,7 +19501,10 @@ impl Engine {
         };
         let (start, end) = ordered(sel.anchor, sel.caret.clone());
         if start != end {
-            return match self.delete_or_mark(start.clone(), end, false) {
+            /* Issue #615 — Delete clears the whole rows a selection
+            entered, Backspace (and Cut, which dispatches it) removes them. */
+            return match self.delete_or_mark(start.clone(), end, false, RowDelete::for_key(forward))
+            {
                 Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                 Err(e) => *e,
             };
@@ -19230,6 +19521,7 @@ impl Engine {
             /* Caret at a document edge, or a step that leaves its
             container: nothing to delete. */
             CollapsedDelete::Nothing => self.selection_changed(),
+            CollapsedDelete::EnterNextTable(to) => self.enter_next_table(to),
             CollapsedDelete::JoinNextTable(para) => {
                 match self.undo.current().join_paragraph_into_next_table(&para) {
                     Some((new_doc, caret)) => self.commit_edit(new_doc, to_bridge_pos(caret)),
@@ -19239,7 +19531,7 @@ impl Engine {
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
-                match self.delete_or_mark(del_start, del_end, !forward) {
+                match self.delete_or_mark(del_start, del_end, !forward, RowDelete::Remove) {
                     Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                     Err(e) => *e,
                 }
@@ -19254,22 +19546,41 @@ impl Engine {
     /// cells (memo §7 — the cells stay); any other range, a Tab-selected
     /// cell's content included, goes through the engine's one range
     /// deletion ([`DocumentTree::delete_range_at`]: across containers it
-    /// never merges two of them, whole rows and tables go).
+    /// never merges two of them, it snaps to whole rows of a table it
+    /// enters, and `rows` says what becomes of those rows — issue #615:
+    /// Delete clears them, Backspace / Cut / a replace remove them).
     fn delete_range_in(
         &self,
         doc: &DocumentTree,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
+        rows: RowDelete,
     ) -> (DocumentTree, BridgeLogicalPos) {
-        if let Some(CellRect { table, rows, cols }) = self.cell_rect_for(start, end)
-            && !is_cell_content_span(doc, start, end)
+        let content_span = is_cell_content_span(doc, start, end);
+        if let Some(CellRect {
+            table,
+            rows: rect_rows,
+            cols,
+        }) = self.cell_rect_for(start, end)
+            && !content_span
             && let Some((cleared, caret)) =
-                doc.clear_cell_rect(&bridge_to_engine_path(table), rows, cols)
+                doc.clear_cell_rect(&bridge_to_engine_path(table), rect_rows, cols)
         {
             return (cleared, to_bridge_pos(caret));
         }
-        let (out, caret) =
-            doc.delete_range_at(to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        /* A cell's whole content (Tab, a quadruple click) goes whole —
+        a nested table in it included — whichever key: the cell keeps one
+        empty paragraph, as a cleared cell does. */
+        let rows = if content_span {
+            RowDelete::Remove
+        } else {
+            rows
+        };
+        let (out, caret) = doc.delete_range_at(
+            to_engine_pos(start.clone()),
+            to_engine_pos(end.clone()),
+            rows,
+        );
         (out, to_bridge_pos(caret))
     }
 
@@ -19288,32 +19599,49 @@ impl Engine {
         start: BridgeLogicalPos,
         end: BridgeLogicalPos,
         backward: bool,
+        rows: RowDelete,
     ) -> Result<(engine::DocumentTree, BridgeLogicalPos), Box<Event>> {
         if self.tracking_changes {
-            let t = self.tracked_delete("DeleteAtCaret", &start, &end)?;
+            let t = self.tracked_delete_rows("DeleteAtCaret", &start, &end, rows)?;
             let caret = if backward { t.start } else { t.end };
             Ok((t.doc, to_bridge_pos(caret)))
         } else {
-            Ok(self.delete_range_in(self.undo.current(), &start, &end))
+            Ok(self.delete_range_in(self.undo.current(), &start, &end, rows))
         }
     }
 
     /// Issue #298 — the tracked deletion of `[start, end)` on the current
     /// document by the review identity, or the engine's refusal as a
-    /// typed `Event::Error` (`<cmd>: <reason>`).
+    /// typed `Event::Error` (`<cmd>: <reason>`). The rows of a table the
+    /// range enters are marked deleted (#365).
     fn tracked_delete(
         &self,
         cmd: &str,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
     ) -> Result<engine::TrackedDeletion, Box<Event>> {
+        self.tracked_delete_rows(cmd, start, end, RowDelete::Remove)
+    }
+
+    /// Issue #615 — [`Self::tracked_delete`] with the key's intent for the
+    /// rows of a table the range enters: Delete (`RowDelete::Clear`)
+    /// records their cells' contents as deleted and keeps the rows, so
+    /// accepting it clears them like the untracked Delete.
+    fn tracked_delete_rows(
+        &self,
+        cmd: &str,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        rows: RowDelete,
+    ) -> Result<engine::TrackedDeletion, Box<Event>> {
         self.undo
             .current()
-            .try_tracked_delete_range(
+            .try_tracked_delete_range_rows(
                 to_engine_pos(start.clone()),
                 to_engine_pos(end.clone()),
                 &self.review_author,
                 &self.current_review_date(),
+                rows,
             )
             .map_err(|e| {
                 /* Issue #364 - typed, so the shell shows a visible refusal. */
@@ -19374,16 +19702,20 @@ impl Engine {
     /// What a COLLAPSED Backspace / Delete at `caret` does in `doc` — the
     /// one decision both `do_delete_at_caret` (body) and
     /// `story_delete_at_caret` (issue #565) apply to their own tree.
-    /// Epic #555 row 28 (clean-room cursor memo §7): a step that leaves
-    /// the caret's container (a cell edge, the table's edge, the
-    /// paragraph after a table) deletes nothing and the caret stays; the
-    /// one exception is Delete at the end of the paragraph BEFORE a
-    /// table, which joins the table's first cell — untracked only: the
-    /// move has no tracked-change form, so with `tracking` (review mode)
-    /// it deletes nothing. Issue #570 — around fields the step goes
-    /// through [`Self::field_delete_step_in`] (`code_view`: the field-code
-    /// view is on): inside a result it edits the result, and a step that
-    /// reaches into a field from outside selects it first.
+    /// Epic #555 row 28 (clean-room cursor memo §7, Word for the web
+    /// 2026-12-23): a step that leaves the caret's container (a cell edge,
+    /// the table's edge, the paragraph after a table) deletes nothing and
+    /// the caret stays. Delete at the end of the paragraph right BEFORE a
+    /// table deletes nothing either and moves the caret to the start of
+    /// the table's first cell (typing then lands there: `Y` + Delete + `D`
+    /// gives `Y` and `Dc1`); only an EMPTY paragraph there goes
+    /// (`JoinNextTable`, [`DocumentTree::join_paragraph_into_next_table`];
+    /// not observed in Word for the web yet, #756), untracked and outside
+    /// a section break — in review mode, or before a break, it only moves
+    /// too. Issue #570 — around fields the step goes through
+    /// [`Self::field_delete_step_in`] (`code_view`: the field-code view is
+    /// on): inside a result it edits the result, and a step that reaches
+    /// into a field from outside selects it first (`SelectField`).
     fn collapsed_delete_plan(
         doc: &DocumentTree,
         caret: BridgeLogicalPos,
@@ -19399,12 +19731,37 @@ impl Engine {
         };
         let start_path = bridge_to_engine_path(start.path.clone());
         if engine::same_parent(&start_path, &bridge_to_engine_path(end.path.clone())) {
-            CollapsedDelete::Range(start, end)
-        } else if forward && !tracking {
+            return CollapsedDelete::Range(start, end);
+        }
+        if !forward {
+            return CollapsedDelete::Nothing;
+        }
+        let Some(first) = doc.next_table_first_paragraph(&start_path) else {
+            return CollapsedDelete::Nothing;
+        };
+        let removable = !tracking
+            && doc
+                .paragraph_at_path(&start_path)
+                .is_some_and(|p| p.text.is_empty() && p.section_end.is_none());
+        if removable {
             CollapsedDelete::JoinNextTable(start_path)
         } else {
-            CollapsedDelete::Nothing
+            CollapsedDelete::EnterNextTable(BridgeLogicalPos {
+                path: engine_to_bridge_path(first),
+                offset: 0,
+            })
         }
+    }
+
+    /// Epic #555 row 28 — Delete before a table moved the caret to `to`,
+    /// the start of its first cell: a caret move (sticky style dropped,
+    /// a fresh visual journey), no edit and no undo step.
+    fn enter_next_table(&mut self, to: BridgeLogicalPos) -> Event {
+        self.pending_format = None;
+        self.caret_affinity = CaretAffinity::default();
+        self.caret_line_hint = LineHint::Following;
+        self.store_selection(to.clone(), to, None);
+        self.selection_changed()
     }
 
     fn delete_target_raw_in(
@@ -19714,13 +20071,8 @@ impl Engine {
                 clamp_pos(d, shift(live.caret)),
             )
         });
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret,
-            ideal_x: live.ideal_x,
-            kind,
-        });
+        /* Issue #615 — through the one normalisation. */
+        self.store_selection(anchor, caret, live.ideal_x);
         self.caret_affinity = CaretAffinity::default();
         self.selection_changed()
     }
@@ -19751,13 +20103,7 @@ impl Engine {
         };
         let (anchor, caret) =
             self.with_selection_doc(|doc| (clamp_pos(doc, sel.anchor), clamp_pos(doc, sel.caret)));
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
-        self.selection = Some(SelectionState {
-            anchor,
-            caret,
-            ideal_x: None,
-            kind,
-        });
+        self.store_selection(anchor, caret, None);
     }
 
     /// Re-emit selection after an undo/redo, clamping the caret into the
@@ -19784,12 +20130,17 @@ impl Engine {
     /// directly. Phase 5 PR 3b: nested tables inside cells stay flat — the
     /// recursive `nodes` slot is empty for nested tables until PR 4.
     fn build_a11y_nodes(&self) -> Vec<A11yNode> {
-        /* Issue #552 — the DOCUMENT's default direction. */
-        let direction = match self.document_direction() {
-            ShapingDirection::Rtl => Direction::Rtl,
-            ShapingDirection::Ltr => Direction::Ltr,
-        };
         let doc = self.undo.current();
+        /* Issues #552 / #731 — the DOCUMENT's default direction, and what
+        each paragraph resolves its own from. */
+        let direction = A11yDirs {
+            document: match self.document_direction() {
+                ShapingDirection::Rtl => Direction::Rtl,
+                ShapingDirection::Ltr => Direction::Ltr,
+            },
+            styles: doc.style_cascade(),
+            base: self.layout_base_direction(),
+        };
         /* Issue #203 — the body walk carries the note context: reference
         marks read as their document-order markers, and each footnote's
         region follows the paragraph of its first reference. */
@@ -20028,10 +20379,18 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — a double-clicked word's trailing separators stay
+        before the next word, as for typing (`a\nb` over `two ` in
+        `one two three` gives `one a` / `b three`). */
+        let end = typing_replace_end(self.undo.current(), &start, end, &normalized);
         let (base, start) = match self.paste_base("PastePlain", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
         };
+        /* Issue #731 — the lines decide their paragraphs' direction as
+        if typed with Enter between them. */
+        let typed = multiline_typed_direction(&base, &start, &normalized);
+        let first = start.path.clone();
         /* Issue #366 — with review mode on, every pasted line is a
         tracked insertion and every newline an inserted paragraph mark. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -20044,7 +20403,17 @@ impl Engine {
         } else {
             base.insert_multiline(to_engine_pos(start), &normalized)
         };
-        self.commit_edit(new_doc, to_bridge_pos(caret))
+        let caret = to_bridge_pos(caret);
+        let new_doc = match typed {
+            Some((line, d)) => with_typed_direction(
+                new_doc,
+                &block_path_plus(&first, line),
+                &caret.path,
+                Some(d),
+            ),
+            None => new_doc,
+        };
+        self.commit_edit(new_doc, caret)
     }
 
     /// Issue #366 — the tree a paste over `[start, end)` lands in: the
@@ -20066,7 +20435,7 @@ impl Engine {
                 .map(|t| (t.doc, start.clone()))
         } else {
             /* Issue #561 — the paste lands where the range's start landed. */
-            Ok(self.delete_range_in(self.undo.current(), start, &end))
+            Ok(self.delete_range_in(self.undo.current(), start, &end, RowDelete::Remove))
         }
     }
 
@@ -20102,6 +20471,14 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #605 — as typing: the separators a double-click selects
+        after a word stay before the next one. */
+        let end = typing_replace_end(
+            self.undo.current(),
+            &start,
+            end,
+            pasted_blocks_tail(&blocks_in),
+        );
         let (mut base, start) = match self.paste_base("PasteHtml", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
@@ -20114,6 +20491,14 @@ impl Engine {
         if let Some(numbering) = adopted.numbering {
             base.numbering = numbering;
         }
+        /* Issue #731 — the first pasted paragraph's text lands in the
+        paragraph at the caret: the typing rule decides that paragraph's
+        direction (the pasted paragraphs after it keep their own). */
+        let typed = match blocks_in.first() {
+            Some(engine::Block::Paragraph(p0)) => typed_direction_at(&base, &start.path, &p0.text),
+            _ => None,
+        };
+        let landing = start.path.clone();
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -20126,6 +20511,7 @@ impl Engine {
         } else {
             base.insert_rich_blocks(to_engine_pos(start), &blocks_in)
         };
+        let new_doc = with_typed_direction(new_doc, &landing, &landing, typed);
         self.commit_edit(new_doc, to_bridge_pos(caret))
     }
 
@@ -21015,19 +21401,24 @@ impl Engine {
         doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
     ) -> Event {
-        self.open_built_document(doc, defaults, true, Vec::new())
+        self.open_built_document(doc, defaults, true, true, Vec::new())
     }
 
     /// [`Self::open_synthesized_document`]'s body. `host_page_setup`:
     /// the host's default page size replaces the body section's geometry
     /// (a `.txt` / `.html` file says nothing about pages); `false` keeps
     /// the geometry the importer read (a `.doc` section's SEPX, issue
-    /// #567). `warnings` rides `DocumentLoaded` (issue #406).
+    /// #567). `auto_directions`: a `.txt` / `.html` file's paragraphs
+    /// take their typed direction (#339); a `.doc` says what direction
+    /// each paragraph has (`sprmPFBiDi`, absent = LTR), so its
+    /// paragraphs are never flipped by their text (issue #731).
+    /// `warnings` rides `DocumentLoaded` (issue #406).
     fn open_built_document(
         &mut self,
         mut doc: DocumentTree,
         defaults: Option<DocumentDefaults>,
         host_page_setup: bool,
+        auto_directions: bool,
         warnings: Vec<bridge::ReadWarning>,
     ) -> Event {
         let page_size = match defaults.as_ref().and_then(|d| d.page_size) {
@@ -21040,7 +21431,9 @@ impl Engine {
         }
         doc.settings.default_page_size = page_size;
         doc.settings.widow_control_default = defaults.and_then(|d| d.widow_control).unwrap_or(true);
-        stamp_auto_directions(&mut doc);
+        if auto_directions {
+            stamp_auto_directions(&mut doc);
+        }
         let paragraph_count = doc.paragraph_count();
         self.tracking_changes = false;
         *self.detached_package.borrow_mut() = None;
@@ -21084,7 +21477,13 @@ impl Engine {
             self.document_name = n.map(|n| docx_name_for_legacy(&n));
         }
         let warnings = read_report::legacy_not_imported_warnings(&import.not_imported);
-        self.open_built_document(import.document, defaults, !import.has_page_setup, warnings)
+        self.open_built_document(
+            import.document,
+            defaults,
+            !import.has_page_setup,
+            false,
+            warnings,
+        )
     }
 
     /// Issue #338 — `Command::CloseDocument`: back to the seeded empty
@@ -22373,18 +22772,18 @@ impl Engine {
             (None, Some(sel)) => {
                 let anchor = clamp_pos(doc, sel.anchor);
                 let caret = clamp_pos(doc, sel.caret);
-                let kind = derive_selection_kind(doc, &anchor, &caret);
+                /* Issue #615 — stored through the one normalisation below. */
                 Some(SelectionState {
                     anchor,
                     caret,
                     ideal_x: sel.ideal_x,
-                    kind,
+                    kind: SelectionKind::Linear,
                 })
             }
             (None, None) => None,
         };
-        if resolved.is_some() {
-            self.selection = resolved;
+        if let Some(sel) = resolved {
+            self.store_selection(sel.anchor, sel.caret, sel.ideal_x);
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -22518,10 +22917,11 @@ impl Engine {
     /// Issue #341 — the engine's cheap structural invariants, checked after
     /// a restore + one `apply` round: the undo stack respects its cap, the
     /// live and the stashed selection resolve inside the document they
-    /// address, an active note / text-box story still exists and — issue
-    /// #283 — every tracked-change range lies inside its paragraph on char
-    /// boundaries (`engine::check_revision_ranges`). `Err` names the first
-    /// violation.
+    /// address, an active note / text-box story still exists and — issues
+    /// #283 / #686 / #687 — every byte offset (style spans, inline objects,
+    /// revisions, hyperlinks, fields, comment anchors) lies inside its
+    /// paragraph on char boundaries (`engine::check_text_offsets`). `Err`
+    /// names the first violation.
     pub fn check_invariants_for_fuzzing(&self) -> Result<(), String> {
         if self.undo.depth() as usize > self.undo.cap() {
             return Err(format!(
@@ -22548,9 +22948,34 @@ impl Engine {
         {
             return Err("the active note / text-box story no longer exists".to_string());
         }
-        /* Issue #283 — every revision range inside its paragraph, on
-        char boundaries. */
-        engine::check_revision_ranges(self.undo.current())?;
+        /* Issues #283 / #686 / #687 — every byte offset the document
+        addresses its text with (style spans, inline objects on their
+        U+FFFC, revisions, hyperlinks, fields — every story, any depth —
+        and the comment anchors) inside its paragraph, on char
+        boundaries. */
+        engine::check_text_offsets(self.undo.current())?;
+        Ok(())
+    }
+
+    /// Issue #687 (item 3) — the restore guarantees of EVERY undo-window
+    /// entry, not only the current document's: an Undo after a restore
+    /// installs an entry only the restore repair touched. Each entry holds
+    /// [`engine::check_text_offsets`], the font-size, point-field and
+    /// picture bounds. Kept apart from [`Self::check_invariants_for_fuzzing`]
+    /// (it walks the whole window): `snapshot_decode` asserts it right
+    /// after a restore. `Err` names the entry and the first violation.
+    pub fn check_history_for_fuzzing(&self) -> Result<(), String> {
+        let (entries, _) = self.undo.history_window(usize::MAX);
+        for (i, doc) in entries.iter().enumerate() {
+            let why = engine::check_text_offsets(doc)
+                .err()
+                .or_else(|| engine::first_font_size_beyond_bound(doc))
+                .or_else(|| engine::first_point_field_beyond_bound(doc))
+                .or_else(|| engine::first_image_beyond_bound(doc));
+            if let Some(why) = why {
+                return Err(format!("undo entry {i}: {why}"));
+            }
+        }
         Ok(())
     }
 
@@ -22559,11 +22984,15 @@ impl Engine {
     /// extent outside `0..=MAX_DRAWING_EMU` and no fixed offset outside
     /// +-`MAX_DRAWING_EMU` ([`engine::first_image_beyond_bound`]), and no
     /// image rect in the laid-out document (inline, floating, in a box) is
-    /// wider or taller than that bound at the current scale. Kept apart
-    /// from [`Self::check_invariants_for_fuzzing`]: a hostile snapshot may
-    /// legitimately restore to anything (`snapshot_decode`), the COMMAND
-    /// path must not produce it (`rpc_command`). `Err` names the first
-    /// violation; a document that has no layout yet checks the model only.
+    /// wider or taller than that bound at the current scale. Issue #679:
+    /// the model scan covers every drawing measure (text-box extents and
+    /// insets, outline widths, wrap distances, `simplePos`, polygon
+    /// vertices) and a restored snapshot is held to it too
+    /// (`DocumentTree::repair_bounds`), so `snapshot_decode` asserts it
+    /// after a restore and after `Command::Recover`. Kept apart from
+    /// [`Self::check_invariants_for_fuzzing`] (it may lay out). `Err` names
+    /// the first violation; a document that has no layout yet checks the
+    /// model only.
     pub fn check_image_bounds_for_fuzzing(&self) -> Result<(), String> {
         if let Some(why) = engine::first_image_beyond_bound(self.undo.current()) {
             return Err(format!(
@@ -23052,6 +23481,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -23941,6 +24371,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -23963,7 +24394,7 @@ mod tests {
             ctx: None,
             fonts: HashMap::new(),
             font_priority: HashMap::new(),
-            undo: UndoStack::new(DocumentTree::from_text("مرحبا"), 8),
+            undo: UndoStack::new(seeded_document("مرحبا"), 8),
             layout_cfg: None,
             atlas: GlyphAtlas::new(),
             vello: None,
@@ -24006,6 +24437,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -24021,7 +24453,7 @@ mod tests {
             ctx: None,
             fonts: HashMap::new(),
             font_priority: HashMap::new(),
-            undo: UndoStack::new(DocumentTree::from_text("مرحبا"), 8),
+            undo: UndoStack::new(seeded_document("مرحبا"), 8),
             layout_cfg: None,
             atlas: GlyphAtlas::new(),
             vello: None,
@@ -24062,6 +24494,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -24200,6 +24633,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -24862,6 +25296,7 @@ mod tests {
                 pending_base_scale: None,
                 paint_geometry_seq: 0,
                 mark_selection: None,
+                placed_ends: None,
             }
         }
 
@@ -25982,8 +26417,10 @@ mod tests {
         );
     }
 
-    /// Recorded on this change via `--nocapture` (issue #130).
-    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xfb3118be9b2a6c44;
+    /// Recorded on this change via `--nocapture` (issue #130). Issue #702
+    /// — a word that fits only without its trailing space no longer wraps;
+    /// was `0xfb3118be9b2a6c44`.
+    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xa3d1b562f5270883;
 
     /* ================================================================
     Issue #129 — `<w:numRestart w:val="eachPage"/>` footnote numbering.
@@ -26853,7 +27290,9 @@ mod tests {
         assert_eq!(fp, PINNED_SQUARE_WRAP_X2);
     }
 
-    const PINNED_SQUARE_WRAP_X2: u64 = 0x517ada704ca16aef;
+    /// Issue #702 — a word that fits only without its trailing space no
+    /// longer wraps; was `0x517ada704ca16aef`.
+    const PINNED_SQUARE_WRAP_X2: u64 = 0x92644fc7172f7875;
 
     /* ------------------------ Issue #83 — text boxes ------------------------ */
 
@@ -26983,7 +27422,9 @@ mod tests {
         assert_eq!(fp, PINNED_TEXT_BOXES_X1);
     }
 
-    const PINNED_TEXT_BOXES_X1: u64 = 0x1f94faae327b3643;
+    /// Issue #702 — a word that fits only without its trailing space no
+    /// longer wraps; was `0x1f94faae327b3643`.
+    const PINNED_TEXT_BOXES_X1: u64 = 0x60397ca22c911a06;
 
     /// An overflowing story is clipped at the shape's bottom edge (lines
     /// past it are culled from the scene) and a centred story shifts down
@@ -28620,6 +29061,7 @@ mod tests {
             pending_base_scale: None,
             paint_geometry_seq: 0,
             mark_selection: None,
+            placed_ends: None,
         }
     }
 
@@ -30778,9 +31220,11 @@ mod tests {
     /// and `0x3b2d3d53655395a1` before; 82 pages now. Issue #475 — every
     /// engine-built entry (all but the two 50-page ones) moved when
     /// engine-built documents took the same font-derived pitch; the old
-    /// values are listed in the #475 commit body.
+    /// values are listed in the #475 commit body. Issue #702 — `50p_full_x2`
+    /// moved when a word that fits only without its trailing space stopped
+    /// wrapping; was `0x341267f577563dc0` (82 pages before and after).
     const PINNED_ENGINE_FINGERPRINTS: &[(&str, u64)] = &[
-        ("50p_full_x2", 0x341267f577563dc0),
+        ("50p_full_x2", 0xf7977b0c18d03852),
         ("50p_band_2000_x2", 0xd014bb2dc81283ce),
         ("two_page_form_feed", 0xcbf3d391561b7991),
         /* Issue #75 — `<w:pageBreakBefore/>` alone (new fixture, recorded
@@ -30813,8 +31257,10 @@ mod tests {
     /// Issue #475 — the engine-built entries moved with the same switch
     /// (old values in the #475 commit body); `prose_300_*` now differ from
     /// the OFF anchor (the denser pitch leaves single lines at page edges).
+    /// Issue #702 — `50p_full_x2` moved as in the OFF table; was
+    /// `0x2859dac37f27b6af` (84 pages before and after).
     const PINNED_WIDOW_DEFAULT_FINGERPRINTS: &[(&str, u64)] = &[
-        ("50p_full_x2", 0x2859dac37f27b6af),
+        ("50p_full_x2", 0x47c20c90f69b8127),
         ("50p_band_2000_x2", 0xbd7ba49646a045a3),
         ("two_page_form_feed", 0xcbf3d391561b7991),
         ("two_page_break_before", 0x245084a28a724bc3),
@@ -33837,6 +34283,7 @@ mod doc_styles_tests;
 /// re-opens (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod minted_paragraph_tests;
+
 #[cfg(test)]
 mod part_media_tests;
 #[cfg(test)]
@@ -33848,6 +34295,11 @@ mod pbdr_style_cascade_tests;
 /// mirrorMargins (per-page margins), end to end.
 #[cfg(test)]
 mod settings_toggle_tests;
+/// Issue #731 — paragraph direction is a property, decided when text is
+/// typed into an empty paragraph, never inferred from text at read /
+/// layout time (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod typed_direction_tests;
 
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
@@ -33889,6 +34341,11 @@ mod tracked_command_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod revision_range_tests;
 
+/// Issues #686 / #687 / #679 — the restore door of the byte-offset tables
+/// and the drawing / table measures (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod offset_repair_tests;
+
 /// Issue #440 — revisions inside nested tables (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod nested_revision_tests;
@@ -33916,6 +34373,8 @@ mod tab_key_tests;
 
 /// Epic #555 — the table rows of the cursor matrix (Shift past the
 /// document edge, Delete / Backspace at a table's and a cell's edges).
+#[cfg(test)]
+mod row_snap_selection_tests;
 #[cfg(test)]
 mod table_cursor_tests;
 
@@ -35038,3 +35497,8 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issue #735 — `<w:tblHeader w:val="0"/>` / `<w:cantSplit w:val="0"/>`
+/// read as OFF and lay out as ordinary rows.
+#[cfg(test)]
+mod table_row_toggle_tests;

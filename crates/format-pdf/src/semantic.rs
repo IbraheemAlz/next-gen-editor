@@ -350,6 +350,14 @@ pub(crate) struct Collected<'s> {
     pub(crate) tag: crate::tagging::TagState,
 }
 
+impl Collected<'_> {
+    /// Issue #711 — the pictures whose `/Alt` is the generic "Image"
+    /// (tagged exports only), by relationship id.
+    pub fn figures_without_alt(&self) -> &[String] {
+        self.tag.alt_missing()
+    }
+}
+
 /// One planned `/Link` annotation.
 pub(crate) struct AnnotPlan {
     pub id: Ref,

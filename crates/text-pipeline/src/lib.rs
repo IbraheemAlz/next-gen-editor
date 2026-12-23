@@ -16,8 +16,12 @@ pub mod line_break;
 pub mod script;
 pub mod shape;
 pub mod substitution;
+/// Issue #707 — bold / italic variants of the shipped faces, synthesized for
+/// tests (see the module docs). Hidden: nothing in the engine calls it.
+#[doc(hidden)]
+pub mod test_fonts;
 
-pub use bidi::{BidiAnalysis, VisualRun, analyze_bidi, first_strong_direction};
+pub use bidi::{BidiAnalysis, ParagraphBidi, VisualRun, analyze_bidi, first_strong_direction};
 pub use fonts::{
     FamilyMatch, FamilyResolution, FontError, FontId, FontMetrics, FontStack, GlyphMetrics,
     LineMetrics, LoadedFont, MAX_OUTLINE_PX, MAX_RASTER_PX, OutlineCmd, RasterizedGlyph, Resolved,
@@ -25,7 +29,7 @@ pub use fonts::{
 };
 pub use hyphenate::Hyphenator;
 pub use justify::{Alignment, JustifyMode};
-pub use line_break::break_opportunities;
+pub use line_break::{break_opportunities, grapheme_boundaries};
 pub use script::{
     Script, complex_script_tag, is_complex_script, script_of, segment_by_script,
     segment_by_script_class,

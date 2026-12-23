@@ -131,8 +131,10 @@ mod para_change_tests;
 mod paragraph_mark_tests;
 #[cfg(test)]
 mod paragraph_merge_tests;
-/// Issue #561 — a range deleted / copied across containers.
+/// Issue #561 — a range deleted / copied across containers; issue #615 —
+/// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
+pub use range_delete::RowDelete;
 #[cfg(test)]
 mod range_delete_tests;
 #[cfg(test)]
@@ -140,6 +142,8 @@ mod range_target_tests;
 #[cfg(test)]
 mod revision_tests;
 mod revisions;
+#[cfg(test)]
+mod row_snap_tests;
 #[cfg(test)]
 mod section_mark_tests;
 #[cfg(test)]
@@ -165,6 +169,11 @@ pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
 };
 pub use tracked::{TrackedDeletion, TrackedEditError};
+/// Issues #686 / #687 — the restore-side repair of a paragraph's byte
+/// offset tables (spans, inline objects, revisions, hyperlinks, fields)
+/// and the tree's comment anchors.
+mod offset_repair;
+pub use offset_repair::check_text_offsets;
 /// Issue #579 — the ONE base64 codec (clipboard `data:` URIs, the HTML
 /// export, MS-OFFCRYPTO key material).
 pub mod base64;
@@ -3726,9 +3735,13 @@ pub struct Spacing {
     pub after_twips: i32,
 }
 
-/// Explicit paragraph base direction (`<w:bidi/>` for RTL). `None` lets
-/// `text_pipeline::first_strong_direction` infer from the first strong
-/// character — the current document-wide default.
+/// Explicit paragraph base direction (`<w:bidi/>` for RTL). `None` takes
+/// the DOCUMENT default (`<w:docDefaults>` + the default paragraph style,
+/// else the editor's LTR) — never the paragraph's text: Word does not
+/// infer a paragraph's direction from its content (issue #731). The
+/// editor decides it once, when text is first typed into an empty
+/// paragraph (engine-wasm `typed_text_direction`), and stores the answer
+/// here.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextDirection {
     Ltr,
@@ -5523,10 +5536,13 @@ pub struct RowProperties {
     pub height: Option<RowHeight>,
     /// `<w:cantSplit/>` — row cannot break across pages. Phase 5a
     /// treats this as implicit-on for every row (no mid-row pagination
-    /// yet). Carried verbatim for round-trip.
+    /// yet). Carried verbatim for round-trip. Issue #735 — `CT_OnOff`:
+    /// `w:val="0"` / `"false"` / `"off"` reads `false`, exactly like an
+    /// absent element (the writer re-spells a source's explicit OFF).
     pub cant_split: bool,
     /// `<w:tblHeader/>` — row repeats at the top of every page after
-    /// a break. Phase 5a captures but does not honour.
+    /// a break. Phase 5a captures but does not honour. Issue #735 — read
+    /// like [`Self::cant_split`].
     pub header: bool,
     /// Issue #84 — unmodeled `<w:trPr>` children, verbatim. See
     /// [`GrabBag`].
@@ -9309,7 +9325,9 @@ impl DocumentTree {
     /// ([`StyleCascade`]), the default paragraph style looked up once —
     /// and, issue #558, its default character style.
     pub fn style_cascade(&self) -> StyleCascade<'_> {
-        StyleCascade::new(&self.styles).with_default_character(self.default_char_style.as_ref())
+        StyleCascade::new(&self.styles)
+            .with_default_character(self.default_char_style.as_ref())
+            .with_paragraph_defaults(&self.style_defaults)
     }
 
     /// Issue #558 — the effective formatting of text whose own run
@@ -10630,7 +10648,9 @@ impl DocumentTree {
     /// different containers (body ↔ cell, two cells, a cell ↔ a nested
     /// table) deletes across them without ever merging two containers'
     /// paragraphs (`range_delete.rs`); [`Self::delete_range_at`] also says
-    /// where the caret goes.
+    /// where the caret goes. Issue #615 — such a range snaps to whole rows
+    /// of a table it enters, and those rows go (Backspace's
+    /// [`RowDelete::Remove`]; Delete's clear is `delete_range_at`'s).
     pub fn delete_range(&self, start: LogicalPos, end: LogicalPos) -> Self {
         let (start, end) = order_positions(start, end);
         if self.paragraph_count() == 0 {
@@ -10690,7 +10710,7 @@ impl DocumentTree {
         if !same_parent(&start.path, &end.path) {
             /* Issue #561 — the cross-container rule. */
             return self
-                .delete_across_containers(&start, &end)
+                .delete_across_containers(&start, &end, RowDelete::Remove)
                 .map_or_else(|| self.clone(), |(doc, _)| doc);
         }
         let Some(sp_idx) = start.path.last_block_index() else {
@@ -10827,6 +10847,27 @@ impl DocumentTree {
         merged_doc.with_list_markers_refreshed()
     }
 
+    /// Epic #555 row 28 — the first paragraph of the table right after the
+    /// paragraph at `para` (its next sibling block; the first cell's first
+    /// paragraph in document order), or `None` when that block is not a
+    /// table or the table holds no paragraph. Delete at the end of a
+    /// non-empty paragraph before a table moves the caret there (Word for
+    /// the web, 2026-12-23).
+    pub fn next_table_first_paragraph(&self, para: &BlockPath) -> Option<BlockPath> {
+        self.paragraph_at_path(para)?;
+        let (PathStep::Block(idx), container) = para.steps.split_last()? else {
+            return None;
+        };
+        let table_path = BlockPath {
+            steps: container.to_vec(),
+        }
+        .push(PathStep::Block(idx.checked_add(1)?));
+        let Block::Table(table) = self.block_at(&table_path)? else {
+            return None;
+        };
+        first_cell_paragraph_path(table, &table_path)
+    }
+
     /// Epic #555 row 28 (clean-room cursor memo §7) — Delete at the END of
     /// the paragraph at `para` whose next sibling block is a table: the
     /// paragraph leaves its container and joins the table's FIRST paragraph
@@ -10839,6 +10880,14 @@ impl DocumentTree {
     /// block after `para` is not a table, the table holds no paragraph, or
     /// the paragraph's mark ends a section (joining would drop the section
     /// break) — the caller then deletes nothing.
+    ///
+    /// Word for the web (2026-12-23) joins nothing: Delete at the end of a
+    /// non-empty paragraph before a table only moves the caret into the
+    /// first cell ([`Self::next_table_first_paragraph`]). The engine joins
+    /// only an EMPTY paragraph, which removes it (its empty head takes the
+    /// cell paragraph's formatting) — the one keyboard way to remove a
+    /// blank line above a table that starts its story, as Word desktop's
+    /// Delete does.
     pub fn join_paragraph_into_next_table(&self, para: &BlockPath) -> Option<(Self, LogicalPos)> {
         let head = self.paragraph_at_path(para)?;
         if head.section_end.is_some() {
@@ -10847,14 +10896,7 @@ impl DocumentTree {
         let (PathStep::Block(idx), container) = para.steps.split_last()? else {
             return None;
         };
-        let table_path = BlockPath {
-            steps: container.to_vec(),
-        }
-        .push(PathStep::Block(idx.checked_add(1)?));
-        let Block::Table(table) = self.block_at(&table_path)? else {
-            return None;
-        };
-        let target = first_cell_paragraph_path(table, &table_path)?;
+        let target = self.next_table_first_paragraph(para)?;
         let tail = self.paragraph_at_path(&target)?;
         let shift = head.text.len() as u32;
         let merged = head.concat(tail);
@@ -11579,7 +11621,9 @@ impl DocumentTree {
         table inserted in a cell to the cell; an A4-wide grid would make
         Word widen the outer cell to hold it). */
         let grid: Vec<i32> = match self.cell_content_twips(&container) {
-            Some(content) => vec![(content / cols as i32).max(1); cols],
+            /* Issue #679 — a cell spanning several columns can be wider
+            than 22 in; a grid column never is (`point_bounds`). */
+            Some(content) => vec![(content / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols],
             None => vec![(DEFAULT_A4_CONTENT_TWIPS / cols as i32).max(720); cols],
         };
         /* Issue #560 — the cells and the escape paragraph take the
@@ -12782,6 +12826,10 @@ pub struct StyleCascade<'a> {
     /// ([`DocumentTree::default_char_style`]); `None` from [`Self::new`],
     /// set by [`DocumentTree::style_cascade`].
     default_char: Option<&'a SpanStyle>,
+    /// Issue #731 — the document's `<w:pPrDefault>`
+    /// ([`DocumentTree::style_defaults`]) for [`Self::direction`]; `None`
+    /// from [`Self::new`], set by [`DocumentTree::style_cascade`].
+    para_defaults: Option<&'a ParaProperties>,
 }
 
 impl<'a> StyleCascade<'a> {
@@ -12796,7 +12844,39 @@ impl<'a> StyleCascade<'a> {
             styles,
             default_style,
             default_char: None,
+            para_defaults: None,
         }
+    }
+
+    /// Issue #731 — this cascade with the document's paragraph defaults
+    /// ([`DocumentTree::style_defaults`], `<w:pPrDefault>`).
+    pub fn with_paragraph_defaults(mut self, defaults: &'a ParaProperties) -> Self {
+        self.para_defaults = Some(defaults);
+        self
+    }
+
+    /// Issue #731 — the paragraph direction (`<w:bidi>`) the cascade gives
+    /// a `style_id` paragraph: the nearest level of its APPLIED style's
+    /// chain that declares one (leaf first — the [`ParaProperties::cascade`]
+    /// fold's answer), else the paragraph defaults'. `None` when nothing
+    /// declares one: Word's LTR. A paragraph naming no style (or an
+    /// undefined one) takes `Normal`'s chain; one in a style outside
+    /// `Normal`'s family never sees `Normal`. Allocation-free (no fold):
+    /// the paragraph direction resolution asks it per paragraph.
+    pub fn direction(&self, style_id: Option<&str>) -> Option<TextDirection> {
+        let mut current = self.applied_style(style_id);
+        /* Depth-capped like `chain` (a cycle only repeats levels already
+        asked, so the answer is the visited-set walk's). */
+        for _ in 0..MAX_STYLE_CHAIN {
+            let Some(def) = current else {
+                break;
+            };
+            if let Some(d) = def.para.direction {
+                return Some(d);
+            }
+            current = def.based_on.as_deref().and_then(|id| self.styles.get(id));
+        }
+        self.para_defaults.and_then(|d| d.direction)
     }
 
     /// Issue #558 — this cascade with the document's default character
@@ -14522,6 +14602,19 @@ impl UndoStack {
         (self.snapshots[lo..].to_vec(), self.cursor - lo)
     }
 
+    /// Issue #687 — the index, in a persisted window of `len` entries
+    /// with cursor `cursor`, of the entry [`Self::from_history`] installs
+    /// as the CURRENT document under `cap` (`None` for an empty window):
+    /// the cursor clamped to the newest entry, then past the oldest
+    /// entries the cap drops. The restore path asks this before the stack
+    /// is built (to re-attach the source package and count repairs on the
+    /// right entry), so the two can never disagree.
+    pub fn history_current(len: usize, cursor: usize, cap: usize) -> Option<usize> {
+        let newest = len.checked_sub(1)?;
+        let drop = len.saturating_sub(cap.max(1));
+        Some(cursor.min(newest).max(drop))
+    }
+
     /// Issue #85 — rebuild a stack from a persisted window. Sanitizes
     /// hostile input: an empty window yields a fresh empty-document stack,
     /// an out-of-range cursor is clamped to the newest entry, and the
@@ -14529,16 +14622,13 @@ impl UndoStack {
     /// restarts at 0, so callers must drop any revision-keyed caches.
     pub fn from_history(snapshots: Vec<DocumentTree>, cursor: usize, cap: usize) -> Self {
         let cap = cap.max(1);
-        if snapshots.is_empty() {
+        let Some(current) = Self::history_current(snapshots.len(), cursor, cap) else {
             return Self::new(DocumentTree::new(), cap);
-        }
+        };
         let mut snapshots = snapshots;
-        let mut cursor = cursor.min(snapshots.len() - 1);
-        if snapshots.len() > cap {
-            let drop = snapshots.len() - cap;
-            snapshots.drain(..drop);
-            cursor = cursor.saturating_sub(drop);
-        }
+        let drop = snapshots.len().saturating_sub(cap);
+        snapshots.drain(..drop);
+        let cursor = current - drop;
         let step_ids = snapshots.iter().map(|_| next_undo_step_id()).collect();
         Self {
             snapshots,

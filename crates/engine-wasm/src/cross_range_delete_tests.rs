@@ -4,7 +4,9 @@
 //! rectangle), through the real commands. The tree-level rules are pinned
 //! in `engine::range_delete_tests`; here every caller of the one range
 //! deletion (`Engine::delete_range_in`) is driven end to end, the copy
-//! included, and review mode keeps the #365 row marking.
+//! included, and review mode keeps the #365 row marking for Backspace.
+//! Since issue #615 a selection entering a table snaps to its whole rows
+//! (`row_snap_tests.rs` drives the selection model itself).
 
 use super::*;
 
@@ -316,8 +318,9 @@ fn body_doc() -> DocumentTree {
     ])
 }
 
-/// A body selection into a table: the head stays, no merge across the
-/// table edge, the whole rows it covers go; the copy reads every cell.
+/// A body selection into a table snaps to the whole rows it enters (#615):
+/// the copy reads them, Delete clears them, the head stays, nothing merges
+/// across the table edge.
 #[test]
 fn a_body_selection_into_a_table_deletes_and_copies_across_it() {
     let mut e = tests::test_engine_with_doc(body_doc());
@@ -326,10 +329,15 @@ fn a_body_selection_into_a_table_deletes_and_copies_across_it() {
         pos(vec![b(0)], 2),
         pos(vec![b(1), c(1, 0), b(0)], 1),
     );
-    assert_eq!(copy_plain(&mut e), "tro\nA1\tB1\nC");
+    assert_eq!(
+        caret(&e).1,
+        pos(vec![b(1), c(1, 1), b(0)], 2),
+        "snapped to the end of row 2"
+    );
+    assert_eq!(copy_plain(&mut e), "tro\nA1\tB1\nC1\tD1");
     delete(&mut e);
     assert_sound(&e, "after delete");
-    assert_eq!(body(&e), "\"in\", [\"1\" | \"D1\"], \"outro\"");
+    assert_eq!(body(&e), "\"in\", [\"\" | \"\" / \"\" | \"\"], \"outro\"");
     let home = pos(vec![b(0)], 2);
     assert_eq!(caret(&e), (home.clone(), home));
 
@@ -343,8 +351,9 @@ fn a_body_selection_into_a_table_deletes_and_copies_across_it() {
     assert_eq!(body(&e), "\"in-ro\"");
 }
 
-/// A cell into the body: the tail stays, the rows after the start's row
-/// go, the start row's later cells empty.
+/// A cell into the body: snapped to the start of the anchor's row; a paste
+/// over it removes those rows (here the whole table) and lands where the
+/// tail took the table's place.
 #[test]
 fn a_selection_from_a_cell_into_the_body() {
     let mut e = tests::test_engine_with_doc(body_doc());
@@ -353,7 +362,8 @@ fn a_selection_from_a_cell_into_the_body() {
         pos(vec![b(1), c(0, 0), b(0)], 1),
         pos(vec![b(2)], 3),
     );
-    assert_eq!(copy_plain(&mut e), "1\tB1\nC1\tD1\nout");
+    assert_eq!(caret(&e).0, pos(vec![b(1), c(0, 0), b(0)], 0));
+    assert_eq!(copy_plain(&mut e), "A1\tB1\nC1\tD1\nout");
     let _ = apply(
         &mut e,
         Command::PastePlain {
@@ -361,7 +371,7 @@ fn a_selection_from_a_cell_into_the_body() {
         },
     );
     assert_sound(&e, "after paste");
-    assert_eq!(body(&e), "\"intro\", [\"Ax\", \"y\" | \"\"], \"ro\"");
+    assert_eq!(body(&e), "\"intro\", \"x\", \"yro\"");
 }
 
 /// A `TABLE_CELLS` rectangle: Delete empties exactly its cells, typing
@@ -395,45 +405,62 @@ fn a_cell_rectangle_is_cleared_and_copied_by_its_rows() {
     );
 }
 
-/// Review mode keeps the #365 rule: a deletion from the body into a table
-/// marks every row it touches deleted and removes nothing.
+/// Review mode keeps the #365 rule for Backspace: a deletion from the body
+/// into a table marks every row it touches deleted and removes nothing.
+/// Delete (#615) marks the text of those rows' cells instead and leaves
+/// the rows unmarked, so accepting it clears them like the untracked
+/// Delete.
 #[test]
-fn review_mode_still_marks_the_rows_a_body_selection_reaches() {
-    let mut e = tests::test_engine_with_doc(body_doc());
-    let _ = apply(&mut e, Command::ToggleTrackChanges { enabled: true });
-    select(
-        &mut e,
-        pos(vec![b(0)], 2),
-        pos(vec![b(1), c(1, 0), b(0)], 1),
-    );
-    delete(&mut e);
-    assert_sound(&e, "after the tracked delete");
-    assert_eq!(
-        body(&e),
-        shape(&body_doc().blocks.iter().cloned().collect::<Vec<_>>())
-    );
-    let doc = e.undo.current();
-    let engine::Block::Table(t) = &doc.blocks[1] else {
-        panic!("the table stays");
-    };
-    for (r, row) in t.rows.iter().enumerate() {
-        assert!(
-            row.props
+fn review_mode_marks_the_rows_for_backspace_and_the_cells_text_for_delete() {
+    let original = shape(&body_doc().blocks.iter().cloned().collect::<Vec<_>>());
+    for forward in [false, true] {
+        let mut e = tests::test_engine_with_doc(body_doc());
+        let _ = apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+        select(
+            &mut e,
+            pos(vec![b(0)], 2),
+            pos(vec![b(1), c(0, 0), b(0)], 1),
+        );
+        let _ = apply(
+            &mut e,
+            Command::DeleteAtCaret {
+                forward,
+                by_word: false,
+            },
+        );
+        assert_sound(&e, "after the tracked delete");
+        assert_eq!(body(&e), original, "forward={forward}: nothing removed");
+        let doc = e.undo.current();
+        let engine::Block::Table(t) = &doc.blocks[1] else {
+            panic!("the table stays");
+        };
+        for (r, row) in t.rows.iter().enumerate() {
+            let row_marked = row
+                .props
                 .revisions
                 .iter()
-                .any(|x| x.kind == engine::RevisionKind::Delete),
-            "row {r} marked deleted"
+                .any(|x| x.kind == engine::RevisionKind::Delete);
+            let text_marked = row.cells.iter().all(|cl| {
+                cl.blocks[0].as_paragraph().is_some_and(|p| {
+                    p.revisions
+                        .iter()
+                        .any(|x| x.kind == engine::RevisionKind::Delete)
+                })
+            });
+            /* Row 0 is the one entered (snapped whole); row 1 untouched. */
+            assert_eq!(row_marked, !forward && r == 0, "forward={forward} row {r}");
+            assert_eq!(text_marked, r == 0, "forward={forward} row {r} text");
+        }
+        let intro = doc.blocks[0].as_paragraph().expect("intro");
+        assert!(
+            intro
+                .revisions
+                .iter()
+                .any(|x| x.kind == engine::RevisionKind::Delete && x.start == 2 && x.end == 5),
+            "the head's tail is marked: {:?}",
+            intro.revisions
         );
     }
-    let intro = doc.blocks[0].as_paragraph().expect("intro");
-    assert!(
-        intro
-            .revisions
-            .iter()
-            .any(|x| x.kind == engine::RevisionKind::Delete && x.start == 2 && x.end == 5),
-        "the head's tail is marked: {:?}",
-        intro.revisions
-    );
 }
 
 /// `fuzz-native` — every cross-container edit, the copy and undo / redo
