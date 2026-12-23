@@ -452,8 +452,29 @@ struct CompositionState {
     /// cursor memo §10), `[at.offset, end)` of `at`'s paragraph. The
     /// preview lays the paragraph out without it (or, in review mode, with
     /// it marked deleted); the document and the engine's selection are
-    /// untouched until the commit replaces the live selection.
+    /// untouched until the commit replaces the selection the composition
+    /// started with.
     replaces: Option<ReplacedRange>,
+    /// Issue #663 — where the composition started; the commit lands there.
+    origin: CompositionOrigin,
+}
+
+/// Issue #663 (clean-room cursor memo §10: the composition works inside
+/// the run at the caret and replaces the selection) — the state a
+/// composition started from. The commit belongs HERE, even when the
+/// selection moved while composing: a click ends a composition by blurring
+/// the hidden textarea, so its `PlaceCaretAtPoint` reaches the engine
+/// before the `EndComposition` the browser's `compositionend` posts. See
+/// [`Engine::commit_composition`].
+#[derive(Clone, Default)]
+struct CompositionOrigin {
+    /// The live selection when the composition began (`None`: there was
+    /// none — the commit inserts at [`CompositionState::at`]).
+    selection: Option<SelectionState>,
+    /// The story it addresses (its paths are rooted there).
+    story: StoryTarget,
+    /// The sticky formatting armed at the caret (moving away drops it).
+    pending: Option<SpanStyle>,
 }
 
 impl CompositionState {
@@ -1083,6 +1104,7 @@ enum StoryTarget {
 /// Issue #80 — which part a story transaction writes back to. Header /
 /// footer parts and note stories share one merge path
 /// (`commit_story_edit`, `story_mutate`).
+#[derive(PartialEq)]
 enum StoryPart {
     Header(String),
     Footer(String),
@@ -1090,6 +1112,23 @@ enum StoryPart {
     /// Issue #83 — `(host paragraph path, anchor byte)`; issue #196 —
     /// plus the nested box inside that box's story, when editing it.
     TextBox(EngineBlockPath, u32, Option<(EngineBlockPath, u32)>),
+}
+
+impl StoryTarget {
+    /// The part this story edits (`None` for the body). Two targets with
+    /// the same part address the same tree: a header's anchor page or
+    /// owning section does not change which blocks its paths are rooted in.
+    fn part(&self) -> Option<StoryPart> {
+        Some(match self {
+            StoryTarget::Body => return None,
+            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
+            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
+            StoryTarget::Note { kind, id, .. } => StoryPart::Note(*kind, *id),
+            StoryTarget::TextBox {
+                host, at, inner, ..
+            } => StoryPart::TextBox(host.clone(), *at, inner.clone()),
+        })
+    }
 }
 
 impl StoryPart {
@@ -10077,7 +10116,14 @@ impl Engine {
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
         let step_before = self.undo.current_step();
-        let selection_before = self.selection.clone();
+        /* Issue #663 — an IME commit's step starts where the composition
+        started (memo §10), even when the selection moved while composing. */
+        let selection_before = match (&cmd, &self.composition) {
+            (Command::EndComposition { commit: true }, Some(c)) => self
+                .composition_commit_selection(c)
+                .or_else(|| self.selection.clone()),
+            _ => self.selection.clone(),
+        };
         let story_before = self.active_story.clone();
         /* Issue #469 - the ONE place an error reply is attributed to the
         command it answers (finite guard, story / protection gates and
@@ -17023,19 +17069,11 @@ impl Engine {
     /// Issue #72 — blocks travel whole: a table inserted in the story
     /// tree lands in the part instead of being silently dropped.
     fn commit_story_edit(&mut self, mutated: &DocumentTree, caret: BridgeLogicalPos) -> Event {
-        let target = match &self.active_story {
-            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
-            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
-            StoryTarget::Note { kind, id, .. } => StoryPart::Note(*kind, *id),
-            StoryTarget::TextBox {
-                host, at, inner, ..
-            } => StoryPart::TextBox(host.clone(), *at, inner.clone()),
-            StoryTarget::Body => {
-                return Event::error_kind(
-                    bridge::ErrorKind::Internal,
-                    "commit_story_edit outside a story",
-                );
-            }
+        let Some(target) = self.active_story.part() else {
+            return Event::error_kind(
+                bridge::ErrorKind::Internal,
+                "commit_story_edit outside a story",
+            );
         };
         let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
         if blocks.is_empty() {
@@ -17228,15 +17266,7 @@ impl Engine {
         let new_doc = temp.apply_style_targets(&targets, style);
         /* Keep the selection (a formatting change should not collapse
         it) — commit manually rather than through commit_story_edit. */
-        let target = match &self.active_story {
-            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
-            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
-            StoryTarget::Note { kind, id, .. } => StoryPart::Note(*kind, *id),
-            StoryTarget::TextBox {
-                host, at, inner, ..
-            } => StoryPart::TextBox(host.clone(), *at, inner.clone()),
-            StoryTarget::Body => unreachable!("guarded by caller"),
-        };
+        let target = self.active_story.part().expect("guarded by caller");
         let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
         if blocks.is_empty() {
             blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
@@ -18571,19 +18601,8 @@ impl Engine {
         caret: BridgeLogicalPos,
         preserve_selection: bool,
     ) -> Event {
-        let target = match &self.active_story {
-            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
-            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
-            StoryTarget::Note { kind, id, .. } => StoryPart::Note(*kind, *id),
-            StoryTarget::TextBox {
-                host, at, inner, ..
-            } => StoryPart::TextBox(host.clone(), *at, inner.clone()),
-            StoryTarget::Body => {
-                return Event::error_kind(
-                    bridge::ErrorKind::Internal,
-                    "story_mutate outside a story",
-                );
-            }
+        let Some(target) = self.active_story.part() else {
+            return Event::error_kind(bridge::ErrorKind::Internal, "story_mutate outside a story");
         };
         let Some(temp) = self.story_doc() else {
             return self.story_vanished();
@@ -19206,6 +19225,7 @@ impl Engine {
             at: at.clone(),
             text: String::new(),
             replaces,
+            origin: self.composition_origin(),
         });
         /* The preview text lives outside the document, so the layout
         memo's revision key cannot see it change. */
@@ -19224,11 +19244,19 @@ impl Engine {
         text: String,
         target_range: Option<BridgeLogicalRange>,
     ) -> Event {
-        let (at, replaces) = match &self.composition {
-            Some(c) => (c.at.clone(), c.replaces),
-            None => self.composition_anchor(),
+        let (at, replaces, origin) = match self.composition.take() {
+            Some(c) => (c.at, c.replaces, c.origin),
+            None => {
+                let (at, replaces) = self.composition_anchor();
+                (at, replaces, self.composition_origin())
+            }
         };
-        self.composition = Some(CompositionState { at, text, replaces });
+        self.composition = Some(CompositionState {
+            at,
+            text,
+            replaces,
+            origin,
+        });
         /* The preview text changed but the doc revision did not — drop
         the layout memo or the repaint would reuse the previous
         composition's boxes. */
@@ -19262,15 +19290,62 @@ impl Engine {
         }
     }
 
+    /// Issue #663 — what a composition starting now starts from (see
+    /// [`CompositionOrigin`]).
+    fn composition_origin(&self) -> CompositionOrigin {
+        CompositionOrigin {
+            selection: self.selection.clone(),
+            story: self.active_story.clone(),
+            pending: self.pending_format.clone(),
+        }
+    }
+
+    /// Issue #663 — whether the selection moved (or the edited story
+    /// changed) since the composition `c` started.
+    fn composition_moved(&self, c: &CompositionState) -> bool {
+        let ends = |s: &SelectionState| (s.anchor.clone(), s.caret.clone());
+        c.origin.story.part() != self.active_story.part()
+            || self.selection.as_ref().map(ends) != c.origin.selection.as_ref().map(ends)
+    }
+
+    /// Issue #663 (memo §10) — the selection an IME commit replaces: the
+    /// one the composition `c` started with (collapsed at its anchor when
+    /// there was none), clamped into the tree it addresses. `None` when
+    /// the composition's story is no longer the edited one: its paths
+    /// address another tree, so the commit is dropped. The ONE answer for
+    /// the commit ([`Self::commit_composition`]) and the protection gate.
+    fn composition_commit_selection(&self, c: &CompositionState) -> Option<SelectionState> {
+        if c.origin.story.part() != self.active_story.part() {
+            return None;
+        }
+        let (anchor, caret) = match &c.origin.selection {
+            Some(s) => (s.anchor.clone(), s.caret.clone()),
+            None => (c.at.clone(), c.at.clone()),
+        };
+        let (anchor, caret) =
+            self.with_selection_doc(|d| (clamp_pos(d, anchor), clamp_pos(d, caret)));
+        let kind = derive_selection_kind(&anchor, &caret);
+        Some(SelectionState {
+            anchor,
+            caret,
+            ideal_x: None,
+            kind,
+        })
+    }
+
     /// The `CompositionUpdated` reply for the live composition. Issue #571
     /// — over a selection it names the replaced range and the caret rect
     /// at the composition anchor (the shell draws its caret there and
     /// hides the selection highlight until the next `SelectionChanged`).
+    /// Issue #663 — not once the selection moved away while composing: the
+    /// shell keeps drawing the moved selection, and the commit still lands
+    /// at the composition.
     fn composition_updated(&self, target_range: Option<BridgeLogicalRange>) -> Event {
         let Some(c) = &self.composition else {
             return self.selection_changed();
         };
-        let replaces = c.replaces.map(|r| BridgeLogicalRange {
+        let moved = self.composition_moved(c);
+        let replaces = c.replaces.filter(|_| !moved).map(|r| BridgeLogicalRange {
             start: c.at.clone(),
             end: BridgeLogicalPos {
                 path: c.at.path.clone(),
@@ -19303,13 +19378,11 @@ impl Engine {
     }
 
     /// `Command::EndComposition` — commit the tracked composed text (when
-    /// `commit`), inserting it at the composition start.
+    /// `commit`) where the composition started ([`Self::commit_composition`]).
     fn do_end_composition(&mut self, commit: bool) -> Event {
         self.invalidate_layout_snapshot();
         match self.composition.take() {
-            Some(c) if commit && !c.text.is_empty() => {
-                self.do_insert_text_interactive(c.at, c.text)
-            }
+            Some(c) if commit && !c.text.is_empty() => self.commit_composition(c),
             _ => {
                 /* Cancelled or empty — drop the preview and repaint the
                 committed document so the canvas no longer shows it. */
@@ -19317,6 +19390,80 @@ impl Engine {
                 self.selection_changed()
             }
         }
+    }
+
+    /// Issue #663 (clean-room cursor memo §10: the composition works inside
+    /// the run at the caret and replaces the selection) — commit the
+    /// composed text where the composition started: it replaces the
+    /// selection the composition began with, as one undo step (`apply`
+    /// records that selection as the step's "before"). A click ends a
+    /// composition by blurring the hidden textarea, so its placement
+    /// reaches the engine BEFORE this commit; the text still lands at the
+    /// composition, and the selection stays where the click put it —
+    /// shifted past the committed text when it lies after it in the same
+    /// paragraph. (A commit that joins paragraphs renumbers the ones after
+    /// it: the caret then stays after the committed text.) A composition
+    /// whose story is no longer the edited one is dropped.
+    fn commit_composition(&mut self, c: CompositionState) -> Event {
+        if !self.composition_moved(&c) {
+            return self.do_insert_text_interactive(c.at, c.text);
+        }
+        let live = self.selection.clone();
+        let Some(origin) = self.composition_commit_selection(&c) else {
+            let _ = self.render_document(None);
+            return self.selection_changed();
+        };
+        let (start, end) = ordered(origin.anchor.clone(), origin.caret.clone());
+        let para_len = |e: &Self| {
+            let path = bridge_to_engine_path(start.path.clone());
+            e.with_selection_doc(|d| {
+                d.paragraph_at_path(&path)
+                    .map_or(0, |p| p.text.len() as i64)
+            })
+        };
+        let len_before = para_len(self);
+        self.selection = Some(origin);
+        self.pending_format = c.origin.pending;
+        let committed = self.do_insert_text_interactive(c.at, c.text);
+        /* The caret left the run the formatting was armed in. */
+        self.pending_format = None;
+        let Some(live) = live else {
+            return committed;
+        };
+        if !matches!(committed, Event::SelectionChanged { .. }) {
+            self.selection = Some(live);
+            return committed;
+        }
+        if start.path != end.path {
+            return committed;
+        }
+        let delta = para_len(self) - len_before;
+        let shift = |p: BridgeLogicalPos| {
+            if p.path != start.path || p.offset <= start.offset {
+                return p;
+            }
+            let from = i64::from(p.offset.max(end.offset));
+            BridgeLogicalPos {
+                offset: u32::try_from((from + delta).max(i64::from(start.offset)))
+                    .unwrap_or(start.offset),
+                path: p.path,
+            }
+        };
+        let (anchor, caret) = self.with_selection_doc(|d| {
+            (
+                clamp_pos(d, shift(live.anchor)),
+                clamp_pos(d, shift(live.caret)),
+            )
+        });
+        let kind = derive_selection_kind(&anchor, &caret);
+        self.selection = Some(SelectionState {
+            anchor,
+            caret,
+            ideal_x: live.ideal_x,
+            kind,
+        });
+        self.caret_affinity = CaretAffinity::default();
+        self.selection_changed()
     }
 
     /// Clamp the live selection into the document it addresses — after an
@@ -24820,6 +24967,7 @@ mod tests {
             at: bpos_top(0, 0),
             text: "stale ime preview".to_string(),
             replaces: None,
+            origin: CompositionOrigin::default(),
         });
 
         let evt = engine.load_docx_bytes(&bytes, "test", None);
@@ -25364,6 +25512,7 @@ mod tests {
             at: bpos_top(0, 0),
             text: "ime".to_string(),
             replaces: None,
+            origin: CompositionOrigin::default(),
         });
         let (pages, ..) = engine
             .build_pages(engine.scale(), true, None)
@@ -27071,6 +27220,7 @@ mod tests {
             at: bpos_top(0, 0),
             text: "ime".to_string(),
             replaces: None,
+            origin: CompositionOrigin::default(),
         });
         let (pages, ..) = engine
             .build_pages(engine.scale(), true, None)

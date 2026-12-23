@@ -262,8 +262,24 @@ impl Engine {
                     None => TextIntent::Unknown,
                 }
             }
+            /* Issue #663 — the commit replaces the selection the
+            composition started with, wherever the live one went since. */
             Command::EndComposition { commit } => match &self.composition {
-                Some(c) if *commit && !c.text.is_empty() => typing(c.at.clone(), &c.text),
+                Some(c) if *commit && !c.text.is_empty() => {
+                    match self.composition_commit_selection(c) {
+                        Some(origin) => {
+                            let (start, end) = ordered(origin.anchor, origin.caret);
+                            TextIntent::Edit(TextTarget {
+                                start,
+                                end,
+                                edit: FormEdit::Text { inserts: true },
+                                text: c.text.clone(),
+                                raw_delete: None,
+                            })
+                        }
+                        None => TextIntent::Inert,
+                    }
+                }
                 _ => TextIntent::Inert,
             },
             Command::PastePlain { text } => {

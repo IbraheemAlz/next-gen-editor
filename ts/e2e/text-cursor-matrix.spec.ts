@@ -925,3 +925,59 @@ test('row 37 residue: composing over a selection takes it off the canvas at once
     expect(await ink(), 'the same paint as before composing').toBe(before);
     expect(await paragraphs(page)).toEqual(['Hello world!']);
 });
+
+/* Row 37 residue (#663) — memo §10: the composition works inside the run
+ * at the caret. A click ends a composition by blurring the hidden textarea:
+ * the shell posts the click's placement on `pointerdown`, BEFORE the
+ * `compositionend` the blur fires — so the commit used to land at the click
+ * point. Driven with a REAL mouse press on the page canvas (`pointer.ts`)
+ * between the composition events, in the order a browser produces them. The
+ * composed text stays where it was composed, the caret at the click; Undo
+ * brings both back. */
+test('row 37 residue: a click while composing commits where it was composed; the caret stays at the click', async ({
+    page,
+}) => {
+    await openText(page, 'Alpha beta\nGamma delta');
+    const target = await caretAt(page, 1, 3);
+    await caretAt(page, 0, 5);
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionupdate', 'に'],
+        ['compositionupdate', '日本'],
+    ]);
+    /* The click: press on `Gam|ma`, the blur's compositionend, release. */
+    const c = await client(page, target.x + 1, target.y + target.h / 2);
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await compose(page, [['compositionend', '日本']]);
+    await page.mouse.up();
+    /* The caret first: reading the text back selects everything. */
+    expect(await caretOffset(page), 'the caret at the click').toEqual({ block: 1, offset: 3 });
+    const caret = await page.locator('.caret').first().boundingBox();
+    if (!caret) throw new Error('no caret overlay');
+    expect(Math.abs(caret.x - (await client(page, target.x, target.y)).x)).toBeLessThan(2);
+    expect(await paragraphs(page)).toEqual(['Alpha日本 beta', 'Gamma delta']);
+
+    /* One undo step: the text and the caret the composition started from. */
+    await page.keyboard.press('Control+z');
+    expect(await caretOffset(page)).toEqual({ block: 0, offset: 5 });
+    expect(await paragraphs(page)).toEqual(['Alpha beta', 'Gamma delta']);
+
+    /* Composing over a selection (#571) replaces THAT selection, however
+       the click moved the live one: `beta` goes, `Gamma` is untouched. */
+    await dispatch(page, {
+        type: 'SET_SELECTION',
+        range: { start: pos(0, 6), end: pos(0, 10) },
+        caret: pos(0, 10),
+    });
+    await compose(page, [
+        ['compositionstart', ''],
+        ['compositionupdate', '日本'],
+    ]);
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await compose(page, [['compositionend', '日本']]);
+    await page.mouse.up();
+    expect(await caretOffset(page)).toEqual({ block: 1, offset: 3 });
+    expect(await paragraphs(page)).toEqual(['Alpha 日本', 'Gamma delta']);
+});

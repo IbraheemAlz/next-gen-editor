@@ -12,7 +12,9 @@
 //!   text, punctuation, separators (`engine::words`, issue #598).
 //! * Row 37 (memo §10) — an empty IME commit leaves the document and the
 //!   selection as they were; a composition over a selection replaces it in
-//!   the preview from its start (#571).
+//!   the preview from its start (#571); a click while composing does not
+//!   move the commit — it lands where it was composed, the caret stays at
+//!   the click (#663).
 
 use super::*;
 
@@ -596,6 +598,208 @@ fn a_composition_over_a_header_selection_replaces_it_in_the_band() {
         .map(|r| r.source_range.end)
         .max();
     assert_eq!(end, Some(utf8_len("Head X")), "`words` is not laid out");
+}
+
+/// The text of body paragraph `i`.
+fn para_text(e: &Engine, i: u32) -> String {
+    e.undo
+        .current()
+        .nth_paragraph(i)
+        .expect("paragraph")
+        .text
+        .clone()
+}
+
+/// `(block, offset)` of both ends of a `SelectionChanged`'s range.
+fn range_ends(evt: &Event) -> ((usize, u32), (usize, u32)) {
+    let Event::SelectionChanged { range, .. } = evt else {
+        panic!("{evt:?}");
+    };
+    let at = |p: &BridgeLogicalPos| {
+        let block = match p.path.steps.first() {
+            Some(bridge::PathStep::Block { idx }) => *idx as usize,
+            other => panic!("{other:?}"),
+        };
+        (block, p.offset)
+    };
+    (at(&range.start), at(&range.end))
+}
+
+fn set_selection(e: &mut Engine, anchor: (usize, u32), caret: (usize, u32)) -> Event {
+    let (a, c) = (
+        bpos_top(anchor.0 as u32, anchor.1),
+        bpos_top(caret.0 as u32, caret.1),
+    );
+    let (start, end) = ordered(a, c.clone());
+    apply(
+        e,
+        Command::SetSelection {
+            range: BridgeLogicalRange { start, end },
+            caret: c,
+        },
+    )
+}
+
+/// `Alpha beta` / `Gamma delta`.
+fn two_paragraph_engine() -> Engine {
+    let mut e = engine_for("Alpha betaGamma delta");
+    caret_at(&mut e, 10);
+    apply(
+        &mut e,
+        Command::SplitParagraph {
+            at: Some(bpos_top(0, 10)),
+        },
+    );
+    assert_eq!(
+        (para_text(&e, 0), para_text(&e, 1)),
+        ("Alpha beta".into(), "Gamma delta".into())
+    );
+    e
+}
+
+/// Issue #663 (memo §10: the composition works inside the run at the
+/// caret) — a click ends a composition by blurring the hidden textarea, so
+/// the shell's `PlaceCaretAtPoint` reaches the engine BEFORE the
+/// `EndComposition` the browser's `compositionend` posts. The composed
+/// text still lands where it was composed, as ONE undo step; the caret
+/// stays at the click. Undo puts back the text and the caret the
+/// composition started from; Redo the click's caret.
+#[test]
+fn a_click_while_composing_commits_where_it_was_composed() {
+    let mut e = two_paragraph_engine();
+    set_selection(&mut e, (0, 5), (0, 5));
+    let depth = e.undo.depth();
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    /* The click: the caret moves to `Gam|ma` while still composing. */
+    set_selection(&mut e, (1, 3), (1, 3));
+    /* The browser's compositionend, through the shell: the final text,
+    then the commit. The update does not move the shell's caret back. */
+    match compose(&mut e, "日本") {
+        Event::CompositionUpdated {
+            at,
+            replaces,
+            caret,
+            ..
+        } => {
+            assert_eq!(at, bpos_top(0, 5), "still composing at Alpha|");
+            assert!(replaces.is_none() && caret.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    let end = apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(
+        para_text(&e, 0),
+        "Alpha日本 beta",
+        "committed where composed"
+    );
+    assert_eq!(para_text(&e, 1), "Gamma delta", "nothing at the click");
+    assert_eq!(range_ends(&end), ((1, 3), (1, 3)), "the caret at the click");
+    assert_eq!(e.undo.depth(), depth + 1, "one undo step");
+
+    let undone = apply(&mut e, Command::Undo);
+    assert_eq!(para_text(&e, 0), "Alpha beta");
+    assert_eq!(
+        range_ends(&undone),
+        ((0, 5), (0, 5)),
+        "Undo restores the caret the composition started from"
+    );
+    let redone = apply(&mut e, Command::Redo);
+    assert_eq!(para_text(&e, 0), "Alpha日本 beta");
+    assert_eq!(range_ends(&redone), ((1, 3), (1, 3)));
+}
+
+/// Issue #663 — the click lands in the composition's own paragraph: after
+/// the composition, the caret shifts past the committed text (it stays in
+/// front of the same character); before it, it stays put.
+#[test]
+fn a_click_in_the_same_paragraph_keeps_its_character() {
+    let mut e = engine_for("Hello world!");
+    caret_at(&mut e, 2);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    caret_at(&mut e, 8);
+    let end = apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(para_text(&e, 0), "He日本llo world!");
+    let wo_r = 8 + utf8_len("日本");
+    assert_eq!(
+        range_ends(&end),
+        ((0, wo_r), (0, wo_r)),
+        "still in front of `r`"
+    );
+
+    let mut e = engine_for("Hello world!");
+    caret_at(&mut e, 8);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    caret_at(&mut e, 2);
+    let end = apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(para_text(&e, 0), "Hello wo日本rld!");
+    assert_eq!(range_ends(&end), ((0, 2), (0, 2)));
+
+    /* A drag that made a selection keeps it, shifted. */
+    let mut e = engine_for("Hello world!");
+    caret_at(&mut e, 0);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "X");
+    set_selection(&mut e, (0, 6), (0, 11));
+    let end = apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(para_text(&e, 0), "XHello world!");
+    assert_eq!(
+        range_ends(&end),
+        ((0, 7), (0, 12)),
+        "`world` still selected"
+    );
+}
+
+/// Issue #663 with #571 — composing over a selection replaces THAT
+/// selection at the commit, not the one a click made meanwhile: `world` is
+/// replaced, the caret stays at the click (a click inside the replaced
+/// text lands after the committed text).
+#[test]
+fn a_click_while_composing_over_a_selection_replaces_the_composed_selection() {
+    let mut e = engine_for("Hello world!");
+    select(&mut e, 6, 11);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    caret_at(&mut e, 1);
+    let end = apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(para_text(&e, 0), "Hello 日本!");
+    assert_eq!(range_ends(&end), ((0, 1), (0, 1)));
+
+    let mut e = engine_for("Hello world!");
+    select(&mut e, 6, 11);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "日本");
+    caret_at(&mut e, 8);
+    let end = apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(para_text(&e, 0), "Hello 日本!");
+    let after = 6 + utf8_len("日本");
+    assert_eq!(range_ends(&end), ((0, after), (0, after)));
+}
+
+/// Issue #663 — a composition whose story is no longer the edited one
+/// (composing in the body, then the header is entered) is dropped: its
+/// positions address the body, so committing them into the header would
+/// write somewhere else entirely.
+#[test]
+fn a_composition_left_behind_by_a_story_switch_is_dropped() {
+    let mut e = engine_for("Body text");
+    caret_at(&mut e, 4);
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "X");
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: bridge::HeaderFooterArea::Header,
+        },
+    );
+    let depth = e.undo.depth();
+    apply(&mut e, Command::EndComposition { commit: true });
+    assert_eq!(para_text(&e, 0), "Body text");
+    assert_eq!(e.undo.depth(), depth, "nothing committed");
+    assert!(e.composition.is_none());
 }
 
 /* ------------------------------------------------------------------ */
