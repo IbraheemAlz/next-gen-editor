@@ -225,7 +225,20 @@ pub enum Command {
     ExportPdf {
         conformance: PdfConformance,
     },
-    CloseDocument,
+    /// Issues #338 / #399 — leave the open document for a new blank one
+    /// (File > New and File > Close are the same command): one empty
+    /// paragraph, a fresh undo stack, no retained package, no name.
+    ///
+    /// `defaults` is the host's page setup for the blank page (the same
+    /// [`DocumentDefaults`] it hands to [`Command::OpenDocument`]), so a
+    /// host that works on US Letter gets a Letter page. Additive: a
+    /// journal row or a caller that says only `{ "type":
+    /// "CLOSE_DOCUMENT" }` decodes with `None` = the engine default (A4).
+    CloseDocument {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        defaults: Option<DocumentDefaults>,
+    },
 
     /* Editing */
     DeleteRange {
@@ -1189,6 +1202,20 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+    /// Issue #850 — Go to page: put the caret at the start of page `page`'s
+    /// first body line. `page` is the 1-based PHYSICAL page, the number
+    /// the status bar counts ("Page 3 of 12"), not the formatted number a
+    /// restarted section prints.
+    ///
+    /// A page the viewport cull has not laid out yet is laid out first
+    /// (the engine's one lazy expansion routine). An open header / footer,
+    /// note or text box is left, exactly as a click in the body does. A
+    /// page the document does not have answers `Event::Error { kind:
+    /// OutOfRange }` naming the page count and changes nothing. Replies
+    /// `SelectionChanged` (revealed).
+    GoToPage {
+        page: u32,
+    },
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
@@ -1463,9 +1490,14 @@ pub struct ClientCapabilities {
 }
 
 /// Target PDF/A (or PDF/X, PDF/UA) conformance level for `ExportPdf`.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum PdfConformance {
+    /// Issue #849 — no conformance target: an ordinary PDF, what File >
+    /// Print hands to the browser's print dialog. A conforming profile
+    /// refuses what its colour rules forbid (a CMYK JPEG is left out of
+    /// every one of them); a page that is only printed must not lose it.
+    Plain,
     A1b,
     A2u,
     X3,
@@ -1872,5 +1904,56 @@ mod tests {
                 ..
             } if n == "report.docx"
         ));
+    }
+
+    /// Issue #399 — `CLOSE_DOCUMENT` gained the host's page setup. The
+    /// shape every journal and client wrote before (`{ type }` alone) keeps
+    /// decoding, and a close without defaults keeps writing it.
+    #[test]
+    fn close_document_accepts_the_legacy_unit_shape() {
+        let legacy: Command =
+            serde_json::from_value(serde_json::json!({ "type": "CLOSE_DOCUMENT" }))
+                .expect("legacy shape decodes");
+        assert!(matches!(legacy, Command::CloseDocument { defaults: None }));
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            serde_json::json!({ "type": "CLOSE_DOCUMENT" })
+        );
+
+        let letter: Command = serde_json::from_value(serde_json::json!({
+            "type": "CLOSE_DOCUMENT",
+            "defaults": { "page_size": "Letter" },
+        }))
+        .expect("issue #399 shape decodes");
+        assert!(matches!(
+            letter,
+            Command::CloseDocument {
+                defaults: Some(DocumentDefaults {
+                    page_size: Some(DefaultPageSize::Letter),
+                    widow_control: None,
+                }),
+            }
+        ));
+    }
+
+    /// Issue #849 / #850 — the wire shapes the shell sends for Print and
+    /// Go to page.
+    #[test]
+    fn print_and_go_to_page_wire_shapes() {
+        let print: Command = serde_json::from_value(serde_json::json!({
+            "type": "EXPORT_PDF",
+            "conformance": "Plain",
+        }))
+        .expect("decodes");
+        assert!(matches!(
+            print,
+            Command::ExportPdf {
+                conformance: PdfConformance::Plain
+            }
+        ));
+        let go: Command =
+            serde_json::from_value(serde_json::json!({ "type": "GO_TO_PAGE", "page": 40 }))
+                .expect("decodes");
+        assert!(matches!(go, Command::GoToPage { page: 40 }));
     }
 }

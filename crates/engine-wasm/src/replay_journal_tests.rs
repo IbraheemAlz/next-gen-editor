@@ -227,6 +227,57 @@ fn click_then_type(e: Engine) {
     );
 }
 
+/// Issue #850 — a "Go to page" resolves the page against the layout, so it
+/// is journalled as the caret it left, not as a page number: typing after
+/// the jump replays on that page, also when the jump left a header, and a
+/// refused jump replays as nothing.
+#[test]
+fn go_to_page_replays_at_the_position_it_resolved() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    let lines: Vec<String> = (1..=400).map(|i| format!("Line {i}")).collect();
+    s.run(open_text(&lines.join("\n")));
+    assert!(matches!(
+        s.run(Command::GoToPage { page: 5 }),
+        Event::SelectionChanged { .. }
+    ));
+    let on_page_5 = s.e.selection.clone().expect("a selection").caret;
+    s.run(type_text("X"));
+    s.run(Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    });
+    s.run(type_text("head"));
+    assert!(matches!(
+        s.run(Command::GoToPage { page: 9_999 }),
+        Event::Error { .. }
+    ));
+    s.run(type_text("er"));
+    s.run(Command::GoToPage { page: 2 });
+    s.run(type_text("Y"));
+    let row = |caret: &BridgeLogicalPos| match caret.path.steps.first() {
+        Some(BridgePathStep::Block { idx }) => *idx as usize,
+        other => panic!("a body block, not {other:?}"),
+    };
+    let on_page_2 = s.e.selection.clone().expect("a selection").caret;
+    let mut live: Vec<String> = lines.clone();
+    live[row(&on_page_5)].insert(0, 'X');
+    live[row(&on_page_2)].insert(0, 'Y');
+    assert_eq!(s.text(), live.join("\n"));
+    assert!(
+        s.journal
+            .iter()
+            .all(|c| !matches!(c, Command::GoToPage { .. })),
+        "never journalled as a page number"
+    );
+
+    let (b, evt) = recover(&s.journal);
+    let replayed = counts(&evt);
+    assert_eq!(replayed.2, 0, "nothing needed the layout: {evt:?}");
+    assert_eq!(replayed.0 as usize, s.journal.len(), "{evt:?}");
+    assert_eq!(state_parts(&b), state_parts(&s.e), "{STATE_PARTS:?}");
+}
+
 #[test]
 fn click_then_type_replays_at_the_clicked_position() {
     click_then_type(tests::test_engine_with_doc(DocumentTree::from_text("")));

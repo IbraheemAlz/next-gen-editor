@@ -219,15 +219,14 @@ fn toc_survives_regenerate_layout_and_pdf_export() {
         }
     }
 
-    /* `Command::ExportPdf` — plain output has no `PdfConformance` wire
-    variant (issue #210's "plain" leg is reachable only by calling
-    `do_export_pdf` directly with `format_pdf::PdfProfile::Plain`, never
-    over the wire — see that method's doc comment), so both legs are
-    driven directly here. */
+    /* `Command::ExportPdf` maps `PdfConformance` 1:1 onto these profiles
+    (`Plain` since issue #849: File > Print); both legs are driven at the
+    handler. */
     for profile in [format_pdf::PdfProfile::Plain, format_pdf::PdfProfile::A1b] {
         let Event::PdfExported {
             bytes,
             pages: page_count,
+            ..
         } = engine.do_export_pdf(profile)
         else {
             panic!("ExportPdf must succeed for {profile:?}");
