@@ -1449,8 +1449,8 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
 
     /* Pass 1 — cell + paragraph shading. */
     decoration_pass(&mut content, res, |c| {
-        for block in &page.blocks {
-            emit_block_shading(c, page_h, content_x, content_y, block);
+        for i in 0..page.blocks.len() {
+            emit_block_shading(c, page_h, content_x, content_y, &page.blocks, i, None);
         }
     });
 
@@ -1469,8 +1469,8 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
 
     /* Pass 3 — cell + table-outer + paragraph borders. */
     decoration_pass(&mut content, res, |c| {
-        for block in &page.blocks {
-            emit_block_borders(c, page_h, content_x, content_y, block);
+        for i in 0..page.blocks.len() {
+            emit_block_borders(c, page_h, content_x, content_y, &page.blocks, i, None);
         }
     });
 
@@ -1507,11 +1507,12 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         artifact_begin(&mut content, res, ArtifactKind::Layout);
         content.save_state();
         content.set_fill_rgb(0.0, 0.0, 0.0);
+        let rule_w = layout::COLUMN_RULE_WIDTH * page.scale;
         for (x, y0, y1) in column_rules {
             content.rect(
-                content_x + x - layout::COLUMN_RULE_WIDTH / 2.0,
+                content_x + x - rule_w / 2.0,
                 page_h - (content_y + y1),
-                layout::COLUMN_RULE_WIDTH,
+                rule_w,
                 y1 - y0,
             );
         }
@@ -1524,17 +1525,10 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     SAME placement scene.rs paints): separator rule (30 % of the content
     width, full width for a continuation) + every entry's blocks. */
     for band in [&page.endnotes, &page.footnotes] {
-        if band.is_empty() {
+        let Some((rule_x, rule_y, rule_w, rule_h)) = band.separator_rule(page) else {
             continue;
-        }
-        let band_top = band.y;
-        let content_w = page.size.width - page.margins.left - page.margins.right;
-        let rule_w = if band.continuation {
-            content_w
-        } else {
-            content_w * 0.3
         };
-        let rule_y = band_top - 6.0;
+        let band_top = band.y;
         artifact_begin(&mut content, res, ArtifactKind::Layout);
         content.save_state();
         content.set_fill_rgb(
@@ -1542,7 +1536,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
             0x55 as f32 / 255.0,
             0x55 as f32 / 255.0,
         );
-        content.rect(content_x, page_h - (rule_y + 0.75), rule_w, 0.75);
+        content.rect(rule_x, page_h - (rule_y + rule_h), rule_w, rule_h);
         content.fill_nonzero();
         content.restore_state();
         artifact_end(&mut content, res);
@@ -1550,8 +1544,8 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
             let entry_x = content_x + entry.origin.x;
             let entry_top = band_top + entry.origin.y;
             decoration_pass(&mut content, res, |c| {
-                for block in &entry.blocks {
-                    emit_block_shading(c, page_h, entry_x, entry_top, block);
+                for i in 0..entry.blocks.len() {
+                    emit_block_shading(c, page_h, entry_x, entry_top, &entry.blocks, i, None);
                 }
             });
             for block in &entry.blocks {
@@ -1565,8 +1559,8 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
                 }
             }
             decoration_pass(&mut content, res, |c| {
-                for block in &entry.blocks {
-                    emit_block_borders(c, page_h, entry_x, entry_top, block);
+                for i in 0..entry.blocks.len() {
+                    emit_block_borders(c, page_h, entry_x, entry_top, &entry.blocks, i, None);
                 }
             });
         }
@@ -1866,8 +1860,8 @@ fn emit_text_box(
         content.end_path();
         emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, true, res);
         decoration_pass(content, res, |c| {
-            for block in &tb.blocks {
-                emit_block_shading(c, page_h, cx, cy, block);
+            for i in 0..tb.blocks.len() {
+                emit_block_shading(c, page_h, cx, cy, &tb.blocks, i, None);
             }
         });
         for block in &tb.blocks {
@@ -1881,8 +1875,8 @@ fn emit_text_box(
             }
         }
         decoration_pass(content, res, |c| {
-            for block in &tb.blocks {
-                emit_block_borders(c, page_h, cx, cy, block);
+            for i in 0..tb.blocks.len() {
+                emit_block_borders(c, page_h, cx, cy, &tb.blocks, i, None);
             }
         });
         emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, false, res);
@@ -1916,8 +1910,8 @@ fn emit_band_blocks(
     blocks: &[LayoutBlock],
     res: &Res<'_>,
 ) {
-    for block in blocks {
-        emit_block_shading(content, page_h, band_x, band_y, block);
+    for i in 0..blocks.len() {
+        emit_block_shading(content, page_h, band_x, band_y, blocks, i, None);
     }
     for block in blocks {
         match block {
@@ -1929,93 +1923,70 @@ fn emit_band_blocks(
             }
         }
     }
-    for block in blocks {
-        emit_block_borders(content, page_h, band_x, band_y, block);
+    for i in 0..blocks.len() {
+        emit_block_borders(content, page_h, band_x, band_y, blocks, i, None);
     }
 }
 
-/// Pass 1 dispatcher — shading fills for one block (recurses into cells).
+/// Pass 1 dispatcher — shading fills for `blocks[i]` (recurses into
+/// cells). `clip` is the horizontal extent paragraph borders may paint in
+/// (`layout::paragraph_decor`).
 fn emit_block_shading(
     content: &mut Content,
     page_h: f32,
     origin_x: f32,
     origin_y: f32,
-    block: &LayoutBlock,
+    blocks: &[LayoutBlock],
+    i: usize,
+    clip: Option<(f32, f32)>,
 ) {
-    match block {
-        LayoutBlock::Paragraph(p) => emit_paragraph_shading(content, page_h, origin_x, origin_y, p),
-        LayoutBlock::Table(t) => emit_table_shading(content, page_h, origin_x, origin_y, t),
+    if let LayoutBlock::Table(t) = &blocks[i] {
+        return emit_table_shading(content, page_h, origin_x, origin_y, t);
+    }
+    /* `<w:pPr><w:shd>` — the rects `render/scene.rs` fills, borders and
+    glyphs drawn on top in the later passes. */
+    for ([x0, y0, x1, y1], [r, g, b, _]) in
+        layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).fills
+    {
+        content.set_fill_rgb(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+        );
+        content.rect(origin_x + x0, page_h - (origin_y + y1), x1 - x0, y1 - y0);
+        content.fill_nonzero();
     }
 }
 
-/// Pass 3 dispatcher — border strokes for one block (recurses into cells).
+/// Pass 3 dispatcher — border strokes for `blocks[i]` (recurses into
+/// cells). `<w:pPr><w:pBdr>`: the edges `render/scene.rs` paints — one box
+/// for a run of identically bordered paragraphs (issue #648) — through the
+/// table edges' stroker.
 fn emit_block_borders(
     content: &mut Content,
     page_h: f32,
     origin_x: f32,
     origin_y: f32,
-    block: &LayoutBlock,
+    blocks: &[LayoutBlock],
+    i: usize,
+    clip: Option<(f32, f32)>,
 ) {
-    match block {
-        LayoutBlock::Paragraph(p) => emit_paragraph_borders(content, page_h, origin_x, origin_y, p),
-        LayoutBlock::Table(t) => emit_table_borders(content, page_h, origin_x, origin_y, t),
+    if let LayoutBlock::Table(t) = &blocks[i] {
+        return emit_table_borders(content, page_h, origin_x, origin_y, t);
     }
-}
-
-/// Pass 1 (paragraph) — `<w:pPr><w:shd>` fill behind the paragraph's
-/// bounding rect. Mirrors `render/scene.rs::paint_paragraph`'s shading
-/// fill; borders + glyphs draw on top in the later passes.
-fn emit_paragraph_shading(
-    content: &mut Content,
-    page_h: f32,
-    origin_x: f32,
-    origin_y: f32,
-    para: &ParagraphBox,
-) {
-    let Some([r, g, b, _]) = para.shading else {
-        return;
-    };
-    let para_x = origin_x + para.origin.x;
-    let para_y = origin_y + para.origin.y;
-    let pdf_y = page_h - (para_y + para.size.height);
-    content.set_fill_rgb(
-        f32::from(r) / 255.0,
-        f32::from(g) / 255.0,
-        f32::from(b) / 255.0,
-    );
-    content.rect(para_x, pdf_y, para.size.width, para.size.height);
-    content.fill_nonzero();
-}
-
-/// Pass 3 (paragraph) — `<w:pPr><w:pBdr>` strokes at the paragraph's
-/// bounding rect, reusing the cell-border edge primitive.
-fn emit_paragraph_borders(
-    content: &mut Content,
-    page_h: f32,
-    origin_x: f32,
-    origin_y: f32,
-    para: &ParagraphBox,
-) {
-    let Some(b) = para.borders.as_ref() else {
-        return;
-    };
-    let x0 = origin_x + para.origin.x;
-    let y0 = origin_y + para.origin.y;
-    let x1 = x0 + para.size.width;
-    let y1 = y0 + para.size.height;
-    stroke_border_edge(content, page_h, &b.top, BorderSide::Top, x0, y0, x1, y0);
-    stroke_border_edge(content, page_h, &b.left, BorderSide::Left, x0, y0, x0, y1);
-    stroke_border_edge(content, page_h, &b.right, BorderSide::Right, x1, y0, x1, y1);
-    stroke_border_edge(
-        content,
-        page_h,
-        &b.bottom,
-        BorderSide::Bottom,
-        x0,
-        y1,
-        x1,
-        y1,
-    );
+    for e in layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).edges {
+        let [x0, y0, x1, y1] = e.line;
+        stroke_border_edge(
+            content,
+            page_h,
+            &Some(e.stroke),
+            e.side,
+            origin_x + x0,
+            origin_y + y0,
+            origin_x + x1,
+            origin_y + y1,
+        );
+    }
 }
 
 /// Emit text for one `ParagraphBox`. `origin_x` / `origin_y` are the
@@ -2748,8 +2719,16 @@ fn emit_table_shading(
                 cell,
                 cell_x,
                 cell_y,
-                |content, inner| {
-                    emit_block_shading(content, page_h, content_x, content_y, inner);
+                |content, i, _| {
+                    emit_block_shading(
+                        content,
+                        page_h,
+                        content_x,
+                        content_y,
+                        &cell.content,
+                        i,
+                        cell.decor_clip(),
+                    );
                 },
             );
         }
@@ -2803,7 +2782,7 @@ fn emit_table_text(
                 cell,
                 cell_x,
                 cell_y,
-                |content, inner| match inner {
+                |content, _, inner| match inner {
                     LayoutBlock::Paragraph(p) => {
                         emit_paragraph_text(content, page_h, content_x, content_y, p, res);
                     }
@@ -2835,6 +2814,7 @@ fn first_paragraph_id(blocks: &[LayoutBlock]) -> Option<u32> {
 /// are dropped (`LayoutBlock::clip_lines_at`, the same cut the renderer
 /// makes) and the straddling line is cut by the clip path. Rows that grow
 /// to fit pass straight through, byte-identical to the unclipped path.
+/// `emit` also gets the block's index in `cell.content`.
 fn with_cell_clip(
     content: &mut Content,
     page_h: f32,
@@ -2842,11 +2822,11 @@ fn with_cell_clip(
     cell: &layout::TableCellBox,
     cell_x: f32,
     cell_y: f32,
-    mut emit: impl FnMut(&mut Content, &LayoutBlock),
+    mut emit: impl FnMut(&mut Content, usize, &LayoutBlock),
 ) {
     if !row.exact_height {
-        for inner in &cell.content {
-            emit(content, inner);
+        for (i, inner) in cell.content.iter().enumerate() {
+            emit(content, i, inner);
         }
         return;
     }
@@ -2860,10 +2840,10 @@ fn with_cell_clip(
     content.clip_nonzero();
     content.end_path();
     let limit = cell.size.height - cell.padding_top;
-    for inner in &cell.content {
+    for (i, inner) in cell.content.iter().enumerate() {
         match inner.clip_lines_at(limit) {
-            Some(clipped) => emit(content, &clipped),
-            None if inner.origin().y < limit => emit(content, inner),
+            Some(clipped) => emit(content, i, &clipped),
+            None if inner.origin().y < limit => emit(content, i, inner),
             None => {}
         }
     }
@@ -2949,8 +2929,16 @@ fn emit_table_borders(
                 cell,
                 cell_x,
                 cell_y,
-                |content, inner| {
-                    emit_block_borders(content, page_h, content_x, content_y, inner);
+                |content, i, _| {
+                    emit_block_borders(
+                        content,
+                        page_h,
+                        content_x,
+                        content_y,
+                        &cell.content,
+                        i,
+                        cell.decor_clip(),
+                    );
                 },
             );
         }
@@ -3348,6 +3336,7 @@ mod tests {
                 height: 842.0,
             },
             margins: Margins::uniform(72.0),
+            scale: 1.0,
             blocks: vec![LayoutBlock::Paragraph(para)],
             header: None,
             footer: None,
@@ -3514,6 +3503,7 @@ mod tests {
                 height: 842.0,
             },
             margins: Margins::uniform(72.0),
+            scale: 1.0,
             blocks: vec![LayoutBlock::Table(table)],
             header: None,
             footer: None,
@@ -3627,6 +3617,7 @@ mod tests {
                     height: 842.0,
                 },
                 margins: Margins::uniform(72.0),
+                scale: 1.0,
                 blocks: vec![LayoutBlock::Table(table)],
                 header: None,
                 footer: None,
@@ -3729,6 +3720,7 @@ mod tests {
                     height: 842.0,
                 },
                 margins: Margins::uniform(72.0),
+                scale: 1.0,
                 blocks: vec![LayoutBlock::Table(table)],
                 header: None,
                 footer: None,
@@ -3850,6 +3842,7 @@ mod tests {
                     height: 842.0,
                 },
                 margins: Margins::uniform(72.0),
+                scale: 1.0,
                 blocks: vec![LayoutBlock::Table(table)],
                 header: None,
                 footer: None,
@@ -3886,6 +3879,7 @@ mod tests {
                 height: 842.0,
             },
             margins: Margins::uniform(72.0),
+            scale: 1.0,
             blocks: vec![],
             header: None,
             footer: None,
@@ -4745,6 +4739,7 @@ mod tests {
                 height: 842.0,
             },
             margins: Margins::uniform(72.0),
+            scale: 1.0,
             blocks: vec![LayoutBlock::Paragraph(para)],
             header: None,
             footer: None,
@@ -5007,6 +5002,7 @@ mod tests {
                 height: 842.0,
             },
             margins: Margins::uniform(72.0),
+            scale: 1.0,
             blocks: vec![LayoutBlock::Paragraph(para)],
             header: None,
             footer: None,
@@ -5130,7 +5126,11 @@ mod tests {
             unreachable!("fixture emits one paragraph block");
         };
         para.shading = Some([0xE8, 0xF0, 0xFF, 0xFF]);
-        para.borders = Some(engine::default_word_borders());
+        para.set_borders(layout::ParagraphBorders::new(
+            &engine::default_word_borders(),
+            [0.0; 2],
+            1.0,
+        ));
         let content = build_content(&page, &test_font_objs(&["liberation"]), &stack);
         let bt = find(&content, b"BT\n").expect("text block");
         let rect = find(&content, b" re\n").expect("shading rect");

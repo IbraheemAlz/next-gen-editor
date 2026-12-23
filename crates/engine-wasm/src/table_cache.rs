@@ -764,7 +764,7 @@ fn cell_content_is_consistent(
         let p = sctx.cell_paragraph(p);
         matches!(b, Some(LayoutBlock::Paragraph(pb))
             if cached_paragraph_is_consistent(pb, &p, paragraph_width)
-                && paragraph_decor::decor_matches(pb, &p)
+                && paragraph_decor::decor_matches(pb, &p, scale)
                 && (pb.flow.space_before, pb.flow.space_after) == paragraph_gap::gaps_px(&p, place, scale, sctx))
     };
     let at = |i: usize| blocks.get(i);

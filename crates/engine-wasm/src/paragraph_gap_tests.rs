@@ -163,6 +163,59 @@ fn the_compatibility_setting_adds_them_in_every_flow() {
     }
 }
 
+/// `p` in a box of `sz`/8 pt lines, 4 pt from the text.
+fn boxed(mut p: engine::Paragraph, sz: u16) -> engine::Paragraph {
+    let edge = Some(engine::BorderStroke {
+        style: engine::BorderStyle::Single,
+        size_eighth_pt: sz,
+        space_pt: Some(4),
+        ..Default::default()
+    });
+    p.props.borders = Some(engine::CellBorders {
+        top: edge.clone(),
+        left: edge.clone(),
+        bottom: edge.clone(),
+        right: edge,
+        ..Default::default()
+    });
+    p
+}
+
+/// Issue #648 meets #826: two paragraphs with the same borders are one box
+/// with the rule's gap inside it, two with different ones stand that gap
+/// apart — in every flow, and added up under the compatibility setting.
+#[test]
+fn a_border_box_holds_the_same_gap_in_every_flow() {
+    for (same_borders, adds, want) in [
+        (true, false, 12.0),
+        (true, true, 20.0),
+        (false, false, 12.0),
+        (false, true, 20.0),
+    ] {
+        let mut doc = everywhere(&|| {
+            vec![
+                boxed(spaced("one", 0, 8), 8),
+                boxed(spaced("two", 12, 0), if same_borders { 8 } else { 16 }),
+            ]
+        });
+        doc.settings.no_html_auto_spacing = adds;
+        for (name, blocks) in flows(&pages(doc)[0]) {
+            let what = format!("{name}, same {same_borders}, adds {adds}");
+            assert!((gap(&blocks) - want).abs() < 0.01, "{what}");
+            let room = |i: usize| {
+                let p = blocks[i].as_paragraph().expect("a paragraph");
+                let above = p.text_top();
+                (above, p.size.height - above - p.text_height())
+            };
+            let (first, second) = (room(0), room(1));
+            let between = if same_borders { (0.0, 0.0) } else { (5.0, 6.0) };
+            assert_eq!((first.0, second.0), (5.0, between.1), "{what}");
+            assert!((first.1 - between.0).abs() < 0.01, "{what}: {first:?}");
+            assert!(second.1 > 4.9, "{what}: closed below, {second:?}");
+        }
+    }
+}
+
 /// The setting is a table-cache input: the cache outlives a document, so
 /// the same table under the other rule must not be served from it.
 #[test]

@@ -154,7 +154,7 @@ pub(super) fn run_list_style_roundtrip() -> Result<()> {
         "[roundtrip] step 70d OK — a style's changed list binding rewrites only its <w:numId>"
     );
 
-    let rule = CellBorders {
+    let mut rule = CellBorders {
         bottom: Some(BorderStroke {
             style: BorderStyle::Single,
             size_eighth_pt: 8,
@@ -168,9 +168,13 @@ pub(super) fn run_list_style_roundtrip() -> Result<()> {
         .set_paragraph_style(at(4), at(4), Some("Heading1".into()));
     let bytes = write_docx(&archive, &bordered).context("write borders")?;
     assert_document_xml_well_formed(&bytes).context("borders .docx")?;
-    if !doc_xml(&bytes)?
-        .contains("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:color=\"000000\"/></w:pBdr>")
-    {
+    /* Issue #648 — a new edge takes the distance Word's dialog writes. */
+    if let Some(bottom) = rule.bottom.as_mut() {
+        bottom.space_pt = Some(1);
+    }
+    if !doc_xml(&bytes)?.contains(
+        "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"1\" w:color=\"000000\"/></w:pBdr>",
+    ) {
         bail!(
             "the command's border was not written:\n{}",
             doc_xml(&bytes)?

@@ -18,6 +18,19 @@ fn tops(blocks: &[LayoutBlock]) -> Vec<f32> {
     blocks.iter().map(|b| b.origin().y).collect()
 }
 
+/// `blocks` stacked in a container of their own (a note's body) with the
+/// spacing stamped on them.
+fn stacked(blocks: impl IntoIterator<Item = LayoutBlock>) -> Vec<LayoutBlock> {
+    let mut at = StackCursor::default();
+    let mut out: Vec<LayoutBlock> = Vec::new();
+    for mut b in blocks {
+        let (before, after) = b.flow_spacing();
+        at.place(out.last_mut(), &mut b, before, after);
+        out.push(b);
+    }
+    out
+}
+
 fn paginator<'r>(rule: GapRule) -> Paginator<'r> {
     Paginator::with_default_bands(a4_geometry(), None, None)
         .with_strict_watchdog(true)
@@ -56,8 +69,8 @@ fn the_larger_of_after_and_before_is_the_gap() {
         );
         let mut at = StackCursor::new(GapRule::Larger);
         let (mut a, mut b) = (spaced(1, 0.0, 0.0), spaced(1, 0.0, 0.0));
-        at.place(&mut a, 0.0, after);
-        at.place(&mut b, before, 5.0);
+        at.place(None, &mut a, 0.0, after);
+        at.place(Some(&mut a), &mut b, before, 5.0);
         assert_eq!(b.origin().y, 16.0 + gap, "stacked");
         assert_eq!(
             b.flow_spacing(),
@@ -124,16 +137,7 @@ fn the_gap_below_balanced_columns_is_the_deepest_columns() {
 /// and its continuation opens without a space-before.
 #[test]
 fn a_cut_note_keeps_its_gaps() {
-    let body: Vec<LayoutBlock> = {
-        let mut at = StackCursor::default();
-        (0..4)
-            .map(|_| {
-                let mut b = spaced(1, 0.0, 0.0);
-                at.place(&mut b, 6.0, 10.0);
-                b
-            })
-            .collect()
-    };
+    let body = stacked((0..4).map(|_| spaced(1, 6.0, 10.0)));
     assert_eq!(tops(&body), vec![6.0, 32.0, 58.0, 84.0]);
     let (head, tail, first) = split_note_blocks(&body, 50.0, GapRule::Larger);
     assert_eq!(tops(&head), vec![6.0, 32.0]);
@@ -142,4 +146,127 @@ fn a_cut_note_keeps_its_gaps() {
     /* 47 pt: the second paragraph ends at 48 and no longer fits. */
     let (head, tail, first) = split_note_blocks(&body, 47.0, GapRule::Larger);
     assert_eq!((head.len(), tail.len(), first), (1, 3, 1));
+}
+
+/* ------------------------------------------------------------------ */
+/* Issue #648 — inside a shared border box.                            */
+/* ------------------------------------------------------------------ */
+
+/// `block` in a box of 1 pt lines, 4 pt from the text: 5 pt of room above
+/// and below, less where a neighbour with the same borders continues it.
+fn boxed(mut block: LayoutBlock) -> LayoutBlock {
+    let edge = Some(engine::BorderStroke {
+        style: engine::BorderStyle::Single,
+        size_eighth_pt: 8,
+        space_pt: Some(4),
+        ..Default::default()
+    });
+    let strokes = engine::CellBorders {
+        top: edge.clone(),
+        left: edge.clone(),
+        bottom: edge.clone(),
+        right: edge,
+        ..Default::default()
+    };
+    if let LayoutBlock::Paragraph(p) = &mut block {
+        p.set_borders(crate::ParagraphBorders::new(&strokes, [0.0; 2], 1.0));
+    }
+    block
+}
+
+/// The border room above and below each block's text.
+fn rooms(blocks: &[LayoutBlock]) -> Vec<(f32, f32)> {
+    blocks
+        .iter()
+        .filter_map(LayoutBlock::as_paragraph)
+        .map(|p| {
+            let above = p.text_top();
+            (above, p.size.height - above - p.text_height())
+        })
+        .collect()
+}
+
+/// The rule decides the gap, then the borders between two members go: what
+/// is left between their texts is the plain paragraphs' gap — in the
+/// paginator's flow and in a stacked container alike.
+#[test]
+fn a_shared_border_box_keeps_the_rules_gap_inside() {
+    let spacing = [(0.0, 8.0), (12.0, 6.0), (4.0, 0.0)];
+    for (rule, gaps) in [(GapRule::Larger, [12.0, 6.0]), (GapRule::Sum, [20.0, 10.0])] {
+        let want = vec![0.0, 21.0 + gaps[0], 37.0 + gaps[0] + gaps[1]];
+        let mut pag = paginator(rule);
+        let mut at = StackCursor::new(rule);
+        let mut stack: Vec<LayoutBlock> = Vec::new();
+        for (before, after) in spacing {
+            pag.push_block(boxed(spaced(1, 0.0, 0.0)), before, after);
+            let mut b = boxed(spaced(1, 0.0, 0.0));
+            at.place(stack.last_mut(), &mut b, before, after);
+            stack.push(b);
+        }
+        let pages = pag.finish();
+        for blocks in [&pages[0].blocks, &stack] {
+            assert_eq!(tops(blocks), want, "{rule:?}");
+            assert_eq!(rooms(blocks), [(5.0, 0.0), (0.0, 0.0), (0.0, 5.0)]);
+        }
+    }
+}
+
+/// A page break inside a member re-enters the flow at the cursor its gap
+/// already moved: neither the gap nor the join counts twice.
+#[test]
+fn a_forced_break_in_a_boxed_paragraph_counts_its_gap_once() {
+    for (rule, gap) in [(GapRule::Larger, 12.0), (GapRule::Sum, 20.0)] {
+        let mut pag = paginator(rule);
+        pag.push_block(boxed(spaced(1, 0.0, 0.0)), 0.0, 8.0);
+        let mut broken = boxed(spaced(2, 0.0, 0.0));
+        if let LayoutBlock::Paragraph(p) = &mut broken {
+            p.page_break_after_line = vec![0];
+        }
+        pag.push_block(broken, 12.0, 0.0);
+        let pages = pag.finish();
+        assert_eq!(tops(&pages[0].blocks), vec![0.0, 21.0 + gap], "{rule:?}");
+        assert_eq!(rooms(&pages[0].blocks), [(5.0, 0.0), (0.0, 5.0)]);
+        assert_eq!(tops(&pages[1].blocks), vec![0.0]);
+        assert_eq!(rooms(&pages[1].blocks), [(5.0, 5.0)]);
+    }
+}
+
+/// A note cut between two members: the head's box closes (and needs the
+/// room for it), the continuation opens its own, the gaps stay.
+#[test]
+fn a_cut_note_closes_its_box_and_keeps_its_gaps() {
+    let body = stacked((0..4).map(|_| boxed(spaced(1, 6.0, 10.0))));
+    assert_eq!(tops(&body), vec![6.0, 37.0, 63.0, 89.0]);
+    let (head, tail, first) = split_note_blocks(&body, 58.0, GapRule::Larger);
+    assert_eq!((tops(&head), first), (vec![6.0, 37.0], 2));
+    assert_eq!(rooms(&head), [(5.0, 0.0), (0.0, 5.0)]);
+    assert_eq!(tops(&tail), vec![0.0, 31.0]);
+    assert_eq!(rooms(&tail), [(5.0, 0.0), (0.0, 5.0)]);
+    /* 57 pt: no room to close the box under the second member. */
+    let (head, tail, first) = split_note_blocks(&body, 57.0, GapRule::Larger);
+    assert_eq!((tops(&head), first), (vec![6.0], 1));
+    assert_eq!(rooms(&head), [(5.0, 5.0)], "closed again");
+    assert_eq!(tops(&tail), vec![0.0, 31.0, 57.0]);
+}
+
+/// Balanced columns: a box per column with the rule's gap inside, and the
+/// next section weighs its space-before against the space under them.
+#[test]
+fn a_balanced_box_keeps_the_rules_gap_inside() {
+    let mut pag = paginator(GapRule::Larger);
+    pag.set_columns(2, 12.0);
+    for _ in 0..4 {
+        pag.push_block(boxed(spaced(1, 0.0, 0.0)), 6.0, 10.0);
+    }
+    pag.balance_current_section_columns();
+    assert_eq!(pag.cursor_y(), 6.0 + 52.0 + 10.0);
+    pag.set_columns(1, 0.0);
+    pag.push_block(spaced(1, 0.0, 0.0), 20.0, 0.0);
+    let pages = pag.finish();
+    let blocks = &pages[0].blocks;
+    assert_eq!(tops(blocks), vec![6.0, 37.0, 6.0, 37.0, 6.0 + 52.0 + 20.0]);
+    assert_eq!(
+        rooms(&blocks[..4]),
+        [(5.0, 0.0), (0.0, 5.0), (5.0, 0.0), (0.0, 5.0)]
+    );
 }

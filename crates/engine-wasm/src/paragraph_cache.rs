@@ -247,8 +247,8 @@ fn run_heap_bytes(run: &layout::VisualRun) -> usize {
 
 /// Estimated heap + inline bytes of a laid-out paragraph: the box, its
 /// lines, their runs and glyphs (and every string / boxed payload a glyph
-/// owns), the list marker, the field overlays and the page-break index
-/// list — the byte budget's unit, shared with the table cache's
+/// owns), the list marker, the borders, the field overlays and the
+/// page-break index list — the byte budget's unit, shared with the table cache's
 /// [`crate::table_cache::table_box_bytes`].
 pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     let mut bytes = size_of::<ParagraphBox>() + alloc_bytes::<LineBox>(p.lines.len());
@@ -267,5 +267,7 @@ pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     for field in &p.fields {
         bytes += str_bytes(&field.instruction) + opt_str_bytes(&field.evaluated_text);
     }
+    /* Issue #648 — a stamped box (the table cache holds those). */
+    bytes += alloc_bytes::<layout::ParagraphBorders>(usize::from(p.borders.is_some()));
     bytes + alloc_bytes::<usize>(p.page_break_after_line.len())
 }

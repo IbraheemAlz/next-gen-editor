@@ -53,10 +53,10 @@ fn paragraph(n: usize) -> LayoutBlock {
 /// `vAlign` offset of `shift`.
 fn cell(paras: &[(usize, f32, f32)], shift: f32) -> TableCellBox {
     let mut at = StackCursor::default();
-    let mut content = Vec::new();
+    let mut content: Vec<LayoutBlock> = Vec::new();
     for &(n, before, after) in paras {
         let mut b = paragraph(n);
-        at.place(&mut b, before, after);
+        at.place(content.last_mut(), &mut b, before, after);
         content.push(b);
     }
     assert_eq!(stacked_height(&content), at.top_for(0.0));
