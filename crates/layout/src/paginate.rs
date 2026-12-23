@@ -724,7 +724,7 @@ impl<'r> Paginator<'r> {
         /* The greedy the pass has always run (the last column takes
         whatever remains) — kept whenever it stays on the page. */
         let mut plan = self.plan_balance(&blocks, &gaps, &mut refits, target_h, false);
-        if !(plan.max_bottom <= room) {
+        if !at_most(plan.max_bottom, room) {
             /* Search upward for the least height whose arrangement keeps
             every column, the last one included, under it and on the
             page. */
@@ -732,11 +732,11 @@ impl<'r> Paginator<'r> {
             let mut h = target_h;
             for _ in 0..=blocks.len() * n {
                 let p = self.plan_balance(&blocks, &gaps, &mut refits, h, true);
-                if !p.overflow && p.max_bottom <= room {
+                if !p.overflow && at_most(p.max_bottom, room) {
                     found = Some(p);
                     break;
                 }
-                if !(p.next_height > h && p.next_height <= room) {
+                if !(p.next_height > h && at_most(p.next_height, room)) {
                     break;
                 }
                 h = p.next_height;
@@ -2416,7 +2416,7 @@ impl<'r> Paginator<'r> {
                 bottom,
                 anchors: rows.iter().flat_map(anchors_in_row).collect(),
             });
-            if !(bottom <= budget) {
+            if !at_most(bottom, budget) {
                 break;
             }
         }
@@ -3495,10 +3495,10 @@ struct FlowItems {
 fn band_flow_items(lines: &[LineBox], limit: f32) -> FlowItems {
     let starts_item = |i: usize| {
         let l = &lines[i];
-        !(i > 0
-            && !l.segments.is_empty()
-            && !lines[i - 1].segments.is_empty()
-            && lines[i - 1].origin.y == l.origin.y)
+        i == 0
+            || l.segments.is_empty()
+            || lines[i - 1].segments.is_empty()
+            || lines[i - 1].origin.y != l.origin.y
     };
     let mut items: Vec<FlowItem> = Vec::new();
     let mut ends: Vec<usize> = Vec::new();
@@ -3516,7 +3516,7 @@ fn band_flow_items(lines: &[LineBox], limit: f32) -> FlowItems {
         }
         /* A new item opens: the previous one is complete. Past the first
         item that cannot fit, the fitter reads nothing. */
-        if items.last().is_some_and(|it| !(it.bottom <= limit)) {
+        if items.last().is_some_and(|it| !at_most(it.bottom, limit)) {
             break;
         }
         items.push(FlowItem {
@@ -3646,6 +3646,12 @@ fn block_space_before(block: &LayoutBlock) -> f32 {
         LayoutBlock::Paragraph(p) => p.flow.space_before,
         LayoutBlock::Table(_) => 0.0,
     }
+}
+
+/// Issues #666 / #669 — `value` is at most `limit`; `false` when either is
+/// NaN, so a NaN measure never reads as fitting (the fitter's own test).
+fn at_most(value: f32, limit: f32) -> bool {
+    value <= limit
 }
 
 /// Issues #94 / #669 — the `(before, after)` gaps stored on a block (a
