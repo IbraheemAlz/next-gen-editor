@@ -12,7 +12,11 @@
 //!    blob outlives the delete);
 //! 3. a press on a picture inside a text box, made from the body, enters
 //!    the box that OWNS the picture (innermost box for a nested one), so
-//!    one click can enter the box and select its picture.
+//!    one click can enter the box and select its picture;
+//! 4. issue #780 — typing and Enter with a picture object-selected act
+//!    AFTER it (Word for the web): the shell collapses the engine caret to
+//!    the sentinel's end (`at + 3`) and the key proceeds, so the text goes
+//!    in behind the picture and a split keeps the picture in the first half.
 
 use super::*;
 
@@ -157,6 +161,7 @@ fn a_picture_copied_by_its_sentinel_carries_its_media_key_and_cut_then_paste_res
         plain,
         html,
         docx_fragment,
+        media,
         ..
     } = apply(
         &mut e,
@@ -167,14 +172,30 @@ fn a_picture_copied_by_its_sentinel_carries_its_media_key_and_cut_then_paste_res
     else {
         panic!("expected ClipboardPayload");
     };
-    assert_eq!(
-        plain, "\u{FFFC}",
-        "the copy is the picture, not the text above it"
-    );
+    /* Issue #579 — a picture has no plain-text form: no U+FFFC for a
+    plain-text app (or a paste back through a text door) to choke on. */
+    assert_eq!(plain, "", "the copy is the picture, not the text above it");
     /* An inserted picture's media key is its `rel_id` (`data-rel-id`). */
     assert!(
         html.contains("<img ") && html.contains(&format!("=\"{key}\"")),
         "the HTML carries the picture and names its media: {html}"
+    );
+    /* Issue #579 — and its bytes. */
+    let bytes = png(1, 1).bytes;
+    assert!(
+        html.contains(&format!(
+            "src=\"data:image/png;base64,{}\"",
+            engine::base64::encode(&bytes)
+        )),
+        "{html}"
+    );
+    assert_eq!(
+        media,
+        vec![bridge::ClipboardMedia {
+            key: key.clone(),
+            content_type: "image/png".into(),
+            data: bytes,
+        }]
     );
     assert!(!html.contains("above"), "{html}");
     assert!(!docx_fragment.is_empty());
@@ -217,6 +238,95 @@ fn a_picture_copied_by_its_sentinel_carries_its_media_key_and_cut_then_paste_res
         pictures(&e).len(),
         1,
         "undoing the cut restores the picture"
+    );
+}
+
+/// Case 4 (issue #780) — the engine facts the shell's "typing / Enter act
+/// AFTER the picture" plan rests on (`ts/src/input/image-keys.ts`: a
+/// `SET_SELECTION` at `at + 3`, then the key's own `INSERT_TEXT` /
+/// `SPLIT_PARAGRAPH` at the caret). Word for the web, paragraph `xx`: Insert
+/// Picture, type `yy` -> `xx` · picture · `yy`; with the picture selected a
+/// letter `Z` goes behind it (`Zyy`), Enter breaks the paragraph behind it
+/// (the picture stays with `xx`, `yy` moves down).
+#[test]
+fn text_and_a_split_at_the_sentinels_end_land_behind_the_picture_and_keep_it() {
+    const PIC: &str = "\u{FFFC}";
+    let fresh = || {
+        let mut e = tests::test_engine_with_doc(DocumentTree::from_paragraphs(["xx".to_string()]));
+        caret_at(&mut e, pos(0, 2));
+        let evt = insert_at(&mut e, pos(0, 2));
+        let Event::SelectionChanged { range, .. } = &evt else {
+            panic!("InsertImage answers SelectionChanged, got {evt:?}");
+        };
+        /* Insert Picture leaves the caret behind the new sentinel, so the
+        very next keystroke (the picture is object-selected, the plan
+        collapses to the same place) continues from there. */
+        assert_eq!(range.end, pos(0, 5), "caret behind the sentinel");
+        e
+    };
+    let type_at_caret = |e: &mut Engine, text: &str| {
+        apply(
+            e,
+            Command::InsertText {
+                at: None,
+                text: text.to_string(),
+            },
+        )
+    };
+
+    /* K1 - `yy` typed straight after the insert. */
+    let mut e = fresh();
+    type_at_caret(&mut e, "yy");
+    assert_eq!(paragraph_text(&e, 0), format!("xx{PIC}yy"));
+    assert_eq!(
+        pictures(&e).iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(),
+        [(0, 2)]
+    );
+
+    /* K2 - a letter with the picture selected: the plan's
+    `SET_SELECTION` at `at + 3` (from a stale caret at the top), then the
+    key's own insert. The picture is kept, `Z` goes behind it. */
+    caret_at(&mut e, pos(0, 0));
+    caret_at(&mut e, pos(0, 5));
+    let typed = type_at_caret(&mut e, "Z");
+    assert_eq!(paragraph_text(&e, 0), format!("xx{PIC}Zyy"));
+    assert_eq!(
+        pictures(&e).iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(),
+        [(0, 2)],
+        "the picture is kept where it was"
+    );
+
+    /* K3 - Enter: the split at the sentinel's end keeps the picture with
+    `xx`; `Zyy` moves to a new paragraph. ONE undo step. */
+    let before = undo_depth(&typed);
+    caret_at(&mut e, pos(0, 5));
+    let split = apply(&mut e, Command::SplitParagraph { at: None });
+    assert_eq!(paragraph_text(&e, 0), format!("xx{PIC}"));
+    assert_eq!(paragraph_text(&e, 1), "Zyy");
+    assert_eq!(
+        pictures(&e).iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(),
+        [(0, 2)],
+        "the picture stays on its line"
+    );
+    assert_eq!(undo_depth(&split), before + 1, "the break is one edit");
+    apply(&mut e, Command::Undo);
+    assert_eq!(paragraph_text(&e, 0), format!("xx{PIC}Zyy"));
+
+    /* For contrast, the pre-#780 plan (caret BEFORE the sentinel) moved the
+    picture down with the right half: `Paragraph::split_at` carries the
+    picture's inline object with the text it anchors in. */
+    let mut old = fresh();
+    type_at_caret(&mut old, "yy");
+    caret_at(&mut old, pos(0, 2));
+    apply(&mut old, Command::SplitParagraph { at: None });
+    assert_eq!(paragraph_text(&old, 0), "xx");
+    assert_eq!(paragraph_text(&old, 1), format!("{PIC}yy"));
+    assert_eq!(
+        pictures(&old)
+            .iter()
+            .map(|p| (p.0, p.1))
+            .collect::<Vec<_>>(),
+        [(1, 0)]
     );
 }
 

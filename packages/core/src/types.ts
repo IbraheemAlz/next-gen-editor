@@ -29,6 +29,7 @@ export type {
     PdfConformance,
     ImageFit,
     ImageBlob,
+    ClipboardMedia,
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
@@ -81,6 +82,7 @@ export type {
     AnnouncementPriority,
     BridgeSectionGeometry,
     BridgeCellProperties,
+    TableCellAddress,
     BridgeParaPropertiesPatch,
     BridgeSpanStylePatch,
     BridgeStyleProperties,
@@ -269,7 +271,10 @@ export interface RecoveryReport {
     journalGap?: number;
     /** Issue #503 - values in the restored snapshot outside Word's
      *  font-size / page / paragraph limits that the restore clamped into
-     *  them. Absent / `0` = none. */
+     *  them; issues #686 / #679 - plus the byte offsets it repaired
+     *  (formatting ranges, inline objects, revisions, links, fields, comment
+     *  anchors) and the drawing / table measures it clamped. Absent / `0` =
+     *  none. */
     boundsRepaired?: number;
     /** Issue #503 - replayed log-tail commands the engine's argument guards
      *  refused (skipped, not applied). Absent / `0` = none. */

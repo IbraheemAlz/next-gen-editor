@@ -29,6 +29,7 @@ export type {
     BridgeStoryRef,
     HeaderFooterArea,
     ClientCapabilities,
+    ClipboardMedia,
     Color,
     Command,
     Direction,
