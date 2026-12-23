@@ -258,7 +258,10 @@ D5.10 are external/human sign-offs, not code.
   them every 60 s — a **mock** transport (no live collector for the MVP).
 - **Release pipeline (D5.8).** `.github/workflows/release.yml` is
   tag-triggered (`v*`): builds the WASM artifact + static site + SBOM and
-  publishes a GitHub Release. Cosign signing is a commented-out stub.
+  publishes a GitHub Release, but only after its `ci` job (issue #691: ci.yml
+  reused through `workflow_call`, so the tagged commit runs the same blocking
+  `rust-native` / `wasm` / `e2e` gates as `main`) is green. Cosign signing is a
+  commented-out stub.
 - **CI.** A **non-blocking** `qa-harness` job in `ci.yml` runs the
   `tools/visual-diff --tier A` farm — non-blocking because golden
   pixel-reproducibility on the GitHub runner is unproven across machines;

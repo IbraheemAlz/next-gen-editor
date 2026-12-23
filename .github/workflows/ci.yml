@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Issue #691 - `release.yml` runs this whole workflow on the tagged commit
+  # (its `ci` job) and publishes only when every blocking job here is green.
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
