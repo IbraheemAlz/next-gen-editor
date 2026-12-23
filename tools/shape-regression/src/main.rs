@@ -16,7 +16,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use text_pipeline::{LoadedFont, ShapingDirection, shape_text};
+use text_pipeline::{LoadedFont, ShapeContext, ShapingDirection, shape_text_in_context};
 
 #[derive(Deserialize, Serialize, Debug)]
 struct Corpus {
@@ -30,6 +30,13 @@ struct TestCase {
     font: String,
     direction: String,
     px_size: f32,
+    /// Issue #701 — text logically before / after `text`, handed to the
+    /// shaper as context (never shaped): the forms a piece of a word takes
+    /// when a face or size change cuts the word into two buffers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pre_context: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    post_context: String,
     #[serde(default)]
     expected: Option<Expected>,
 }
@@ -60,7 +67,12 @@ fn run_case(case: &TestCase, root: &Path) -> Result<Expected> {
         "RTL" | "rtl" => ShapingDirection::Rtl,
         _ => ShapingDirection::Ltr,
     };
-    let shaped = shape_text(&font, &case.text, dir, case.px_size);
+    let context = ShapeContext {
+        pre: &case.pre_context,
+        post: &case.post_context,
+        mark_clusters: false,
+    };
+    let shaped = shape_text_in_context(&font, &case.text, dir, case.px_size, context);
     let glyph_ids: Vec<u32> = shaped.glyphs.iter().map(|g| g.glyph_id).collect();
     Ok(Expected {
         glyph_count: glyph_ids.len() as u32,

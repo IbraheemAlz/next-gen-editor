@@ -447,7 +447,12 @@ fn without_auto_hyphenation_nothing_moves() {
 /// Word's font-derived line pitch moved both (from `0xf0e2a651dd4f7436` /
 /// `0xf73ce07da5151bbf`); the hyphenation and every line break are
 /// unchanged. Issue #702 — a justified line's trailing space hangs past
-/// the margin (line breaks unchanged); were `0x5f0d16b8482d3d05` /
-/// `0x0aa783da639ea241`.
-const PINNED_HYPHENATION_ON: u64 = 0x61690fab8d0c34e6;
-const PINNED_HYPHENATION_OFF: u64 = 0xf688dd12543f8461;
+/// the margin; issue #700 — the justified Arabic paragraph's `ولا` no
+/// longer takes an elongation between its lam and alef (the lam-alef
+/// ligature never stretches), so its share goes to the line's other
+/// words. Every line break is unchanged by both. Were `0x5f0d16b8482d3d05`
+/// / `0x0aa783da639ea241` (#702 alone: `0x61690fab8d0c34e6` /
+/// `0xf688dd12543f8461`; #700 alone: `0xe69bdfee6c193a07` /
+/// `0x639724a73d29dacb`).
+const PINNED_HYPHENATION_ON: u64 = 0x7ac200dabe9125eb;
+const PINNED_HYPHENATION_OFF: u64 = 0xe8fab4a20862b03c;

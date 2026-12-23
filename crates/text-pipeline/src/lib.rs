@@ -30,5 +30,8 @@ pub use script::{
     Script, complex_script_tag, is_complex_script, script_of, segment_by_script,
     segment_by_script_class,
 };
-pub use shape::{ShapedGlyph, ShapedRun, ShapingDirection, shape_text};
+pub use shape::{
+    ShapeContext, ShapedGlyph, ShapedRun, ShapingDirection, continues_cluster, shape_text,
+    shape_text_in_context,
+};
 pub use substitution::{SUBSTITUTIONS, ScriptClass, Substitution, family_key, substitution_for};
