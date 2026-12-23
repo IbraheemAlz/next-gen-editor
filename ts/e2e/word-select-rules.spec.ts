@@ -11,7 +11,8 @@ import { boot, burst, documentText, settle } from './helpers/editor';
  *    is a word of its own; a double-click on a space selects the word it
  *    trails; an Arabic word with a tatweel and harakat is one word (the ONE
  *    word model, `engine::words`, shared with Ctrl+arrows);
- *  - typing over a double-clicked word keeps its trailing space;
+ *  - typing over a double-clicked word replaces its trailing space too
+ *    (Word for the web, issue #723: `gamma ` + `G` → `Gdelta`);
  *  - a drag after a double press grows by whole words, either way, the
  *    double-clicked word staying selected (anchor at its END when the drag
  *    goes back); Shift+click / Shift+arrows then extend from the anchor;
@@ -96,7 +97,7 @@ async function paragraphs(page: Page): Promise<string[]> {
     return (await documentText(page)).split('\n');
 }
 
-test('a double-click selects the word with its trailing spaces; punctuation is its own word; typing keeps the space', async ({
+test('a double-click selects the word with its trailing spaces; punctuation is its own word; typing replaces the space too', async ({
     page,
 }) => {
     test.setTimeout(60_000);
@@ -120,12 +121,13 @@ test('a double-click selects the word with its trailing spaces; punctuation is i
         await expect.poll(() => selectedText(page), { message: expected }).toBe(expected);
     }
 
-    /* Typing over a double-clicked word replaces the word, not its space. */
+    /* Typing over a double-clicked word replaces the WHOLE selection, its
+       trailing space included (Word for the web, #723). */
     const gamma = await cell(page, 0, at('gamma'), at('gamma') + 1);
     await page.mouse.dblclick(gamma.x, gamma.y);
     await expect.poll(() => selectedText(page)).toBe('gamma ');
     await page.keyboard.type('G');
-    await expect.poll(async () => (await paragraphs(page))[0]).toBe('alpha beta, G delta epsilon');
+    await expect.poll(async () => (await paragraphs(page))[0]).toBe('alpha beta, Gdelta epsilon');
 });
 
 test('an Arabic word with a tatweel and harakat is one word', async ({ page }) => {
@@ -237,5 +239,5 @@ test('a key typed right after the double press replaces the word (burst)', async
         { pointerup: true },
         'G',
     ]);
-    expect((await paragraphs(page))[0]).toBe('alpha beta, G delta epsilon');
+    expect((await paragraphs(page))[0]).toBe('alpha beta, Gdelta epsilon');
 });

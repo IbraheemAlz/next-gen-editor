@@ -105,8 +105,10 @@ mod para_border_cascade_tests;
 mod paragraph_mark_tests;
 #[cfg(test)]
 mod paragraph_merge_tests;
-/// Issue #561 — a range deleted / copied across containers.
+/// Issue #561 — a range deleted / copied across containers; issue #615 —
+/// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
+pub use range_delete::RowDelete;
 #[cfg(test)]
 mod range_delete_tests;
 #[cfg(test)]
@@ -114,6 +116,8 @@ mod range_target_tests;
 #[cfg(test)]
 mod revision_tests;
 mod revisions;
+#[cfg(test)]
+mod row_snap_tests;
 #[cfg(test)]
 mod section_mark_tests;
 #[cfg(test)]
@@ -9929,7 +9933,9 @@ impl DocumentTree {
     /// different containers (body ↔ cell, two cells, a cell ↔ a nested
     /// table) deletes across them without ever merging two containers'
     /// paragraphs (`range_delete.rs`); [`Self::delete_range_at`] also says
-    /// where the caret goes.
+    /// where the caret goes. Issue #615 — such a range snaps to whole rows
+    /// of a table it enters, and those rows go (Backspace's
+    /// [`RowDelete::Remove`]; Delete's clear is `delete_range_at`'s).
     pub fn delete_range(&self, start: LogicalPos, end: LogicalPos) -> Self {
         let (start, end) = order_positions(start, end);
         if self.paragraph_count() == 0 {
@@ -9989,7 +9995,7 @@ impl DocumentTree {
         if !same_parent(&start.path, &end.path) {
             /* Issue #561 — the cross-container rule. */
             return self
-                .delete_across_containers(&start, &end)
+                .delete_across_containers(&start, &end, RowDelete::Remove)
                 .map_or_else(|| self.clone(), |(doc, _)| doc);
         }
         let Some(sp_idx) = start.path.last_block_index() else {
@@ -10126,6 +10132,27 @@ impl DocumentTree {
         merged_doc.with_list_markers_refreshed()
     }
 
+    /// Epic #555 row 28 — the first paragraph of the table right after the
+    /// paragraph at `para` (its next sibling block; the first cell's first
+    /// paragraph in document order), or `None` when that block is not a
+    /// table or the table holds no paragraph. Delete at the end of a
+    /// non-empty paragraph before a table moves the caret there (Word for
+    /// the web, 2026-12-23).
+    pub fn next_table_first_paragraph(&self, para: &BlockPath) -> Option<BlockPath> {
+        self.paragraph_at_path(para)?;
+        let (PathStep::Block(idx), container) = para.steps.split_last()? else {
+            return None;
+        };
+        let table_path = BlockPath {
+            steps: container.to_vec(),
+        }
+        .push(PathStep::Block(idx.checked_add(1)?));
+        let Block::Table(table) = self.block_at(&table_path)? else {
+            return None;
+        };
+        first_cell_paragraph_path(table, &table_path)
+    }
+
     /// Epic #555 row 28 (clean-room cursor memo §7) — Delete at the END of
     /// the paragraph at `para` whose next sibling block is a table: the
     /// paragraph leaves its container and joins the table's FIRST paragraph
@@ -10138,6 +10165,14 @@ impl DocumentTree {
     /// block after `para` is not a table, the table holds no paragraph, or
     /// the paragraph's mark ends a section (joining would drop the section
     /// break) — the caller then deletes nothing.
+    ///
+    /// Word for the web (2026-12-23) joins nothing: Delete at the end of a
+    /// non-empty paragraph before a table only moves the caret into the
+    /// first cell ([`Self::next_table_first_paragraph`]). The engine joins
+    /// only an EMPTY paragraph, which removes it (its empty head takes the
+    /// cell paragraph's formatting) — the one keyboard way to remove a
+    /// blank line above a table that starts its story, as Word desktop's
+    /// Delete does.
     pub fn join_paragraph_into_next_table(&self, para: &BlockPath) -> Option<(Self, LogicalPos)> {
         let head = self.paragraph_at_path(para)?;
         if head.section_end.is_some() {
@@ -10146,14 +10181,7 @@ impl DocumentTree {
         let (PathStep::Block(idx), container) = para.steps.split_last()? else {
             return None;
         };
-        let table_path = BlockPath {
-            steps: container.to_vec(),
-        }
-        .push(PathStep::Block(idx.checked_add(1)?));
-        let Block::Table(table) = self.block_at(&table_path)? else {
-            return None;
-        };
-        let target = first_cell_paragraph_path(table, &table_path)?;
+        let target = self.next_table_first_paragraph(para)?;
         let tail = self.paragraph_at_path(&target)?;
         let shift = head.text.len() as u32;
         let merged = head.concat(tail);

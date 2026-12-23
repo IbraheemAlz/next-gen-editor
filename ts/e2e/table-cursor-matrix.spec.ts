@@ -7,7 +7,9 @@ import { documentXml, storedDocx } from './helpers/docx';
  * clean-room methods memo `plans/cleanroom/memos/onlyoffice-cursor-memo.md`
  * §4 (Shift past the document edge, Shift across a cell boundary), §6
  * (Select All follows the active story) and §7 (cell order, Tab, Delete /
- * Backspace at a table's edges). Row 26 (`<w:bidiVisual>`) has no model in
+ * Backspace at a table's edges) — row 28's Delete before a table follows
+ * Word for the web (2026-12-23: the caret enters the first cell, nothing
+ * is joined). Row 26 (`<w:bidiVisual>`) has no model in
  * the memo: it pins OUR intent (`cell_exit_step`: cell exits and Tab follow
  * the TABLE's reading direction) — Word unverified. Row 27's "the innermost
  * table handles Tab" case (Tab between nested cells selects the nested cell,
@@ -550,7 +552,7 @@ test('row 27: Tab / Shift+Tab move to the next / previous cell and select its co
     expect(m.body).toEqual(['Intro', 'Outro']);
 });
 
-test('row 28: Delete before a table joins the first cell; Backspace after a table and at cell edges deletes nothing', async ({
+test('row 28: Delete before a table enters the first cell; Backspace after a table and at cell edges deletes nothing', async ({
     page,
 }) => {
     test.setTimeout(120_000);
@@ -599,17 +601,21 @@ test('row 28: Delete before a table joins the first cell; Backspace after a tabl
     await expectUntouched();
     expect(await caretPos(page)).toBe(CELL(2, 2, 2));
 
-    /* Delete at the end of `Intro`: the paragraph joins the first cell's
-       first paragraph, the caret at the join. */
+    /* Delete at the end of `Intro` (Word for the web, 2026-12-23): nothing
+       is deleted, the caret moves to the start of the first cell, and
+       typing lands there (`Y` + Delete + `D` → `Y`, `Dc1`). */
     await press(page, 'Control+Home');
     await press(page, 'End');
+    expect(await caretPos(page)).toBe(BODY(0, 5));
     await press(page, 'Delete');
+    await expectUntouched();
+    expect(await caretPos(page)).toBe(CELL(0, 0, 0));
+    await page.keyboard.type('D');
     const m = await mirror(page);
-    expect(m.body).toEqual(['Outro']);
-    expect(m.cells['0,0']).toBe('Introa1');
+    expect(m.body).toEqual(['Intro', 'Outro']);
+    expect(m.cells['0,0']).toBe('Da1');
     expect(m.cells['0,1']).toBe('b1');
-    expect(await caretPos(page)).toBe('B0/C0,0/B0@5');
-    /* One undo step brings `Intro` back as its own paragraph. */
+    /* The Delete was no edit: one undo step takes back only the `D`. */
     await press(page, 'Control+Z');
     await expectUntouched();
 });

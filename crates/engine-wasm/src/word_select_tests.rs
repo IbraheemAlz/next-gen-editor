@@ -943,12 +943,12 @@ fn a_drag_after_a_triple_click_extends_by_whole_paragraphs() {
     );
 }
 
-/// Typing over a double-clicked word replaces the word and keeps its
-/// trailing space (the space belongs to the selection, not to the typed
-/// text), so the replacement never glues onto the next word. Deleting a
+/// Issue #723 — typing over a double-clicked word replaces the WHOLE
+/// selection, its trailing space included (Word for the web: `gamma ` +
+/// `G` → `Gdelta`; the #598 rule that kept the space is gone). Deleting a
 /// double-clicked word takes its space with it.
 #[test]
-fn typing_over_a_double_clicked_word_keeps_its_trailing_space() {
+fn typing_over_a_double_clicked_word_replaces_its_trailing_space_too() {
     let text = "one two three";
     let mut e = engine_for(text);
     let geom = lines(&e);
@@ -962,10 +962,16 @@ fn typing_over_a_double_clicked_word_keeps_its_trailing_space() {
             text: "2".into(),
         },
     );
-    assert_eq!(text_of(&e), "one 2 three");
+    assert_eq!(text_of(&e), "one 2three");
     assert_eq!(caret_offset(&e), 5, "the caret after the typed text");
     apply(&mut e, Command::Undo);
     assert_eq!(text_of(&e), text, "one undo step");
+
+    /* A single-line paste (the typing path) replaces it whole too. */
+    assert_eq!(word_at(&mut e, on_two), "two ");
+    apply(&mut e, Command::PastePlain { text: "TWO".into() });
+    assert_eq!(text_of(&e), "one TWOthree");
+    apply(&mut e, Command::Undo);
 
     /* Deleting it removes the word with its space. */
     assert_eq!(word_at(&mut e, on_two), "two ");
@@ -978,7 +984,7 @@ fn typing_over_a_double_clicked_word_keeps_its_trailing_space() {
     );
     assert_eq!(text_of(&e), "one three");
 
-    /* A comma's word `, ` keeps its space too. */
+    /* A comma's word `, ` goes whole too. */
     let mut e = engine_for("word, next");
     let geom = lines(&e);
     let line = &geom[0];
@@ -991,5 +997,5 @@ fn typing_over_a_double_clicked_word_keeps_its_trailing_space() {
             text: ";".into(),
         },
     );
-    assert_eq!(text_of(&e), "word; next");
+    assert_eq!(text_of(&e), "word;next");
 }
