@@ -269,11 +269,12 @@ impl PrChildren {
 
     /// Issue #106 — let each regenerated empty child adopt its source twin
     /// from `source` (the raw element this set regenerates) when the twin
-    /// only adds attributes the model does not read
-    /// ([`adopt_source_children`]).
-    fn adopt(&mut self, source: Option<&[u8]>) {
+    /// only adds attributes the model does not read — issue #668: when
+    /// `fold`, the container's reader applied to one child, reads the
+    /// twin as the regenerated child ([`adopt_source_children`]).
+    fn adopt<T: PartialEq>(&mut self, source: Option<&[u8]>, fold: impl Fn(&[u8]) -> Option<T>) {
         if let Some(src) = source {
-            adopt_source_children(&mut self.items, src);
+            adopt_source_children(&mut self.items, src, fold);
         }
     }
 
@@ -781,7 +782,7 @@ fn emit_ppr(
         return;
     }
     let mut ch = ppr_children(props, style_id, list_item, section_end);
-    ch.adopt(source);
+    ch.adopt(source, crate::schema::ct_ppr::fold_ppr_child);
     ch.finish("w:pPr", out);
 }
 
@@ -3635,7 +3636,9 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         ch.push(rank(b"w:tblCellMar"), s);
     }
     ch.push_bag(&props.grab_bag, tbl_pr_child_rank);
-    ch.adopt(source);
+    ch.adopt(source, |xml| {
+        crate::parts::table::fold_property_child(b"w:tblPr", xml)
+    });
     ch.finish("w:tblPr", out);
 }
 
@@ -3719,7 +3722,9 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
         ch.push(rank(tag), empty_track_change(rev, tag));
     }
     ch.push_bag(&props.grab_bag, tr_pr_child_rank);
-    ch.adopt(source);
+    ch.adopt(source, |xml| {
+        crate::parts::table::fold_property_child(b"w:trPr", xml)
+    });
     ch.finish("w:trPr", out);
 }
 
@@ -3836,7 +3841,9 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         ch.push(rank(b"w:tcMar"), s);
     }
     ch.push_bag(&props.grab_bag, tc_pr_child_rank);
-    ch.adopt(source);
+    ch.adopt(source, |xml| {
+        crate::parts::table::fold_property_child(b"w:tcPr", xml)
+    });
     ch.finish("w:tcPr", out);
 }
 
