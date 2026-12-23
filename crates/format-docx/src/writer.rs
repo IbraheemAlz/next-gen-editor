@@ -23,7 +23,8 @@ use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_ran
 use crate::schema::drawing::scan_drawing;
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
-    adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve,
+    adopt_source_children, adopt_source_rpr_children, attrs_xml, explicit_off_twin,
+    text_needs_preserve,
 };
 use crate::schema::wp_anchor::emit_anchor_open;
 use engine::{
@@ -3581,7 +3582,13 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
     let rank = tbl_pr_child_rank;
     let mut ch = PrChildren::new();
     if let Some(id) = &props.table_style_id {
-        ch.push(rank(b"w:tblStyle"), format!("<w:tblStyle w:val=\"{id}\"/>"));
+        /* Issue #736 — the reader holds the id UNESCAPED; an `&` / `"`
+        in it must not reach the part raw (the #468 save gate refuses
+        the whole save). */
+        let mut s = String::from("<w:tblStyle w:val=\"");
+        push_escaped_attr(id, &mut s);
+        s.push_str("\"/>");
+        ch.push(rank(b"w:tblStyle"), s);
     }
     /* Issue #79 — the RTL-table flag; absent ⇔ off, so only the on
     state is written. */
@@ -3666,9 +3673,21 @@ fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &HashMap<
 }
 
 fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut String) {
+    /* Issue #735 — an off flag the source spelled OFF (`w:val="0"`, the
+    override of a table style's value) keeps that spelling; one the source
+    never spelled (or the model turned on) writes nothing / bare. */
+    let off_twin = |on: bool, name: &[u8]| {
+        source
+            .filter(|_| !on)
+            .and_then(|src| explicit_off_twin(src, name))
+    };
+    let cant_split_off = off_twin(props.cant_split, b"w:cantSplit");
+    let header_off = off_twin(props.header, b"w:tblHeader");
     let has = props.height.is_some()
         || props.cant_split
         || props.header
+        || cant_split_off.is_some()
+        || header_off.is_some()
         || props.grab_bag.is_some()
         || !props.revisions.is_empty();
     if !has {
@@ -3693,9 +3712,13 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
     }
     if props.cant_split {
         ch.push(rank(b"w:cantSplit"), "<w:cantSplit/>".into());
+    } else if let Some(off) = cant_split_off {
+        ch.push(rank(b"w:cantSplit"), off);
     }
     if props.header {
         ch.push(rank(b"w:tblHeader"), "<w:tblHeader/>".into());
+    } else if let Some(off) = header_off {
+        ch.push(rank(b"w:tblHeader"), off);
     }
     /* Issue #365 — the tracked row insertion / deletion (`CT_TrPr`'s
     `ins` / `del` tail, before `trPrChange`); the id is a #295 token. */
@@ -3881,8 +3904,10 @@ pub(crate) fn emit_border_edge(elem: &str, edge: &Option<BorderStroke>, out: &mu
     let Some(s) = edge else { return };
     /* Issue #487 — a line style in its canonical `ST_Border` spelling
     (a pre-#487 read stored some lowercased), an artwork name verbatim. */
-    let val = s.style.token();
-    let mut attrs = format!(" w:val=\"{val}\" w:sz=\"{}\"", s.size_eighth_pt);
+    /* Issue #736 — an artwork name is document text: escaped. */
+    let mut attrs = String::from(" w:val=\"");
+    push_escaped_attr(s.style.token(), &mut attrs);
+    attrs.push_str(&format!("\" w:sz=\"{}\"", s.size_eighth_pt));
     /* Issue #419 — Word's attribute order: val, sz, space, color, …,
     shadow, frame. */
     if let Some(space) = s.space_pt {
@@ -11952,6 +11977,12 @@ mod theme_tests;
 #[cfg(test)]
 #[path = "writer_row_revision_tests.rs"]
 mod row_revision_tests;
+
+/// Issues #735 / #736 — `<w:cantSplit>` / `<w:tblHeader>` on-off values and
+/// escaping of regenerated table property attributes.
+#[cfg(test)]
+#[path = "writer_table_toggle_tests.rs"]
+mod table_toggle_tests;
 
 /// Issue #384 — every paragraph regenerates byte-identically.
 #[cfg(test)]

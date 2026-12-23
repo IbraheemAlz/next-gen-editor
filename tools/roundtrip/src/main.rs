@@ -50,6 +50,7 @@ mod settings_toggles;
 mod styles_patch;
 mod table_markup;
 mod table_merge;
+mod table_toggles;
 mod theme;
 mod tracked_coverage;
 mod tracked_nesting;
@@ -408,6 +409,11 @@ fn run_default() -> Result<()> {
     naming none; the writer never spells it as direct formatting (66 is
     #489's). */
     default_char_style::run_default_char_style_roundtrip()?;
+    /* Step 71 — issues #735 / #736: cantSplit / tblHeader read every
+    ST_OnOff spelling and a regenerated trPr keeps an explicit OFF; a
+    regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
+    #630's lists). */
+    table_toggles::run_table_toggles_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
