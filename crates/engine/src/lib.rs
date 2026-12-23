@@ -135,6 +135,9 @@ pub use tracked::{TrackedDeletion, TrackedEditError};
 /// Issue #579 — the ONE base64 codec (clipboard `data:` URIs, the HTML
 /// export, MS-OFFCRYPTO key material).
 pub mod base64;
+/// Issue #487 — the `ST_Border` line styles, classified once.
+pub mod border_line;
+pub use border_line::{BorderGap, BorderLine};
 pub mod html;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
