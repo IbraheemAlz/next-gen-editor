@@ -569,3 +569,36 @@ fn field_updates_need_the_layout_only_for_page_numbers() {
     assert!(layout_dependent >= 1, "the F9 over a PAGE field: {evt:?}");
     assert_eq!(applied + layout_dependent, 3);
 }
+
+/// Issues #708 / #663 — a click while an IME composition is open: the
+/// composition's origin (#663 `CompositionOrigin`, where the commit lands)
+/// is COMPOSITION state, captured by the replayed `BeginComposition` from
+/// the replayed selection; the click's journal entry (`RestoreSelection`)
+/// carries only the selection session and leaves the open composition
+/// alone, exactly as the live `PlaceCaretAtPoint` does. The commit after
+/// the click replays where it landed live.
+#[test]
+fn a_click_during_a_composition_replays_its_commit_at_the_origin() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("AAAA BBBB"));
+    let at = point_at(&s.e, &top(0), 2);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(Command::BeginComposition { at: None });
+    s.run(Command::UpdateComposition {
+        text: "ka".to_string(),
+        target_range: None,
+    });
+    let at = point_at(&s.e, &top(0), 7);
+    s.run(Command::PlaceCaretAtPoint { page: 0, at });
+    s.run(Command::EndComposition { commit: true });
+    s.run(type_text("Z"));
+    let live = s.text();
+    assert!(live.contains("ka"), "{live:?}");
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(b.undo.current().to_plain_text(), live);
+    assert_eq!(counts(&evt).2, 0, "nothing layout-dependent: {evt:?}");
+    assert!(
+        state_parts(&b) == state_parts(&s.e),
+        "the recovered engine equals the live one"
+    );
+}

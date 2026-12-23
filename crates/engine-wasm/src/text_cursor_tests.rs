@@ -574,6 +574,7 @@ fn a_composition_over_a_header_selection_replaces_it_in_the_band() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     apply(
@@ -793,6 +794,7 @@ fn a_composition_left_behind_by_a_story_switch_is_dropped() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     let depth = e.undo.depth();

@@ -19632,6 +19632,7 @@ impl Engine {
             })
         };
         let len_before = para_len(self);
+        let revision_before = self.undo.revision();
         self.selection = Some(origin);
         self.pending_format = c.origin.pending;
         let committed = self.do_insert_text_interactive(c.at, c.text);
@@ -19640,7 +19641,12 @@ impl Engine {
         let Some(live) = live else {
             return committed;
         };
-        if !matches!(committed, Event::SelectionChanged { .. }) {
+        /* Issue #708 — "did the insert land?" is the DOCUMENT's answer,
+        not the reply's: a crash-recovery replay has no layout, so a
+        committed insert answers a reply-stage `NotReady` there, and
+        keying the caret shift on the reply type left the replayed caret
+        unshifted (the text typed after it landed elsewhere). */
+        if self.undo.revision() == revision_before {
             self.selection = Some(live);
             return committed;
         }

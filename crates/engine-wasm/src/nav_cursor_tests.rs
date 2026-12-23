@@ -550,6 +550,7 @@ fn page_down_and_up_in_a_header_walk_the_parts_page_instances() {
         Command::EnterHeaderFooter {
             page: 1,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     ));
     assert_eq!((page, rid.as_str()), (1, "rIdD"));
@@ -617,6 +618,7 @@ fn page_down_and_up_in_a_header_walk_the_parts_page_instances() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     ));
     assert_eq!((page, rid.as_str()), (0, "rIdF"));
