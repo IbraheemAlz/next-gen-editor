@@ -1,8 +1,9 @@
 //! `format-html` — strict `DocumentTree` -> standalone HTML serializer.
 //!
 //! Sprint 9 deliverable. The rich-clipboard HTML in `engine::html` is the
-//! clipboard payload (`data-rel-id` pointers, no `dir`, no rowspan). This
-//! crate is the **file-export** path: a free-standing HTML5 document with
+//! clipboard payload (issues #579 / #714 / #716: picture bytes plus the
+//! document-local pointers, `dir` / alignment / style / lists / links,
+//! `colspan` / `rowspan`). This crate is the **file-export** path: a free-standing HTML5 document with
 //! `<p dir="ltr|rtl">` per paragraph, table cells emitted with proper
 //! `colspan` / `rowspan` from `grid_span` / `VMergeRole`, and inline
 //! images carried inline as `src="data:image/...;base64,..."` from
@@ -40,7 +41,7 @@
 
 use engine::{
     Block, BorderStyle, CellBorders, CellProperties, DocumentTree, FontFamily, InlineKind,
-    InlineObject, Paragraph, SpanStyle, StyleRun, Table, TextDirection, UnderlineStyle, VMergeRole,
+    InlineObject, Paragraph, SpanStyle, StyleRun, Table, TextDirection, UnderlineStyle,
 };
 use std::collections::HashMap;
 
@@ -565,48 +566,21 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
         out.push_str(" dir=\"rtl\"");
     }
     out.push_str(" style=\"border-collapse:collapse;\">");
-    /* Pre-compute, for every (row, cell) emit-decision, the rowspan that
-    a `VMergeRole::Restart` cell should carry. A Restart cell consumes
-    every directly-following `Continue` cell occupying the SAME logical
-    column position. Engine table model stores Continue cells in-place,
-    so they share the same `cells[c]` index as the Restart owner. */
-    let row_count = t.rows.len();
-    for (r, row) in t.rows.iter().enumerate() {
+    /* Issue #716 — the rows every cell spans, through the ONE reading of
+    a vertical merge ([`engine::Table::row_spans`], by grid column): `0`
+    for a cell a merge above covers (HTML writes none there). */
+    let spans = t.row_spans();
+    for (row, row_spans) in t.rows.iter().zip(&spans) {
         out.push_str("<tr>");
-        for (c, cell) in row.cells.iter().enumerate() {
-            match cell.props.v_merge {
-                VMergeRole::Continue => {
-                    /* Owned by a Restart above — emit nothing. */
-                    continue;
-                }
-                VMergeRole::Restart => {
-                    let span = continue_run_below(t, r, c);
-                    emit_table_cell(cell, media, span, out);
-                }
-                VMergeRole::None => emit_table_cell(cell, media, 1, out),
+        for (cell, &rowspan) in row.cells.iter().zip(row_spans) {
+            if rowspan == 0 {
+                continue;
             }
+            emit_table_cell(cell, media, rowspan, out);
         }
         out.push_str("</tr>");
-        let _ = (row_count, row);
     }
     out.push_str("</table>");
-}
-
-/// Count consecutive rows below `r` whose cell at column `c` carries
-/// `VMergeRole::Continue`. The returned rowspan is `1 + count`.
-fn continue_run_below(t: &Table, r: usize, c: usize) -> u32 {
-    let mut span: u32 = 1;
-    let mut i = r + 1;
-    while i < t.rows.len() {
-        match t.rows[i].cells.get(c) {
-            Some(cell) if cell.props.v_merge == VMergeRole::Continue => {
-                span += 1;
-                i += 1;
-            }
-            _ => break,
-        }
-    }
-    span
 }
 
 fn emit_table_cell(cell: &engine::TableCell, media: &Media<'_>, rowspan: u32, out: &mut String) {
@@ -678,63 +652,16 @@ fn border_css_style(style: &BorderStyle) -> &'static str {
 /* Text/attribute escaping                                               */
 /* --------------------------------------------------------------------- */
 
-fn escape_text_into(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(c),
-        }
-    }
-}
-
-fn escape_attr_into(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
-    }
-}
+/* Issue #713 — the engine's escapers are the ONE implementation: the
+clipboard HTML and this export escape attribute values alike (`&`, `<`,
+`>`, `"`, `'`). */
+use engine::html::{escape_attr_into, escape_text_into};
 
 /* --------------------------------------------------------------------- */
-/* Base64 (RFC 4648, MIME variant — no line wrapping)                    */
+/* Base64 — issue #579: the engine's codec is the ONE implementation       */
 /* --------------------------------------------------------------------- */
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode_into(bytes: &[u8], out: &mut String) {
-    out.reserve(bytes.len().div_ceil(3) * 4);
-    let mut chunks = bytes.chunks_exact(3);
-    for ch in chunks.by_ref() {
-        let n = (u32::from(ch[0]) << 16) | (u32::from(ch[1]) << 8) | u32::from(ch[2]);
-        out.push(B64[((n >> 18) & 0x3f) as usize] as char);
-        out.push(B64[((n >> 12) & 0x3f) as usize] as char);
-        out.push(B64[((n >> 6) & 0x3f) as usize] as char);
-        out.push(B64[(n & 0x3f) as usize] as char);
-    }
-    let rem = chunks.remainder();
-    match rem.len() {
-        1 => {
-            let n = u32::from(rem[0]) << 16;
-            out.push(B64[((n >> 18) & 0x3f) as usize] as char);
-            out.push(B64[((n >> 12) & 0x3f) as usize] as char);
-            out.push_str("==");
-        }
-        2 => {
-            let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
-            out.push(B64[((n >> 18) & 0x3f) as usize] as char);
-            out.push(B64[((n >> 12) & 0x3f) as usize] as char);
-            out.push(B64[((n >> 6) & 0x3f) as usize] as char);
-            out.push('=');
-        }
-        _ => {}
-    }
-}
+use engine::base64::encode_into as base64_encode_into;
 
 /* --------------------------------------------------------------------- */
 /* Small accessor extension on `DocumentTree`                            */

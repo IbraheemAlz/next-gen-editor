@@ -2443,9 +2443,12 @@ fn cell_tab_step(
 
 /// Build cell-rectangular highlight rects for `TableCells` selection
 /// — one rect per spanned cell, the union of every line band that
-/// belongs to a paragraph inside that cell.
+/// belongs to a paragraph inside that cell. Issue #484 — the rectangle is
+/// in GRID columns: a cell is in it when its row is and its grid columns
+/// (`table`, the selected table) reach into the rectangle's.
 fn table_cell_rects(
     geom: &[LineGeom],
+    table: &engine::Table,
     table_path: &BridgeBlockPath,
     from_row: u32,
     from_col: u32,
@@ -2458,7 +2461,10 @@ fn table_cell_rects(
         let Some((r, c)) = cell_of(&line.path, table_path) else {
             continue;
         };
-        if r < from_row || r > to_row || c < from_col || c > to_col {
+        let Some(region) = table.cell_region(r, c) else {
+            continue;
+        };
+        if r < from_row || r > to_row || region.right < from_col || region.left > to_col {
             continue;
         }
         let line_rect = BridgeRect {
@@ -2494,8 +2500,17 @@ fn table_cell_rects(
 
 /// Derive the selection flavour from the two endpoints. PR 4: both
 /// endpoints share an enclosing table AND descend into different
-/// cells → `TableCells`; otherwise `Linear`.
-fn derive_selection_kind(anchor: &BridgeLogicalPos, caret: &BridgeLogicalPos) -> SelectionKind {
+/// cells → `TableCells`; otherwise `Linear`. Issue #484 — the rectangle
+/// is in GRID coordinates, resolved against `doc` (the tree the
+/// endpoints' paths address): the two cells' regions (a merged cell
+/// whole) grown until every merged region it touches is inside
+/// ([`engine::Table::enclose_merged_regions`]), so it is exactly what a
+/// `MergeCells` of the selection merges.
+fn derive_selection_kind(
+    doc: &DocumentTree,
+    anchor: &BridgeLogicalPos,
+    caret: &BridgeLogicalPos,
+) -> SelectionKind {
     let Some(table_a) = enclosing_table_path(&anchor.path) else {
         return SelectionKind::Linear;
     };
@@ -2514,12 +2529,19 @@ fn derive_selection_kind(anchor: &BridgeLogicalPos, caret: &BridgeLogicalPos) ->
     if ar == br && ac == bc {
         return SelectionKind::Linear;
     }
+    let Some(table) = doc.table_at_path(&bridge_to_engine_path(table_a.clone())) else {
+        return SelectionKind::Linear;
+    };
+    let (Some(a), Some(b)) = (table.cell_region(ar, ac), table.cell_region(br, bc)) else {
+        return SelectionKind::Linear;
+    };
+    let rect = table.enclose_merged_regions(a.union(b));
     SelectionKind::TableCells {
         table_path: table_a,
-        from_row: ar.min(br),
-        from_col: ac.min(bc),
-        to_row: ar.max(br),
-        to_col: ac.max(bc),
+        from_row: rect.top,
+        from_col: rect.left,
+        to_row: rect.bottom,
+        to_col: rect.right,
     }
 }
 
@@ -9924,27 +9946,11 @@ fn build_a11y_table(
     scope: A11yScope<'_>,
     path: &str,
 ) -> A11yTable {
-    /* Pre-compute vMerge row spans: for every (r, c) that is a Restart,
-    count the run of Continue rows directly below at the same column.
-    Continue cells are skipped from the DOM — the Restart cell carries
-    the span. */
-    let n_rows = t.rows.len();
-    let row_span_for = |r: usize, c: usize| -> u32 {
-        let mut span = 1u32;
-        let mut k = r + 1;
-        while k < n_rows
-            && t.rows[k]
-                .cells
-                .get(c)
-                .map(|cell| cell.props.v_merge == engine::VMergeRole::Continue)
-                .unwrap_or(false)
-        {
-            span += 1;
-            k += 1;
-        }
-        span
-    };
-
+    /* Issue #484 — every cell's region on the GRID (`Table::cell_region`):
+    a Restart cell's row span is its vMerge run, matched by grid column
+    (a cell index drifts once a row holds a `gridSpan` cell), and `col` is
+    its first grid column. Continue cells are skipped from the DOM — the
+    Restart cell carries the span. */
     let mut rows: Vec<A11yRow> = Vec::with_capacity(t.rows.len());
     for (r, row) in t.rows.iter().enumerate() {
         let mut out_cells: Vec<A11yCell> = Vec::with_capacity(row.cells.len());
@@ -9956,10 +9962,12 @@ fn build_a11y_table(
                 continue;
             }
             let col_span = cell.props.grid_span.max(1) as u32;
-            let row_span = if cell.props.v_merge == engine::VMergeRole::Restart {
-                row_span_for(r, c)
-            } else {
-                1
+            let region = t.cell_region(r as u32, c as u32);
+            let row_span = match region {
+                Some(g) if cell.props.v_merge == engine::VMergeRole::Restart => {
+                    g.bottom - g.top + 1
+                }
+                _ => 1,
             };
             /* PR 3b: cell paragraphs become paragraphs; nested tables
             stay flat (recursive descent is PR 4). Issue #165 — a cell
@@ -9973,7 +9981,7 @@ fn build_a11y_table(
             }
             out_cells.push(A11yCell {
                 row: r as u32,
-                col: c as u32,
+                col: region.map_or(c as u32, |g| g.left),
                 row_span,
                 col_span,
                 nodes,
@@ -10181,12 +10189,65 @@ impl Engine {
         }
     }
 
+    /// Issue #664 — the ONE resolution of the Tab key
+    /// ([`Command::TabKey`]), against the engine's own selection (the
+    /// shell's mirror lags the queue): a caret in a table cell moves to
+    /// the next / previous cell, a caret in a list item changes the level
+    /// of every list paragraph the selection covers, any other Tab inserts
+    /// a tab character at the caret. Shift+Tab outside cells and lists —
+    /// and any Tab with no selection — stays a `TabKey`, which
+    /// `apply_command` answers as a no-op. Every other command is returned
+    /// unchanged.
+    fn resolve_tab_key(&self, cmd: Command) -> Command {
+        let Command::TabKey { shift } = cmd else {
+            return cmd;
+        };
+        let Some(sel) = self.selection.as_ref() else {
+            return cmd;
+        };
+        if sel
+            .caret
+            .path
+            .steps
+            .iter()
+            .any(|s| matches!(s, BridgePathStep::Cell { .. }))
+        {
+            return Command::MoveCaret {
+                direction: if shift {
+                    MoveDirection::PrevCell
+                } else {
+                    MoveDirection::NextCell
+                },
+                extend: false,
+            };
+        }
+        if self.list_ilvl_for_caret(&sel.caret.path).is_some() {
+            let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            return Command::ChangeListLevel {
+                range: BridgeLogicalRange { start, end },
+                delta: if shift { -1 } else { 1 },
+            };
+        }
+        if shift {
+            return cmd;
+        }
+        Command::InsertText {
+            at: None,
+            text: "\t".into(),
+        }
+    }
+
     /// The production dispatcher: [`Engine::apply_command`] plus the
     /// issue-#194 mutation signal. The document changed iff the undo
     /// stack's revision moved (every document edit goes through
     /// `push` / `undo` / `redo` / `replace_current`) or a new stack was
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
+        /* Issue #664 — the Tab key becomes the command it means HERE,
+        against the live selection, before anything reads its metadata:
+        the gates, the line-hint reset, the caret reveal and the error
+        attribution all see the resolved command. */
+        let cmd = self.resolve_tab_key(cmd);
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
@@ -10362,6 +10423,12 @@ impl Engine {
         if let Err(refused) = border_guard::check_command(&cmd) {
             return *refused;
         }
+        /* Issue #664 — a Tab key `apply` could not resolve (Shift+Tab in
+        body text) does nothing: answered before the gates, so no
+        protection mode refuses a key that changes nothing. */
+        if matches!(cmd, Command::TabKey { .. }) {
+            return self.selection_changed();
+        }
         if let Some(rejected) = self.story_gate(&cmd) {
             return rejected;
         }
@@ -10373,6 +10440,8 @@ impl Engine {
         }
         match cmd {
             Command::Ping => Event::Pong,
+            /* Issue #664 — answered above, before the gates. */
+            Command::TabKey { .. } => self.selection_changed(),
 
             Command::LoadFont { id, bytes } => match LoadedFont::parse(id.clone(), bytes) {
                 Ok(font) => {
@@ -10550,7 +10619,13 @@ impl Engine {
                         if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
-                            DocumentTree::from_blocks(parsed.blocks)
+                            /* Issue #579 — the file's `data:` pictures
+                            become the document's media blobs; issue #714
+                            — its lists the document's numbering. */
+                            let mut doc = DocumentTree::from_blocks(parsed.blocks);
+                            doc.media.extend(parsed.media);
+                            doc.numbering = parsed.numbering;
+                            doc.with_list_markers_refreshed()
                         }
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
@@ -14238,9 +14313,25 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> DocumentTree,
     ) -> DocumentTree {
-        let mut doc = self.undo.current().clone();
+        self.fold_changed_pieces(start, end, |d, s, e| Some(f(d, s, e)))
+            .unwrap_or_else(|| self.undo.current().clone())
+    }
+
+    /// Issues #690 / #672 — [`Self::fold_pieces`] for a command whose
+    /// engine mutation reports "nothing changed" (`None`, the `try_*`
+    /// variants): `None` when no piece changed anything, for
+    /// [`UndoStack::push_if_changed`].
+    fn fold_changed_pieces(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
+    ) -> Option<DocumentTree> {
+        let mut doc: Option<DocumentTree> = None;
         for (s, e) in self.format_pieces(start, end) {
-            doc = f(&doc, s, e);
+            if let Some(next) = f(doc.as_ref().unwrap_or(self.undo.current()), s, e) {
+                doc = Some(next);
+            }
         }
         doc
     }
@@ -14457,7 +14548,7 @@ impl Engine {
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.caret_line_hint = LineHint::Following;
-        let kind = derive_selection_kind(&anchor, &caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
         self.selection = Some(SelectionState {
             anchor,
             caret,
@@ -14539,7 +14630,7 @@ impl Engine {
                 self.widen_selection_over_fields(sel.anchor.clone(), sel.caret.clone(), None)
             };
             if anchor != sel.anchor || caret != sel.caret {
-                let kind = derive_selection_kind(&anchor, &caret);
+                let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
                 self.selection = Some(SelectionState {
                     anchor,
                     caret,
@@ -15632,7 +15723,7 @@ impl Engine {
         SelectAll, paste, or type starts a fresh visual journey from
         the leading slot at a seam. */
         self.caret_affinity = CaretAffinity::default();
-        let kind = derive_selection_kind(&anchor, &caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
         self.selection = Some(SelectionState {
             anchor,
             caret,
@@ -15661,7 +15752,7 @@ impl Engine {
         reset affinity so the new caret position renders at the
         leading-x seam slot. */
         self.caret_affinity = CaretAffinity::default();
-        let kind = derive_selection_kind(&anchor, &to);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &to));
         self.selection = Some(SelectionState {
             anchor,
             caret: to,
@@ -15833,7 +15924,7 @@ impl Engine {
             return self.do_select_all();
         };
         self.pending_format = None;
-        let kind = derive_selection_kind(&start, &end);
+        let kind = derive_selection_kind(&doc, &start, &end);
         self.selection = Some(SelectionState {
             anchor: start,
             caret: end,
@@ -16152,7 +16243,7 @@ impl Engine {
             self.pending_format = None;
             self.caret_affinity = new_affinity;
             self.caret_line_hint = LineHint::Following;
-            let kind = derive_selection_kind(&start, &end);
+            let kind = self.with_selection_doc(|d| derive_selection_kind(d, &start, &end));
             self.selection = Some(SelectionState {
                 anchor: start,
                 caret: end,
@@ -16170,7 +16261,7 @@ impl Engine {
         } else {
             (new_caret.clone(), new_caret)
         };
-        let kind = derive_selection_kind(&anchor, &new_caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &new_caret));
         self.caret_affinity = new_affinity;
         self.caret_line_hint = new_hint;
         self.selection = Some(SelectionState {
@@ -16261,7 +16352,15 @@ impl Engine {
                 from_col,
                 to_row,
                 to_col,
-            } => table_cell_rects(&geom, table_path, *from_row, *from_col, *to_row, *to_col),
+            } => self.with_selection_doc(|d| {
+                d.table_at_path(&bridge_to_engine_path(table_path.clone()))
+                    .map(|t| {
+                        table_cell_rects(
+                            &geom, t, table_path, *from_row, *from_col, *to_row, *to_col,
+                        )
+                    })
+                    .unwrap_or_default()
+            }),
             SelectionKind::Linear => {
                 if start == end {
                     Vec::new()
@@ -16342,9 +16441,9 @@ impl Engine {
     }
 
     /// Issue #42 — the paragraph-under-caret's `<w:numPr><w:ilvl>`, or
-    /// `None` when it is not a list item / not addressable. Drives the
-    /// shell's Tab-key handler so it can dispatch `ChangeListLevel`
-    /// instead of falling back to tab-char insertion.
+    /// `None` when it is not a list item / not addressable. Read back on
+    /// `SelectionChanged.list_ilvl`, and the list test of the Tab key's
+    /// resolution ([`Self::resolve_tab_key`], issue #664).
     fn list_ilvl_for_caret(&self, path: &BridgeBlockPath) -> Option<u8> {
         let engine_path = bridge_path_to_engine(path);
         /* Phase 3 (#39) — `with_selection_doc` re-roots the lookup into
@@ -16526,7 +16625,7 @@ impl Engine {
     /// Sprint 10 — project the innermost cell's shading + borders into
     /// the wire shape; `None` outside any table.
     ///
-    /// Issue #174 — both the cell lookup AND the owning top-level table's
+    /// Issue #174 — both the cell lookup AND the owning table's
     /// `bidi_visual` flag must resolve against the story adapter
     /// (`with_selection_doc`), the same pattern `table_bidi_visual` (issue
     /// #79) already used here. Previously only the `bidi_visual` half went
@@ -16535,22 +16634,36 @@ impl Engine {
     /// header/footer (or note / text-box) table's cell reported the body
     /// document's cell at that same path — wrong shading/borders, or
     /// `None` when the body has no table there at all.
+    ///
+    /// Issues #175 / #484 — the cell is the caret's INNERMOST one, and the
+    /// reply carries its address in table-command coordinates (the
+    /// innermost table's path, the cell's region on that table's grid):
+    /// the table context menu and the cell dialog act on exactly what
+    /// this reports, never on a re-parse of the caret path.
     fn cell_properties_for_caret(&self, path: &BridgeBlockPath) -> Option<BridgeCellProperties> {
-        let engine_path = bridge_path_to_engine(path);
+        let cell_path = innermost_cell_path(path)?;
+        let (&BridgePathStep::Cell { row, col }, table_steps) = cell_path.steps.split_last()?
+        else {
+            return None;
+        };
+        let table_path = BridgeBlockPath {
+            steps: table_steps.to_vec(),
+        };
         self.with_selection_doc(|d| {
-            let cell = d.innermost_cell_props_at(&engine_path)?;
-            /* The owning TOP-LEVEL table's flag: the table the context
-            menu and `SetTableProperties` address. */
-            let top = engine_path.steps.first().cloned()?;
-            let top_path = engine::BlockPath { steps: vec![top] };
-            let table_bidi_visual = d
-                .table_at_path(&top_path)
-                .map(|t| t.props.bidi_visual)
-                .unwrap_or(false);
+            let table = d.table_at_path(&bridge_to_engine_path(table_path.clone()))?;
+            let cell = table.rows.get(row as usize)?.cells.get(col as usize)?;
+            let region = table.cell_region(row, col)?;
             Some(BridgeCellProperties {
-                shading: cell.shading.map(rgba_to_bridge_color),
-                borders: engine_borders_to_bridge(cell.borders.as_ref()),
-                table_bidi_visual,
+                shading: cell.props.shading.map(rgba_to_bridge_color),
+                borders: engine_borders_to_bridge(cell.props.borders.as_ref()),
+                table_bidi_visual: table.props.bidi_visual,
+                address: Some(bridge::TableCellAddress {
+                    table_path,
+                    row: region.top,
+                    col: region.left,
+                    row_span: region.bottom - region.top + 1,
+                    col_span: region.right - region.left + 1,
+                }),
             })
         })
     }
@@ -18710,13 +18823,28 @@ impl Engine {
         caret: BridgeLogicalPos,
         preserve_selection: bool,
     ) -> Event {
+        self.story_mutate_changed(move |d| Some(f(d)), caret, preserve_selection)
+    }
+
+    /// Issues #690 / #672 — [`Self::story_mutate`] for a mutation that
+    /// reports "nothing changed" (`None`): the story's part is left as it
+    /// is and no undo step is pushed ([`UndoStack::push_if_changed`]); the
+    /// reply is the unchanged selection.
+    fn story_mutate_changed(
+        &mut self,
+        f: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
+        caret: BridgeLogicalPos,
+        preserve_selection: bool,
+    ) -> Event {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(bridge::ErrorKind::Internal, "story_mutate outside a story");
         };
         let Some(temp) = self.story_doc() else {
             return self.story_vanished();
         };
-        let mutated = f(&temp);
+        let Some(mutated) = f(&temp) else {
+            return self.selection_changed();
+        };
         let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
         if blocks.is_empty() {
             blocks.push(engine::Block::Paragraph(mutated.new_paragraph()));
@@ -19433,7 +19561,7 @@ impl Engine {
         };
         let (anchor, caret) =
             self.with_selection_doc(|d| (clamp_pos(d, anchor), clamp_pos(d, caret)));
-        let kind = derive_selection_kind(&anchor, &caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
         Some(SelectionState {
             anchor,
             caret,
@@ -19564,7 +19692,7 @@ impl Engine {
                 clamp_pos(d, shift(live.caret)),
             )
         });
-        let kind = derive_selection_kind(&anchor, &caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
         self.selection = Some(SelectionState {
             anchor,
             caret,
@@ -19601,7 +19729,7 @@ impl Engine {
         };
         let (anchor, caret) =
             self.with_selection_doc(|doc| (clamp_pos(doc, sel.anchor), clamp_pos(doc, sel.caret)));
-        let kind = derive_selection_kind(&anchor, &caret);
+        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
         self.selection = Some(SelectionState {
             anchor,
             caret,
@@ -19764,6 +19892,7 @@ impl Engine {
             plain: String::new(),
             html: String::new(),
             docx_fragment: Vec::new(),
+            media: Vec::new(),
             range: None,
         };
         let Some(sel) = self.selection.clone() else {
@@ -19788,7 +19917,9 @@ impl Engine {
         /* Issue #561 — the plain text walks every paragraph the selection
         reaches, the paragraphs formatting would act on (#509): across
         cells, rows and nested tables, a `TABLE_CELLS` rectangle by its
-        rows (cells joined with tabs, rows with newlines). */
+        rows (cells joined with tabs, rows with newlines). Issue #579 — a
+        picture has no plain-text form: `plain` leaves its U+FFFC sentinel
+        out (it travels in `html`). */
         let plain = doc.targets_plain_text(&self.format_targets_in(&doc, &start, &end));
         let estart = to_engine_pos(start);
         let eend = to_engine_pos(end);
@@ -19798,9 +19929,24 @@ impl Engine {
         for high-fidelity round-trip (UX_BEHAVIOR_SPEC §V). The
         paragraph-only `slice` still feeds the legacy `.docx`
         fragment path until `from_rich_paragraphs` learns to accept
-        blocks. */
+        blocks. Issue #579 — every picture's bytes ride its
+        `<img src="data:…">` (bounded), looked up in the REAL tree's
+        media map: the blobs are document-level, a story's synthetic
+        `selection_doc()` tree holds none of its own. Issue #714 — the
+        same tree says which lists are bulleted / numbered and which
+        paragraphs are headings (numbering and styles are document-level
+        too). */
         let block_slice = doc.slice_blocks(estart.clone(), eend.clone());
-        let html = engine::html::to_html_blocks(&block_slice);
+        let engine::html::ClipboardHtml { html, media } =
+            engine::html::to_clipboard_html(&block_slice, self.undo.current());
+        let media = media
+            .into_iter()
+            .map(|(key, blob)| bridge::ClipboardMedia {
+                key,
+                content_type: blob.content_type,
+                data: blob.data,
+            })
+            .collect();
         /* Issue #57 — the shell's prefetch skips the ZIP build. Issue
         #213 — when the source document carries a retained package
         (issue #134), splice its styles/numbering/theme/fontTable parts
@@ -19829,6 +19975,7 @@ impl Engine {
             plain,
             html,
             docx_fragment,
+            media,
             range,
         }
     }
@@ -19905,7 +20052,19 @@ impl Engine {
     /// and splice them in at the caret, replacing any non-empty selection.
     /// The rich counterpart of `do_paste_plain`.
     fn do_paste_html(&mut self, html: String) -> Event {
-        let blocks_in = engine::html::from_html_blocks(&html);
+        /* Issue #579 — a `data:` picture is registered under a key minted
+        in THIS document (`engine::html::HtmlTarget`), not referenced by
+        the source document's key, which names nothing here — or another
+        picture. The worker decodes the new blob after the reply
+        (`pending_media_entries`). Issue #714 — a list item names a list
+        of THIS document (its own list when it is still defined here,
+        else a new one), and every paragraph is formatted through this
+        document's style cascade. */
+        let (blocks_in, adopted) = {
+            let mut target = engine::html::HtmlTarget::new(self.undo.current());
+            let blocks = engine::html::from_html_blocks_into(&html, &mut target);
+            (blocks, target.finish())
+        };
         if blocks_in.is_empty() {
             /* No parseable content — leave the document untouched. */
             return self.selection_changed();
@@ -19921,10 +20080,18 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
-        let (base, start) = match self.paste_base("PasteHtml", &start, end) {
+        let (mut base, start) = match self.paste_base("PasteHtml", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
         };
+        /* The keys were minted against the current tree's media; deleting
+        the replaced selection never drops a blob (#299), so they are
+        still free in `base`. The numbering is the current tree's plus
+        the lists the fragment needed (a deletion changes no definition). */
+        base.media.extend(adopted.media);
+        if let Some(numbering) = adopted.numbering {
+            base.numbering = numbering;
+        }
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -20191,6 +20358,16 @@ impl Engine {
 
     /// `Command::DeleteComment` (Sprint 7 UI Edition).
     fn do_delete_comment(&mut self, id: u32) -> Event {
+        /* Issue #690 — an id that names no comment (already deleted: a
+        double click, a stale sidebar row after an undo) changes nothing:
+        a typed error, no undo step (it used to push an identical
+        document, dropping the redo branch, and announce a deletion). */
+        if !self.undo.current().has_comment(id) {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("DeleteComment: unknown comment id {id}"),
+            );
+        }
         let new_doc = self.undo.current().delete_comment(id);
         self.undo.push(new_doc);
         self.layout_cache.get_mut().clear();
@@ -20205,8 +20382,21 @@ impl Engine {
     /// `Command::ResolveComment` (Sprint 9 — resolved round-trips
     /// through `word/commentsExtended.xml`).
     fn do_resolve_comment(&mut self, id: u32, resolved: bool) -> Event {
-        let new_doc = self.undo.current().set_comment_resolved(id, resolved);
-        self.undo.push(new_doc);
+        /* Issue #690 — an unknown id is a typed error; a comment already
+        in the requested state changes nothing: no undo step, no
+        announcement. */
+        let current = self.undo.current();
+        let Some(def) = current.comment_defs.get(&id) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("ResolveComment: unknown comment id {id}"),
+            );
+        };
+        let new_doc =
+            (def.resolved != resolved).then(|| current.set_comment_resolved(id, resolved));
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.announce(
             AnnouncementPriority::Polite,
             if resolved {
@@ -20529,66 +20719,66 @@ impl Engine {
 
     /// `Command::ToggleList` — Sprint 13 (#12).
     /// - `Off` clears the paragraph's `list_item`.
-    /// - `Bullet` / `Number` run the idempotent numbering synthesis
-    ///   (`DocumentTree::toggle_list_on_range`) so repeated toggles
-    ///   reuse existing AbstractNum / Num templates and never bloat
-    ///   `numbering.xml`.
+    /// - `Bullet` / `Number` bind the range to a list
+    ///   (`DocumentTree::toggle_list_on_range_joining`, issue #689: the
+    ///   adjacent list of the same kind, else a new one over the stock
+    ///   abstract definition).
     fn do_toggle_list(&mut self, range: BridgeLogicalRange, kind: bridge::ListKind) -> Event {
+        let synth = match kind {
+            bridge::ListKind::Off => None,
+            bridge::ListKind::Bullet => Some(engine::numbering::ListSynthesisKind::Bullet),
+            bridge::ListKind::Number => Some(engine::numbering::ListSynthesisKind::Number),
+        };
+        /* Issue #690 — every arm answers `None` when the toggle changes
+        nothing (Off on plain text, Bullet on items already in that list):
+        no undo step, no repaint, no announcement. */
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            /* Tuple return `(DocumentTree, &str)` doesn't fit
-            `story_mutate`'s `FnOnce(&DocumentTree) -> DocumentTree`
-            closure signature — match on `kind` and return just the
-            tree, dropping the announce-only label (story branches
-            skip `announce`). Each arm below is the identical pure-fn
-            call the body path makes. */
-            return self.story_mutate(
-                move |d| match kind {
-                    bridge::ListKind::Off => {
-                        d.clear_list_item_on_range(to_engine_pos(start), to_engine_pos(end))
+            /* Story branches skip `announce`. */
+            return self.story_mutate_changed(
+                move |d| {
+                    let (s, e) = (to_engine_pos(start), to_engine_pos(end));
+                    match synth {
+                        None => d.try_clear_list_item_on_range(s, e),
+                        Some(k) => d.toggle_list_on_range_joining(s, e, k, None).0,
                     }
-                    bridge::ListKind::Bullet => d.toggle_list_on_range(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        engine::numbering::ListSynthesisKind::Bullet,
-                    ),
-                    bridge::ListKind::Number => d.toggle_list_on_range(
-                        to_engine_pos(start),
-                        to_engine_pos(end),
-                        engine::numbering::ListSynthesisKind::Number,
-                    ),
                 },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let (new_doc, label) = match kind {
-            bridge::ListKind::Off => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| d.clear_list_item_on_range(s, e));
-                (d, "List cleared")
-            }
-            bridge::ListKind::Bullet => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| {
-                    d.toggle_list_on_range(s, e, engine::numbering::ListSynthesisKind::Bullet)
-                });
-                (d, "Bullet list")
-            }
-            bridge::ListKind::Number => {
-                let d = self.fold_pieces(&start, &end, |d, s, e| {
-                    d.toggle_list_on_range(s, e, engine::numbering::ListSynthesisKind::Number)
-                });
-                (d, "Numbered list")
+        let new_doc = match synth {
+            None => self
+                .fold_changed_pieces(&start, &end, |d, s, e| d.try_clear_list_item_on_range(s, e)),
+            Some(k) => {
+                /* Issue #689 — a cell rectangle is ONE list: every piece
+                after the first joins the list the first one chose. */
+                let mut list = None;
+                self.fold_changed_pieces(&start, &end, |d, s, e| {
+                    let (doc, num) = d.toggle_list_on_range_joining(s, e, k, list);
+                    list = list.or(num);
+                    doc
+                })
             }
         };
-        self.undo.push(new_doc);
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
-        self.announce(AnnouncementPriority::Polite, label);
+        self.announce(
+            AnnouncementPriority::Polite,
+            match kind {
+                bridge::ListKind::Off => "List cleared",
+                bridge::ListKind::Bullet => "Bullet list",
+                bridge::ListKind::Number => "Numbered list",
+            },
+        );
         self.selection_changed()
     }
 
@@ -20596,22 +20786,31 @@ impl Engine {
     /// promotes (`delta < 0`) the outline level of every list paragraph
     /// the range spans; a no-op on non-list paragraphs.
     fn do_change_list_level(&mut self, range: BridgeLogicalRange, delta: i8) -> Event {
+        /* Issue #672 — a level change that moves no paragraph (Shift+Tab
+        on a top-level item, Tab at level 8, no list item in the range)
+        answers the selection without an undo step. */
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
-            return self.story_mutate(
+            return self.story_mutate_changed(
                 move |d| {
-                    d.change_list_level_on_range(to_engine_pos(start), to_engine_pos(end), delta)
+                    d.try_change_list_level_on_range(
+                        to_engine_pos(start),
+                        to_engine_pos(end),
+                        delta,
+                    )
                 },
                 caret,
                 true,
             );
         }
         let (start, end) = ordered(range.start, range.end);
-        let new_doc = self.fold_pieces(&start, &end, |d, s, e| {
-            d.change_list_level_on_range(s, e, delta)
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_change_list_level_on_range(s, e, delta)
         });
-        self.undo.push(new_doc);
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -21865,6 +22064,13 @@ impl Engine {
             );
         }
         let epath = bridge_to_engine_path(path);
+        /* Issue #635 — the only row takes the table with it (untracked). */
+        let table_goes = tracked.is_none()
+            && self
+                .undo
+                .current()
+                .table_at_path(&epath)
+                .is_some_and(|t| t.rows.len() == 1);
         let new_doc = match &tracked {
             Some((author, date)) => self
                 .undo
@@ -21872,7 +22078,14 @@ impl Engine {
                 .tracked_delete_row(epath, row, author, date),
             None => self.undo.current().delete_row(epath, row),
         };
-        self.announce(AnnouncementPriority::Polite, "Row deleted");
+        self.announce(
+            AnnouncementPriority::Polite,
+            if table_goes {
+                "Table deleted"
+            } else {
+                "Row deleted"
+            },
+        );
         self.push_table_edit(new_doc, None)
     }
     fn do_insert_column(
@@ -21881,10 +22094,6 @@ impl Engine {
         col: u32,
         side: bridge::InsertSide,
     ) -> Event {
-        let at = match side {
-            bridge::InsertSide::Before => col as usize,
-            bridge::InsertSide::After => (col as usize).saturating_add(1),
-        };
         /* Issues #114/#116 — `col` must name an existing logical column
         (Word's 63-column ceiling applies to the result). */
         if let Err(e) = self.validate_table_cmd("InsertColumn", &path, None, Some(col), |t| {
@@ -21892,6 +22101,8 @@ impl Engine {
         }) {
             return *e;
         }
+        /* Issue #641 — the new column's width comes out of `col`'s. */
+        let after = matches!(side, bridge::InsertSide::After);
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
             let caret = self
@@ -21899,12 +22110,17 @@ impl Engine {
                 .as_ref()
                 .map(|s| s.caret.clone())
                 .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.insert_column(epath, at), caret, false);
+            return self.story_mutate(
+                move |d| d.insert_column_beside(epath, col as usize, after),
+                caret,
+                false,
+            );
         }
-        let new_doc = self
-            .undo
-            .current()
-            .insert_column(bridge_to_engine_path(path), at);
+        let new_doc = self.undo.current().insert_column_beside(
+            bridge_to_engine_path(path),
+            col as usize,
+            after,
+        );
         self.announce(AnnouncementPriority::Polite, "Column inserted");
         self.push_table_edit(new_doc, None)
     }
@@ -21922,11 +22138,22 @@ impl Engine {
                 .unwrap_or_else(|| bpos_top(0, 0));
             return self.story_mutate(move |d| d.delete_column(epath, col), caret, false);
         }
-        let new_doc = self
+        let epath = bridge_to_engine_path(path);
+        /* Issue #635 — the only column takes the table with it. */
+        let table_goes = self
             .undo
             .current()
-            .delete_column(bridge_to_engine_path(path), col);
-        self.announce(AnnouncementPriority::Polite, "Column deleted");
+            .table_at_path(&epath)
+            .is_some_and(|t| t.grid_width() == 1);
+        let new_doc = self.undo.current().delete_column(epath, col);
+        self.announce(
+            AnnouncementPriority::Polite,
+            if table_goes {
+                "Table deleted"
+            } else {
+                "Column deleted"
+            },
+        );
         self.push_table_edit(new_doc, None)
     }
     fn do_merge_cells(
@@ -21948,28 +22175,12 @@ impl Engine {
         }) {
             return *e;
         }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.merge_cells(epath, from_row, from_col, to_row, to_col),
-                caret,
-                true,
-            );
-        }
-        let new_doc = self.undo.current().merge_cells(
-            bridge_to_engine_path(path),
-            from_row,
-            from_col,
-            to_row,
-            to_col,
-        );
-        self.announce(AnnouncementPriority::Polite, "Cells merged");
-        self.push_table_edit(new_doc, None)
+        let epath = bridge_to_engine_path(path);
+        self.apply_table_edit(
+            |d| d.try_merge_cells(epath, from_row, from_col, to_row, to_col),
+            "Cells merged",
+            true,
+        )
     }
     fn do_split_cell(&mut self, path: bridge::BlockPath, row: u32, col: u32) -> Event {
         if let Err(e) =
@@ -21977,21 +22188,8 @@ impl Engine {
         {
             return *e;
         }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(move |d| d.split_cell(epath, row, col), caret, false);
-        }
-        let new_doc = self
-            .undo
-            .current()
-            .split_cell(bridge_to_engine_path(path), row, col);
-        self.announce(AnnouncementPriority::Polite, "Cell split");
-        self.push_table_edit(new_doc, None)
+        let epath = bridge_to_engine_path(path);
+        self.apply_table_edit(|d| d.try_split_cell(epath, row, col), "Cell split", false)
     }
     fn do_set_cell_shading(
         &mut self,
@@ -22006,32 +22204,16 @@ impl Engine {
         {
             return *e;
         }
-        if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.set_cell_shading(epath, row, col, rgba),
-                caret,
-                true,
-            );
-        }
-        let new_doc =
-            self.undo
-                .current()
-                .set_cell_shading(bridge_to_engine_path(path), row, col, rgba);
-        self.announce(
-            AnnouncementPriority::Polite,
+        let epath = bridge_to_engine_path(path);
+        self.apply_table_edit(
+            |d| d.try_set_cell_shading(epath, row, col, rgba),
             if rgba.is_some() {
                 "Cell shading updated"
             } else {
                 "Cell shading cleared"
             },
-        );
-        self.push_table_edit(new_doc, None)
+            true,
+        )
     }
     /// Issue #79 — apply a [`bridge::TablePropertiesPatch`]. An empty
     /// patch (or a path that is not a table) is a no-op that still
@@ -22051,31 +22233,15 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        if self.story_active() {
-            let caret = self
-                .selection
-                .as_ref()
-                .map(|s| s.caret.clone())
-                .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.set_table_bidi_visual(epath, bidi_visual),
-                caret,
-                true,
-            );
-        }
-        let new_doc = self
-            .undo
-            .current()
-            .set_table_bidi_visual(epath, bidi_visual);
-        self.announce(
-            AnnouncementPriority::Polite,
+        self.apply_table_edit(
+            |d| d.try_set_table_bidi_visual(epath, bidi_visual),
             if bidi_visual {
                 "Table set to right-to-left"
             } else {
                 "Table set to left-to-right"
             },
-        );
-        self.push_table_edit(new_doc, None)
+            true,
+        )
     }
 
     fn do_set_cell_borders(
@@ -22090,27 +22256,41 @@ impl Engine {
         {
             return *e;
         }
+        let epath = bridge_to_engine_path(path);
+        let engine_borders = bridge_to_engine_borders(borders);
+        self.apply_table_edit(
+            |d| d.try_set_cell_borders(epath, row, col, engine_borders),
+            "Cell borders updated",
+            true,
+        )
+    }
+
+    /// Issue #642 — the tail of a table command that may change nothing
+    /// (`SplitCell` of an unmerged cell, the shading / borders / direction
+    /// a cell or table already has, a merge of one whole cell). `edit` is
+    /// the command's `try_*` engine call, run once against the tree the
+    /// selection addresses (the synthetic story tree in a story); `None`
+    /// answers the unchanged selection — no undo step (the redo branch
+    /// survives), no dirtied table (its source bytes keep the verbatim
+    /// passthrough), no announcement, no repaint.
+    fn apply_table_edit(
+        &mut self,
+        edit: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
+        announcement: &str,
+        preserve_selection: bool,
+    ) -> Event {
+        let Some(new_doc) = self.with_selection_doc(edit) else {
+            return self.selection_changed();
+        };
         if self.story_active() {
-            let epath = bridge_to_engine_path(path);
-            let engine_borders = bridge_to_engine_borders(borders);
             let caret = self
                 .selection
                 .as_ref()
                 .map(|s| s.caret.clone())
                 .unwrap_or_else(|| bpos_top(0, 0));
-            return self.story_mutate(
-                move |d| d.set_cell_borders(epath, row, col, engine_borders),
-                caret,
-                true,
-            );
+            return self.story_mutate(move |_| new_doc, caret, preserve_selection);
         }
-        let new_doc = self.undo.current().set_cell_borders(
-            bridge_to_engine_path(path),
-            row,
-            col,
-            bridge_to_engine_borders(borders),
-        );
-        self.announce(AnnouncementPriority::Polite, "Cell borders updated");
+        self.announce(AnnouncementPriority::Polite, announcement);
         self.push_table_edit(new_doc, None)
     }
 
@@ -22146,7 +22326,7 @@ impl Engine {
             (None, Some(sel)) => {
                 let anchor = clamp_pos(doc, sel.anchor);
                 let caret = clamp_pos(doc, sel.caret);
-                let kind = derive_selection_kind(&anchor, &caret);
+                let kind = derive_selection_kind(doc, &anchor, &caret);
                 Some(SelectionState {
                     anchor,
                     caret,
@@ -22410,6 +22590,15 @@ impl Engine {
     /// rows of its own, hence a count and not a flag).
     pub fn ragged_table_rows_for_fuzzing(&self) -> usize {
         self.undo.current().ragged_table_rows()
+    }
+
+    /// Issues #634 / #635 - [`Self::ragged_table_rows_for_fuzzing`] plus
+    /// every other shape Word never writes: orphan `vMerge` continuations
+    /// (no merged cell above them), rows without a cell, tables without a
+    /// row (`DocumentTree::table_shape_defects`). `rpc_command` asserts a
+    /// table command never raises it.
+    pub fn table_shape_defects_for_fuzzing(&self) -> usize {
+        self.undo.current().table_shape_defects()
     }
 
     /// Issue #341 — a per-component fingerprint of the session state a
@@ -22741,8 +22930,8 @@ struct RenderStats {
 /// Issue #454 - the typed refusal for a [`engine::TableError`]. Exhaustive
 /// (no wildcard): a new variant cannot compile without choosing a kind.
 /// - the path addresses no table, or (issue #563) an `InsertTable`
-///   position whose container is no cell -> `NoSuchTarget`;
-/// - a nested table (editing it is unsupported) -> `UnsupportedHere`;
+///   position whose container is no cell -> `NoSuchTarget` (issue #175: a
+///   nested table is a table like any other, at any depth);
 /// - a merge rectangle that only partly covers an existing merged region
 ///   (issue #471; Word refuses it too) -> `UnsupportedHere`;
 /// - a row / column index past the end (this includes a merge rectangle
@@ -22752,7 +22941,7 @@ fn table_error_kind(e: &engine::TableError) -> bridge::ErrorKind {
     use engine::TableError as T;
     match e {
         T::NotATable { .. } | T::NoInsertPosition { .. } => bridge::ErrorKind::NoSuchTarget,
-        T::NestedUnsupported { .. } | T::CrossesMerge { .. } => bridge::ErrorKind::UnsupportedHere,
+        T::CrossesMerge { .. } => bridge::ErrorKind::UnsupportedHere,
         T::RowOutOfRange { .. }
         | T::ColOutOfRange { .. }
         | T::ZeroDimension
@@ -23175,7 +23364,8 @@ mod tests {
             },
             offset: 0,
         };
-        match derive_selection_kind(&pos(0, 0), &pos(1, 1)) {
+        let doc = DocumentTree::from_text("hi").insert_table(EngineBlockPath::top(1), 2, 2);
+        match derive_selection_kind(&doc, &pos(0, 0), &pos(1, 1)) {
             SelectionKind::TableCells {
                 from_row,
                 from_col,
@@ -23188,7 +23378,7 @@ mod tests {
             SelectionKind::Linear => panic!("cross-cell endpoints must promote"),
         }
         assert!(matches!(
-            derive_selection_kind(&pos(0, 0), &pos(0, 0)),
+            derive_selection_kind(&doc, &pos(0, 0), &pos(0, 0)),
             SelectionKind::Linear
         ));
     }
@@ -33381,6 +33571,15 @@ mod mutation_signal_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod table_merge_tests;
 
+/// Issues #641 / #642 / #634 / #635 - column widths on insert, no-op table
+/// edits, vertical merges through row commands, the last row / column.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod table_edit_shape_tests;
+/// Issues #484 / #175 - table commands address GRID columns, and a table
+/// nested in a cell is addressed (and edited) by its own path.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod table_grid_address_tests;
+
 /// Issue #509 - formatting over ranges, rectangles and cell paragraphs.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod cell_format_tests;
@@ -33440,6 +33639,16 @@ mod insert_position_tests;
 /// index) is a document, not a trap (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_html_tests;
+
+/// Issues #714 / #716 - a copy -> paste keeps paragraph direction,
+/// alignment, lists, styles, links and table merges: copied in one
+/// headless engine, pasted into another (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_fidelity_tests;
+/// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
+/// headless engine, paste into another under a NEW key (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_media_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
@@ -33644,11 +33853,15 @@ mod tracked_format_save_tests;
 #[cfg(test)]
 mod revision_address_tests;
 
+#[cfg(test)]
+mod list_comment_noop_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;
 #[cfg(test)]
 mod story_tab_tests;
+#[cfg(test)]
+mod tab_key_tests;
 
 /// Epic #555 — the table rows of the cursor matrix (Shift past the
 /// document edge, Delete / Backspace at a table's and a cell's edges).
@@ -34346,8 +34559,11 @@ mod wire_validation_tests {
         }
     }
 
+    /// Issue #175 — a nested table is a table like any other: its own
+    /// bounds apply (an empty nested table has no row 0 -> `OutOfRange`),
+    /// never a blanket "nested is unsupported".
     #[test]
-    fn table_error_nested_is_unsupported_here() {
+    fn table_error_nested_table_is_bounded_by_its_own_rows() {
         let e = table_engine();
         let mut doc = e.undo.current().clone();
         let mut blocks = doc.blocks.clone();
@@ -34374,10 +34590,7 @@ mod wire_validation_tests {
                 row: 0,
             },
         );
-        assert_eq!(
-            table_err_kind(&evt),
-            Some(bridge::ErrorKind::UnsupportedHere)
-        );
+        assert_eq!(table_err_kind(&evt), Some(bridge::ErrorKind::OutOfRange));
     }
 
     #[test]
