@@ -613,6 +613,12 @@ struct RevisionOpen {
 /// `<w:pPr>/<w:rPr>` fragment. Returns every one found, in source order,
 /// and the fragment without their bytes (a second change used to stay in
 /// the fragment verbatim and resurface after the first was accepted).
+///
+/// Issue #372 — the mark's formatting change (`<w:rPrChange>`, CT_ParaRPr's
+/// last child) is lifted the same way, as a `FormatChange` whose
+/// `prev_attrs` is the recorded mark formatting
+/// ([`crate::parts::format_change::mark_format_change`]); the writer
+/// re-injects it last.
 pub(crate) fn split_mark_revisions(mut frag: Vec<u8>) -> (Vec<engine::Revision>, Vec<u8>) {
     let mut revs = Vec::new();
     loop {
@@ -652,7 +658,12 @@ fn split_mark_revision(frag: Vec<u8>) -> (Option<engine::Revision>, Vec<u8>) {
                         break;
                     }
                     let end = reader.buffer_position() as usize;
-                    return (Some(mark_revision(kind, &e)), cut(&frag, prev, end));
+                    let rev = if kind == engine::RevisionKind::FormatChange {
+                        crate::parts::format_change::mark_format_change(&e, &frag[prev..end])
+                    } else {
+                        mark_revision(kind, &e)
+                    };
+                    return (Some(rev), cut(&frag, prev, end));
                 }
                 depth += 1;
             }
@@ -660,7 +671,12 @@ fn split_mark_revision(frag: Vec<u8>) -> (Option<engine::Revision>, Vec<u8>) {
                 if depth == 1
                     && let Some(kind) = mark_revision_kind(e.name().as_ref())
                 {
-                    return (Some(mark_revision(kind, &e)), cut(&frag, prev, here));
+                    let rev = if kind == engine::RevisionKind::FormatChange {
+                        crate::parts::format_change::mark_format_change(&e, &frag[prev..here])
+                    } else {
+                        mark_revision(kind, &e)
+                    };
+                    return (Some(rev), cut(&frag, prev, here));
                 }
             }
             Event::End(_) => depth = depth.saturating_sub(1),
@@ -678,6 +694,8 @@ fn mark_revision_kind(qname: &[u8]) -> Option<engine::RevisionKind> {
         b"w:del" => Some(engine::RevisionKind::Delete),
         b"w:moveFrom" => Some(engine::RevisionKind::MoveFrom),
         b"w:moveTo" => Some(engine::RevisionKind::MoveTo),
+        /* Issue #372 — the mark's formatting change. */
+        b"w:rPrChange" => Some(engine::RevisionKind::FormatChange),
         _ => None,
     }
 }
@@ -2188,7 +2206,24 @@ pub(crate) fn parse_document_xml_with_events(
                             changes are modeled (`Paragraph::mark_revisions`,
                             all of them); the bag keeps the rest and the
                             writer re-injects them. */
-                            let (marks, frag) = split_mark_revisions(frag);
+                            let (mut marks, frag) = split_mark_revisions(frag);
+                            /* Issue #372 — a recorded unmodeled child is
+                            re-emitted with the record: only one whose
+                            prefixes the root binds. */
+                            for m in &mut marks {
+                                if let Some(bag) = m
+                                    .prev_attrs
+                                    .as_mut()
+                                    .and_then(|p| p.grab_bag.as_deref_mut())
+                                {
+                                    bag.fragments.retain(|f| bound_by_root(f, &ns));
+                                }
+                                if let Some(p) = m.prev_attrs.as_mut()
+                                    && p.grab_bag.as_ref().is_some_and(|b| b.fragments.is_empty())
+                                {
+                                    p.grab_bag = None;
+                                }
+                            }
                             if para_mark_revisions.is_empty() {
                                 para_mark_revisions = marks;
                             }
@@ -2478,6 +2513,14 @@ pub(crate) fn parse_document_xml_with_events(
                         /* Issue #84 — unmodeled `<w:pPr>` container child
                         (`<w:pPrChange>`, `<w:framePr>` with content, …). */
                         if let Some(frag) = capture_subtree(xml, prev_pos, &mut reader, &e)? {
+                            /* Issue #382 — a tracked paragraph-property
+                            change is also modeled, for review. */
+                            if n == b"w:pPrChange" {
+                                direct_ppr.change = crate::parts::format_change::para_props_change(
+                                    &e, &frag, &ns, resolver,
+                                )
+                                .map(Box::new);
+                            }
                             stash(&mut direct_ppr.grab_bag, frag, &ns);
                         }
                     }

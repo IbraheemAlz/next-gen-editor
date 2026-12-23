@@ -1971,6 +1971,11 @@ struct RevisionOut {
     /// index in the top-level table at `block` (`start == end == 0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     row: Option<u32>,
+    /// Issue #382 — a tracked PARAGRAPH-PROPERTY change (`<w:pPrChange>`,
+    /// kind `format`), over the whole paragraph (`start == 0`, `end` = its
+    /// length); address it by `revision_id`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    para_props: bool,
     /// Issue #304 — the revision's stable id
     /// (`DocumentTree::revision_entries`): what `AcceptRevision` /
     /// `RejectRevision` take as `revision_id`. Unique per row, unchanged
@@ -2023,9 +2028,12 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 engine::RevisionSlot::Row { row, .. } => Some(row),
                 _ => None,
             };
+            let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
             let (start, end) = if mark {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
+            } else if para_props {
+                (0, e.paragraph.map_or(0, |p| p.text.len() as u32))
             } else if row.is_some() {
                 (0, 0)
             } else {
@@ -2041,6 +2049,7 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 move_name: r.move_name.clone(),
                 mark,
                 row,
+                para_props,
                 revision_id: e.id,
                 path: engine_to_bridge_path(e.at.path.clone()),
                 depth,
@@ -2773,13 +2782,14 @@ const REVISION_MOVE_COLOR: [u8; 4] = [0x6A, 0x1B, 0x9A, 0xFF];
 /// tracked change (paint-only review decoration), in the same tint as
 /// the matching text revision. Issue #303 — a mark carrying several
 /// changes shows its LATEST state (an inserted-then-deleted mark reads
-/// as deleted).
+/// as deleted). Issue #372 — a mark FORMATTING change tints nothing,
+/// like a text one (the overlay below skips `FormatChange`).
 fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
-    para.mark_revisions.last().map(|r| match r.kind {
-        engine::RevisionKind::Insert => REVISION_INSERT_COLOR,
-        engine::RevisionKind::Delete => REVISION_DELETE_COLOR,
-        engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => REVISION_MOVE_COLOR,
-        engine::RevisionKind::FormatChange => REVISION_INSERT_COLOR,
+    para.mark_revisions.iter().rev().find_map(|r| match r.kind {
+        engine::RevisionKind::Insert => Some(REVISION_INSERT_COLOR),
+        engine::RevisionKind::Delete => Some(REVISION_DELETE_COLOR),
+        engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => Some(REVISION_MOVE_COLOR),
+        engine::RevisionKind::FormatChange => None,
     })
 }
 
@@ -10547,7 +10557,13 @@ impl Engine {
                         if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
-                            DocumentTree::from_blocks(parsed.blocks)
+                            /* Issue #579 — the file's `data:` pictures
+                            become the document's media blobs; issue #714
+                            — its lists the document's numbering. */
+                            let mut doc = DocumentTree::from_blocks(parsed.blocks);
+                            doc.media.extend(parsed.media);
+                            doc.numbering = parsed.numbering;
+                            doc.with_list_markers_refreshed()
                         }
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
@@ -11073,33 +11089,24 @@ impl Engine {
             self.pending_format = Some(armed);
             return self.selection_changed();
         }
-        /* Sprint 14 (#14) — capture the pre-mutation `SpanStyle` at
-        the range's start before applying the patch; the
-        `FormatChange` revision carries it as `prev_attrs` so reject
-        can restore the original look. */
-        let prev_attrs_for_revision = if self.tracking_changes {
-            self.undo
-                .current()
-                .paragraph_at_path(&bridge_to_engine_path(range.start.path.clone()))
-                .map(|p| p.style_at(range.start.offset))
-                .unwrap_or_default()
-        } else {
-            SpanStyle::default()
-        };
         /* Issue #509 — every paragraph the range reaches (cells, rows,
         nested tables; the whole rectangle of a `TABLE_CELLS` selection),
         not the first one. */
         let targets = self.format_targets_in(self.undo.current(), &range.start, &range.end);
-        let new_doc = self.undo.current().apply_style_targets(&targets, patch);
+        /* Issue #381 — with review mode on, each stretch of uniformly
+        formatted text records its OWN pre-change formatting (the writer
+        serializes it as the run's `<w:rPrChange>`), and a change that
+        restores the recorded formatting drops the record. */
         let new_doc = if self.tracking_changes {
-            new_doc.tracked_format_change_targets(
+            let date = self.current_review_date();
+            self.undo.current().tracked_apply_style_targets(
                 &targets,
-                prev_attrs_for_revision,
-                self.review_author.clone(),
-                self.current_review_date(),
+                patch,
+                &self.review_author,
+                &date,
             )
         } else {
-            new_doc
+            self.undo.current().apply_style_targets(&targets, patch)
         };
         self.undo.push(new_doc);
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -19792,6 +19799,7 @@ impl Engine {
             plain: String::new(),
             html: String::new(),
             docx_fragment: Vec::new(),
+            media: Vec::new(),
             range: None,
         };
         let Some(sel) = self.selection.clone() else {
@@ -19816,7 +19824,9 @@ impl Engine {
         /* Issue #561 — the plain text walks every paragraph the selection
         reaches, the paragraphs formatting would act on (#509): across
         cells, rows and nested tables, a `TABLE_CELLS` rectangle by its
-        rows (cells joined with tabs, rows with newlines). */
+        rows (cells joined with tabs, rows with newlines). Issue #579 — a
+        picture has no plain-text form: `plain` leaves its U+FFFC sentinel
+        out (it travels in `html`). */
         let plain = doc.targets_plain_text(&self.format_targets_in(&doc, &start, &end));
         let estart = to_engine_pos(start);
         let eend = to_engine_pos(end);
@@ -19826,9 +19836,24 @@ impl Engine {
         for high-fidelity round-trip (UX_BEHAVIOR_SPEC §V). The
         paragraph-only `slice` still feeds the legacy `.docx`
         fragment path until `from_rich_paragraphs` learns to accept
-        blocks. */
+        blocks. Issue #579 — every picture's bytes ride its
+        `<img src="data:…">` (bounded), looked up in the REAL tree's
+        media map: the blobs are document-level, a story's synthetic
+        `selection_doc()` tree holds none of its own. Issue #714 — the
+        same tree says which lists are bulleted / numbered and which
+        paragraphs are headings (numbering and styles are document-level
+        too). */
         let block_slice = doc.slice_blocks(estart.clone(), eend.clone());
-        let html = engine::html::to_html_blocks(&block_slice);
+        let engine::html::ClipboardHtml { html, media } =
+            engine::html::to_clipboard_html(&block_slice, self.undo.current());
+        let media = media
+            .into_iter()
+            .map(|(key, blob)| bridge::ClipboardMedia {
+                key,
+                content_type: blob.content_type,
+                data: blob.data,
+            })
+            .collect();
         /* Issue #57 — the shell's prefetch skips the ZIP build. Issue
         #213 — when the source document carries a retained package
         (issue #134), splice its styles/numbering/theme/fontTable parts
@@ -19857,6 +19882,7 @@ impl Engine {
             plain,
             html,
             docx_fragment,
+            media,
             range,
         }
     }
@@ -19933,7 +19959,19 @@ impl Engine {
     /// and splice them in at the caret, replacing any non-empty selection.
     /// The rich counterpart of `do_paste_plain`.
     fn do_paste_html(&mut self, html: String) -> Event {
-        let blocks_in = engine::html::from_html_blocks(&html);
+        /* Issue #579 — a `data:` picture is registered under a key minted
+        in THIS document (`engine::html::HtmlTarget`), not referenced by
+        the source document's key, which names nothing here — or another
+        picture. The worker decodes the new blob after the reply
+        (`pending_media_entries`). Issue #714 — a list item names a list
+        of THIS document (its own list when it is still defined here,
+        else a new one), and every paragraph is formatted through this
+        document's style cascade. */
+        let (blocks_in, adopted) = {
+            let mut target = engine::html::HtmlTarget::new(self.undo.current());
+            let blocks = engine::html::from_html_blocks_into(&html, &mut target);
+            (blocks, target.finish())
+        };
         if blocks_in.is_empty() {
             /* No parseable content — leave the document untouched. */
             return self.selection_changed();
@@ -19949,10 +19987,18 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
-        let (base, start) = match self.paste_base("PasteHtml", &start, end) {
+        let (mut base, start) = match self.paste_base("PasteHtml", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
         };
+        /* The keys were minted against the current tree's media; deleting
+        the replaced selection never drops a blob (#299), so they are
+        still free in `base`. The numbering is the current tree's plus
+        the lists the fragment needed (a deletion changes no definition). */
+        base.media.extend(adopted.media);
+        if let Some(numbering) = adopted.numbering {
+            base.numbering = numbering;
+        }
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -33469,6 +33515,16 @@ mod insert_position_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_html_tests;
 
+/// Issues #714 / #716 - a copy -> paste keeps paragraph direction,
+/// alignment, lists, styles, links and table merges: copied in one
+/// headless engine, pasted into another (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_fidelity_tests;
+/// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
+/// headless engine, paste into another under a NEW key (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_media_tests;
+
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -33664,6 +33720,10 @@ mod nested_revision_tests;
 /// Issue #442 — structural edits tracked in review mode (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod tracked_structure_tests;
+
+/// Issue #381 — a tracked formatting change survives a save (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod tracked_format_save_tests;
 
 #[cfg(test)]
 mod revision_address_tests;

@@ -550,7 +550,20 @@ impl DocumentTree {
     /// tabs become spaces so one row stays one line — the rule
     /// [`Self::to_plain_text`] applies to a whole table. `targets` is what
     /// [`Self::range_targets`] / [`Self::cell_rect_targets`] resolved.
+    ///
+    /// Issue #579 — a picture has no plain-text form (Word writes no
+    /// character for one either): its U+FFFC sentinel is left out. A raw
+    /// object replacement character handed to another application — or
+    /// pasted back through a text door — is an object with no object
+    /// (#580); the picture itself travels in the HTML flavour.
     pub fn targets_plain_text(&self, targets: &[RangeTarget]) -> String {
+        self.targets_text(targets, false)
+    }
+
+    /// The walk behind [`Self::targets_plain_text`] and
+    /// [`Self::text_range`]: `keep_pictures` keeps every picture's
+    /// U+FFFC sentinel (the model's text as it is).
+    pub(crate) fn targets_text(&self, targets: &[RangeTarget], keep_pictures: bool) -> String {
         let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
             return String::new();
         };
@@ -591,7 +604,13 @@ impl DocumentTree {
             if lo >= hi {
                 continue;
             }
-            let text = &p.text[lo..hi];
+            let mut piece = String::new();
+            let text = if keep_pictures {
+                &p.text[lo..hi]
+            } else {
+                p.push_text_without_pictures(lo, hi, &mut piece);
+                piece.as_str()
+            };
             if crossed(steps) {
                 out.extend(text.chars().map(|ch| match ch {
                     '\n' | '\r' | '\t' => ' ',
