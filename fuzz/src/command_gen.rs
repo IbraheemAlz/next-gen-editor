@@ -1020,10 +1020,10 @@ impl Scenario {
                         slot: None,
                     },
                     Command::ApplyStyle {
-                        range: range(
+                        range: Some(range(
                             at(vec![4_277_599_998], 875_770_417),
                             at(vec![252_643_897], 0),
-                        ),
+                        )),
                         style_id: None,
                     },
                     Command::ExitHeaderFooter,
@@ -1058,10 +1058,10 @@ impl Scenario {
                     },
                     // #411 (a004c4360de0).
                     Command::ApplyStyle {
-                        range: range(
+                        range: Some(range(
                             at(vec![134_744_072], 2_399_207_250),
                             at(vec![793_988_896], 3_093_530_771),
-                        ),
+                        )),
                         style_id: None,
                     },
                     // #411 (c8514169): the same inside a header.
