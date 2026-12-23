@@ -209,7 +209,12 @@ pub enum Event {
         /// command guards and the readers refuse or clamp those on their
         /// doors, and a snapshot is a door they never see. Counted for the
         /// current document (not once per undo step that shares the
-        /// value). `0` for a snapshot the engine wrote itself.
+        /// value). `0` for a snapshot the engine wrote itself. Issues #686
+        /// / #679 — it also counts the byte offsets the restore repaired
+        /// (a style span past its text or inside a character, an inline
+        /// object off its U+FFFC — dropped —, a revision / link / field /
+        /// comment anchor outside its paragraph) and the drawing / table /
+        /// list measures it clamped.
         #[serde(default)]
         bounds_repaired: u32,
         /// Issue #503 - replayed log-tail commands the argument guards

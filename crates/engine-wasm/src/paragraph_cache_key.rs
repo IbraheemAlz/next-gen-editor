@@ -307,6 +307,14 @@ pub(crate) fn paragraph_layout_key(
         Some(engine::TextDirection::Ltr) => 1u8.hash(&mut h),
         Some(engine::TextDirection::Rtl) => 2u8.hash(&mut h),
     }
+    /* Issue #731 — a paragraph with no direction of its own takes its
+    style cascade's (`paragraph_base_direction`), which neither `direction`
+    nor the config shows: hash the resolution itself. */
+    matches!(
+        resolve_base_direction(para, cfg, sctx),
+        ShapingDirection::Rtl
+    )
+    .hash(&mut h);
     hash_indent(indent, &mut h);
     match line_height {
         None => 0u8.hash(&mut h),
