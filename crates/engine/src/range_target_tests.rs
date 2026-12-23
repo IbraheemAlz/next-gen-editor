@@ -391,3 +391,58 @@ fn tracked_formatting_resolves_the_same_targets() {
         assert!(p.mark_revisions.is_empty(), "{:?}", p.mark_revisions);
     }
 }
+
+/* ---- issue #741: a table edit renumbers the list at once ------------ */
+
+/// Every rendered paragraph as `text=marker`, in document order.
+fn markers(d: &DocumentTree) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut steps = Vec::new();
+    crate::visit_rendered_paragraphs(d.blocks.iter(), &mut steps, 0, &mut |_, p| {
+        let marker = p.resolved_marker.clone().unwrap_or_default();
+        out.push(format!("{}={marker}", p.text));
+    });
+    out
+}
+
+/// `doc(rows, cols)` with every paragraph, cells included, in ONE
+/// numbered list.
+fn numbered(rows: u32, cols: u32) -> DocumentTree {
+    doc(rows, cols).toggle_list_on_range(
+        at(BlockPath::top(0), 0),
+        at(BlockPath::top(2), 4),
+        crate::numbering::ListSynthesisKind::Number,
+    )
+}
+
+#[test]
+fn table_edits_that_remove_or_move_list_items_renumber_at_once() {
+    let d = numbered(2, 2);
+    assert_eq!(
+        markers(&d),
+        vec!["head=1.", "00=2.", "01=3.", "10=4.", "11=5.", "tail=6."]
+    );
+    let table = BlockPath::top(1);
+    /* DeleteRow: every later item moves up. */
+    assert_eq!(
+        markers(&d.delete_row(table.clone(), 0)),
+        vec!["head=1.", "10=2.", "11=3.", "tail=4."]
+    );
+    /* DeleteColumn. */
+    assert_eq!(
+        markers(&d.delete_column(table.clone(), 0)),
+        vec!["head=1.", "01=2.", "11=3.", "tail=4."]
+    );
+    /* MergeCells down a column: "10" moves ahead of "01". */
+    assert_eq!(
+        markers(&d.merge_cells(table.clone(), 0, 0, 1, 0)),
+        vec!["head=1.", "00=2.", "10=3.", "01=4.", "11=5.", "tail=6."]
+    );
+    /* DeleteTable, and the last row / column taking the table (#635). */
+    let gone = vec!["head=1.", "tail=2."];
+    assert_eq!(markers(&d.delete_table(table.clone())), gone);
+    let one_row = numbered(1, 2);
+    assert_eq!(markers(&one_row.delete_row(table.clone(), 0)), gone);
+    let one_col = numbered(2, 1);
+    assert_eq!(markers(&one_col.delete_column(table, 0)), gone);
+}

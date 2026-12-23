@@ -32,6 +32,7 @@ import {
     CutNotDeletedError,
     copy,
     cut,
+    isEmptyPayload,
     paste,
     writeSync,
 } from '../input/clipboard';
@@ -315,45 +316,18 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         }
 
         /* Tab — context-sensitive (Ctrl+Tab still falls through to the
-           textarea default). Inside a table cell it navigates cell-to-cell
-           (Shift+Tab = previous). Inside a list item it demotes/promotes
-           the outline level (Issue #42). Otherwise, in body text, it
-           inserts a real `\t` (U+0009), which the layout engine then
-           aligns to the paragraph's ruler tab stops (or the default
-           0.5-inch grid). preventDefault stops the browser stealing Tab
-           for focus navigation. */
+           textarea default), decided by the ENGINE (issue #664): one
+           `TAB_KEY`, resolved against the engine's live selection — in a
+           table cell it moves to the next / previous cell, in a list item
+           it demotes / promotes (issue #42), otherwise Tab inserts a real
+           `\t` that layout aligns to the ruler tab stops (Shift+Tab does
+           nothing there). The shell reads no state for it: its mirror of
+           the last SELECTION_CHANGED lags the queue, so Enter then Tab
+           used to demote the PREVIOUS list item. preventDefault stops the
+           browser stealing Tab for focus navigation. */
         if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
-            const caret = props.store.caretLogical();
-            const inCell = !!caret && caret.path.steps.some((s) => s.kind === 'CELL');
-            const ilvl = props.store.listIlvl();
-            if (inCell) {
-                void props.client.dispatch({
-                    type: 'MOVE_CARET',
-                    direction: e.shiftKey ? 'PrevCell' : 'NextCell',
-                    extend: false,
-                });
-            } else if (caret && ilvl !== undefined) {
-                /* Caret sits in a list item — demote (Tab) or promote
-                   (Shift+Tab) its outline level instead of inserting a
-                   tab character or no-op'ing. Issue #53 — engine-live
-                   caret, not the async UI mirror. */
-                void props.client.dispatch({
-                    type: 'CHANGE_LIST_LEVEL',
-                    range: { start: caret, end: caret },
-                    delta: e.shiftKey ? -1 : 1,
-                });
-            } else if (caret && !e.shiftKey) {
-                /* Body paragraph → insert a tab character. Shift+Tab in body
-                   has no outdent command yet, so it is a no-op (it still
-                   preventDefaults to avoid focus loss). Issue #53 —
-                   engine-live caret, not the async UI mirror. */
-                void props.client.dispatch({
-                    type: 'INSERT_TEXT',
-                    at: undefined,
-                    text: '\t',
-                });
-            }
+            void props.client.dispatch({ type: 'TAB_KEY', shift: e.shiftKey });
             return;
         }
 
@@ -471,7 +445,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            focus dependency. A miss falls through to the #48 async path
            unchanged. */
         const hit = picture ? null : prefetch.take();
-        if (hit && (hit.plain === '' || writeSync(e, hit))) return;
+        if (hit && (isEmptyPayload(hit) || writeSync(e, hit))) return;
         copy(props.client).catch((err: unknown) => {
             /* Only a ClipboardWriteError means the BROWSER blocked the
                write — anything else is an engine/dispatch failure and
@@ -528,7 +502,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            write in flight, so DELETE_AT_CARET removes exactly the range
            that was just written. */
         const hit = prefetch.take();
-        if (hit && hit.plain === '') return;
+        if (hit && isEmptyPayload(hit)) return;
         if (hit && writeSync(e, hit)) {
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })
