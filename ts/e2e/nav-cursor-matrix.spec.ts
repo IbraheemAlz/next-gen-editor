@@ -608,6 +608,57 @@ test('row 21: PageDown / PageUp move by the viewport height and keep the sticky 
     expect(Math.abs(back.offset - 9)).toBeLessThanOrEqual(1);
 });
 
+/* Row 21 residue (#569) — memo §5: "In header editing they walk the part
+ * instances page by page". PageDown / PageUp while a header is edited move
+ * the story to the same part on the next / previous page, the caret on the
+ * same place of the part at the sticky x, the band outline and the caret
+ * overlay on that page; past the first / last page nothing moves. */
+test('row 21 residue: PageDown / PageUp in a header walk the part from page to page', async ({
+    page,
+}) => {
+    await openText(page, lines(150));
+    await expect(page.locator('.editor-page[data-page-index="2"]')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Edit header' }).click();
+    await expect(page.locator('.editor-page[data-page-index="0"] .story-band')).toHaveCount(1);
+    await page.keyboard.type('Header text');
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+    const s0 = await sel(page);
+    expect(s0.editing_story).toMatchObject({ area: 'Header', page: 0 });
+    expect((await caretPos(page)).offset).toBe(3);
+
+    await page.keyboard.press('PageDown');
+    let s = await sel(page);
+    expect(s.editing_story, 'the next page instance').toMatchObject({ area: 'Header', page: 1 });
+    expect(await caretPos(page)).toMatchObject({ block: 0, offset: 3 });
+    expect(Math.abs(s.caret.x - s0.caret.x), 'the column holds').toBeLessThan(1);
+    await expect(page.locator('.editor-page[data-page-index="1"] .story-band')).toHaveCount(1);
+    let at = await pageOfCaret(page);
+    expect(at.page, 'the caret overlay on page 1').toBe(1);
+    /* The caret was revealed: its overlay is inside the viewport. */
+    const viewport = (await box(page, '.editor-viewport'))!;
+    const caret = (await box(page, '.caret'))!;
+    expect(caret.top).toBeGreaterThanOrEqual(viewport.top);
+    expect(caret.bottom).toBeLessThanOrEqual(viewport.bottom);
+
+    await page.keyboard.press('PageDown');
+    expect((await sel(page)).editing_story).toMatchObject({ page: 2 });
+    await page.keyboard.press('PageUp');
+    await page.keyboard.press('PageUp');
+    s = await sel(page);
+    expect(s.editing_story).toMatchObject({ area: 'Header', page: 0 });
+    expect(await caretPos(page)).toMatchObject({ block: 0, offset: 3 });
+    /* Nothing above the first page. */
+    await page.keyboard.press('PageUp');
+    expect((await sel(page)).editing_story).toMatchObject({ page: 0 });
+    at = await pageOfCaret(page);
+    expect(at.page).toBe(0);
+    /* Still the same part: typing lands in it. */
+    await page.keyboard.type('x');
+    await expect(page.locator('.a11y-mirror [role="banner"]').first()).toContainText('Heaxder text');
+    await expect(page.locator('.a11y-mirror > p').first()).toHaveText(/^Line 1 of/);
+});
+
 /* --------------------------------------------------------------- row 33 */
 
 /** The body paragraphs' text, from the accessibility mirror. */
