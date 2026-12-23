@@ -1,6 +1,8 @@
 /**
- * TrackChangesSidebar — read-only review panel listing every
- * tracked-change revision the engine has parsed from the loaded `.docx`.
+ * TrackChangesSidebar — review panel listing every tracked change of the
+ * document, the body's first, then (issue #368) those in headers, footers,
+ * notes and text boxes, each with a badge naming its story. Accept / Reject
+ * act on any row whatever is being edited.
  *
  * Consumes `engine.revisionsSnapshot()` (an optional capability on
  * EngineHandle). Re-fetches on DOCUMENT_LOADED/RECOVERED/FORMATTING_CHANGED,
@@ -26,7 +28,7 @@ import {
     type RevisionSnapshot,
 } from '@nge/core';
 import { protectionGate } from './protectionGate';
-import { kindLabel, locationLabel } from './revisionLocation';
+import { kindLabel, locationLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
 
 export interface TrackChangesSidebarProps {
@@ -148,6 +150,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                 data-block={rev.block}
                                 data-revision-id={rev.revision_id}
                                 data-depth={rev.depth ?? 0}
+                                data-story={rev.story?.area}
                             >
                                 <div class="nge-tc__row-head">
                                     <span class={`nge-tc__kind nge-tc__kind--${rev.kind}`}>
@@ -157,6 +160,9 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                 </div>
                                 <div class="nge-tc__meta">
                                     <span>{fmtDate(rev.date)}</span>
+                                    <Show when={storyLabel(rev)}>
+                                        {(label) => <span class="nge-tc__story">{label()}</span>}
+                                    </Show>
                                     <span class="nge-tc__loc">{locationLabel(rev)}</span>
                                 </div>
                                 <div class="nge-tc__actions">

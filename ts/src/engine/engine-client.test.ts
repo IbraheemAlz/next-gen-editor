@@ -108,6 +108,29 @@ describe('request routing', () => {
     });
 });
 
+describe('the clock on the request envelope (#793)', () => {
+    const clockOf = (at: number): unknown => (worker().sent[at] as { clock?: unknown }).clock;
+    const at = (h: number, m: number): Date => new Date(2026, 11, 23, h, m, 0);
+
+    it('stamps a field update with the time it is ISSUED, every time', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(at(9, 5));
+        void client.dispatch({ type: 'UPDATE_FIELDS' } as Command);
+        vi.setSystemTime(at(10, 30));
+        void client.dispatch({ type: 'UPDATE_FIELDS' } as Command);
+        expect(clockOf(0)).toMatchObject({ type: 'SET_RENDER_DATE', hour: 9, minute: 5 });
+        expect(clockOf(1)).toMatchObject({ type: 'SET_RENDER_DATE', hour: 10, minute: 30 });
+        /* One request each: the clock rides the command's own message. */
+        expect(worker().sent).toHaveLength(2);
+        expect(worker().sent[1]!.cmd).toEqual({ type: 'UPDATE_FIELDS' });
+    });
+
+    it('sends no clock with a command that evaluates no field', () => {
+        void client.dispatch(insert);
+        expect(worker().last).not.toHaveProperty('clock');
+    });
+});
+
 describe('lastSelectionMoveSentAt (#486)', () => {
     it('is undefined until a selection-moving command is dispatched', () => {
         expect(client.lastSelectionMoveSentAt).toBeUndefined();

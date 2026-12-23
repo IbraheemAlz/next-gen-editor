@@ -622,6 +622,10 @@ pub struct LayoutField {
     /// trimmed source string so re-evaluation rules live in one place
     /// (`engine::Field::keyword` + `evaluate`).
     pub instruction: String,
+    /// Issue #782 — the language a DATE / TIME value is written in
+    /// (`engine::StyleCascade::field_language`, resolved where the overlay
+    /// is built: the paginator knows neither runs nor styles).
+    pub language: engine::DateLanguage,
     /// Per-page evaluated string the paginator stamps before flushing.
     /// `None` ⇒ renderer paints the original cached glyphs.
     pub evaluated_text: Option<String>,
