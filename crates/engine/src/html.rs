@@ -907,62 +907,68 @@ fn parse_cell_style(css: &str) -> CellProperties {
     props
 }
 
-/// Find the first `<table` opening tag in `s` (case-insensitive),
-/// returning its start byte index or `None`.
+/// Find the first `<name` opening tag in `s` (ASCII case-insensitive; the
+/// name must end at `>`, `/`, whitespace or the end of `s`), returning its
+/// start byte index or `None`. Issue #374 / #378 — scans `s` in place: it
+/// used to lowercase the WHOLE rest of the input on every call, and the
+/// table scanners call it once per tag, so a paste of N nested tables cost
+/// O(N x input).
 fn find_open_tag(s: &str, name: &str) -> Option<usize> {
-    let lower = s.to_ascii_lowercase();
-    let needle_full = format!("<{name}");
-    let mut from = 0;
-    while let Some(rel) = lower[from..].find(&needle_full) {
-        let at = from + rel;
-        let after = at + needle_full.len();
-        /* Reject tag-name prefix collisions: `<table` must end at `>`,
-        whitespace, or `/`. */
-        match lower.as_bytes().get(after) {
-            None => return Some(at),
-            Some(&b) if b == b'>' || b == b'/' || b.is_ascii_whitespace() => return Some(at),
-            _ => from = after,
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while let Some(rel) = bytes.get(i..)?.iter().position(|&b| b == b'<') {
+        let at = i + rel;
+        if tag_name_at(bytes, at + 1, name.as_bytes()) {
+            return Some(at);
         }
+        i = at + 1;
     }
     None
 }
 
+/// `true` when `bytes[at..]` spells the tag name `name` (ASCII
+/// case-insensitive) and the name ends right after it: at `>`, `/`,
+/// whitespace or the end of the input (`<tablex` is no `<table`).
+fn tag_name_at(bytes: &[u8], at: usize, name: &[u8]) -> bool {
+    let Some(candidate) = at
+        .checked_add(name.len())
+        .and_then(|end| bytes.get(at..end))
+    else {
+        return false;
+    };
+    candidate.eq_ignore_ascii_case(name)
+        && match bytes.get(at + name.len()) {
+            None => true,
+            Some(&b) => b == b'>' || b == b'/' || b.is_ascii_whitespace(),
+        }
+}
+
 /// Locate the matching `</table>` for a `<table>` opening at `from`.
 /// Returns `(close_start, after_close)` byte offsets. Tolerates nested
-/// tables by counting depth.
+/// tables by counting depth. One forward scan (issue #374 / #378 — it
+/// re-searched, and re-lowercased, the rest of the input per tag).
 fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
-    let lower = s.to_ascii_lowercase();
+    const CLOSE: &[u8] = b"</table>";
+    let bytes = s.as_bytes();
     let mut depth: u32 = 1;
     let mut i = from + "<table".len();
-    while i < s.len() {
-        if let Some(open_rel) = find_open_tag(&s[i..], "table") {
-            let abs_open = i + open_rel;
-            if let Some(close_rel) = lower[i..].find("</table>") {
-                let abs_close = i + close_rel;
-                if abs_open < abs_close {
-                    depth += 1;
-                    i = abs_open + "<table".len();
-                    continue;
-                }
-                depth -= 1;
-                if depth == 0 {
-                    return Some((abs_close, abs_close + "</table>".len()));
-                }
-                i = abs_close + "</table>".len();
-                continue;
-            }
-            return None;
-        }
-        if let Some(close_rel) = lower[i..].find("</table>") {
-            let abs_close = i + close_rel;
+    while let Some(rel) = bytes.get(i..)?.iter().position(|&b| b == b'<') {
+        let at = i + rel;
+        if tag_name_at(bytes, at + 1, b"table") {
+            depth += 1;
+            i = at + "<table".len();
+        } else if bytes
+            .get(at..at + CLOSE.len())
+            .is_some_and(|c| c.eq_ignore_ascii_case(CLOSE))
+        {
             depth -= 1;
             if depth == 0 {
-                return Some((abs_close, abs_close + "</table>".len()));
+                return Some((at, at + CLOSE.len()));
             }
-            i = abs_close + "</table>".len();
-            continue;
+            i = at + CLOSE.len();
+        } else {
+            i = at + 1;
         }
-        return None;
     }
     None
 }
@@ -1018,8 +1024,9 @@ fn split_cells(row_body: &str) -> Vec<(Option<String>, &str)> {
 }
 
 /// Parse a `<table>...</table>` substring (excluding the outer tags
-/// for inner scan, but accepting the full thing) into a `Table`.
-fn parse_table_html(table_str: &str) -> Option<Table> {
+/// for inner scan, but accepting the full thing) into a `Table`. `cells`
+/// is how many table cells already enclose it (issue #378).
+fn parse_table_html(table_str: &str, cells: u32) -> Option<Table> {
     /* Skip past the opening `<table ...>`. */
     let open_end = table_str.find('>')?;
     let body = &table_str[open_end + 1..];
@@ -1036,9 +1043,9 @@ fn parse_table_html(table_str: &str) -> Option<Table> {
         for (style, cell_inner) in split_cells(row_inner) {
             let props = style.as_deref().map(parse_cell_style).unwrap_or_default();
             /* Cell contents — recursive descent: parse nested
-            paragraphs (and tables) into Block via `from_html_blocks`
-            for full nesting support. */
-            let blocks = from_html_blocks(cell_inner);
+            paragraphs (and tables) into Block via `blocks_at`, one cell
+            deeper (bounded by the nesting cap, issue #378). */
+            let blocks = blocks_at(cell_inner, cells + 1);
             let final_blocks = if blocks.is_empty() {
                 vec![Block::Paragraph(Paragraph::default())]
             } else {
@@ -1086,7 +1093,20 @@ fn parse_table_html(table_str: &str) -> Option<Table> {
 /// descent. Inline images inside paragraphs are not extracted by this
 /// path — they are picked up by the inner `from_html`'s `<img>`
 /// handling (which fills in `inline_objects` on each Paragraph).
+///
+/// Issue #378 — the HTML door of the model's nesting bound (`.html` open
+/// and HTML paste both come through here): a table whose cells would sit
+/// deeper than [`crate::MAX_TABLE_NESTING`] cells is not parsed as a grid —
+/// its markup goes through [`from_html`], which keeps the text (one
+/// paragraph per `<tr>`) with an explicit stack. The descent therefore
+/// recurses at most that many levels whatever the input nests, and the
+/// result holds the model invariant.
 pub fn from_html_blocks(html: &str) -> Vec<Block> {
+    blocks_at(html, 0)
+}
+
+/// [`from_html_blocks`] for markup already `cells` table cells deep.
+fn blocks_at(html: &str, cells: u32) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {
@@ -1100,7 +1120,11 @@ pub fn from_html_blocks(html: &str) -> Vec<Block> {
                 match find_close_table(rest, idx) {
                     Some((_close_start, after_close)) => {
                         let table_str = &rest[idx..after_close];
-                        if let Some(t) = parse_table_html(table_str) {
+                        if cells >= crate::MAX_TABLE_NESTING {
+                            /* Its cells would sit past the cap: keep the
+                            text, not the grid. */
+                            out.extend(from_html(table_str).into_iter().map(Block::Paragraph));
+                        } else if let Some(t) = parse_table_html(table_str, cells) {
                             out.push(Block::Table(t));
                         }
                         rest = &rest[after_close..];
@@ -2192,5 +2216,69 @@ mod tests {
         let plain = from_html_document("<p>no envelope</p>");
         assert_eq!(plain.direction, None);
         assert_eq!(plain.blocks.len(), 1);
+    }
+
+    /// `n` tables, each opened inside the previous one's (never closed)
+    /// row and cell, the innermost holding `inner` — the shape that nests
+    /// as deep as it is long (closed `</td>` / `</tr>` cut the descent).
+    fn hostile_tower(n: usize, inner: &str) -> String {
+        let mut html = "<table><tr><td>".repeat(n);
+        html.push_str(inner);
+        html.push_str(&"</table>".repeat(n));
+        html
+    }
+
+    /// Issue #378 — the HTML door of the nesting bound: a paste nesting
+    /// tables 20 000 deep parses into a tree that keeps the model invariant
+    /// (grids down to `MAX_TABLE_NESTING` cells, the rest as paragraphs),
+    /// its text kept, without recursing per level.
+    #[test]
+    fn a_hostile_table_tower_is_capped_at_the_model_bound_and_keeps_its_text() {
+        let html = hostile_tower(20_000, "deep text");
+        let blocks = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                /* The descent is bounded by the cap, not by the input: an
+                unoptimized build spends over 16 KiB of stack per level
+                (an optimized one under 4 KiB), so 64 levels fit here
+                while one level per input table (the old descent) would
+                need over 300 MiB. */
+                .stack_size(8 << 20)
+                .spawn_scoped(s, || from_html_blocks(&html))
+                .expect("spawn")
+                .join()
+                .expect("join")
+        });
+        assert_eq!(crate::max_cell_depth(&blocks), crate::MAX_TABLE_NESTING);
+        assert_eq!(crate::blocks_nesting_excess(&blocks), None);
+        let mut texts = Vec::new();
+        crate::for_each_paragraph_nested(&blocks, &mut |_, p| texts.push(p.text.clone()));
+        assert!(
+            texts.iter().any(|t| t.contains("deep text")),
+            "the innermost text survives: {:?}",
+            texts.last()
+        );
+        /* The same through the `.html` open path. */
+        let doc = from_html_document(&format!("<html><body>{html}</body></html>"));
+        assert_eq!(crate::blocks_nesting_excess(&doc.blocks), None);
+        /* The cap itself stays a grid all the way down. */
+        let at_cap = from_html_blocks(&hostile_tower(crate::MAX_TABLE_NESTING as usize, "x"));
+        assert_eq!(crate::max_cell_depth(&at_cap), crate::MAX_TABLE_NESTING);
+    }
+
+    /// Issue #374 / #378 — the table scanners are linear: the tag finder no
+    /// longer lowercases the rest of the input per call. Spelling and
+    /// boundaries are unchanged.
+    #[test]
+    fn the_table_scanners_match_tags_case_insensitively_on_a_name_boundary() {
+        assert_eq!(find_open_tag("ab<TaBlE x>", "table"), Some(2));
+        assert_eq!(find_open_tag("<tablex><table/>", "table"), Some(8));
+        assert_eq!(find_open_tag("<table", "table"), Some(0));
+        assert_eq!(find_open_tag("<tab", "table"), None);
+        let s = "<table><TABLE>x</Table></table>tail";
+        assert_eq!(find_close_table(s, 0), Some((23, 31)));
+        assert_eq!(find_close_table("<table><table></table>", 0), None);
+        /* Many sibling tables: one pass each, the whole paste linear. */
+        let siblings = "<table><tr><td>c</td></tr></table>".repeat(20_000);
+        assert_eq!(from_html_blocks(&siblings).len(), 20_000);
     }
 }

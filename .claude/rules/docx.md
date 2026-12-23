@@ -760,7 +760,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   paths; untouched source rows re-emit byte for byte. Harness:
   `tools/roundtrip` step 63.
 - **Nested tables (issue #440).** Every revision walker reaches every
-  nesting depth down to `engine::MAX_REVISION_TABLE_DEPTH` (64, the
+  nesting depth down to `engine::MAX_TABLE_NESTING` (64, the
   reader's `MAX_TABLE_NESTING_DEPTH`; the #378 bound): the resolver's
   text pass / `has_revisions` / the move-marker sweep walk
   `engine::for_each_paragraph_nested` (NOT `fields::for_each_paragraph_deep`,

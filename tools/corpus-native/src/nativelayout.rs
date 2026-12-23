@@ -57,8 +57,9 @@ const DEFAULT_PX_SIZE: f32 = 12.0;
 /// / corrupted-`.docx` case). `catch_unwind` cannot stop a stack overflow —
 /// that aborts the process outright — so this harness bounds descent itself
 /// rather than relying on the panic-capture layer. Word's own practical
-/// nesting bound is far shallower than this.
-const MAX_TABLE_NESTING: u32 = 64;
+/// nesting bound is far shallower than this. Issue #378 — the model's one
+/// bound, which the reader keeps.
+const MAX_TABLE_NESTING: u32 = engine::MAX_TABLE_NESTING;
 
 fn twips_pt(twips: i32) -> f32 {
     twips as f32 / 20.0
