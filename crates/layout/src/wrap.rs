@@ -706,6 +706,7 @@ mod tests {
             frame_origin: Point::default(),
             wrap,
             text_box: None,
+            drawing: None,
         }
     }
 

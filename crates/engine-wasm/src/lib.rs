@@ -3187,12 +3187,16 @@ fn build_inline_object_infos(
                 layout px. `<wp:inline>` keeps the Phase 7 in-line box. */
                 kind: match obj.anchor.as_deref() {
                     Some(anchor) => layout::paragraph::InlineObjectInfoKind::FloatingImage {
-                        rel_id: kind.image_media_key().unwrap_or_default().to_string(),
+                        picture: layout::InlinePicture::Media(
+                            kind.image_media_key().unwrap_or_default().to_string(),
+                        ),
                         spec: float_spec_from_anchor(anchor, scale),
                         wrap: float_wrap_from_anchor(anchor, scale),
                     },
                     None => layout::paragraph::InlineObjectInfoKind::Image {
-                        rel_id: kind.image_media_key().unwrap_or_default().to_string(),
+                        picture: layout::InlinePicture::Media(
+                            kind.image_media_key().unwrap_or_default().to_string(),
+                        ),
                     },
                 },
             },
@@ -3286,6 +3290,7 @@ fn build_inline_object_infos(
                         spec,
                         wrap,
                         text_box: Box::new(glyph),
+                        drawing: None,
                     },
                 }
             }
@@ -7939,8 +7944,9 @@ fn collect_table_line_geom_at(
     }
 }
 
-/// Issue #44 — collect on-canvas rects for every inline image in a
-/// paragraph box. Mirrors the display-list image math in `render::scene`
+/// Issue #44 — collect on-canvas rects for every inline image (and, since
+/// issue #856, drawing: no media key) in a paragraph box. Mirrors the
+/// display-list image math in `render::scene`
 /// exactly: the image's bottom edge sits flush with the line baseline,
 /// its height is the glyph's `inline_object_height` (the grown ascent),
 /// and its width is the reserved glyph advance. Coordinates are absolute
@@ -7962,7 +7968,8 @@ fn collect_paragraph_image_rects(
         let mut pen = 0.0_f32;
         for run in &line.runs {
             for g in &run.glyphs {
-                if let Some(rel) = g.inline_image_rel_id.as_deref() {
+                if let Some(picture) = &g.inline_picture {
+                    let rel = picture.media_key().unwrap_or_default();
                     let x0 = line_x + pen;
                     let y1 = baseline;
                     let y0 = y1 - g.inline_object_height;
@@ -25213,7 +25220,7 @@ mod tests {
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,

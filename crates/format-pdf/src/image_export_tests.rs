@@ -7,8 +7,8 @@ use super::*;
 use engine::ImageBlob;
 use layout::paragraph::InlineObjectInfoKind;
 use layout::{
-    FloatAnchorRef, FloatBox, FloatWrap, InlineObjectInfo, Margins, ParagraphConfig, Point, Size,
-    StyleSpan, layout_paragraph,
+    FloatAnchorRef, FloatBox, FloatWrap, InlineObjectInfo, InlinePicture, Margins, ParagraphConfig,
+    Point, Size, StyleSpan, layout_paragraph,
 };
 use std::io::Read;
 use std::sync::Arc;
@@ -85,6 +85,7 @@ fn float(rel: &str, behind: bool, origin: Point, size: Size, z: u32) -> FloatBox
         frame_origin: Point { x: 0.0, y: 0.0 },
         wrap: FloatWrap::default(),
         text_box: None,
+        drawing: None,
     }
 }
 
@@ -100,7 +101,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             width_px: 40.0,
             height_px: 30.0,
             kind: InlineObjectInfoKind::Image {
-                rel_id: "rIdPng".into(),
+                picture: InlinePicture::Media("rIdPng".into()),
             },
         },
         InlineObjectInfo {
@@ -108,7 +109,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             width_px: 50.0,
             height_px: 20.0,
             kind: InlineObjectInfoKind::Image {
-                rel_id: "rIdJpg".into(),
+                picture: InlinePicture::Media("rIdJpg".into()),
             },
         },
     ];
@@ -315,7 +316,7 @@ fn inline_rect(page: &PageBox, rel: &str) -> (f32, f32, f32, f32) {
         let mut pen = 0.0;
         for run in &line.runs {
             for g in &run.glyphs {
-                if g.inline_image_rel_id.as_deref() == Some(rel) {
+                if g.inline_picture.as_ref().and_then(InlinePicture::media_key) == Some(rel) {
                     let x = page.margins.left + para.origin.x + line.origin.x + pen;
                     let baseline = page.margins.top + para.origin.y + line.origin.y + line.baseline;
                     return (x, baseline, g.x_advance, g.inline_object_height);
@@ -478,7 +479,7 @@ fn inline_image_glyphs_are_not_shown_as_text() {
         .iter()
         .flat_map(|l| &l.runs)
         .flat_map(|r| &r.glyphs)
-        .filter(|g| g.inline_image_rel_id.is_none() && g.float.is_none())
+        .filter(|g| g.inline_picture.is_none() && g.float.is_none())
         .count();
     let (pdf, _) = export(PdfProfile::Plain);
     let content = page_content(&objects(&pdf));

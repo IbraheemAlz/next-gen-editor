@@ -10,6 +10,7 @@ pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
 pub mod decor;
+pub mod drawing;
 pub mod floats;
 #[cfg(test)]
 mod fragment_layout_tests;
@@ -31,6 +32,7 @@ pub mod table_place;
 mod table_split;
 #[cfg(test)]
 mod table_split_tests;
+pub mod vector;
 pub mod watchdog;
 pub mod wrap;
 #[cfg(test)]
@@ -48,6 +50,7 @@ pub use boxes::{
     VisualRun, WrapSide, stacked_height,
 };
 pub use column_flow::{ColumnReflow, refit_fragment};
+pub use drawing::{DrawingBox, DrawingImage, DrawingItem, DrawingText, InlinePicture};
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
@@ -68,6 +71,10 @@ pub use paragraph::{
 pub use pattern::{MAX_PATTERN_TILES, pattern_tile_bound};
 pub use table_bidi::mirror_bidi_visual;
 pub use table_place::{place_table, resolve_table_placement};
+pub use vector::{
+    GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,
+    VectorStroke,
+};
 pub use watchdog::{
     BlockFingerprint, DegradeReason, DegradeStage, FastPathMismatch, LayoutDegradation,
     PageRefConvergence, Watchdog, converge_page_refs, converge_stamped, geometry_fingerprint,

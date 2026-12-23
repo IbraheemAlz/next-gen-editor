@@ -7,11 +7,13 @@
 //! and lowers it to a linear [`DisplayList`] any backend interprets. `kurbo`
 //! is the geometry vocabulary, `peniko` the paint vocabulary.
 
-use kurbo::{Affine, Rect};
+use kurbo::{Affine, Point, Rect};
 use layout::{
-    BorderSide as Side, BorderUnits, LayoutBlock, NoteBand, PageBox, ParagraphBox, TableBox,
+    BorderSide as Side, BorderUnits, DrawingBox, DrawingItem, InlinePicture, LayoutBlock, NoteBand,
+    PageBox, ParagraphBox, PathItem, TableBox,
 };
 use peniko::{Brush, Color};
+use std::sync::Arc;
 
 /// Font identifier — a key into the engine's font map.
 pub type FontId = String;
@@ -70,8 +72,7 @@ pub struct GlyphRun {
     pub bg_color: Option<[u8; 4]>,
 }
 
-/// One backend-agnostic drawing command. Batch 1 freezes this set; paths,
-/// images, and layers arrive with the features that need them.
+/// One backend-agnostic drawing command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DisplayCmd {
     FillRect {
@@ -93,6 +94,14 @@ pub enum DisplayCmd {
     DrawImage {
         rect: Rect,
         media_key: String,
+    },
+    /// Issue #856 — one path of a drawing: filled, then stroked, with its
+    /// own transform and the drawing's top-left corner at `at`. What its
+    /// numbers mean to a painter is [`crate::path`]. Culled by
+    /// [`crate::path::painted_rect`] where a back end culls at all.
+    DrawPath {
+        item: Arc<PathItem>,
+        at: Point,
     },
     /// UI-polish sprint — paint one page "card" (Google Docs / Word
     /// print-layout look): a white rectangle floating over the gray
@@ -316,10 +325,8 @@ fn paint_note_band(
 /// group the objects are ordered by `z_order` (`relativeHeight`) — the
 /// sort is stable so equal z-orders keep anchor order. `FloatBox.origin`
 /// is page-relative (page top-left, not the content area), so only the
-/// page's stacked `top` is added. Hidden objects (`hidden="1"`) stay in
-/// the box list for hit-testing but are never painted; an object with a
-/// degenerate size paints nothing (the backend would reject an empty
-/// rect anyway).
+/// page's stacked `top` is added. What paints at all is
+/// [`layout::FloatBox::paints`]'s call.
 fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCmd>) {
     if page.floats.is_empty() {
         return;
@@ -327,20 +334,27 @@ fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCm
     let mut group: Vec<&layout::FloatBox> = page
         .floats
         .iter()
-        .filter(|f| f.behind_doc == behind && !f.hidden)
+        .filter(|f| f.behind_doc == behind && f.paints())
         .collect();
     if group.is_empty() {
         return;
     }
     group.sort_by_key(|f| f.z_order);
     for f in group {
-        if f.size.width <= 0.0 || f.size.height <= 0.0 {
-            continue;
-        }
         let x0 = f.origin.x as f64;
         let y0 = (top + f.origin.y) as f64;
         if f.text_box.is_some() {
             paint_text_box(f, 0.0, top, BorderUnits::screen(page.scale), cmds);
+            continue;
+        }
+        if let Some(d) = f.drawing.as_deref() {
+            paint_drawing(
+                d,
+                f.origin.x,
+                top + f.origin.y,
+                BorderUnits::screen(page.scale),
+                cmds,
+            );
             continue;
         }
         cmds.push(DisplayCmd::DrawImage {
@@ -348,6 +362,71 @@ fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCm
             media_key: f.rel_id.clone(),
         });
     }
+}
+
+/// Issue #856 — paint a drawing with its top-left corner at `(x, y)`: its
+/// items in order, each through the command its kind has already. Text and
+/// pictures that only move are placed where they land; a turned or scaled
+/// one paints under a transform.
+fn paint_drawing(
+    drawing: &DrawingBox,
+    x: f32,
+    y: f32,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    let at = Point::new(f64::from(x), f64::from(y));
+    for item in &drawing.items {
+        match item {
+            DrawingItem::Path(path) => cmds.push(DisplayCmd::DrawPath {
+                item: path.clone(),
+                at,
+            }),
+            DrawingItem::Image(im) => {
+                let [x0, y0, x1, y1] = im.rect;
+                under_transform(im.transform, x, y, cmds, |dx, dy, cmds| {
+                    cmds.push(DisplayCmd::DrawImage {
+                        rect: Rect::new(
+                            f64::from(dx + x0),
+                            f64::from(dy + y0),
+                            f64::from(dx + x1),
+                            f64::from(dy + y1),
+                        ),
+                        media_key: im.media_key.clone(),
+                    });
+                });
+            }
+            DrawingItem::Text(t) => {
+                under_transform(t.transform, x, y, cmds, |dx, dy, cmds| {
+                    paint_blocks(&t.blocks, dx, dy, None, None, units, cmds);
+                });
+            }
+        }
+    }
+}
+
+/// Paint `draw` in the space `t` maps into the drawing at `(x, y)`: at the
+/// offset it amounts to, or between a push and a pop of the transform.
+fn under_transform(
+    t: layout::Transform,
+    x: f32,
+    y: f32,
+    cmds: &mut Vec<DisplayCmd>,
+    draw: impl FnOnce(f32, f32, &mut Vec<DisplayCmd>),
+) {
+    if !t.is_finite() {
+        return;
+    }
+    if let Some((dx, dy)) = t.as_translation() {
+        draw(x + dx, y + dy, cmds);
+        return;
+    }
+    let [a, b, c, d, e, f] = t.then(layout::Transform::translate(x, y)).0;
+    cmds.push(DisplayCmd::PushTransform(Affine::new(
+        [a, b, c, d, e, f].map(f64::from),
+    )));
+    draw(0.0, 0.0, cmds);
+    cmds.push(DisplayCmd::PopTransform);
 }
 
 /// Issue #83 — paint one text box: shape fill, the story clipped to the
@@ -379,6 +458,11 @@ fn paint_text_box(
     let x0 = (base_x + f.origin.x) as f64;
     let y0 = (base_y + f.origin.y) as f64;
     let rect = Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64);
+    /* Issue #856 — a shape that is no plain rectangle: its own geometry,
+    fill and line, under the story. */
+    if let Some(d) = f.drawing.as_deref() {
+        paint_drawing(d, base_x + f.origin.x, base_y + f.origin.y, units, cmds);
+    }
     if let Some([r, g, b, a]) = tb.source.fill {
         cmds.push(DisplayCmd::FillRect {
             rect,
@@ -433,13 +517,21 @@ fn paint_frame_floats(
     let mut group: Vec<&layout::FloatBox> = tb
         .floats
         .iter()
-        .filter(|f| f.behind_doc == behind && !f.hidden)
+        .filter(|f| f.behind_doc == behind && f.paints())
         .collect();
     group.sort_by_key(|f| f.z_order);
     for f in group {
         if f.text_box.is_some() {
             paint_text_box(f, content_x, content_y, units, cmds);
-        } else if f.size.width > 0.0 && f.size.height > 0.0 {
+        } else if let Some(d) = f.drawing.as_deref() {
+            paint_drawing(
+                d,
+                content_x + f.origin.x,
+                content_y + f.origin.y,
+                units,
+                cmds,
+            );
+        } else {
             let x0 = (content_x + f.origin.x) as f64;
             let y0 = (content_y + f.origin.y) as f64;
             cmds.push(DisplayCmd::DrawImage {
@@ -480,7 +572,7 @@ fn paint_blocks(
             LayoutBlock::Paragraph(p) => {
                 let decor = layout::paragraph_decor(blocks, i, units, decor_clip);
                 paint_paragraph_decor(&decor, base_x, base_y, units, cmds);
-                paint_paragraph(p, base_x, base_y, cmds);
+                paint_paragraph(p, base_x, base_y, units, cmds);
             }
             LayoutBlock::Table(t) => paint_table(t, base_x, base_y, units, cmds),
         }
@@ -777,7 +869,13 @@ fn paint_page_borders(
 
 /// One paragraph's list marker, lines and review mark (its shading and
 /// borders are [`paint_paragraph_decor`]'s).
-fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd>) {
+fn paint_paragraph(
+    para: &ParagraphBox,
+    base_x: f32,
+    base_y: f32,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
     let para_x = base_x + para.origin.x;
     let para_y = base_y + para.origin.y;
     {
@@ -800,6 +898,7 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                 let [r, g, b, a] = run.attrs.color;
                 let text_color = Color::from_rgba8(r, g, b, a);
                 let run_x0 = (line_x as f64) + (pen as f64);
+                let run_start = cmds.len();
                 /* Audit gap A.M1 — `<w:vertAlign>` baseline shift. The
                 run's glyphs draw at `baseline - shift`: positive shift
                 lifts the glyph (superscript), negative drops it
@@ -807,11 +906,9 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                 line typically mixes baseline + shifted runs. */
                 let run_baseline = baseline - (run.attrs.baseline_shift_px as f64);
                 let mut glyphs: Vec<RunGlyph> = Vec::with_capacity(run.glyphs.len());
-                /* Phase 7 — inline image draws are emitted in line with
-                the run loop so the pen stays in sync. Collected separately
-                from text glyphs so the renderer routes them through
-                `DisplayCmd::DrawImage` instead of `DrawGlyphRun`. */
-                let mut images: Vec<(f64, f64, f64, f64, String)> = Vec::new();
+                /* Phase 7 — in-line pictures and drawings are emitted in
+                line with the run loop so the pen stays in sync, ahead of
+                the run's own glyphs (collected apart below). */
                 /* Issue #80 — note markers are real superscript glyphs
                 now (shaped by `layout::paragraph::shape_note_marker`
                 into their own run with a raised baseline), so they
@@ -826,15 +923,23 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                         pen += glyph.x_advance;
                         continue;
                     }
-                    if let Some(rel) = glyph.inline_image_rel_id.as_deref() {
-                        /* Image sits flush with the baseline (its bottom
-                        edge); the image's `inline_object_height` extends
-                        upward, matching the line's grown ascent. */
+                    if let Some(picture) = &glyph.inline_picture {
+                        /* It stands on the baseline (its bottom edge); its
+                        `inline_object_height` extends upward, matching the
+                        line's grown ascent. */
                         let x0 = (line_x as f64) + (pen as f64);
                         let y1 = baseline;
                         let y0 = y1 - (glyph.inline_object_height as f64);
                         let x1 = x0 + (glyph.x_advance as f64);
-                        images.push((x0, y0, x1, y1, rel.to_string()));
+                        match picture {
+                            InlinePicture::Media(key) => cmds.push(DisplayCmd::DrawImage {
+                                rect: Rect::new(x0, y0, x1, y1),
+                                media_key: key.clone(),
+                            }),
+                            InlinePicture::Drawing(d) => {
+                                paint_drawing(d, x0 as f32, y0 as f32, units, cmds);
+                            }
+                        }
                         pen += glyph.x_advance;
                         continue;
                     }
@@ -866,23 +971,20 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                     pen += glyph.x_advance;
                 }
                 let run_x1 = (line_x as f64) + (pen as f64);
-                for (x0, y0, x1, y1, media_key) in images {
-                    cmds.push(DisplayCmd::DrawImage {
-                        rect: Rect::new(x0, y0, x1, y1),
-                        media_key,
-                    });
-                }
-
-                /* Background highlight — emitted before the glyphs so it sits
-                behind them, spanning the run's advance and the line's full
-                height so adjacent highlights tile seamlessly (Backlog #1). */
+                /* Background highlight — under everything the run paints
+                (its glyphs, and the pictures and tab leaders emitted above),
+                spanning the run's advance and the line's full height so
+                adjacent highlights tile seamlessly (Backlog #1). */
                 if let Some([br, bgc, bb, ba]) = run.attrs.bg_color
                     && run_x1 > run_x0
                 {
-                    cmds.push(DisplayCmd::FillRect {
-                        rect: Rect::new(run_x0, line_top, run_x1, line_bottom),
-                        paint: Paint::solid(Color::from_rgba8(br, bgc, bb, ba)),
-                    });
+                    cmds.insert(
+                        run_start,
+                        DisplayCmd::FillRect {
+                            rect: Rect::new(run_x0, line_top, run_x1, line_bottom),
+                            paint: Paint::solid(Color::from_rgba8(br, bgc, bb, ba)),
+                        },
+                    );
                 }
                 if !glyphs.is_empty() {
                     cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {

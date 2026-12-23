@@ -394,7 +394,7 @@ fn image(at: usize, width: f32) -> InlineObjectInfo {
         width_px: width,
         height_px: 20.0,
         kind: InlineObjectInfoKind::Image {
-            rel_id: "rId9".into(),
+            picture: crate::InlinePicture::Media("rId9".into()),
         },
     }
 }
@@ -418,7 +418,7 @@ fn a_picture_wider_than_the_column_goes_on_its_own_line() {
         .runs
         .iter()
         .flat_map(|r| &r.glyphs)
-        .find(|g| g.inline_image_rel_id.is_some())
+        .find(|g| g.inline_picture.is_some())
         .expect("the picture glyph");
     assert!((picture.x_advance - 300.0).abs() < EPS);
 }
@@ -453,7 +453,7 @@ fn a_floating_picture_reserves_no_width() {
         width_px: 300.0,
         height_px: 20.0,
         kind: InlineObjectInfoKind::FloatingImage {
-            rel_id: "rId9".into(),
+            picture: crate::InlinePicture::Media("rId9".into()),
             spec: crate::boxes::FloatSpec {
                 h_frame: engine::HRelativeFrom::Column,
                 h_offset: crate::boxes::FloatOffsetPx::Px(0.0),

@@ -157,7 +157,7 @@ fn break_hyphen(line: &LineBox, run: &VisualRun, fonts: &FontStack) -> Option<u1
 /// object's sentinel (the object paints as an XObject), not a leadered
 /// tab (its fill is painted in a separate pass).
 pub(crate) fn shows(g: &PositionedGlyph) -> bool {
-    g.id != 0 && g.float.is_none() && g.inline_image_rel_id.is_none() && g.leader.is_none()
+    g.id != 0 && g.float.is_none() && g.inline_picture.is_none() && g.leader.is_none()
 }
 
 /// One cluster of a run: glyphs that share a source offset.
@@ -443,10 +443,10 @@ impl Harvest {
 }
 
 /// Harvest a glyph-id → Unicode map, per font, from every laid-out page
-/// (body, header / footer bands, note bands, text-box stories, line
-/// numbers). Paragraphs look up their source text by
+/// (body, header / footer bands, note bands, text-box stories, the text of
+/// drawings, line numbers). Paragraphs look up their source text by
 /// `ParagraphBox::source_paragraph_id` — split paragraphs share an id, so
-/// both halves resolve against the same text.
+/// both halves resolve against the same text; a drawing brings its own table.
 pub(crate) fn harvest(
     pages: &[PageBox],
     para_texts: &[&str],
@@ -454,8 +454,8 @@ pub(crate) fn harvest(
 ) -> HashMap<String, UnicodeMap> {
     let mut h = Harvest::default();
     for page in pages {
-        let mut collect = |para: &ParagraphBox| {
-            let text = paragraph_text(para, para_texts);
+        let mut collect_from = |para: &ParagraphBox, texts: &[&str]| {
+            let text = paragraph_text(para, texts);
             for line in &para.lines {
                 for run in &line.runs {
                     h.run(run, &RunSource::body(para, text, line, run, fonts));
@@ -475,6 +475,7 @@ pub(crate) fn harvest(
                 h.run(&marker.run, &RunSource::marker(marker));
             }
         };
+        let mut collect = |para: &ParagraphBox| collect_from(para, para_texts);
         crate::for_each_paragraph(&page.blocks, &mut collect);
         /* Issue #71 — band + footnote glyphs need `/ToUnicode` coverage
         too (a header-only character otherwise copies as nothing).
@@ -497,6 +498,12 @@ pub(crate) fn harvest(
                 });
             }
         }
+        crate::for_each_drawing(page, &mut |d| {
+            for t in d.texts() {
+                let texts: Vec<&str> = t.texts.iter().map(String::as_str).collect();
+                crate::for_each_paragraph(&t.blocks, &mut |p| collect_from(p, &texts));
+            }
+        });
         /* Issue #328 — a line number maps through its own text. */
         for n in &page.decor.line_numbers {
             h.run(&n.run, &RunSource::marker(n));

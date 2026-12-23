@@ -239,9 +239,9 @@ impl StyleSpan {
 /// no stored absolute x: it is the run pen plus the cumulative `x_advance` of
 /// the prior glyphs in the run.
 ///
-/// Phase 7 dropped `Copy`: inline-image glyphs carry the image's relationship
-/// id as a `String`, which is not `Copy`. Callers that previously moved the
-/// glyph by value now clone; the storage layout is unchanged.
+/// Phase 7 dropped `Copy`: inline-image glyphs carry the image's media key as
+/// a `String`, which is not `Copy`. Callers that previously moved the glyph by
+/// value now clone; the storage layout is unchanged.
 #[derive(Debug, Clone)]
 pub struct PositionedGlyph {
     pub id: u16,
@@ -255,11 +255,11 @@ pub struct PositionedGlyph {
     /// like any glyph, but skipped by caret / hit-test slot emission so the
     /// byte<->glyph map is not corrupted (Backlog #2).
     pub synthetic: bool,
-    /// Phase 7 — when set, this glyph anchors an inline image; the
-    /// renderer paints the image whose archive relationship id matches
-    /// this string at the glyph's pen position with `x_advance` as the
-    /// physical width. The text glyph itself is **not** drawn.
-    pub inline_image_rel_id: Option<String>,
+    /// Phase 7 / issue #856 — when set, this glyph anchors an in-line
+    /// picture or drawing: the renderer paints it at the glyph's pen
+    /// position, standing on the baseline, `x_advance` wide. The text
+    /// glyph itself is **not** drawn.
+    pub inline_picture: Option<crate::InlinePicture>,
     /// Phase 8a / issue #80 — when set, this glyph is the FIRST glyph of
     /// a note marker (`"1"`, `"iv"`, …): the marker text itself. The
     /// marker's digits are shaped into real glyphs at layout time (this
@@ -399,6 +399,10 @@ pub struct FloatGlyph {
     pub wrap: FloatWrap,
     /// Issue #83 — `Some` when the floating object is a text box.
     pub text_box: Option<Box<TextBoxGlyph>>,
+    /// Issue #856 — `Some` when the object is a drawing instead of a
+    /// picture, or (beside `text_box`) the outline of a text box that is no
+    /// plain rectangle.
+    pub drawing: Option<std::sync::Arc<crate::DrawingBox>>,
 }
 
 /// Issue #69 — one positioning axis of a float in layout units. Mirrors
@@ -485,9 +489,20 @@ pub struct FloatBox {
     pub wrap: FloatWrap,
     /// Issue #83 — the text box this float is (`None` for a picture).
     pub text_box: Option<Box<TextBoxFrame>>,
+    /// Issue #856 — the drawing to paint at [`Self::origin`] instead of the
+    /// picture `rel_id` names; of a text box, the shape under its story.
+    pub drawing: Option<std::sync::Arc<crate::DrawingBox>>,
 }
 
 impl FloatBox {
+    /// `true` when the object paints. A hidden one is kept for hit-testing
+    /// only; a picture or text box of no area has nothing to show, while a
+    /// drawing may — a straight line is as flat as its box (issue #856).
+    pub fn paints(&self) -> bool {
+        let has_area = self.size.width > 0.0 && self.size.height > 0.0;
+        !self.hidden && (has_area || (self.drawing.is_some() && self.text_box.is_none()))
+    }
+
     /// Issue #83 — page-relative top-left and size of a text box's
     /// content rect (the float rect inset by the shape's insets). `None`
     /// for a picture.

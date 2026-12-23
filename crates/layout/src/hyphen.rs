@@ -256,7 +256,7 @@ pub fn append_break_hyphen(line: &mut LineBox, fonts: &FontStack, end: usize, ki
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic: true,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,

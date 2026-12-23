@@ -5,8 +5,9 @@
 //! (`RasterizeGlyph` / `ShapeAndRasterize`) still call it directly.
 
 use crate::atlas::{GlyphAtlas, GlyphKey};
+use crate::canvas2d_path::{Painted, RunStamp, draw_path, trace};
 use crate::scene::{DisplayCmd, DisplayList, GlyphRun, Paint};
-use kurbo::Rect;
+use kurbo::{Affine, Rect};
 use std::sync::Arc;
 use text_pipeline::{LoadedFont, RasterizedGlyph};
 use wasm_bindgen::Clamped;
@@ -156,12 +157,14 @@ pub fn render_canvas2d(
     ctx.clip();
 
     /* Issue #169 — the active `PushClip` rects, intersected, so glyph
-    blits (which ignore the canvas clip) can be cropped to them. Under a
-    `PushTransform` the clip lives in transformed space the untransformed
-    blit cannot follow, so cropping is skipped there (no emitter nests
-    them today). */
+    blits (which ignore the canvas clip) can be cropped to them. A clip
+    pushed under a transform needs no such help: text there is filled from
+    its outlines, which the canvas clips itself. */
     let mut push_clips: Vec<Rect> = Vec::new();
-    let mut transform_depth: u32 = 0;
+    /* The active transforms, each folded with the ones around it. */
+    let mut transforms: Vec<Affine> = Vec::new();
+    let mut painted = Painted::default();
+    let mut stamp = RunStamp::default();
 
     for cmd in &list.cmds {
         match cmd {
@@ -176,7 +179,11 @@ pub fn render_canvas2d(
             }
             DisplayCmd::DrawGlyphRun(run) => {
                 /* `put_image_data` ignores the clip — cull off-region runs. */
-                if let Some(bbox) = run_bbox(run) {
+                let bbox = run_bbox(run).map(|b| match transforms.last() {
+                    Some(t) => t.transform_rect_bbox(b),
+                    None => b,
+                });
+                if let Some(bbox) = bbox {
                     let hit = clip.intersect(bbox);
                     if hit.width() <= 0.0 || hit.height() <= 0.0 {
                         continue;
@@ -186,14 +193,11 @@ pub fn render_canvas2d(
                     continue;
                 };
                 let rgb = paint_rgb(&run.paint);
-                let crop = if transform_depth == 0 {
-                    push_clips.last().copied()
-                } else {
-                    None
-                };
+                let crop = push_clips.last().copied();
                 /* Issue #436 — past the mask rasterizer's cap the glyph is
-                filled from its outline instead of being skipped. */
-                if crate::outline::use_outline(run.px_size) {
+                filled from its outline instead of being skipped. Issue #856
+                — so is turned / scaled text, which a blit cannot follow. */
+                if crate::outline::use_outline(run.px_size) || !transforms.is_empty() {
                     for g in &run.glyphs {
                         match crate::outline::glyph_path(
                             &font,
@@ -212,6 +216,13 @@ pub fn render_canvas2d(
                             Err(_) => atlas.note_refused(),
                         }
                     }
+                    continue;
+                }
+                /* Issue #856 — a blit would cut each letter's box out of
+                the drawing under it. */
+                if bbox.is_some_and(|b| painted.meets(b)) {
+                    let within = crop.map_or(clip, |c| c.intersect(clip));
+                    stamp.draw(ctx, run, rgb, &font, atlas, within)?;
                     continue;
                 }
                 for g in &run.glyphs {
@@ -262,6 +273,20 @@ pub fn render_canvas2d(
                     ctx.stroke_rect(rect.x0, rect.y0, rect.width(), rect.height());
                 }
             }
+            DisplayCmd::DrawPath { item, at } => {
+                let Some(rect) = crate::path::painted_rect(item, *at) else {
+                    continue;
+                };
+                let rect = match transforms.last() {
+                    Some(t) => t.transform_rect_bbox(rect),
+                    None => rect,
+                };
+                if !clip.overlaps(rect) {
+                    continue;
+                }
+                draw_path(ctx, item, *at)?;
+                painted.add(rect);
+            }
             DisplayCmd::PushClip { rect } => {
                 ctx.save();
                 ctx.begin_path();
@@ -276,12 +301,12 @@ pub fn render_canvas2d(
             }
             DisplayCmd::PushTransform(affine) => {
                 ctx.save();
-                transform_depth += 1;
+                transforms.push(transforms.last().map_or(*affine, |t| *t * *affine));
                 let [a, b, c, d, e, f] = affine.as_coeffs();
                 ctx.transform(a, b, c, d, e, f)?;
             }
             DisplayCmd::PopTransform => {
-                transform_depth = transform_depth.saturating_sub(1);
+                transforms.pop();
                 ctx.restore();
             }
         }
@@ -301,21 +326,11 @@ fn fill_outline(
     color: &str,
     bold_radius: Option<f64>,
 ) {
-    use kurbo::PathEl;
     ctx.save();
     if let Some(r) = bold_radius {
         let _ = ctx.translate(r / 2.0, r / 2.0);
     }
-    ctx.begin_path();
-    for el in path.elements() {
-        match *el {
-            PathEl::MoveTo(p) => ctx.move_to(p.x, p.y),
-            PathEl::LineTo(p) => ctx.line_to(p.x, p.y),
-            PathEl::QuadTo(a, b) => ctx.quadratic_curve_to(a.x, a.y, b.x, b.y),
-            PathEl::CurveTo(a, b, c) => ctx.bezier_curve_to(a.x, a.y, b.x, b.y, c.x, c.y),
-            PathEl::ClosePath => ctx.close_path(),
-        }
-    }
+    trace(ctx, path);
     ctx.set_fill_style_str(color);
     ctx.fill();
     if let Some(r) = bold_radius {

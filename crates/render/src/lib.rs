@@ -7,8 +7,12 @@
 pub mod atlas;
 pub mod backend;
 pub mod canvas2d_backend;
+mod canvas2d_path;
 pub mod dirty;
+#[cfg(test)]
+mod drawing_tests;
 pub mod outline;
+pub mod path;
 pub mod scene;
 mod synth;
 pub mod vello_backend;

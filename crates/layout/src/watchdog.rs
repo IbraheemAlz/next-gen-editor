@@ -701,6 +701,10 @@ pub fn geometry_fingerprint(pages: &[PageBox]) -> u64 {
                 if let Some(tb) = f.text_box.as_deref() {
                     hash_text_box_frame(&mut h, tb);
                 }
+                /* Issue #856 — and a drawing its content key. */
+                if let Some(d) = f.drawing.as_deref() {
+                    d.key.hash(&mut h);
+                }
             }
         }
         /* Issue #328 — page borders and line numbers join ONLY when
