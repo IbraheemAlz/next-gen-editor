@@ -27,7 +27,14 @@ import {
     selectsPicture,
     storyMatches,
 } from '../input/image-keys';
-import { ClipboardWriteError, copy, cut, paste, writeSync } from '../input/clipboard';
+import {
+    ClipboardWriteError,
+    copy,
+    cut,
+    isEmptyPayload,
+    paste,
+    writeSync,
+} from '../input/clipboard';
 import { createClipboardPrefetch } from '../input/clipboard-cache';
 import { devHooksEnabled, installDevHook } from '../dev-hooks';
 
@@ -464,7 +471,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            focus dependency. A miss falls through to the #48 async path
            unchanged. */
         const hit = picture ? null : prefetch.take();
-        if (hit && (hit.plain === '' || writeSync(e, hit))) return;
+        if (hit && (isEmptyPayload(hit) || writeSync(e, hit))) return;
         copy(props.client).catch((err: unknown) => {
             /* Only a ClipboardWriteError means the BROWSER blocked the
                write — anything else is an engine/dispatch failure and
@@ -515,7 +522,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            write in flight, so DELETE_AT_CARET removes exactly the range
            that was just written. */
         const hit = prefetch.take();
-        if (hit && hit.plain === '') return;
+        if (hit && isEmptyPayload(hit)) return;
         if (hit && writeSync(e, hit)) {
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })

@@ -12,10 +12,16 @@
 //! way a browser would. That is enough for our own `to_html` output and for
 //! the well-formed HTML Google Docs / Word place on the clipboard.
 
+use std::collections::HashMap;
+
+use crate::media::{
+    MAX_CLIPBOARD_MEDIA_BYTES, decode_image_data_uri, embeddable_image_type, media_fingerprint,
+    mint_media_key,
+};
 use crate::{
-    Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily, InlineKind,
-    InlineObject, ParaProperties, Paragraph, RowProperties, SpanStyle, StyleRun, Table, TableCell,
-    TableProperties, TableRow, TextDirection,
+    Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily, ImageBlob,
+    InlineKind, InlineObject, ParaProperties, Paragraph, RowProperties, SpanStyle, StyleRun, Table,
+    TableCell, TableProperties, TableRow, TextDirection,
 };
 
 /// `<w:sz>` is in eighths of a point. CSS borders are typed in CSS px;
@@ -231,7 +237,7 @@ fn css_px_to_emu(px: i64) -> i64 {
 /// to `at` emits with its current style; the object emits as an
 /// `<img>` (or footnote ref marker); the walk resumes from the
 /// OBJECT REPLACEMENT CHARACTER's end.
-fn emit_paragraph(p: &Paragraph, out: &mut String) {
+fn emit_paragraph(p: &Paragraph, embed: &mut Embed<'_>, out: &mut String) {
     out.push_str("<p>");
     let len = p.text.len();
     let mut cursor = 0usize;
@@ -244,14 +250,14 @@ fn emit_paragraph(p: &Paragraph, out: &mut String) {
             emit_styled_text_with_objects(
                 p,
                 &mut next_obj_idx,
-                cursor,
-                rs,
+                (cursor, rs),
                 &SpanStyle::default(),
+                embed,
                 out,
             );
         }
         if re > rs {
-            emit_styled_text_with_objects(p, &mut next_obj_idx, rs, re, &run.style, out);
+            emit_styled_text_with_objects(p, &mut next_obj_idx, (rs, re), &run.style, embed, out);
         }
         cursor = re;
     }
@@ -259,9 +265,9 @@ fn emit_paragraph(p: &Paragraph, out: &mut String) {
         emit_styled_text_with_objects(
             p,
             &mut next_obj_idx,
-            cursor,
-            len,
+            (cursor, len),
             &SpanStyle::default(),
+            embed,
             out,
         );
     }
@@ -274,9 +280,9 @@ fn emit_paragraph(p: &Paragraph, out: &mut String) {
 fn emit_styled_text_with_objects(
     p: &Paragraph,
     next_obj_idx: &mut usize,
-    lo: usize,
-    hi: usize,
+    (lo, hi): (usize, usize),
     style: &SpanStyle,
+    embed: &mut Embed<'_>,
     out: &mut String,
 ) {
     let mut start = lo;
@@ -293,7 +299,7 @@ fn emit_styled_text_with_objects(
         if at > start {
             emit_run(&p.text[start..at], style, out);
         }
-        emit_inline_object(obj, out);
+        emit_inline_object(obj, embed, out);
         /* Skip the OBJECT REPLACEMENT CHARACTER (U+FFFC, 3 UTF-8 bytes). */
         let after = at.saturating_add(3).min(hi);
         start = after;
@@ -304,7 +310,7 @@ fn emit_styled_text_with_objects(
     }
 }
 
-fn emit_inline_object(obj: &InlineObject, out: &mut String) {
+fn emit_inline_object(obj: &InlineObject, embed: &mut Embed<'_>, out: &mut String) {
     match &obj.kind {
         InlineKind::Image {
             rel_id,
@@ -314,15 +320,17 @@ fn emit_inline_object(obj: &InlineObject, out: &mut String) {
         } => {
             let w_px = emu_to_css_px(*width_emu);
             let h_px = emu_to_css_px(*height_emu);
-            // `data-rel-id` lets the engine resolve the image back to
-            // its word/media archive blob on same-document paste — the
-            // rich HTML keeps the document-local pointer. The data-emu
-            // attributes carry the exact OOXML extents so the engine
-            // round-trips lossless without depending on the px↔EMU
-            // rounding. `src` is empty for now (data URI emission ships
-            // in a follow-up); the attributes are enough for engine
-            // round-trip.
-            out.push_str("<img src=\"\" data-rel-id=\"");
+            /* Issue #579 — `src` carries the picture's bytes as a `data:`
+            URI (the clipboard writer; [`to_clipboard_html`]), so another
+            document or application gets the picture itself. `data-rel-id`
+            / `data-media-key` keep the document-local pointer: a
+            same-document paste resolves the image back to its blob
+            without a second copy. The data-emu attributes carry the exact
+            OOXML extents so the engine round-trips lossless without
+            depending on the px↔EMU rounding. */
+            out.push_str("<img src=\"");
+            let embedded = embed.embed_into(media_key.as_deref().unwrap_or(rel_id), out);
+            out.push_str("\" data-rel-id=\"");
             escape_into(rel_id, out);
             /* Issue #188 — `rel_id` is part-scoped; the media key is what
             the pasted copy paints from. */
@@ -330,6 +338,7 @@ fn emit_inline_object(obj: &InlineObject, out: &mut String) {
                 out.push_str("\" data-media-key=\"");
                 escape_into(key, out);
             }
+            embedded.write_attrs(out);
             out.push_str(&format!(
                 "\" data-width-emu=\"{width_emu}\" data-height-emu=\"{height_emu}\" width=\"{w_px}\" height=\"{h_px}\"/>"
             ));
@@ -393,8 +402,9 @@ fn emit_inline_object(obj: &InlineObject, out: &mut String) {
 /// Render styled paragraphs as semantic HTML — one `<p>` per paragraph.
 pub fn to_html(paras: &[Paragraph]) -> String {
     let mut out = String::new();
+    let mut embed = Embed::pointers_only();
     for p in paras {
-        emit_paragraph(p, &mut out);
+        emit_paragraph(p, &mut embed, &mut out);
     }
     out
 }
@@ -435,7 +445,7 @@ fn cell_style_attr(props: &CellProperties) -> Option<String> {
     if css.is_empty() { None } else { Some(css) }
 }
 
-fn emit_table(t: &Table, out: &mut String) {
+fn emit_table(t: &Table, embed: &mut Embed<'_>, out: &mut String) {
     /* Outer style: collapse borders so cell borders abut without
     doubling. Word's default. */
     out.push_str("<table style=\"border-collapse:collapse;\">");
@@ -458,8 +468,8 @@ fn emit_table(t: &Table, out: &mut String) {
             out.push('>');
             for inner in &cell.blocks {
                 match inner {
-                    Block::Paragraph(p) => emit_paragraph(p, out),
-                    Block::Table(nested) => emit_table(nested, out),
+                    Block::Paragraph(p) => emit_paragraph(p, embed, out),
+                    Block::Table(nested) => emit_table(nested, embed, out),
                 }
             }
             out.push_str("</td>");
@@ -472,18 +482,138 @@ fn emit_table(t: &Table, out: &mut String) {
 /// Render a block sequence as semantic HTML — paragraphs become `<p>`,
 /// tables become `<table>` with inline CSS for shading + borders so
 /// the engine round-trips cell styling losslessly through the
-/// clipboard. Inline images emit as `<img data-rel-id=... width=H
-/// height=W>` for same-document round-trip; `data-width-emu` /
-/// `data-height-emu` carry the exact OOXML extents.
+/// clipboard. Inline images emit as `<img src="" data-rel-id=... width=H
+/// height=W>` — the document-local pointer only; `data-width-emu` /
+/// `data-height-emu` carry the exact OOXML extents. The clipboard uses
+/// [`to_clipboard_html`], which also embeds the pictures' bytes.
 pub fn to_html_blocks(blocks: &[Block]) -> String {
+    emit_blocks(blocks, &mut Embed::pointers_only())
+}
+
+fn emit_blocks(blocks: &[Block], embed: &mut Embed<'_>) -> String {
     let mut out = String::new();
     for b in blocks {
         match b {
-            Block::Paragraph(p) => emit_paragraph(p, &mut out),
-            Block::Table(t) => emit_table(t, &mut out),
+            Block::Paragraph(p) => emit_paragraph(p, embed, &mut out),
+            Block::Table(t) => emit_table(t, embed, &mut out),
         }
     }
     out
+}
+
+/// Issue #579 — the clipboard's HTML flavour plus the picture blobs it
+/// embeds.
+#[derive(Debug, Clone, Default)]
+pub struct ClipboardHtml {
+    /// [`to_html_blocks`]'s markup, every picture's `src` a `data:` URI of
+    /// its bytes while they fit the payload's budget.
+    pub html: String,
+    /// `(media key, blob)` of every picture embedded in `html`, once per
+    /// key, in document order — what the shell may put on the clipboard
+    /// as a picture flavour of its own.
+    pub media: Vec<(String, ImageBlob)>,
+}
+
+/// Issue #579 — [`to_html_blocks`] for the clipboard: each picture's
+/// bytes ride its `<img src="data:…">`, looked up in `media` (the source
+/// document's [`crate::DocumentTree::media`]), so a paste into another
+/// document or application gets the picture, not a key that names nothing
+/// there. The payload embeds at most [`MAX_CLIPBOARD_MEDIA_BYTES`] of
+/// picture bytes in all; a picture past that budget, one whose format is
+/// not [`crate::media::EMBEDDABLE_IMAGE_TYPES`], or one with no blob is
+/// copied by its key only and says why (`data-nge-media="too-large"` /
+/// `"unsupported"` / `"missing"`), with `data-nge-media-fp` — the blob's
+/// [`media_fingerprint`] — so a paste elsewhere can tell when the key names
+/// another picture there.
+pub fn to_clipboard_html(blocks: &[Block], media: &HashMap<String, ImageBlob>) -> ClipboardHtml {
+    let mut embed = Embed {
+        media: Some(media),
+        budget: MAX_CLIPBOARD_MEDIA_BYTES,
+        embedded: Vec::new(),
+    };
+    let html = emit_blocks(blocks, &mut embed);
+    ClipboardHtml {
+        html,
+        media: embed.embedded,
+    }
+}
+
+/// Issue #579 — where the HTML writer takes picture bytes from, and how
+/// many it may still embed.
+struct Embed<'a> {
+    /// `None` writes pointers only (the pre-#579 `src=""` form).
+    media: Option<&'a HashMap<String, ImageBlob>>,
+    /// Picture bytes the payload may still embed.
+    budget: usize,
+    /// Every embedded `(key, blob)`, once per key.
+    embedded: Vec<(String, ImageBlob)>,
+}
+
+/// What [`Embed::embed_into`] wrote for one picture.
+enum Embedded {
+    /// Pointers only were asked for.
+    PointerOnly,
+    /// `src` is the picture's `data:` URI.
+    Inline,
+    /// The key names no blob (or an empty one).
+    Missing,
+    /// Copied by key only: the format is not embeddable.
+    Unsupported(u64),
+    /// Copied by key only: past the payload's budget.
+    TooLarge(u64),
+}
+
+impl Embed<'_> {
+    fn pointers_only() -> Self {
+        Embed {
+            media: None,
+            budget: 0,
+            embedded: Vec::new(),
+        }
+    }
+
+    /// Write the `src` value for the picture `key` names.
+    fn embed_into(&mut self, key: &str, out: &mut String) -> Embedded {
+        let Some(media) = self.media else {
+            return Embedded::PointerOnly;
+        };
+        let Some(blob) = media.get(key).filter(|b| !b.data.is_empty()) else {
+            return Embedded::Missing;
+        };
+        let fp = media_fingerprint(&blob.data);
+        let Some(mime) = embeddable_image_type(&blob.content_type) else {
+            return Embedded::Unsupported(fp);
+        };
+        if blob.data.len() > self.budget {
+            return Embedded::TooLarge(fp);
+        }
+        self.budget -= blob.data.len();
+        out.push_str("data:");
+        out.push_str(mime);
+        out.push_str(";base64,");
+        crate::base64::encode_into(&blob.data, out);
+        if !self.embedded.iter().any(|(k, _)| k == key) {
+            self.embedded.push((key.to_string(), blob.clone()));
+        }
+        Embedded::Inline
+    }
+}
+
+impl Embedded {
+    /// The attributes saying why a picture travels by key only.
+    fn write_attrs(&self, out: &mut String) {
+        let (why, fp) = match self {
+            Embedded::PointerOnly | Embedded::Inline => return,
+            Embedded::Missing => ("missing", None),
+            Embedded::Unsupported(fp) => ("unsupported", Some(fp)),
+            Embedded::TooLarge(fp) => ("too-large", Some(fp)),
+        };
+        out.push_str("\" data-nge-media=\"");
+        out.push_str(why);
+        if let Some(fp) = fp {
+            out.push_str(&format!("\" data-nge-media-fp=\"{fp:016x}"));
+        }
+    }
 }
 
 /* ======================================================================= */
@@ -569,9 +699,12 @@ fn collapse_ws(s: &str) -> String {
 /// quoted with `"` or `'`, or unquoted (`p dir=RTL` — Word's clipboard
 /// HTML), in which case it runs to the next whitespace.
 fn extract_attr(body: &str, name: &str) -> Option<String> {
-    let lower = body.to_ascii_lowercase();
+    /* Issue #579 - matched in place ([`find_ci`]), never on a lowered
+    copy of the whole tag: an `<img>` body carries its picture's megabytes
+    of base64 and is searched once per attribute. `name` is a lower-case
+    ASCII literal, so a match starts and ends on char boundaries. */
     let mut from = 0;
-    while let Some(rel) = lower[from..].find(name) {
+    while let Some(rel) = find_ci(&body[from..], name) {
         let at = from + rel;
         let after = at + name.len();
         let pre_ok = at == 0 || body.as_bytes()[at - 1].is_ascii_whitespace();
@@ -758,13 +891,38 @@ fn finish_paragraph(cur: &mut ParaBuilder, dirs: &[DirFrame]) -> Option<Paragrap
     Some(p)
 }
 
+/// Byte offset of the first ASCII-case-insensitive occurrence of `needle`
+/// (a lower-case ASCII literal) in `hay`: `hay.to_ascii_lowercase()
+/// .find(needle)` without the copy. Issue #579 - a pasted fragment carries
+/// its pictures' megabytes of base64, and the table walk searches the rest
+/// of the markup once per table / row / cell.
+fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return Some(0);
+    }
+    hay.as_bytes()
+        .windows(n.len())
+        .position(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// [`find_ci`] from the end (`rfind`).
+fn rfind_ci(hay: &str, needle: &str) -> Option<usize> {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return Some(hay.len());
+    }
+    hay.as_bytes()
+        .windows(n.len())
+        .rposition(|w| w.eq_ignore_ascii_case(n))
+}
+
 /// Byte index just past the first case-insensitive `</name ...>` at or
 /// after `from`, or `None` when the element is never closed.
 fn skip_past_close(html: &str, from: usize, name: &str) -> Option<usize> {
-    let lower = html[from..].to_ascii_lowercase();
-    let needle = format!("</{name}");
-    let at = lower.find(&needle)?;
-    let gt = lower[at..].find('>')?;
+    let rest = &html[from..];
+    let at = find_ci(rest, &format!("</{name}"))?;
+    let gt = rest[at..].find('>')?;
     Some(from + at + gt + 1)
 }
 
@@ -772,14 +930,112 @@ fn skip_past_close(html: &str, from: usize, name: &str) -> Option<usize> {
 /// object inside a paragraph's `text`. Mirrors `engine::OBJECT_REPLACE`.
 const OBJECT_REPLACE: char = '\u{FFFC}';
 
+/// Issue #579 — where the pictures an HTML fragment carries land: the
+/// TARGET document's media map plus the blobs this parse registers in it.
+/// A picture's `src="data:…"` (our own clipboard, Word, a browser, another
+/// editor) is decoded through [`decode_image_data_uri`] and registered
+/// under a key minted in the target ([`mint_media_key`]) — unless the
+/// fragment's own key still names those very bytes there (a paste back
+/// into the document it was copied from keeps its pointer, no second
+/// copy). A picture with no usable `src` keeps its key (`data-rel-id` /
+/// `data-media-key`, the pre-#579 form, also what a picture over the
+/// clipboard's size budget travels as) where that key names a blob in the
+/// target — and, when its `data-nge-media-fp` says which blob, that very
+/// one; otherwise it is dropped rather than left as a picture with no
+/// bytes (or painted as another one).
+pub struct HtmlMedia<'a> {
+    /// The target's media; `None` resolves keys only (no `data:` decode).
+    existing: Option<&'a HashMap<String, ImageBlob>>,
+    /// Blobs this parse registered, under their new keys, in document
+    /// order (one entry per distinct picture).
+    added: Vec<(String, ImageBlob)>,
+}
+
+impl<'a> HtmlMedia<'a> {
+    /// Adopt pictures into a document whose media map is `existing`.
+    pub fn new(existing: &'a HashMap<String, ImageBlob>) -> Self {
+        HtmlMedia {
+            existing: Some(existing),
+            added: Vec::new(),
+        }
+    }
+
+    /// Keys only — the pre-#579 parse ([`from_html`], [`from_html_blocks`]).
+    fn pointers_only() -> Self {
+        HtmlMedia {
+            existing: None,
+            added: Vec::new(),
+        }
+    }
+
+    /// The blobs to add to the target's media map, keyed as the parsed
+    /// pictures name them.
+    pub fn into_added(self) -> Vec<(String, ImageBlob)> {
+        self.added
+    }
+
+    /// `(rel_id, media_key)` for the picture an `<img>` body describes, or
+    /// `None` when it names no picture this document can hold.
+    fn resolve(&mut self, body: &str) -> Option<(String, Option<String>)> {
+        let rel = extract_attr(body, "data-rel-id");
+        let key = extract_attr(body, "data-media-key");
+        let Some(existing) = self.existing else {
+            return Some((rel?, key));
+        };
+        let named = key
+            .as_deref()
+            .or(rel.as_deref())
+            .and_then(|k| existing.get(k));
+        if let Some(blob) = extract_attr(body, "src")
+            .as_deref()
+            .and_then(decode_image_data_uri)
+        {
+            if let Some(rel) = rel
+                && named.is_some_and(|here| here.data == blob.data)
+            {
+                return Some((rel, key));
+            }
+            return Some((self.register(blob), None));
+        }
+        /* Key only: the pointer is good only where it names a blob (a
+        picture with none would paint as the placeholder for ever and save
+        as an `r:embed` no relationship resolves) — and the SAME blob, when
+        the source stamped its fingerprint. */
+        let rel = rel?;
+        let here = named?;
+        let fingerprint = extract_attr(body, "data-nge-media-fp")
+            .and_then(|v| u64::from_str_radix(v.trim(), 16).ok());
+        if fingerprint.is_some_and(|fp| media_fingerprint(&here.data) != fp) {
+            return None;
+        }
+        Some((rel, key))
+    }
+
+    /// Register `blob` under a fresh key (one key per distinct picture of
+    /// the fragment).
+    fn register(&mut self, blob: ImageBlob) -> String {
+        if let Some((k, _)) = self.added.iter().find(|(_, b)| b.data == blob.data) {
+            return k.clone();
+        }
+        let existing = self.existing;
+        let added = &self.added;
+        let key = mint_media_key(existing.map_or(0, HashMap::len) + added.len(), |k| {
+            existing.is_some_and(|m| m.contains_key(k)) || added.iter().any(|(a, _)| a == k)
+        });
+        self.added.push((key.clone(), blob));
+        key
+    }
+}
+
 /// Parse an `<img>` body's attributes into an `InlineObject` carrying
-/// the image's archive rel-id (via `data-rel-id`) and EMU extents (via
-/// `data-width-emu` / `data-height-emu`, else inferred from `width` /
-/// `height` CSS px). Returns `None` when no rel-id is present — an
-/// inline image without an archive target can't round-trip through the
-/// paragraph's `inline_objects` list.
-fn parse_img(body: &str) -> Option<InlineObject> {
-    let rel_id = extract_attr(body, "data-rel-id")?;
+/// the image's media pointer (issue #579: a `data:` picture registered
+/// through `media`, else `data-rel-id` / `data-media-key`) and EMU extents
+/// (via `data-width-emu` / `data-height-emu`, else inferred from `width` /
+/// `height` CSS px). Returns `None` when the picture resolves to nothing —
+/// an inline image without a blob or an archive target can't round-trip
+/// through the paragraph's `inline_objects` list.
+fn parse_img(body: &str, media: &mut HtmlMedia<'_>) -> Option<InlineObject> {
+    let (rel_id, media_key) = media.resolve(body)?;
     /* EMU is the engine's canonical extent unit; the px-derived
     fallback covers HTML pasted from other editors that emit only
     `width` / `height`. */
@@ -811,7 +1067,7 @@ fn parse_img(body: &str) -> Option<InlineObject> {
             rel_id,
             width_emu,
             height_emu,
-            media_key: extract_attr(body, "data-media-key"),
+            media_key,
         },
         anchor: None,
         source_xml: None,
@@ -910,15 +1166,14 @@ fn parse_cell_style(css: &str) -> CellProperties {
 /// Find the first `<table` opening tag in `s` (case-insensitive),
 /// returning its start byte index or `None`.
 fn find_open_tag(s: &str, name: &str) -> Option<usize> {
-    let lower = s.to_ascii_lowercase();
     let needle_full = format!("<{name}");
     let mut from = 0;
-    while let Some(rel) = lower[from..].find(&needle_full) {
+    while let Some(rel) = find_ci(&s[from..], &needle_full) {
         let at = from + rel;
         let after = at + needle_full.len();
         /* Reject tag-name prefix collisions: `<table` must end at `>`,
         whitespace, or `/`. */
-        match lower.as_bytes().get(after) {
+        match s.as_bytes().get(after) {
             None => return Some(at),
             Some(&b) if b == b'>' || b == b'/' || b.is_ascii_whitespace() => return Some(at),
             _ => from = after,
@@ -931,13 +1186,12 @@ fn find_open_tag(s: &str, name: &str) -> Option<usize> {
 /// Returns `(close_start, after_close)` byte offsets. Tolerates nested
 /// tables by counting depth.
 fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
-    let lower = s.to_ascii_lowercase();
     let mut depth: u32 = 1;
     let mut i = from + "<table".len();
     while i < s.len() {
         if let Some(open_rel) = find_open_tag(&s[i..], "table") {
             let abs_open = i + open_rel;
-            if let Some(close_rel) = lower[i..].find("</table>") {
+            if let Some(close_rel) = find_ci(&s[i..], "</table>") {
                 let abs_close = i + close_rel;
                 if abs_open < abs_close {
                     depth += 1;
@@ -953,7 +1207,7 @@ fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
             }
             return None;
         }
-        if let Some(close_rel) = lower[i..].find("</table>") {
+        if let Some(close_rel) = find_ci(&s[i..], "</table>") {
             let abs_close = i + close_rel;
             depth -= 1;
             if depth == 0 {
@@ -972,17 +1226,15 @@ fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
 /// table's end.
 fn split_rows(table_body: &str) -> Vec<&str> {
     let mut rows: Vec<&str> = Vec::new();
-    let lower = table_body.to_ascii_lowercase();
     let mut from = 0;
-    while let Some(open_rel) = lower[from..].find("<tr") {
+    while let Some(open_rel) = find_ci(&table_body[from..], "<tr") {
         let open_at = from + open_rel;
         /* Skip to the end of the `<tr ...>` opening tag. */
         let body_start = match table_body[open_at..].find('>') {
             Some(rel) => open_at + rel + 1,
             None => break,
         };
-        let close_at = lower[body_start..]
-            .find("</tr>")
+        let close_at = find_ci(&table_body[body_start..], "</tr>")
             .map(|rel| body_start + rel)
             .unwrap_or(table_body.len());
         rows.push(&table_body[body_start..close_at]);
@@ -996,9 +1248,8 @@ fn split_rows(table_body: &str) -> Vec<&str> {
 /// separately. Tolerant of unclosed cells.
 fn split_cells(row_body: &str) -> Vec<(Option<String>, &str)> {
     let mut cells: Vec<(Option<String>, &str)> = Vec::new();
-    let lower = row_body.to_ascii_lowercase();
     let mut from = 0;
-    while let Some(open_rel) = lower[from..].find("<td") {
+    while let Some(open_rel) = find_ci(&row_body[from..], "<td") {
         let open_at = from + open_rel;
         let tag_end = match row_body[open_at..].find('>') {
             Some(rel) => open_at + rel,
@@ -1007,8 +1258,7 @@ fn split_cells(row_body: &str) -> Vec<(Option<String>, &str)> {
         let tag_body = &row_body[open_at + 3..tag_end];
         let style = extract_attr(tag_body, "style");
         let body_start = tag_end + 1;
-        let close_at = lower[body_start..]
-            .find("</td>")
+        let close_at = find_ci(&row_body[body_start..], "</td>")
             .map(|rel| body_start + rel)
             .unwrap_or(row_body.len());
         cells.push((style, &row_body[body_start..close_at]));
@@ -1019,13 +1269,12 @@ fn split_cells(row_body: &str) -> Vec<(Option<String>, &str)> {
 
 /// Parse a `<table>...</table>` substring (excluding the outer tags
 /// for inner scan, but accepting the full thing) into a `Table`.
-fn parse_table_html(table_str: &str) -> Option<Table> {
+fn parse_table_html(table_str: &str, media: &mut HtmlMedia<'_>) -> Option<Table> {
     /* Skip past the opening `<table ...>`. */
     let open_end = table_str.find('>')?;
     let body = &table_str[open_end + 1..];
     /* Trim a trailing `</table>` if present. */
-    let lower = body.to_ascii_lowercase();
-    let inner = match lower.rfind("</table>") {
+    let inner = match rfind_ci(body, "</table>") {
         Some(at) => &body[..at],
         None => body,
     };
@@ -1038,7 +1287,7 @@ fn parse_table_html(table_str: &str) -> Option<Table> {
             /* Cell contents — recursive descent: parse nested
             paragraphs (and tables) into Block via `from_html_blocks`
             for full nesting support. */
-            let blocks = from_html_blocks(cell_inner);
+            let blocks = from_html_blocks_in(cell_inner, media);
             let final_blocks = if blocks.is_empty() {
                 vec![Block::Paragraph(Paragraph::default())]
             } else {
@@ -1087,20 +1336,33 @@ fn parse_table_html(table_str: &str) -> Option<Table> {
 /// path — they are picked up by the inner `from_html`'s `<img>`
 /// handling (which fills in `inline_objects` on each Paragraph).
 pub fn from_html_blocks(html: &str) -> Vec<Block> {
+    from_html_blocks_in(html, &mut HtmlMedia::pointers_only())
+}
+
+/// Issue #579 — [`from_html_blocks`] for a paste: every `<img>` resolves
+/// through `media` ([`HtmlMedia`]), so a `data:` picture is registered in
+/// the target document instead of being dropped. The caller adds
+/// [`HtmlMedia::into_added`] to the target's media map before it splices
+/// the blocks in.
+pub fn from_html_blocks_with_media(html: &str, media: &mut HtmlMedia<'_>) -> Vec<Block> {
+    from_html_blocks_in(html, media)
+}
+
+fn from_html_blocks_in(html: &str, media: &mut HtmlMedia<'_>) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {
         match find_open_tag(rest, "table") {
             Some(idx) => {
                 if idx > 0 {
-                    for p in from_html(&rest[..idx]) {
+                    for p in from_html_in(&rest[..idx], media) {
                         out.push(Block::Paragraph(p));
                     }
                 }
                 match find_close_table(rest, idx) {
                     Some((_close_start, after_close)) => {
                         let table_str = &rest[idx..after_close];
-                        if let Some(t) = parse_table_html(table_str) {
+                        if let Some(t) = parse_table_html(table_str, media) {
                             out.push(Block::Table(t));
                         }
                         rest = &rest[after_close..];
@@ -1108,7 +1370,7 @@ pub fn from_html_blocks(html: &str) -> Vec<Block> {
                     None => {
                         /* Unclosed table — fall back to paragraph
                         parsing on the remainder so we don't lose data. */
-                        for p in from_html(&rest[idx..]) {
+                        for p in from_html_in(&rest[idx..], media) {
                             out.push(Block::Paragraph(p));
                         }
                         break;
@@ -1116,7 +1378,7 @@ pub fn from_html_blocks(html: &str) -> Vec<Block> {
                 }
             }
             None => {
-                for p in from_html(rest) {
+                for p in from_html_in(rest, media) {
                     out.push(Block::Paragraph(p));
                 }
                 break;
@@ -1237,6 +1499,10 @@ impl ParaBuilder {
 /// Parse an HTML string into styled paragraphs. Tolerant of unknown and
 /// unclosed tags; returns an empty vec when there is no text content.
 pub fn from_html(html: &str) -> Vec<Paragraph> {
+    from_html_in(html, &mut HtmlMedia::pointers_only())
+}
+
+fn from_html_in(html: &str, media: &mut HtmlMedia<'_>) -> Vec<Paragraph> {
     let mut paras: Vec<Paragraph> = Vec::new();
     let mut cur = ParaBuilder::default();
     let mut stack: Vec<Frame> = Vec::new();
@@ -1320,7 +1586,7 @@ pub fn from_html(html: &str) -> Vec<Paragraph> {
                     }
                 }
                 if name == "img" {
-                    if let Some(obj) = parse_img(tag_body) {
+                    if let Some(obj) = parse_img(tag_body, media) {
                         cur.push_object(obj);
                     }
                     continue;
@@ -1372,6 +1638,10 @@ pub struct HtmlDocument {
     /// The base direction `<body dir>` (else `<html dir>`) declares;
     /// `None` when neither does (or says `auto`).
     pub direction: Option<TextDirection>,
+    /// Issue #579 — the `data:` pictures the file embeds, under the keys
+    /// `blocks` name them by (minted for a fresh, empty media map): the
+    /// opened document's [`crate::DocumentTree::media`].
+    pub media: Vec<(String, ImageBlob)>,
 }
 
 /// Issue #339 — parse a complete `.html` file: the `<body>` content when
@@ -1392,19 +1662,24 @@ pub fn from_html_document(html: &str) -> HtmlDocument {
     let body = match find_open_tag(html, "body") {
         Some(at) => {
             let start = html[at..].find('>').map_or(html.len(), |gt| at + gt + 1);
-            let lower = html[start..].to_ascii_lowercase();
-            let end = lower.rfind("</body").map_or(html.len(), |e| start + e);
+            let end = rfind_ci(&html[start..], "</body").map_or(html.len(), |e| start + e);
             &html[start..end]
         }
         None => html,
     };
-    let mut blocks = from_html_blocks(body);
+    let empty = HashMap::new();
+    let mut media = HtmlMedia::new(&empty);
+    let mut blocks = from_html_blocks_in(body, &mut media);
     if let Some(d) = direction {
         for b in &mut blocks {
             inherit_direction(b, d);
         }
     }
-    HtmlDocument { blocks, direction }
+    HtmlDocument {
+        blocks,
+        direction,
+        media: media.into_added(),
+    }
 }
 
 /// Give every paragraph in `block` (recursively through table cells) that
@@ -2056,6 +2331,194 @@ mod tests {
             }
             _ => panic!("expected InlineKind::Image, got {kind:?}"),
         }
+    }
+
+    /// `a<picture>b` where the picture names `key`.
+    fn para_with_picture(key: &str) -> Paragraph {
+        let mut p = Paragraph {
+            text: "a\u{FFFC}b".into(),
+            ..Paragraph::default()
+        };
+        p.inline_objects.push(InlineObject {
+            at: 1,
+            kind: InlineKind::Image {
+                rel_id: key.into(),
+                width_emu: 9525 * 40,
+                height_emu: 9525 * 20,
+                media_key: None,
+            },
+            anchor: None,
+            source_xml: None,
+        });
+        p
+    }
+
+    fn png_blob(fill: u8) -> ImageBlob {
+        let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+        data.extend([fill; 24]);
+        ImageBlob {
+            content_type: "image/png".into(),
+            data,
+        }
+    }
+
+    fn image_key(p: &Paragraph) -> (String, Option<String>) {
+        match &p.inline_objects[0].kind {
+            InlineKind::Image {
+                rel_id, media_key, ..
+            } => (rel_id.clone(), media_key.clone()),
+            other => panic!("expected an image, got {other:?}"),
+        }
+    }
+
+    /// Issue #579 — the clipboard writer embeds the picture's bytes; the
+    /// pointer-only writers (`to_html` / `to_html_blocks`) keep `src=""`.
+    #[test]
+    fn the_clipboard_html_embeds_a_picture_by_its_bytes() {
+        let blob = png_blob(3);
+        let media = HashMap::from([("nge_img_1".to_string(), blob.clone())]);
+        let blocks = [Block::Paragraph(para_with_picture("nge_img_1"))];
+        let clip = to_clipboard_html(&blocks, &media);
+        assert!(
+            clip.html.contains(&format!(
+                "<img src=\"data:image/png;base64,{}\" data-rel-id=\"nge_img_1\" data-width-emu",
+                crate::base64::encode(&blob.data)
+            )),
+            "{}",
+            clip.html
+        );
+        assert!(!clip.html.contains("data-nge-media"), "{}", clip.html);
+        assert_eq!(clip.media.len(), 1);
+        assert_eq!(clip.media[0].0, "nge_img_1");
+        assert_eq!(clip.media[0].1.data, blob.data);
+        assert!(to_html_blocks(&blocks).contains("<img src=\"\" data-rel-id=\"nge_img_1\""));
+
+        /* No blob, or a format the paste side would refuse: key only, and
+        the HTML says why. */
+        let missing = to_clipboard_html(&blocks, &HashMap::new());
+        assert!(missing.html.contains("src=\"\""), "{}", missing.html);
+        assert!(missing.html.contains("data-nge-media=\"missing\""));
+        let emf = HashMap::from([(
+            "nge_img_1".to_string(),
+            ImageBlob {
+                content_type: "image/x-emf".into(),
+                data: vec![1, 2, 3],
+            },
+        )]);
+        let unsupported = to_clipboard_html(&blocks, &emf);
+        assert!(unsupported.html.contains("data-nge-media=\"unsupported\""));
+        assert!(unsupported.html.contains(&format!(
+            "data-nge-media-fp=\"{:016x}\"",
+            media_fingerprint(&[1, 2, 3])
+        )));
+        assert!(unsupported.media.is_empty());
+    }
+
+    /// Issue #579 — the paste side registers a `data:` picture under a key
+    /// minted in the TARGET (past every key it already holds), keeps the
+    /// pointer where the key still names the same bytes, and drops a
+    /// key-only picture whose fingerprint says the key names another one.
+    #[test]
+    fn a_pasted_data_picture_is_adopted_under_a_target_key() {
+        let red = png_blob(1);
+        let source = HashMap::from([("nge_img_1".to_string(), red.clone())]);
+        let blocks = [Block::Paragraph(para_with_picture("nge_img_1"))];
+        let html = to_clipboard_html(&blocks, &source).html;
+
+        /* Another document: its own picture owns `nge_img_1`. */
+        let target = HashMap::from([("nge_img_1".to_string(), png_blob(2))]);
+        let mut media = HtmlMedia::new(&target);
+        let parsed = from_html_blocks_with_media(&html, &mut media);
+        let added = media.into_added();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].0, "nge_img_2");
+        assert_eq!(added[0].1.data, red.data);
+        let Block::Paragraph(p) = &parsed[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(image_key(p), ("nge_img_2".to_string(), None));
+
+        /* The same document: the pointer stays, nothing is added. */
+        let mut same = HtmlMedia::new(&source);
+        let parsed = from_html_blocks_with_media(&html, &mut same);
+        assert!(same.into_added().is_empty());
+        let Block::Paragraph(p) = &parsed[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(image_key(p), ("nge_img_1".to_string(), None));
+
+        /* Two copies of one picture in one paste share one new key. */
+        let twice = format!("{html}{html}");
+        let mut empty_target = HtmlMedia::new(&target);
+        from_html_blocks_with_media(&twice, &mut empty_target);
+        assert_eq!(empty_target.into_added().len(), 1);
+
+        /* Key only (an oversize copy): a fingerprint that disagrees with
+        what the key names here drops the picture, never borrows it. */
+        let fp = media_fingerprint(&red.data);
+        let key_only = format!(
+            "<p>a<img src=\"\" data-rel-id=\"nge_img_1\" data-nge-media=\"too-large\" \
+             data-nge-media-fp=\"{fp:016x}\">b</p>"
+        );
+        let mut other = HtmlMedia::new(&target);
+        let parsed = from_html_blocks_with_media(&key_only, &mut other);
+        let Block::Paragraph(p) = &parsed[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(p.text, "ab");
+        assert!(p.inline_objects.is_empty());
+        let mut own = HtmlMedia::new(&source);
+        let parsed = from_html_blocks_with_media(&key_only, &mut own);
+        let Block::Paragraph(p) = &parsed[0] else {
+            panic!("expected a paragraph");
+        };
+        assert_eq!(image_key(p), ("nge_img_1".to_string(), None));
+        /* A key that names nothing in the target is no picture there. */
+        let nothing = HashMap::new();
+        for html in [key_only.as_str(), "<p>a<img data-rel-id=\"rId7\">b</p>"] {
+            let mut none = HtmlMedia::new(&nothing);
+            let parsed = from_html_blocks_with_media(html, &mut none);
+            let Block::Paragraph(p) = &parsed[0] else {
+                panic!("expected a paragraph");
+            };
+            assert_eq!(p.text, "ab", "{html}");
+            assert!(p.inline_objects.is_empty(), "{html}");
+        }
+
+        /* The pointer-only parse is the pre-#579 one: a `data:` picture
+        with no key is dropped, a key is taken as it is. */
+        assert!(from_html("<p><img src=\"data:image/png;base64,AAAA\"></p>").is_empty());
+        let legacy = from_html(&html);
+        assert_eq!(image_key(&legacy[0]), ("nge_img_1".to_string(), None));
+    }
+
+    /// Issue #579 — the clipboard's plain text leaves a picture's sentinel
+    /// out and keeps every other object's.
+    #[test]
+    fn clipboard_plain_text_has_no_picture_sentinel() {
+        let mut p = para_with_picture("nge_img_1");
+        p.text.push('\u{FFFC}');
+        p.inline_objects.push(InlineObject {
+            at: 5,
+            kind: InlineKind::PositionalTab {
+                alignment: Default::default(),
+                relative_to: Default::default(),
+                leader: Default::default(),
+            },
+            anchor: None,
+            source_xml: None,
+        });
+        let doc = crate::DocumentTree::from_rich_paragraphs([p, para_with_picture("k")]);
+        let at = |b: u32, o: u32| crate::LogicalPos {
+            path: crate::BlockPath::top(b),
+            offset: o,
+        };
+        let plain = |s: crate::LogicalPos, e: crate::LogicalPos| {
+            doc.targets_plain_text(&doc.range_targets(&s, &e))
+        };
+        assert_eq!(plain(at(0, 0), at(1, 5)), "ab\u{FFFC}\nab");
+        assert_eq!(doc.text_range(at(0, 0), at(0, 4)), "a\u{FFFC}");
+        assert_eq!(plain(at(0, 1), at(0, 4)), "");
     }
 
     /// Issue #459 - a pasted `<img>` never carries an extent past Word's

@@ -132,7 +132,13 @@ pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
 };
 pub use tracked::{TrackedDeletion, TrackedEditError};
+/// Issue #579 — the ONE base64 codec (clipboard `data:` URIs, the HTML
+/// export, MS-OFFCRYPTO key material).
+pub mod base64;
 pub mod html;
+/// Issue #579 — picture blobs across the clipboard boundary (key minting,
+/// the size bound, the content fingerprint, the `data:` URI gate).
+pub mod media;
 pub mod numbering;
 pub mod package;
 pub mod page_decor;
@@ -4587,6 +4593,33 @@ impl Paragraph {
     /// crate-wide snap-down policy ([`snap_offset`], module docs).
     pub fn snap_offset(&self, offset: u32) -> u32 {
         snap_offset(&self.text, offset)
+    }
+
+    /// Issue #579 — append the text of `[lo, hi)` (char-boundary byte
+    /// offsets) to `out`, leaving out the U+FFFC sentinel of every picture
+    /// anchored inside the range. Other inline objects' sentinels stay.
+    pub fn push_text_without_pictures(&self, lo: usize, hi: usize, out: &mut String) {
+        const SENTINEL: char = '\u{FFFC}';
+        let hi = hi.min(self.text.len());
+        let mut pictures: Vec<usize> = self
+            .inline_objects
+            .iter()
+            .filter(|o| matches!(o.kind, InlineKind::Image { .. }))
+            .map(|o| o.at as usize)
+            .filter(|&at| {
+                at >= lo && at < hi && self.text.get(at..).is_some_and(|t| t.starts_with(SENTINEL))
+            })
+            .collect();
+        pictures.sort_unstable();
+        let mut from = lo.min(hi);
+        for at in pictures {
+            if at < from {
+                continue;
+            }
+            out.push_str(&self.text[from..at]);
+            from = (at + SENTINEL.len_utf8()).min(hi);
+        }
+        out.push_str(&self.text[from..hi]);
     }
 
     /// Byte range `[start, end)` of the word holding caret position
@@ -9465,17 +9498,9 @@ impl DocumentTree {
         height_emu: i64,
     ) -> Self {
         let mut media = self.media.clone();
-        /* Find a rel_id not already in the media map. Walk a counter
-         * past any existing `nge_img_*` keys so removal-then-insert
-         * cycles never collide. */
-        let mut counter = media.len() as u32 + 1;
-        let rel_id = loop {
-            let candidate = format!("nge_img_{counter}");
-            if !media.contains_key(&candidate) {
-                break candidate;
-            }
-            counter = counter.saturating_add(1);
-        };
+        /* A rel_id not already in the media map (issue #579: the ONE
+        minting rule, shared with the rich paste). */
+        let rel_id = media::mint_media_key(media.len(), |k| media.contains_key(k));
         media.insert(rel_id.clone(), blob);
 
         let mut blocks = self.blocks.clone();
@@ -10778,15 +10803,16 @@ impl DocumentTree {
     /// Extract the text of the logical range `[start, end)` — every
     /// paragraph [`Self::range_targets`] reaches, tables and nested tables
     /// included, serialised by [`Self::targets_plain_text`] (paragraphs
-    /// joined by `\n`, a row's cells by `\t`, issue #561). Used for
-    /// clipboard copy.
+    /// joined by `\n`, a row's cells by `\t`, issue #561). Every inline
+    /// object's U+FFFC sentinel is part of the text — the clipboard's
+    /// `text/plain` ([`Self::targets_plain_text`]) leaves pictures out.
     pub fn text_range(&self, start: LogicalPos, end: LogicalPos) -> String {
         if self.paragraph_at_path(&start.path).is_none()
             || self.paragraph_at_path(&end.path).is_none()
         {
             return String::new();
         }
-        self.targets_plain_text(&self.range_targets(&start, &end))
+        self.targets_text(&self.range_targets(&start, &end), true)
     }
 
     /* ============================================================

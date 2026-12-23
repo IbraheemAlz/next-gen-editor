@@ -702,39 +702,10 @@ fn escape_attr_into(s: &str, out: &mut String) {
 }
 
 /* --------------------------------------------------------------------- */
-/* Base64 (RFC 4648, MIME variant — no line wrapping)                    */
+/* Base64 — issue #579: the engine's codec is the ONE implementation       */
 /* --------------------------------------------------------------------- */
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode_into(bytes: &[u8], out: &mut String) {
-    out.reserve(bytes.len().div_ceil(3) * 4);
-    let mut chunks = bytes.chunks_exact(3);
-    for ch in chunks.by_ref() {
-        let n = (u32::from(ch[0]) << 16) | (u32::from(ch[1]) << 8) | u32::from(ch[2]);
-        out.push(B64[((n >> 18) & 0x3f) as usize] as char);
-        out.push(B64[((n >> 12) & 0x3f) as usize] as char);
-        out.push(B64[((n >> 6) & 0x3f) as usize] as char);
-        out.push(B64[(n & 0x3f) as usize] as char);
-    }
-    let rem = chunks.remainder();
-    match rem.len() {
-        1 => {
-            let n = u32::from(rem[0]) << 16;
-            out.push(B64[((n >> 18) & 0x3f) as usize] as char);
-            out.push(B64[((n >> 12) & 0x3f) as usize] as char);
-            out.push_str("==");
-        }
-        2 => {
-            let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
-            out.push(B64[((n >> 18) & 0x3f) as usize] as char);
-            out.push(B64[((n >> 12) & 0x3f) as usize] as char);
-            out.push(B64[((n >> 6) & 0x3f) as usize] as char);
-            out.push('=');
-        }
-        _ => {}
-    }
-}
+use engine::base64::encode_into as base64_encode_into;
 
 /* --------------------------------------------------------------------- */
 /* Small accessor extension on `DocumentTree`                            */
