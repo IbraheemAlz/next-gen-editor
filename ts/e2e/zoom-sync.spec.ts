@@ -396,6 +396,156 @@ test('Fit width fills the viewport, follows resizes, and yields to any other zoo
     expect(await zoomValues(page)).toEqual(['1', '1']);
 });
 
+/* Issue #737 — the Fit-width mode used to derive the page's 100 % width as
+   `page card width ÷ zoom signal`. The zoom signal follows the zoom's
+   `SELECTION_CHANGED` reply and the card follows the repaint's `PAINTED`: two
+   events in different tasks, so a refit between them divided a 100 %-wide card
+   by a 128 % zoom and latched 162 % (page card 1286 px instead of 1016 px, for
+   good: the in-flight guard swallowed the corrective ask and nothing else
+   re-measured). A loaded machine stretches the window until the failure was
+   3 runs in 5; this spec makes the window as wide as we like by HOLDING the
+   zoom's `PAINTED` broadcast: the zoom reply lands, the card stays at 100 %,
+   and a refit is forced inside that gap by a 1 px viewport resize. */
+
+/** Delay the repaint of a zoom: from the `SELECTION_CHANGED` reply that
+ *  carries a zoom other than 100 % on, every `PAINTED` the shell's
+ *  subscribers would see is parked until `window.__releasePainted()` - the
+ *  zoom signal has moved, the page cards have not. Everything before that
+ *  reply (a `PAINTED` of the 100 % layout that is still in flight) is
+ *  delivered in order, as the real worker queue does: a held event is only
+ *  ever one the engine emitted AFTER the zoom reply. Wraps the subscribers
+ *  the client already has, so it must run after boot. */
+async function holdZoomRepaint(page: Page): Promise<void> {
+    await page.evaluate(() => {
+        const w = window as any;
+        const subs: Set<(e: any) => void> = w.__engineClient.subscribers;
+        const held: Array<() => void> = [];
+        let armed = false;
+        let holding = true;
+        for (const fn of [...subs]) {
+            subs.delete(fn);
+            subs.add((e: any) => {
+                if (e.type === 'SELECTION_CHANGED' && Math.abs((e.zoom ?? 1) - 1) > 0.01) armed = true;
+                if (holding && armed && e.type === 'PAINTED') held.push(() => fn(e));
+                else fn(e);
+            });
+        }
+        w.__heldPainted = () => held.length;
+        w.__releasePainted = () => {
+            holding = false;
+            for (const replay of held.splice(0)) replay();
+        };
+    });
+}
+
+test('Fit width does not trust a page card that lags the zoom (#737)', async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await boot(page);
+    await page.evaluate(() => document.getElementById('stats')?.remove());
+    const fit = page.locator('.nge-zoom').first().getByRole('button', { name: 'Fit page width' });
+    const A4_CSS = (595.3 * 96) / 72;
+
+    const viewportAvail = () =>
+        page.evaluate(() => {
+            const v = document.querySelector<HTMLElement>('.editor-viewport')!;
+            const cs = getComputedStyle(v);
+            return v.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+        });
+    const shownZoom = async () => Number((await zoomValues(page))[0]);
+    const fitZoom = async () => Math.floor(((await viewportAvail()) / A4_CSS) * 100) / 100;
+
+    await holdZoomRepaint(page);
+    await fit.click();
+    await expect(fit).toHaveAttribute('aria-pressed', 'true');
+
+    /* The zoom reply lands; its repaint is held, so the card is still the
+       100 % one. This is the moment the old refit measured. */
+    const zoomVsFit = async (): Promise<string> => {
+        const shown = await shownZoom();
+        const wanted = await fitZoom();
+        return Math.abs(shown - wanted) <= 0.0101 ? 'fitted' : `zoom ${shown}, fit is ${wanted}`;
+    };
+    await expect.poll(zoomVsFit).toBe('fitted');
+    const staleCard = (await boxOf(page, PAGE0))!;
+    expect(Math.abs(staleCard.w - 794)).toBeLessThanOrEqual(1.5);
+    expect(await page.evaluate(() => (window as any).__heldPainted())).toBeGreaterThan(0);
+    const landed = await shownZoom();
+
+    /* Force a refit inside the gap: a 1 px wider window. Old code: card 794 ÷
+       zoom 1.28 -> a 100 % page "625 px wide" -> asks ~1.62. */
+    await page.setViewportSize({ width: 1401, height: 900 });
+    await page.evaluate(
+        () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+    );
+    /* Round-trip the worker: anything the refit asked for is applied behind
+       this (one FIFO queue). */
+    await page.evaluate(() => (window as any).__dispatch({ type: 'PING' }));
+    expect(await zoomVsFit()).toBe('fitted');
+    expect(await shownZoom()).toBe(landed);
+
+    /* The repaints arrive; the card catches up to the fitted zoom, and the
+       mode stays on and stays put. */
+    await page.evaluate(() => (window as any).__releasePainted());
+    await expect
+        .poll(async () => {
+            const avail = await viewportAvail();
+            const card = await boxOf(page, PAGE0);
+            const zoom = await shownZoom();
+            return (
+                card !== null &&
+                Math.abs(zoom - (await fitZoom())) <= 0.0101 &&
+                card.w <= avail + 0.5 &&
+                card.w >= avail - 0.02 * card.w - 1
+            );
+        })
+        .toBe(true);
+    await expect(fit).toHaveAttribute('aria-pressed', 'true');
+    expect(await shownZoom()).toBe(landed);
+});
+
+test('Fit width re-fits when the first page changes size, not only when the window does (#737)', async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await boot(page);
+    await page.evaluate(() => document.getElementById('stats')?.remove());
+    const fit = page.locator('.nge-zoom').first().getByRole('button', { name: 'Fit page width' });
+    const PORTRAIT_CSS = (595.3 * 96) / 72;
+    const LANDSCAPE_CSS = (841.9 * 96) / 72;
+
+    /** The card fills the viewport's content width and the controls show the
+     *  zoom that page width fits at (within the 1 % quantum). */
+    const cardFillsViewport = (pageCss: number) =>
+        page.evaluate((pageCssPx) => {
+            const v = document.querySelector<HTMLElement>('.editor-viewport')!;
+            const cs = getComputedStyle(v);
+            const avail = v.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+            const card = document.querySelector<HTMLElement>('.editor-page[data-page-index="0"]')!;
+            const w = card.getBoundingClientRect().width;
+            const shown = Number(
+                (document.querySelector('.nge-zoom__select') as HTMLSelectElement).value,
+            );
+            const wanted = Math.floor((avail / pageCssPx) * 100) / 100;
+            return Math.abs(shown - wanted) <= 0.0101 && w <= avail + 0.5 && w >= avail - 0.02 * w - 1;
+        }, pageCss);
+
+    await fit.click();
+    await expect(fit).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => cardFillsViewport(PORTRAIT_CSS)).toBe(true);
+    const portrait = Number((await zoomValues(page))[0]);
+    expect(portrait).toBeGreaterThan(1.2);
+
+    /* Page Setup -> Landscape -> Apply, through the real dialog. */
+    await page.getByRole('button', { name: 'Page setup' }).click();
+    await page.getByRole('radio', { name: 'Landscape' }).click();
+    await page.getByRole('button', { name: 'Apply' }).click();
+
+    /* The viewport did not change size: only the page did. */
+    await expect.poll(() => cardFillsViewport(LANDSCAPE_CSS)).toBe(true);
+    expect(Number((await zoomValues(page))[0])).toBeLessThan(portrait);
+    await expect(fit).toHaveAttribute('aria-pressed', 'true');
+});
+
 /* Issue #280 — on a HiDPI display the backing-store cap bites earlier
    (DPR 2 × 4/3 × 2 = 5.33 > 4 device px per pt at 200 %): the engine
    paints at the capped density, and the card + overlays must still be
