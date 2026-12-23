@@ -1936,10 +1936,293 @@ fn char_break_fit_width(
     })
 }
 
+/// Issue #701 — one piece of a stretch of text: one script class
+/// (issues #359 / #104 / #249), one style span, and either no own-piece
+/// inline object or exactly one (issues #80 / #357).
+#[derive(Clone)]
+struct Piece<'o> {
+    /// Paragraph-absolute bytes.
+    range: std::ops::Range<u32>,
+    script: Script,
+    complex: bool,
+    span: StyleSpan,
+    /// The note marker / symbol / positional tab this piece stands for.
+    marker: Option<&'o InlineObjectInfo>,
+}
+
+/// Cut `stretch` (paragraph byte `abs` onwards) into [`Piece`]s, logical
+/// order, at every script-class change, style-span boundary and own-piece
+/// object. A piece is a unit of FORMATTING; [`shape_stretch`] decides
+/// which pieces share a shaping buffer.
+fn plan_pieces<'o>(
+    stretch: &str,
+    abs: u32,
+    spans: &[StyleSpan],
+    objects: &'o [InlineObjectInfo],
+) -> Vec<Piece<'o>> {
+    let mut out = Vec::new();
+    for (srange, script, complex) in segment_by_script_class(stretch) {
+        let mut cursor = abs + srange.start as u32;
+        let seg_end = abs + srange.end as u32;
+        while cursor < seg_end {
+            let Some(span) = style_at(spans, cursor) else {
+                break;
+            };
+            let mut piece_end = span.end.min(seg_end);
+            /* Issue #80 — a note marker is its own piece: the U+FFFC
+            sentinel shapes as the marker's digits at superscript size,
+            never together with the surrounding text. Cut in front of the
+            next marker, or clamp this piece to the sentinel when one
+            starts right here. */
+            let marker = note_marker_at(objects, cursor);
+            if marker.is_some() {
+                piece_end = piece_end.min(cursor + SENTINEL_LEN);
+            } else if let Some(next) = next_note_marker_start(objects, cursor, piece_end) {
+                piece_end = next;
+            }
+            out.push(Piece {
+                range: cursor..piece_end,
+                script,
+                complex,
+                span,
+                marker,
+            });
+            cursor = piece_end;
+        }
+    }
+    out
+}
+
+/// Issue #701 — one unit of a shaped stretch, logical order.
+enum ShapedPiece<'f, 'o> {
+    /// A note marker / symbol / positional tab: shaped by its own path.
+    Object {
+        piece: Piece<'o>,
+        resolved: text_pipeline::Resolved<'f>,
+    },
+    /// A text piece's share of its shaping buffer.
+    Text {
+        piece: Piece<'o>,
+        resolved: text_pipeline::Resolved<'f>,
+        /// The piece's bytes moved onto the buffer's cluster boundaries:
+        /// a cluster that straddles a seam (a lam-alef ligature over a
+        /// colour change, a base and its mark at the default cluster
+        /// level) belongs whole to the piece its first byte is in.
+        range: std::ops::Range<u32>,
+        /// Visual order; `cluster` is a SOURCE byte relative to
+        /// `range.start` (the caps / tab map already applied).
+        glyphs: Vec<text_pipeline::ShapedGlyph>,
+    },
+}
+
+/// Issue #701 — THE shaping of a stretch of one direction, shared by
+/// [`build_line`] (one BiDi run) and the width probe [`measure_text`] so
+/// the two agree glyph for glyph.
+///
+/// Consecutive text pieces that resolve to the same face at the same size
+/// shape as ONE buffer and are split back by cluster
+/// ([`shape_group`]): colour, decorations, highlight, faux bold / italic
+/// and baseline shift are paint-only, so a seam between them never
+/// changes a glyph — the letters of `كتاب` keep their joined (and
+/// contextual) forms with the teh red, `لا` still ligates. Where the face
+/// or the size really changes, each buffer is shaped with the stretch
+/// around it as context (`ShapeContext`), so the Arabic letters on both
+/// sides of the seam still take their joining forms. Pieces whose face
+/// does not resolve are dropped, as before.
+fn shape_stretch<'f, 'o>(
+    fonts: &'f FontStack,
+    stretch: &str,
+    abs: u32,
+    spans: &[StyleSpan],
+    objects: &'o [InlineObjectInfo],
+    direction: ShapingDirection,
+) -> Vec<ShapedPiece<'f, 'o>> {
+    let pieces = plan_pieces(stretch, abs, spans, objects);
+    let resolved: Vec<Option<(text_pipeline::Resolved<'f>, f32)>> = pieces
+        .iter()
+        .map(|p| {
+            let sf = p.span.face_for(p.complex);
+            fonts
+                .resolve_detailed(p.script, sf.font_family, sf.bold, sf.italic)
+                .map(|r| (r, sf.px_size))
+        })
+        .collect();
+    /* The shaping inputs of a text piece: script class (one buffer never
+    mixes scripts), face and size. Everything else on a span is paint. */
+    let key = |k: usize| {
+        let (r, px) = resolved[k].as_ref()?;
+        pieces[k]
+            .marker
+            .is_none()
+            .then_some((pieces[k].script, pieces[k].complex, r.id, *px))
+    };
+    /* Shape every group of consecutive pieces sharing a key; a piece
+    with no face, or an object, is a group of its own. */
+    let mut shaped: Vec<Option<(std::ops::Range<u32>, Vec<text_pipeline::ShapedGlyph>)>> =
+        Vec::with_capacity(pieces.len());
+    let mut i = 0;
+    while i < pieces.len() {
+        let (Some(group_key), Some((first, px_size))) = (key(i), resolved[i]) else {
+            shaped.push(None);
+            i += 1;
+            continue;
+        };
+        let mut j = i + 1;
+        while j < pieces.len() && key(j) == Some(group_key) {
+            j += 1;
+        }
+        shaped.extend(
+            shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction)
+                .into_iter()
+                .map(Some),
+        );
+        i = j;
+    }
+    pieces
+        .into_iter()
+        .zip(resolved)
+        .zip(shaped)
+        .filter_map(|((piece, resolved), shaped)| {
+            let (resolved, _) = resolved?;
+            match shaped {
+                None => piece
+                    .marker
+                    .is_some()
+                    .then_some(ShapedPiece::Object { piece, resolved }),
+                Some((range, _)) if range.is_empty() => None,
+                Some((range, glyphs)) => Some(ShapedPiece::Text {
+                    piece,
+                    resolved,
+                    range,
+                    glyphs,
+                }),
+            }
+        })
+        .collect()
+}
+
+/// Issue #701 — shape `members` (consecutive text pieces of `stretch`
+/// sharing face and size) as one buffer with the rest of the stretch as
+/// context, then hand every member its glyphs: those whose cluster starts
+/// in its bytes. Returns one `(range, glyphs)` per member, in order —
+/// `range` empty when a neighbour's cluster swallowed the whole piece.
+///
+/// Clusters are monotone in the visual stream (HarfBuzz's monotone
+/// cluster levels), so each member's glyphs are one contiguous slice of
+/// it. When a seam falls INSIDE a grapheme cluster (a haraka painted in
+/// another colour than its letter) the buffer is shaped at character
+/// cluster level, which keeps the mark's glyph in a cluster of its own —
+/// same glyphs and positions, so the mark keeps its colour AND its
+/// attachment.
+fn shape_group(
+    face: &text_pipeline::LoadedFont,
+    stretch: &str,
+    abs: u32,
+    members: &[Piece<'_>],
+    px_size: f32,
+    direction: ShapingDirection,
+) -> Vec<(std::ops::Range<u32>, Vec<text_pipeline::ShapedGlyph>)> {
+    let (Some(first), Some(last)) = (members.first(), members.last()) else {
+        return Vec::new();
+    };
+    let g_start = (first.range.start - abs) as usize;
+    let g_end = (last.range.end - abs) as usize;
+    let raw = &stretch[g_start..g_end];
+    /* L1.3 (#4) — two shape-time substitutions, per piece:
+    * `caps_transform` upper-cases the slice. Byte-length changes (German
+      `ß → SS`, ligature `ﬁ → FI`, etc.) are handled via
+      `transform_for_shape`'s per-byte transformed→source map, so glyph
+      clusters land on source char boundaries downstream.
+    * U+0009 TAB → U+0020 SPACE keeps the tab anchor in `para.text` for
+      the writer while giving the shaper a non-`.notdef` glyph. */
+    let (text, map): (Cow<'_, str>, Option<Vec<u32>>) =
+        if members.iter().any(|p| p.span.caps_transform) {
+            let mut text = String::with_capacity(raw.len());
+            let mut map: Vec<u32> = Vec::with_capacity(raw.len());
+            for p in members {
+                let lo = (p.range.start - abs) as usize;
+                let src = &stretch[lo..(p.range.end - abs) as usize];
+                let (piece_text, piece_map) =
+                    transform_for_shape(src, p.span.caps_transform, src.contains('\u{0009}'));
+                let off = (lo - g_start) as u32;
+                match piece_map {
+                    Some(m) => map.extend(m.iter().map(|b| b + off)),
+                    None => map.extend((0..piece_text.len() as u32).map(|b| b + off)),
+                }
+                text.push_str(&piece_text);
+            }
+            (Cow::Owned(text), Some(map))
+        } else {
+            transform_for_shape(raw, false, raw.contains('\u{0009}'))
+        };
+    let seam_in_grapheme = members[1..].iter().any(|p| {
+        stretch[(p.range.start - abs) as usize..]
+            .chars()
+            .next()
+            .is_some_and(text_pipeline::continues_cluster)
+    });
+    let context = text_pipeline::ShapeContext {
+        pre: &stretch[..g_start],
+        post: &stretch[g_end..],
+        mark_clusters: seam_in_grapheme,
+    };
+    let shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
+    /* Source cluster of every glyph, relative to the group start. */
+    let src_cluster = |g: &text_pipeline::ShapedGlyph| -> u32 {
+        match map.as_deref() {
+            Some(m) => m
+                .get(g.cluster as usize)
+                .copied()
+                .unwrap_or(raw.len() as u32),
+            None => g.cluster,
+        }
+    };
+    let mut starts: Vec<u32> = shaped.glyphs.iter().map(src_cluster).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    /* Member k owns the clusters from the first one at or past its own
+    start up to the next member's. */
+    let len = raw.len() as u32;
+    let bounds: Vec<u32> = members
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            if k == 0 {
+                return 0;
+            }
+            let seam = p.range.start - abs - g_start as u32;
+            starts
+                .get(starts.partition_point(|&c| c < seam))
+                .copied()
+                .unwrap_or(len)
+        })
+        .chain(std::iter::once(len))
+        .collect();
+    let mut out: Vec<(std::ops::Range<u32>, Vec<text_pipeline::ShapedGlyph>)> = bounds
+        .windows(2)
+        .map(|w| {
+            let base = abs + g_start as u32;
+            (base + w[0]..base + w[1], Vec::new())
+        })
+        .collect();
+    for g in &shaped.glyphs {
+        let c = src_cluster(g);
+        /* The member whose bytes hold the cluster: bounds are sorted. */
+        let k = bounds[1..].partition_point(|&b| b <= c).min(out.len() - 1);
+        let lo = bounds[k];
+        out[k].1.push(text_pipeline::ShapedGlyph {
+            cluster: c - lo,
+            ..g.clone()
+        });
+    }
+    out
+}
+
 /// Shape one logical byte range into a [`LineBox`]. Runs UAX #9 BiDi on the
-/// slice and shapes each visual run with its resolved direction; one
-/// [`VisualRun`] per BiDi run. Geometry (`origin`/`baseline`/`height`) is left
-/// zeroed for [`layout_paragraph`] to fill.
+/// slice and shapes each visual run with its resolved direction through
+/// [`shape_stretch`]: one [`VisualRun`] per formatting piece, in visual
+/// order. Geometry (`origin`/`baseline`/`height`) is left zeroed for
+/// [`layout_paragraph`] to fill.
 fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
     let line_text = &cfg.text[start..end];
     let bidi = analyze_line_bidi(cfg.text, start, end, cfg.base_direction);
@@ -1949,60 +2232,38 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
         let brun_text = &line_text[brun.range.clone()];
         let brun_abs = (start + brun.range.start) as u32;
 
-        /* Sub-segment the BiDi run by script (font) and by style span (size +
-        colour) — both are hard splits. Collect in logical order, then reverse
-        to visual (left-to-right) order for an RTL run. Issues #359 / #104 /
-        #249 — the script cut also separates the complex-script class, which
-        picks the span's complex-script twins (`StyleSpan::face_for`). */
-        let mut subs = Vec::new();
-        for (srange, script, complex) in segment_by_script_class(brun_text) {
-            let mut cursor = brun_abs + srange.start as u32;
-            let seg_end = brun_abs + srange.end as u32;
-            while cursor < seg_end {
-                let Some(span) = style_at(cfg.spans, cursor) else {
-                    break;
-                };
-                let mut piece_end = span.end.min(seg_end);
-                /* Issue #80 — a note marker is its own piece: the U+FFFC
-                sentinel shapes as the marker's digits at superscript
-                size, never together with the surrounding text. Cut in
-                front of the next marker, or clamp this piece to the
-                sentinel when one starts right here. */
-                let marker = note_marker_at(cfg.inline_objects, cursor);
-                if marker.is_some() {
-                    piece_end = piece_end.min(cursor + SENTINEL_LEN);
-                } else if let Some(next) =
-                    next_note_marker_start(cfg.inline_objects, cursor, piece_end)
-                {
-                    piece_end = next;
-                }
-                subs.push((
-                    (cursor - brun_abs) as usize,
-                    (piece_end - brun_abs) as usize,
-                    script,
-                    complex,
-                    span,
-                    marker,
-                ));
-                cursor = piece_end;
-            }
-        }
+        /* Shaped in logical order; an RTL run reads right to left, so its
+        pieces are emitted in reverse. */
+        let mut shaped = shape_stretch(
+            cfg.fonts,
+            brun_text,
+            brun_abs,
+            cfg.spans,
+            cfg.inline_objects,
+            brun.direction,
+        );
         if matches!(brun.direction, ShapingDirection::Rtl) {
-            subs.reverse();
+            shaped.reverse();
         }
 
-        for (rel_start, rel_end, script, complex, span, marker) in subs {
-            let sf = span.face_for(complex);
-            let Some(resolved) =
-                cfg.fonts
-                    .resolve_detailed(script, sf.font_family, sf.bold, sf.italic)
-            else {
-                continue;
+        for unit in shaped {
+            let (piece, resolved, text_glyphs) = match unit {
+                ShapedPiece::Object { piece, resolved } => (piece, resolved, None),
+                ShapedPiece::Text {
+                    piece,
+                    resolved,
+                    range,
+                    glyphs,
+                } => (piece, resolved, Some((range, glyphs))),
             };
+            let span = &piece.span;
+            let sf = span.face_for(piece.complex);
             let (font_id, face, synth) = (resolved.id, resolved.face, resolved.synthesis);
             /* Issue #329 — a substituted family's line metrics may come
             from the original's metric clone (`FontLinePitch`). */
             let metrics_font = resolved.metrics_id.cloned();
+            let marker = piece.marker;
+            let piece_range = piece.range.clone();
             if let Some(info) = marker
                 && let InlineObjectInfoKind::NoteMarker { text, anchor } = &info.kind
             {
@@ -2012,11 +2273,11 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
                     text,
                     *anchor,
                     brun.direction,
-                    &span,
+                    span,
                     sf,
                     synth.faux_bold,
                     synth.faux_italic,
-                    brun_abs + rel_start as u32..brun_abs + rel_end as u32,
+                    piece_range,
                 ));
                 continue;
             }
@@ -2029,11 +2290,11 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
                     sym_id.clone(),
                     &sym_text,
                     brun.direction,
-                    &span,
+                    span,
                     sf,
                     synth.faux_bold,
                     synth.faux_italic,
-                    brun_abs + rel_start as u32..brun_abs + rel_end as u32,
+                    piece_range,
                 ));
                 continue;
             }
@@ -2061,7 +2322,7 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
                     }],
                     font: font_id.clone(),
                     direction: brun.direction,
-                    source_range: brun_abs + rel_start as u32..brun_abs + rel_end as u32,
+                    source_range: piece_range,
                     attrs: TextAttrs {
                         px_size: sf.px_size,
                         color: span.color,
@@ -2076,45 +2337,23 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
                 });
                 continue;
             }
-            let sub_text_raw = &brun_text[rel_start..rel_end];
-            /* L1.3 (#4) — two shape-time substitutions:
-            * `caps_transform` upper-cases the slice. Byte-length
-              changes (German `ß → SS`, ligature `ﬁ → FI`, etc.) are
-              handled via `transform_for_shape`'s per-byte
-              transformed→source map, so glyph clusters land on
-              source char boundaries downstream.
-            * U+0009 TAB → U+0020 SPACE keeps the tab anchor in
-              `para.text` for the writer while giving the shaper a
-              non-`.notdef` glyph. */
-            let needs_tab_sub = sub_text_raw.contains('\u{0009}');
-            let (sub_text_cow, cluster_map) =
-                transform_for_shape(sub_text_raw, span.caps_transform, needs_tab_sub);
-            let sub_text: &str = &sub_text_cow;
-            let shaped = shape_text(face, sub_text, brun.direction, sf.px_size);
-            let brun_abs_start = brun_abs + rel_start as u32;
-            let glyphs: Vec<PositionedGlyph> = shaped
-                .glyphs
+            let Some((range, shaped_glyphs)) = text_glyphs else {
+                continue;
+            };
+            let glyphs: Vec<PositionedGlyph> = shaped_glyphs
                 .iter()
                 .map(|g| {
                     /* Phase 7 — paragraph-absolute byte offset of this
-                    glyph's cluster. The shaper reports cluster relative
-                    to the input string we passed (`sub_text`); for
-                    caps/tab-substituted slices `cluster_map` remaps
-                    transformed-byte → source-byte so the cluster always
-                    lands on a UTF-8 char boundary in the original text.
+                    glyph's cluster (`shape_group` already mapped caps /
+                    tab substitutions back to source bytes, so the cluster
+                    lands on a UTF-8 char boundary in the original text).
                     A glyph sitting on the U+FFFC sentinel of an inline
                     object has its advance overridden to the object's
                     reserved width and its `inline_object_id` set so the
                     renderer paints the bitmap instead of the placeholder
                     glyph. */
-                    let cluster_src = match cluster_map.as_deref() {
-                        Some(map) => map
-                            .get(g.cluster as usize)
-                            .copied()
-                            .unwrap_or(sub_text_raw.len() as u32),
-                        None => g.cluster,
-                    };
-                    let abs_cluster = brun_abs_start + cluster_src;
+                    let cluster_src = g.cluster;
+                    let abs_cluster = range.start + cluster_src;
                     /* Note markers never reach this path (they are
                     their own piece above), so only image anchors
                     (inline or floating) override the glyph. */
@@ -2199,7 +2438,7 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
                 glyphs,
                 font: font_id.clone(),
                 direction: brun.direction,
-                source_range: brun_abs + rel_start as u32..brun_abs + rel_end as u32,
+                source_range: range,
                 attrs: TextAttrs {
                     px_size: sf.px_size,
                     color: span.color,
@@ -2463,8 +2702,10 @@ fn style_at(spans: &[StyleSpan], offset: u32) -> Option<StyleSpan> {
 
 /// Total advance of `text` shaped with per-script fonts and per-span sizes —
 /// the greedy probe's width estimate. `abs_start` is `text`'s byte offset in
-/// the paragraph. Mirrors [`build_line`]'s segmentation so a fitted candidate
-/// measures consistently with the line eventually built.
+/// the paragraph. Shapes through [`shape_stretch`], exactly as
+/// [`build_line`] does (issue #701: one buffer per stretch that shares face
+/// and size, context across the rest), so a fitted candidate measures
+/// consistently with the line eventually built.
 pub(crate) fn measure_text(
     fonts: &FontStack,
     text: &str,
@@ -2474,56 +2715,30 @@ pub(crate) fn measure_text(
     inline_objects: &[InlineObjectInfo],
 ) -> f32 {
     let mut total = 0.0_f32;
-    for (srange, script, complex) in segment_by_script_class(text) {
-        let mut cursor = abs_start + srange.start as u32;
-        let seg_end = abs_start + srange.end as u32;
-        while cursor < seg_end {
-            let Some(span) = style_at(spans, cursor) else {
-                break;
-            };
-            let mut piece_end = span.end.min(seg_end);
-            /* Issues #359 / #104 / #249 — the piece's script class picks
-            the span's Latin or complex-script set, exactly as in
-            `build_line`. */
-            let sf = span.face_for(complex);
-            /* Resolve per span: an explicit font family changes shaping (and
-            width); faux bold/italic do not, so weight/slant stay `false`. */
-            let Some((face_id, face, _)) = fonts.resolve(script, sf.font_family, false, false)
-            else {
-                break;
-            };
-            /* Issue #80 — mirror `build_line`'s marker pieces so the
-            greedy probe measures what the line will shape. Issue #357 —
-            a symbol measures its Unicode equivalent in the face it will
-            draw in; a positional tab measures nothing (its advance is
-            resolved on the laid-out line). */
-            if let Some(info) = note_marker_at(inline_objects, cursor) {
-                total += match &info.kind {
-                    InlineObjectInfoKind::NoteMarker { text: mark, .. } => {
-                        measure_note_marker(face, mark, sf.px_size)
+    for unit in shape_stretch(fonts, text, abs_start, spans, inline_objects, direction) {
+        match unit {
+            /* Issue #80 — a note marker measures what its piece will
+            shape. Issue #357 — a symbol measures its Unicode equivalent
+            in the face it will draw in; a positional tab measures
+            nothing (its advance is resolved on the laid-out line). */
+            ShapedPiece::Object { piece, resolved } => {
+                let sf = piece.span.face_for(piece.complex);
+                total += match piece.marker.map(|m| &m.kind) {
+                    Some(InlineObjectInfoKind::NoteMarker { text: mark, .. }) => {
+                        measure_note_marker(resolved.face, mark, sf.px_size)
                     }
-                    InlineObjectInfoKind::Symbol { text: sym } => {
-                        let (_, sym_face, sym_text) = symbol_face(fonts, sym, (face_id, face));
+                    Some(InlineObjectInfoKind::Symbol { text: sym }) => {
+                        let (_, sym_face, sym_text) =
+                            symbol_face(fonts, sym, (resolved.id, resolved.face));
                         shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)
                             .total_advance
                     }
                     _ => 0.0,
                 };
-                cursor += SENTINEL_LEN;
-                continue;
             }
-            if let Some(next) = next_note_marker_start(inline_objects, cursor, piece_end) {
-                piece_end = next;
+            ShapedPiece::Text { glyphs, .. } => {
+                total += glyphs.iter().map(|g| g.x_advance).sum::<f32>();
             }
-            let sub_raw = &text[(cursor - abs_start) as usize..(piece_end - abs_start) as usize];
-            /* L1.3 (#4) — keep the greedy width probe in sync with
-            `build_line`'s shape input via the shared
-            `transform_for_shape` helper. Width probe ignores the
-            cluster map (only the total advance matters here). */
-            let needs_tab_sub = sub_raw.contains('\u{0009}');
-            let (sub_cow, _) = transform_for_shape(sub_raw, span.caps_transform, needs_tab_sub);
-            total += shape_text(face, &sub_cow, direction, sf.px_size).total_advance;
-            cursor = piece_end;
         }
     }
     total
@@ -2615,7 +2830,7 @@ fn justify_line(line: &mut LineBox, target_width: f32, source_text: &str, fonts:
     match mode {
         JustifyMode::None => {}
         JustifyMode::Space => distribute_to_spaces(line, &slots, extra),
-        JustifyMode::Kashida => distribute_to_kashida_points(line, &slots, extra, fonts),
+        JustifyMode::Kashida => distribute_to_kashida_points(line, source_text, extra, fonts),
         JustifyMode::Mixed => {
             let space_count = slots
                 .iter()
@@ -2629,7 +2844,7 @@ fn justify_line(line: &mut LineBox, target_width: f32, source_text: &str, fonts:
             /* Spaces first: `distribute_to_kashida_points` inserts Tatweel
             glyphs, which would shift the space slots' glyph indices. */
             distribute_to_spaces(line, &slots, extra - arabic_share);
-            distribute_to_kashida_points(line, &slots, arabic_share, fonts);
+            distribute_to_kashida_points(line, source_text, arabic_share, fonts);
         }
     }
 
@@ -2654,43 +2869,184 @@ fn distribute_to_spaces(line: &mut LineBox, slots: &[JustifySlot], extra: f32) {
     }
 }
 
+/// Issue #700 — one shaped cluster of a line, the unit Kashida scoring
+/// works on: the glyphs of a run that share a `cluster` value (a base and
+/// its marks, a ligature's one glyph, Amiri's two lam-alef glyphs are two
+/// clusters), with the source characters they were shaped from.
+struct LineCluster {
+    run: usize,
+    /// The cluster's glyphs in its run, visual order.
+    glyphs: std::ops::Range<usize>,
+    /// Paragraph-absolute source bytes.
+    src: std::ops::Range<usize>,
+    join: ClusterJoin,
+}
+
+/// How a cluster takes part in cursive joining, read off ALL its
+/// characters (never only the first one).
+#[derive(Clone, Copy)]
+enum ClusterJoin {
+    /// Only combining marks (a haraka in a cluster of its own): invisible
+    /// to joining, it rides with the letter before it.
+    Transparent,
+    /// Space, punctuation, an object, a synthetic glyph: ends the word.
+    Break,
+    /// A letter cluster: its logical-start side joins through `first`
+    /// (its first non-mark character), its logical-end side through
+    /// `last` (its last one) — a lam-alef ligature receives a stroke as a
+    /// lam and gives none, because it ends in an alef.
+    Letter { first: char, last: char },
+}
+
+/// Every cluster of `line`, visual order (runs left to right, each run's
+/// glyphs left to right).
+fn line_clusters(line: &LineBox, source_text: &str) -> Vec<LineCluster> {
+    let mut out = Vec::new();
+    for (ri, run) in line.runs.iter().enumerate() {
+        let base = run.source_range.start as usize;
+        let end = (run.source_range.end as usize).min(source_text.len());
+        /* The run's distinct clusters, ascending — they partition its
+        source bytes (exactly `format-pdf`'s `/ToUnicode` reading). */
+        let mut starts: Vec<usize> = run
+            .glyphs
+            .iter()
+            .filter(|g| !g.synthetic)
+            .map(|g| base + g.cluster as usize)
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let mut gi = 0;
+        while gi < run.glyphs.len() {
+            let g = &run.glyphs[gi];
+            if g.synthetic {
+                out.push(LineCluster {
+                    run: ri,
+                    glyphs: gi..gi + 1,
+                    src: 0..0,
+                    join: ClusterJoin::Break,
+                });
+                gi += 1;
+                continue;
+            }
+            let mut gj = gi + 1;
+            while gj < run.glyphs.len()
+                && !run.glyphs[gj].synthetic
+                && run.glyphs[gj].cluster == g.cluster
+            {
+                gj += 1;
+            }
+            let start = base + g.cluster as usize;
+            let stop = starts
+                .get(starts.partition_point(|&c| c <= start))
+                .copied()
+                .unwrap_or(end)
+                .min(end);
+            let chars = source_text.get(start..stop).unwrap_or("");
+            let mut letters = chars
+                .chars()
+                .filter(|&c| join_role(c) != JoinRole::Transparent);
+            let join = match (letters.next(), letters.next_back()) {
+                (None, _) if chars.is_empty() => ClusterJoin::Break,
+                (None, _) => ClusterJoin::Transparent,
+                (Some(first), last) => {
+                    let last = last.unwrap_or(first);
+                    if join_role(first) == JoinRole::NonJoining
+                        && join_role(last) == JoinRole::NonJoining
+                    {
+                        ClusterJoin::Break
+                    } else {
+                        ClusterJoin::Letter { first, last }
+                    }
+                }
+            };
+            out.push(LineCluster {
+                run: ri,
+                glyphs: gi..gj,
+                src: start..stop,
+                join,
+            });
+            gi = gj;
+        }
+    }
+    out
+}
+
+/// `true` when the clusters `seq` (any order) cover one contiguous byte
+/// range — nothing of the text between them is missing from the line here.
+fn logically_contiguous(seq: &[&LineCluster]) -> bool {
+    let mut ranges: Vec<std::ops::Range<usize>> = seq.iter().map(|c| c.src.clone()).collect();
+    ranges.sort_unstable_by_key(|r| r.start);
+    ranges.windows(2).all(|w| w[0].end == w[1].start)
+}
+
 /// Distribute `extra` width across Kashida elongation points.
 ///
-/// Candidates are cursive-joining boundaries identified by Unicode
-/// `Joining_Type` (PHASE_3_RENDER_RTL.md §6): the logically-earlier letter must
-/// carry a left-joining form and the next a right-joining form. Each candidate
-/// is scored into a Microsoft priority band, and one kashida per word — at the
-/// word's highest-priority stroke — receives an equal share of `extra`.
+/// Candidates are cursive JUNCTIONS between two letter clusters
+/// (issue #700), scored by Unicode `Joining_Type` (PHASE_3_RENDER_RTL.md
+/// §6): the logically-earlier cluster's LAST letter must carry a
+/// left-joining form and the later cluster's FIRST letter a right-joining
+/// form. A Tatweel never lands inside a cluster (a ligature, a base and
+/// its marks) and never between a lam and its alef; mark-only clusters
+/// ride with the letter before them. Each candidate is scored into a
+/// Microsoft priority band, and one kashida per word — at the word's
+/// highest-priority stroke — receives an equal share of `extra`.
 fn distribute_to_kashida_points(
     line: &mut LineBox,
-    slots: &[JustifySlot],
+    source_text: &str,
     extra: f32,
     fonts: &FontStack,
 ) {
-    /* Walk glyph slots in visual order, grouping cursive letters into words —
-    a non-joining glyph ends a word, combining marks are transparent. Within a
-    word each connecting boundary is a candidate scored into a priority band.
-    Arabic shapes right-to-left, so of two adjacent letter glyphs the
-    right-hand one is logically earlier; the kashida widens the left glyph. */
-    let mut words: Vec<Vec<(usize, KashidaPriority)>> = Vec::new();
-    let mut word: Vec<(usize, KashidaPriority)> = Vec::new();
+    let clusters = line_clusters(line, source_text);
+    /* Walk the clusters in visual order, grouping logically adjacent
+    letter clusters into words: a break cluster (or a gap in the text)
+    ends a word, mark-only clusters are transparent. Each pair of letter
+    clusters next to each other — only marks between them — is a junction
+    candidate; its Tatweel gap is on the LATER letter's side facing the
+    earlier one, so the marks between stay with the earlier letter. */
+    let mut words: Vec<Vec<((usize, usize), KashidaPriority)>> = Vec::new();
+    let mut word: Vec<((usize, usize), KashidaPriority)> = Vec::new();
     let mut prev_letter: Option<usize> = None;
-    for vi in 0..slots.len() {
-        match join_role(slots[vi].ch) {
-            JoinRole::Transparent => {}
-            JoinRole::NonJoining => {
+    let mut since_prev: Vec<usize> = Vec::new();
+    for (ci, c) in clusters.iter().enumerate() {
+        match c.join {
+            ClusterJoin::Transparent => since_prev.push(ci),
+            ClusterJoin::Break => {
                 if !word.is_empty() {
                     words.push(take(&mut word));
                 }
                 prev_letter = None;
+                since_prev.clear();
             }
-            JoinRole::Letter => {
-                if let Some(pvi) = prev_letter
-                    && let Some(priority) = kashida_point(slots[vi].ch, slots[pvi].ch)
-                {
-                    word.push((pvi, priority));
+            ClusterJoin::Letter { .. } => {
+                if let Some(pi) = prev_letter {
+                    let mut seq: Vec<&LineCluster> = vec![&clusters[pi], c];
+                    seq.extend(since_prev.iter().map(|&k| &clusters[k]));
+                    if logically_contiguous(&seq) {
+                        let (left, right) = (&clusters[pi], c);
+                        /* The logically earlier of the two reads first. */
+                        let (earlier, later, gap) = if right.src.start < left.src.start {
+                            /* Right-to-left: the gap follows the later
+                            (left) cluster's last glyph. */
+                            (right, left, (left.run, left.glyphs.end))
+                        } else {
+                            /* Left-to-right: the gap precedes the later
+                            (right) cluster's first glyph. */
+                            (left, right, (right.run, right.glyphs.start))
+                        };
+                        if let (
+                            ClusterJoin::Letter { last: after, .. },
+                            ClusterJoin::Letter { first: next, .. },
+                        ) = (earlier.join, later.join)
+                            && let Some(priority) = kashida_point(after, next)
+                        {
+                            word.push((gap, priority));
+                        }
+                    } else if !word.is_empty() {
+                        words.push(take(&mut word));
+                    }
                 }
-                prev_letter = Some(vi);
+                prev_letter = Some(ci);
+                since_prev.clear();
             }
         }
     }
@@ -2698,43 +3054,43 @@ fn distribute_to_kashida_points(
         words.push(word);
     }
 
-    /* One kashida per word, at its highest-priority stroke; `extra` splits
-    evenly across those points. */
-    let mut targets: Vec<usize> = Vec::new();
-    for w in &words {
-        if let Some(&(slot, _)) = w.iter().min_by_key(|&&(_, p)| p) {
-            targets.push(slot);
-        }
-    }
-    if targets.is_empty() {
+    /* One kashida per word, at its highest-priority stroke (the first —
+    leftmost — on a tie); `extra` splits evenly across those points. */
+    let mut sites: Vec<(usize, usize)> = words
+        .iter()
+        .filter_map(|w| w.iter().min_by_key(|&&(_, p)| p).map(|&(gap, _)| gap))
+        .collect();
+    if sites.is_empty() {
         return;
     }
-    let per = extra / targets.len() as f32;
-    /* Resolve each kashida target to a (run, glyph) site, then inject the
-    Tatweel ink highest glyph-index first per run — inserting glyphs shifts
-    later indices, so earlier sites must be processed last. */
-    let mut sites: Vec<(usize, usize)> = targets
-        .iter()
-        .map(|&i| (slots[i].run, slots[i].glyph))
-        .collect();
+    let per = extra / sites.len() as f32;
+    /* Inject the Tatweel ink highest gap first per run — inserting glyphs
+    shifts later indices, so earlier gaps must be processed last. */
     sites.sort_unstable();
     sites.dedup();
-    for &(run_idx, glyph_idx) in sites.iter().rev() {
-        inject_kashida(&mut line.runs[run_idx], glyph_idx, per, fonts);
+    for &(run_idx, gap) in sites.iter().rev() {
+        inject_kashida(&mut line.runs[run_idx], gap, per, fonts);
     }
 }
 
-/// Fill a Kashida elongation of width `extra`, sitting after
-/// `run.glyphs[glyph_idx]`, with real Tatweel (U+0640) ink instead of white
-/// space (Backlog #2).
+/// Fill a Kashida elongation of width `extra` at glyph gap `gap` of `run`
+/// (between `glyphs[gap - 1]` and `glyphs[gap]`) with real Tatweel
+/// (U+0640) ink instead of white space (Backlog #2).
 ///
-/// Tiles `n` natural-width Tatweel glyphs — the count nearest `extra / tatweel
-/// advance` — and parks the sub-Tatweel remainder on the elongated glyph's
-/// own advance so the total elongation width stays exact. Every synthetic
-/// glyph copies the elongated glyph's `cluster`, so it maps to the same source
-/// byte and the byte<->glyph map used by hit-testing is preserved. Falls back
-/// to a plain advance bump when the font carries no Tatweel glyph.
-fn inject_kashida(run: &mut VisualRun, glyph_idx: usize, extra: f32, fonts: &FontStack) {
+/// Tiles `n` natural-width Tatweel glyphs — the count nearest `extra /
+/// tatweel advance` — and parks the sub-Tatweel remainder on the glyph
+/// before the gap (the first Tatweel at a run's start) so the total
+/// elongation width stays exact. Every synthetic glyph copies the cluster
+/// of the glyph it stretches (the one before the gap, else the one after
+/// it), so it maps to the same source byte and the byte<->glyph map used
+/// by hit-testing is preserved. Falls back to a plain advance bump when
+/// the font carries no Tatweel glyph.
+fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack) {
+    if run.glyphs.is_empty() {
+        return;
+    }
+    let gap = gap.min(run.glyphs.len());
+    let stretched = gap.checked_sub(1);
     let tatweel = fonts.face(&run.font).and_then(|face| {
         let gid = face.glyph_id('\u{0640}')?;
         let adv = face
@@ -2745,15 +3101,15 @@ fn inject_kashida(run: &mut VisualRun, glyph_idx: usize, extra: f32, fonts: &Fon
     });
     let Some((tw_gid, tw_adv)) = tatweel else {
         /* No Tatweel in the font — keep the Phase 3 white-gap behaviour. */
-        run.glyphs[glyph_idx].x_advance += extra;
+        run.glyphs[stretched.unwrap_or(0)].x_advance += extra;
         return;
     };
     let n = ((extra / tw_adv).round() as i64).max(1) as usize;
     let remainder = extra - (n as f32) * tw_adv;
-    run.glyphs[glyph_idx].x_advance += remainder;
+    let cluster = run.glyphs[stretched.unwrap_or(gap)].cluster;
     let tatweel_glyph = PositionedGlyph {
         id: tw_gid,
-        cluster: run.glyphs[glyph_idx].cluster,
+        cluster,
         x_advance: tw_adv,
         y_advance: 0.0,
         x_offset: 0.0,
@@ -2767,7 +3123,11 @@ fn inject_kashida(run: &mut VisualRun, glyph_idx: usize, extra: f32, fonts: &Fon
         leader: None,
     };
     for _ in 0..n {
-        run.glyphs.insert(glyph_idx + 1, tatweel_glyph.clone());
+        run.glyphs.insert(gap, tatweel_glyph.clone());
+    }
+    match stretched {
+        Some(i) => run.glyphs[i].x_advance += remainder,
+        None => run.glyphs[0].x_advance += remainder,
     }
 }
 
@@ -3615,3 +3975,8 @@ mod tests {
 #[cfg(test)]
 #[path = "run_content_layout_tests.rs"]
 mod run_content_layout_tests;
+
+/// Issues #700 / #701 — Kashida junctions and shaping across style seams.
+#[cfg(test)]
+#[path = "arabic_shaping_tests.rs"]
+mod arabic_shaping_tests;
