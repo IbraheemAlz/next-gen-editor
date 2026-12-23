@@ -806,3 +806,53 @@ fn a_restored_table_style_is_held_to_the_bounds() {
     assert_eq!(first_border_beyond_bound(&doc), None);
     assert_eq!(doc.repair_bounds(), 0, "idempotent");
 }
+
+/// Issues #356 × #731 — a table style's `<w:bidi>` feeds the cascade's
+/// paragraph direction between the paragraph style chain (which wins)
+/// and the paragraph defaults (which it beats), §17.7.2.
+#[test]
+fn the_table_layer_feeds_the_paragraph_direction() {
+    let layer = TableCellLayer {
+        para: ParaProperties {
+            direction: Some(TextDirection::Rtl),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let none = HashMap::new();
+    assert_eq!(StyleCascade::new(&none).direction(None), None);
+    assert_eq!(
+        StyleCascade::new(&none)
+            .in_table_cell(Some(&layer))
+            .direction(None),
+        Some(TextDirection::Rtl)
+    );
+    let ltr_defaults = ParaProperties {
+        direction: Some(TextDirection::Ltr),
+        ..Default::default()
+    };
+    assert_eq!(
+        StyleCascade::new(&none)
+            .with_paragraph_defaults(&ltr_defaults)
+            .in_table_cell(Some(&layer))
+            .direction(None),
+        Some(TextDirection::Rtl),
+        "the layer beats the paragraph defaults"
+    );
+    let mut ltr_style = HashMap::new();
+    ltr_style.insert(
+        "L".to_string(),
+        ParagraphStyle {
+            id: "L".into(),
+            para: ltr_defaults.clone(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        StyleCascade::new(&ltr_style)
+            .in_table_cell(Some(&layer))
+            .direction(Some("L")),
+        Some(TextDirection::Ltr),
+        "the paragraph style beats the layer"
+    );
+}

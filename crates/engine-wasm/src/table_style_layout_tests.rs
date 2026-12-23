@@ -357,3 +357,67 @@ fn table_grid_draws_the_whole_grid_and_single_spaces_its_cells() {
         "docDefaults' 1.08: {body} vs {cell}"
     );
 }
+
+/// Issues #356 × #731 — a table style whose base `<w:pPr>` carries
+/// `<w:bidi/>` lays its cell paragraphs out right-to-left, and the
+/// accessibility mirror reports the same direction for them (one
+/// resolution, `paragraph_base_direction`, fed by the cell's layer); the
+/// body paragraphs around the table stay left-to-right.
+#[test]
+fn a_table_style_bidi_sets_its_cells_direction_in_layout_and_the_mirror() {
+    let mut doc = fixture_doc();
+    doc.table_styles
+        .get_mut(BANDED_TABLE_STYLE_ID)
+        .expect("style")
+        .parts
+        .get_mut(&engine::TableRegion::WholeTable)
+        .expect("whole-table part")
+        .para
+        .direction = Some(engine::TextDirection::Rtl);
+    let engine = tests::test_engine_with_doc(doc);
+    let pages = layout_of(&engine);
+    let t = table_of(&pages);
+    for (r, row) in t.rows.iter().enumerate() {
+        for (c, cell) in row.cells.iter().enumerate() {
+            let LayoutBlock::Paragraph(p) = &cell.content[0] else {
+                panic!("a paragraph");
+            };
+            assert_eq!(p.direction, ShapingDirection::Rtl, "cell ({r},{c})");
+        }
+    }
+    let LayoutBlock::Paragraph(intro) = &pages[0].blocks[0] else {
+        panic!("the intro");
+    };
+    assert_eq!(intro.direction, ShapingDirection::Ltr);
+
+    let nodes = engine.build_a11y_nodes();
+    let table = nodes
+        .iter()
+        .find_map(|n| match n {
+            A11yNode::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("the table");
+    for row in &table.rows {
+        for cell in &row.cells {
+            for n in &cell.nodes {
+                if let A11yNode::Paragraph(p) = n {
+                    assert_eq!(p.resolved_direction, bridge::Direction::Rtl);
+                }
+            }
+        }
+    }
+    /* The caret's paragraph direction (the visual-arrow flip) too. */
+    let cell = engine_to_bridge_path(engine::BlockPath {
+        steps: vec![
+            engine::PathStep::Block(1),
+            engine::PathStep::Cell { row: 2, col: 1 },
+            engine::PathStep::Block(0),
+        ],
+    });
+    assert_eq!(engine.paragraph_direction_at(&cell), ShapingDirection::Rtl);
+    assert_eq!(
+        engine.paragraph_direction_at(&engine_to_bridge_path(engine::BlockPath::top(0))),
+        ShapingDirection::Ltr
+    );
+}
