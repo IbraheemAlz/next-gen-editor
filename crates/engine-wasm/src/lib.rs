@@ -17683,9 +17683,8 @@ impl Engine {
         if start != end {
             /* Issue #561 — the one range deletion (and its caret); issue
             #615 — Delete clears the whole rows a selection entered,
-            Backspace removes them. */
-            let (new_doc, caret) =
-                self.delete_range_in(&temp, &start, &end, RowDelete::for_key(forward));
+            Backspace removes them, and (#757) a table selected whole. */
+            let (new_doc, caret) = self.delete_selection_in(&temp, &start, &end, forward);
             return self.commit_story_edit(&new_doc, caret);
         }
         let plan = Self::collapsed_delete_plan(
@@ -19479,9 +19478,9 @@ impl Engine {
         let (start, end) = ordered(sel.anchor, sel.caret.clone());
         if start != end {
             /* Issue #615 — Delete clears the whole rows a selection
-            entered, Backspace (and Cut, which dispatches it) removes them. */
-            return match self.delete_or_mark(start.clone(), end, false, RowDelete::for_key(forward))
-            {
+            entered, Backspace (and Cut, which dispatches it) removes them;
+            issue #757 — a table selected whole goes with Backspace. */
+            return match self.delete_selection_or_mark(&start, &end, forward) {
                 Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                 Err(e) => *e,
             };
@@ -19559,6 +19558,82 @@ impl Engine {
             rows,
         );
         (out, to_bridge_pos(caret))
+    }
+
+    /// Issue #757 — the table a Backspace over `[start, end]` deletes: the
+    /// one whose EVERY cell the live `TABLE_CELLS` rectangle covers
+    /// ([`engine::Table::is_covered_by`]), at whatever depth. `None` for any
+    /// smaller rectangle — a whole row included (Google Docs clears it, as
+    /// we do) — and any linear range. `doc` is the tree the selection's
+    /// paths address.
+    fn whole_table_selected(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<EngineBlockPath> {
+        let CellRect { table, rows, cols } = self.cell_rect_for(start, end)?;
+        let table = bridge_to_engine_path(table);
+        doc.table_at_path(&table)?
+            .is_covered_by(engine::GridRect {
+                top: rows.0,
+                left: cols.0,
+                bottom: rows.1,
+                right: cols.1,
+            })
+            .then_some(table)
+    }
+
+    /// The untracked Delete (`forward`) or Backspace KEY over the selection
+    /// `[start, end]` (ordered) of `doc`, the body or the active story:
+    /// Backspace over a table selected whole deletes the table (issue #757,
+    /// [`DocumentTree::delete_whole_table`]), anything else is the one range
+    /// deletion ([`Self::delete_range_in`]). Cut is sent as a Backspace. A
+    /// REPLACE of the selection (typing, a paste, Enter, an IME commit)
+    /// never comes here: over a whole table it clears the cells and fills
+    /// the first one.
+    fn delete_selection_in(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        forward: bool,
+    ) -> (DocumentTree, BridgeLogicalPos) {
+        if !forward
+            && let Some(table) = self.whole_table_selected(doc, start, end)
+            && let Some((out, caret)) = doc.delete_whole_table(&table)
+        {
+            return (out, to_bridge_pos(caret));
+        }
+        self.delete_range_in(doc, start, end, RowDelete::for_key(forward))
+    }
+
+    /// [`Self::delete_selection_in`] on the body, recorded when review mode
+    /// is on: a table selected whole has every row marked deleted (issue
+    /// #757, [`DocumentTree::tracked_delete_whole_table`]), any other range
+    /// goes through [`Self::delete_or_mark`].
+    fn delete_selection_or_mark(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        forward: bool,
+    ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
+        let doc = self.undo.current();
+        if !self.tracking_changes {
+            return Ok(self.delete_selection_in(doc, start, end, forward));
+        }
+        if !forward
+            && let Some(table) = self.whole_table_selected(doc, start, end)
+            && let Some(t) = doc.tracked_delete_whole_table(
+                &table,
+                &self.review_author,
+                &self.current_review_date(),
+            )
+        {
+            return Ok((t.doc, to_bridge_pos(t.end)));
+        }
+        let rows = RowDelete::for_key(forward);
+        self.delete_or_mark(start.clone(), end.clone(), false, rows)
     }
 
     /// Sprint 14 (#14) — shared dispatch for "delete a logical range":
@@ -19692,7 +19767,10 @@ impl Engine {
     /// too. Issue #570 — around fields the step goes through
     /// [`Self::field_delete_step_in`] (`code_view`: the field-code view is
     /// on): inside a result it edits the result, and a step that reaches
-    /// into a field from outside selects it first (`SelectField`).
+    /// into a field from outside selects it first (`SelectField`). Issue
+    /// #776 — inside a paragraph Delete takes one grapheme cluster,
+    /// Backspace the last combining mark of the one before the caret, else
+    /// the cluster ([`engine::Paragraph::backspace_offset`]).
     fn collapsed_delete_plan(
         doc: &DocumentTree,
         caret: BridgeLogicalPos,
@@ -19781,7 +19859,10 @@ impl Engine {
                 #555 row 20: the same word classes). */
                 word_stop_backward(&para.text, caret.offset as usize) as u32
             } else {
-                para.prev_offset(caret.offset)
+                /* Issue #776 — a combining mark goes alone, its letter
+                stays (Word and Google Docs; the arrows and Delete step
+                over the whole cluster). */
+                para.backspace_offset(caret.offset)
             };
             let start = BridgeLogicalPos {
                 path: caret.path.clone(),
@@ -34193,6 +34274,10 @@ mod nested_table_tests;
 #[cfg(test)]
 mod nested_table_hit_tests;
 
+/// Issue #776 — Backspace takes one combining mark at a time, in every
+/// story and in review mode.
+#[cfg(test)]
+mod backspace_mark_tests;
 /// Issue #551 — cell selection (`SelectCellAt`, Tab / Shift+Tab) over a
 /// cell that starts with, ends with, or only holds a nested table.
 #[cfg(test)]
@@ -34204,6 +34289,9 @@ mod cell_select_nested_tests;
 mod cross_range_delete_tests;
 #[cfg(test)]
 mod cut_range_tests;
+/// Issue #757 — Backspace over every cell of a table deletes the table.
+#[cfg(test)]
+mod whole_table_backspace_tests;
 
 /// Issues #563 / #562 / #566 — InsertTable in a cell nests the table there;
 /// Tab in a nested table's last cell grows THAT table; Tab between nested

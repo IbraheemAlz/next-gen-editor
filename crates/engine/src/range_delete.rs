@@ -47,6 +47,11 @@
 //!   by an empty paragraph, the caret's home.
 //! - A **`TABLE_CELLS` rectangle** clears its cells ([`Self::clear_cell_rect`]):
 //!   Word's Delete over a cell selection empties the cells and keeps them.
+//!   Issue #757 — a rectangle over EVERY cell of the table
+//!   ([`Table::is_covered_by`]) is the table itself for Backspace (and
+//!   Cut), which removes it ([`Self::delete_whole_table`]): Word for the
+//!   web and Google Docs both do (oracle row C9). Delete still clears it,
+//!   and a replace (typing, a paste) clears it and fills its first cell.
 //! - Review mode: the tracked twin (`try_tracked_delete_range_rows`,
 //!   issue #365) marks every row a range entering a table touches deleted
 //!   for Backspace; for Delete it marks the text of those rows' cells
@@ -61,8 +66,8 @@
 //! (issue #560).
 
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, LogicalPos, PathStep, RangeTarget, VMergeRole,
-    order_positions, replace_block_in_top, same_parent,
+    Block, BlockPath, CellMove, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget, Table,
+    VMergeRole, order_positions, replace_block_in_top, row_extents, same_parent,
 };
 
 /// Issue #615 — what a range deletion does with the rows of a table the
@@ -134,7 +139,63 @@ fn parting_blocks(start: &LogicalPos, end: &LogicalPos) -> Option<(usize, u32, u
     }
 }
 
+impl Table {
+    /// Issue #757 — `rect` (grid rows by GRID columns, the `TABLE_CELLS`
+    /// selection's rectangle) covers EVERY cell of the table: all its rows,
+    /// and in each of them every cell whole, wherever a ragged row starts
+    /// or ends. `false` for a table with no cell.
+    pub fn is_covered_by(&self, rect: GridRect) -> bool {
+        let last_row = self.rows.len().saturating_sub(1);
+        rect.top == 0
+            && rect.bottom as usize >= last_row
+            && self.rows.iter().any(|r| !r.cells.is_empty())
+            && self
+                .rows
+                .iter()
+                .flat_map(row_extents)
+                .all(|(_, start, span)| {
+                    start >= rect.left as usize && start + span - 1 <= rect.right as usize
+                })
+    }
+}
+
 impl DocumentTree {
+    /// Issue #757 — Backspace over a selection of every cell of the table
+    /// at `table` (any depth): the table goes, and the caret with it to
+    /// the start of the paragraph after it; with none there, to the
+    /// nearest place that can hold it — the first cell of a table that
+    /// follows, else the end of the paragraph before. Where neither can
+    /// (nothing is left in the container, or a table precedes: two tables
+    /// never become adjacent and a cell never ends in one) an empty
+    /// paragraph is put in the table's place. `None`, nothing changed,
+    /// when `table` addresses no table.
+    pub fn delete_whole_table(&self, table: &BlockPath) -> Option<(Self, LogicalPos)> {
+        self.table_at_path(table)?;
+        let (PathStep::Block(i), c) = table.steps.split_last()? else {
+            return None;
+        };
+        let i = *i;
+        let before = i.checked_sub(1).map(|p| child(c, p));
+        let after = child(c, i + 1);
+        let is_paragraph = |p: &BlockPath| self.paragraph_at_path(p).is_some();
+        let fresh = !is_paragraph(&after)
+            && match &before {
+                Some(before) => !is_paragraph(before),
+                None => self.block_at(&after).is_none(),
+            };
+        let insert = if fresh {
+            vec![Block::Paragraph(self.new_paragraph())]
+        } else {
+            Vec::new()
+        };
+        let doc = self.splice_container(c, i, 1, insert)?;
+        let caret = doc
+            .first_position_in(table)
+            .or_else(|| doc.last_position_in(&before?))
+            .unwrap_or_else(|| LogicalPos::new(table.clone(), 0));
+        Some((doc.with_list_markers_refreshed(), caret))
+    }
+
     /// Issue #615 — the range `[start, end]` (either order; returned
     /// ordered) snapped to WHOLE ROWS of every table it enters from
     /// outside (memo §6; Word for the web, #615): where the two ends part
@@ -528,7 +589,7 @@ impl DocumentTree {
 
     /// The first paragraph position (deep, offset 0) under the block at
     /// `block`.
-    fn first_position_in(&self, block: &BlockPath) -> Option<LogicalPos> {
+    pub(crate) fn first_position_in(&self, block: &BlockPath) -> Option<LogicalPos> {
         let b = self.block_at(block)?;
         let path = crate::first_paragraph_in_blocks(std::iter::once(b), &block.parent())?;
         Some(LogicalPos::new(rebase_first(path, block), 0))
@@ -536,7 +597,7 @@ impl DocumentTree {
 
     /// The last paragraph position (deep, its end) under the block at
     /// `block`.
-    fn last_position_in(&self, block: &BlockPath) -> Option<LogicalPos> {
+    pub(crate) fn last_position_in(&self, block: &BlockPath) -> Option<LogicalPos> {
         let b = self.block_at(block)?;
         let path = crate::last_paragraph_in_blocks(std::iter::once(b), &block.parent())?;
         Some(self.end_position_of(&rebase_first(path, block)))

@@ -58,6 +58,10 @@
 use im::Vector;
 use serde::{Deserialize, Serialize};
 
+/// Issue #776 — a Backspace takes one combining mark, not its letter.
+mod backspace;
+#[cfg(test)]
+mod backspace_tests;
 mod block_remap;
 pub use block_remap::CellMove;
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
@@ -156,6 +160,9 @@ mod tracked_paste_tests;
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+/// Issue #757 — Backspace over every cell of a table deletes the table.
+#[cfg(test)]
+mod whole_table_delete_tests;
 pub use para_change::ParaPropsChange;
 pub use revisions::{MAX_REVISION_TABLE_DEPTH, for_each_paragraph_nested};
 use text_remap::join_at_seam;
@@ -5281,8 +5288,9 @@ impl Paragraph {
     /// immediately before `o` (clamped to 0). Audit gap B.H1 — stepping
     /// by Unicode scalar (`char`) bisects Arabic harakat, Devanagari
     /// conjuncts, emoji ZWJ sequences; grapheme stepping keeps each
-    /// user-perceived character atomic so Backspace removes a whole
-    /// cluster instead of leaving an orphaned combining mark.
+    /// user-perceived character atomic, so the caret never rests between a
+    /// letter and its marks. A Backspace is finer:
+    /// [`Self::backspace_offset`].
     pub fn prev_offset(&self, o: u32) -> u32 {
         use unicode_segmentation::UnicodeSegmentation;
         let o = self.snap_offset(o) as usize;
@@ -5290,6 +5298,17 @@ impl Paragraph {
             .grapheme_indices(true)
             .next_back()
             .map_or(0, |(i, _)| i as u32)
+    }
+
+    /// Issue #776 — the byte offset ONE Backspace at `o` deletes back to:
+    /// the start of the combining mark right before `o` (a haraka, a Hebrew
+    /// point, a combining accent goes alone, its letter stays), else the
+    /// start of the grapheme cluster, like [`Self::prev_offset`]. The rule
+    /// and what stays whole (emoji, objects, …): the `backspace` module.
+    pub fn backspace_offset(&self, o: u32) -> u32 {
+        let o = self.snap_offset(o);
+        let start = self.prev_offset(o);
+        start + backspace::backspace_start(&self.text[start as usize..o as usize]) as u32
     }
 
     /// Byte offset of the UAX-#29 extended grapheme cluster boundary
@@ -17079,9 +17098,9 @@ mod tests {
     /// Audit gap B.H1 — `prev_offset` / `next_offset` step by UAX-#29
     /// extended grapheme cluster, not Unicode scalar. The Arabic letter
     /// `ي` plus FATHATAN diacritic `ً` forms one user-perceived
-    /// character (two `char`s, four UTF-8 bytes); Backspace must
-    /// remove the cluster atomically instead of leaving an orphaned
-    /// combining mark behind.
+    /// character (two `char`s, four UTF-8 bytes); the arrows and a forward
+    /// Delete step over it whole (a Backspace takes the mark alone:
+    /// `backspace_tests`).
     #[test]
     fn prev_next_offset_step_grapheme_cluster() {
         /* Byte map for "aيًb":
