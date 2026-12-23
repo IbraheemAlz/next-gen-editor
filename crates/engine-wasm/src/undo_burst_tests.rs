@@ -291,6 +291,22 @@ fn view_commands_and_read_backs_do_not_end_the_burst() {
     assert_eq!(text(&e, 0), "");
 }
 
+/// The Tab key in body text resolves to a typed tab (#664,
+/// `Engine::resolve_tab_key`, before the burst is decided) and is part of
+/// the typing burst, like a Shift+Enter line break.
+#[test]
+fn a_tab_and_a_soft_break_in_body_text_are_typing() {
+    let mut e = engine("");
+    let base = e.undo.depth();
+    type_keys(&mut e, "a");
+    apply(&mut e, Command::TabKey { shift: false });
+    type_keys(&mut e, "b\u{2028}c");
+    assert_eq!(text(&e, 0), "a\tb\u{2028}c");
+    assert_eq!(e.undo.depth(), base + 1);
+    undo(&mut e);
+    assert_eq!(text(&e, 0), "");
+}
+
 /// Undo / Redo end the burst: typing after an Undo (or a Redo) is a new
 /// step, never folded into the step history brought back.
 #[test]
