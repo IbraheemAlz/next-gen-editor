@@ -244,13 +244,26 @@ export interface RecoveryInfo {
 
 /** Issue #270 — see `RecoveryInfo.cause`. Issue #330 — `engine-reload`
  *  is the crash overlay's "Reload engine" (an in-place restart from the
- *  log) and `page-reload` a boot that honoured a carry-over. */
+ *  log) and `page-reload` a boot that honoured a carry-over. Issue #646 —
+ *  `session-kept` a boot that reopened the previous page's unsaved session
+ *  because it could not be set aside (INIT would have cleared it). */
 export type RecoveryCause =
     | 'trap'
     | 'renderer-retry'
     | 'engine-reload'
     | 'page-reload'
-    | 'session-restore';
+    | 'session-restore'
+    | 'session-kept';
+
+/** Issue #650 - see `EngineClient.sentWrites`. */
+export interface SentWrites {
+    /** Posted commands that may move the selection or change the document. */
+    selection: number;
+    /** Posted commands that may change the document. */
+    document: number;
+    /** Worker generation (a respawn restores state from the log). */
+    generation: number;
+}
 
 /** Issue #388 - a previous page generation's session that ended with
  *  unsaved edits, set aside at boot and waiting for the user to recover
@@ -413,6 +426,9 @@ export class EngineClient {
     private writeEpochCounter = 0;
     /** Issue #486 — see `lastSelectionMoveSentAt`. */
     private selectionMoveSentAt: number | undefined;
+    /** Issue #650 — see `sentWrites`. */
+    private stateWritesSent = 0;
+    private documentWritesSent = 0;
     private documentId: string;
     private onCrash: () => void;
     private recovering = false;
@@ -620,7 +636,18 @@ export class EngineClient {
         /* Issue #388 - a plain reload: `INIT` clears the event log, so a
            previous generation's UNSAVED session is set aside first and
            offered back instead of being silently lost. */
-        await this.stashPreviousSession();
+        if (!(await this.stashPreviousSession())) {
+            /* Issue #646 - it could not be set aside (a full quota is the
+               likely cause: the archive is a second copy of the log). A new
+               session would clear it, so reopen it in place instead, like a
+               carried-over reload: the log keeps it, the document is back
+               on screen, and the recovery report says why. */
+            this.clean = false;
+            this.worker.terminate();
+            this.pendingCause = 'session-kept';
+            await this.recover(canvas);
+            return;
+        }
         const r = await this.send(
             {
                 type: 'INIT',
@@ -645,17 +672,38 @@ export class EngineClient {
      *  publish whatever the ring holds (it may predate this boot: an
      *  undecided session survives further reloads). Issue #426 - the log
      *  here is THIS tab's own (its previous page generation, or a primary
-     *  whose owning tab is gone): a live tab's log is never touched. A
-     *  storage failure must not block the boot - it degrades to the
-     *  pre-#388 behaviour. */
-    private async stashPreviousSession(): Promise<void> {
+     *  whose owning tab is gone): a live tab's log is never touched.
+     *  Issue #646 - resolves `false` when the log holds unsaved edits that
+     *  could NOT be set aside: the caller must not start a new session over
+     *  it. A log that cannot even be inspected degrades to the pre-#388
+     *  behaviour (nothing is known to be at risk). */
+    private async stashPreviousSession(): Promise<boolean> {
+        let status: Awaited<ReturnType<typeof inspectActiveLog>>;
         try {
-            const status = await inspectActiveLog();
-            if (status.clean === false && status.hasContent) await archiveLog();
-            this.setPrevious(await listArchive());
+            status = await inspectActiveLog();
         } catch (e: unknown) {
-            console.warn('[recovery] previous session could not be set aside', e);
+            console.warn('[recovery] the previous session could not be inspected', e);
+            return true;
         }
+        let setAside = true;
+        if (status.clean === false && status.hasContent) {
+            try {
+                await archiveLog();
+            } catch (e: unknown) {
+                console.error(
+                    '[recovery] the previous unsaved session could not be set aside; reopening it',
+                    e,
+                );
+                setAside = false;
+            }
+        }
+        this.setPrevious(
+            await listArchive().catch((e: unknown) => {
+                console.warn('[recovery] the archived sessions could not be listed', e);
+                return [];
+            }),
+        );
+        return setAside;
     }
 
     private setPrevious(next: PreviousSession[]): void {
@@ -698,14 +746,21 @@ export class EngineClient {
     }
 
     /**
-     * Issue #388 - the banner's "Recover": replace the live (fresh)
-     * session with an archived one (issue #426: `id` picks the ring
-     * entry; default the newest). The live worker is retired (its
-     * log head flushed), the entry becomes this tab's active event log,
-     * and the engine respawns through the normal recovery path
-     * (`cause = 'session-restore'`). Resolves once the recovery
-     * settles. A failed restore leaves the archive in place; the other
-     * ring entries stay offered.
+     * Issue #388 - the banner's "Recover": replace the live session with
+     * an archived one (issue #426: `id` picks the ring entry; default the
+     * newest). The live worker is retired (its log head flushed), the
+     * entry becomes this tab's active event log, and the engine respawns
+     * through the normal recovery path (`cause = 'session-restore'`).
+     * Resolves once the recovery settles. A failed restore leaves the
+     * archive in place; the other ring entries stay offered.
+     *
+     * Issue #649 - the retired worker is TERMINATED before the active log
+     * is touched (a retirement that timed out leaves it running, and its
+     * late writes would land in the restored log), and the session being
+     * replaced is set aside first when it holds unsaved edits: it becomes
+     * an offer of its own, so Recover never drops work. If it cannot be set
+     * aside, nothing is swapped: the live session comes back and the call
+     * rejects.
      */
     async recoverPreviousSession(id?: string): Promise<void> {
         const target = id === undefined ? this.previous[0] : this.previous.find((p) => p.id === id);
@@ -721,23 +776,52 @@ export class EngineClient {
             this.retiring = false;
         }
         if (this.generations !== generation || retired.trap || this.recovering) return;
+        if (!retired.ok) {
+            console.warn('[recovery] session restore: the worker did not retire cleanly', retired.error);
+        }
+        this.haltWorker();
+        const done = this.recoveryPending!.promise;
+        let setAside: string | undefined;
+        if (await this.activeLogUnsaved()) {
+            try {
+                setAside = await archiveLog(undefined, { leaving: target.id });
+            } catch (e: unknown) {
+                console.error('[recovery] the current session could not be set aside', e);
+                this.handOver('engine-reload');
+                await done;
+                throw new Error(
+                    'The current document could not be set aside, so the previous one was not ' +
+                        'recovered (the browser storage may be full). Save your work first.',
+                );
+            }
+        }
         const restored = await restoreArchive(target.id).catch((e: unknown) => {
             console.error('[recovery] the previous session could not be restored', e);
             return false;
         });
         if (!restored) {
-            /* Nothing was swapped: bring the live session back as it was. */
-            this.markRecoveryPending();
-            const back = this.recoveryPending!.promise;
-            this.respawnAfterRetire('engine-reload');
-            return back;
+            /* Nothing was swapped: bring the live session back as it was,
+               and take back the copy of it just set aside. */
+            if (setAside !== undefined) await discardArchive(setAside).catch(() => undefined);
+            this.setPrevious(await listArchive().catch(() => []));
+            this.handOver('engine-reload');
+            return done;
         }
         this.setPrevious(await listArchive().catch(() => []));
         this.clean = false;
-        this.markRecoveryPending();
-        const done = this.recoveryPending!.promise;
-        this.respawnAfterRetire('session-restore');
+        this.handOver('session-restore');
         return done;
+    }
+
+    /** Issue #649 - whether the active log holds edits that were never
+     *  saved: the client's fold says so, or the log's own marker does (it
+     *  also covers a retirement that timed out before every reply was
+     *  folded). An unreadable log counts as unsaved; an empty one cannot
+     *  hold anything to lose. */
+    private async activeLogUnsaved(): Promise<boolean> {
+        const status = await inspectActiveLog().catch(() => undefined);
+        if (status === undefined) return true;
+        return status.hasContent && (!this.clean || status.clean !== true);
     }
 
     /** Issue #388 - the banner's "Discard": drop an archived session
@@ -909,6 +993,15 @@ export class EngineClient {
     /** Terminate the retired worker, settle its requests and hand over to
      *  the shell (`onCrash` remounts a fresh canvas -> `recover()`). */
     private respawnAfterRetire(cause: RecoveryCause): void {
+        this.haltWorker();
+        this.handOver(cause);
+    }
+
+    /** Issue #649 - stop the retired worker for good: terminate it (nothing
+     *  it still had queued may reach the event log any more), settle what
+     *  it will never answer, and mark the recovery under way (dispatches
+     *  fail fast until `recover()` respawns). */
+    private haltWorker(): void {
         this.worker.terminate();
         this.recovering = true;
         for (const resolve of this.pending.values()) {
@@ -916,6 +1009,12 @@ export class EngineClient {
         }
         this.pending.clear();
         this.abandonWrites();
+        this.markRecoveryPending();
+    }
+
+    /** Hand a halted worker's respawn to the shell (`onCrash` remounts a
+     *  fresh canvas -> `recover()`). */
+    private handOver(cause: RecoveryCause): void {
         this.pendingCause = cause;
         this.onCrash();
     }
@@ -1340,9 +1439,14 @@ export class EngineClient {
 
     async dispatch(cmd: Command, transfer: Transferable[] = []): Promise<Event> {
         const write = isWrite(cmd);
-        if (commandMeta(cmd.type).moves_selection) {
+        const meta = commandMeta(cmd.type);
+        if (meta.moves_selection) {
             this.selectionMoveSentAt = performance.now();
         }
+        /* Issue #650 - counted when POSTED (the worker runs commands in
+           order), before the first await below. */
+        if (meta.moves_selection || meta.mutates_doc) this.stateWritesSent += 1;
+        if (meta.mutates_doc) this.documentWritesSent += 1;
         if (write) this.pendingWrites += 1;
         let r: WorkerReply;
         try {
@@ -1361,6 +1465,26 @@ export class EngineClient {
      *  from one made before. `undefined` until the first one. */
     get lastSelectionMoveSentAt(): number | undefined {
         return this.selectionMoveSentAt;
+    }
+
+    /**
+     * Issue #650 — how many commands that may move the engine's selection
+     * or change its document (`CommandMeta.moves_selection` /
+     * `mutates_doc`, generated from `bridge::meta`) were POSTED so far, and
+     * how many of them may change the document; plus the worker
+     * generation. The worker runs commands in the order they are posted,
+     * so two readings that agree prove that nothing posted in between can
+     * have moved the selection (`selection`) or changed the document
+     * (`document`): a command posted right after the second reading runs
+     * against exactly the state a command posted before the first one saw.
+     * A respawned worker (trap, retirement) counts as a change of both.
+     */
+    get sentWrites(): SentWrites {
+        return {
+            selection: this.stateWritesSent,
+            document: this.documentWritesSent,
+            generation: this.generations,
+        };
     }
 
     /** Issue #57 — dispatched commands that may move the selection or

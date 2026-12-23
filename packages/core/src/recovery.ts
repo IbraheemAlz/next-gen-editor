@@ -29,6 +29,8 @@ export type RecoveryNoticeKind =
     | 'layout-dependent'
     | 'bounds-repaired'
     | 'previous-session'
+    /* Issue #646 - the previous unsaved session was reopened in place. */
+    | 'session-kept'
     /* Issue #485 - a save that was repaired (`DOCUMENT_SAVED.notes`). */
     | 'save-notes';
 
@@ -66,6 +68,17 @@ export function recoveryNotices(
     if (!report) return [];
     const formatTime = options.formatTime ?? defaultTime;
     const notices: RecoveryNotice[] = [];
+    if (report.cause === 'session-kept') {
+        notices.push({
+            kind: 'session-kept',
+            title: 'Your unsaved changes were reopened',
+            detail:
+                'The page was closed or reloaded with unsaved changes, and the editor could ' +
+                'not set them aside (the browser storage may be full), so it reopened them ' +
+                'instead of starting a new document.',
+            action: 'Save your work now; free browser storage to keep earlier sessions aside.',
+        });
+    }
     if (report.logTruncated) {
         notices.push({
             kind: 'log-truncated',
