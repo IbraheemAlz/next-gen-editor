@@ -115,6 +115,12 @@ pub mod fields;
 #[cfg(test)]
 mod list_binding_tests;
 mod revision_refs;
+/// Issue #623 — paragraph spacing cascades per gap, explicit zeros included.
+#[cfg(test)]
+mod spacing_cascade_tests;
+/// Issues #637 / #638 — the first / last caret home of a story.
+#[cfg(test)]
+mod story_end_tests;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
@@ -3774,6 +3780,25 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// Issue #623 — which gaps of a level's [`ParaProperties::spacing`] it
+/// sets to ZERO on purpose (`<w:spacing w:after="0"/>`). A flat `0` also
+/// means "this level says nothing", and a cascade has to tell the two
+/// apart: Word's "Table Grid" (after = 0 over the template's 8 pt), "No
+/// Spacing" and every built-in heading depend on it. Read only where the
+/// value beside it is 0 ([`ParaProperties::names_space_before`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SpacingZero {
+    pub before: bool,
+    pub after: bool,
+}
+
+impl SpacingZero {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Per-paragraph line-height override (`<w:spacing w:line>` /
 /// `w:lineRule>`). `None` inherits the renderer's default line height.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -3886,6 +3911,10 @@ pub struct ParaProperties {
     pub alignment: Option<Alignment>,
     pub indent: Indent,
     pub spacing: Spacing,
+    /// Issue #623 — the gaps of `spacing` set to zero explicitly (see
+    /// [`SpacingZero`]). Not serialized when default.
+    #[serde(skip_serializing_if = "SpacingZero::is_default")]
+    pub spacing_zero: SpacingZero,
     pub direction: Option<TextDirection>,
     pub line_height: Option<LineHeight>,
     /// Issue #178 — `<w:keepNext>` resolved through the style cascade.
@@ -4026,17 +4055,44 @@ impl ParaProperties {
         self.keep_lines.unwrap_or(false)
     }
 
+    /// Issue #623 — set the space above the paragraph (`<w:spacing
+    /// w:before>`) at this level, an explicit zero included.
+    pub fn set_space_before(&mut self, twips: i32) {
+        self.spacing.before_twips = twips;
+        self.spacing_zero.before = twips == 0;
+    }
+
+    /// Issue #623 — [`Self::set_space_before`] for the space below
+    /// (`<w:spacing w:after>`).
+    pub fn set_space_after(&mut self, twips: i32) {
+        self.spacing.after_twips = twips;
+        self.spacing_zero.after = twips == 0;
+    }
+
+    /// Issue #623 — this level says something about the space above the
+    /// paragraph (a value, or an explicit zero).
+    pub fn names_space_before(&self) -> bool {
+        self.spacing.before_twips != 0 || self.spacing_zero.before
+    }
+
+    /// Issue #623 — [`Self::names_space_before`] for the space below.
+    pub fn names_space_after(&self) -> bool {
+        self.spacing.after_twips != 0 || self.spacing_zero.after
+    }
+
     /// Overlay `patch` onto `self` using OOXML cascade semantics: a child
     /// style with a *set* (non-default) field overrides the parent. Used by
     /// the Phase 3 `format_docx::style_resolver` to fold a basedOn chain
     /// root → leaf and then drop direct `<w:pPr>` on top.
     ///
-    /// **Known limitation.** Engine fields are flat (`Indent`, `Spacing` are
-    /// non-`Option` structs), so we cannot distinguish "child specified 0"
-    /// from "child inherited". A child whose `<w:ind w:start="0"/>` is
-    /// intentional will lose to a parent's non-zero start. Real-world
-    /// stylesheets virtually never set 0 explicitly, so the trade-off is
-    /// acceptable for Phase 3; Phase 4+ may widen to `Option`.
+    /// Issue #623 — `<w:spacing>` cascades per ATTRIBUTE (ECMA-376
+    /// §17.3.1.33: an omitted `w:before` / `w:after` keeps what the level
+    /// below set), and an explicit zero counts as set.
+    ///
+    /// **Known limitation.** `Indent` is still flat and replaced whole, so
+    /// we cannot distinguish "child specified 0" from "child inherited": a
+    /// child whose `<w:ind w:start="0"/>` is intentional will lose to a
+    /// parent's non-zero start.
     pub fn merged_with(self, patch: ParaProperties) -> ParaProperties {
         /* Issue #395 — borders cascade PER EDGE (evaluated first: the
         struct literal below moves both sides' borders). */
@@ -4046,6 +4102,23 @@ impl ParaProperties {
             (&patch.borders, patch.border_spelling),
             rtl,
         );
+        /* Issue #623 — each gap from the last level that names it. */
+        let (before_twips, zero_before) = {
+            let from = if patch.names_space_before() {
+                &patch
+            } else {
+                &self
+            };
+            (from.spacing.before_twips, from.spacing_zero.before)
+        };
+        let (after_twips, zero_after) = {
+            let from = if patch.names_space_after() {
+                &patch
+            } else {
+                &self
+            };
+            (from.spacing.after_twips, from.spacing_zero.after)
+        };
         ParaProperties {
             /* Issue #419 — the pattern travels with the `<w:shd>` that
             set it (evaluated first: `or` below moves nothing, but the
@@ -4062,10 +4135,13 @@ impl ParaProperties {
             } else {
                 patch.indent
             },
-            spacing: if patch.spacing == Spacing::default() {
-                self.spacing
-            } else {
-                patch.spacing
+            spacing: Spacing {
+                before_twips,
+                after_twips,
+            },
+            spacing_zero: SpacingZero {
+                before: zero_before,
+                after: zero_after,
             },
             direction: patch.direction.or(self.direction),
             line_height: patch.line_height.or(self.line_height),
@@ -4197,7 +4273,8 @@ impl ParaProperties {
     /// `self`'s — so a value an engine command set on `props` alone
     /// stays wherever the layer does not reach. Exhaustive (no `..`): a
     /// new field must be classified here. Pairs that travel together
-    /// (borders + their spelling, shading + its pattern) move together.
+    /// (borders + their spelling, shading + its pattern, spacing + its
+    /// explicit zeros) move together.
     pub fn with_layer_delta(
         self,
         plain: &ParaProperties,
@@ -4207,6 +4284,7 @@ impl ParaProperties {
             alignment,
             indent,
             spacing,
+            spacing_zero,
             direction,
             line_height,
             keep_next,
@@ -4239,6 +4317,12 @@ impl ParaProperties {
             } else {
                 (own.borders, own.border_spelling)
             };
+        let (spacing, spacing_zero) =
+            if spacing != plain.spacing || spacing_zero != plain.spacing_zero {
+                (spacing, spacing_zero)
+            } else {
+                (own.spacing, own.spacing_zero)
+            };
         let (shading, shading_pattern) =
             if shading != plain.shading || shading_pattern != plain.shading_pattern {
                 (shading, shading_pattern)
@@ -4248,7 +4332,8 @@ impl ParaProperties {
         ParaProperties {
             alignment: pick!(alignment),
             indent: pick!(indent),
-            spacing: pick!(spacing),
+            spacing,
+            spacing_zero,
             direction: pick!(direction),
             line_height: pick!(line_height),
             keep_next: pick!(keep_next),
@@ -8191,8 +8276,10 @@ impl DocumentTree {
         out
     }
 
+    /// The end of the document's last paragraph — inside a trailing table's
+    /// last cell when the document ends in one (issue #637).
     pub fn end_of_document(&self) -> LogicalPos {
-        let Some(path) = self.path_to_last_top_paragraph() else {
+        let Some(path) = self.path_to_last_paragraph_deep() else {
             return LogicalPos {
                 path: BlockPath::top(0),
                 offset: 0,
@@ -8248,7 +8335,7 @@ impl DocumentTree {
         let target_path = if doc.paragraph_at_path(&at.path).is_some() {
             at.path
         } else {
-            doc.path_to_last_top_paragraph()
+            doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
         let mut blocks = doc.blocks.clone();
@@ -13523,6 +13610,12 @@ fn block_at_descend<'a>(block: &'a Block, steps: &[PathStep]) -> Option<&'a Bloc
 /// descending into a table's cells row by row, depth-first. The ONE
 /// "first caret home" descent: the document's, a story's and a cell's
 /// (`DocumentTree::cell_paragraph_bounds`) all go through it.
+///
+/// Issue #638 — like every other deep walk ([`visit_rendered_paragraphs`],
+/// [`DocumentTree::range_targets`]) it skips a vertically merged
+/// continuation cell, whose content is never laid out (a caret there is
+/// drawn nowhere), and goes no deeper than [`MAX_TABLE_NESTING`]
+/// tables ([`descends_into`]).
 fn first_paragraph_in_blocks<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     base: &BlockPath,
@@ -13531,14 +13624,27 @@ fn first_paragraph_in_blocks<'a>(
         let child = base.clone().push(PathStep::Block(bi as u32));
         match b {
             Block::Paragraph(_) => return Some(child),
-            Block::Table(t) => {
+            Block::Table(t) if descends_into(&child) => {
                 if let Some(p) = first_cell_paragraph_path(t, &child) {
                     return Some(p);
                 }
             }
+            Block::Table(_) => {}
         }
     }
     None
+}
+
+/// Issue #638 — whether the caret-home descent enters the table at `path`:
+/// its nesting level (the cells `path` goes through) is one the deep walks
+/// visit (below [`MAX_TABLE_NESTING`]).
+fn descends_into(path: &BlockPath) -> bool {
+    let level = path
+        .steps
+        .iter()
+        .filter(|s| matches!(s, PathStep::Cell { .. }))
+        .count();
+    (level as u32) < MAX_TABLE_NESTING
 }
 
 /// Tail twin of [`first_paragraph_in_blocks`].
@@ -13551,11 +13657,12 @@ where
         let child = base.clone().push(PathStep::Block(bi as u32));
         match b {
             Block::Paragraph(_) => return Some(child),
-            Block::Table(t) => {
+            Block::Table(t) if descends_into(&child) => {
                 if let Some(p) = last_cell_paragraph_path(t, &child) {
                     return Some(p);
                 }
             }
+            Block::Table(_) => {}
         }
     }
     None
@@ -13566,6 +13673,9 @@ where
 fn first_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     for (ri, row) in t.rows.iter().enumerate() {
         for (ci, cell) in row.cells.iter().enumerate() {
+            if cell.props.v_merge == VMergeRole::Continue {
+                continue;
+            }
             let cell_base = base.clone().push(PathStep::Cell {
                 row: ri as u32,
                 col: ci as u32,
@@ -13582,6 +13692,9 @@ fn first_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
 fn last_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     for (ri, row) in t.rows.iter().enumerate().rev() {
         for (ci, cell) in row.cells.iter().enumerate().rev() {
+            if cell.props.v_merge == VMergeRole::Continue {
+                continue;
+            }
             let cell_base = base.clone().push(PathStep::Cell {
                 row: ri as u32,
                 col: ci as u32,

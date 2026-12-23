@@ -388,12 +388,12 @@ impl ParaProps {
             }
             P_DYA_BEFORE => {
                 if let Some(v) = unsigned(p) {
-                    props.spacing.before_twips = v;
+                    props.set_space_before(v);
                 }
             }
             P_DYA_AFTER => {
                 if let Some(v) = unsigned(p) {
-                    props.spacing.after_twips = v;
+                    props.set_space_after(v);
                 }
             }
             /* LSPD (2.9.150): dyaLine (i16) then fMultLinespace (i16). A
