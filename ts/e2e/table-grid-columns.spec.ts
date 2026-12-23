@@ -1,0 +1,376 @@
+import { test, expect, type Page } from '@playwright/test';
+import { boot, settle } from './helpers/editor';
+import { readZipEntry } from './helpers/docx';
+
+/* Issues #484 and #175 — the table context menu acts on the cell the user
+ * clicked, through the REAL UI.
+ *
+ * #484: every table command takes GRID columns (the `<w:tblGrid>` index),
+ *   and the menu takes the clicked cell's grid region from the engine
+ *   (`SELECTION_CHANGED.cell_properties.address`). Before, the menu sent
+ *   the caret path's CELL index: right of a horizontally merged cell the
+ *   two differ, so "Insert column right" on `c1` (cell index 1, grid
+ *   column 2) inserted the new column left of `c2` / `c3` in the rows
+ *   below, and a cell rectangle drawn over a merged cell was refused (or
+ *   merged other cells than the ones highlighted).
+ * #175: right-clicking in a table NESTED in a cell acts on that nested
+ *   table (before, the menu resolved the OUTER table, and the engine
+ *   refused nested paths anyway).
+ *
+ * Every action under test is a real mouse click (left, shift, right) on the
+ * page canvas (`pointer.ts`), a real key on the hidden textarea, a toolbar
+ * button or a context-menu item. `__dispatch` is used only to READ: the
+ * engine's caret rect for a click target (a SET_SELECTION, after which the
+ * caret is parked at the document start so only the click can bring it
+ * back) and `SAVE_DOCX` for the nested table's structure. The top-level
+ * table's grid is the accessibility mirror (`.a11y-mirror`, one
+ * `<td data-row data-col>` per visible cell — `data-col` is the cell's
+ * first GRID column since #484, `aria-colspan` / `aria-rowspan` its merge). */
+
+declare global {
+    interface Window {
+        __dispatch: (cmd: unknown) => Promise<any>;
+    }
+}
+
+test.use({ viewport: { width: 1280, height: 1400 } });
+
+const INPUT = 'textarea[data-nge-hidden-input]';
+const INSERT_TABLE = 'Insert 3×3 table';
+
+type Step = { kind: 'BLOCK'; idx: number } | { kind: 'CELL'; row: number; col: number };
+
+interface Pos {
+    path: { steps: Step[] };
+    offset: number;
+}
+
+interface Sel {
+    range: { start: Pos; end: Pos };
+    selection_kind: { kind: string } & Record<string, unknown>;
+}
+
+const B = (idx: number): Step => ({ kind: 'BLOCK', idx });
+const C = (row: number, col: number): Step => ({ kind: 'CELL', row, col });
+const LABEL = (r: number, c: number): string => `${'abc'[c]}${r + 1}`;
+
+/** Compact `B1/C0,1/B0@2` rendering of a position, for readable failures. */
+function at(p: Pos): string {
+    const steps = p.path.steps
+        .map((s) => (s.kind === 'BLOCK' ? `B${s.idx}` : `C${s.row},${s.col}`))
+        .join('/');
+    return `${steps}@${p.offset}`;
+}
+
+/** Record every `SELECTION_CHANGED` the engine answers (read-only). */
+async function watchSelection(page: Page): Promise<void> {
+    await page.evaluate(() => {
+        const w = window as any;
+        w.__lastSel = undefined;
+        w.__engineClient.subscribe((e: any) => {
+            if (e.type === 'SELECTION_CHANGED') w.__lastSel = e;
+        });
+    });
+}
+
+async function selection(page: Page): Promise<Sel> {
+    await settle(page);
+    const sel = await page.evaluate(() => (window as any).__lastSel);
+    expect(sel, 'a SELECTION_CHANGED was observed').toBeTruthy();
+    return sel as Sel;
+}
+
+async function caretPos(page: Page): Promise<string> {
+    const sel = await selection(page);
+    expect(at(sel.range.start), 'the selection is collapsed').toBe(at(sel.range.end));
+    return at(sel.range.end);
+}
+
+/** The client point of the engine's caret rect at `offset` in the paragraph
+ *  at `steps` (read with a SET_SELECTION; the caret is then parked at the
+ *  document start, so only a real click can move it back there). */
+async function pointOf(page: Page, steps: Step[], offset: number): Promise<{ x: number; y: number }> {
+    const caret = await page.evaluate(
+        async ({ steps, offset }) => {
+            const pos = { path: { steps }, offset };
+            const sel = await window.__dispatch({
+                type: 'SET_SELECTION',
+                range: { start: pos, end: pos },
+                caret: pos,
+            });
+            if (sel.type !== 'SELECTION_CHANGED') throw new Error(sel.type);
+            const home = { path: { steps: [{ kind: 'BLOCK', idx: 0 }] }, offset: 0 };
+            await window.__dispatch({
+                type: 'SET_SELECTION',
+                range: { start: home, end: home },
+                caret: home,
+            });
+            return sel.caret as { x: number; y: number; w: number; h: number };
+        },
+        { steps, offset },
+    );
+    expect(caret.h).toBeGreaterThan(0);
+    expect(await caretPos(page)).toBe('B0@0');
+    const canvas = page.locator('.editor-page[data-page-index="0"] canvas').first();
+    await canvas.scrollIntoViewIfNeeded();
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('page canvas has no box');
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    return { x: box.x + caret.x / dpr, y: box.y + (caret.y + caret.h / 2) / dpr };
+}
+
+async function click(page: Page, pt: { x: number; y: number }, shift = false): Promise<void> {
+    if (shift) await page.keyboard.down('Shift');
+    await page.mouse.click(pt.x, pt.y);
+    if (shift) await page.keyboard.up('Shift');
+    await settle(page);
+}
+
+/** Right-click at `pt` and pick `item` from the table context menu. */
+async function menu(page: Page, pt: { x: number; y: number }, item: string): Promise<void> {
+    await page.mouse.click(pt.x, pt.y, { button: 'right' });
+    await page.getByRole('menuitem', { name: item }).click();
+    await settle(page);
+}
+
+/** The mirror's top-level table as `"row,gridColumn": "p1|p2"`, with
+ *  `{c2}` / `{r2}` appended for a column / row span. */
+async function mirrorGrid(page: Page): Promise<Record<string, string>> {
+    await settle(page);
+    return page.evaluate(() => {
+        const root = document.querySelector('.a11y-mirror');
+        if (!root) throw new Error('no a11y mirror');
+        const out: Record<string, string> = {};
+        for (const td of root.querySelectorAll<HTMLElement>(
+            ':scope > table > tbody > tr > td',
+        )) {
+            let text = [...td.querySelectorAll(':scope > p')]
+                .map((p) => p.textContent ?? '')
+                .join('|');
+            const cs = td.getAttribute('aria-colspan');
+            const rs = td.getAttribute('aria-rowspan');
+            if (cs) text += `{c${cs}}`;
+            if (rs) text += `{r${rs}}`;
+            out[`${td.dataset.row},${td.dataset.col}`] = text;
+        }
+        return out;
+    });
+}
+
+/** Boot, `Intro`, the toolbar's 3 x 3 table labelled a1..c3 with Tab. */
+async function labelledTable(page: Page): Promise<void> {
+    await boot(page);
+    await watchSelection(page);
+    const input = page.locator(INPUT);
+    await input.focus();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('Intro');
+    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
+    await input.focus();
+    for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 3; c++) {
+            await page.keyboard.type(LABEL(r, c));
+            if (r < 2 || c < 2) await page.keyboard.press('Tab');
+        }
+    }
+    await settle(page);
+}
+
+/** Merge `a1` and `b1`: click into a1, shift-click into b1 (a cell
+ *  selection), Merge cells from the context menu. */
+async function mergeA1B1(page: Page): Promise<void> {
+    const a1 = await pointOf(page, [B(1), C(0, 0), B(0)], 1);
+    const b1 = await pointOf(page, [B(1), C(0, 1), B(0)], 1);
+    await click(page, a1);
+    await click(page, b1, true);
+    expect((await selection(page)).selection_kind).toMatchObject({
+        kind: 'TABLE_CELLS',
+        from_row: 0,
+        from_col: 0,
+        to_row: 0,
+        to_col: 1,
+    });
+    await menu(page, b1, 'Merge cells');
+    expect(await mirrorGrid(page)).toEqual({
+        '0,0': 'a1|b1{c2}',
+        '0,2': 'c1',
+        '1,0': 'a2',
+        '1,1': 'b2',
+        '1,2': 'c2',
+        '2,0': 'a3',
+        '2,1': 'b3',
+        '2,2': 'c3',
+    });
+}
+
+test('#484: Insert column right of the cell beside a merged cell lands right of THAT cell', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    await labelledTable(page);
+    await mergeA1B1(page);
+
+    /* Click c1: cell index 1 of row 0, grid column 2. */
+    const c1 = await pointOf(page, [B(1), C(0, 1), B(0)], 1);
+    await click(page, c1);
+    expect(await caretPos(page), 'the click put the caret in c1').toBe('B1/C0,1/B0@1');
+    await menu(page, c1, 'Insert column right');
+
+    expect(await mirrorGrid(page)).toEqual({
+        '0,0': 'a1|b1{c2}',
+        '0,2': 'c1',
+        '0,3': '',
+        '1,0': 'a2',
+        '1,1': 'b2',
+        '1,2': 'c2',
+        '1,3': '',
+        '2,0': 'a3',
+        '2,1': 'b3',
+        '2,2': 'c3',
+        '2,3': '',
+    });
+
+    /* Insert column LEFT of c1 lands between the merged cell and c1, in
+       every row (between b2 and c2 below). */
+    const c1Again = await pointOf(page, [B(1), C(0, 1), B(0)], 1);
+    await click(page, c1Again);
+    await menu(page, c1Again, 'Insert column left');
+    expect(await mirrorGrid(page)).toEqual({
+        '0,0': 'a1|b1{c2}',
+        '0,2': '',
+        '0,3': 'c1',
+        '0,4': '',
+        '1,0': 'a2',
+        '1,1': 'b2',
+        '1,2': '',
+        '1,3': 'c2',
+        '1,4': '',
+        '2,0': 'a3',
+        '2,1': 'b3',
+        '2,2': '',
+        '2,3': 'c3',
+        '2,4': '',
+    });
+});
+
+test('#484: a cell rectangle drawn over a merged cell merges exactly what it highlights', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    await labelledTable(page);
+    await mergeA1B1(page);
+
+    /* Click c1, shift-click b2: the rectangle reaches the merged a1|b1
+       (grid columns 0-1), so it grows to hold it whole — rows 0-1, grid
+       columns 0-2. As cell indices it was columns 1-1: half the merged
+       cell, refused. */
+    const c1 = await pointOf(page, [B(1), C(0, 1), B(0)], 1);
+    const b2 = await pointOf(page, [B(1), C(1, 1), B(0)], 1);
+    await click(page, c1);
+    await click(page, b2, true);
+    expect((await selection(page)).selection_kind).toMatchObject({
+        kind: 'TABLE_CELLS',
+        from_row: 0,
+        from_col: 0,
+        to_row: 1,
+        to_col: 2,
+    });
+    await menu(page, b2, 'Merge cells');
+    expect(await mirrorGrid(page)).toEqual({
+        '0,0': 'a1|b1|c1|a2|b2|c2{c3}{r2}',
+        '2,0': 'a3',
+        '2,1': 'b3',
+        '2,2': 'c3',
+    });
+    await expect(page.locator('.nge-toast')).toHaveText('');
+});
+
+/* ---- #175: the context menu on a NESTED table ------------------------- */
+
+/** The saved `word/document.xml` (a real `SAVE_DOCX`, read-only). */
+async function savedXml(page: Page): Promise<string> {
+    const saved = await page.evaluate(async () => {
+        const evt = await window.__dispatch({ type: 'SAVE_DOCX' });
+        return evt.type === 'DOCUMENT_SAVED'
+            ? { ok: true, bytes: Array.from(evt.bytes as Uint8Array) }
+            : { ok: false, evt };
+    });
+    expect(saved.ok, `SAVE_DOCX must succeed: ${JSON.stringify(saved.evt)}`).toBe(true);
+    return readZipEntry(new Uint8Array(saved.bytes as number[]), 'word/document.xml');
+}
+
+/** The outer table's XML split around the ONE table nested in it:
+ *  `[outer before the nested table, the nested table, outer after it]`. */
+function splitNested(xml: string): [string, string, string] {
+    const outerStart = xml.indexOf('<w:tbl>');
+    const innerStart = xml.indexOf('<w:tbl>', outerStart + 1);
+    const innerEnd = xml.indexOf('</w:tbl>', innerStart) + '</w:tbl>'.length;
+    const outerEnd = xml.lastIndexOf('</w:tbl>') + '</w:tbl>'.length;
+    expect(outerStart, 'an outer table').toBeGreaterThanOrEqual(0);
+    expect(innerStart, 'a nested table').toBeGreaterThan(outerStart);
+    expect(xml.indexOf('<w:tbl>', innerStart + 1), 'one nested table').toBe(-1);
+    return [
+        xml.slice(outerStart, innerStart),
+        xml.slice(innerStart, innerEnd),
+        xml.slice(innerEnd, outerEnd),
+    ];
+}
+
+const rows = (xml: string): number => xml.split('<w:tr>').length - 1 + xml.split('<w:tr ').length - 1;
+
+test('#175: the context menu on a nested table edits the nested table', async ({ page }) => {
+    test.setTimeout(120_000);
+    await boot(page);
+    await watchSelection(page);
+    const input = page.locator(INPUT);
+    await input.focus();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('Intro');
+    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
+    /* The caret is in the outer table's first cell: Insert > Table nests a
+       3 x 3 table there (#563) and parks the caret in its first cell. */
+    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    const nestedCell = [B(1), C(0, 0), B(1), C(0, 0), B(0)];
+    expect(await caretPos(page)).toBe('B1/C0,0/B1/C0,0/B0@0');
+    await input.focus();
+    await page.keyboard.type('n');
+    let [, inner] = splitNested(await savedXml(page));
+    expect(rows(inner), 'the nested table starts 3 rows tall').toBe(3);
+
+    /* Right-click in the nested cell -> Insert row below. */
+    const n = await pointOf(page, nestedCell, 1);
+    await click(page, n);
+    expect(await caretPos(page)).toBe('B1/C0,0/B1/C0,0/B0@1');
+    await menu(page, n, 'Insert row below');
+    let before: string;
+    let after: string;
+    [before, inner, after] = splitNested(await savedXml(page));
+    expect(rows(inner), 'the NESTED table grew a row').toBe(4);
+    expect(rows(before) + rows(after), 'the outer table kept its 3 rows').toBe(3);
+    await expect(page.locator('.a11y-mirror > table > tbody > tr')).toHaveCount(3);
+
+    /* The Right-to-left toggle reads and flips the NESTED table. */
+    await click(page, n);
+    await page.mouse.click(n.x, n.y, { button: 'right' });
+    const rtl = page.getByRole('menuitemcheckbox', { name: 'Right-to-left table' });
+    await expect(rtl).toHaveAttribute('aria-checked', 'false');
+    await rtl.click();
+    await settle(page);
+    [before, inner, after] = splitNested(await savedXml(page));
+    expect(inner).toContain('<w:bidiVisual/>');
+    expect(before + after).not.toContain('<w:bidiVisual');
+    await click(page, n);
+    await page.mouse.click(n.x, n.y, { button: 'right' });
+    await expect(rtl).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+
+    /* Delete table from the nested cell removes only the nested table. */
+    const n2 = await pointOf(page, nestedCell, 0);
+    await click(page, n2);
+    await menu(page, n2, 'Delete table');
+    const xml = await savedXml(page);
+    expect(xml.split('<w:tbl>').length - 1, 'only the outer table is left').toBe(1);
+    await expect(page.locator('.a11y-mirror > table > tbody > tr')).toHaveCount(3);
+});
