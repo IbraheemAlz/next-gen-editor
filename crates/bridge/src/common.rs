@@ -36,7 +36,12 @@ pub struct BlockPath {
 pub enum PathStep {
     /// Index into the current `Vec<Block>` / `Vector<Block>`.
     Block { idx: u32 },
-    /// Step from a `Block::Table` into one of its cells.
+    /// Step from a `Block::Table` into one of its cells. Issue #484 —
+    /// `col` is the cell's INDEX in its row (the address of the cell's
+    /// content), not its grid column: once a row holds a `gridSpan` cell
+    /// the two part ways. Table commands and the `TableCells` selection
+    /// take grid columns; `SelectionChanged.cell_properties.address`
+    /// translates the caret's cell.
     Cell { row: u32, col: u32 },
 }
 
@@ -122,7 +127,11 @@ pub struct LogicalRange {
 /// a contiguous byte range. `TableCells` is the cell-rectangular
 /// selection a user drags inside a table: every cell in the rectangle
 /// `(from_row, from_col) ..= (to_row, to_col)` is highlighted as a
-/// whole.
+/// whole. Issue #484 — the columns are GRID columns (the coordinates
+/// `MergeCells` and every other table command take), and the rectangle
+/// holds every merged cell it touches whole, so it can be passed to
+/// `MergeCells` as is. `table_path` is the innermost table holding both
+/// endpoints (issue #175: at any depth).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]

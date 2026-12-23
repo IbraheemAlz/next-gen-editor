@@ -53,7 +53,8 @@ fn walk_in_cells(
             /* Any value unique among sibling tables at this depth: the
             side-table index of the table's first paragraph. */
             let table = out.len() as u32;
-            let row_spans = row_spans(t);
+            /* Issue #716 — the ONE reading of a vertical merge. */
+            let row_spans = t.row_spans();
             for (r, row) in t.rows.iter().enumerate() {
                 for (c, cell) in row.cells.iter().enumerate() {
                     if cell.props.v_merge == engine::VMergeRole::Continue {
@@ -75,48 +76,6 @@ fn walk_in_cells(
             }
         }
     }
-}
-
-/// Rows each cell spans: a `w:vMerge` restart plus every `Continue` cell
-/// directly below it in the same grid column (1 for everything else).
-fn row_spans(t: &engine::Table) -> Vec<Vec<u32>> {
-    /* Grid column of every cell (the spans of the cells before it). */
-    let cols: Vec<Vec<(usize, &engine::TableCell)>> = t
-        .rows
-        .iter()
-        .map(|row| {
-            let mut col = 0usize;
-            row.cells
-                .iter()
-                .map(|cell| {
-                    let at = col;
-                    col += usize::from(cell.props.grid_span.max(1));
-                    (at, cell)
-                })
-                .collect()
-        })
-        .collect();
-    cols.iter()
-        .enumerate()
-        .map(|(r, row)| {
-            row.iter()
-                .map(|&(col, cell)| {
-                    if cell.props.v_merge != engine::VMergeRole::Restart {
-                        return 1;
-                    }
-                    let below = cols[r + 1..]
-                        .iter()
-                        .take_while(|next| {
-                            next.iter().any(|&(c, x)| {
-                                c == col && x.props.v_merge == engine::VMergeRole::Continue
-                            })
-                        })
-                        .count();
-                    1 + below as u32
-                })
-                .collect()
-        })
-        .collect()
 }
 
 /// The semantics of one paragraph.

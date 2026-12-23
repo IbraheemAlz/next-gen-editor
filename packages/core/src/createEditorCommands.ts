@@ -301,7 +301,11 @@ export interface EditorCommands {
     getImageRects(): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
-     * `crates/bridge/src/command.rs`. */
+     * `crates/bridge/src/command.rs`. Issue #175 — `tablePath` addresses a
+     * table at any depth (a nested table by its own path). Issue #484 —
+     * every `col` is a GRID column of that table, not a row's cell index
+     * (`PathStep` CELL steps count cells); the caret's cell in these
+     * coordinates is `cellProperties().address`. */
     insertTable(at: BlockPath, rows: number, cols: number): Promise<Event>;
     /** Issue #563 — a `rows × cols` table right after the caret's
      *  paragraph, in that paragraph's own container: a caret in a table
@@ -339,7 +343,8 @@ export interface EditorCommands {
         borders: BridgeCellBorders,
     ): Promise<Event>;
     /** Issue #79 — patch table-level properties (`<w:tblPr>`) of the
-     *  top-level table at `tablePath`; `undefined` fields are left as is.
+     *  table at `tablePath` (any depth, #175); `undefined` fields are left
+     *  as is.
      *  Replies `SelectionChanged` (its `cell_properties.table_bidi_visual`
      *  carries the new RTL state). */
     setTableProperties(tablePath: BlockPath, patch: TablePropertiesPatch): Promise<Event>;
