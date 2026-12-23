@@ -448,6 +448,62 @@ struct UndoCarets {
 struct CompositionState {
     at: BridgeLogicalPos,
     text: String,
+    /// Issue #571 — the selection the composition replaces (clean-room
+    /// cursor memo §10), `[at.offset, end)` of `at`'s paragraph. The
+    /// preview lays the paragraph out without it (or, in review mode, with
+    /// it marked deleted); the document and the engine's selection are
+    /// untouched until the commit replaces the selection the composition
+    /// started with.
+    replaces: Option<ReplacedRange>,
+    /// Issue #663 — where the composition started; the commit lands there.
+    origin: CompositionOrigin,
+}
+
+/// Issue #663 (clean-room cursor memo §10: the composition works inside
+/// the run at the caret and replaces the selection) — the state a
+/// composition started from. The commit belongs HERE, even when the
+/// selection moved while composing: a click ends a composition by blurring
+/// the hidden textarea, so its `PlaceCaretAtPoint` reaches the engine
+/// before the `EndComposition` the browser's `compositionend` posts. See
+/// [`Engine::commit_composition`].
+#[derive(Clone, Default)]
+struct CompositionOrigin {
+    /// The live selection when the composition began (`None`: there was
+    /// none — the commit inserts at [`CompositionState::at`]).
+    selection: Option<SelectionState>,
+    /// The story it addresses (its paths are rooted there).
+    story: StoryTarget,
+    /// The sticky formatting armed at the caret (moving away drops it).
+    pending: Option<SpanStyle>,
+}
+
+impl CompositionState {
+    /// Whether the preview changes the paragraph: composed text, or
+    /// (issue #571) a replaced selection taken out before any text came.
+    fn previews(&self) -> bool {
+        !self.text.is_empty() || self.replaces.is_some()
+    }
+}
+
+/// Issue #571 — see [`CompositionState::replaces`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ReplacedRange {
+    /// End offset of the replaced range in the composition's paragraph.
+    end: u32,
+    /// Review mode was on when the composition began: the commit will mark
+    /// the range deleted, so the preview strikes it instead of hiding it.
+    tracked: bool,
+}
+
+/// Issue #570 — the outcome of a collapsed Backspace / Delete step around
+/// fields ([`Engine::field_delete_step_in`]).
+#[derive(Debug, Clone, PartialEq)]
+enum FieldDeleteStep {
+    /// Delete `[start, end)` (clamped into the result when the caret is
+    /// inside a field).
+    Delete(BridgeLogicalPos, BridgeLogicalPos),
+    /// Select `[start, end)` — the step reached into a field from outside.
+    Select(BridgeLogicalPos, BridgeLogicalPos),
 }
 
 /// Audit gap C.H1 — viewport-culled lazy pagination state. Owned by
@@ -841,6 +897,10 @@ struct LayoutSnapshot {
     /// [`Engine::active_empty_part`]); entering or leaving it changes no
     /// undo revision.
     active_empty_part: Option<(String, bool)>,
+    /// Issue #569 — the band the #43 field reshape skips (the active
+    /// header / footer's anchor page, [`Engine::story_band_skip`]): moving
+    /// the story to another page instance changes no undo revision.
+    story_band: Option<(u32, bool)>,
     pages: Vec<PageBox>,
     page_paths: Vec<Vec<EngineBlockPath>>,
     info: LazyLayoutInfo,
@@ -1044,6 +1104,7 @@ enum StoryTarget {
 /// Issue #80 — which part a story transaction writes back to. Header /
 /// footer parts and note stories share one merge path
 /// (`commit_story_edit`, `story_mutate`).
+#[derive(PartialEq)]
 enum StoryPart {
     Header(String),
     Footer(String),
@@ -1051,6 +1112,23 @@ enum StoryPart {
     /// Issue #83 — `(host paragraph path, anchor byte)`; issue #196 —
     /// plus the nested box inside that box's story, when editing it.
     TextBox(EngineBlockPath, u32, Option<(EngineBlockPath, u32)>),
+}
+
+impl StoryTarget {
+    /// The part this story edits (`None` for the body). Two targets with
+    /// the same part address the same tree: a header's anchor page or
+    /// owning section does not change which blocks its paths are rooted in.
+    fn part(&self) -> Option<StoryPart> {
+        Some(match self {
+            StoryTarget::Body => return None,
+            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
+            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
+            StoryTarget::Note { kind, id, .. } => StoryPart::Note(*kind, *id),
+            StoryTarget::TextBox {
+                host, at, inner, ..
+            } => StoryPart::TextBox(host.clone(), *at, inner.clone()),
+        })
+    }
 }
 
 impl StoryPart {
@@ -3764,11 +3842,16 @@ fn composition_overlay_ranges(
 /// gets an `underline` span, the on-canvas preview marker (Backlog #8). The
 /// composition inherits the resolved style at `off`, so its size / font match
 /// the text it is being typed into.
+///
+/// Issue #571 — `st` is the style the composition commits with: the style
+/// at `off` of the paragraph BEFORE a replaced selection was taken out of
+/// it (the first replaced character's, #276), which the caller reads.
 fn composition_layout_spans(
     para: &engine::Paragraph,
     sctx: StyleContext,
     off: u32,
     comp_len: u32,
+    st: &engine::SpanStyle,
     default_size: f32,
     scale: f32,
 ) -> Vec<StyleSpan> {
@@ -3797,11 +3880,15 @@ fn composition_layout_spans(
             });
         }
     }
-    let st = para.style_at(off);
+    /* Issue #571 — a composition that has only removed a selection so far
+    has no text of its own to style. */
+    if comp_len == 0 {
+        return out;
+    }
     /* Issue #355 — the preview shapes in the face the committed text
     around it resolves to (cascade + theme). */
     let (font_family, font_family_cs) = sctx.run_font_ids(
-        &sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(&st)),
+        &sctx.text_style(&sctx.run_base(para.style_id.as_deref()), Some(st)),
         /* The preview's own text is not in `para.text`. */
         "",
     );
@@ -3833,6 +3920,92 @@ fn composition_layout_spans(
     out.push(comp.with_cs(cs));
     out.sort_by_key(|s| s.start);
     out
+}
+
+/// Issue #571 — what a paragraph lays out while the live IME composition
+/// previews in it ([`composition_preview`]).
+struct CompositionPreview<'a> {
+    /// The paragraph the preview is spliced into: the source paragraph, or
+    /// a layout-only copy without (review mode: with a deletion mark over)
+    /// the selection the composition replaces. Inline objects, field ranges
+    /// and the like are read from here.
+    base: std::borrow::Cow<'a, engine::Paragraph>,
+    /// `base`'s text with the composed text at the anchor.
+    text: String,
+    /// The style spans of `text`, hyperlink + revision overlays applied.
+    spans: Vec<StyleSpan>,
+}
+
+/// Issue #571 (clean-room cursor memo §10: a composition REPLACES the
+/// selection) — the ONE splice every preview site uses (the body loop,
+/// the header / footer band loop, the note / text-box story loop): the
+/// composition `c` at display offset `off` of `para`, and, when it
+/// replaces a selection `[off, replaced_end)`, that range taken out first
+/// (`Paragraph::delete_text` remaps spans, fields, inline objects,
+/// revisions and hyperlinks) — or, in review mode, where the commit marks
+/// the range deleted, struck through behind the composed text instead. The
+/// composed text takes the style the commit gives it: the replaced text's
+/// (#276), else the text's at the anchor. Layout-only, never stored.
+/// `replaced_end` is a DISPLAY offset (the body maps it into the field-code
+/// view); an end that is not a char boundary past `off` is ignored.
+fn composition_preview<'a>(
+    para: &'a engine::Paragraph,
+    c: &CompositionState,
+    off: u32,
+    replaced_end: Option<u32>,
+    sctx: StyleContext,
+    default_size: f32,
+    scale: f32,
+) -> CompositionPreview<'a> {
+    use std::borrow::Cow;
+    let style = para.style_at(off);
+    /* Issue #598 — the commit keeps the separators a double-click selects
+    after a word (`typing_replace_end`); the preview takes out what the
+    commit replaces, not the whole selection. */
+    let end = replaced_end
+        .filter(|&e| e > off && para.text.get(off as usize..e as usize).is_some())
+        .map(|e| {
+            engine::words::typing_replace_end(&para.text, off as usize, e as usize, &c.text) as u32
+        })
+        .filter(|&e| e > off);
+    let tracked = c.replaces.is_some_and(|r| r.tracked);
+    let base: Cow<'a, engine::Paragraph> = match end {
+        Some(e) if tracked => {
+            let mut p = para.clone();
+            p.revisions.push(engine::Revision {
+                start: off,
+                end: e,
+                kind: engine::RevisionKind::Delete,
+                author: String::new(),
+                date: String::new(),
+                id: None,
+                prev_attrs: None,
+                move_name: None,
+            });
+            Cow::Owned(p)
+        }
+        Some(e) => Cow::Owned(para.delete_text(off, e)),
+        None => Cow::Borrowed(para),
+    };
+    let ins = c.text.len() as u32;
+    let b = base.as_ref();
+    let at = (off as usize).min(b.text.len());
+    let mut text = String::with_capacity(b.text.len() + c.text.len());
+    text.push_str(&b.text[..at]);
+    text.push_str(&c.text);
+    text.push_str(&b.text[at..]);
+    /* Issue #283 — the overlays shift past the preview text. */
+    let (links, revs) = composition_overlay_ranges(b, off, ins);
+    let spans = apply_revision_overlay(
+        apply_hyperlink_overlay(
+            composition_layout_spans(b, sctx, off, ins, &style, default_size, scale),
+            &links,
+            [0, 0, 0, 255],
+        ),
+        &revs,
+        [0, 0, 0, 255],
+    );
+    CompositionPreview { base, text, spans }
 }
 
 /// OOXML twips → layout px, the single conversion every twips-valued
@@ -4072,7 +4245,7 @@ fn layout_story_blocks_cut(
                 let comp = composition.filter(|c| {
                     bridge_to_engine_path(c.at.path.clone())
                         == EngineBlockPath::top(block_idx as u32)
-                        && !c.text.is_empty()
+                        && c.previews()
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
@@ -4163,27 +4336,22 @@ fn layout_note_paragraph_with_composition(
     max_width: f32,
     sctx: StyleContext,
 ) -> ParagraphBox {
-    let off = c.at.offset as usize;
+    let off = c.at.offset;
     let ins = c.text.len() as u32;
-    let mut text = String::with_capacity(para.text.len() + c.text.len());
-    text.push_str(&para.text[..off]);
-    text.push_str(&c.text);
-    text.push_str(&para.text[off..]);
-    /* Issue #283 — the overlays shift past the preview text like the
-    body / band preview paths' do. */
-    let (links, revs) = composition_overlay_ranges(para, off as u32, ins);
-    let spans = apply_revision_overlay(
-        apply_hyperlink_overlay(
-            composition_layout_spans(para, sctx, off as u32, ins, cfg.px_size, scale),
-            &links,
-            [0, 0, 0, 255],
-        ),
-        &revs,
-        [0, 0, 0, 255],
+    /* Issue #571 — the ONE splice (a replaced selection taken out). */
+    let preview = composition_preview(
+        para,
+        c,
+        off,
+        c.replaces.map(|r| r.end),
+        sctx,
+        cfg.px_size,
+        scale,
     );
-    let mut infos = build_inline_object_infos(para, cfg, scale, sctx);
+    let (text, spans) = (preview.text, preview.spans);
+    let mut infos = build_inline_object_infos(&preview.base, cfg, scale, sctx);
     for info in &mut infos {
-        if info.at as usize >= off {
+        if info.at >= off {
             info.at += ins;
         }
     }
@@ -4851,7 +5019,7 @@ fn lay_out_header_footer_box(
                 let comp = composition.filter(|c| {
                     bridge_to_engine_path(c.at.path.clone())
                         == EngineBlockPath::top(block_idx as u32)
-                        && !c.text.is_empty()
+                        && c.previews()
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
@@ -4860,31 +5028,21 @@ fn lay_out_header_footer_box(
                     effective_layout_indents(para, base_direction, scale);
                 let (mut lh_px, lh_exact, font_line) =
                     paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
-                let (text, spans) = if let Some(c) = comp {
-                    let off = c.at.offset as usize;
-                    let mut text = String::with_capacity(para.text.len() + c.text.len());
-                    text.push_str(&para.text[..off]);
-                    text.push_str(&c.text);
-                    text.push_str(&para.text[off..]);
-                    let (links, revs) =
-                        composition_overlay_ranges(para, off as u32, c.text.len() as u32);
-                    let spans = apply_revision_overlay(
-                        apply_hyperlink_overlay(
-                            composition_layout_spans(
-                                para,
-                                sctx,
-                                off as u32,
-                                c.text.len() as u32,
-                                cfg.px_size,
-                                scale,
-                            ),
-                            &links,
-                            [0, 0, 0, 255],
-                        ),
-                        &revs,
-                        [0, 0, 0, 255],
-                    );
-                    (text, spans)
+                /* Issue #571 — the ONE splice (a replaced selection taken
+                out). */
+                let preview = comp.map(|c| {
+                    composition_preview(
+                        para,
+                        c,
+                        c.at.offset,
+                        c.replaces.map(|r| r.end),
+                        sctx,
+                        cfg.px_size,
+                        scale,
+                    )
+                });
+                let (text, spans) = if let Some(p) = &preview {
+                    (p.text.clone(), p.spans.clone())
                 } else {
                     /* Issue #370 — an empty band paragraph is sized by
                     its mark, like the body's. */
@@ -4908,7 +5066,12 @@ fn lay_out_header_footer_box(
                 object) ride the body's inline-object path; their media
                 keys were resolved against the part's own rels at read
                 time. A composition preview shifts the anchors after it. */
-                let mut inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
+                let mut inline_infos = build_inline_object_infos(
+                    preview.as_ref().map_or(para, |p| &p.base),
+                    cfg,
+                    scale,
+                    sctx,
+                );
                 if let Some(c) = comp {
                     for info in &mut inline_infos {
                         if info.at >= c.at.offset {
@@ -8171,6 +8334,10 @@ enum CollapsedDelete {
     Nothing,
     /// Remove `[start, end)` — both ends share one parent container.
     Range(BridgeLogicalPos, BridgeLogicalPos),
+    /// Issue #570 — the step reaches into a field from outside: select
+    /// `[start, end)` (the step widened over the field); the next press
+    /// deletes it.
+    SelectField(BridgeLogicalPos, BridgeLogicalPos),
     /// Delete at the end of the paragraph before a table: join the
     /// paragraph at this path into the table's first cell.
     JoinNextTable(EngineBlockPath),
@@ -10025,7 +10192,14 @@ impl Engine {
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
         let step_before = self.undo.current_step();
-        let selection_before = self.selection.clone();
+        /* Issue #663 — an IME commit's step starts where the composition
+        started (memo §10), even when the selection moved while composing. */
+        let selection_before = match (&cmd, &self.composition) {
+            (Command::EndComposition { commit: true }, Some(c)) => self
+                .composition_commit_selection(c)
+                .or_else(|| self.selection.clone()),
+            _ => self.selection.clone(),
+        };
         let story_before = self.active_story.clone();
         /* Issue #469 - the ONE place an error reply is attributed to the
         command it answers (finite guard, story / protection gates and
@@ -11887,12 +12061,14 @@ impl Engine {
         viewport height only decide how deep the band goes. */
         let code_view = self.field_code_view;
         let active_empty_part = self.active_empty_part();
+        let story_band = self.story_band_skip();
         let same_layout_inputs = |s: &LayoutSnapshot| {
             s.doc_revision == doc_revision
                 && s.scale_bits == scale_bits
                 && s.composition_active == composition_active
                 && s.code_view == code_view
                 && s.active_empty_part == active_empty_part
+                && s.story_band == story_band
         };
         {
             let snap = self.layout_snapshot.borrow();
@@ -11954,6 +12130,7 @@ impl Engine {
             composition_active,
             code_view,
             active_empty_part,
+            story_band,
             pages,
             page_paths,
             info,
@@ -12822,26 +12999,29 @@ impl Engine {
                             composition.filter(|_| matches!(self.active_story, StoryTarget::Body));
                         let comp = body_comp.and_then(|c| {
                             if bridge_to_engine_path(c.at.path.clone()) != para_path
-                                || c.text.is_empty()
+                                || !c.previews()
                             {
                                 return None;
                             }
                             /* Issue #77 — the composition anchor is a
                             SOURCE offset; in the code view `para` is the
-                            derived code text, so map the anchor onto it. */
-                            let off = if mode == FieldMode::Codes {
-                                self.undo
-                                    .current()
-                                    .paragraph_at_path(&para_path)
-                                    .map_or(c.at.offset, |sp| {
-                                        sp.source_offset_to_code_view(c.at.offset)
-                                    })
-                            } else {
-                                c.at.offset
+                            derived code text, so map the anchor (and,
+                            #571, the replaced range's end) onto it. */
+                            let to_display = |o: u32| {
+                                if mode == FieldMode::Codes {
+                                    self.undo
+                                        .current()
+                                        .paragraph_at_path(&para_path)
+                                        .map_or(o, |sp| sp.source_offset_to_code_view(o))
+                                } else {
+                                    o
+                                }
                             };
+                            let off = to_display(c.at.offset);
+                            let end = c.replaces.map(|r| to_display(r.end));
                             ((off as usize) <= para.text.len()
                                 && para.text.is_char_boundary(off as usize))
-                            .then_some((c, off as usize))
+                            .then_some((c, off, end))
                         });
                         /* Issue #82 — this paragraph's wrap cutouts
                         (the id `next_para_id` is about to be stamped). */
@@ -12870,29 +13050,11 @@ impl Engine {
                             owned_cuts.push(cut);
                         }
                         let cuts: &[layout::WrapCutout] = &owned_cuts;
-                        let para_box = if let Some((c, off)) = comp {
-                            let mut text = String::with_capacity(para.text.len() + c.text.len());
-                            text.push_str(&para.text[..off]);
-                            text.push_str(&c.text);
-                            text.push_str(&para.text[off..]);
-                            let (links, revs) =
-                                composition_overlay_ranges(para, off as u32, c.text.len() as u32);
-                            let spans = apply_revision_overlay(
-                                apply_hyperlink_overlay(
-                                    composition_layout_spans(
-                                        para,
-                                        sctx,
-                                        off as u32,
-                                        c.text.len() as u32,
-                                        cfg.px_size,
-                                        scale,
-                                    ),
-                                    &links,
-                                    [0, 0, 0, 255],
-                                ),
-                                &revs,
-                                [0, 0, 0, 255],
-                            );
+                        let para_box = if let Some((c, off, end)) = comp {
+                            /* Issue #571 — the ONE splice (a replaced
+                            selection taken out). */
+                            let CompositionPreview { text, spans, .. } =
+                                composition_preview(para, c, off, end, sctx, cfg.px_size, scale);
                             let base_direction = resolve_base_direction(para, &cfg);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, base_direction, scale);
@@ -13149,11 +13311,7 @@ impl Engine {
         SKIPPED (design review B2): story_geometry's caret offsets are
         source-text offsets, and Word likewise shows the un-renumbered
         field while you edit it. */
-        let story_skip: Option<(u32, bool)> = match &self.active_story {
-            StoryTarget::Header { page, .. } => Some((*page, true)),
-            StoryTarget::Footer { page, .. } => Some((*page, false)),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
-        };
+        let story_skip = self.story_band_skip();
         /* Issue #77 — `Codes` has nothing resolved to splice; `Probe`
         must keep the `evaluated_text` markers the restamp reads back. */
         if mode == FieldMode::Resolved {
@@ -14170,7 +14328,8 @@ impl Engine {
         }
     }
 
-    /// Nearer-boundary variant (vertical walks, line home / end).
+    /// Nearer-boundary variant (the field-code view's vertical walks and
+    /// line home / end; entering the code view with a caret in a result).
     fn snap_nearest_field_boundary(&self, pos: BridgeLogicalPos) -> BridgeLogicalPos {
         let off = pos.offset;
         let snapped = self
@@ -14193,19 +14352,134 @@ impl Engine {
         }
     }
 
-    /// Widen an ORDERED `[start, end)` so it never partially covers a
-    /// field: each end snaps outward against its own paragraph. A
-    /// collapsed position strictly inside a field yields the whole
-    /// field.
-    fn expand_over_fields(
-        &self,
-        start: BridgeLogicalPos,
-        end: BridgeLogicalPos,
-    ) -> (BridgeLogicalPos, BridgeLogicalPos) {
-        self.with_selection_doc(|d| Self::expand_over_fields_in(d, start, end))
+    /// The `[start, end)` result range of the field `pos` sits strictly
+    /// inside (`start < offset < end`), in `pos`'s own paragraph.
+    fn field_span_around(&self, pos: &BridgeLogicalPos) -> Option<(u32, u32)> {
+        self.with_selection_doc(|d| Self::field_span_around_in(d, pos))
     }
 
-    /// [`Self::expand_over_fields`] against an explicit tree.
+    /// [`Self::field_span_around`] against an explicit tree (issue #565:
+    /// the collapsed-delete planner runs on the tree it was handed).
+    fn field_span_around_in(doc: &DocumentTree, pos: &BridgeLogicalPos) -> Option<(u32, u32)> {
+        doc.paragraph_at_path(&bridge_to_engine_path(pos.path.clone()))?
+            .fields
+            .iter()
+            .find(|f| f.is_local() && f.start < pos.offset && pos.offset < f.end)
+            .map(|f| (f.start, f.end))
+    }
+
+    /// Issue #570 (clean-room cursor memo §3) — fields are atomic for
+    /// SELECTION, not for the caret. A collapsed caret may rest inside a
+    /// field's result, and a selection whose two ends both lie strictly
+    /// inside the SAME field stays a partial selection of that result.
+    /// Any other end strictly inside a field grows so the selection covers
+    /// the field whole: the FOCUS in the direction of travel (`forward`;
+    /// `None` = away from the anchor, the pointer's drag / shift-click),
+    /// the ANCHOR away from the focus. Each end keeps its side. An end at
+    /// a field's boundary counts as outside it (the model has one position
+    /// there, so "inside at the edge" and "just outside" are the same
+    /// offset).
+    ///
+    /// While the field-code view is on, the #77 rule holds unchanged (the
+    /// interior of a `{ … }` span has no display position): no end ever
+    /// rests inside a field, and a collapsed caret inside becomes the
+    /// whole field.
+    fn widen_selection_over_fields(
+        &self,
+        anchor: BridgeLogicalPos,
+        focus: BridgeLogicalPos,
+        forward: Option<bool>,
+    ) -> (BridgeLogicalPos, BridgeLogicalPos) {
+        let anchor_field = self.field_span_around(&anchor);
+        let focus_field = self.field_span_around(&focus);
+        if !self.field_code_view
+            && anchor_field.is_some()
+            && anchor_field == focus_field
+            && anchor.path == focus.path
+        {
+            return (anchor, focus);
+        }
+        /* A collapsed selection orders the anchor first: the whole field,
+        focus at its end (the #77 shape). */
+        let anchor_first = ordered(anchor.clone(), focus.clone()).0 == anchor;
+        let grow = |pos: BridgeLogicalPos, span: Option<(u32, u32)>, to_end: bool| match span {
+            Some((start, end)) => BridgeLogicalPos {
+                path: pos.path,
+                offset: if to_end { end } else { start },
+            },
+            None => pos,
+        };
+        (
+            grow(anchor, anchor_field, !anchor_first),
+            grow(focus, focus_field, forward.unwrap_or(anchor_first)),
+        )
+    }
+
+    /// Issue #570 — what a collapsed Backspace / Delete does to the raw
+    /// step `[start, end)` around fields. A caret strictly inside a field's
+    /// result edits the result: the step is clamped into it (the field
+    /// shrinks, `Paragraph::delete_text`; typing there grows it). A step
+    /// from outside that reaches into a field does not delete it: like
+    /// Word, the first press SELECTS what the step would remove widened
+    /// over the field, and the next press deletes that selection. The
+    /// field-code view (`code_view`) never has a caret inside a field, so
+    /// only the second rule applies there. Issue #565 — decided against
+    /// the tree it is handed, so the body and every story share it.
+    fn field_delete_step_in(
+        doc: &DocumentTree,
+        code_view: bool,
+        caret: &BridgeLogicalPos,
+        start: BridgeLogicalPos,
+        end: BridgeLogicalPos,
+    ) -> FieldDeleteStep {
+        if !code_view && let Some((fs, fe)) = Self::field_span_around_in(doc, caret) {
+            let clamp = |p: BridgeLogicalPos| BridgeLogicalPos {
+                path: caret.path.clone(),
+                offset: if p.path == caret.path {
+                    p.offset.clamp(fs, fe)
+                } else if p.path.cmp_doc_order(&caret.path) == core::cmp::Ordering::Less {
+                    fs
+                } else {
+                    fe
+                },
+            };
+            return FieldDeleteStep::Delete(clamp(start), clamp(end));
+        }
+        let (lo, hi) = Self::expand_over_fields_in(doc, start.clone(), end.clone());
+        if lo == start && hi == end {
+            FieldDeleteStep::Delete(start, end)
+        } else {
+            FieldDeleteStep::Select(lo, hi)
+        }
+    }
+
+    /// Issue #570 — the first Backspace / Delete next to a field selects
+    /// `[lo, hi)` instead of deleting it; the caret takes the far end in
+    /// the direction of the key, so the selection reads as the step.
+    fn select_for_field_delete(
+        &mut self,
+        lo: BridgeLogicalPos,
+        hi: BridgeLogicalPos,
+        forward: bool,
+    ) -> Event {
+        let (anchor, caret) = if forward { (lo, hi) } else { (hi, lo) };
+        self.pending_format = None;
+        self.caret_affinity = CaretAffinity::default();
+        self.caret_line_hint = LineHint::Following;
+        let kind = derive_selection_kind(&anchor, &caret);
+        self.selection = Some(SelectionState {
+            anchor,
+            caret,
+            ideal_x: None,
+            kind,
+        });
+        self.selection_changed()
+    }
+
+    /// Widen an ORDERED `[start, end)` of `doc` so it never partially
+    /// covers a field: each end snaps outward against its own paragraph.
+    /// A collapsed position strictly inside a field yields the whole
+    /// field.
     fn expand_over_fields_in(
         doc: &DocumentTree,
         start: BridgeLogicalPos,
@@ -14262,6 +14536,27 @@ impl Engine {
             return self.selection_changed();
         }
         self.field_code_view = enabled;
+        /* Issue #570 — the result view lets the caret rest inside a
+        field's result; the code view has no such position (a `{ … }`
+        span is atomic, #128). A caret inside moves to the nearer
+        boundary, a selection inside one field widens over it. */
+        if enabled && let Some(sel) = self.selection.clone() {
+            let (anchor, caret) = if sel.anchor == sel.caret {
+                let at = self.snap_nearest_field_boundary(sel.caret.clone());
+                (at.clone(), at)
+            } else {
+                self.widen_selection_over_fields(sel.anchor.clone(), sel.caret.clone(), None)
+            };
+            if anchor != sel.anchor || caret != sel.caret {
+                let kind = derive_selection_kind(&anchor, &caret);
+                self.selection = Some(SelectionState {
+                    anchor,
+                    caret,
+                    ideal_x: None,
+                    kind,
+                });
+            }
+        }
         /* The layout memo is keyed on the flag, but the paragraph LRU
         is content-keyed and the code text differs — nothing stale can
         be reused; the dirty tracker still needs the full page. */
@@ -14710,6 +15005,19 @@ impl Engine {
             }
         }
         Ok(geom)
+    }
+
+    /// `(anchor page, is_header)` of the header / footer band being edited
+    /// — the band the #43 field reshape leaves as its source text (design
+    /// review B2: `story_geometry`'s caret offsets are source offsets).
+    /// Issue #569 — a layout input: re-anchoring the story on another page
+    /// instance must miss the layout memo.
+    fn story_band_skip(&self) -> Option<(u32, bool)> {
+        match &self.active_story {
+            StoryTarget::Header { page, .. } => Some((*page, true)),
+            StoryTarget::Footer { page, .. } => Some((*page, false)),
+            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
+        }
     }
 
     /// Issue #505 — `(rid, is_header)` of the active header / footer
@@ -15315,24 +15623,16 @@ impl Engine {
                 clamp_pos(d, caret),
             )
         });
-        /* Issue #77 — atomic fields: a range never partially covers a
-        field, and a collapsed caret strictly inside a field's result
-        becomes the whole field (a click inside a field selects it —
-        Word parity). The caret keeps its side; field-free input takes
-        the historical path untouched. */
-        let (lo, hi) = ordered(start.clone(), end.clone());
-        let (lo2, hi2) = self.expand_over_fields(lo.clone(), hi.clone());
-        let (anchor, caret) = if lo2 == lo && hi2 == hi {
-            if caret_is_start {
-                (end, caret)
-            } else {
-                (start, caret)
-            }
-        } else if start != end && caret_is_start {
-            (hi2, lo2)
+        let (anchor, caret) = if caret_is_start {
+            (end, caret)
         } else {
-            (lo2, hi2)
+            (start, caret)
         };
+        /* Issues #77 / #570 — a range never partially covers a field it
+        does not lie inside; a collapsed caret may rest inside a field's
+        result (a click inside a field places a caret there — memo §3).
+        The caret keeps its side. */
+        let (anchor, caret) = self.widen_selection_over_fields(anchor, caret, None);
         /* A caret move discards any armed sticky style (Backlog #11). */
         self.pending_format = None;
         /* Audit gap B.M4 — non-arrow selection change resets the BiDi
@@ -15359,10 +15659,12 @@ impl Engine {
             .selection
             .as_ref()
             .map_or_else(|| to.clone(), |s| s.anchor.clone());
-        /* Issue #77 — atomic fields: the moving end snaps out of a
-        field AWAY from the anchor, so the field is covered whole. */
-        let forward = ordered(anchor.clone(), to.clone()).0 == anchor;
-        let to = self.snap_out_of_field(to, forward);
+        /* Issues #77 / #570 — the moving end snaps out of a field AWAY
+        from the anchor (and an anchor left inside a field the moving end
+        is not in grows away from it), so every field the range reaches
+        into is covered whole; both ends inside one field select part of
+        its result. */
+        let (anchor, to) = self.widen_selection_over_fields(anchor, to, None);
         self.pending_format = None;
         /* Audit gap B.M4 — shift+click is a non-arrow caret motion;
         reset affinity so the new caret position renders at the
@@ -15817,26 +16119,31 @@ impl Engine {
         pre-move `doc` snapshot would clamp the new cell's caret out of
         the table. */
         let new_caret = self.with_selection_doc(|d| clamp_pos(d, new_caret));
-        /* Issue #77 — atomic fields: a horizontal step that lands
-        strictly inside a field's result continues to the boundary in
-        the direction of travel (one caret step per field); vertical
-        and line-edge landings snap to the nearer boundary. */
-        let new_caret = match direction {
-            MoveDirection::Left
-            | MoveDirection::Right
-            | MoveDirection::WordLeft
-            | MoveDirection::WordRight => {
-                let forward =
-                    new_caret.path != sel.caret.path || new_caret.offset > sel.caret.offset;
-                self.snap_out_of_field(new_caret, forward)
+        /* Issue #570 (clean-room cursor memo §3) — fields are atomic for
+        selection, not for the caret: a plain step may land inside a
+        field's result (Left / Right walk it one grapheme at a time). The
+        field-code view keeps the #77 rule — a `{ … }` span has no inner
+        display position — so there a horizontal step that lands strictly
+        inside a field continues to the boundary in the direction of
+        travel, and vertical / line-edge landings snap to the nearer one.
+        A Shift-extension widens over fields below. */
+        let forward = ordered(sel.caret.clone(), new_caret.clone()).0 == sel.caret;
+        let new_caret = if extend || !self.field_code_view {
+            new_caret
+        } else {
+            match direction {
+                MoveDirection::Left
+                | MoveDirection::Right
+                | MoveDirection::WordLeft
+                | MoveDirection::WordRight => self.snap_out_of_field(new_caret, forward),
+                MoveDirection::Up
+                | MoveDirection::Down
+                | MoveDirection::PageDown
+                | MoveDirection::PageUp
+                | MoveDirection::LineHome
+                | MoveDirection::LineEnd => self.snap_nearest_field_boundary(new_caret),
+                _ => new_caret,
             }
-            MoveDirection::Up
-            | MoveDirection::Down
-            | MoveDirection::PageDown
-            | MoveDirection::PageUp
-            | MoveDirection::LineHome
-            | MoveDirection::LineEnd => self.snap_nearest_field_boundary(new_caret),
-            _ => new_caret,
         };
         /* Word parity — Tab/Shift+Tab don't just move the caret: they
         select the destination cell's ENTIRE content (which collapses
@@ -15864,10 +16171,13 @@ impl Engine {
             return self.selection_changed();
         }
         self.pending_format = None;
-        let anchor = if extend {
-            sel.anchor.clone()
+        /* Issue #570 (memo §3) — after each Shift press, a selection whose
+        ends sit in different fields grows to cover them whole: the focus
+        in the direction of travel, the anchor away from it. */
+        let (anchor, new_caret) = if extend {
+            self.widen_selection_over_fields(sel.anchor.clone(), new_caret, Some(forward))
         } else {
-            new_caret.clone()
+            (new_caret.clone(), new_caret)
         };
         let kind = derive_selection_kind(&anchor, &new_caret);
         self.caret_affinity = new_affinity;
@@ -16877,19 +17187,11 @@ impl Engine {
     /// Issue #72 — blocks travel whole: a table inserted in the story
     /// tree lands in the part instead of being silently dropped.
     fn commit_story_edit(&mut self, mutated: &DocumentTree, caret: BridgeLogicalPos) -> Event {
-        let target = match &self.active_story {
-            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
-            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
-            StoryTarget::Note { kind, id, .. } => StoryPart::Note(*kind, *id),
-            StoryTarget::TextBox {
-                host, at, inner, ..
-            } => StoryPart::TextBox(host.clone(), *at, inner.clone()),
-            StoryTarget::Body => {
-                return Event::error_kind(
-                    bridge::ErrorKind::Internal,
-                    "commit_story_edit outside a story",
-                );
-            }
+        let Some(target) = self.active_story.part() else {
+            return Event::error_kind(
+                bridge::ErrorKind::Internal,
+                "commit_story_edit outside a story",
+            );
         };
         let mut blocks: Vec<engine::Block> = mutated.blocks.iter().cloned().collect();
         if blocks.is_empty() {
@@ -17017,8 +17319,14 @@ impl Engine {
             let (new_doc, caret) = self.delete_range_in(&temp, &start, &end);
             return self.commit_story_edit(&new_doc, caret);
         }
-        let plan =
-            Self::collapsed_delete_plan(&temp, sel.caret, forward, by_word, self.tracking_changes);
+        let plan = Self::collapsed_delete_plan(
+            &temp,
+            sel.caret,
+            forward,
+            by_word,
+            self.tracking_changes,
+            self.field_code_view,
+        );
         match plan {
             CollapsedDelete::Nothing => self.selection_changed(),
             CollapsedDelete::JoinNextTable(para) => {
@@ -17029,6 +17337,7 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
+            CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
                 let new_doc =
                     temp.delete_range(to_engine_pos(del_start.clone()), to_engine_pos(del_end));
@@ -17075,15 +17384,7 @@ impl Engine {
         let new_doc = temp.apply_style_targets(&targets, style);
         /* Keep the selection (a formatting change should not collapse
         it) — commit manually rather than through commit_story_edit. */
-        let target = match &self.active_story {
-            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
-            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
-            StoryTarget::Note { kind, id, .. } => StoryPart::Note(*kind, *id),
-            StoryTarget::TextBox {
-                host, at, inner, ..
-            } => StoryPart::TextBox(host.clone(), *at, inner.clone()),
-            StoryTarget::Body => unreachable!("guarded by caller"),
-        };
+        let target = self.active_story.part().expect("guarded by caller");
         let mut blocks: Vec<engine::Block> = new_doc.blocks.iter().cloned().collect();
         if blocks.is_empty() {
             blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
@@ -17829,6 +18130,23 @@ impl Engine {
         })
     }
 
+    /// A top-level block of the section owning `page`: the first laid-out
+    /// block on (or after) that page. Blank section-lead pages fall
+    /// through to the next page's first block; a fully-empty tail falls
+    /// back to block 0. The layout snapshot must be populated.
+    fn page_section_block(&self, page: u32) -> u32 {
+        let snap_cell = self.layout_snapshot.borrow();
+        let snap = snap_cell
+            .as_ref()
+            .expect("ensure_layout_snapshot populated the memo");
+        snap.page_paths
+            .iter()
+            .skip(page as usize)
+            .find_map(|paths| paths.first())
+            .and_then(|p| p.last_block_index())
+            .unwrap_or(0)
+    }
+
     /// The role page `page` displays, from the layout snapshot's
     /// per-page stamp (falls back to `Default` past the laid tail).
     fn page_hf_role(&self, page: u32) -> engine::HeaderFooterRole {
@@ -17883,22 +18201,7 @@ impl Engine {
         if let Err(e) = self.ensure_layout_snapshot(self.scale(), false, target_y) {
             return *e;
         }
-        /* Resolve the section owning `page`: the first laid-out block
-        on (or after) that page. Blank section-lead pages fall through
-        to the next page's first block; a fully-empty tail falls back
-        to block 0. */
-        let section_block: u32 = {
-            let snap_cell = self.layout_snapshot.borrow();
-            let snap = snap_cell
-                .as_ref()
-                .expect("ensure_layout_snapshot populated the memo");
-            snap.page_paths
-                .iter()
-                .skip(page as usize)
-                .find_map(|paths| paths.first())
-                .and_then(|p| p.last_block_index())
-                .unwrap_or(0)
-        };
+        let section_block = self.page_section_block(page);
         let role = self.page_hf_role(page);
         let section_idx = self.section_index_of_block(section_block);
         let section = self.section_for_block_cached(section_block);
@@ -18416,19 +18719,8 @@ impl Engine {
         caret: BridgeLogicalPos,
         preserve_selection: bool,
     ) -> Event {
-        let target = match &self.active_story {
-            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
-            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
-            StoryTarget::Note { kind, id, .. } => StoryPart::Note(*kind, *id),
-            StoryTarget::TextBox {
-                host, at, inner, ..
-            } => StoryPart::TextBox(host.clone(), *at, inner.clone()),
-            StoryTarget::Body => {
-                return Event::error_kind(
-                    bridge::ErrorKind::Internal,
-                    "story_mutate outside a story",
-                );
-            }
+        let Some(target) = self.active_story.part() else {
+            return Event::error_kind(bridge::ErrorKind::Internal, "story_mutate outside a story");
         };
         let Some(temp) = self.story_doc() else {
             return self.story_vanished();
@@ -18791,6 +19083,7 @@ impl Engine {
             forward,
             by_word,
             self.tracking_changes,
+            self.field_code_view,
         );
         match plan {
             /* Caret at a document edge, or a step that leaves its
@@ -18802,6 +19095,8 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
+            /* Issue #570 — the first press next to a field selects it. */
+            CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
                 match self.delete_or_mark(del_start, del_end, !forward) {
                     Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
@@ -18889,18 +19184,25 @@ impl Engine {
             })
     }
 
-    /// The range a collapsed-caret delete should remove. `None` at the matching
-    /// document edge. A paragraph-boundary delete returns a cross-paragraph
-    /// range, which `delete_range` resolves as a merge. Issue #77 — a
-    /// range that reaches into a field's result widens to the whole
-    /// field: Backspace / Delete next to a field remove it as a unit.
+    /// What a collapsed-caret delete does. `None` at the matching document
+    /// edge. A paragraph-boundary delete returns a cross-paragraph range,
+    /// which `delete_range` resolves as a merge. Issues #77 / #570 — around
+    /// fields the step goes through [`Self::field_delete_step_in`]: inside a
+    /// result it edits the result; reaching into a field from outside, the
+    /// first press selects the field and the next one deletes it.
     fn delete_target(
         &self,
         caret: BridgeLogicalPos,
         forward: bool,
         by_word: bool,
-    ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
-        Self::delete_target_in(self.undo.current(), caret, forward, by_word)
+    ) -> Option<FieldDeleteStep> {
+        Self::delete_target_in(
+            self.undo.current(),
+            self.field_code_view,
+            caret,
+            forward,
+            by_word,
+        )
     }
 
     fn delete_target_raw(
@@ -18917,12 +19219,15 @@ impl Engine {
     /// story twin used to rebuild it with top-level block arithmetic).
     fn delete_target_in(
         doc: &DocumentTree,
+        code_view: bool,
         caret: BridgeLogicalPos,
         forward: bool,
         by_word: bool,
-    ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
-        let (start, end) = Self::delete_target_raw_in(doc, caret, forward, by_word)?;
-        Some(Self::expand_over_fields_in(doc, start, end))
+    ) -> Option<FieldDeleteStep> {
+        let (start, end) = Self::delete_target_raw_in(doc, caret.clone(), forward, by_word)?;
+        Some(Self::field_delete_step_in(
+            doc, code_view, &caret, start, end,
+        ))
     }
 
     /// What a COLLAPSED Backspace / Delete at `caret` does in `doc` — the
@@ -18934,16 +19239,22 @@ impl Engine {
     /// one exception is Delete at the end of the paragraph BEFORE a
     /// table, which joins the table's first cell — untracked only: the
     /// move has no tracked-change form, so with `tracking` (review mode)
-    /// it deletes nothing.
+    /// it deletes nothing. Issue #570 — around fields the step goes
+    /// through [`Self::field_delete_step_in`] (`code_view`: the field-code
+    /// view is on): inside a result it edits the result, and a step that
+    /// reaches into a field from outside selects it first.
     fn collapsed_delete_plan(
         doc: &DocumentTree,
         caret: BridgeLogicalPos,
         forward: bool,
         by_word: bool,
         tracking: bool,
+        code_view: bool,
     ) -> CollapsedDelete {
-        let Some((start, end)) = Self::delete_target_in(doc, caret, forward, by_word) else {
-            return CollapsedDelete::Nothing;
+        let (start, end) = match Self::delete_target_in(doc, code_view, caret, forward, by_word) {
+            None => return CollapsedDelete::Nothing,
+            Some(FieldDeleteStep::Select(lo, hi)) => return CollapsedDelete::SelectField(lo, hi),
+            Some(FieldDeleteStep::Delete(start, end)) => (start, end),
         };
         let start_path = bridge_to_engine_path(start.path.clone());
         if engine::same_parent(&start_path, &bridge_to_engine_path(end.path.clone())) {
@@ -19022,24 +19333,27 @@ impl Engine {
         /* Issue #64 — `None` anchors at the engine's LIVE caret (the
         serialized queue guarantees it reflects every click posted
         before this); with no selection at all, the document start —
-        the same fallback `do_update_composition` uses. */
-        let at = at.unwrap_or_else(|| {
-            self.selection
-                .as_ref()
-                .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone())
-        });
+        the same fallback `do_update_composition` uses. Issue #571 — over
+        a selection, at the selection's start (it is being replaced). */
+        let (at, replaces) = match at {
+            Some(at) => (at, None),
+            None => self.composition_anchor(),
+        };
         self.composition = Some(CompositionState {
             at: at.clone(),
             text: String::new(),
+            replaces,
+            origin: self.composition_origin(),
         });
         /* The preview text lives outside the document, so the layout
         memo's revision key cannot see it change. */
         self.invalidate_layout_snapshot();
-        Event::CompositionUpdated {
-            at,
-            text: String::new(),
-            target_range: None,
+        /* Issue #571 — the replaced selection leaves the canvas as soon as
+        composing starts, not with the first composed character. */
+        if replaces.is_some() {
+            let _ = self.render_document(None);
         }
+        self.composition_updated(None)
     }
 
     /// `Command::UpdateComposition` — record the in-progress composed text.
@@ -19048,16 +19362,18 @@ impl Engine {
         text: String,
         target_range: Option<BridgeLogicalRange>,
     ) -> Event {
-        let at = match &self.composition {
-            Some(c) => c.at.clone(),
-            None => self
-                .selection
-                .as_ref()
-                .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone()),
+        let (at, replaces, origin) = match self.composition.take() {
+            Some(c) => (c.at, c.replaces, c.origin),
+            None => {
+                let (at, replaces) = self.composition_anchor();
+                (at, replaces, self.composition_origin())
+            }
         };
         self.composition = Some(CompositionState {
-            at: at.clone(),
-            text: text.clone(),
+            at,
+            text,
+            replaces,
+            origin,
         });
         /* The preview text changed but the doc revision did not — drop
         the layout memo or the repaint would reuse the previous
@@ -19066,21 +19382,125 @@ impl Engine {
         /* Backlog #8: repaint so the inline composition preview tracks the
         latest composed text. */
         let _ = self.render_document(None);
+        self.composition_updated(target_range)
+    }
+
+    /// Issue #571 (clean-room cursor memo §10: a composition REPLACES the
+    /// selection) — where a composition that starts now is anchored: over a
+    /// non-collapsed linear selection inside one paragraph, at the
+    /// selection's START, replacing it (the commit already replaces the
+    /// live selection, `do_insert_text_interactive`); otherwise at the live
+    /// caret, replacing nothing. A selection across paragraphs or cells
+    /// keeps the caret anchor (#633).
+    fn composition_anchor(&self) -> (BridgeLogicalPos, Option<ReplacedRange>) {
+        let Some(sel) = &self.selection else {
+            return (bpos_top(0, 0), None);
+        };
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        if start != end && start.path == end.path && matches!(sel.kind, SelectionKind::Linear) {
+            let replaces = ReplacedRange {
+                end: end.offset,
+                tracked: self.tracking_changes,
+            };
+            (start, Some(replaces))
+        } else {
+            (sel.caret.clone(), None)
+        }
+    }
+
+    /// Issue #663 — what a composition starting now starts from (see
+    /// [`CompositionOrigin`]).
+    fn composition_origin(&self) -> CompositionOrigin {
+        CompositionOrigin {
+            selection: self.selection.clone(),
+            story: self.active_story.clone(),
+            pending: self.pending_format.clone(),
+        }
+    }
+
+    /// Issue #663 — whether the selection moved (or the edited story
+    /// changed) since the composition `c` started.
+    fn composition_moved(&self, c: &CompositionState) -> bool {
+        let ends = |s: &SelectionState| (s.anchor.clone(), s.caret.clone());
+        c.origin.story.part() != self.active_story.part()
+            || self.selection.as_ref().map(ends) != c.origin.selection.as_ref().map(ends)
+    }
+
+    /// Issue #663 (memo §10) — the selection an IME commit replaces: the
+    /// one the composition `c` started with (collapsed at its anchor when
+    /// there was none), clamped into the tree it addresses. `None` when
+    /// the composition's story is no longer the edited one: its paths
+    /// address another tree, so the commit is dropped. The ONE answer for
+    /// the commit ([`Self::commit_composition`]) and the protection gate.
+    fn composition_commit_selection(&self, c: &CompositionState) -> Option<SelectionState> {
+        if c.origin.story.part() != self.active_story.part() {
+            return None;
+        }
+        let (anchor, caret) = match &c.origin.selection {
+            Some(s) => (s.anchor.clone(), s.caret.clone()),
+            None => (c.at.clone(), c.at.clone()),
+        };
+        let (anchor, caret) =
+            self.with_selection_doc(|d| (clamp_pos(d, anchor), clamp_pos(d, caret)));
+        let kind = derive_selection_kind(&anchor, &caret);
+        Some(SelectionState {
+            anchor,
+            caret,
+            ideal_x: None,
+            kind,
+        })
+    }
+
+    /// The `CompositionUpdated` reply for the live composition. Issue #571
+    /// — over a selection it names the replaced range and the caret rect
+    /// at the composition anchor (the shell draws its caret there and
+    /// hides the selection highlight until the next `SelectionChanged`).
+    /// Issue #663 — not once the selection moved away while composing: the
+    /// shell keeps drawing the moved selection, and the commit still lands
+    /// at the composition.
+    fn composition_updated(&self, target_range: Option<BridgeLogicalRange>) -> Event {
+        let Some(c) = &self.composition else {
+            return self.selection_changed();
+        };
+        let moved = self.composition_moved(c);
+        let replaces = c.replaces.filter(|_| !moved).map(|r| BridgeLogicalRange {
+            start: c.at.clone(),
+            end: BridgeLogicalPos {
+                path: c.at.path.clone(),
+                offset: r.end,
+            },
+        });
+        /* The text before the anchor is the committed text, so the caret
+        rect at the anchor in the committed geometry is where the preview
+        starts. */
+        let caret = replaces.as_ref().and_then(|_| {
+            let geom = self.document_geometry().ok()?;
+            let scale = self.scale();
+            Some(caret_rect_geom(
+                &geom,
+                &c.at,
+                self.caret_fallback_rect(),
+                CARET_WIDTH * scale,
+                CaretAffinity::default(),
+                LineHint::Following,
+                |path| self.caret_mark_extents(path),
+            ))
+        });
         Event::CompositionUpdated {
-            at,
-            text,
+            at: c.at.clone(),
+            text: c.text.clone(),
             target_range,
+            replaces,
+            caret,
         }
     }
 
     /// `Command::EndComposition` — commit the tracked composed text (when
-    /// `commit`), inserting it at the composition start.
+    /// `commit`) where the composition started ([`Self::commit_composition`]).
     fn do_end_composition(&mut self, commit: bool) -> Event {
         self.invalidate_layout_snapshot();
         match self.composition.take() {
-            Some(c) if commit && !c.text.is_empty() => {
-                self.do_insert_text_interactive(c.at, c.text)
-            }
+            Some(c) if commit && !c.text.is_empty() => self.commit_composition(c),
             _ => {
                 /* Cancelled or empty — drop the preview and repaint the
                 committed document so the canvas no longer shows it. */
@@ -19088,6 +19508,80 @@ impl Engine {
                 self.selection_changed()
             }
         }
+    }
+
+    /// Issue #663 (clean-room cursor memo §10: the composition works inside
+    /// the run at the caret and replaces the selection) — commit the
+    /// composed text where the composition started: it replaces the
+    /// selection the composition began with, as one undo step (`apply`
+    /// records that selection as the step's "before"). A click ends a
+    /// composition by blurring the hidden textarea, so its placement
+    /// reaches the engine BEFORE this commit; the text still lands at the
+    /// composition, and the selection stays where the click put it —
+    /// shifted past the committed text when it lies after it in the same
+    /// paragraph. (A commit that joins paragraphs renumbers the ones after
+    /// it: the caret then stays after the committed text.) A composition
+    /// whose story is no longer the edited one is dropped.
+    fn commit_composition(&mut self, c: CompositionState) -> Event {
+        if !self.composition_moved(&c) {
+            return self.do_insert_text_interactive(c.at, c.text);
+        }
+        let live = self.selection.clone();
+        let Some(origin) = self.composition_commit_selection(&c) else {
+            let _ = self.render_document(None);
+            return self.selection_changed();
+        };
+        let (start, end) = ordered(origin.anchor.clone(), origin.caret.clone());
+        let para_len = |e: &Self| {
+            let path = bridge_to_engine_path(start.path.clone());
+            e.with_selection_doc(|d| {
+                d.paragraph_at_path(&path)
+                    .map_or(0, |p| p.text.len() as i64)
+            })
+        };
+        let len_before = para_len(self);
+        self.selection = Some(origin);
+        self.pending_format = c.origin.pending;
+        let committed = self.do_insert_text_interactive(c.at, c.text);
+        /* The caret left the run the formatting was armed in. */
+        self.pending_format = None;
+        let Some(live) = live else {
+            return committed;
+        };
+        if !matches!(committed, Event::SelectionChanged { .. }) {
+            self.selection = Some(live);
+            return committed;
+        }
+        if start.path != end.path {
+            return committed;
+        }
+        let delta = para_len(self) - len_before;
+        let shift = |p: BridgeLogicalPos| {
+            if p.path != start.path || p.offset <= start.offset {
+                return p;
+            }
+            let from = i64::from(p.offset.max(end.offset));
+            BridgeLogicalPos {
+                offset: u32::try_from((from + delta).max(i64::from(start.offset)))
+                    .unwrap_or(start.offset),
+                path: p.path,
+            }
+        };
+        let (anchor, caret) = self.with_selection_doc(|d| {
+            (
+                clamp_pos(d, shift(live.anchor)),
+                clamp_pos(d, shift(live.caret)),
+            )
+        });
+        let kind = derive_selection_kind(&anchor, &caret);
+        self.selection = Some(SelectionState {
+            anchor,
+            caret,
+            ideal_x: live.ideal_x,
+            kind,
+        });
+        self.caret_affinity = CaretAffinity::default();
+        self.selection_changed()
     }
 
     /// Clamp the live selection into the document it addresses — after an
@@ -22963,7 +23457,7 @@ mod tests {
             mark_style: None,
         };
         /* Compose 3 bytes at offset 3 — splits the one committed span. */
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, 3, 16.0, 1.0);
+        let spans = composition_layout_spans(&p, empty_sctx(), 3, 3, &p.style_at(3), 16.0, 1.0);
         assert_eq!(spans.len(), 3, "split + composition span");
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert!(!spans[0].underline.is_visible());
@@ -23002,7 +23496,7 @@ mod tests {
             mark_revisions: Vec::new(),
             mark_style: None,
         };
-        let spans = composition_layout_spans(&p, empty_sctx(), 3, 2, 16.0, 1.0);
+        let spans = composition_layout_spans(&p, empty_sctx(), 3, 2, &p.style_at(3), 16.0, 1.0);
         assert_eq!(spans.len(), 2);
         assert_eq!((spans[0].start, spans[0].end), (0, 3));
         assert_eq!((spans[1].start, spans[1].end), (3, 5));
@@ -24594,6 +25088,8 @@ mod tests {
         engine.composition = Some(CompositionState {
             at: bpos_top(0, 0),
             text: "stale ime preview".to_string(),
+            replaces: None,
+            origin: CompositionOrigin::default(),
         });
 
         let evt = engine.load_docx_bytes(&bytes, "test", None);
@@ -25137,6 +25633,8 @@ mod tests {
         engine.composition = Some(CompositionState {
             at: bpos_top(0, 0),
             text: "ime".to_string(),
+            replaces: None,
+            origin: CompositionOrigin::default(),
         });
         let (pages, ..) = engine
             .build_pages(engine.scale(), true, None)
@@ -26843,6 +27341,8 @@ mod tests {
         engine.composition = Some(CompositionState {
             at: bpos_top(0, 0),
             text: "ime".to_string(),
+            replaces: None,
+            origin: CompositionOrigin::default(),
         });
         let (pages, ..) = engine
             .build_pages(engine.scale(), true, None)
@@ -28732,43 +29232,60 @@ mod tests {
         (sel.anchor.offset, sel.caret.offset)
     }
 
+    /// Issue #570 (memo §3) — Left / Right walk INTO a field's result one
+    /// grapheme at a time; Shift-extension still covers the field whole.
     #[test]
-    fn arrow_keys_step_over_a_field_in_one_move() {
+    fn arrow_keys_walk_into_a_field_result_and_shift_covers_it_whole() {
         let mut engine = two_field_engine();
-        engine.do_set_selection(
-            BridgeLogicalRange {
-                start: bpos_top(0, 4),
-                end: bpos_top(0, 4),
-            },
-            bpos_top(0, 4),
-        );
+        let park = |engine: &mut Engine, at: u32| {
+            engine.do_set_selection(
+                BridgeLogicalRange {
+                    start: bpos_top(0, at),
+                    end: bpos_top(0, at),
+                },
+                bpos_top(0, at),
+            );
+        };
+        park(&mut engine, 4);
         engine.do_move_caret(MoveDirection::Right, false);
         assert_eq!(caret_offsets(&engine), (5, 5), "onto the field's start");
         engine.do_move_caret(MoveDirection::Right, false);
-        assert_eq!(caret_offsets(&engine), (7, 7), "ONE step crosses the field");
+        assert_eq!(caret_offsets(&engine), (6, 6), "one step INTO the result");
+        engine.do_move_caret(MoveDirection::Right, false);
+        assert_eq!(caret_offsets(&engine), (7, 7));
         engine.do_move_caret(MoveDirection::Left, false);
-        assert_eq!(caret_offsets(&engine), (5, 5), "and one step back");
+        assert_eq!(caret_offsets(&engine), (6, 6), "and back into it");
         /* Shift+Right from the start covers the field whole. */
+        park(&mut engine, 5);
         engine.do_move_caret(MoveDirection::Right, true);
         assert_eq!(caret_offsets(&engine), (5, 7));
-        /* Ctrl+Right (word step) never rests inside a result either. */
-        engine.do_set_selection(
-            BridgeLogicalRange {
-                start: bpos_top(0, 0),
-                end: bpos_top(0, 0),
-            },
-            bpos_top(0, 0),
-        );
-        for _ in 0..6 {
-            engine.do_move_caret(MoveDirection::WordRight, false);
-            let (_, c) = caret_offsets(&engine);
-            /* The only strictly-inside offsets of `12` / `34` are 6 and 12. */
-            assert!(c != 6 && c != 12, "word step landed inside at {c}");
-        }
+        /* Shift+Left from the end, the same backwards. */
+        park(&mut engine, 7);
+        engine.do_move_caret(MoveDirection::Left, true);
+        assert_eq!(caret_offsets(&engine), (7, 5));
+        /* From a caret inside, the anchor grows away from the focus once
+        the focus leaves the field. */
+        park(&mut engine, 6);
+        engine.do_move_caret(MoveDirection::Right, true);
+        assert_eq!(caret_offsets(&engine), (5, 7));
+        park(&mut engine, 6);
+        engine.do_move_caret(MoveDirection::Left, true);
+        assert_eq!(caret_offsets(&engine), (7, 5));
+        /* Shrinking back over a covered field drops it in the direction
+        of travel (never a partial cover). */
+        park(&mut engine, 4);
+        engine.do_move_caret(MoveDirection::Right, true);
+        engine.do_move_caret(MoveDirection::Right, true);
+        assert_eq!(caret_offsets(&engine), (4, 7));
+        engine.do_move_caret(MoveDirection::Left, true);
+        assert_eq!(caret_offsets(&engine), (4, 5));
     }
 
+    /// Issue #570 — a click inside a field places a caret in its result
+    /// (`field_at_caret` names the field, unselected); ranges that reach
+    /// into a field from outside still widen over it.
     #[test]
-    fn a_collapsed_selection_inside_a_field_selects_it_whole() {
+    fn a_collapsed_selection_inside_a_field_stays_a_caret() {
         let mut engine = two_field_engine();
         let evt = engine.do_set_selection(
             BridgeLogicalRange {
@@ -28777,7 +29294,7 @@ mod tests {
             },
             bpos_top(0, 6),
         );
-        assert_eq!(caret_offsets(&engine), (5, 7));
+        assert_eq!(caret_offsets(&engine), (6, 6));
         let Event::SelectionChanged {
             field_at_caret,
             field_code_view,
@@ -28788,7 +29305,7 @@ mod tests {
         };
         assert!(!field_code_view);
         let f = field_at_caret.expect("field addressed");
-        assert!(f.selected);
+        assert!(!f.selected, "a caret in the field, not the field selected");
         assert_eq!(f.keyword, "PAGE");
         assert_eq!((f.start.offset, f.end.offset), (5, 7));
 
@@ -28814,6 +29331,28 @@ mod tests {
         assert_eq!(caret_offsets(&engine), (8, 13));
         engine.do_extend_selection(bpos_top(0, 6));
         assert_eq!(caret_offsets(&engine), (8, 5));
+
+        /* The field-code view keeps the #77 rule: entering it moves a
+        caret inside a result to the nearer boundary, and a click inside
+        a code span selects the field whole. */
+        engine.do_set_selection(
+            BridgeLogicalRange {
+                start: bpos_top(0, 6),
+                end: bpos_top(0, 6),
+            },
+            bpos_top(0, 6),
+        );
+        engine.do_set_field_code_view(true);
+        assert_eq!(caret_offsets(&engine), (5, 5));
+        engine.do_set_selection(
+            BridgeLogicalRange {
+                start: bpos_top(0, 12),
+                end: bpos_top(0, 12),
+            },
+            bpos_top(0, 12),
+        );
+        assert_eq!(caret_offsets(&engine), (11, 13));
+        engine.do_set_field_code_view(false);
     }
 
     #[test]
@@ -28846,35 +29385,68 @@ mod tests {
         assert!(field_at_caret.is_none());
     }
 
+    /// Issue #570 — Backspace / Delete next to a field select it first
+    /// (Word) and delete it with the next press; inside a result they
+    /// edit the result.
     #[test]
-    fn backspace_and_delete_remove_a_whole_field() {
+    fn backspace_and_delete_next_to_a_field_select_it_then_delete_it() {
         let mut engine = two_field_engine();
-        engine.do_set_selection(
-            BridgeLogicalRange {
-                start: bpos_top(0, 7),
-                end: bpos_top(0, 7),
-            },
-            bpos_top(0, 7),
-        );
+        let park = |engine: &mut Engine, at: u32| {
+            engine.do_set_selection(
+                BridgeLogicalRange {
+                    start: bpos_top(0, at),
+                    end: bpos_top(0, at),
+                },
+                bpos_top(0, at),
+            );
+        };
+        let text = |engine: &Engine| engine.undo.current().nth_paragraph(0).unwrap().clone();
+        park(&mut engine, 7);
+        let depth = engine.undo.depth();
+        let evt = engine.do_delete_at_caret(false, false);
+        let Event::SelectionChanged { field_at_caret, .. } = evt else {
+            panic!("SelectionChanged");
+        };
+        assert!(field_at_caret.expect("the field").selected);
+        assert_eq!(caret_offsets(&engine), (7, 5), "the first press selects");
+        assert_eq!(text(&engine).text, "Page 12 of 34");
+        assert_eq!(engine.undo.depth(), depth, "nothing deleted yet");
         engine.do_delete_at_caret(false, false);
-        let p = engine.undo.current().nth_paragraph(0).unwrap().clone();
+        let p = text(&engine);
         assert_eq!(p.text, "Page  of 34");
         assert_eq!(p.fields.len(), 1, "the PAGE field is gone as a unit");
         assert_eq!(p.fields[0].instruction, "NUMPAGES");
         assert_eq!((p.fields[0].start, p.fields[0].end), (9, 11));
         assert_eq!(caret_offsets(&engine), (5, 5));
-        /* Forward delete at a field's start removes it too. */
-        engine.do_set_selection(
-            BridgeLogicalRange {
-                start: bpos_top(0, 9),
-                end: bpos_top(0, 9),
-            },
-            bpos_top(0, 9),
-        );
+        /* Forward delete at a field's start: the same two presses. */
+        park(&mut engine, 9);
         engine.do_delete_at_caret(true, false);
-        let p = engine.undo.current().nth_paragraph(0).unwrap().clone();
+        assert_eq!(caret_offsets(&engine), (9, 11));
+        assert_eq!(text(&engine).text, "Page  of 34");
+        engine.do_delete_at_caret(true, false);
+        let p = text(&engine);
         assert_eq!(p.text, "Page  of ");
         assert!(p.fields.is_empty());
+
+        /* Inside a result the keys edit it: the field shrinks. */
+        let mut engine = two_field_engine();
+        park(&mut engine, 6);
+        engine.do_delete_at_caret(false, false);
+        let p = text(&engine);
+        assert_eq!(p.text, "Page 2 of 34");
+        assert_eq!((p.fields[0].start, p.fields[0].end), (5, 6));
+        assert_eq!(caret_offsets(&engine), (5, 5));
+        let mut engine = two_field_engine();
+        park(&mut engine, 12);
+        engine.do_delete_at_caret(true, false);
+        let p = text(&engine);
+        assert_eq!(p.text, "Page 12 of 3");
+        assert_eq!((p.fields[1].start, p.fields[1].end), (11, 12));
+        /* A word step from inside stops at the result's start. */
+        let mut engine = two_field_engine();
+        park(&mut engine, 6);
+        engine.do_delete_at_caret(false, true);
+        assert_eq!(text(&engine).text, "Page 2 of 34");
     }
 
     #[test]
@@ -33322,7 +33894,7 @@ mod wire_validation_tests {
         assert!(selection_valid(&e));
         /* A collapsed caret on a bogus path: the path falls back to the
         last paragraph (offset kept, snapped), which lands inside the
-        field — so the clamped position is then widened over it. */
+        field — a caret may rest there (issue #570, memo §3). */
         apply(
             &mut e,
             Command::SetSelection {
@@ -33332,18 +33904,18 @@ mod wire_validation_tests {
         );
         let sel = e.selection.clone().unwrap();
         assert_eq!(sel.caret.path, WirePath::top(0));
-        assert_eq!((sel.anchor.offset, sel.caret.offset), (4, 6));
+        assert_eq!((sel.anchor.offset, sel.caret.offset), (5, 5));
         assert!(selection_valid(&e));
-        /* A collapsed caret strictly inside the field selects it whole. */
+        /* A range from that caret out of the field covers it whole. */
         apply(
             &mut e,
             Command::SetSelection {
-                range: range(bpos_top(0, 5), bpos_top(0, 5)),
-                caret: bpos_top(0, 5),
+                range: range(bpos_top(0, 5), bpos_top(0, 8)),
+                caret: bpos_top(0, 8),
             },
         );
         let sel = e.selection.clone().unwrap();
-        assert_eq!((sel.anchor.offset, sel.caret.offset), (4, 6));
+        assert_eq!((sel.anchor.offset, sel.caret.offset), (4, 8));
         /* ExtendSelection: clamp, then snap away from the anchor. */
         apply(
             &mut e,
