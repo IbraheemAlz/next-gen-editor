@@ -17,7 +17,7 @@
 .nge-styles__menu {
     position: absolute;
     top: calc(100% + var(--nge-space-1));
-    left: 0;
+    inset-inline-start: 0;
     z-index: var(--nge-z-popover);
     min-width: 220px;
     margin: 0;
@@ -40,11 +40,12 @@
     background: transparent;
     color: var(--nge-color-text);
     font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
-    text-align: left;
+    text-align: start;
     cursor: pointer;
 }
 
 .nge-styles__item:hover,
+.nge-styles__item:focus-visible,
 .nge-styles__item[aria-checked="true"] {
     background: var(--nge-color-surface-alt);
 }

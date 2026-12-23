@@ -32,6 +32,11 @@
  * password is never stored, and the dialog says that a save writes the
  * document WITHOUT one (writing encrypted packages is not supported).
  *
+ * Issue #682 — File / Export / PDF are three `createMenu` controllers (a
+ * submenu opens on the forward arrow, leaves on the back arrow): the
+ * keyboard model, focus hand-off and outside-press dismissal are the shared
+ * primitive's, not this file's.
+ *
  * Download trigger: subscribes to `DOCUMENT_SAVED` / `PDF_EXPORTED`
  * events, wraps the returned `bytes` in a `Blob`, and synthesises a
  * download anchor click. The active document name (set by the most
@@ -50,6 +55,7 @@ import {
     type Event,
     type PdfConformance,
 } from '@nge/core';
+import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
 import { openErrorMessage } from './openErrorCopy';
 import './FileMenu.css';
@@ -108,9 +114,12 @@ function triggerDownload(bytes: Uint8Array, mime: string, filename: string): voi
 export const FileMenu: Component<FileMenuProps> = (props) => {
     const cmd = createEditorCommands();
     const engine = useEngine();
-    const [open, setOpen] = createSignal(false);
-    const [exportOpen, setExportOpen] = createSignal(false);
-    const [pdfPickerOpen, setPdfPickerOpen] = createSignal(false);
+    /* Issue #682 - the shared menu primitive, one controller per level:
+     * File -> Export -> PDF. A submenu opens on the forward arrow, leaves
+     * on the back arrow and closes with its parent. */
+    const fileMenu = createMenu();
+    const exportMenu = createMenu({ parent: fileMenu });
+    const pdfMenu = createMenu({ parent: exportMenu });
     const [docName, setDocName] = createSignal<string | undefined>(undefined);
     const [error, setError] = createSignal<string | null>(null);
     let fileInput: HTMLInputElement | undefined;
@@ -182,22 +191,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         onCleanup(unsub);
     });
 
-    const closeAll = () => {
-        setOpen(false);
-        setExportOpen(false);
-        setPdfPickerOpen(false);
-    };
-
-    /* Click-away dismiss. */
-    createEffect(() => {
-        if (!open()) return;
-        const handler = (e: MouseEvent) => {
-            const root = (e.target as HTMLElement | null)?.closest('.nge-fm');
-            if (!root) closeAll();
-        };
-        window.addEventListener('mousedown', handler);
-        onCleanup(() => window.removeEventListener('mousedown', handler));
-    });
+    /* Closing the root closes the submenus with it; the click-away
+     * dismissal is the primitive's. */
+    const closeAll = () => fileMenu.close();
 
     /* Ctrl/Cmd+S binding. */
     createEffect(() => {
@@ -299,16 +295,14 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 <button
                     class="nge-btn nge-fm__trigger"
                     type="button"
-                    aria-haspopup="menu"
-                    aria-expanded={open()}
-                    onClick={() => setOpen((v) => !v)}
+                    {...fileMenu.trigger}
                 >
                     <span>File</span>
                     <span class="nge-fm__chevron" aria-hidden="true">▾</span>
                 </button>
 
-                <Show when={open()}>
-                    <ul class="nge-fm__menu" role="menu">
+                <Show when={fileMenu.open()}>
+                    <ul class="nge-fm__menu" {...fileMenu.list}>
                         <li role="none">
                             <button
                                 class="nge-fm__item"
@@ -339,29 +333,25 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 class="nge-fm__item"
                                 type="button"
                                 role="menuitem"
-                                aria-haspopup="menu"
-                                aria-expanded={exportOpen()}
-                                onClick={() => setExportOpen((v) => !v)}
+                                {...exportMenu.trigger}
                             >
                                 <span>Export</span>
                                 <span class="nge-fm__submenu-arrow" aria-hidden="true">▸</span>
                             </button>
-                            <Show when={exportOpen()}>
-                                <ul class="nge-fm__menu nge-fm__submenu" role="menu">
+                            <Show when={exportMenu.open()}>
+                                <ul class="nge-fm__menu nge-fm__submenu" {...exportMenu.list}>
                                     <li role="none">
                                         <button
                                             class="nge-fm__item"
                                             type="button"
                                             role="menuitem"
-                                            onClick={() => setPdfPickerOpen((v) => !v)}
-                                            aria-haspopup="menu"
-                                            aria-expanded={pdfPickerOpen()}
+                                            {...pdfMenu.trigger}
                                         >
                                             <span>PDF…</span>
                                             <span class="nge-fm__submenu-arrow" aria-hidden="true">▸</span>
                                         </button>
-                                        <Show when={pdfPickerOpen()}>
-                                            <ul class="nge-fm__menu nge-fm__submenu" role="menu">
+                                        <Show when={pdfMenu.open()}>
+                                            <ul class="nge-fm__menu nge-fm__submenu" {...pdfMenu.list}>
                                                 {PDF_CONFORMANCES.map((c) => (
                                                     <li role="none">
                                                         <button
