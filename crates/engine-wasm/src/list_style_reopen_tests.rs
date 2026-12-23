@@ -52,7 +52,7 @@ fn apply_style(e: &mut Engine, block: u32, style: &str) {
     ok(
         e,
         Command::ApplyStyle {
-            range: range(block),
+            range: Some(range(block)),
             style_id: Some(style.into()),
         },
     );

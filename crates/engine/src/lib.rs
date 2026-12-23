@@ -122,6 +122,9 @@ mod spacing_cascade_tests;
 #[cfg(test)]
 mod story_end_tests;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+pub mod builtin_styles;
+#[cfg(test)]
+mod builtin_styles_tests;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
@@ -156,7 +159,14 @@ mod row_snap_tests;
 mod section_mark_tests;
 #[cfg(test)]
 mod style_cascade_tests;
+mod style_reset;
+#[cfg(test)]
+mod style_reset_tests;
 /// Issue #356 — table styles and their conditional formatting.
+mod table_insert;
+pub use table_insert::TableSeed;
+#[cfg(test)]
+mod table_insert_tests;
 mod table_style;
 #[cfg(test)]
 mod table_style_tests;
@@ -4585,8 +4595,10 @@ pub struct Paragraph {
     /// Travel rules: `split_at` gives an EMPTY half the insertion
     /// formatting at the split point (Enter at the end of a bold run →
     /// the new empty paragraph types bold; Enter at a paragraph start →
-    /// the empty paragraph above takes the first character's format), a
-    /// non-empty half keeps the original; `concat` keeps the surviving
+    /// the empty paragraph above takes the first character's format) —
+    /// except superscript / subscript, which Enter at a paragraph's end
+    /// drops (issue #777, Word for the web) — a non-empty half keeps the
+    /// original; `concat` keeps the surviving
     /// paragraph's (the head's, the tail's when the head is empty);
     /// typing into an empty paragraph inherits it. Skipped when `None`,
     /// so a pre-#293 snapshot encodes unchanged. Boxed: `Paragraph`
@@ -4726,10 +4738,29 @@ impl Paragraph {
     /// Equal formatting keeps the current mark as is (`None` stays `None`
     /// for unformatted text), so an unformatted split adds no `<w:rPr>`.
     fn insertion_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
-        let style = SpanStyle {
+        self.mark_from(SpanStyle {
             grab_bag: None,
             ..self.typing_style_at(at)
-        };
+        })
+    }
+
+    /// Issue #777 — the mark of the NEW paragraph Enter at the end of this
+    /// one creates: [`Self::insertion_mark`] without superscript /
+    /// subscript. Word for the web carries bold, italic, size, colour… of
+    /// the last character into the new paragraph, but resets `vertAlign`
+    /// (`small mc` + superscript `2z`, Enter, `q` → `q` is plain).
+    fn enter_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+        self.mark_from(SpanStyle {
+            grab_bag: None,
+            vert_align: None,
+            ..self.typing_style_at(at)
+        })
+    }
+
+    /// `style` as a mark: the current mark as is when equal (`None` stays
+    /// `None` for unformatted text, so an unformatted split adds no
+    /// `<w:rPr>`), else a new one.
+    fn mark_from(&self, style: SpanStyle) -> Option<Box<SpanStyle>> {
         if style == self.mark_style.as_deref().cloned().unwrap_or_default() {
             self.mark_style.clone()
         } else {
@@ -5200,7 +5231,9 @@ impl Paragraph {
         mark takes the insertion formatting at the split point (Word: Enter
         at the end of a bold run types bold in the new paragraph; Enter at
         a paragraph start gives the empty paragraph above the first
-        character's format). A non-empty half keeps the original mark. */
+        character's format). A non-empty half keeps the original mark.
+        Issue #777 — the new paragraph after Enter at the END drops
+        superscript / subscript ([`Self::enter_mark`]). */
         let len = self.text.len() as u32;
         let (left_mark, right_mark) = (
             if at == 0 && len > 0 {
@@ -5209,7 +5242,7 @@ impl Paragraph {
                 self.mark_style.clone()
             },
             if at == len {
-                self.insertion_mark(at)
+                self.enter_mark(at)
             } else {
                 self.mark_style.clone()
             },
@@ -6873,7 +6906,10 @@ fn cell_covering(row: &TableRow, grid_col: usize) -> Option<&TableCell> {
 /// none where the donor has none, so a table STYLE keeps formatting the
 /// new cell (#356) instead of the black `default_word_borders` a fresh
 /// table's cells get. Its span, merge role, width and content stay
-/// `fresh`'s (the document's cascade, #560). Without a donor: `fresh`.
+/// `fresh`'s (the document's cascade, #560). Issue #771 — its paragraph
+/// takes the formatting at the end of the donor's text and its direction
+/// ([`TableSeed::like_cell_end`]), so a Tab-added row of a 28 pt table
+/// types at 28 pt. Without a donor: `fresh`.
 fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCell {
     let mut cell = fresh.clone();
     if let Some(donor) = donor {
@@ -6894,6 +6930,9 @@ fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCel
         cell.props.shading = *shading;
         cell.props.v_align = *v_align;
         cell.props.cell_margins = *cell_margins;
+        if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
+            TableSeed::like_cell_end(donor).format(p);
+        }
     }
     cell
 }
@@ -9728,17 +9767,35 @@ impl DocumentTree {
     /// back to `style_defaults ∪ direct_overrides`). Issue #630 — the
     /// list membership follows the new cascade too (a paragraph's own
     /// `<w:numPr>` stays; a binding only the old style gave goes), and
-    /// the markers are re-stamped.
+    /// the markers are re-stamped. Issue #747 — the paragraph's text
+    /// takes the style: direct CHARACTER formatting covering most of it
+    /// is removed, emphasis on part of it stays
+    /// ([`Paragraph::reset_direct_formatting_for_style`]).
     pub fn set_paragraph_style(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         style_id: Option<String>,
     ) -> Self {
+        /* Issue #785 — a Word built-in id the table lacks (every style of
+        an engine-authored document) resolves to the document's style of
+        that built-in name, else Word's definition is materialized, so the
+        paragraph shows it and Enter follows its `<w:next>`. */
+        if let Some(id) = style_id.as_deref()
+            && !self.styles.contains_key(id)
+        {
+            let (with_def, resolved) = self.with_style_for(id);
+            if with_def.styles.contains_key(&resolved) {
+                return with_def.set_paragraph_style(start, end, Some(resolved));
+            }
+        }
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
         let apply = |para: &mut Paragraph| {
+            /* Issue #747 — the text takes the style: direct character
+            formatting covering most of the paragraph goes (Word). */
+            *para = para.reset_direct_formatting_for_style();
             para.style_id = style_id.clone();
             cascade.recompute(para, &self.style_defaults);
         };
@@ -11314,6 +11371,11 @@ impl DocumentTree {
         if p.snap_offset(at.offset) as usize == p.text.len()
             && let Some(next) = self.next_style_after(right.style_id.as_deref())
         {
+            /* Issue #747 — the next style is APPLIED to the new paragraph:
+            its mark's direct formatting goes like any paragraph's (Word,
+            oracle M7: Ctrl+A, 10 pt on a heading, Enter at its end → a
+            Normal paragraph at Normal's size). */
+            right = right.reset_direct_formatting_for_style();
             right.style_id = Some(next);
             recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
         }
@@ -11951,6 +12013,21 @@ impl DocumentTree {
     /// silently smaller table. A position that does not resolve is a
     /// no-op.
     pub fn insert_table(&self, at: BlockPath, rows: u32, cols: u32) -> Self {
+        self.insert_table_seeded(at, rows, cols, &TableSeed::default())
+    }
+
+    /// [`Self::insert_table`] whose new paragraphs (every cell's and the
+    /// escape paragraph) take `seed` — issues #771 / #779: the insertion
+    /// point's character formatting on their marks, and a right-to-left
+    /// table (`<w:bidiVisual/>`, `<w:bidi/>` paragraphs) from a
+    /// right-to-left paragraph ([`Self::insert_table_at_caret`]).
+    pub fn insert_table_seeded(
+        &self,
+        at: BlockPath,
+        rows: u32,
+        cols: u32,
+        seed: &TableSeed,
+    ) -> Self {
         let Ok((container, idx)) = self.resolve_block_insert(&at) else {
             return self.clone();
         };
@@ -11960,25 +12037,29 @@ impl DocumentTree {
             .min((MAX_TABLE_CELLS / cols_u32 as u64) as u32)
             .max(1);
         let cols = cols_u32 as usize;
-        /* Default column width — evenly divide A4 content width
-        (9020 twips ≈ 6.26 in) so a fresh table fits the page on
-        insert. Phase 5c will switch to `<w:tblLayout w:type="autofit"/>`
-        once auto-fit lands; until then a literal grid that matches
-        the page is the pragmatic default. Issue #563 — a table nested
-        in a cell divides that cell's content width instead (Word fits a
-        table inserted in a cell to the cell; an A4-wide grid would make
-        Word widen the outer cell to hold it). */
-        let grid: Vec<i32> = match self.cell_content_twips(&container) {
-            /* Issue #679 — a cell spanning several columns can be wider
-            than 22 in; a grid column never is (`point_bounds`). */
-            Some(content) => vec![(content / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols],
-            None => vec![(DEFAULT_A4_CONTENT_TWIPS / cols as i32).max(720); cols],
-        };
+        /* Issue #754 — the grid divides the text area the table lands in
+        evenly, so the table spans it exactly as Word's does: the column
+        of the section covering the position (page width less margins,
+        split by the section's columns) or, issue #563, the content width
+        of the cell a nested table goes in (an A4-wide grid would make
+        Word widen the outer cell to hold it). ONE resolution with a
+        picture's room ([`Self::text_area_at`], #720). Issue #679 — a
+        grid column is never wider than 22 in (`point_bounds`). */
+        let width = self
+            .text_area_at(&at)
+            .width_twips()
+            .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
+        let grid: Vec<i32> = vec![(width / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols];
         /* Issue #560 — the cells and the escape paragraph take the
         document's cascade (a nested table's too: a cell paragraph naming
-        no style reads back through `Normal` like a body one). */
-        let fresh_cell = self.new_table_cell();
-        let escape = self.new_paragraph();
+        no style reads back through `Normal` like a body one), then the
+        insertion point's mark and direction (#771 / #779). */
+        let mut fresh_cell = self.new_table_cell();
+        if let Some(Block::Paragraph(p)) = fresh_cell.blocks.first_mut() {
+            seed.format(p);
+        }
+        let mut escape = self.new_paragraph();
+        seed.format(&mut escape);
         let mut row_vec: Vec<TableRow> = Vec::with_capacity(rows as usize);
         for _ in 0..rows {
             let mut cells = Vec::with_capacity(cols);
@@ -11998,6 +12079,9 @@ impl DocumentTree {
             the user opening the borders panel. */
             props: TableProperties {
                 borders: Some(default_word_borders()),
+                /* Issue #779 — a table inserted from a right-to-left
+                paragraph is right-to-left: first cell on the right. */
+                bidi_visual: seed.rtl,
                 ..TableProperties::default()
             },
             rows: row_vec,
@@ -12389,12 +12473,12 @@ impl DocumentTree {
     fn insert_column_unmapped(&self, table_path: BlockPath, at: usize, donor: usize) -> Self {
         /* Issue #560 — the new cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
-        /* A grid-less table's width: the cell a nested table sits in, else
-        the A4 body (what `insert_table` sizes a fresh table to). */
-        let fallback_total = table_path
-            .steps
-            .split_last()
-            .and_then(|(_, container)| self.cell_content_twips(container))
+        /* A grid-less table's width: the text area it sits in (the cell a
+        nested table sits in, else its section's column) — what
+        `insert_table` sizes a fresh table to (#754). */
+        let fallback_total = self
+            .text_area_at(&table_path)
+            .width_twips()
             .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
         self.mutate_table(table_path, |t| {
             let width = t.grid_width();
@@ -13059,14 +13143,17 @@ fn top_level_block_index(path: &BlockPath) -> Option<u32> {
 /// weight; matches what `<w:tblBorders>` emits on `Normal.dotx`.
 const DEFAULT_BORDER_SIZE_EIGHTH_PT: u16 = 4;
 
-/// A4 content width in twips, sized to match the engine's layout-px
-/// universe (1 layout px ≡ 1 CSS px ≡ 15 twips at 96 DPI — the same
-/// conversion factor `twips_to_layout_px` uses). The page is 595 ×
-/// 842 layout-px with 72 layout-px margins, leaving 451 layout-px of
-/// content → 451 × 15 = 6765 twips. Used to seed a fresh table's
-/// grid so the table fits inside the page margins on insert. Phase
-/// 5c will switch to `<w:tblLayout w:type="autofit"/>`.
-const DEFAULT_A4_CONTENT_TWIPS: i32 = 6765;
+/// The text column of the default section in twips: A4's 11 906 twips
+/// less Word's 1 in (1 440 twip) left and right margins = 9 026 twips
+/// (451.3 pt, [`PageGeometry::a4`]). Issue #754 — a table the editor
+/// inserts spans the text area at its position
+/// ([`DocumentTree::text_area_at`]); this is only the fallback when that
+/// geometry leaves no positive width, and the even grid of a pasted HTML
+/// table with no `<col>` widths (whose position the importer does not
+/// know). It used to be 6 765 twips, derived from a stale "15 twips per
+/// layout px" (a layout px is a point, 20 twips), so a fresh table was
+/// three quarters of the column.
+const DEFAULT_A4_CONTENT_TWIPS: i32 = 9026;
 
 /* ---- Sprint 9 plain-text flattening helpers ------------------------- */
 
