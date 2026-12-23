@@ -9,6 +9,12 @@
 //! bytes for the outer paragraph's text (#530). The ONE placement rule
 //! (`parts::document::misplaced_block`) refuses the part instead.
 //!
+//! Issue #719 — the paragraph-content half of the same rule: a RUN
+//! (`<w:r>`) between blocks, around `<w:body>` or in a section's properties
+//! (`parts::document::misplaced_run`). Its text fell into the paragraph
+//! accumulator and landed on the next paragraph; the writer has no bytes for
+//! a run between blocks, so a zero-edit save lost it.
+//!
 //! Every test runs the `docx_roundtrip` fuzz invariant itself
 //! ([`zero_edit_round_trip`]): an open that succeeds is saved with no edit and
 //! read back, and the text after the round trip must equal the text after the
@@ -28,6 +34,7 @@ const ISSUE_492: &[u8] = include_bytes!("../tests/fixtures/malformed/issue_492.d
 const ISSUE_511: &[u8] = include_bytes!("../tests/fixtures/malformed/issue_511.docx");
 const ISSUE_530: &[u8] = include_bytes!("../tests/fixtures/malformed/issue_530.docx");
 const ISSUE_536: &[u8] = include_bytes!("../tests/fixtures/malformed/issue_536.docx");
+const ISSUE_719: &[u8] = include_bytes!("../tests/fixtures/malformed/issue_719.docx");
 
 const ROOT: &str = concat!(
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
@@ -562,6 +569,220 @@ fn blocks_where_cell_blocks_stand_are_untouched() {
         match zero_edit_round_trip(&package(&inner)) {
             Outcome::Kept(text) => assert!(!text.is_empty() || cell.contains("<w:p/>"), "{cell}"),
             Outcome::Refused(detail) => panic!("{cell}\nwas refused: {detail}"),
+        }
+    }
+}
+
+/* ---- Issue #719: a run stands only inside an open paragraph ---- */
+
+/// `inner` is refused as a run standing `place`, at the offset where `needle`
+/// stands in the part (`ROOT` + `inner`); the detail never carries the text.
+fn assert_run_refused_at(inner: &str, needle: &str, place: &str) {
+    let part = format!("{ROOT}{inner}");
+    let at = part.find(needle).expect("the needle is in the part");
+    let Outcome::Refused(detail) = zero_edit_round_trip(&package(inner)) else {
+        panic!("expected a refusal for a run {place}: {inner}");
+    };
+    assert_eq!(
+        detail,
+        format!(
+            "word/document.xml: a run at byte {at} stands {place}, where no run may stand \
+             (no faithful repair)"
+        )
+    );
+    assert!(!detail.contains(SECRET), "{detail}");
+}
+
+/// The nightly reproducer: a `<w:r>` with a `<w:br/>` between two top-level
+/// tables. The break became the text of the next paragraph (an empty
+/// `<w:p></w:p>` read as U+2028), the writer dropped the run, and the
+/// zero-edit save read back an empty paragraph — "a zero-edit save changed
+/// the document text". Refused now, so there is no save to drift.
+#[test]
+fn the_719_reproducer_is_refused_not_drifted() {
+    let Outcome::Refused(detail) = zero_edit_round_trip(ISSUE_719) else {
+        panic!("#719: expected the open to be refused");
+    };
+    assert!(
+        detail.starts_with("word/document.xml: a run at byte ")
+            && detail.contains("stands outside a paragraph, where no run may stand"),
+        "{detail}"
+    );
+}
+
+/// A run that carries content between two blocks — a break, text, a tab, a
+/// picture anchor, a symbol — used to put it on the paragraph AFTER it (an
+/// empty paragraph became "\u{2028}", a following "b" became "zzsecretb")
+/// while the save carried no bytes for it.
+#[test]
+fn a_run_with_content_between_blocks_is_refused() {
+    for run in [
+        "<w:r><w:br/></w:r>",
+        &format!("<w:r><w:t>{SECRET}</w:t></w:r>"),
+        "<w:r><w:rPr><w:b/></w:rPr><w:tab/></w:r>",
+        "<w:r><w:fldChar w:fldCharType=\"begin\"/><w:br/></w:r>",
+        "<w:r><w:sym w:font=\"F\" w:char=\"F0A7\"/></w:r>",
+        "<w:r><w:footnoteReference w:id=\"1\"/></w:r>",
+    ] {
+        let inner = format!(
+            "<w:body>{}{run}{}<w:sectPr/></w:body></w:document>",
+            para("a"),
+            para("b")
+        );
+        assert_run_refused_at(&inner, run, "outside a paragraph");
+    }
+    // Between tables, and before the first block.
+    let inner = format!(
+        "<w:body>{TABLE}<w:r><w:br/></w:r>{TABLE}<w:p></w:p><w:sectPr/></w:body></w:document>"
+    );
+    assert_run_refused_at(&inner, "<w:r><w:br/>", "outside a paragraph");
+    let inner = format!(
+        "<w:body><w:r><w:t>{SECRET}</w:t></w:r>{}<w:sectPr/></w:body></w:document>",
+        para("b")
+    );
+    assert_run_refused_at(&inner, "<w:r><w:t>zz", "outside a paragraph");
+}
+
+/// A run with NO content adds no text to any paragraph and stays tolerated
+/// (#358: a stray field character is reported, not refused): self-closing,
+/// properties only, field characters only. Its zero-edit save keeps the text.
+#[test]
+fn a_run_without_content_between_blocks_still_opens() {
+    for run in [
+        "<w:r/>",
+        "<w:r w:rsidR=\"00A1\"/>",
+        "<w:r><w:rPr><w:b/></w:rPr></w:r>",
+        "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>",
+        "<w:r><w:instrText> PAGE </w:instrText></w:r>",
+    ] {
+        let inner = format!(
+            "<w:body>{}{run}{}<w:sectPr/></w:body></w:document>",
+            para("a"),
+            para("b")
+        );
+        assert_eq!(
+            zero_edit_round_trip(&package(&inner)),
+            Outcome::Kept("a\nb".to_string()),
+            "{run}"
+        );
+    }
+}
+
+/// Around `<w:body>` and after the last block, in a content control that
+/// wraps blocks, and in the body's section properties.
+#[test]
+fn a_run_outside_the_body_or_in_section_properties_is_refused() {
+    let body = format!("<w:body>{}<w:sectPr/></w:body></w:document>", para("a"));
+    let before = format!("<w:r><w:t>{SECRET}</w:t></w:r>");
+    assert_run_refused_at(&format!("{before}{body}"), &before, "outside a paragraph");
+    let inner = format!(
+        "<w:body>{}<w:sectPr/></w:body><w:r><w:t>{SECRET}</w:t></w:r></w:document>",
+        para("a")
+    );
+    assert_run_refused_at(&inner, &before, "outside a paragraph");
+    let inner = format!(
+        "<w:body><w:sdt><w:sdtPr/><w:sdtContent><w:r><w:t>{SECRET}</w:t></w:r>{}</w:sdtContent></w:sdt>\
+         <w:sectPr/></w:body></w:document>",
+        para("a")
+    );
+    assert_run_refused_at(&inner, &before, "outside a paragraph");
+    let inner = format!(
+        "<w:body>{}<w:sectPr><w:r><w:t>{SECRET}</w:t></w:r></w:sectPr></w:body></w:document>",
+        para("a")
+    );
+    assert_run_refused_at(&inner, &before, "inside section properties");
+}
+
+/// A header / footer part is walked by the same rule: a run directly in the
+/// root fails the part's walk (the package read then treats the part as
+/// absent), a run in a paragraph reads.
+#[test]
+fn a_header_part_obeys_the_run_rule() {
+    let table = crate::parts::styles::StyleTable::default();
+    let resolver = StyleResolver::new(&table);
+    let hdr = |inner: &str| {
+        format!(
+            "<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{inner}</w:hdr>"
+        )
+    };
+    crate::parts::header::parse_header_xml(hdr(&para("head")).as_bytes(), &resolver)
+        .expect("a header paragraph's run reads");
+    let stray = format!("<w:r><w:t>{SECRET}</w:t></w:r>{}", para("head"));
+    let err = crate::parts::header::parse_header_xml(hdr(&stray).as_bytes(), &resolver)
+        .expect_err("a run directly in the header root is refused");
+    assert!(
+        matches!(&err, DocxError::MalformedXml(d)
+            if d.contains("stands outside a paragraph") && !d.contains(SECRET)),
+        "{err:?}"
+    );
+}
+
+/// The run rule must not touch what Word writes: runs in a paragraph, in a
+/// cell paragraph, inside run-level wrappers (hyperlink, tracked changes,
+/// `fldSimple`, `smartTag`, a content control, `mc:AlternateContent`), a
+/// ruby's nested runs, and a text box's own paragraphs.
+#[test]
+fn runs_where_runs_stand_are_untouched() {
+    let in_p =
+        |content: &str| format!("<w:body><w:p>{content}</w:p><w:sectPr/></w:body></w:document>");
+    let cases = [
+        in_p("<w:r><w:t>plain</w:t></w:r>"),
+        in_p("<w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r><w:r><w:br/></w:r><w:r/>"),
+        in_p("<w:hyperlink w:anchor=\"a\"><w:r><w:t>link</w:t></w:r></w:hyperlink>"),
+        in_p("<w:ins w:id=\"1\" w:author=\"a\"><w:r><w:t>ins</w:t></w:r></w:ins>"),
+        in_p("<w:del w:id=\"2\" w:author=\"a\"><w:r><w:delText>del</w:delText></w:r></w:del>"),
+        in_p("<w:fldSimple w:instr=\" PAGE \"><w:r><w:t>1</w:t></w:r></w:fldSimple>"),
+        in_p("<w:smartTag w:uri=\"u\" w:element=\"e\"><w:r><w:t>tag</w:t></w:r></w:smartTag>"),
+        in_p("<w:sdt><w:sdtPr/><w:sdtContent><w:r><w:t>sdt</w:t></w:r></w:sdtContent></w:sdt>"),
+        in_p(
+            "<w:r><w:ruby><w:rt><w:r><w:t>r</w:t></w:r></w:rt>\
+             <w:rubyBase><w:r><w:t>b</w:t></w:r></w:rubyBase></w:ruby></w:r>",
+        ),
+        format!(
+            "<w:body><w:p><w:r><w:t>host</w:t></w:r><w:r>{}</w:r></w:p><w:sectPr/></w:body></w:document>",
+            alternate_content_text_box("wps")
+        ),
+        table_in_body("<w:p><w:r><w:t>cell</w:t></w:r></w:p>"),
+    ];
+    for inner in &cases {
+        match zero_edit_round_trip(&package(inner)) {
+            Outcome::Kept(text) => assert!(!text.is_empty(), "{inner}"),
+            Outcome::Refused(detail) => panic!("{inner}\nwas refused: {detail}"),
+        }
+    }
+}
+
+/// Issue #719 (sibling) — a note reference / self-mark outside every run
+/// (`CT_R` is the only place `<w:footnoteReference>`, `<w:endnoteReference>`,
+/// `<w:footnoteRef/>` and `<w:endnoteRef/>` stand) is not content, like a
+/// stray `<w:t>` (#482). Read as content it queued an inline object whose
+/// U+FFFC the next `<w:r>` cleared — between blocks it landed on the next
+/// paragraph while the save carried no bytes for it, so the zero-edit save
+/// changed the text. The text must equal the same part without the stray.
+#[test]
+fn a_note_reference_outside_a_run_is_not_content() {
+    for stray in [
+        "<w:footnoteReference w:id=\"1\"/>",
+        "<w:endnoteReference w:id=\"1\"/>",
+        "<w:footnoteRef/>",
+        "<w:endnoteRef/>",
+    ] {
+        let doc = |between: &str, within: &str| {
+            format!(
+                "<w:body>{}{between}<w:p><w:r><w:t>b</w:t></w:r>{within}</w:p><w:p></w:p>\
+                 <w:sectPr/></w:body></w:document>",
+                para("a")
+            )
+        };
+        let Outcome::Kept(clean) = zero_edit_round_trip(&package(&doc("", ""))) else {
+            panic!("the clean part opens");
+        };
+        for inner in [doc(stray, ""), doc("", stray)] {
+            assert_eq!(
+                zero_edit_round_trip(&package(&inner)),
+                Outcome::Kept(clean.clone()),
+                "{inner}"
+            );
         }
     }
 }

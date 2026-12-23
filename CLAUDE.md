@@ -578,6 +578,17 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   (`is_cell_content_span`). The clipboard's `text/plain` is
   `targets_plain_text` over the same targets as formatting (cells `\t`, rows `\n`).
   Review mode keeps #365 (`try_tracked_delete_range`). Spec: UX_BEHAVIOR_SPEC §IV.10.
+- **Paragraph commands write DIRECT formatting; the shown value is the cascade's
+  (issues #630 / #432).** The list a paragraph is in is ONE rule,
+  `ParaProperties::list_binding`: its own `<w:numPr>` (`direct_overrides.list_item`)
+  else its style chain's — derived by the reader and by `StyleCascade::recompute`
+  (ApplyStyle, ModifyStyle, the `w:next` split, every minted paragraph), so a
+  list style shows its marker at once; list commands go through
+  `StyleCascade::bind_list` (leaving a style's list = Word's `numId` 0), and the
+  writer spells only `Paragraph::direct_list_binding`. `SetParagraphBorders` stores
+  `direct_overrides.borders` (`StyleCascade::set_direct_borders`). Never set a
+  resolved `props` field alone from a command: the next re-cascade drops it.
+  Details: `.claude/rules/docx.md` "List bindings" / "Paragraph borders".
 
 ## `.docx` round-trip invariants
 
