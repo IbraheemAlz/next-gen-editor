@@ -46,9 +46,10 @@ pub struct TableSeed {
 
 impl TableSeed {
     /// The seed of an insertion at byte `offset` of `para`, whose resolved
-    /// base direction is right-to-left when `rtl` (the caller resolves it:
-    /// explicit `<w:bidi>`, else first-strong, else the document default —
-    /// the layout's precedence).
+    /// base direction is right-to-left when `rtl` (the caller resolves it
+    /// exactly as the layout does: the paragraph's own `<w:bidi>`, else its
+    /// style cascade's — a table cell's style layer included — else the
+    /// document default).
     pub fn at(para: &Paragraph, offset: u32, rtl: bool) -> Self {
         let style = SpanStyle {
             grab_bag: None,

@@ -284,10 +284,10 @@ fn a_nested_table_types_in_its_cells_formatting() {
     );
 }
 
-/// Issue #779 (oracle J7) — from a right-to-left paragraph (explicit
-/// `<w:bidi/>`, or Arabic text resolving right-to-left by its first strong
-/// character) the toolbar inserts a right-to-left table; a left-to-right
-/// one stays left-to-right.
+/// Issue #779 (oracle J7) — from a right-to-left paragraph (set on the
+/// toolbar, or made right-to-left by the Arabic text typed into it, #731)
+/// the toolbar inserts a right-to-left table; a left-to-right one stays
+/// left-to-right.
 #[test]
 fn a_table_from_a_right_to_left_paragraph_is_right_to_left() {
     let mut e = tests::test_engine_with_doc(paras(&["abc"]));
@@ -310,11 +310,13 @@ fn a_table_from_a_right_to_left_paragraph_is_right_to_left() {
         Some(engine::TextDirection::Rtl)
     );
 
-    let arabic = "\u{645}\u{631}\u{62D}\u{628}\u{627}";
-    let mut e = tests::test_engine_with_doc(paras(&[arabic]));
-    caret_at(&mut e, pos(vec![b(0)], arabic.len() as u32));
+    /* Arabic typed into an empty paragraph makes it right-to-left (#731's
+    auto-direction, a direct `<w:bidi/>`). */
+    let mut e = tests::test_engine_with_doc(paras(&[""]));
+    caret_at(&mut e, pos(vec![b(0)], 0));
+    type_text(&mut e, "\u{645}\u{631}\u{62D}\u{628}\u{627}");
     insert_table(&mut e, 1, 2);
-    assert!(table(&e, 1).props.bidi_visual, "first-strong right-to-left");
+    assert!(table(&e, 1).props.bidi_visual, "typed Arabic: right-to-left");
 
     let mut e = tests::test_engine_with_doc(paras(&["abc"]));
     caret_at(&mut e, pos(vec![b(0)], 3));
