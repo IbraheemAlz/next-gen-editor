@@ -58,6 +58,7 @@ mod theme;
 mod tracked_coverage;
 mod tracked_format;
 mod tracked_nesting;
+mod tracked_stories;
 mod tracked_structure;
 
 use anyhow::{Context, Result, bail};
@@ -453,6 +454,11 @@ fn run_default() -> Result<()> {
     /* Step 81 — issue #126: PAGE / NUMPAGES in header and nested table
     cells update; a field inserted in a cell is written as one. */
     field_updates::run_cell_fields_roundtrip()?;
+    /* Steps 85-87 — issues #368 / #618 / #804 — tracked changes in a header, a
+    footnote and a text box; over a cell rectangle; of a picture. */
+    tracked_stories::run_tracked_stories_roundtrip()?;
+    tracked_stories::run_tracked_rectangle_roundtrip()?;
+    tracked_stories::run_tracked_picture_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

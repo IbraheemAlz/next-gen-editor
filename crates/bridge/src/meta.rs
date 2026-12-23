@@ -149,6 +149,23 @@ impl ProtectionClass {
     }
 }
 
+impl ProtectionClass {
+    /// Issue #368 — whether an enforced `mode` admits this class while a
+    /// header, footer, note or text box is being edited: `trackedChanges`
+    /// admits what is recorded there as in the body (text edits, run
+    /// formatting, review mode itself). No other mode admits anything —
+    /// story content is never form content, and comments live in the body.
+    pub const fn admitted_in_story_by(self, mode: crate::ProtectionMode) -> bool {
+        match self {
+            ProtectionClass::Exempt => true,
+            ProtectionClass::Text | ProtectionClass::Formatting | ProtectionClass::ReviewToggle => {
+                matches!(mode, crate::ProtectionMode::TrackedChanges)
+            }
+            ProtectionClass::Comment | ProtectionClass::Other => false,
+        }
+    }
+}
+
 /// Issue #708 — what the worker's durable event log records for a
 /// `logged` command. Recovery replays the journal through `apply` on an
 /// engine with NO layout (the layout config is stashed and no font is
@@ -597,15 +614,18 @@ command_meta! {
     SetParagraphIndent { .. } => M::FORMAT ; (),
     SetLineSpacing { .. } => M::FORMAT ; (),
     SetParagraphShading { .. } => M::FORMAT ; (),
-    ToggleTrackChanges { .. } => M::FORMAT.body_only().protection(P::ReviewToggle) ; (),
-    AcceptRevision { .. } => M::EDIT.body_only() ; (),
-    RejectRevision { .. } => M::EDIT.body_only() ; (),
-    AcceptAllRevisions => M::EDIT.body_only() ; (),
-    RejectAllRevisions => M::EDIT.body_only() ; (),
+    // Issue #368 - review mode covers every story: a header, footer, note
+    // or text box records like the body, and a decision reaches any story
+    // from any other.
+    ToggleTrackChanges { .. } => M::FORMAT.protection(P::ReviewToggle) ; (),
+    AcceptRevision { .. } => M::EDIT ; (),
+    RejectRevision { .. } => M::EDIT ; (),
+    AcceptAllRevisions => M::EDIT ; (),
+    RejectAllRevisions => M::EDIT ; (),
     InsertComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (text: T::Body, author: T::Line),
     DeleteComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (),
     SetTabStops { .. } => M::FORMAT ; (),
-    SetReviewIdentity { .. } => M::VIEW.body_only() ; (author: T::Line, date: T::Line),
+    SetReviewIdentity { .. } => M::VIEW ; (author: T::Line, date: T::Line),
     ApplyStyle { .. } => M::FORMAT ; (style_id: T::Line),
     ResolveComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (),
     ReplyToComment { .. } => M::FORMAT.body_only().protection(P::Comment) ; (text: T::Body, author: T::Line),
@@ -831,19 +851,29 @@ pub fn render_ts_module() -> String {
          \x20*  only under `trackedChanges`) and `review_toggle` (only ON). */\n\
          export const PROTECTION_ADMITS: { readonly [mode: string]: readonly ProtectionClass[] } = {\n",
     );
-    for mode in crate::ProtectionMode::ALL {
-        let classes: Vec<String> = ProtectionClass::ALL
-            .iter()
-            .filter(|c| c.admitted_by(*mode))
-            .map(|c| format!("'{}'", ts_protection(*c)))
-            .collect();
-        out.push_str(&format!(
-            "    {}: [{}],\n",
-            mode.wire_name(),
-            classes.join(", ")
-        ));
-    }
-    out.push_str("};\n\n");
+    let admits = |out: &mut String,
+                  admitted: fn(ProtectionClass, crate::ProtectionMode) -> bool| {
+        for mode in crate::ProtectionMode::ALL {
+            let classes: Vec<String> = ProtectionClass::ALL
+                .iter()
+                .filter(|c| admitted(**c, *mode))
+                .map(|c| format!("'{}'", ts_protection(*c)))
+                .collect();
+            out.push_str(&format!(
+                "    {}: [{}],\n",
+                mode.wire_name(),
+                classes.join(", ")
+            ));
+        }
+        out.push_str("};\n\n");
+    };
+    admits(&mut out, ProtectionClass::admitted_by);
+    out.push_str(
+        "/** Issue #368 — the same while a header, footer, note or text box is\n\
+         \x20*  being edited (`bridge::ProtectionClass::admitted_in_story_by`). */\n\
+         export const PROTECTION_ADMITS_IN_STORY: { readonly [mode: string]: readonly ProtectionClass[] } = {\n",
+    );
+    admits(&mut out, ProtectionClass::admitted_in_story_by);
     out.push_str(
         "/** A conservative stand-in for a type the table does not know (a\n\
          \x20*  newer/older wire message): logged, counted as a write. */\n\
@@ -871,11 +901,16 @@ pub fn render_ts_module() -> String {
          \n\
          /** Issue #345 — whether an enforced protection `mode` (the\n\
          \x20*  `SELECTION_CHANGED.protection` value) can admit command `type` at\n\
-         \x20*  all; `true` for an unprotected document. A `true` for a `text` /\n\
+         \x20*  all (`inStory`: while a header, footer, note or text box is being\n\
+         \x20*  edited); `true` for an unprotected document. A `true` for a `text` /\n\
          \x20*  `review_toggle` command is not a promise: the engine refines it. */\n\
-         export function protectionAdmits(mode: string | undefined, type: string): boolean {\n\
+         export function protectionAdmits(\n\
+         \x20   mode: string | undefined,\n\
+         \x20   type: string,\n\
+         \x20   inStory = false,\n\
+         ): boolean {\n\
          \x20   if (mode === undefined) return true;\n\
-         \x20   const admitted = PROTECTION_ADMITS[mode];\n\
+         \x20   const admitted = (inStory ? PROTECTION_ADMITS_IN_STORY : PROTECTION_ADMITS)[mode];\n\
          \x20   return admitted === undefined || admitted.includes(commandMeta(type).protection);\n\
          }\n",
     );
