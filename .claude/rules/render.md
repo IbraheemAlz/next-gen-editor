@@ -357,6 +357,29 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `LineBox` / `VisualRun` / `PositionedGlyph` that holds heap memory
   must be added to `paragraph_box_bytes`, or the budget under-counts it.
 
+## Borders (issue #487)
+
+- **ONE border-stroke routine.** Every border — table cell and
+  table-outer edges, paragraph `<w:pBdr>`, the `<w:pgBorders>` box — is
+  lowered by `layout::border_pieces` (`layout/src/border_paint.rs`) into
+  axis-aligned `BorderPiece`s (centre line + width): `render::scene`
+  fills each as a `FillRect` (Canvas2D and Vello read the same display
+  list), `format-pdf::stroke_border_edge` strokes its centre line with
+  butt caps (same area; inside the decoration pass, so a tagged export
+  wraps it as an `/Artifact`). Never add a per-painter pattern table.
+- What a `w:val` means is `engine::BorderLine` (`engine/src/border_line.rs`,
+  `BorderStyle::line()` / `from_token()` / `token()`): the readers store
+  a line style in its canonical `ST_Border` spelling and an artwork name
+  verbatim, the writer emits `token()`. A token missing from its table is
+  an artwork border (`BorderLine::Art`, painted solid, #644).
+- A table paints all four edges of every cell, so an interior line is
+  stroked twice: take each edge's side from `layout::table_cell_sides`
+  (perimeter edges face out, interior lines one fixed orientation) so an
+  asymmetric style lays out identical pieces from both cells.
+- The `single` path is the pre-#487 stroke bit for bit (goldens); its
+  screen units ignore zoom / device scale and its corners are notched —
+  #647. Paragraph borders reserve no layout room — #648.
+
 ## PDF export
 
 - PDF user space has its origin **bottom-left, y-up**; the layout engine is

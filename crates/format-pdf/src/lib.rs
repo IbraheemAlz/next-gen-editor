@@ -165,7 +165,7 @@
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
-use layout::{LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox, VisualRun};
+use layout::{BorderSide, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox, VisualRun};
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
     TrappingStatus, UnicodeCmap,
@@ -1379,10 +1379,46 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
 fn emit_page_borders(content: &mut Content, page_h: f32, b: &layout::PageBorderBox) {
     let (x0, y0) = (b.origin.x, b.origin.y);
     let (x1, y1) = (x0 + b.size.width, y0 + b.size.height);
-    stroke_border_edge(content, page_h, &b.edges.top, x0, y0, x1, y0);
-    stroke_border_edge(content, page_h, &b.edges.left, x0, y0, x0, y1);
-    stroke_border_edge(content, page_h, &b.edges.right, x1, y0, x1, y1);
-    stroke_border_edge(content, page_h, &b.edges.bottom, x0, y1, x1, y1);
+    stroke_border_edge(
+        content,
+        page_h,
+        &b.edges.top,
+        BorderSide::Top,
+        x0,
+        y0,
+        x1,
+        y0,
+    );
+    stroke_border_edge(
+        content,
+        page_h,
+        &b.edges.left,
+        BorderSide::Left,
+        x0,
+        y0,
+        x0,
+        y1,
+    );
+    stroke_border_edge(
+        content,
+        page_h,
+        &b.edges.right,
+        BorderSide::Right,
+        x1,
+        y0,
+        x1,
+        y1,
+    );
+    stroke_border_edge(
+        content,
+        page_h,
+        &b.edges.bottom,
+        BorderSide::Bottom,
+        x0,
+        y1,
+        x1,
+        y1,
+    );
 }
 
 /// Issue #83 / #121 / #165 — one z-order group of the page's floating
@@ -1742,10 +1778,19 @@ fn emit_paragraph_borders(
     let y0 = origin_y + para.origin.y;
     let x1 = x0 + para.size.width;
     let y1 = y0 + para.size.height;
-    stroke_border_edge(content, page_h, &b.top, x0, y0, x1, y0);
-    stroke_border_edge(content, page_h, &b.left, x0, y0, x0, y1);
-    stroke_border_edge(content, page_h, &b.right, x1, y0, x1, y1);
-    stroke_border_edge(content, page_h, &b.bottom, x0, y1, x1, y1);
+    stroke_border_edge(content, page_h, &b.top, BorderSide::Top, x0, y0, x1, y0);
+    stroke_border_edge(content, page_h, &b.left, BorderSide::Left, x0, y0, x0, y1);
+    stroke_border_edge(content, page_h, &b.right, BorderSide::Right, x1, y0, x1, y1);
+    stroke_border_edge(
+        content,
+        page_h,
+        &b.bottom,
+        BorderSide::Bottom,
+        x0,
+        y1,
+        x1,
+        y1,
+    );
 }
 
 /// Emit text for one `ParagraphBox`. `origin_x` / `origin_y` are the
@@ -2576,10 +2621,16 @@ fn emit_table_borders(
             let cell_y = row_y + cell.origin.y;
             let cx1 = cell_x + cell.size.width;
             let cy1 = cell_y + cell.size.height;
+            /* Issue #487 — the scene's interior-line orientation. */
+            let [top_side, left_side, right_side, bottom_side] = layout::table_cell_sides(
+                [cell_x, cell_y, cx1, cy1],
+                [tx, ty, tx + t.size.width, ty + t.size.height],
+            );
             stroke_border_edge(
                 content,
                 page_h,
                 &cell.borders.top,
+                top_side,
                 cell_x,
                 cell_y,
                 cx1,
@@ -2589,13 +2640,32 @@ fn emit_table_borders(
                 content,
                 page_h,
                 &cell.borders.left,
+                left_side,
                 cell_x,
                 cell_y,
                 cell_x,
                 cy1,
             );
-            stroke_border_edge(content, page_h, &cell.borders.right, cx1, cell_y, cx1, cy1);
-            stroke_border_edge(content, page_h, &cell.borders.bottom, cell_x, cy1, cx1, cy1);
+            stroke_border_edge(
+                content,
+                page_h,
+                &cell.borders.right,
+                right_side,
+                cx1,
+                cell_y,
+                cx1,
+                cy1,
+            );
+            stroke_border_edge(
+                content,
+                page_h,
+                &cell.borders.bottom,
+                bottom_side,
+                cell_x,
+                cy1,
+                cx1,
+                cy1,
+            );
             /* Recurse — cell paragraphs + nested tables carry their own
             borders. Same padded content origins as `emit_table_text`. */
             let content_x = cell_x + cell.padding_left;
@@ -2615,43 +2685,102 @@ fn emit_table_borders(
     }
     let tx1 = tx + t.size.width;
     let ty1 = ty + t.size.height;
-    stroke_border_edge(content, page_h, &t.outer_borders.top, tx, ty, tx1, ty);
-    stroke_border_edge(content, page_h, &t.outer_borders.left, tx, ty, tx, ty1);
-    stroke_border_edge(content, page_h, &t.outer_borders.right, tx1, ty, tx1, ty1);
-    stroke_border_edge(content, page_h, &t.outer_borders.bottom, tx, ty1, tx1, ty1);
+    stroke_border_edge(
+        content,
+        page_h,
+        &t.outer_borders.top,
+        BorderSide::Top,
+        tx,
+        ty,
+        tx1,
+        ty,
+    );
+    stroke_border_edge(
+        content,
+        page_h,
+        &t.outer_borders.left,
+        BorderSide::Left,
+        tx,
+        ty,
+        tx,
+        ty1,
+    );
+    stroke_border_edge(
+        content,
+        page_h,
+        &t.outer_borders.right,
+        BorderSide::Right,
+        tx1,
+        ty,
+        tx1,
+        ty1,
+    );
+    stroke_border_edge(
+        content,
+        page_h,
+        &t.outer_borders.bottom,
+        BorderSide::Bottom,
+        tx,
+        ty1,
+        tx1,
+        ty1,
+    );
 }
 
-/// Stroke one cell-edge segment as a PDF path. `(x0, y0)` and `(x1, y1)`
-/// are the edge's endpoints in *layout* coordinates (y-down); each is
-/// inverted before the `m` / `l` ops emit. `<w:sz>` is eighths of a
-/// point; 1 pt is the PDF user-space unit, so the line width is just
-/// `size_eighth_pt / 8.0`. Clamped to ≥ 0.25 so a stroke stays visible
-/// when a viewer renders at low zoom.
+/// Issue #487 — stroke one border edge through THE border-stroke
+/// routine (`layout::border_pieces`, shared with the display list).
+/// `(x0, y0)` and `(x1, y1)` are the edge's endpoints in *layout*
+/// coordinates (y-down, 1 unit = 1 pt); each piece's centre line is
+/// inverted and stroked with its own width (butt caps, the PDF default,
+/// so the stroke covers exactly the piece). Consecutive pieces of one
+/// width share a path and one `S`: a solid edge is the pre-#487 `w m l S`,
+/// a double line two segments, a dotted edge one path of dots. A line is
+/// at least 1/4 pt wide, so it stays visible when a viewer renders at low
+/// zoom. In a tagged export the caller's decoration pass wraps every
+/// border as an `/Artifact`.
+#[allow(clippy::too_many_arguments)]
 fn stroke_border_edge(
     content: &mut Content,
     page_h: f32,
     edge: &Option<engine::BorderStroke>,
+    side: BorderSide,
     x0: f32,
     y0: f32,
     x1: f32,
     y1: f32,
 ) {
     let Some(stroke) = edge else { return };
-    if matches!(stroke.style, engine::BorderStyle::None) {
+    let mut pieces = Vec::new();
+    layout::border_pieces(
+        stroke,
+        side,
+        x0,
+        y0,
+        x1,
+        y1,
+        layout::BorderUnits::PDF,
+        &mut |p| pieces.push(p),
+    );
+    let Some(first) = pieces.first() else {
         return;
-    }
-    let weight = ((stroke.size_eighth_pt as f32) / 8.0).max(0.25);
+    };
     let [r, g, b, _] = stroke.color.unwrap_or([0, 0, 0, 255]);
     content.set_stroke_rgb(
         f32::from(r) / 255.0,
         f32::from(g) / 255.0,
         f32::from(b) / 255.0,
     );
-    content.set_line_width(weight);
-    let py0 = page_h - y0;
-    let py1 = page_h - y1;
-    content.move_to(x0, py0);
-    content.line_to(x1, py1);
+    let mut width = first.width;
+    content.set_line_width(width);
+    for p in &pieces {
+        if p.width != width {
+            content.stroke();
+            width = p.width;
+            content.set_line_width(width);
+        }
+        content.move_to(p.x0, page_h - p.y0);
+        content.line_to(p.x1, page_h - p.y1);
+    }
     content.stroke();
 }
 
