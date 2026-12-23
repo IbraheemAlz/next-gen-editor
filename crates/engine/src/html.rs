@@ -232,7 +232,15 @@ fn css_px_to_emu(px: i64) -> i64 {
 /// `<img>` (or footnote ref marker); the walk resumes from the
 /// OBJECT REPLACEMENT CHARACTER's end.
 fn emit_paragraph(p: &Paragraph, out: &mut String) {
-    out.push_str("<p>");
+    /* Issue #731 — a paragraph's direction is a property, never inferred
+    from its text: an explicit one rides the clipboard / HTML export as
+    `dir` (what `finish_paragraph` reads back), so an RTL paragraph copied
+    and pasted stays RTL. A paragraph with none says nothing. */
+    out.push_str(match p.props.direction {
+        Some(TextDirection::Rtl) => "<p dir=\"rtl\">",
+        Some(TextDirection::Ltr) => "<p dir=\"ltr\">",
+        None => "<p>",
+    });
     let len = p.text.len();
     let mut cursor = 0usize;
     /* Index inline_objects by byte offset for the walk. Sorted by `at`
@@ -1462,6 +1470,46 @@ mod tests {
             mark_style: None,
         };
         assert_eq!(to_html(&[p]), "<p>hello</p>");
+    }
+
+    /// Issue #731 — a paragraph's direction is a property, never read
+    /// off its text: an explicit one rides the clipboard / HTML export as
+    /// `dir` and reads back as the same DIRECT direction, so an RTL
+    /// paragraph copied and pasted stays RTL; one with none says nothing.
+    #[test]
+    fn an_explicit_paragraph_direction_round_trips_as_dir() {
+        let mut rtl = Paragraph {
+            text: "مرحبا".into(),
+            ..Default::default()
+        };
+        rtl.props.direction = Some(TextDirection::Rtl);
+        let mut ltr = Paragraph {
+            text: "hello".into(),
+            ..Default::default()
+        };
+        ltr.props.direction = Some(TextDirection::Ltr);
+        let plain = Paragraph {
+            text: "plain".into(),
+            ..Default::default()
+        };
+        let html = to_html(&[rtl, ltr, plain]);
+        assert_eq!(
+            html,
+            "<p dir=\"rtl\">مرحبا</p><p dir=\"ltr\">hello</p><p>plain</p>"
+        );
+        let back = from_html(&html);
+        let dirs: Vec<_> = back
+            .iter()
+            .map(|p| (p.props.direction, p.direct_overrides.direction))
+            .collect();
+        assert_eq!(
+            dirs,
+            vec![
+                (Some(TextDirection::Rtl), Some(TextDirection::Rtl)),
+                (Some(TextDirection::Ltr), Some(TextDirection::Ltr)),
+                (None, None),
+            ]
+        );
     }
 
     #[test]

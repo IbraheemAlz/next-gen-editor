@@ -33,7 +33,8 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 /// ligatures are the cluster-wider-than-a-grapheme case) beside the Latin
 /// face.
 fn engine_for(text: &str) -> Engine {
-    let mut e = tests::test_engine_with_doc(DocumentTree::from_text(text));
+    /* Issue #731 — `text` as typed into a new document. */
+    let mut e = tests::test_engine_with_doc(seeded_document(text));
     let bytes = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf").to_vec();
     let font = LoadedFont::parse("test-arabic".to_string(), bytes).expect("amiri");
     e.fonts.insert("test-arabic".to_string(), Arc::new(font));

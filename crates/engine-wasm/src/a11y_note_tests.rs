@@ -228,8 +228,9 @@ fn note_paragraphs_resolve_their_own_direction() {
     let A11yNode::Paragraph(np) = &note.nodes[0] else {
         panic!("{note:?}");
     };
-    /* The self-mark is neutral; the Arabic text is the first strong
-    character, so the note paragraph resolves RTL on its own. */
+    /* Issue #731 — the note body held only its self-mark and a space (no
+    text): the Arabic typed into it made the paragraph explicitly RTL, so
+    it resolves RTL on its own in this LTR document. */
     assert_eq!(np.resolved_direction, Direction::Rtl);
 }
 

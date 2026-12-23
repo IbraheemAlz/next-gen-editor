@@ -49,15 +49,13 @@ fn engine_with(doc: DocumentTree) -> Engine {
 }
 
 /// One paragraph per line of `text`.
+/// One paragraph per line, each as typed into an empty paragraph (issue
+/// #731: an Arabic-first line is explicitly RTL).
 fn doc_of(text: &str) -> DocumentTree {
     let mut lines = text.split('\n');
-    let mut d = DocumentTree::from_text(lines.next().unwrap_or(""));
+    let mut d = seeded_document(lines.next().unwrap_or(""));
     for l in lines {
-        d.blocks
-            .push_back(engine::Block::Paragraph(engine::Paragraph {
-                text: l.to_string(),
-                ..Default::default()
-            }));
+        d.blocks.push_back(seeded_document(l).blocks[0].clone());
     }
     d
 }
