@@ -111,6 +111,106 @@
         ],
         "total_advance_approx": 573.312
       }
+    },
+    {
+      "id": "context-teh-medial-amiri",
+      "text": "ت",
+      "font": "ts/fonts/Amiri-Regular.ttf",
+      "direction": "RTL",
+      "px_size": 96.0,
+      "pre_context": "ك",
+      "post_context": "اب",
+      "expected": {
+        "glyph_count": 1,
+        "glyph_ids": [
+          1658
+        ],
+        "total_advance_approx": 23.424
+      }
+    },
+    {
+      "id": "context-teh-initial-after-space-amiri",
+      "text": "ت",
+      "font": "ts/fonts/Amiri-Regular.ttf",
+      "direction": "RTL",
+      "px_size": 96.0,
+      "pre_context": "ك ",
+      "post_context": "اب",
+      "expected": {
+        "glyph_count": 1,
+        "glyph_ids": [
+          1617
+        ],
+        "total_advance_approx": 18.24
+      }
+    },
+    {
+      "id": "context-alef-final-noto",
+      "text": "اب",
+      "font": "ts/fonts/NotoNaskhArabic-Regular.ttf",
+      "direction": "RTL",
+      "px_size": 96.0,
+      "pre_context": "كت",
+      "expected": {
+        "glyph_count": 2,
+        "glyph_ids": [
+          35,
+          4
+        ],
+        "total_advance_approx": 98.4
+      }
+    },
+    {
+      "id": "kitab-word-amiri",
+      "text": "كتاب",
+      "font": "ts/fonts/Amiri-Regular.ttf",
+      "direction": "RTL",
+      "px_size": 96.0,
+      "expected": {
+        "glyph_count": 4,
+        "glyph_ids": [
+          56,
+          1543,
+          2490,
+          2450
+        ],
+        "total_advance_approx": 165.408
+      }
+    },
+    {
+      "id": "kalam-lam-alef-amiri",
+      "text": "كلام",
+      "font": "ts/fonts/Amiri-Regular.ttf",
+      "direction": "RTL",
+      "px_size": 96.0,
+      "expected": {
+        "glyph_count": 4,
+        "glyph_ids": [
+          85,
+          3080,
+          4249,
+          4173
+        ],
+        "total_advance_approx": 163.296
+      }
+    },
+    {
+      "id": "al-amr-noto",
+      "text": "الأمر",
+      "font": "ts/fonts/NotoNaskhArabic-Regular.ttf",
+      "direction": "RTL",
+      "px_size": 96.0,
+      "expected": {
+        "glyph_count": 5,
+        "glyph_ids": [
+          212,
+          485,
+          9,
+          450,
+          3
+        ],
+        "total_advance_approx": 155.13599
+      }
     }
   ]
 }
