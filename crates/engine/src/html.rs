@@ -403,6 +403,18 @@ pub fn safe_link_target(target: &str) -> Option<&str> {
     }
 }
 
+/// `text[lo..hi]`, both ends clamped to the text and snapped down to a
+/// char boundary (an inverted range reads as empty). Issue #686 — the
+/// serializer's second line: span / object offsets are held to the text on
+/// every door (`check_text_offsets`; a restored snapshot by
+/// `DocumentTree::repair_text_offsets`), but a clipboard copy must never
+/// slice out of bounds or inside a character if one slips through.
+fn text_slice(text: &str, lo: usize, hi: usize) -> &str {
+    let snap = |o: usize| crate::snap_offset(text, u32::try_from(o).unwrap_or(u32::MAX)) as usize;
+    let (lo, hi) = (snap(lo), snap(hi));
+    text.get(lo..hi.max(lo)).unwrap_or("")
+}
+
 /// Walk `text[lo..hi]` segment by inline-object anchor. Each anchor
 /// found in the range splits the text emit at `obj.at` and emits the
 /// inline object inline (currently only `<img>` for `InlineKind::Image`).
@@ -426,7 +438,7 @@ fn emit_styled_text_with_objects(
             break;
         }
         if at > start {
-            emit_run(&p.text[start..at], style, out);
+            emit_run(text_slice(&p.text, start, at), style, out);
         }
         emit_inline_object(obj, w, out);
         /* Skip the OBJECT REPLACEMENT CHARACTER (U+FFFC, 3 UTF-8 bytes). */
@@ -435,7 +447,7 @@ fn emit_styled_text_with_objects(
         *next_obj_idx += 1;
     }
     if start < hi {
-        emit_run(&p.text[start..hi], style, out);
+        emit_run(text_slice(&p.text, start, hi), style, out);
     }
 }
 
@@ -2519,6 +2531,39 @@ mod tests {
 
     fn red() -> [u8; 4] {
         [255, 0, 0, 255]
+    }
+
+    /// Issue #686 — the serializer's second line: span / object offsets
+    /// past the text or inside a character (which no door lets through any
+    /// more) slice a snapped range instead of panicking.
+    #[test]
+    fn hostile_offsets_never_slice_out_of_bounds() {
+        let span = |start, end| StyleRun {
+            start,
+            end,
+            style: SpanStyle {
+                bold: Some(true),
+                ..Default::default()
+            },
+        };
+        let object = |at| InlineObject {
+            at,
+            kind: InlineKind::FootnoteRef {
+                id: 1,
+                custom_mark_follows: false,
+            },
+            anchor: None,
+            source_xml: None,
+        };
+        let p = Paragraph {
+            text: "aéb".into(),
+            spans: vec![span(0, 2), span(2, 4_000_000_000)],
+            inline_objects: vec![object(1)],
+            ..Default::default()
+        };
+        let html = to_html_blocks(&[Block::Paragraph(p)]);
+        assert!(html.starts_with("<p>"), "{html}");
+        assert!(html.contains('a') && html.contains('b'), "{html}");
     }
 
     #[test]

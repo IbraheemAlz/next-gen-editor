@@ -765,3 +765,44 @@ fn new_cells_copy_their_neighbours_direct_cell_formatting() {
         "a new row of an editor-made table keeps Word's default grid"
     );
 }
+
+/// Issues #356 × #679 — a restored snapshot's table styles are held to
+/// the same bounds as every other style: a hostile part (a 1e9 pt run, a
+/// 22 in+ indent, a 999-eighth border) and a hostile `<w:tblBorders>`
+/// are each reported by the matching `first_*_beyond_bound` scan and
+/// pulled back by `repair_bounds`, after which every scan holds and a
+/// second repair moves nothing.
+#[test]
+fn a_restored_table_style_is_held_to_the_bounds() {
+    let hostile = BorderStroke {
+        size_eighth_pt: 999,
+        ..stroke(4, [0, 0, 0, 255])
+    };
+    let mut part = TableStylePart::default();
+    part.run.font_size = Some(1.0e9);
+    part.para.indent.start_twips = 10_000_000;
+    part.borders = Some(CellBorders {
+        top: Some(hostile.clone()),
+        ..Default::default()
+    });
+    let mut style = TableStyle {
+        id: "Hostile".into(),
+        table_borders: Some(CellBorders {
+            left: Some(hostile),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    style.parts.insert(TableRegion::FirstRow, part);
+    let mut doc = doc_with(grid_table(2, 2, Some("Hostile"), all_on()));
+    doc.table_styles = styles(vec![style]);
+
+    assert!(first_font_size_beyond_bound(&doc).is_some());
+    assert!(first_point_field_beyond_bound(&doc).is_some());
+    assert!(first_border_beyond_bound(&doc).is_some());
+    assert!(doc.repair_bounds() >= 4);
+    assert_eq!(first_font_size_beyond_bound(&doc), None);
+    assert_eq!(first_point_field_beyond_bound(&doc), None);
+    assert_eq!(first_border_beyond_bound(&doc), None);
+    assert_eq!(doc.repair_bounds(), 0, "idempotent");
+}
