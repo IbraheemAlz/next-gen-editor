@@ -27,6 +27,7 @@
 //! the `push_table_split` docs).
 
 use crate::boxes::{LayoutBlock, Point, TableCellBox, TableRowBox};
+use crate::para_border;
 
 /// Index of the cell in `row` that starts at grid column `col`, if any
 /// (a cell spanning over `col` from the left does not start there).
@@ -101,7 +102,9 @@ fn content_bottom(blocks: &[LayoutBlock]) -> f32 {
 /// table that moves whole. The tail opens at `y = 0` and keeps the
 /// original gaps between the blocks after the cut. The third value is
 /// the input index of the tail's first block (a cut paragraph repeats
-/// its own index — both halves are one model paragraph).
+/// its own index — both halves are one model paragraph). Issue #648 — a
+/// border box the cut runs through closes in the head (its closing room
+/// counts against the budget) and opens again in the tail.
 fn split_cell_blocks(
     blocks: &[LayoutBlock],
     budget: f32,
@@ -110,8 +113,10 @@ fn split_cell_blocks(
     let mut tail: Vec<LayoutBlock> = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
         let origin = b.origin();
+        let mut closed = b.clone();
+        para_border::close_below(&mut closed);
         let h = b.size().height;
-        if origin.y + h <= budget {
+        if origin.y + closed.size().height.max(h) <= budget {
             head.push(b.clone());
             continue;
         }
@@ -157,9 +162,18 @@ fn split_cell_blocks(
             let o = c.origin();
             y += (o.y - prev_bottom).max(0.0);
             prev_bottom = o.y + c.size().height;
+            if tail.is_empty() {
+                /* The cut fell between two members of one border box. */
+                para_border::open_above(&mut c);
+            }
             c.set_origin(Point { x: o.x, y });
             y += c.size().height;
             tail.push(c);
+        }
+        if !tail.is_empty()
+            && let Some(last) = head.last_mut()
+        {
+            para_border::close_below(last);
         }
         return (head, tail, tail_first);
     }

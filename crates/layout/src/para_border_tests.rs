@@ -1,0 +1,559 @@
+use super::*;
+use crate::boxes::{LineBox, PageBox, ParaFlow, Point, Size, TableBox};
+use crate::page::Margins;
+use crate::paginate::{HeaderBands, PageGeometry, Paginator, split_paragraph_at_line};
+use engine::BorderStyle;
+
+const LINE: f32 = 20.0;
+const WIDTH: f32 = 400.0;
+
+fn stroke(sz: u16, space: u16) -> Option<BorderStroke> {
+    Some(BorderStroke {
+        style: BorderStyle::Single,
+        size_eighth_pt: sz,
+        space_pt: Some(space),
+        ..Default::default()
+    })
+}
+
+/// A 2 pt box, 4 pt above / below and 6 pt beside the text.
+fn boxed() -> CellBorders {
+    CellBorders {
+        top: stroke(16, 4),
+        left: stroke(16, 6),
+        bottom: stroke(16, 4),
+        right: stroke(16, 6),
+        ..Default::default()
+    }
+}
+
+/// [`boxed`] with a 1 pt `w:between` rule, 5 pt from the text.
+fn ruled() -> CellBorders {
+    CellBorders {
+        inside_h: stroke(8, 5),
+        ..boxed()
+    }
+}
+
+fn bare(lines: usize, id: u32) -> ParagraphBox {
+    ParagraphBox {
+        origin: Point::default(),
+        size: Size {
+            width: WIDTH,
+            height: lines as f32 * LINE,
+        },
+        lines: (0..lines)
+            .map(|i| LineBox {
+                origin: Point {
+                    x: 0.0,
+                    y: i as f32 * LINE,
+                },
+                baseline: 15.0,
+                height: LINE,
+                width: 200.0,
+                runs: Vec::new(),
+                alignment: text_pipeline::Alignment::Start,
+                source_start: i as u32,
+                segments: Vec::new(),
+                segment: 0,
+                hyphen: Default::default(),
+            })
+            .collect(),
+        direction: ShapingDirection::Ltr,
+        marker: None,
+        source_paragraph_id: id,
+        fields: Vec::new(),
+        page_break_after_line: Vec::new(),
+        borders: None,
+        shading: None,
+        keep_next: false,
+        flow: ParaFlow::default(),
+        review_mark: None,
+    }
+}
+
+fn para(lines: usize, id: u32, strokes: &CellBorders) -> ParagraphBox {
+    let mut p = bare(lines, id);
+    p.set_borders(ParagraphBorders::new(strokes, [0.0; 2], 1.0));
+    p
+}
+
+fn block(p: ParagraphBox) -> LayoutBlock {
+    LayoutBlock::Paragraph(p)
+}
+
+/// Stack `paras` like a cell / band loop does, `gap` apart.
+fn stack(paras: Vec<ParagraphBox>, gap: f32) -> Vec<LayoutBlock> {
+    let mut out: Vec<LayoutBlock> = Vec::new();
+    let mut y = 0.0;
+    for p in paras {
+        let mut b = block(p);
+        y = join_stacked(out.last_mut(), &mut b, y);
+        b.set_origin(Point { x: 0.0, y });
+        y += b.size().height + gap;
+        out.push(b);
+    }
+    out
+}
+
+fn as_para(b: &LayoutBlock) -> &ParagraphBox {
+    b.as_paragraph().expect("a paragraph")
+}
+
+fn edges(blocks: &[LayoutBlock], i: usize) -> Vec<DecorEdge> {
+    paragraph_decor(blocks, i, BorderUnits::PDF, None).edges
+}
+
+/// The rects an edge fills in PDF units.
+fn rects(e: &DecorEdge) -> Vec<[f32; 4]> {
+    let mut out = Vec::new();
+    let [x0, y0, x1, y1] = e.line;
+    crate::border_pieces(
+        &e.stroke,
+        e.side,
+        x0,
+        y0,
+        x1,
+        y1,
+        BorderUnits::PDF,
+        &mut |p| {
+            let (l, t, r, b) = p.rect();
+            out.push([l, t, r, b]);
+        },
+    );
+    out
+}
+
+fn near(a: &[f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+}
+
+#[test]
+fn a_border_takes_its_space_and_width_above_and_below_the_text() {
+    let mut p = bare(3, 1);
+    p.set_borders(ParagraphBorders::new(&boxed(), [0.0; 2], 2.0));
+    /* (4 + 2) pt at scale 2. */
+    assert_eq!(p.text_top(), 12.0);
+    assert_eq!(p.lines[0].origin.y, 12.0);
+    assert_eq!(p.size.height, 3.0 * LINE + 24.0);
+    assert_eq!(p.text_height(), 3.0 * LINE);
+    assert_eq!(p.size.width, WIDTH, "left / right take no room");
+    assert_eq!(p.lines[0].origin.x, 0.0, "and never move the text");
+    /* Replacing the borders gives the old room back. */
+    p.set_borders(None);
+    assert_eq!(p.size.height, 3.0 * LINE);
+    assert_eq!(p.lines[0].origin.y, 0.0);
+
+    /* Borders that draw nothing are none; one edge takes its side only. */
+    let nil = CellBorders {
+        top: Some(BorderStroke {
+            style: BorderStyle::None,
+            space_pt: Some(9),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(ParagraphBorders::new(&nil, [0.0; 2], 1.0), None);
+    let rule = CellBorders {
+        bottom: stroke(8, 1),
+        ..Default::default()
+    };
+    let p = para(1, 1, &rule);
+    assert_eq!((p.text_top(), p.size.height), (0.0, LINE + 2.0));
+}
+
+/// The box stands `w:space` outside the text area on every side, closed at
+/// its corners, whatever thickness the painter clamps the line to.
+#[test]
+fn the_painted_box_keeps_its_distance_from_the_text() {
+    let mut p = bare(1, 1);
+    p.set_borders(ParagraphBorders::new(&boxed(), [30.0, 10.0], 1.0));
+    let blocks = [block(p)];
+    let e = edges(&blocks, 0);
+    let got: Vec<[f32; 4]> = e.iter().flat_map(rects).collect();
+    /* Text area 30..390 x 6..26. */
+    assert!(near(&got[0], [22.0, 0.0, 398.0, 2.0]), "top {got:?}");
+    assert!(near(&got[1], [22.0, 0.0, 24.0, 32.0]), "left {got:?}");
+    assert!(near(&got[2], [396.0, 0.0, 398.0, 32.0]), "right {got:?}");
+    assert!(near(&got[3], [22.0, 30.0, 398.0, 32.0]), "bottom {got:?}");
+
+    /* A hairline (1/4 pt) drawn one unit wide: its inner side does not
+    move, the extra width goes outward. */
+    let hair = CellBorders {
+        top: stroke(2, 1),
+        ..Default::default()
+    };
+    let blocks = [block(para(1, 1, &hair))];
+    let e = &paragraph_decor(&blocks, 0, BorderUnits::screen(1.0), None).edges[0];
+    let text_top = as_para(&blocks[0]).text_top();
+    assert!((text_top - 1.25).abs() < 1e-4);
+    assert!((e.line[1] + 0.5 - (text_top - 1.0)).abs() < 1e-4, "{e:?}");
+}
+
+/// A rule with no line beside it ends flush with the text area.
+#[test]
+fn a_lone_rule_spans_exactly_the_text_width() {
+    let rule = CellBorders {
+        bottom: stroke(24, 2),
+        ..Default::default()
+    };
+    let blocks = [block(para(1, 1, &rule))];
+    let e = edges(&blocks, 0);
+    assert_eq!(e.len(), 1);
+    assert!(near(&rects(&e[0])[0], [0.0, 22.0, WIDTH, 25.0]), "{e:?}");
+}
+
+#[test]
+fn identical_neighbours_paint_one_box_with_their_spacing_inside() {
+    let mut paras: Vec<ParagraphBox> = (1..=3).map(|i| para(1, i, &boxed())).collect();
+    for p in &mut paras {
+        p.shading = Some([1, 2, 3, 255]);
+    }
+    let blocks = stack(paras, 10.0);
+    /* 6 + line, 10, line, 10, line + 6: no border room between members. */
+    let tops: Vec<f32> = blocks.iter().map(|b| b.origin().y).collect();
+    assert_eq!(tops, [0.0, 36.0, 66.0]);
+    let text: Vec<f32> = blocks
+        .iter()
+        .map(|b| b.origin().y + as_para(b).lines[0].origin.y)
+        .collect();
+    assert_eq!(text, [6.0, 36.0, 66.0]);
+    let e = edges(&blocks, 0);
+    assert_eq!(
+        e.iter().map(|e| e.side).collect::<Vec<_>>(),
+        [
+            BorderSide::Top,
+            BorderSide::Left,
+            BorderSide::Right,
+            BorderSide::Bottom
+        ]
+    );
+    /* The left line runs the whole box in one piece: 0 .. 66 + 20 + 6. */
+    assert!(near(&rects(&e[1])[0], [-8.0, 0.0, -6.0, 92.0]), "{e:?}");
+    /* The first member paints everybody's shading, without a hole. */
+    let fills = paragraph_decor(&blocks, 0, BorderUnits::PDF, None).fills;
+    let bands: Vec<(f32, f32)> = fills.iter().map(|(r, _)| (r[1], r[3])).collect();
+    assert_eq!(bands, [(1.0, 36.0), (36.0, 66.0), (66.0, 91.0)]);
+    for i in 1..3 {
+        let d = paragraph_decor(&blocks, i, BorderUnits::PDF, None);
+        assert_eq!(d, ParagraphDecor::default(), "member {i} paints nothing");
+    }
+}
+
+#[test]
+fn the_between_rule_keeps_its_space_on_both_sides() {
+    let blocks = stack(vec![para(1, 1, &ruled()), para(1, 2, &ruled())], 0.0);
+    /* 6 + 20 text, 5 space, 1 rule, 5 space, 20 text, 6. */
+    let second = blocks[1].origin().y + as_para(&blocks[1]).text_top();
+    assert_eq!(second, 6.0 + LINE + 11.0);
+    let bottom = blocks[1].origin().y + blocks[1].size().height;
+    assert_eq!(bottom, second + LINE + 6.0);
+    let e = edges(&blocks, 0);
+    assert_eq!(e.len(), 5);
+    let rule = rects(&e[4])[0];
+    /* Between the two texts, from the left line's centre to the right
+    one's: it never shows outside the box. */
+    assert!(
+        near(&rule, [-7.0, 31.0, WIDTH + 7.0, 32.0]),
+        "the rule: {rule:?}"
+    );
+}
+
+#[test]
+fn other_borders_indents_or_a_table_start_a_new_box() {
+    let two = |a: ParagraphBox, b: ParagraphBox| {
+        let blocks = stack(vec![a, b], 0.0);
+        (0..2).map(|i| edges(&blocks, i).len()).collect::<Vec<_>>()
+    };
+    assert_eq!(two(para(1, 1, &boxed()), para(1, 2, &boxed())), [4, 0]);
+    let mut other = boxed();
+    other.left = stroke(8, 6);
+    assert_eq!(two(para(1, 1, &boxed()), para(1, 2, &other)), [4, 4]);
+    let mut indented = bare(1, 2);
+    indented.set_borders(ParagraphBorders::new(&boxed(), [36.0, 0.0], 1.0));
+    assert_eq!(two(para(1, 1, &boxed()), indented), [4, 4]);
+    assert_eq!(two(para(1, 1, &boxed()), bare(1, 2)), [4, 0]);
+
+    let table = LayoutBlock::Table(TableBox {
+        origin: Point::default(),
+        size: Size {
+            width: WIDTH,
+            height: 10.0,
+        },
+        columns: Vec::new(),
+        rows: Vec::new(),
+        outer_borders: CellBorders::default(),
+        placement_dx: 0.0,
+    });
+    let mut above = table;
+    let mut below = block(para(1, 1, &boxed()));
+    assert_eq!(join_stacked(Some(&mut above), &mut below, 10.0), 10.0);
+    assert_eq!(below.size().height, LINE + 12.0, "closed on both sides");
+}
+
+/// Two fragments of ONE paragraph stacked again (a column balance) are one
+/// box without a `w:between` rule.
+#[test]
+fn fragments_of_one_paragraph_rejoin_without_a_rule() {
+    let whole = para(4, 7, &ruled());
+    let (head, tail) = split_paragraph_at_line(&whole, 6.0 + 2.0 * LINE + 6.0);
+    let blocks = stack(vec![head.expect("head"), tail.expect("tail")], 0.0);
+    assert_eq!(edges(&blocks, 0).len(), 4, "no rule");
+    let bottom = blocks[1].origin().y + blocks[1].size().height;
+    assert_eq!(bottom, whole.size.height, "the uncut paragraph again");
+}
+
+/// Issue #648 — inside a table cell a side line that fits the padding is
+/// drawn; one that would leave the cell is not, and the box ends at the
+/// cell edge.
+#[test]
+fn a_box_wider_than_its_cell_ends_at_the_cell_edge() {
+    let blocks = [block(para(1, 1, &boxed()))];
+    let clip = |pad: f32| Some((-pad, WIDTH + pad));
+    let fits = paragraph_decor(&blocks, 0, BorderUnits::PDF, clip(8.0));
+    assert_eq!(fits.edges.len(), 4);
+    let cut = paragraph_decor(&blocks, 0, BorderUnits::PDF, clip(5.0));
+    assert_eq!(
+        cut.edges.iter().map(|e| e.side).collect::<Vec<_>>(),
+        [BorderSide::Top, BorderSide::Bottom]
+    );
+    let top = rects(&cut.edges[0])[0];
+    assert!((top[0] + 5.0).abs() < 1e-3 && (top[2] - WIDTH - 5.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_cut_paragraph_closes_and_reopens_its_box() {
+    let p = para(5, 1, &boxed());
+    /* Exactly three lines and the closing room; a hair less keeps two. */
+    let three = 6.0 + 3.0 * LINE + 6.0;
+    let (head, tail) = split_paragraph_at_line(&p, three);
+    let (head, tail) = (head.expect("head"), tail.expect("tail"));
+    assert_eq!((head.lines.len(), head.size.height), (3, three));
+    assert_eq!((tail.lines.len(), tail.size.height), (2, 2.0 * LINE + 12.0));
+    assert_eq!(tail.lines[0].origin.y, 6.0);
+    let (head, _) = split_paragraph_at_line(&p, three - 0.5);
+    assert_eq!(head.expect("head").lines.len(), 2);
+    let (head, tail) = split_paragraph_at_line(&p, 6.0 + LINE + 5.0);
+    assert!(head.is_none(), "a line without room for its border moves");
+    assert_eq!(tail.expect("whole").size.height, p.size.height);
+}
+
+/* ------------------------------------------------------------------ */
+/* The paginator                                                       */
+/* ------------------------------------------------------------------ */
+
+/// A page whose content area is `WIDTH` x 200 (ten lines).
+fn paginator() -> Paginator<'static> {
+    let geometry = PageGeometry {
+        width: WIDTH + 100.0,
+        height: 300.0,
+        margins: Margins {
+            top: 50.0,
+            right: 50.0,
+            bottom: 50.0,
+            left: 50.0,
+        },
+        header_offset: 10.0,
+        footer_offset: 10.0,
+    };
+    Paginator::new(
+        geometry,
+        HeaderBands::default(),
+        HeaderBands::default(),
+        false,
+        false,
+    )
+    .with_strict_watchdog(true)
+}
+
+fn lines_on(pages: &[PageBox]) -> Vec<Vec<usize>> {
+    pages
+        .iter()
+        .map(|p| p.blocks.iter().map(|b| as_para(b).lines.len()).collect())
+        .collect()
+}
+
+/// Every box ends inside the content area, its text between its borders,
+/// and no two blocks of a page overlap.
+fn assert_fits(pages: &[PageBox]) {
+    for (i, page) in pages.iter().enumerate() {
+        let mut bottom = 0.0_f32;
+        for b in &page.blocks {
+            let (y, h) = (b.origin().y, b.size().height);
+            assert!(y >= bottom - 1e-3, "page {i}: overlap at {y} < {bottom}");
+            bottom = y + h;
+            assert!(bottom <= 200.0 + 1e-3, "page {i}: {bottom} overruns");
+        }
+        /* The painted boxes too. */
+        for k in 0..page.blocks.len() {
+            for r in edges(&page.blocks, k).iter().flat_map(rects) {
+                assert!(r[1] >= -1e-3 && r[3] <= 200.0 + 1e-3, "page {i}: {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_break_leaves_room_for_the_borders_on_both_pages() {
+    /* Ten bare lines fill the page; boxed, 6 + 9 lines + 6 = 192 fit. */
+    let mut pag = paginator();
+    pag.push_block(block(bare(20, 1)), 0.0, 0.0);
+    assert_eq!(lines_on(&pag.finish()), [[10], [10]]);
+    let mut pag = paginator();
+    pag.push_block(block(para(20, 1, &boxed())), 0.0, 0.0);
+    let pages = pag.finish();
+    assert_eq!(lines_on(&pages), [[9], [9], [2]]);
+    assert_fits(&pages);
+    for p in &pages {
+        assert_eq!(edges(&p.blocks, 0).len(), 4, "a closed box per page");
+        assert_eq!(as_para(&p.blocks[0]).text_top(), 6.0);
+    }
+}
+
+#[test]
+fn a_border_group_joins_on_a_page_and_closes_at_its_end() {
+    let mut pag = paginator();
+    for i in 0..8 {
+        pag.push_block(block(para(1, i, &ruled())), 0.0, 0.0);
+    }
+    let pages = pag.finish();
+    /* 6 + 6 lines + 5 rules x 11 + 6 = 187; a seventh member needs 31. */
+    assert_eq!(lines_on(&pages), [vec![1; 6], vec![1; 2]]);
+    assert_fits(&pages);
+    for (p, members) in pages.iter().zip([6usize, 2]) {
+        let e = edges(&p.blocks, 0);
+        assert_eq!(e.len(), 4 + members - 1, "one box, a rule per seam");
+        assert!((1..members).all(|k| edges(&p.blocks, k).is_empty()));
+        let last = &p.blocks[members - 1];
+        let b = as_para(last).borders.as_ref().expect("borders");
+        assert_eq!(b.below, 6.0, "the page's last member closes the box");
+    }
+    assert_eq!(as_para(&pages[1].blocks[0]).text_top(), 6.0, "and reopens");
+}
+
+/// A member that does not fit leaves the cursor and the box above it as if
+/// it had never been tried: the same pages as with a page break before it.
+#[test]
+fn a_member_that_moves_on_takes_the_join_back() {
+    let mut pag = paginator();
+    pag.push_block(block(para(8, 1, &boxed())), 0.0, 0.0);
+    pag.push_block(block(para(2, 2, &boxed())), 0.0, 0.0);
+    /* 6 + 8 lines (166) + one joined line (186) + 6 = 192: one line of the
+    follower stays, joined; its tail opens page 2. */
+    let pages = pag.finish();
+    assert_eq!(lines_on(&pages), [vec![8, 1], vec![1]]);
+    assert_fits(&pages);
+    assert_eq!(edges(&pages[0].blocks, 0).len(), 4);
+    assert!(edges(&pages[0].blocks, 1).is_empty(), "joined");
+
+    let mut pag = paginator();
+    pag.push_block(block(para(9, 1, &boxed())), 0.0, 0.0);
+    pag.push_block(block(para(2, 2, &boxed())), 0.0, 0.0);
+    let pages = pag.finish();
+    assert_eq!(lines_on(&pages), [[9], [2]]);
+    assert_fits(&pages);
+    assert_eq!(as_para(&pages[0].blocks[0]).size.height, 192.0, "closed");
+    assert_eq!(as_para(&pages[1].blocks[0]).size.height, 52.0, "closed");
+}
+
+/// Issue #87's keep-with-next chain leaving a border group: the member it
+/// stood under closes the box, the chain opens its own on the next page.
+#[test]
+fn a_relocated_keep_chain_leaves_a_closed_box_behind() {
+    let mut pag = paginator();
+    pag.push_block(block(para(5, 1, &boxed())), 0.0, 0.0);
+    let mut heading = para(1, 2, &boxed());
+    heading.keep_next = true;
+    pag.push_block(block(heading), 0.0, 0.0);
+    let mut follower = para(5, 3, &boxed());
+    follower.flow.keep_lines = true;
+    pag.push_block(block(follower), 0.0, 0.0);
+    let pages = pag.finish();
+    assert_eq!(lines_on(&pages), [vec![5], vec![1, 5]]);
+    assert_fits(&pages);
+    assert_eq!(as_para(&pages[0].blocks[0]).size.height, 112.0);
+    assert_eq!(edges(&pages[1].blocks, 0).len(), 4);
+    assert!(edges(&pages[1].blocks, 1).is_empty(), "joined on page 2");
+}
+
+/// A forced break inside a joined paragraph re-enters the flow: the join is
+/// not counted twice.
+#[test]
+fn a_forced_break_inside_a_member_keeps_the_boxes_apart_from_the_text() {
+    let mut pag = paginator();
+    pag.push_block(block(para(2, 1, &boxed())), 0.0, 0.0);
+    let mut broken = para(3, 2, &boxed());
+    broken.page_break_after_line = vec![0];
+    pag.push_block(block(broken), 0.0, 0.0);
+    let pages = pag.finish();
+    assert_eq!(lines_on(&pages), [vec![2, 1], vec![2]]);
+    assert_fits(&pages);
+    let second = &pages[0].blocks[1];
+    assert_eq!(second.origin().y, 6.0 + 2.0 * LINE);
+    assert_eq!(edges(&pages[0].blocks, 0).len(), 4);
+}
+
+/// The column balance of a continuous section break re-stacks a group: one
+/// box per column, each closed.
+#[test]
+fn balanced_columns_close_a_box_per_column() {
+    let mut pag = paginator();
+    pag.set_columns(2, 0.0);
+    let col = pag.column_width();
+    for i in 0..6 {
+        let mut p = para(1, i, &ruled());
+        p.size.width = col;
+        pag.push_block(block(p), 0.0, 0.0);
+    }
+    pag.balance_current_section_columns();
+    let pages = pag.finish();
+    let blocks = &pages[0].blocks;
+    let xs: Vec<f32> = blocks.iter().map(|b| b.origin().x).collect();
+    let first = xs.iter().filter(|x| **x == xs[0]).count();
+    assert!(
+        (2..=4).contains(&first),
+        "both columns hold members: {xs:?}"
+    );
+    assert_eq!(edges(blocks, 0).len(), 4 + first - 1);
+    assert_eq!(edges(blocks, first).len(), 4 + (6 - first) - 1);
+    for (i, b) in blocks.iter().enumerate() {
+        let next_y = blocks
+            .get(i + 1)
+            .filter(|n| n.origin().x == b.origin().x)
+            .map(|n| n.origin().y);
+        if let Some(y) = next_y {
+            assert!((b.origin().y + b.size().height - y).abs() < 1e-3);
+        }
+    }
+}
+
+/// The first block of a balanced section had continued the box of the
+/// section above it (same column, same width): the balance closes that box
+/// and the section starts below it.
+#[test]
+fn a_balanced_section_never_overlaps_the_box_above_it() {
+    let mut pag = paginator();
+    pag.set_columns(2, 0.0);
+    let col = pag.column_width();
+    let narrow = |id: u32| {
+        let mut p = para(1, id, &ruled());
+        p.size.width = col;
+        block(p)
+    };
+    pag.push_block(narrow(1), 0.0, 0.0);
+    /* A continuous break: what follows is a new two-column section. */
+    pag.balance_current_section_columns();
+    for id in 2..6 {
+        pag.push_block(narrow(id), 0.0, 0.0);
+    }
+    pag.balance_current_section_columns();
+    let pages = pag.finish();
+    let blocks = &pages[0].blocks;
+    let above = blocks[0].origin().y + blocks[0].size().height;
+    assert_eq!(blocks[0].size().height, 32.0, "closed");
+    for b in &blocks[1..] {
+        assert!(b.origin().y >= above - 1e-3, "{} < {above}", b.origin().y);
+    }
+    assert_eq!(edges(blocks, 0).len(), 4);
+    assert!(edges(blocks, 1).len() >= 4, "a box of its own");
+}

@@ -68,7 +68,10 @@ fn shown(e: &Engine) -> (Shown, u64, usize) {
     for page in &pages {
         for b in &page.blocks {
             if let layout::LayoutBlock::Paragraph(p) = b {
-                out.push((p.marker.as_ref().map(|m| m.text.clone()), p.borders.clone()));
+                out.push((
+                    p.marker.as_ref().map(|m| m.text.clone()),
+                    p.borders.as_ref().map(|b| b.strokes.clone()),
+                ));
             }
         }
     }
@@ -197,7 +200,11 @@ fn a_command_border_survives_a_restyle_and_a_save() {
         },
     );
     let (after, ..) = shown(&e);
-    let top = after[5].1.as_ref().and_then(|b| b.top.clone());
+    assert_eq!(after[5].1, None, "nothing is drawn");
+    let model = e.undo.current().blocks[5]
+        .as_paragraph()
+        .expect("paragraph");
+    let top = model.props.borders.as_ref().and_then(|b| b.top.clone());
     assert_eq!(top.map(|s| s.style), Some(engine::BorderStyle::None));
     assert_reopens_identically(&mut e, "SetParagraphBorders");
 }

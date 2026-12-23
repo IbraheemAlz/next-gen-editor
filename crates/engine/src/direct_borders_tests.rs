@@ -55,11 +55,46 @@ fn para(d: &DocumentTree, i: u32) -> &Paragraph {
     d.nth_paragraph(i).expect("paragraph")
 }
 
+/// A bottom rule 1 pt off the text (what the command gives a new one).
 fn bottom(size: u16) -> CellBorders {
     CellBorders {
-        bottom: Some(stroke(BorderStyle::Double, size)),
+        bottom: Some(BorderStroke {
+            space_pt: Some(1),
+            ..stroke(BorderStyle::Double, size)
+        }),
         ..Default::default()
     }
+}
+
+/// Issue #648 — the border command carries no `w:space`: a new edge gets
+/// what Word's dialog writes (1 pt above / below, 4 pt beside), an edge
+/// that only changes its look keeps the space it had, written or not.
+#[test]
+fn a_new_edge_takes_words_space_and_a_restyled_one_keeps_its_own() {
+    let wire = |style: BorderStyle, sz: u16| {
+        let s = || Some(stroke(style.clone(), sz));
+        Some(CellBorders {
+            top: s(),
+            left: s(),
+            bottom: s(),
+            right: s(),
+            ..Default::default()
+        })
+    };
+    let spaces = |d: &DocumentTree| {
+        let b = para(d, 0).props.borders.clone().expect("borders");
+        [b.top, b.left, b.bottom, b.right].map(|e| e.expect("edge").space_pt)
+    };
+    let mut d = doc().set_paragraph_borders(at(0), at(0), wire(BorderStyle::Single, 8));
+    assert_eq!(spaces(&d), [Some(1), Some(4), Some(1), Some(4)]);
+    if let Some(Block::Paragraph(p)) = d.blocks.get_mut(0) {
+        let b = p.direct_overrides.borders.as_mut().expect("direct");
+        b.top.as_mut().expect("top").space_pt = Some(12);
+        b.left.as_mut().expect("left").space_pt = None;
+        recompute_paragraph_props(p, &d.styles, &d.style_defaults);
+    }
+    let d = d.set_paragraph_borders(at(0), at(0), wire(BorderStyle::Double, 12));
+    assert_eq!(spaces(&d), [Some(12), None, Some(1), Some(4)]);
 }
 
 #[test]

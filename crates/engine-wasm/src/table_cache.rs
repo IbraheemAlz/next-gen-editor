@@ -740,7 +740,7 @@ fn cell_content_is_consistent(
                         layer: Option<&engine::TableCellLayer>,
                         b: Option<&LayoutBlock>| {
         let p = sctx.in_cell(layer).cell_paragraph(p);
-        matches!(b, Some(LayoutBlock::Paragraph(pb)) if cached_paragraph_is_consistent(pb, &p, paragraph_width) && paragraph_decor::decor_matches(pb, &p))
+        matches!(b, Some(LayoutBlock::Paragraph(pb)) if cached_paragraph_is_consistent(pb, &p, paragraph_width) && paragraph_decor::decor_matches(pb, &p, scale))
     };
     for block in blocks {
         match block {

@@ -281,7 +281,9 @@ pub(crate) fn paragraph_layout_key(
         keep_next: _,
         keep_lines: _,
         page_break_before: _,
-        // Border / shading rules are stamped onto the box after the lookup.
+        // Border / shading rules are stamped onto the box after the lookup;
+        // the room of a border (issue #648) is added there too, around text
+        // lines that do not depend on it.
         borders: _,
         border_spelling: _,
         tab_stops,
