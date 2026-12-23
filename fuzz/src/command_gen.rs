@@ -1018,6 +1018,7 @@ impl Scenario {
                     Command::EnterHeaderFooter {
                         page: 0,
                         area: HeaderFooterArea::Footer,
+                        slot: None,
                     },
                     Command::ApplyStyle {
                         range: Some(range(
@@ -1068,6 +1069,7 @@ impl Scenario {
                     Command::EnterHeaderFooter {
                         page: 0,
                         area: HeaderFooterArea::Header,
+                        slot: None,
                     },
                     Command::ChangeListLevel {
                         range: range(at(vec![1_465_341_783], 1_465_341_783), at(vec![0], 0)),
@@ -1276,6 +1278,19 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
             } else {
                 HeaderFooterArea::Footer
             },
+            /* Issue #708 — the journal's resolved band, half the time
+            (hostile blocks clamp, any role resolves). */
+            slot: u
+                .ratio(1, 2)
+                .unwrap_or(false)
+                .then(|| bridge::HeaderFooterSlot {
+                    section_block: small(u, 4),
+                    role: match small(u, 3) {
+                        0 => bridge::BridgeHfRole::Default,
+                        1 => bridge::BridgeHfRole::First,
+                        _ => bridge::BridgeHfRole::Even,
+                    },
+                }),
         },
         // ---- issue #177 audit: view / calendar / table / text-box / image ------
         // #186 / #187 — SetZoom / SetDeviceScale / SetRenderDate were
@@ -1964,7 +1979,12 @@ classify_variants! {
     ModifyStyle { .. } => true, // gen_measure_command (#503, paragraph patch)
     SetFontPriority { .. } => false,
     SelectUnitsInPage { .. } => false,
+    // Issue #708 - the journal form of a resolved selection move; the
+    // blind `Command::arbitrary()` draw reaches it (an opaque envelope,
+    // almost always refused as unreadable).
+    RestoreSelection { .. } => false,
     TabKey { .. } => false,
+    GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
 }
 
@@ -2766,7 +2786,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 114;
+        const EXPECTED_VARIANT_COUNT: usize = 116;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

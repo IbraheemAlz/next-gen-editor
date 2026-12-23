@@ -554,6 +554,12 @@ export interface EditorCommands {
      *  `applyStyle`); the engine re-cascades every dependent paragraph
      *  and regenerates styles.xml on the next save. */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
+    /** Issue #658 — the paragraph styles a style menu lists, in order
+     *  (`GET_STYLE_GALLERY` → `STYLE_GALLERY`): the document's own, quick
+     *  styles first, hidden ones left out, plus the latent Word built-ins
+     *  it does not define. Read-only; the reply also feeds
+     *  `createEditorState().styleGallery()`. */
+    getStyleGallery(): Promise<Event>;
 
     /* Page setup (Sprint 4 UI Edition). All margin units are points. */
     setPageMargins(
@@ -1041,6 +1047,7 @@ function build(
             }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
+        getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),
 
         setPageMargins: (at, top_pt, right_pt, bottom_pt, left_pt) =>
             dispatch({

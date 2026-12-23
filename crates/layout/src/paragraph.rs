@@ -51,6 +51,10 @@ pub struct InlineObjectInfo {
 pub enum InlineObjectInfoKind {
     Image {
         rel_id: String,
+        /// Issue #191 — the frame of a cropped, turned or mirrored picture;
+        /// the owning `width_px` / `height_px` are then what the line
+        /// reserves for it: the turned frame's bounding box.
+        frame: Option<crate::boxes::PictureFrame>,
     },
     NoteMarker {
         text: String,
@@ -63,6 +67,9 @@ pub enum InlineObjectInfoKind {
     /// frame-relative positioning `spec`.
     FloatingImage {
         rel_id: String,
+        /// Issue #191 — crop, rotation and flips; `width_px` / `height_px`
+        /// stay the unrotated frame.
+        framing: engine::ImageFraming,
         spec: crate::boxes::FloatSpec,
         /// Issue #82 — the object's wrap contract (kind, side, distances,
         /// polygon) in layout px, carried to the paginator on the
@@ -83,9 +90,7 @@ pub enum InlineObjectInfoKind {
     /// symbol's Unicode equivalent, `engine::run_content::symbol_char`)
     /// at the run's size, in the run's face when it covers the character,
     /// else in the first loaded face that does. One caret stop.
-    Symbol {
-        text: String,
-    },
+    Symbol { text: String },
     /// Issue #357 — a `<w:ptab>`: the sentinel is a tab whose stop is
     /// fixed by the margins / indents (`apply_tab_advances` resolves it),
     /// never by the paragraph's tab stops.
@@ -1175,6 +1180,7 @@ fn shape_marker(cfg: &ParagraphConfig<'_>) -> Option<MarkerBox> {
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         })
@@ -2811,6 +2817,7 @@ fn build_line(
                         inline_footnote_marker: None,
                         inline_note_anchor: None,
                         inline_object_height: 0.0,
+                        inline_picture: None,
                         float: None,
                         leader: None,
                     }],
@@ -2853,20 +2860,30 @@ fn build_line(
                     their own piece above), so only image anchors
                     (inline or floating) override the glyph. */
                     let info = sentinel_object(cfg.inline_objects, abs_cluster);
+                    let picture_frame = match info.map(|i| &i.kind) {
+                        Some(InlineObjectInfoKind::Image { frame, .. }) => frame.map(Box::new),
+                        _ => None,
+                    };
                     let (image_rel, float) = match info.map(|i| &i.kind) {
-                        Some(InlineObjectInfoKind::Image { rel_id }) => {
+                        Some(InlineObjectInfoKind::Image { rel_id, .. }) => {
                             (Some(rel_id.clone()), None)
                         }
                         /* Issue #69 — a floating object's sentinel: the
                         glyph reserves NO width and grows NO line; the
                         payload rides to the paginator, which positions
                         the object against its reference frame. */
-                        Some(InlineObjectInfoKind::FloatingImage { rel_id, spec, wrap }) => (
+                        Some(InlineObjectInfoKind::FloatingImage {
+                            rel_id,
+                            framing,
+                            spec,
+                            wrap,
+                        }) => (
                             None,
                             Some(Box::new(crate::boxes::FloatGlyph {
                                 rel_id: rel_id.clone(),
                                 width: info.map_or(0.0, |i| i.width_px),
                                 height: info.map_or(0.0, |i| i.height_px),
+                                framing: *framing,
                                 spec: *spec,
                                 wrap: wrap.clone(),
                                 text_box: None,
@@ -2884,6 +2901,7 @@ fn build_line(
                                 rel_id: String::new(),
                                 width: info.map_or(0.0, |i| i.width_px),
                                 height: info.map_or(0.0, |i| i.height_px),
+                                framing: engine::ImageFraming::default(),
                                 spec: *spec,
                                 wrap: wrap.clone(),
                                 text_box: Some(text_box.clone()),
@@ -2910,6 +2928,7 @@ fn build_line(
                         } else {
                             info.map_or(0.0, |i| i.height_px)
                         },
+                        inline_picture: picture_frame,
                         float,
                         leader: None,
                     }
@@ -2992,6 +3011,7 @@ fn shape_note_marker(
                 inline_footnote_marker: None,
                 inline_note_anchor: None,
                 inline_object_height: 0.0,
+                inline_picture: None,
                 float: None,
                 leader: None,
             });
@@ -3010,6 +3030,7 @@ fn shape_note_marker(
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         });
@@ -3075,6 +3096,7 @@ fn shape_symbol(
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         })
@@ -3092,6 +3114,7 @@ fn shape_symbol(
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         });
@@ -3651,6 +3674,7 @@ fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack
         inline_footnote_marker: None,
         inline_note_anchor: None,
         inline_object_height: 0.0,
+        inline_picture: None,
         float: None,
         leader: None,
     };
@@ -3810,6 +3834,7 @@ mod tests {
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         }

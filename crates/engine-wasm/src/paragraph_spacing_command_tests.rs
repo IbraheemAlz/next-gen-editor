@@ -139,6 +139,7 @@ fn a_header_paragraph_takes_the_gaps() {
         Command::EnterHeaderFooter {
             page: 0,
             area: bridge::HeaderFooterArea::Header,
+            slot: None,
         },
     );
     let at = BridgeLogicalRange {

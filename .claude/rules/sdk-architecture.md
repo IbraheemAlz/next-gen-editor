@@ -53,7 +53,12 @@ discipline.
     (#423, #420); `caretRevealSeq` (bumps on a keyboard / programmatic
     caret move — `SELECTION_CHANGED.reveal_caret`, classified by
     `bridge::CommandMeta::reveals_caret`, never a pointer gesture) and
-    the shared `commentHighlights` (`Event::CommentHighlights`, #387).
+    the shared `commentHighlights` (`Event::CommentHighlights`, #387);
+    the shared `styleGallery` (issue #658: the reply to
+    `cmd.getStyleGallery()`, cleared when a document opens / closes / is
+    recovered; `@nge/ui` `StylesDropdown` renders it through the pure
+    `styleMenuModel.ts` — the ENGINE orders, filters and names the
+    styles, `engine::style_gallery`).
     A new engine event field lands here as one more signal, never as a
     second `subscribe`.
   - `src/createCaretReveal.ts` + `src/caretReveal.ts` — issue #387:

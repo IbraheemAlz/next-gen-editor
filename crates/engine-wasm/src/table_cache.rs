@@ -294,6 +294,10 @@ fn layered_paragraph_key(
     neighbours' styles (`<w:contextualSpacing/>`). */
     let (before, after) = paragraph_gap::gaps_px(para, place, scale, sctx);
     (before.to_bits(), after.to_bits()).hash(&mut h);
+    /* Issue #126 — the cell box carries the field overlays the paginator
+    evaluates per page as well: another field code over the same cached
+    text is another box. */
+    field_layout::fields_key(para, sctx).hash(&mut h);
     h.finish()
 }
 
@@ -769,6 +773,7 @@ fn cell_content_is_consistent(
         matches!(b, Some(LayoutBlock::Paragraph(pb))
             if cached_paragraph_is_consistent(pb, &p, paragraph_width)
                 && paragraph_decor::decor_matches(pb, &p, scale)
+                && field_layout::fields_match(pb, &p)
                 && (pb.flow.space_before, pb.flow.space_after) == paragraph_gap::gaps_px(&p, place, scale, sctx))
     };
     let at = |i: usize| blocks.get(i);

@@ -356,7 +356,9 @@ fn recovery_replays_around_a_logged_non_finite_command() {
     else {
         panic!("expected Recovered, got {evt:?}");
     };
-    assert_eq!(applied_commands, 4, "every logged command is replayed");
+    /* Issue #712 - the two refused commands are replayed but not
+    applied. */
+    assert_eq!(applied_commands, 2, "the zoom and the insert took effect");
     /* Issue #503 - the NaN zoom and the infinite size are the two the
     guards refused, and the recovery says so. */
     assert_eq!(refused_commands, 2);

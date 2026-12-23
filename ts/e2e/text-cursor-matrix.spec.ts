@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, scrollViewportTo, settle, viewportScroll } from './helpers/editor';
+import { boot, documentText, scrollViewportTo, setClock, settle, viewportScroll } from './helpers/editor';
 import { caretBox } from './helpers/images';
 import {
     REL,
@@ -581,7 +581,7 @@ test('row 11 (#573): a double-click on a body picture from the header leaves the
 test('row 14: a field is atomic for selection — Shift+Right and a drag cover it whole', async ({
     page,
 }) => {
-    await dispatch(page, { type: 'SET_RENDER_DATE', year: 2026, month: 10, day: 23 });
+    await setClock(page, [2026, 10, 23]);
     await openText(page, 'Due  done');
     const evt = await dispatch(page, { type: 'INSERT_FIELD', at: pos(0, 4), kind: 'Date' });
     expect(evt.type).not.toBe('ERROR');
@@ -638,7 +638,7 @@ test('row 14: a field is atomic for selection — Shift+Right and a drag cover i
 test('row 14 residue: the caret enters a field result — Right steps inside, a click places a caret, Backspace selects the field first', async ({
     page,
 }) => {
-    await dispatch(page, { type: 'SET_RENDER_DATE', year: 2026, month: 10, day: 23 });
+    await setClock(page, [2026, 10, 23]);
     await openText(page, 'Due  done');
     const evt = await dispatch(page, { type: 'INSERT_FIELD', at: pos(0, 4), kind: 'Date' });
     expect(evt.type).not.toBe('ERROR');

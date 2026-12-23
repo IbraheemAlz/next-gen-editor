@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RevisionSnapshot } from '@nge/core';
-import { kindLabel, locationLabel } from './revisionLocation';
+import { kindLabel, locationLabel, storyLabel } from './revisionLocation';
 
 const rev = (extra: Partial<RevisionSnapshot>): RevisionSnapshot => ({
     block: 2,
@@ -27,6 +27,21 @@ describe('locationLabel (issue #440)', () => {
     it('names the nesting depth of a change in a nested table', () => {
         expect(locationLabel(rev({ depth: 3 }))).toBe('block 2 · table depth 3 · 3–7');
         expect(locationLabel(rev({ depth: 2, row: 1 }))).toBe('block 2 · table depth 2 · row 2');
+    });
+});
+
+describe('storyLabel (issue #368)', () => {
+    it('is absent for the body and names every other story', () => {
+        expect(storyLabel(rev({}))).toBeUndefined();
+        expect(storyLabel(rev({ story: { area: 'Header', rid: 'rId7' } }))).toBe('Header');
+        expect(storyLabel(rev({ story: { area: 'TextBox', rid: '0@3' } }))).toBe('Text box');
+    });
+
+    it('names a note by its printed mark', () => {
+        expect(storyLabel(rev({ story: { area: 'Footnote', rid: '2', marker: '1' } }))).toBe(
+            'Footnote 1',
+        );
+        expect(storyLabel(rev({ story: { area: 'Endnote', rid: '3' } }))).toBe('Endnote');
     });
 });
 

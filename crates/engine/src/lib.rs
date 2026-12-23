@@ -70,6 +70,14 @@ pub use emu_bounds::{
     MAX_DRAWING_EMU, clamp_extent_emu, clamp_offset_emu, first_image_beyond_bound,
     fit_extent_within_bound,
 };
+/// Issue #191 - a picture's crop rectangle, rotation and flips.
+mod image_framing;
+pub use image_framing::{
+    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP,
+};
+/// Issue #191 - the HTML of a cropped / turned picture (clipboard, export).
+mod image_framing_html;
+pub use image_framing_html::FramedImg;
 /// Issue #720 - a picture's natural size (declared density) and the
 /// scale-down-only fit into the text area it lands in.
 mod image_natural;
@@ -124,6 +132,10 @@ mod spacing_cascade_tests;
 #[cfg(test)]
 mod story_end_tests;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+/// Issue #368 — the document's stories (body, headers, footers, notes, text
+/// boxes) and how each is edited as a tree of its own.
+mod stories;
+pub use stories::{StoryRef, StoryRoot, forked_story};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
@@ -166,6 +178,11 @@ mod range_delete;
 pub use range_delete::RowDelete;
 #[cfg(test)]
 mod range_delete_tests;
+/// Issue #617 — a selection as standalone blocks, over the same targets as
+/// its plain text: what the clipboard's rich flavours are written from.
+mod range_slice;
+#[cfg(test)]
+mod range_slice_tests;
 #[cfg(test)]
 mod range_target_tests;
 #[cfg(test)]
@@ -180,6 +197,11 @@ mod row_snap_tests;
 mod section_mark_tests;
 #[cfg(test)]
 mod style_cascade_tests;
+/// Issue #658 — the paragraph-style gallery a style menu lists.
+pub mod style_gallery;
+#[cfg(test)]
+mod style_gallery_tests;
+pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
@@ -232,7 +254,12 @@ pub mod base64;
 /// Issue #487 — the `ST_Border` line styles, classified once.
 pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
+/// Issue #782 — the language of DATE / TIME names (tables + resolution).
+pub mod date_language;
+pub use date_language::{ArabicMonths, DateLanguage};
 pub mod html;
+/// Issue #617 — a table's own formatting across the HTML clipboard.
+mod html_table;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
@@ -617,6 +644,13 @@ pub struct ParagraphStyle {
     /// snapshot encodes unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_default: bool,
+    /// Issue #658 — `<w:uiPriority>` / `<w:qFormat>` / `<w:semiHidden>` /
+    /// `<w:unhideWhenUsed>` / `<w:hidden>`: whether and where a style
+    /// menu lists this style ([`DocumentTree::style_gallery`]). Read-only:
+    /// no command edits it. Skipped when unset, so a pre-#658 snapshot
+    /// (and every engine-authored style) encodes unchanged.
+    #[serde(skip_serializing_if = "StyleGallery::is_unset")]
+    pub gallery: StyleGallery,
 }
 
 /// Phase 8a — author + date + body for one entry of `word/comments.xml`.
@@ -2910,12 +2944,19 @@ pub enum InlineKind {
     /// targets share one blob. `None` ⇒ `rel_id` doubles as the media key
     /// (engine-inserted pictures, pre-#188 snapshots). Read it through
     /// [`InlineKind::image_media_key`].
+    ///
+    /// Issue #191 — `framing` is the picture's crop, rotation and flips
+    /// inside its frame. `width_emu` / `height_emu` stay the size of the
+    /// UNROTATED frame; layout reserves [`ImageFraming::bounds`]. A resize
+    /// changes the frame only, so crop and rotation survive it.
     Image {
         rel_id: String,
         width_emu: i64,
         height_emu: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         media_key: Option<String>,
+        #[serde(default, skip_serializing_if = "ImageFraming::is_identity")]
+        framing: ImageFraming,
     },
     /// `<w:footnoteReference w:id="N"/>` — Phase 8a / issue #80. `id` is
     /// the OOXML footnote id (a key into
@@ -3152,9 +3193,11 @@ pub struct InlineObject {
     /// from, verbatim: the whole `<w:drawing>`, `<mc:AlternateContent>`
     /// (DrawingML choice + VML fallback), `<w:pict>` or `<w:object>`.
     /// The `.docx` writer re-emits it byte-for-byte while it still
-    /// describes the object (same picture, extent and anchor — verified
-    /// against a re-scan at write time) and regenerates from the typed
-    /// fields only once the object was resized or moved. It is the ONLY
+    /// describes the object (same picture, extent, framing and anchor —
+    /// verified against a re-scan at write time). Issue #191 — of a resized
+    /// or dragged picture only the numbers that changed are re-written in it;
+    /// an edit that cannot be expressed that way (another wrap mode)
+    /// regenerates the element from the typed fields. It is the ONLY
     /// representation of a text box, shape, chart, SmartArt or OLE object
     /// (`InlineKind::Image` with an empty `rel_id`): the extent is
     /// modeled so layout reserves the box, the content is not (text
@@ -3679,15 +3722,6 @@ impl Field {
             (!tok.starts_with('\\')).then(|| tok.to_string())
         }
     }
-}
-
-/// Issue #43 — render `(year, month, day)` through Word's date-picture
-/// language (`fields::render_date_time_picture`, issue #695: month /
-/// weekday names, quoted literals). A picture that also needs the clock
-/// (no clock here) comes back verbatim.
-pub fn render_date_picture(picture: &str, year: i32, month: u32, day: u32) -> String {
-    render_date_time_picture(picture, Some((year, month, day)), None, None)
-        .unwrap_or_else(|| picture.to_string())
 }
 
 /// Phase 8b — kind of tracked-change revision.
@@ -4819,7 +4853,7 @@ pub struct Paragraph {
     ///   OPPOSITE precedence from every other field in `concat`
     ///   (head-wins) and matches Word: deleting a section break makes
     ///   the preceding text adopt the FOLLOWING section's properties.
-    /// - clipboard fragments (`slice` / `slice_blocks`) always CLEAR
+    /// - clipboard fragments (`slice_targets`) always CLEAR
     ///   it — pasting must never transplant a section break.
     pub section_end: Option<Box<SectionProps>>,
     /// Issue #81 — paragraph-scoped bookmarks (`<w:bookmarkStart>` …
@@ -8741,6 +8775,9 @@ impl DocumentTree {
     ///   keystrokes).
     /// - Otherwise → add a fresh `Insert` revision over `[at,
     ///   at+len)`.
+    ///
+    /// (`tracked::record_insertion`, shared with
+    /// [`Self::tracked_insert_inline_image_at`].)
     pub fn tracked_insert_text(
         &self,
         at: LogicalPos,
@@ -8770,6 +8807,9 @@ impl DocumentTree {
             doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
+        let pre = self
+            .paragraph_at_path(&target_path)
+            .map_or(&[][..], |p| p.revisions.as_slice());
         let mut blocks = doc.blocks.clone();
         let _ = mutate_paragraph_in_top(&mut blocks, &target_path, |para| {
             /* `insert_text` clamps `at.offset` to `para.text.len()`
@@ -8778,91 +8818,7 @@ impl DocumentTree {
             landed at. */
             let pre_text_len = (para.text.len() as u32).saturating_sub(len);
             let off = off_input.min(pre_text_len);
-
-            /* Detect boundary state on the PRE-insert geometry (the
-            same paragraph of `self`). `insert_text` already shifted the
-            revisions by `len` (issue #247): revisions starting at or
-            after `off` slid right; revisions containing `off` grew. */
-            let pre_revisions = self
-                .paragraph_at_path(&target_path)
-                .map_or(&[][..], |p| p.revisions.as_slice());
-            let inside_insert_same_author = pre_revisions.iter().any(|r| {
-                r.kind == RevisionKind::Insert && r.start < off && off < r.end && r.author == author
-            });
-            let inside_delete = pre_revisions
-                .iter()
-                .any(|r| r.kind == RevisionKind::Delete && r.start <= off && off < r.end);
-
-            /* If we landed inside a Delete, the shift above grew the
-            Delete to span both halves. Split it back into the two
-            halves around the new Insert. */
-            if inside_delete {
-                let mut split: Vec<Revision> = Vec::with_capacity(para.revisions.len() + 1);
-                for r in para.revisions.drain(..) {
-                    let was_split =
-                        r.kind == RevisionKind::Delete && r.start <= off && off + len < r.end;
-                    if !was_split {
-                        split.push(r);
-                        continue;
-                    }
-                    /* Left half [r.start, off) keeps Delete kind. */
-                    if off > r.start {
-                        split.push(Revision {
-                            start: r.start,
-                            end: off,
-                            kind: RevisionKind::Delete,
-                            author: r.author.clone(),
-                            date: r.date.clone(),
-                            id: None,
-                            prev_attrs: None,
-                            move_name: None,
-                        });
-                    }
-                    /* Right half [off + len, r.end) — note r.end was
-                    already shifted by +len above, so it correctly
-                    covers the post-insert remainder. */
-                    if r.end > off + len {
-                        split.push(Revision {
-                            start: off + len,
-                            end: r.end,
-                            kind: RevisionKind::Delete,
-                            author: r.author,
-                            date: r.date,
-                            id: None,
-                            prev_attrs: None,
-                            move_name: None,
-                        });
-                    }
-                }
-                para.revisions = split;
-            }
-
-            /* Add (or merge-grow) the new Insert revision unless we're
-            already inside an Insert by the same author (the offset-
-            shift already extended its end). */
-            if !inside_insert_same_author {
-                let new_end = off + len;
-                let merged = para
-                    .revisions
-                    .iter_mut()
-                    .find(|r| r.kind == RevisionKind::Insert && r.end == off && r.author == author);
-                if let Some(left) = merged {
-                    left.end = new_end;
-                    left.date = date.clone();
-                } else {
-                    para.revisions.push(Revision {
-                        start: off,
-                        end: new_end,
-                        kind: RevisionKind::Insert,
-                        author: author.clone(),
-                        date: date.clone(),
-                        id: None,
-                        prev_attrs: None,
-                        move_name: None,
-                    });
-                }
-            }
-            para.dirty = true;
+            tracked::record_insertion(para, pre, off, len, &author, &date);
         });
         doc.blocks = blocks;
         doc
@@ -9419,6 +9375,30 @@ impl DocumentTree {
         let mut next = doc;
         next.blocks = blocks;
         next
+    }
+
+    /// Issue #782 — the value a field with `instruction` inserted at `at`
+    /// ([`Self::insert_field_at`]) shows under `env`, its names in the
+    /// language of the run it lands in. `None` when `env` does not resolve
+    /// the kind (a page number) or `at` addresses no paragraph.
+    pub fn inserted_field_value(
+        &self,
+        at: &LogicalPos,
+        instruction: &str,
+        env: &FieldEnv,
+    ) -> Option<String> {
+        /* A digit says nothing about the script, so the text beside the
+        insertion point decides it ([`StyleCascade::field_language`]). */
+        let probe = self.insert_field_at(at.clone(), instruction, "0");
+        let start = self.paragraph_at_path(&at.path)?.snap_offset(at.offset);
+        let para = probe.paragraph_at_path(&at.path)?;
+        let field = para
+            .fields
+            .iter()
+            .find(|f| f.start == start && f.end == start + 1)?;
+        field
+            .evaluate_in(&env.with_language(probe.field_language(para, field)))
+            .filter(|v| !v.is_empty())
     }
 
     /// Phase 3 (#40) — insert a section break at `at`, Word-exact:
@@ -10857,6 +10837,7 @@ impl DocumentTree {
                     width_emu,
                     height_emu,
                     media_key: None,
+                    framing: Default::default(),
                 },
             ));
         });
@@ -11689,61 +11670,6 @@ impl DocumentTree {
         (doc, cur)
     }
 
-    /// Extract the logical range `[start, end)` as standalone paragraphs,
-    /// style spans clipped and shifted to local offsets. Drives rich
-    /// clipboard copy — HTML + `.docx`-fragment generation (Backlog #12).
-    /// **Tables in the spanned range are silently dropped** —
-    /// clipboard fragments stay paragraph-only. Cross-container ranges
-    /// clamp to the start endpoint's container until Phase 5c.
-    pub fn slice(&self, start: LogicalPos, end: LogicalPos) -> Vec<Paragraph> {
-        let (start, end) = order_positions(start, end);
-        if self.paragraph_count() == 0 {
-            return Vec::new();
-        }
-        if start.path == end.path {
-            let Some(p) = self.paragraph_at_path(&start.path) else {
-                return Vec::new();
-            };
-            let head = p.split_at(end.offset).0;
-            return vec![strip_section_marker(head.split_at(start.offset).1)];
-        }
-        if !same_parent(&start.path, &end.path) {
-            let Some(p) = self.paragraph_at_path(&start.path) else {
-                return Vec::new();
-            };
-            return vec![strip_section_marker(p.split_at(start.offset).1)];
-        }
-        let Some(sp_idx) = start.path.last_block_index() else {
-            return Vec::new();
-        };
-        let Some(ep_idx) = end.path.last_block_index() else {
-            return Vec::new();
-        };
-        let Some(container) = parent_container_snapshot(self, &start.path) else {
-            return Vec::new();
-        };
-        let span = existing_siblings(container.len(), sp_idx, u64::from(ep_idx) + 1);
-        let mut out: Vec<Paragraph> = Vec::with_capacity(span.len());
-        if let Some(p) = container
-            .get(sp_idx as usize)
-            .and_then(|b| b.as_paragraph())
-        {
-            out.push(strip_section_marker(p.split_at(start.offset).1));
-        }
-        for idx in existing_siblings(container.len(), sp_idx.saturating_add(1), u64::from(ep_idx)) {
-            if let Some(p) = container.get(idx as usize).and_then(|b| b.as_paragraph()) {
-                out.push(strip_section_marker(p.clone()));
-            }
-        }
-        if let Some(p) = container
-            .get(ep_idx as usize)
-            .and_then(|b| b.as_paragraph())
-        {
-            out.push(p.split_at(end.offset).0);
-        }
-        out
-    }
-
     /// Insert pre-styled `paras` at `at`; returns the new tree and the caret
     /// at the end of the inserted content. The caller deletes any active
     /// selection first. Drives HTML paste (Backlog #12).
@@ -11921,79 +11847,16 @@ impl DocumentTree {
         )
     }
 
-    /// Like [`Self::slice`] but preserves the top-level block sequence —
-    /// tables that fall between the start and end paragraphs survive
-    /// the slice as `Block::Table` entries, so the rich clipboard can
-    /// round-trip a selection that crosses a table without dropping
-    /// the cell content. The first and last paragraphs are clipped to
-    /// their respective endpoint offsets; tables between them are
-    /// cloned verbatim. Cross-container ranges (cell ↔ body) fall back
-    /// to the start paragraph's tail only — full cross-container
-    /// slicing lands with §IV.6 of UX_BEHAVIOR_SPEC.
-    pub fn slice_blocks(&self, start: LogicalPos, end: LogicalPos) -> Vec<Block> {
-        let (start, end) = order_positions(start, end);
-        if self.paragraph_count() == 0 {
-            return Vec::new();
-        }
-        if start.path == end.path {
-            let Some(p) = self.paragraph_at_path(&start.path) else {
-                return Vec::new();
-            };
-            let head = p.split_at(end.offset).0;
-            return vec![Block::Paragraph(strip_section_marker(
-                head.split_at(start.offset).1,
-            ))];
-        }
-        if !same_parent(&start.path, &end.path) {
-            let Some(p) = self.paragraph_at_path(&start.path) else {
-                return Vec::new();
-            };
-            return vec![Block::Paragraph(strip_section_marker(
-                p.split_at(start.offset).1,
-            ))];
-        }
-        let Some(sp_idx) = start.path.last_block_index() else {
-            return Vec::new();
-        };
-        let Some(ep_idx) = end.path.last_block_index() else {
-            return Vec::new();
-        };
-        let Some(container) = parent_container_snapshot(self, &start.path) else {
-            return Vec::new();
-        };
-        let span = existing_siblings(container.len(), sp_idx, u64::from(ep_idx) + 1);
-        let mut out: Vec<Block> = Vec::with_capacity(span.len());
-        if let Some(p) = container
-            .get(sp_idx as usize)
-            .and_then(|b| b.as_paragraph())
-        {
-            out.push(Block::Paragraph(strip_section_marker(
-                p.split_at(start.offset).1,
-            )));
-        }
-        for idx in existing_siblings(container.len(), sp_idx.saturating_add(1), u64::from(ep_idx)) {
-            if let Some(b) = container.get(idx as usize) {
-                out.push(match b {
-                    Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
-                    other => other.clone(),
-                });
-            }
-        }
-        if let Some(p) = container
-            .get(ep_idx as usize)
-            .and_then(|b| b.as_paragraph())
-        {
-            out.push(Block::Paragraph(p.split_at(end.offset).0));
-        }
-        out
-    }
-
     /// Like [`Self::insert_rich`] but accepts pre-styled blocks — the
     /// rich clipboard's table-and-paragraph payload. Splits the target
     /// paragraph at `at`, splices the head + first input block, then
     /// inserts the middle blocks (tables and paragraphs alike), then
     /// the last input block + the target's tail. Returns the new tree
     /// and the caret at the end of the inserted content.
+    ///
+    /// Issue #617 — content that opens with a table, pasted at the start
+    /// of a paragraph, goes ABOVE that paragraph ([`Self::
+    /// paste_goes_above`]): no empty head is left in front of the table.
     pub fn insert_rich_blocks(&self, at: LogicalPos, blocks_in: &[Block]) -> (Self, LogicalPos) {
         /* Issue #378 — the paste door of the nesting bound: a fragment
         whose tables would nest past `MAX_TABLE_NESTING` cells at `at` is
@@ -12023,17 +11886,47 @@ impl DocumentTree {
         let between = u32::from(first_para.is_none())
             + n.saturating_sub(2)
             + u32::from(n >= 2 && last_para.is_none());
-        out.remap_paragraph_split(&target, at_snap);
         let (container, idx) = split_block_path(&target);
-        out.remap_block_splice(&container, idx + 1, 0, between);
+        /* Issue #617 — with no head left, the whole target slides down. */
+        let slot = if self.paste_goes_above(&target, at_snap, blocks_in) {
+            idx
+        } else {
+            out.remap_paragraph_split(&target, at_snap);
+            idx + 1
+        };
+        out.remap_block_splice(&container, slot, 0, between);
         if let Some(last) = last_para {
-            let tail = block_path_in(&container, idx + 1 + between);
+            let tail = block_path_in(&container, slot + between);
             out.remap_text_edit(&tail, 0, 0, last.text.len() as u32);
         }
         if let Some(first) = first_para {
             out.remap_text_edit(&target, at_snap, 0, first.text.len() as u32);
         }
         (out, caret)
+    }
+
+    /// Issue #617 — does a rich paste of `blocks_in` at byte `at` of the
+    /// paragraph at `target` go above that paragraph, leaving no head? It
+    /// does when the content opens with a table and nothing precedes the
+    /// caret in the paragraph (Word: a table pasted at the start of a
+    /// paragraph takes its place and pushes it down — so a table cut and
+    /// pasted back is where it was). Not right behind another table: the
+    /// empty head keeps the two apart.
+    pub(crate) fn paste_goes_above(
+        &self,
+        target: &BlockPath,
+        at: u32,
+        blocks_in: &[Block],
+    ) -> bool {
+        let (container, idx) = split_block_path(target);
+        at == 0
+            && matches!(blocks_in.first(), Some(Block::Table(_)))
+            && idx.checked_sub(1).is_none_or(|before| {
+                !matches!(
+                    self.block_at(&block_path_in(&container, before)),
+                    Some(Block::Table(_))
+                )
+            })
     }
 
     fn insert_rich_blocks_unmapped(
@@ -12078,17 +11971,27 @@ impl DocumentTree {
         let Some(target_para) = self.paragraph_at_path(&target_path).cloned() else {
             return (self.clone(), at.clone());
         };
-        let (head, tail) = target_para.split_at(at.offset);
+        /* Issue #617 — above the target, the target stays whole (its
+        markers at offset 0 would stay with a head). */
+        let at_snap = target_para.snap_offset(at.offset);
+        let above = self.paste_goes_above(&target_path, at_snap, blocks_in);
+        let (head, tail) = if above {
+            (self.new_paragraph(), target_para)
+        } else {
+            target_para.split_at(at_snap)
+        };
         /* Replace the target paragraph with the head + first input
         block (merged inline if that first block is a paragraph; else
-        head stays its own paragraph and the input block follows). */
-        let (first_replace, first_is_para) = match &blocks_in[0] {
+        head stays its own paragraph and the input block follows — or,
+        issue #617, an opening table takes the place of an empty head). */
+        let (first_replace, first_in_place) = match &blocks_in[0] {
             Block::Paragraph(p) => (Block::Paragraph(head.concat(p)), true),
+            table if above => (table.clone(), true),
             _ => (Block::Paragraph(head), false),
         };
         replace_block_in_top(&mut blocks, &target_path, first_replace);
         let mut after_path = target_path.clone();
-        if !first_is_para {
+        if !first_in_place {
             insert_block_after_path_in_top(&mut blocks, &after_path, blocks_in[0].clone());
             after_path = bump_last_block_index(&after_path);
         }
@@ -14072,7 +13975,7 @@ fn walk_paragraphs<'a, F: FnMut(&'a Paragraph)>(
 }
 
 /// Phase 3 (#40) — clipboard fragments are never section-marker
-/// carriers: `slice` / `slice_blocks` strip on the way out and
+/// carriers: `slice_targets` strips on the way out and
 /// `insert_rich` / `insert_rich_blocks` strip on the way in, so no
 /// copy/paste path can transplant a section break into an unrelated
 /// part of the document.
@@ -14089,11 +13992,6 @@ fn strip_section_marker(mut p: Paragraph) -> Paragraph {
     p
 }
 
-/// Issue #72 — header/footer parts are body-shaped block lists but are
-/// NOT the body: a `section_end` marker inside a part would corrupt
-/// `effective_sections` the moment the part round-trips through a
-/// story tree. Every write into `DocumentTree::headers` / `footers`
-/// funnels through this strip.
 /// Splice a U+FFFC anchor + its [`InlineObject`] into `para` at byte
 /// `offset` (clamped to the text length), shifting every overlay at or
 /// past the anchor by the sentinel's 3 bytes. Shared by inline images
@@ -14265,17 +14163,21 @@ fn walk_block_note_refs(
     }
 }
 
-fn strip_section_markers(blocks: Vec<Block>) -> Vec<Block> {
+/// Issue #72 — header/footer parts, notes and text boxes are body-shaped
+/// block lists but are NOT the body: a `section_end` marker inside one would
+/// corrupt `effective_sections` the moment the part round-trips through a
+/// story tree. Every write into a story funnels through this strip. Issue
+/// #368 — ONLY the section marker goes: the blocks are the story's own, so
+/// their tracked paragraph marks, content-control envelopes and source
+/// markup stay (they used to go with [`strip_section_marker`], the
+/// clipboard's rule, on every keystroke in a header).
+fn strip_section_markers(mut blocks: Vec<Block>) -> Vec<Block> {
+    for b in &mut blocks {
+        if let Block::Paragraph(p) = b {
+            p.section_end = None;
+        }
+    }
     blocks
-        .into_iter()
-        .map(|b| match b {
-            Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p)),
-            Block::Table(mut t) => {
-                t.body_xml = None;
-                Block::Table(t)
-            }
-        })
-        .collect()
 }
 
 /// Issue #83 — [`mutate_paragraph_in_top`] for a TOP-LEVEL paragraph
@@ -14300,10 +14202,9 @@ where
 }
 
 /// Mutate the paragraph addressed by `path` in `top` (the
-/// `im::Vector` top-level container). `f` runs against the cloned
-/// paragraph in place; the containing block (and any intervening
-/// table) is cloned + spliced back so the structural-sharing
-/// invariant holds. Returns `Some(())` on success.
+/// `im::Vector` top-level container). `f` runs against the paragraph in
+/// place; `im` clones what an older tree still shares first, so the
+/// structural-sharing invariant holds. Returns `Some(())` on success.
 fn mutate_paragraph_in_top<F>(top: &mut Vector<Block>, path: &BlockPath, f: F) -> Option<()>
 where
     F: FnOnce(&mut Paragraph),
@@ -14313,18 +14214,19 @@ where
         return None;
     };
     let n = *n as usize;
-    let mut block = top.get(n)?.clone();
+    /* Edited in place: a tree nobody else holds is not cloned again, so a
+    command over every cell of a table clones the table once. */
+    let block = top.get_mut(n)?;
     if path.steps.len() == 1 {
-        let Block::Paragraph(ref mut p) = block else {
+        let Block::Paragraph(p) = block else {
             return None;
         };
         f(p);
         p.dirty = true;
         p.source_xml = None;
-        top.set(n, block);
         return Some(());
     }
-    let Block::Table(ref mut t) = block else {
+    let Block::Table(t) = block else {
         return None;
     };
     let PathStep::Cell { row, col } = path.steps[1] else {
@@ -14337,7 +14239,6 @@ where
     writer regenerates it (PR 3 passthrough invariant). */
     t.dirty = true;
     t.source_xml = None;
-    top.set(n, block);
     Some(())
 }
 
@@ -14681,7 +14582,7 @@ pub fn parent_container_len(doc: &DocumentTree, path: &BlockPath) -> Option<usiz
 /// reported sequence), and a missing index addresses nothing, so the
 /// clipped loop visits exactly the blocks the unclipped one found. Every
 /// loop over a span of sibling indices ([`DocumentTree::range_targets`],
-/// the linear `delete_range` / `slice` / `slice_blocks` / `text_range`)
+/// the linear `delete_range`)
 /// iterates this range, so its length — never more than `len` — is the
 /// loop's whole work.
 pub(crate) fn existing_siblings(len: usize, from: u32, to: u64) -> std::ops::Range<u32> {
@@ -15864,6 +15765,7 @@ mod tests {
                     width_emu: 0,
                     height_emu: 0,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15885,6 +15787,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 914_400,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15915,6 +15818,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15952,6 +15856,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 914_400,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
@@ -16036,6 +15941,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -16143,6 +16049,7 @@ mod tests {
                 width_emu: 1,
                 height_emu: 2,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(FloatAnchor {
                 wrap: WrapKind::Square,
@@ -16171,6 +16078,7 @@ mod tests {
                         width_emu: 1,
                         height_emu: 1,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -16182,6 +16090,7 @@ mod tests {
                         width_emu: 1,
                         height_emu: 1,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -16208,6 +16117,7 @@ mod tests {
                     width_emu: 1,
                     height_emu: 1,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -16579,6 +16489,7 @@ mod tests {
                 run: SpanStyle::default(),
                 next: None,
                 is_default: false,
+                gallery: StyleGallery::default(),
             },
         );
         d
@@ -16661,6 +16572,7 @@ mod tests {
                 run: SpanStyle::default(),
                 next: None,
                 is_default: false,
+                gallery: StyleGallery::default(),
             },
         );
         d.styles.insert(
@@ -16677,6 +16589,7 @@ mod tests {
                 run: SpanStyle::default(),
                 next: None,
                 is_default: false,
+                gallery: StyleGallery::default(),
             },
         );
         let p0 = LogicalPos {
@@ -16858,6 +16771,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -17218,29 +17132,25 @@ mod tests {
     fn copy_paste_never_transplants_a_section_break() {
         let d = two_section_doc();
         /* Copy a range covering the marker paragraph... */
-        let fragment = d.slice(
+        let fragment = d.slice_blocks(
             LogicalPos::new(BlockPath::top(0), 0),
             LogicalPos::new(BlockPath::top(1), 1),
         );
+        let paras: Vec<Paragraph> = fragment
+            .iter()
+            .filter_map(|b| b.as_paragraph().cloned())
+            .collect();
+        assert_eq!(paras.len(), 2);
         assert!(
-            fragment.iter().all(|p| p.section_end.is_none()),
+            paras.iter().all(|p| p.section_end.is_none()),
             "clipboard fragments are never marker carriers"
         );
-        /* ...and paste it at the document end: section count unchanged. */
+        /* ...and paste it at the document end: section count unchanged,
+        through either paste door. */
         let before = d.effective_sections().len();
-        let (pasted, _) = d.insert_rich(d.end_of_document(), &fragment);
+        let (pasted, _) = d.insert_rich(d.end_of_document(), &paras);
         assert_eq!(pasted.effective_sections().len(), before);
-
-        /* Same guarantee for the block-preserving variant. */
-        let block_fragment = d.slice_blocks(
-            LogicalPos::new(BlockPath::top(0), 0),
-            LogicalPos::new(BlockPath::top(1), 1),
-        );
-        assert!(block_fragment.iter().all(|b| match b {
-            Block::Paragraph(p) => p.section_end.is_none(),
-            _ => true,
-        }));
-        let (pasted2, _) = d.insert_rich_blocks(d.end_of_document(), &block_fragment);
+        let (pasted2, _) = d.insert_rich_blocks(d.end_of_document(), &fragment);
         assert_eq!(pasted2.effective_sections().len(), before);
     }
 
@@ -17616,6 +17526,7 @@ mod tests {
                 run: SpanStyle::default(),
                 next: None,
                 is_default: false,
+                gallery: StyleGallery::default(),
             },
         );
         let mut para = doc.nth_paragraph(0).unwrap().clone();
@@ -18579,7 +18490,7 @@ mod tests {
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
         /* Slice "lo wor" (bytes 3-9) — the bold span clips to 3-6, local. */
-        let cut = doc.slice(
+        let cut = doc.slice_blocks(
             LogicalPos {
                 path: BlockPath::top(0),
                 offset: 3,
@@ -18590,9 +18501,10 @@ mod tests {
             },
         );
         assert_eq!(cut.len(), 1);
-        assert_eq!(cut[0].text, "lo wor");
+        let cut = cut[0].as_paragraph().expect("a paragraph");
+        assert_eq!(cut.text, "lo wor");
         assert_eq!(
-            cut[0].spans,
+            cut.spans,
             vec![StyleRun {
                 start: 3,
                 end: 6,
@@ -18911,9 +18823,12 @@ mod tests {
         refuses an endpoint that addresses no paragraph. */
         assert_eq!(d.text_range(at(1, 1), far.clone()), "");
         assert_eq!(d.text_range(at(1, 1), at(2, 2)), "d\nef");
-        let texts = |ps: Vec<Paragraph>| ps.into_iter().map(|p| p.text).collect::<Vec<_>>();
-        assert_eq!(texts(d.slice(at(0, 1), far.clone())), ["b", "cd", "ef"]);
-        assert_eq!(d.slice_blocks(at(0, 1), far.clone()).len(), 3);
+        let texts: Vec<String> = d
+            .slice_blocks(at(0, 1), far.clone())
+            .iter()
+            .filter_map(|b| b.as_paragraph().map(|p| p.text.clone()))
+            .collect();
+        assert_eq!(texts, ["b", "cd", "ef"]);
         let deleted = d.delete_range(at(0, 1), far);
         assert_eq!(deleted.blocks.len(), 1);
         assert_eq!(
@@ -19994,11 +19909,18 @@ mod tests {
 
     #[test]
     fn date_picture_render_and_switch_parse() {
-        assert_eq!(render_date_picture("M/d/yyyy", 2026, 7, 5), "7/5/2026");
-        assert_eq!(render_date_picture("dd MM yy", 2026, 7, 5), "05 07 26");
+        let on = |picture: &str, date| {
+            let env = FieldEnv {
+                date: Some(date),
+                ..Default::default()
+            };
+            render_date_time_picture(picture, &env)
+        };
+        assert_eq!(on("M/d/yyyy", (2026, 7, 5)).as_deref(), Some("7/5/2026"));
+        assert_eq!(on("dd MM yy", (2026, 7, 5)).as_deref(), Some("05 07 26"));
         assert_eq!(
-            render_date_picture("yyyy-MM-dd", 2026, 12, 31),
-            "2026-12-31"
+            on("yyyy-MM-dd", (2026, 12, 31)).as_deref(),
+            Some("2026-12-31")
         );
         let f = Field {
             start: 0,
@@ -20195,6 +20117,7 @@ mod image_label_tests {
                 width_emu: 914_400,
                 height_emu: 914_400,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: anchor_doc_pr.map(|x| {
                 Box::new(FloatAnchor {
@@ -20604,7 +20527,6 @@ mod wire_validation_tests {
                         }
                     }
                     let _ = doc.text_range(pos(0, a), pos(0, b));
-                    let _ = doc.slice(pos(0, a), pos(0, b));
                     let _ = doc.slice_blocks(pos(0, a), pos(0, b));
                 }
             }

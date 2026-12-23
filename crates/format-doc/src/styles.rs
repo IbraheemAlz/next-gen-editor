@@ -261,6 +261,11 @@ impl StyleSheet {
                             run: own.1,
                             next,
                             is_default: default_istd == Some(istd),
+                            /* Issue #658 — the STD's hidden / semi-hidden /
+                            quick-style flags and uiPriority are not read
+                            yet (#802): the gallery falls back to Word's
+                            built-in names. */
+                            gallery: engine::StyleGallery::default(),
                         },
                     );
                     slots[istd] = Slot::Paragraph {

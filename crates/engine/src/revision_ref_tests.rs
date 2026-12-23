@@ -162,11 +162,13 @@ fn a_pending_revision_shifts_when_its_neighbour_resolves() {
 fn a_missing_revision_is_a_no_op() {
     let d = picture_paragraph(RevisionKind::Insert);
     let missing = RevisionRef {
+        story: crate::StoryRef::body(),
         path: BlockPath::top(1),
         slot: RevisionSlot::Mark(0),
     };
     assert!(d.resolve_revision(&missing, true).is_none());
     let bad_index = RevisionRef {
+        story: crate::StoryRef::body(),
         path: BlockPath::top(0),
         slot: RevisionSlot::Text(7),
     };
@@ -383,6 +385,7 @@ fn either_half_of_a_move_resolves_the_pair_and_its_markers() {
     for slot in [RevisionSlot::Text(0), RevisionSlot::Text(1)] {
         let d = build();
         let at = RevisionRef {
+            story: crate::StoryRef::body(),
             path: BlockPath::top(0),
             slot,
         };

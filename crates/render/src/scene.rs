@@ -90,9 +90,16 @@ pub enum DisplayCmd {
     /// the backend looks the decoded bitmap up via its image-cache
     /// callback and falls back to a placeholder rectangle on miss
     /// (image bytes not yet decoded, or the key resolved nothing).
+    ///
+    /// Issue #191 — `crop` is the picture's crop rectangle: the window it
+    /// leaves ([`engine::ImageCrop::window`]) fills `rect`, or — with a
+    /// negative (padding) edge — part of it. A turned or mirrored picture
+    /// is the same command inside a [`Self::PushTransform`] about the
+    /// rect's centre ([`push_picture`]).
     DrawImage {
         rect: Rect,
         media_key: String,
+        crop: engine::ImageCrop,
     },
     /// UI-polish sprint — paint one page "card" (Google Docs / Word
     /// print-layout look): a white rectangle floating over the gray
@@ -343,11 +350,43 @@ fn paint_floats(page: &PageBox, top: f32, behind: bool, cmds: &mut Vec<DisplayCm
             paint_text_box(f, 0.0, top, BorderUnits::screen(page.scale), cmds);
             continue;
         }
-        cmds.push(DisplayCmd::DrawImage {
-            rect: Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
-            media_key: f.rel_id.clone(),
-        });
+        push_picture(
+            cmds,
+            Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
+            f.rel_id.clone(),
+            &f.framing,
+        );
     }
+}
+
+/// Issue #191 — the ONE lowering of a picture: `rect` is its UNROTATED
+/// frame, `framing` what it does inside. An upright picture is a bare
+/// [`DisplayCmd::DrawImage`]; a turned or mirrored one is drawn through
+/// "mirror, then turn clockwise" about the frame's centre.
+fn push_picture(
+    cmds: &mut Vec<DisplayCmd>,
+    rect: Rect,
+    media_key: String,
+    framing: &engine::ImageFraming,
+) {
+    let draw = DisplayCmd::DrawImage {
+        rect,
+        media_key,
+        crop: framing.crop,
+    };
+    if framing.is_upright() {
+        cmds.push(draw);
+        return;
+    }
+    let [a, b, c, d] = framing.matrix_y_down();
+    let centre = rect.center().to_vec2();
+    cmds.push(DisplayCmd::PushTransform(
+        Affine::translate(centre)
+            * Affine::new([a, b, c, d, 0.0, 0.0])
+            * Affine::translate(-centre),
+    ));
+    cmds.push(draw);
+    cmds.push(DisplayCmd::PopTransform);
 }
 
 /// Issue #83 — paint one text box: shape fill, the story clipped to the
@@ -442,10 +481,12 @@ fn paint_frame_floats(
         } else if f.size.width > 0.0 && f.size.height > 0.0 {
             let x0 = (content_x + f.origin.x) as f64;
             let y0 = (content_y + f.origin.y) as f64;
-            cmds.push(DisplayCmd::DrawImage {
-                rect: Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
-                media_key: f.rel_id.clone(),
-            });
+            push_picture(
+                cmds,
+                Rect::new(x0, y0, x0 + f.size.width as f64, y0 + f.size.height as f64),
+                f.rel_id.clone(),
+                &f.framing,
+            );
         }
     }
 }
@@ -811,7 +852,7 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                 the run loop so the pen stays in sync. Collected separately
                 from text glyphs so the renderer routes them through
                 `DisplayCmd::DrawImage` instead of `DrawGlyphRun`. */
-                let mut images: Vec<(f64, f64, f64, f64, String)> = Vec::new();
+                let mut images: Vec<(Rect, String, engine::ImageFraming)> = Vec::new();
                 /* Issue #80 — note markers are real superscript glyphs
                 now (shaped by `layout::paragraph::shape_note_marker`
                 into their own run with a raised baseline), so they
@@ -834,7 +875,18 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                         let y1 = baseline;
                         let y0 = y1 - (glyph.inline_object_height as f64);
                         let x1 = x0 + (glyph.x_advance as f64);
-                        images.push((x0, y0, x1, y1, rel.to_string()));
+                        let mut rect = Rect::new(x0, y0, x1, y1);
+                        let mut framing = engine::ImageFraming::default();
+                        /* Issue #191 — a framed picture: its own frame,
+                        centred in the box the line reserved. */
+                        if let Some(p) = glyph.inline_picture.as_deref() {
+                            rect = Rect::from_center_size(
+                                rect.center(),
+                                (p.size.width as f64, p.size.height as f64),
+                            );
+                            framing = p.framing;
+                        }
+                        images.push((rect, rel.to_string(), framing));
                         pen += glyph.x_advance;
                         continue;
                     }
@@ -866,11 +918,8 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                     pen += glyph.x_advance;
                 }
                 let run_x1 = (line_x as f64) + (pen as f64);
-                for (x0, y0, x1, y1, media_key) in images {
-                    cmds.push(DisplayCmd::DrawImage {
-                        rect: Rect::new(x0, y0, x1, y1),
-                        media_key,
-                    });
+                for (rect, media_key, framing) in images {
+                    push_picture(cmds, rect, media_key, &framing);
                 }
 
                 /* Background highlight — emitted before the glyphs so it sits

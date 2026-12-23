@@ -396,6 +396,7 @@ fn mutating_cases() -> Vec<Case> {
             vec![Command::EnterHeaderFooter {
                 page: 0,
                 area: HeaderFooterArea::Header,
+                slot: None,
             }],
             insert("head"),
         ),
@@ -600,6 +601,12 @@ fn query_cases() -> Vec<Case> {
             },
         ),
         case("images: rects", text_doc, vec![], Command::GetImageRects),
+        case(
+            "styles: gallery",
+            text_doc,
+            vec![],
+            Command::GetStyleGallery,
+        ),
         /* Issue #742 — selecting the review mode the engine is already in
         changes nothing a save would write. (A real flip is a mutation:
         see `mutating_cases` and `track_changes_flip_is_a_saved_change`.) */
@@ -1126,6 +1133,7 @@ fn a_formatting_no_op_in_a_header_is_not_an_edit() {
             Command::EnterHeaderFooter {
                 page: 0,
                 area: HeaderFooterArea::Header,
+                slot: None,
             },
         );
         apply(&mut e, insert("head"));

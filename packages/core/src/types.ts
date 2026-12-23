@@ -100,6 +100,8 @@ export type {
     ReadWarningKind,
     SaveNote,
     SaveNoteKind,
+    StyleGalleryEntry,
+    StylePreview,
     PictureNotPasted,
     PictureSkipReason,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
@@ -108,6 +110,7 @@ import type {
     BlockPath,
     Command,
     Event,
+    HeaderFooterArea,
     PictureNotPasted,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
@@ -294,6 +297,14 @@ export interface RecoveryReport {
     /** Issue #503 - replayed log-tail commands the engine's argument guards
      *  refused (skipped, not applied). Absent / `0` = none. */
     refusedCommands?: number;
+    /** Issue #708 - replayed commands whose effect needed the page layout
+     *  the replay does not have: their result may differ from the live
+     *  session's. Absent / `0` = none. */
+    layoutDependentCommands?: number;
+    /** Issue #712 - replayed commands that answered an error and changed
+     *  nothing (the live session was refused too). Nothing is lost.
+     *  Absent / `0` = none. */
+    skippedCommands?: number;
     /** Issue #270 — why the recovery ran: a worker `trap`, or an in-place
      *  `renderer-retry` (a planned respawn, no crash). Absent = `trap`.
      *  Issue #646 — `session-kept`: the boot reopened the previous page's
@@ -344,6 +355,22 @@ export interface RevisionSnapshot {
      *  body, 1 = a top-level table's cell or row, 2 = a table nested in a
      *  cell, …). */
     depth?: number;
+    /** Issue #368 — the story the change is in when it is not the body:
+     *  `block`, `start`, `end` and `path` are rooted in it. */
+    story?: RevisionStory;
+}
+
+/** Issue #368 — the header, footer, note or text box a tracked change is
+ *  in. */
+export interface RevisionStory {
+    /** `editing_story.area` while that story is edited (`TextBox` for a box
+     *  anchored anywhere). */
+    area: HeaderFooterArea;
+    /** The story's id; the same string as `editing_story.rid`. */
+    rid: string;
+    /** A note's mark as printed (`2`, `iv`); absent for every other story
+     *  and for a note with a mark of its own. */
+    marker?: string;
 }
 
 /** Read-only comment row consumed by the Comments rail. Sprint 7
