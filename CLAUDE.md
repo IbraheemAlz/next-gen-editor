@@ -600,6 +600,25 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   `targets_plain_text` over the same targets as formatting (cells `\t`, rows `\n`).
   Review mode keeps #365 for Backspace; Delete marks the entered rows' cell text
   (`try_tracked_delete_range_rows`). Spec: UX_BEHAVIOR_SPEC §IV.3 / §IV.10 / §IV.11.
+- **A paste reads every flavour and never drops a picture in silence
+  (issues #613 / #614 / #616 / #749 / #781).** `HiddenInput.onPaste` hands
+  the event's own `clipboardData` to `input/clipboard.ts` `paste()` (the raw
+  HTML — Word's `<style>` `@list` rules survive only there — and a
+  screenshot's picture file), else the async clipboard; ONE pure decision,
+  `ts/src/input/paste-plan.ts` `planPaste`, picks picture / HTML / plain. A
+  picture alone goes in through `INSERT_IMAGE` (`FitWidth`), and an insert
+  aimed at the live selection REPLACES it (`do_insert_image` → `paste_base`).
+  `PASTE_HTML` answers `SELECTION_CHANGED.pictures_not_pasted` (per
+  `PictureSkipReason`: too large, unsupported format, web address — never
+  fetched, COEP and privacy, decision #614 —, linked file, no data); the
+  shell's own refusals ride `EngineClient.reportPasteNotes`; both land in
+  `@nge/core` `lastPasteNotes()` → `RecoveryBanner` `paste-notes`. The CSS
+  readers in `engine::html` (`css_color_value`: alpha 0 / `transparent` paints
+  nothing, translucent is composited on white; `css_font_size_pt`: every
+  unit in POINTS — the writers emit `pt`; `css_font_family`: Word for the
+  web's `*_MSFontService` / `*_EmbeddedFont` aliases are their base family,
+  generic families are none) are ONE each: run styles, cell shading and
+  border colours share them. Spec: UX_BEHAVIOR_SPEC §V.2 / §V.2a.
 - **Table commands and the `TABLE_CELLS` rectangle address GRID columns (issues
   #484 / #175).** `InsertColumn`, `DeleteColumn`, `MergeCells`, `SplitCell`,
   `SetCellShading`, `SetCellBorders` and the selection rectangle take the

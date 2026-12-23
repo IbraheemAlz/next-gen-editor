@@ -278,6 +278,11 @@ pub enum Command {
         left: ParagraphId,
         right: ParagraphId,
     },
+    /// Insert a picture at `at` (`fit`: its natural size, or shrunk to the
+    /// text column / page). Issue #613 — an `at` that is an end of the
+    /// live non-empty selection (the shell sends the caret: the toolbar's
+    /// Insert → Image, a pasted screenshot) REPLACES that selection, as a
+    /// paste does, in one undo step; any other `at` inserts beside it.
     InsertImage {
         at: LogicalPos,
         image: ImageBlob,

@@ -132,6 +132,9 @@ mod count_tests;
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
 mod field_audit_tests;
+/// Issues #781 / #749 — other word processors' clipboard HTML.
+#[cfg(test)]
+mod html_paste_tests;
 /// Issues #752 / #768 / #744 — Backspace at an item's start, Tab on a
 /// list's first item, Restart / Continue numbering.
 mod list_edit;

@@ -536,6 +536,18 @@ pub enum Event {
         /// from producers that predate it.
         #[serde(default)]
         reveal_caret: bool,
+        /// Issue #616 — the pictures a rich paste (`PasteHtml`) carried
+        /// that did not come across, counted per reason (one entry per
+        /// reason, in [`PictureSkipReason`] order): over the clipboard's
+        /// size budget, a format the paste does not take, only linked to a
+        /// web address or a file the page cannot read (issue #614), or no
+        /// picture data at all. The text arrives either way; non-empty
+        /// means the shell must say what was left behind (`@nge/core`
+        /// `lastPasteNotes()`). Empty on every other reply. Additive:
+        /// skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        pictures_not_pasted: Vec<PictureNotPasted>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -1027,6 +1039,39 @@ pub struct ClipboardMedia {
     #[serde(with = "serde_bytes")]
     #[tsify(type = "Uint8Array")]
     pub data: Vec<u8>,
+}
+
+/// Issue #616 - why a picture of a paste did not come across
+/// ([`PictureNotPasted`]). A stable code: never rename a variant, only add.
+#[derive(
+    Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PictureSkipReason {
+    /// Over the clipboard's picture budget (16 MiB): the copying editor
+    /// carried it by key only, or the picture itself is larger.
+    TooLarge,
+    /// A format the paste does not take (only PNG, JPEG, GIF and WebP):
+    /// EMF / WMF / TIFF / BMP / SVG, or picture data that does not decode.
+    UnsupportedFormat,
+    /// Issue #614 - only a web address (`http:` / `https:`): the editor
+    /// does not download pictures (it is cross-origin isolated, and a paste
+    /// must not reach out to the network on the user's behalf).
+    WebAddress,
+    /// Issue #614 - only a link to a file the page cannot read: Word's
+    /// `file:///…/clip_image001.png`, an e-mail's `cid:` attachment, a
+    /// `blob:` URL of another page, a relative path.
+    LinkedFile,
+    /// No picture data at all.
+    NoData,
+}
+
+/// Issue #616 - `count` pictures of one paste that did not come across for
+/// one `reason` ([`Event::SelectionChanged::pictures_not_pasted`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct PictureNotPasted {
+    pub reason: PictureSkipReason,
+    pub count: u32,
 }
 
 /// Issue #485 - one coalesced write decision on
@@ -1863,6 +1908,40 @@ pub enum A11yPatch {
 #[cfg(test)]
 mod a11y_note_wire_tests {
     use super::*;
+
+    /// Issue #616 - a paste's left-behind pictures are stable codes on the
+    /// wire: `{ reason: "WEB_ADDRESS", count }`, one per reason.
+    #[test]
+    fn pictures_not_pasted_wire_shape() {
+        let v = serde_json::to_value(vec![
+            PictureNotPasted {
+                reason: PictureSkipReason::TooLarge,
+                count: 2,
+            },
+            PictureNotPasted {
+                reason: PictureSkipReason::WebAddress,
+                count: 1,
+            },
+        ])
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!([
+                { "reason": "TOO_LARGE", "count": 2 },
+                { "reason": "WEB_ADDRESS", "count": 1 },
+            ])
+        );
+        for (reason, code) in [
+            (PictureSkipReason::UnsupportedFormat, "UNSUPPORTED_FORMAT"),
+            (PictureSkipReason::LinkedFile, "LINKED_FILE"),
+            (PictureSkipReason::NoData, "NO_DATA"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(reason).unwrap(),
+                serde_json::json!(code)
+            );
+        }
+    }
 
     /// Issue #348 — an untyped error keeps its pre-#348 wire shape (no
     /// `kind` key) and an old payload decodes; a typed one carries `kind`.
