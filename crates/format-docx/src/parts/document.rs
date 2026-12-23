@@ -2552,9 +2552,11 @@ pub(crate) fn parse_document_xml_with_events(
                         let source_xml = slice_element(xml, prev_pos, end, b"w:p");
                         let (props, _) =
                             resolver.resolve_paragraph(None, ParaProperties::default());
-                        let list_item = props.list_item;
+                        /* Issue #630 — the default style's list, if any;
+                        nothing direct. */
+                        let list_item = props.list_binding();
                         markup.open_paragraph(&e, &ns, end);
-                        let source_markup = markup.finish(0, &props, &None, list_item);
+                        let source_markup = markup.finish(0, &props, &None, None);
                         out_blocks.push(Block::Paragraph(Paragraph {
                             props,
                             list_item,
@@ -3560,6 +3562,23 @@ pub(crate) fn parse_document_xml_with_events(
                         OWN direction; the cascade turns them to the side
                         the RESOLVED direction names. */
                         std::mem::take(&mut pbdr_logical).fold_into(&mut direct_ppr);
+                        /* Compose the paragraph's OWN `ListItem` from the
+                        numPr accumulators; partial refs (numId without
+                        ilvl) default the missing level to 0 — Word treats
+                        an absent `<w:ilvl>` as level 0. An `ilvl` with no
+                        `numId` binds nothing of its own (the style's list
+                        stays). Issue #630 — it joins the direct pPr, so the
+                        engine tells the paragraph's own `<w:numPr>` from
+                        one its style gives (a restyle keeps it; the writer
+                        spells only it). */
+                        direct_ppr.list_item = match (list_num_id.take(), list_ilvl.take()) {
+                            (Some(num_id), ilvl) => Some(ListItem {
+                                num_id,
+                                ilvl: ilvl.unwrap_or(0),
+                            }),
+                            (None, _) => None,
+                        };
+                        let direct_list_item = direct_ppr.list_item;
                         let direct_overrides_for_paragraph = direct_ppr.clone();
                         /* Paragraph cascade: bake direct_ppr on top of doc
                         defaults + pStyle chain. */
@@ -3567,29 +3586,20 @@ pub(crate) fn parse_document_xml_with_events(
                             p_style_id.take().as_deref(),
                             std::mem::take(&mut direct_ppr),
                         );
-                        /* Compose `ListItem` from the per-paragraph numPr
-                        accumulators; partial refs (numId without ilvl, or
-                        vice versa) default the missing field to 0 — Word
-                        treats absent `<w:ilvl>` as level 0.
-
-                        Audit gap A.M17 — when the paragraph has no
-                        direct `<w:pPr><w:numPr>` but its resolved style
-                        cascade (`props.list_item`) carries one, inherit
-                        the binding. Direct numPr still wins (highest
-                        specificity). The cascade was folded by
-                        `resolve_paragraph` above. */
-                        let list_item = match (list_num_id.take(), list_ilvl.take()) {
-                            (Some(num_id), ilvl) => Some(ListItem {
-                                num_id,
-                                ilvl: ilvl.unwrap_or(0),
-                            }),
-                            (None, _) => props.list_item,
-                        };
+                        /* Audit gap A.M17 / issue #630 — the list the
+                        paragraph is in: its own numPr, else its style
+                        cascade's (the cascade folded by
+                        `resolve_paragraph` above — direct wins), `numId`
+                        0 being none. The ONE rule the engine's cascade
+                        applies too (`ParaProperties::list_binding`). */
+                        let list_item = props.list_binding();
+                        /* The recorded pPr bytes spell the DIRECT binding
+                        (what the writer verifies them against). */
                         let mut source_markup = markup.finish(
                             para_text.len() as u32,
                             &props,
                             &style_id_for_paragraph,
-                            list_item,
+                            direct_list_item,
                         );
                         /* Issues #262 / #303 — the recorded pPr bytes carry
                         the mark revisions: verified against them on write. */
