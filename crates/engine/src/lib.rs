@@ -119,6 +119,7 @@ mod list_toggle_tests;
 /// the default character style formats runs naming none.
 #[cfg(test)]
 mod minted_paragraph_tests;
+mod nesting;
 #[cfg(test)]
 mod para_border_cascade_tests;
 mod para_change;
@@ -169,8 +170,12 @@ mod tracked_paste_tests;
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+pub use nesting::{
+    MAX_TABLE_NESTING, MAX_TEXT_BOX_NESTING, NestingExcess, NestingKind, blocks_nesting_excess,
+    fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
+    path_cell_depth,
+};
 pub use para_change::ParaPropsChange;
-pub use revisions::{MAX_REVISION_TABLE_DEPTH, for_each_paragraph_nested};
 use text_remap::join_at_seam;
 pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
@@ -3978,8 +3983,14 @@ pub struct ParaProperties {
     /// [`Self::grab_bag`]. An attachment like the bag: the resolved
     /// `props` carry the direct level's, style definitions never have
     /// one. Layout-inert. Skipped when `None`, so an older snapshot
-    /// encodes unchanged.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// encodes unchanged. Issue #378 — one level deep by the model's own
+    /// rule (a recorded `<w:pPr>` holds no change record): the reader
+    /// reads none inside a recorded one, and a snapshot's decode drops one
+    /// ([`para_change::de_change`]), so the type's recursion never nests.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "para_change::de_change"
+    )]
     pub change: Option<Box<ParaPropsChange>>,
 }
 
@@ -10925,7 +10936,7 @@ impl DocumentTree {
                     dropped_f = f;
                 }
             };
-            for idx in sp_idx..ep_idx {
+            for idx in existing_siblings(container.len(), sp_idx, u64::from(ep_idx)) {
                 if let Some(p) = container.get(idx as usize).and_then(|b| b.as_paragraph()) {
                     fold(p);
                 }
@@ -10936,7 +10947,12 @@ impl DocumentTree {
         let parent = start.path.parent();
         /* Drop every block strictly after sp up to and including ep,
         then replace sp with the merged paragraph. */
-        for idx in ((sp_idx + 1)..=ep_idx).rev() {
+        let dropped = existing_siblings(
+            container.len(),
+            sp_idx.saturating_add(1),
+            u64::from(ep_idx) + 1,
+        );
+        for idx in dropped.rev() {
             let child = parent.clone().push(PathStep::Block(idx));
             delete_block_at_path(&mut blocks, &child);
         }
@@ -11244,14 +11260,15 @@ impl DocumentTree {
         let Some(container) = parent_container_snapshot(self, &start.path) else {
             return Vec::new();
         };
-        let mut out: Vec<Paragraph> = Vec::with_capacity((ep_idx - sp_idx + 1) as usize);
+        let span = existing_siblings(container.len(), sp_idx, u64::from(ep_idx) + 1);
+        let mut out: Vec<Paragraph> = Vec::with_capacity(span.len());
         if let Some(p) = container
             .get(sp_idx as usize)
             .and_then(|b| b.as_paragraph())
         {
             out.push(strip_section_marker(p.split_at(start.offset).1));
         }
-        for idx in (sp_idx + 1)..ep_idx {
+        for idx in existing_siblings(container.len(), sp_idx.saturating_add(1), u64::from(ep_idx)) {
             if let Some(p) = container.get(idx as usize).and_then(|b| b.as_paragraph()) {
                 out.push(strip_section_marker(p.clone()));
             }
@@ -11482,7 +11499,8 @@ impl DocumentTree {
         let Some(container) = parent_container_snapshot(self, &start.path) else {
             return Vec::new();
         };
-        let mut out: Vec<Block> = Vec::with_capacity((ep_idx - sp_idx + 1) as usize);
+        let span = existing_siblings(container.len(), sp_idx, u64::from(ep_idx) + 1);
+        let mut out: Vec<Block> = Vec::with_capacity(span.len());
         if let Some(p) = container
             .get(sp_idx as usize)
             .and_then(|b| b.as_paragraph())
@@ -11491,7 +11509,7 @@ impl DocumentTree {
                 p.split_at(start.offset).1,
             )));
         }
-        for idx in (sp_idx + 1)..ep_idx {
+        for idx in existing_siblings(container.len(), sp_idx.saturating_add(1), u64::from(ep_idx)) {
             if let Some(b) = container.get(idx as usize) {
                 out.push(match b {
                     Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
@@ -11515,6 +11533,12 @@ impl DocumentTree {
     /// the last input block + the target's tail. Returns the new tree
     /// and the caret at the end of the inserted content.
     pub fn insert_rich_blocks(&self, at: LogicalPos, blocks_in: &[Block]) -> (Self, LogicalPos) {
+        /* Issue #378 — the paste door of the nesting bound: a fragment
+        whose tables would nest past `MAX_TABLE_NESTING` cells at `at` is
+        flattened to the room left there (the caret's cells count; a
+        fallback target is shallower, so this never under-flattens). */
+        let fitted = crate::nesting::fit_fragment_at(blocks_in, &at.path);
+        let blocks_in: &[Block] = &fitted;
         /* The all-paragraph shape delegates to `insert_rich`, which
         remaps the anchors itself. */
         if blocks_in.iter().all(|b| matches!(b, Block::Paragraph(_))) {
@@ -14170,6 +14194,22 @@ pub fn parent_container_len(doc: &DocumentTree, path: &BlockPath) -> Option<usiz
     )
 }
 
+/// Issues #374 / #422 — the sibling indices `from..to` (`to` exclusive,
+/// widened so `last + 1` never overflows) clipped to the `len` blocks that
+/// exist. Block indices arrive off the wire: a fuzz-generated range edit
+/// with an end index near `u32::MAX` used to loop over four billion missing
+/// siblings (#374: 88 s for one `SetLineSpacing`, over ten minutes for the
+/// reported sequence), and a missing index addresses nothing, so the
+/// clipped loop visits exactly the blocks the unclipped one found. Every
+/// loop over a span of sibling indices ([`DocumentTree::range_targets`],
+/// the linear `delete_range` / `slice` / `slice_blocks` / `text_range`)
+/// iterates this range, so its length — never more than `len` — is the
+/// loop's whole work.
+pub(crate) fn existing_siblings(len: usize, from: u32, to: u64) -> std::ops::Range<u32> {
+    let stop = to.min(len as u64) as u32;
+    from.min(stop)..stop
+}
+
 /// Same parent container? Two paragraph paths share a container
 /// when every step but the last is identical.
 pub fn same_parent(a: &BlockPath, b: &BlockPath) -> bool {
@@ -14203,7 +14243,7 @@ pub fn order_positions(a: LogicalPos, b: LogicalPos) -> (LogicalPos, LogicalPos)
 /// Issue #509 — visit every paragraph of `blocks` in the document order
 /// list numbering runs in: top-level paragraphs and, depth first, the
 /// paragraphs of every table cell (nested tables included, bounded by
-/// [`MAX_REVISION_TABLE_DEPTH`]); a vertically merged continuation cell
+/// [`MAX_TABLE_NESTING`]); a vertically merged continuation cell
 /// is skipped — its content is ignored at render time. `f` gets the
 /// paragraph's full path. [`rendered_paragraphs_mut`] is the mutable twin;
 /// both must enumerate identically.
@@ -14217,7 +14257,7 @@ fn visit_rendered_paragraphs<'a>(
         steps.push(PathStep::Block(bi as u32));
         match block {
             Block::Paragraph(p) => f(steps, p),
-            Block::Table(t) if depth < MAX_REVISION_TABLE_DEPTH => {
+            Block::Table(t) if depth < MAX_TABLE_NESTING => {
                 for (ri, row) in t.rows.iter().enumerate() {
                     for (ci, cell) in row.cells.iter().enumerate() {
                         if cell.props.v_merge == VMergeRole::Continue {
@@ -14246,7 +14286,7 @@ fn has_rendered_list_paragraph<'a>(
 ) -> bool {
     blocks.into_iter().any(|block| match block {
         Block::Paragraph(p) => p.list_item.is_some(),
-        Block::Table(t) if depth < MAX_REVISION_TABLE_DEPTH => t
+        Block::Table(t) if depth < MAX_TABLE_NESTING => t
             .rows
             .iter()
             .flat_map(|row| row.cells.iter())
@@ -14265,7 +14305,7 @@ pub fn rendered_paragraphs_mut<'a>(
     fn push<'a>(block: &'a mut Block, depth: u32, out: &mut Vec<&'a mut Paragraph>) {
         match block {
             Block::Paragraph(p) => out.push(p),
-            Block::Table(t) if depth < MAX_REVISION_TABLE_DEPTH => {
+            Block::Table(t) if depth < MAX_TABLE_NESTING => {
                 for row in t.rows.iter_mut() {
                     for cell in row.cells.iter_mut() {
                         if cell.props.v_merge == VMergeRole::Continue {
@@ -14357,7 +14397,7 @@ fn collect_range_block(
             });
             !is_end
         }
-        Block::Table(t) if depth < MAX_REVISION_TABLE_DEPTH => {
+        Block::Table(t) if depth < MAX_TABLE_NESTING => {
             for (ri, row) in t.rows.iter().enumerate() {
                 for (ci, cell) in row.cells.iter().enumerate() {
                     if cell.props.v_merge == VMergeRole::Continue {
@@ -14413,7 +14453,7 @@ fn collect_whole_paragraphs(
                 hi: p.text.len() as u32,
                 mark: true,
             }),
-            Block::Table(t) if depth < MAX_REVISION_TABLE_DEPTH => {
+            Block::Table(t) if depth < MAX_TABLE_NESTING => {
                 for (ri, row) in t.rows.iter().enumerate() {
                     for (ci, cell) in row.cells.iter().enumerate() {
                         if cell.props.v_merge == VMergeRole::Continue {
@@ -14443,7 +14483,7 @@ impl DocumentTree {
     /// the start's offset, the last up to the end's, every other one
     /// whole. Endpoints are ordered first; an endpoint that does not
     /// address a paragraph reaches whatever follows / precedes it in
-    /// document order. Bounded by [`MAX_REVISION_TABLE_DEPTH`].
+    /// document order. Bounded by [`MAX_TABLE_NESTING`].
     ///
     /// Issue #489 — every paragraph the range runs PAST has its mark
     /// covered ([`RangeTarget::mark`]); the last one's is not (the range
@@ -14473,12 +14513,11 @@ impl DocumentTree {
         ) else {
             return Vec::new();
         };
-        /* The indices come off the wire (#422): clip to the blocks that
-        exist instead of iterating up to a billion missing ones. */
-        let stop = (u64::from(last) + 1).min(self.blocks.len() as u64) as u32;
+        /* The indices come off the wire (#422 / #374): clip to the blocks
+        that exist instead of iterating up to a billion missing ones. */
         let mut out = Vec::new();
         let mut steps = Vec::new();
-        for i in first..stop {
+        for i in existing_siblings(self.blocks.len(), first, u64::from(last) + 1) {
             let Some(block) = self.blocks.get(i as usize) else {
                 break;
             };
@@ -18213,7 +18252,8 @@ mod tests {
         d.blocks.push_back(p);
         let start = LogicalPos::new(BlockPath::top(1), 0);
         let end = LogicalPos::new(BlockPath::top(u32::MAX), 0);
-        let started = std::time::Instant::now();
+        /* The work bound itself is `existing_siblings`' (issue #374, the
+        test below): no wall clock here. */
         let spaced = d.set_line_spacing(start.clone(), end.clone(), 2.0);
         let aligned = d.set_alignment(start.clone(), end.clone(), Alignment::Center);
         let styled = d.apply_style(
@@ -18224,7 +18264,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let lh =
             |doc: &DocumentTree, i: usize| doc.blocks[i].as_paragraph().unwrap().props.line_height;
         assert_eq!(lh(&spaced, 0), None);
@@ -18245,6 +18284,40 @@ mod tests {
             2.0,
         );
         assert!((0..3).all(|i| lh(&none, i).is_none()));
+    }
+
+    /// Issue #374 — the work of every loop over a span of wire sibling
+    /// indices is the length of its `existing_siblings` range: never more
+    /// than the container holds, whatever the wire said (the reported hang
+    /// was such a loop over four billion missing paragraphs). The linear
+    /// range functions given a `u32::MAX` end answer what the missing
+    /// indices imply: nothing past the last block.
+    #[test]
+    fn hostile_sibling_spans_cost_at_most_the_container() {
+        let past_u32 = u64::from(u32::MAX) + 1;
+        assert_eq!(existing_siblings(3, 0, past_u32), 0..3);
+        assert_eq!(existing_siblings(3, 1, 2), 1..2);
+        assert_eq!(existing_siblings(3, 5, past_u32).len(), 0);
+        assert_eq!(existing_siblings(3, u32::MAX, past_u32).len(), 0);
+        assert_eq!(existing_siblings(0, 0, 7).len(), 0);
+        let d = DocumentTree::from_paragraphs(["ab", "cd", "ef"].map(String::from));
+        let at = |block, offset| LogicalPos::new(BlockPath::top(block), offset);
+        let far = at(u32::MAX, 0);
+        /* Issue #561 — `text_range` reads `range_targets` (below) and
+        refuses an endpoint that addresses no paragraph. */
+        assert_eq!(d.text_range(at(1, 1), far.clone()), "");
+        assert_eq!(d.text_range(at(1, 1), at(2, 2)), "d\nef");
+        let texts = |ps: Vec<Paragraph>| ps.into_iter().map(|p| p.text).collect::<Vec<_>>();
+        assert_eq!(texts(d.slice(at(0, 1), far.clone())), ["b", "cd", "ef"]);
+        assert_eq!(d.slice_blocks(at(0, 1), far.clone()).len(), 3);
+        let deleted = d.delete_range(at(0, 1), far);
+        assert_eq!(deleted.blocks.len(), 1);
+        assert_eq!(
+            deleted.blocks[0].as_paragraph().map(|p| p.text.as_str()),
+            Some("a")
+        );
+        /* `range_targets` (every paragraph-level range command) too. */
+        assert_eq!(d.range_targets(&at(1, 0), &at(u32::MAX, 0)).len(), 2);
     }
 
     /// Issue #145 — `SetTabStops` must not clobber an existing leader

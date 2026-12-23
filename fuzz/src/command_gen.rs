@@ -461,11 +461,27 @@ pub enum Scenario {
     /// table cell, the numeric spellings - and the test counts every
     /// character that landed.
     PasteHtmlNbsp,
+    /// Issue #374 - the nightly `timeout-*` reproducers of 2026-10-09
+    /// (#374 itself, #402-#405, #411), decoded with that day's generator:
+    /// paragraph-range commands (`ApplyStyle`, `SetTabStops`,
+    /// `SetLineSpacing`, `ChangeListLevel`) whose block indices came off
+    /// the wire near `u32::MAX`, in the body and in a header / footer
+    /// story. Each looped over every index between its ends - four billion
+    /// missing paragraphs (#422 clipped them, #509's `range_targets` and
+    /// #374's `existing_siblings` keep every sibling loop clipped).
+    RangeCommandsHugeBlockIndex,
+    /// Issues #378 / #652 - nesting past the model's bound by command: an
+    /// HTML paste of a table tower 2 000 deep (never-closed rows / cells,
+    /// ~23 bytes a level: one recursion per level before the HTML door
+    /// capped it), then `InsertTable` 40 times into the innermost cell
+    /// (grids to the layout depth, refused after). The document keeps
+    /// `engine::MAX_TABLE_NESTING` throughout.
+    NestTablesPastTheBound,
 }
 
 impl Scenario {
     /// Every scenario, in the fixed order [`Scenario::index`] encodes.
-    pub const ALL: [Scenario; 18] = [
+    pub const ALL: [Scenario; 20] = [
         Scenario::NanZoom,
         Scenario::NanDeviceScale,
         Scenario::BadRenderDate,
@@ -491,6 +507,10 @@ impl Scenario {
         Scenario::PasteHtmlEntityBeforeMultibyte,
         // Issue #599 - appended, same rule.
         Scenario::PasteHtmlNbsp,
+        // Issue #374 - appended, same rule.
+        Scenario::RangeCommandsHugeBlockIndex,
+        // Issues #378 / #652 - appended, same rule.
+        Scenario::NestTablesPastTheBound,
     ];
 
     /// The committed corpus file this scenario's seed lives at, relative
@@ -515,6 +535,8 @@ impl Scenario {
             Scenario::InsertFieldOffsetMax => "repro_512_insert_field_offset_max",
             Scenario::PasteHtmlEntityBeforeMultibyte => "repro_592_paste_html_entity_multibyte",
             Scenario::PasteHtmlNbsp => "repro_599_paste_html_nbsp",
+            Scenario::RangeCommandsHugeBlockIndex => "repro_374_range_commands_huge_block_index",
+            Scenario::NestTablesPastTheBound => "repro_378_nest_tables_past_the_bound",
         }
     }
 
@@ -978,6 +1000,96 @@ impl Scenario {
                     // The numeric spellings and the named one together.
                     paste("<p>&#160;&#xA0;&nbsp; z</p>"),
                 ]
+            }
+            Scenario::RangeCommandsHugeBlockIndex => {
+                let at = |steps: Vec<u32>, offset: u32| LogicalPos {
+                    path: BlockPath {
+                        steps: steps
+                            .into_iter()
+                            .map(|idx| bridge::PathStep::Block { idx })
+                            .collect(),
+                    },
+                    offset,
+                };
+                let range = |start, end| LogicalRange { start, end };
+                vec![
+                    // #374's own input: the style range inside a footer.
+                    Command::EnterHeaderFooter {
+                        page: 0,
+                        area: HeaderFooterArea::Footer,
+                    },
+                    Command::ApplyStyle {
+                        range: range(
+                            at(vec![4_277_599_998], 875_770_417),
+                            at(vec![252_643_897], 0),
+                        ),
+                        style_id: None,
+                    },
+                    Command::ExitHeaderFooter,
+                    // #402 (timeout-4b0e507d): an empty start path.
+                    Command::SetTabStops {
+                        range: range(at(vec![], 1_533_932_274), at(vec![65_535], 520_093_696)),
+                        stops: vec![BridgeTabStop {
+                            position_pt: 13.392_671,
+                            kind: BridgeTabKind::Left,
+                            leader: None,
+                        }],
+                    },
+                    Command::SetLineSpacing {
+                        range: range(at(vec![1_667_591_269], 1_535_799_145), at(vec![0], 0)),
+                        multiplier: 0.0,
+                    },
+                    // #405 (timeout-9b150e6e).
+                    Command::ChangeListLevel {
+                        range: range(
+                            at(vec![1_886_416_997], 3_621_246_935),
+                            at(vec![1_702_063_730], 1_826_052_980),
+                        ),
+                        delta: 111,
+                    },
+                    // #404 (timeout-8deb2ef9): an end at `u32::MAX`.
+                    Command::SetTabStops {
+                        range: range(
+                            at(vec![2_122_219_108], 2_080_374_527),
+                            at(vec![4_294_344_318], u32::MAX),
+                        ),
+                        stops: Vec::new(),
+                    },
+                    // #411 (a004c4360de0).
+                    Command::ApplyStyle {
+                        range: range(
+                            at(vec![134_744_072], 2_399_207_250),
+                            at(vec![793_988_896], 3_093_530_771),
+                        ),
+                        style_id: None,
+                    },
+                    // #411 (c8514169): the same inside a header.
+                    Command::EnterHeaderFooter {
+                        page: 0,
+                        area: HeaderFooterArea::Header,
+                    },
+                    Command::ChangeListLevel {
+                        range: range(at(vec![1_465_341_783], 1_465_341_783), at(vec![0], 0)),
+                        delta: 0,
+                    },
+                ]
+            }
+            Scenario::NestTablesPastTheBound => {
+                let tower = "<table><tr><td>".repeat(2_000) + "deep" + &"</table>".repeat(2_000);
+                let mut cmds = vec![Command::PasteHtml { html: tower }];
+                let mut steps = vec![bridge::PathStep::Block { idx: 1 }];
+                for _ in 0..40 {
+                    cmds.push(Command::InsertTable {
+                        at: BlockPath {
+                            steps: steps.clone(),
+                        },
+                        rows: 1,
+                        cols: 1,
+                    });
+                    steps.push(bridge::PathStep::Cell { row: 0, col: 0 });
+                    steps.push(bridge::PathStep::Block { idx: 1 });
+                }
+                cmds
             }
         }
     }
@@ -2071,6 +2183,45 @@ mod tests {
             events[5]
         );
         assert!(engine.selection_is_valid());
+    }
+
+    /// Issue #374 (`repro_374_range_commands_huge_block_index`) - every
+    /// range command of the 2026-10-09 timeout reproducers answers, and
+    /// promptly: each one's sibling loop is clipped to the blocks that
+    /// exist (`existing_siblings`), so the whole sequence is a handful of
+    /// paragraph visits. The watchdog is a backstop with a budget no load
+    /// can reach (the unclipped loops took minutes); the work bound itself
+    /// is pinned in `engine`'s `hostile_sibling_spans_cost_at_most_the_container`.
+    #[test]
+    fn range_commands_with_huge_block_indices_return() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (engine, events) = apply_scenario(Scenario::RangeCommandsHugeBlockIndex);
+            let _ = tx.send((events.len(), engine.selection_is_valid()));
+        });
+        let (n, valid) = rx
+            .recv_timeout(std::time::Duration::from_secs(300))
+            .expect("the #374 sequence returns");
+        assert_eq!(n, 10);
+        assert!(valid);
+    }
+
+    /// Issues #378 / #652 (`repro_378_nest_tables_past_the_bound`) - the
+    /// paste and the `InsertTable` tower keep the model's nesting bound
+    /// (the fuzz invariant `check_invariants_for_fuzzing` includes it);
+    /// the text is pinned by engine-wasm `nesting_door_tests`.
+    #[test]
+    fn nesting_tables_past_the_bound_by_command_keeps_the_bound() {
+        let (engine, events) = apply_scenario(Scenario::NestTablesPastTheBound);
+        assert_eq!(events.len(), 41);
+        assert!(
+            !matches!(events[0], Event::Error { .. }),
+            "the paste lands: {:?}",
+            events[0]
+        );
+        engine
+            .check_invariants_for_fuzzing()
+            .expect("the nesting bound holds");
     }
 
     /// Issue #512 (`repro_512_insert_field_offset_max`) - every command of
