@@ -2226,60 +2226,68 @@ fn css_length_to_twips(v: &str) -> Option<i32> {
     Some((n * per).round().min(22.0 * 1440.0) as i32)
 }
 
-/// Find the first `<table` opening tag in `s` (case-insensitive),
-/// returning its start byte index or `None`.
+/// Find the first `<name` opening tag in `s` (ASCII case-insensitive; the
+/// name must end at `>`, `/`, whitespace or the end of `s`), returning its
+/// start byte index or `None`. Issue #374 / #378 — scans `s` in place: it
+/// used to lowercase the WHOLE rest of the input on every call, and the
+/// table scanners call it once per tag, so a paste of N nested tables cost
+/// O(N x input).
 fn find_open_tag(s: &str, name: &str) -> Option<usize> {
-    let needle_full = format!("<{name}");
-    let mut from = 0;
-    while let Some(rel) = find_ci(&s[from..], &needle_full) {
-        let at = from + rel;
-        let after = at + needle_full.len();
-        /* Reject tag-name prefix collisions: `<table` must end at `>`,
-        whitespace, or `/`. */
-        match s.as_bytes().get(after) {
-            None => return Some(at),
-            Some(&b) if b == b'>' || b == b'/' || b.is_ascii_whitespace() => return Some(at),
-            _ => from = after,
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while let Some(rel) = bytes.get(i..)?.iter().position(|&b| b == b'<') {
+        let at = i + rel;
+        if tag_name_at(bytes, at + 1, name.as_bytes()) {
+            return Some(at);
         }
+        i = at + 1;
     }
     None
 }
 
+/// `true` when `bytes[at..]` spells the tag name `name` (ASCII
+/// case-insensitive) and the name ends right after it: at `>`, `/`,
+/// whitespace or the end of the input (`<tablex` is no `<table`).
+fn tag_name_at(bytes: &[u8], at: usize, name: &[u8]) -> bool {
+    let Some(candidate) = at
+        .checked_add(name.len())
+        .and_then(|end| bytes.get(at..end))
+    else {
+        return false;
+    };
+    candidate.eq_ignore_ascii_case(name)
+        && match bytes.get(at + name.len()) {
+            None => true,
+            Some(&b) => b == b'>' || b == b'/' || b.is_ascii_whitespace(),
+        }
+}
+
 /// Locate the matching `</table>` for a `<table>` opening at `from`.
 /// Returns `(close_start, after_close)` byte offsets. Tolerates nested
-/// tables by counting depth.
+/// tables by counting depth. One forward scan (issue #374 / #378 — it
+/// re-searched, and re-lowercased, the rest of the input per tag).
 fn find_close_table(s: &str, from: usize) -> Option<(usize, usize)> {
+    const CLOSE: &[u8] = b"</table>";
+    let bytes = s.as_bytes();
     let mut depth: u32 = 1;
     let mut i = from + "<table".len();
-    while i < s.len() {
-        if let Some(open_rel) = find_open_tag(&s[i..], "table") {
-            let abs_open = i + open_rel;
-            if let Some(close_rel) = find_ci(&s[i..], "</table>") {
-                let abs_close = i + close_rel;
-                if abs_open < abs_close {
-                    depth += 1;
-                    i = abs_open + "<table".len();
-                    continue;
-                }
-                depth -= 1;
-                if depth == 0 {
-                    return Some((abs_close, abs_close + "</table>".len()));
-                }
-                i = abs_close + "</table>".len();
-                continue;
-            }
-            return None;
-        }
-        if let Some(close_rel) = find_ci(&s[i..], "</table>") {
-            let abs_close = i + close_rel;
+    while let Some(rel) = bytes.get(i..)?.iter().position(|&b| b == b'<') {
+        let at = i + rel;
+        if tag_name_at(bytes, at + 1, b"table") {
+            depth += 1;
+            i = at + "<table".len();
+        } else if bytes
+            .get(at..at + CLOSE.len())
+            .is_some_and(|c| c.eq_ignore_ascii_case(CLOSE))
+        {
             depth -= 1;
             if depth == 0 {
-                return Some((abs_close, abs_close + "</table>".len()));
+                return Some((at, at + CLOSE.len()));
             }
-            i = abs_close + "</table>".len();
-            continue;
+            i = at + CLOSE.len();
+        } else {
+            i = at + 1;
         }
-        return None;
     }
     None
 }
@@ -2442,7 +2450,7 @@ struct OpenRowSpan {
 /// Spans are bounded by Word's 63 columns (a cell past them is dropped
 /// with its content folded into the row's last cell — never lost) and by
 /// the rows the table has.
-fn parse_table_html(table_str: &str, target: &mut HtmlTarget<'_>) -> Option<Table> {
+fn parse_table_html(table_str: &str, cells: u32, target: &mut HtmlTarget<'_>) -> Option<Table> {
     const MAX_COLS: usize = crate::MAX_TABLE_COLS as usize;
     /* Skip past the opening `<table ...>`. */
     let open_end = table_str.find('>')?;
@@ -2483,9 +2491,9 @@ fn parse_table_html(table_str: &str, target: &mut HtmlTarget<'_>) -> Option<Tabl
         for (tag_body, cell_inner) in split_cells(row_inner) {
             cover(&mut g, &mut cells_out, &mut open);
             /* Cell contents — recursive descent: parse nested
-            paragraphs (and tables) into Block via `from_html_blocks`
-            for full nesting support. */
-            let blocks = from_html_blocks_in(cell_inner, target);
+            paragraphs (and tables) into Block via `blocks_at`, one cell
+            deeper (bounded by the nesting cap, issue #378). */
+            let blocks = blocks_at(cell_inner, cells + 1, target);
             if g >= MAX_COLS {
                 /* Past Word's column limit: the content joins the row's
                 last cell. */
@@ -2592,6 +2600,14 @@ fn parse_table_html(table_str: &str, target: &mut HtmlTarget<'_>) -> Option<Tabl
 /// descent. Inline images inside paragraphs are not extracted by this
 /// path — they are picked up by the inner `from_html`'s `<img>`
 /// handling (which fills in `inline_objects` on each Paragraph).
+///
+/// Issue #378 — the HTML door of the model's nesting bound (`.html` open
+/// and HTML paste both come through here): a table whose cells would sit
+/// deeper than [`crate::MAX_TABLE_NESTING`] cells is not parsed as a grid —
+/// its markup goes through [`from_html`], which keeps the text (one
+/// paragraph per `<tr>`) with an explicit stack. The descent therefore
+/// recurses at most that many levels whatever the input nests, and the
+/// result holds the model invariant.
 pub fn from_html_blocks(html: &str) -> Vec<Block> {
     from_html_blocks_in(html, &mut HtmlTarget::pointers_only())
 }
@@ -2608,6 +2624,11 @@ pub fn from_html_blocks_into(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Blo
 }
 
 fn from_html_blocks_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Block> {
+    blocks_at(html, 0, target)
+}
+
+/// [`from_html_blocks_in`] for markup already `cells` table cells deep.
+fn blocks_at(html: &str, cells: u32, target: &mut HtmlTarget<'_>) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {
@@ -2621,7 +2642,15 @@ fn from_html_blocks_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Block> {
                 match find_close_table(rest, idx) {
                     Some((_close_start, after_close)) => {
                         let table_str = &rest[idx..after_close];
-                        if let Some(t) = parse_table_html(table_str, target) {
+                        if cells >= crate::MAX_TABLE_NESTING {
+                            /* Its cells would sit past the cap: keep the
+                            text, not the grid. */
+                            out.extend(
+                                from_html_in(table_str, target)
+                                    .into_iter()
+                                    .map(Block::Paragraph),
+                            );
+                        } else if let Some(t) = parse_table_html(table_str, cells, target) {
                             out.push(Block::Table(t));
                         }
                         rest = &rest[after_close..];
@@ -2830,9 +2859,27 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
         })
     };
     let link = |links: &[Option<String>]| links.last().cloned().flatten();
+    /* Issue #378 — how many `stack` / `frames` entries are open under each
+    tag name. A close tag naming none of them is ignored WITHOUT scanning
+    the stack: a hostile tower's thousands of `</table>`s, closing cells
+    that pushed frames no `table` ever matched, rescanned every open cell
+    each (quadratic — seconds per 100 KB). A matching close truncates what
+    it scanned, so the scans of matched closes add up to the pushes. */
+    let mut open_styles: HashMap<String, usize> = HashMap::new();
+    let mut open_frames: HashMap<String, usize> = HashMap::new();
+    fn forget<'t>(open: &mut HashMap<String, usize>, gone: impl Iterator<Item = &'t String>) {
+        for tag in gone {
+            if let Some(n) = open.get_mut(tag) {
+                *n = n.saturating_sub(1);
+            }
+        }
+    }
+    let is_open =
+        |open: &HashMap<String, usize>, name: &str| open.get(name).is_some_and(|&n| n > 0);
 
-    /* Issue #749 — inside a `mso-list: Ignore` element. */
-    let ignored = |stack: &[Frame]| stack.iter().any(|f| f.ignore);
+    /* Issue #749 — how many `mso-list: Ignore` elements are open (a
+    count, like `open_styles`: no stack scan per text chunk). */
+    let mut ignoring = 0usize;
 
     while i < bytes.len() {
         if bytes[i] == b'<' {
@@ -2881,19 +2928,26 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     }
                 }
                 /* Pop down to the nearest matching open frame, if any. */
-                if let Some(pos) = stack.iter().rposition(|f| f.tag == name) {
+                if is_open(&open_styles, &name)
+                    && let Some(pos) = stack.iter().rposition(|f| f.tag == name)
+                {
+                    forget(&mut open_styles, stack[pos..].iter().map(|f| &f.tag));
+                    ignoring -= stack[pos..].iter().filter(|f| f.ignore).count();
                     stack.truncate(pos);
                 }
                 if name == "a" {
                     links.pop();
                 }
-                if let Some(pos) = frames.iter().rposition(|f| f.tag == name) {
+                if is_open(&open_frames, &name)
+                    && let Some(pos) = frames.iter().rposition(|f| f.tag == name)
+                {
                     /* A container closing ends its paragraph even when it
                     is not a paragraph-breaking block itself (`</body>`,
                     `</ul>`). */
                     if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
+                    forget(&mut open_frames, frames[pos..].iter().map(|f| &f.tag));
                     frames.truncate(pos);
                 }
             } else {
@@ -2914,7 +2968,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                 if name == "img" {
                     /* Issue #749 — a picture bullet is marker, not content
                     (and not a picture the paste left behind). */
-                    if !ignored(&stack)
+                    if ignoring == 0
                         && let Some(obj) = parse_img(tag_body, target)
                     {
                         cur.push_object(obj);
@@ -2953,32 +3007,35 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                         _ => None,
                     };
                     if let Some(pos) = implied {
+                        forget(&mut open_frames, frames[pos..].iter().map(|f| &f.tag));
                         frames.truncate(pos);
                     }
                     frames.push(BlockFrame::open(&name, tag_body));
+                    *open_frames.entry(name.clone()).or_default() += 1;
                 }
                 let ignore = name == "span"
                     && !raw.ends_with('/')
                     && extract_attr(tag_body, "style")
                         .as_deref()
                         .is_some_and(declares_mso_list_ignore);
-                match tag_style(&name, tag_body) {
-                    Some(style) => stack.push(Frame {
+                let style = match tag_style(&name, tag_body) {
+                    Some(style) => Some(style),
+                    None if ignore => Some(SpanStyle::default()),
+                    None => None,
+                };
+                if let Some(style) = style {
+                    *open_styles.entry(name.clone()).or_default() += 1;
+                    ignoring += usize::from(ignore);
+                    stack.push(Frame {
                         tag: name,
                         style,
                         ignore,
-                    }),
-                    None if ignore => stack.push(Frame {
-                        tag: name,
-                        style: SpanStyle::default(),
-                        ignore,
-                    }),
-                    None => {}
+                    });
                 }
             }
         } else {
             let end = html[i..].find('<').map_or(html.len(), |rel| i + rel);
-            if !ignored(&stack) {
+            if ignoring == 0 {
                 let chunk = collapse_ws(&decode_entities(&html[i..end]));
                 cur.push_text(&chunk, resolved(&stack), link(&links).as_deref());
             }
@@ -4678,5 +4735,69 @@ mod tests {
             ]
         );
         assert_eq!(t.grid.len(), 3);
+    }
+
+    /// `n` tables, each opened inside the previous one's (never closed)
+    /// row and cell, the innermost holding `inner` — the shape that nests
+    /// as deep as it is long (closed `</td>` / `</tr>` cut the descent).
+    fn hostile_tower(n: usize, inner: &str) -> String {
+        let mut html = "<table><tr><td>".repeat(n);
+        html.push_str(inner);
+        html.push_str(&"</table>".repeat(n));
+        html
+    }
+
+    /// Issue #378 — the HTML door of the nesting bound: a paste nesting
+    /// tables 5 000 deep parses into a tree that keeps the model invariant
+    /// (grids down to `MAX_TABLE_NESTING` cells, the rest as paragraphs),
+    /// its text kept, without recursing per level.
+    #[test]
+    fn a_hostile_table_tower_is_capped_at_the_model_bound_and_keeps_its_text() {
+        let html = hostile_tower(5_000, "deep text");
+        let blocks = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                /* The descent is bounded by the cap, not by the input: an
+                unoptimized build spends over 16 KiB of stack per level
+                (an optimized one under 4 KiB), so 64 levels fit here
+                while one level per input table (the old descent) would
+                need over 80 MiB. */
+                .stack_size(8 << 20)
+                .spawn_scoped(s, || from_html_blocks(&html))
+                .expect("spawn")
+                .join()
+                .expect("join")
+        });
+        assert_eq!(crate::max_cell_depth(&blocks), crate::MAX_TABLE_NESTING);
+        assert_eq!(crate::blocks_nesting_excess(&blocks), None);
+        let mut texts = Vec::new();
+        crate::for_each_paragraph_nested(&blocks, &mut |_, p| texts.push(p.text.clone()));
+        assert!(
+            texts.iter().any(|t| t.contains("deep text")),
+            "the innermost text survives: {:?}",
+            texts.last()
+        );
+        /* The same through the `.html` open path. */
+        let doc = from_html_document(&format!("<html><body>{html}</body></html>"));
+        assert_eq!(crate::blocks_nesting_excess(&doc.blocks), None);
+        /* The cap itself stays a grid all the way down. */
+        let at_cap = from_html_blocks(&hostile_tower(crate::MAX_TABLE_NESTING as usize, "x"));
+        assert_eq!(crate::max_cell_depth(&at_cap), crate::MAX_TABLE_NESTING);
+    }
+
+    /// Issue #374 / #378 — the table scanners are linear: the tag finder no
+    /// longer lowercases the rest of the input per call. Spelling and
+    /// boundaries are unchanged.
+    #[test]
+    fn the_table_scanners_match_tags_case_insensitively_on_a_name_boundary() {
+        assert_eq!(find_open_tag("ab<TaBlE x>", "table"), Some(2));
+        assert_eq!(find_open_tag("<tablex><table/>", "table"), Some(8));
+        assert_eq!(find_open_tag("<table", "table"), Some(0));
+        assert_eq!(find_open_tag("<tab", "table"), None);
+        let s = "<table><TABLE>x</Table></table>tail";
+        assert_eq!(find_close_table(s, 0), Some((23, 31)));
+        assert_eq!(find_close_table("<table><table></table>", 0), None);
+        /* Many sibling tables: one pass each, the whole paste linear. */
+        let siblings = "<table><tr><td>c</td></tr></table>".repeat(20_000);
+        assert_eq!(from_html_blocks(&siblings).len(), 20_000);
     }
 }

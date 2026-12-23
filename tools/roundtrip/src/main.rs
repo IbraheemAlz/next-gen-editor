@@ -51,6 +51,7 @@ mod settings_toggles;
 mod styles_patch;
 mod table_markup;
 mod table_merge;
+mod table_toggles;
 mod theme;
 mod tracked_coverage;
 mod tracked_format;
@@ -423,6 +424,11 @@ fn run_default() -> Result<()> {
     tracked numbering change; command borders survive a restyle (66 / 67
     are #489's / #558's, 68 / 69 the tracked-format branch's). */
     list_style::run_list_style_roundtrip()?;
+    /* Step 71 — issues #735 / #736: cantSplit / tblHeader read every
+    ST_OnOff spelling and a regenerated trPr keeps an explicit OFF; a
+    regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
+    #630's lists). */
+    table_toggles::run_table_toggles_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5429,6 +5435,37 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::default_char_style_docx(),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::DEFAULT_CHAR_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #356 — a table formatted by a banded "Grid Table 4"
+        table style (shaded bold header row, banded rows, a bold first
+        column, `<w:tblLook>` in both spellings; the e2e
+        `table-style-conditional.spec.ts` opens it). Zero-edit drift 0:
+        the inherited conditional formatting is never written. */
+        PrebuiltFixture {
+            name: "banded_table_style.docx",
+            bytes: format_docx::test_fixtures::banded_table_style_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::BANDED_TABLE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #356 — the default table of every Word document: a
+        "Table Grid" table as Word for the web writes it (the style's base
+        `<w:tblBorders>` draw the whole grid, its base `<w:pPr>` takes the
+        cell paragraphs to single lines with no space after; no
+        conditional part). The e2e `table-style-conditional.spec.ts` opens
+        it. Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "table_grid.docx",
+            bytes: format_docx::test_fixtures::table_grid_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::TABLE_GRID_TEXTS
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),

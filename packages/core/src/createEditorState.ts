@@ -23,6 +23,7 @@ import { useEngine, type EngineHandle } from './EngineProvider';
 import type { EditorCommands } from './createEditorCommands';
 import { errorCommand } from './errorCommand';
 import { layoutCacheStatsFrom, type LayoutCacheStats } from './layoutCaches';
+import { pageWidthAt100Css } from './pageWidth';
 import { methodRefusal, type ProtectionRefusal } from './protection';
 import type {
     Alignment,
@@ -163,6 +164,17 @@ export interface EditorState {
      * last paint still positions against the live geometry.
      */
     pageGeometry: Accessor<{ tops: number[]; heights: number[]; widths: number[] }>;
+    /**
+     * Issue #737 — page 0's width in CSS px AT 100 % ZOOM (A4 portrait:
+     * 793.73), derived from the engine's own page width on `PAINTED` and the
+     * zoom that paint was made at (`pageWidth.ts`), so it is the same number
+     * whatever the page cards are currently doing. `undefined` before the
+     * first paginated paint. A host that fits the page to its viewport
+     * (`@nge/ui`'s Fit-width mode) reads THIS, never `card width ÷ zoom` —
+     * the card and the zoom signal are updated by different events and
+     * disagree for a moment after every zoom. Shared like `zoom`.
+     */
+    pageWidthAt100: Accessor<number | undefined>;
     /** Active renderer reported by the worker at INIT, re-reported by the
      *  engine on every `RECOVERED` (issue #66). */
     renderer: Accessor<string>;
@@ -443,6 +455,7 @@ interface PageGeometryState {
 interface ViewState {
     zoom: Accessor<number>;
     pageGeometry: Accessor<PageGeometryState>;
+    pageWidthAt100: Accessor<number | undefined>;
     commentHighlights: Accessor<CommentHighlight[]>;
     deviceScale: Accessor<number | undefined>;
     rendererDowngrade: Accessor<RendererDowngrade | undefined>;
@@ -558,6 +571,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
             heights: [],
             widths: [],
         });
+        /* Issue #737 — page 0's width at 100 %, from the paint's own zoom. */
+        const [pageWidthAt100, setPageWidthAt100] = createSignal<number | undefined>(undefined);
         /* Issue #387 — every commented range's highlight rects. */
         const [commentHighlights, setCommentHighlights] = createSignal<CommentHighlight[]>([]);
         engine.subscribe((evt: Event) => {
@@ -567,6 +582,16 @@ function viewStateFor(engine: EngineHandle): ViewState {
                     heights: evt.page_heights,
                     widths: evt.page_widths ?? [],
                 });
+                /* Issue #737 - the reply to a `SET_ZOOM` fans out BEFORE its
+                   repaint's `PAINTED`, so `zoom()` here is the zoom this
+                   paint was made at (the shell's `ratio` capture relies on
+                   the same order). A paint without widths keeps the last. */
+                const w100 = pageWidthAt100Css(
+                    evt.page_widths?.[0],
+                    zoom(),
+                    typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+                );
+                if (w100 !== undefined) setPageWidthAt100(w100);
             } else if (evt.type === 'COMMENT_HIGHLIGHTS') {
                 setCommentHighlights(evt.highlights);
             } else if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') {
@@ -644,6 +669,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
         return {
             zoom,
             pageGeometry,
+            pageWidthAt100,
             commentHighlights,
             deviceScale,
             rendererDowngrade,
@@ -826,6 +852,7 @@ export function createEditorState(): EditorState {
         estimatedDocumentHeight,
         layoutDegraded,
         pageGeometry: view.pageGeometry,
+        pageWidthAt100: view.pageWidthAt100,
         renderer,
         sectionGeometry,
         cellProperties,

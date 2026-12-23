@@ -6,10 +6,12 @@
 //! - Row 18 (§4): Shift+Up / Shift+Down past the story's first / last line
 //!   extends the selection to its start / end (a plain Up / Down there
 //!   stays put); Shift across a cell boundary is a cell selection.
-//! - Row 28 (§7): Delete at the end of the paragraph before a table joins
-//!   the table's first cell; Backspace at the start of the paragraph after
-//!   a table, and every collapsed delete at a cell's edge, deletes nothing
-//!   and leaves the caret (and the undo history) alone.
+//! - Row 28 (§7, Word for the web 2026-12-23): Delete at the end of a
+//!   non-empty paragraph before a table deletes nothing and moves the caret
+//!   to the start of the table's first cell (an EMPTY paragraph there is
+//!   removed); Backspace at the start of the paragraph after a table, and
+//!   every collapsed delete at a cell's edge, deletes nothing and leaves
+//!   the caret (and the undo history) alone.
 //!
 //! Every test drives real `Command`s through `Engine::apply` over a laid-out
 //! document.
@@ -187,29 +189,32 @@ fn shift_across_a_cell_boundary_is_a_cell_selection() {
 }
 
 #[test]
-fn delete_at_the_end_of_the_paragraph_before_a_table_joins_its_first_cell() {
+fn delete_at_the_end_of_the_paragraph_before_a_table_enters_its_first_cell() {
+    /* Word for the web: `Y` + Delete + `D` leaves `Y` and makes the first
+    cell `Dc1` — nothing is deleted, the caret moves. */
     let mut e = engine_at(table_doc(&["Intro"], &["Outro"]), bpos_top(0, 5));
+    let revision = e.undo.revision();
     let depth = e.undo.depth();
     delete(&mut e, true);
-    let doc = e.undo.current();
-    assert!(
-        matches!(doc.blocks.front(), Some(engine::Block::Table(_))),
-        "the paragraph left the body: the table is block 0"
-    );
-    assert_eq!(doc.blocks.len(), 2);
-    assert_eq!(text_at(&e, &cell_path(0, 0, 0)), "Introa1");
-    assert_eq!(text_at(&e, &cell_path(0, 0, 1)), "b1");
-    assert_eq!(text_at(&e, &BridgeBlockPath::top(1)), "Outro");
-    assert_eq!(
-        sel(&e).caret,
-        cell_pos(0, 0, 0, 5),
-        "the caret sits at the join"
-    );
-    assert_eq!(sel(&e).anchor, sel(&e).caret);
-    assert_eq!(e.undo.depth(), depth + 1, "one undo step");
-    apply(&mut e, Command::Undo);
+    assert_eq!(e.undo.revision(), revision, "no edit");
+    assert_eq!(e.undo.depth(), depth, "no undo step");
     assert_eq!(text_at(&e, &BridgeBlockPath::top(0)), "Intro");
     assert_eq!(text_at(&e, &cell_path(1, 0, 0)), "a1");
+    assert_eq!(
+        sel(&e).caret,
+        cell_pos(1, 0, 0, 0),
+        "the caret at the first cell's start"
+    );
+    assert_eq!(sel(&e).anchor, sel(&e).caret);
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "D".into(),
+        },
+    );
+    assert_eq!(text_at(&e, &BridgeBlockPath::top(0)), "Intro");
+    assert_eq!(text_at(&e, &cell_path(1, 0, 0)), "Da1");
 }
 
 #[test]
@@ -225,29 +230,35 @@ fn delete_in_an_empty_paragraph_before_a_table_removes_it() {
 
 #[test]
 fn delete_before_a_table_keeps_a_section_break() {
-    /* The paragraph's mark ends a section: joining would drop the break,
-    so nothing is deleted. */
-    let mut doc = table_doc(&["Intro"], &["Outro"]);
-    if let Some(engine::Block::Paragraph(p)) = doc.blocks.get_mut(0) {
+    /* The empty paragraph's mark ends a section: removing it would drop
+    the break, so the caret only moves into the table. */
+    let mut doc = table_doc(&["Intro", ""], &["Outro"]);
+    if let Some(engine::Block::Paragraph(p)) = doc.blocks.get_mut(1) {
         p.section_end = Some(Box::default());
     }
-    let mut e = engine_at(doc, bpos_top(0, 5));
+    let mut e = engine_at(doc, bpos_top(1, 0));
     let revision = e.undo.revision();
     delete(&mut e, true);
     assert_eq!(e.undo.revision(), revision, "nothing committed");
-    assert_eq!(text_at(&e, &BridgeBlockPath::top(0)), "Intro");
-    assert_eq!(sel(&e).caret, bpos_top(0, 5));
+    assert_eq!(e.undo.current().blocks.len(), 4);
+    assert_eq!(sel(&e).caret, cell_pos(2, 0, 0, 0));
 }
 
 #[test]
-fn delete_before_a_table_in_review_mode_deletes_nothing() {
-    let mut e = engine_at(table_doc(&["Intro"], &["Outro"]), bpos_top(0, 5));
-    e.tracking_changes = true;
-    let revision = e.undo.revision();
-    delete(&mut e, true);
-    assert_eq!(e.undo.revision(), revision);
-    assert_eq!(text_at(&e, &BridgeBlockPath::top(0)), "Intro");
-    assert_eq!(text_at(&e, &cell_path(1, 0, 0)), "a1");
+fn delete_before_a_table_in_review_mode_only_moves() {
+    for head in [&["Intro"][..], &["Intro", ""][..]] {
+        let mut e = engine_at(
+            table_doc(head, &["Outro"]),
+            bpos_top(head.len() as u32 - 1, head[head.len() - 1].len() as u32),
+        );
+        e.tracking_changes = true;
+        let revision = e.undo.revision();
+        delete(&mut e, true);
+        assert_eq!(e.undo.revision(), revision);
+        assert_eq!(e.undo.current().blocks.len(), head.len() + 2);
+        assert_eq!(text_at(&e, &cell_path(head.len() as u32, 0, 0)), "a1");
+        assert_eq!(sel(&e).caret, cell_pos(head.len() as u32, 0, 0, 0));
+    }
 }
 
 /// A collapsed delete at `caret` changes nothing: same text everywhere,

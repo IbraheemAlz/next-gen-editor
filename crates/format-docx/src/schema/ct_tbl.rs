@@ -7,7 +7,8 @@
 //! in the schema sequence (so the writer can interleave bag fragments with
 //! the modeled children in a schema-valid order).
 
-use crate::schema::ct_rpr::schema_rank;
+use crate::schema::ct_rpr::{attr_val, schema_rank};
+use quick_xml::events::BytesStart;
 
 /// `true` for the `<w:tblPr>` children `parts::table` consumes.
 pub fn tbl_pr_child_is_modeled(name: &[u8]) -> bool {
@@ -119,6 +120,59 @@ pub fn tc_pr_child_rank(name: &[u8]) -> u16 {
         b"w:cellMerge",
     ];
     schema_rank(ORDER, name, b"w:tcPrChange")
+}
+
+/// Issue #356 — `<w:tblLook>` (§17.4.56) in either spelling: the legacy
+/// `w:val` hex mask (`04A0`), then the ISO 29500 attributes
+/// (`w:firstRow="1"` …), an attribute winning over the mask. A mask that
+/// is no hex number reads as no mask.
+pub fn parse_tbl_look(e: &BytesStart) -> engine::TableLook {
+    let mut look = attr_val(e, b"w:val")
+        .and_then(|v| u16::from_str_radix(v.trim(), 16).ok())
+        .map(engine::TableLook::from_bits)
+        .unwrap_or_default();
+    for (attr, slot) in [
+        (&b"w:firstRow"[..], &mut look.first_row),
+        (b"w:lastRow", &mut look.last_row),
+        (b"w:firstColumn", &mut look.first_column),
+        (b"w:lastColumn", &mut look.last_column),
+        (b"w:noHBand", &mut look.no_h_band),
+        (b"w:noVBand", &mut look.no_v_band),
+    ] {
+        if let Some(on) = attr_val(e, attr).and_then(|v| st_on_off(&v)) {
+            *slot = on;
+        }
+    }
+    look
+}
+
+/// `ST_OnOff` (`1` / `true` / `on`, `0` / `false` / `off`); `None` for
+/// anything else.
+fn st_on_off(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Issue #356 — `<w:tblStyleRowBandSize>` / `<w:tblStyleColBandSize>`
+/// `w:val` (`ST_DecimalNumber`); a negative or unparsable value reads as
+/// none.
+pub fn parse_band_size(e: &BytesStart) -> Option<u32> {
+    attr_val(e, b"w:val").and_then(|v| v.trim().parse::<u32>().ok())
+}
+
+/// Issue #356 — the read-only typed views of `<w:tblPr>` children that
+/// ride the table's grab bag (the writer never spells them from the
+/// model): `<w:tblLook>` and the band sizes.
+pub fn read_tbl_pr_view(name: &[u8], e: &BytesStart, props: &mut engine::TableProperties) {
+    match name {
+        b"w:tblLook" => props.look = Some(parse_tbl_look(e)),
+        b"w:tblStyleRowBandSize" => props.row_band_size = parse_band_size(e),
+        b"w:tblStyleColBandSize" => props.col_band_size = parse_band_size(e),
+        _ => {}
+    }
 }
 
 /// Dispatch by container: `(is_modeled, rank)` for a child of `parent`
