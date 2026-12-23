@@ -77,3 +77,24 @@ SOFTWARE.
 Under the Apache License, Version 2.0 option, the license text is the one in
 this repository's `LICENSE-APACHE`; the modified files carry the "modified
 from WordCraft" statement section 4(b) asks for.
+
+## Unicode character-mapping data
+
+The symbol-font tables in `crates/text-pipeline/src/symbol_fonts.rs`
+(issue #730: which Unicode character a code of Word's Symbol, Wingdings,
+Wingdings 2 and Wingdings 3 fonts stands for) are facts taken from two
+documents the Unicode Consortium publishes for exactly this use. No code and
+no font file is copied.
+
+- Symbol: *Adobe Symbol Encoding to Unicode*,
+  <https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt>
+  (Copyright (c) 1991-2011 Unicode, Inc.). Its notice grants the right to
+  "freely use the information supplied in this file in the creation of
+  products supporting the Unicode Standard".
+- Wingdings, Wingdings 2, Wingdings 3: the glyph-to-character
+  correspondence of *Status of encoding of Wingdings and Webdings Symbols*,
+  Unicode L2/12-368 = ISO/IEC JTC1/SC2/WG2 N4384 (M. Suignard, 2012),
+  <https://www.unicode.org/wg2/docs/n4384.pdf>.
+
+The ten Wingdings bullets Word's gallery offers (`WINGDINGS_BULLETS`) are
+this project's own choice of a widely drawn character with the same shape.

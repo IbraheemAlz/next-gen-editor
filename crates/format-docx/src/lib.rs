@@ -30,6 +30,8 @@ mod reader_hardening_tests;
 mod reader_well_formed_tests;
 pub mod schema;
 pub mod style_resolver;
+#[cfg(test)]
+mod symbol_marker_tests;
 #[doc(hidden)]
 pub mod test_fixtures;
 pub mod writer;

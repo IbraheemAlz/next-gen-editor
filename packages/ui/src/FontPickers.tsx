@@ -84,7 +84,12 @@ export const FontPickers: Component = () => {
         return found?.substitute ?? 'substituted';
     });
     const inRegistry = () => registry.fonts().some((f) => f.id === currentFamily());
-    const currentSize = () => state.attrsAtCaret()?.font_size ?? 12;
+    /* Issue #773 — a selection holding several sizes / families shows a
+       BLANK box (Word), never the first character's value: entering that
+       value must still change the box, so it applies to every run. */
+    const sizeMixed = () => state.attrsMixed()?.font_size === true;
+    const familyMixed = () => state.attrsMixed()?.font_family === true;
+    const currentSize = () => (sizeMixed() ? '' : (state.attrsAtCaret()?.font_size ?? 12));
 
     /* The select's value is synced in a USER effect, which Solid runs
        after every DOM binding of the same update: a `value={…}` binding
@@ -93,10 +98,14 @@ export const FontPickers: Component = () => {
        selected. */
     let familyEl: HTMLSelectElement | undefined;
     createEffect(() => {
-        const id = currentFamily();
+        /* Issue #773 — mixed: no option selected (a blank box), so picking
+           ANY family, the first run's included, is a change. */
+        const id = familyMixed() ? '' : currentFamily();
         registry.fonts();
         inRegistry();
-        if (familyEl && familyEl.value !== id) familyEl.value = id;
+        if (!familyEl) return;
+        if (id === '') familyEl.selectedIndex = -1;
+        else if (familyEl.value !== id) familyEl.value = id;
     });
 
     const applyFamily = async (id: string) => {
@@ -129,6 +138,7 @@ export const FontPickers: Component = () => {
                     aria-label="Font family"
                     aria-busy={pending()}
                     disabled={!ready() || pending() || gate.locked()}
+                    data-nge-mixed={familyMixed() ? '' : undefined}
                     title={
                         gate.refusal()?.title ??
                         (substitute()
@@ -143,7 +153,7 @@ export const FontPickers: Component = () => {
                     {/* Issue #423 — a resolved family the registry does not
                         ship (a theme's Calibri) shows by name; it cannot be
                         picked (no bytes to load), only displayed. */}
-                    <Show when={currentFamily() !== '' && !inRegistry()}>
+                    <Show when={!familyMixed() && currentFamily() !== '' && !inRegistry()}>
                         <option value={currentFamily()} disabled data-nge-resolved-font="">
                             {resolvedName()}
                         </option>
@@ -191,7 +201,13 @@ export const FontPickers: Component = () => {
                 aria-label="Font size (pt)"
                 disabled={!ready() || gate.locked()}
                 value={currentSize()}
-                title={gate.title('Font size in points')}
+                data-nge-mixed={sizeMixed() ? '' : undefined}
+                placeholder={sizeMixed() ? '—' : undefined}
+                title={gate.title(
+                    sizeMixed()
+                        ? 'Font size in points — the selection holds several sizes'
+                        : 'Font size in points',
+                )}
                 onChange={(e) => void applySize(parseInt(e.currentTarget.value, 10))}
                 onKeyDown={(e) => {
                     /* Enter commits and returns focus to the document
