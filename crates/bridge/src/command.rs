@@ -785,6 +785,10 @@ pub enum Command {
     /// and byte-stable exports). Month/day are 1-based. Issue #77 —
     /// the optional clock component (`hour` 0–23 + `minute`) is what
     /// TIME fields resolve against; both absent keeps TIME cached.
+    /// Issue #695 — `second` (0–59, additive) feeds the `s` / `ss`
+    /// picture items; it rides the clock (ignored without `hour` +
+    /// `minute`), and a picture that needs it keeps its cached result
+    /// when it is absent.
     SetRenderDate {
         year: i32,
         month: u32,
@@ -795,6 +799,9 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         minute: Option<u32>,
+        #[serde(default)]
+        #[tsify(optional)]
+        second: Option<u32>,
     },
     /// Issue #77 — F9: re-resolve every field in the document (body +
     /// every header/footer part) and stamp the live values into the
