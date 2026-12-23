@@ -733,9 +733,10 @@ fn is_zero_pt(v: &f32) -> bool {
 }
 
 /// Issue #610 — the margin a section's binding gutter widens, on an ODD
-/// page: under `<w:mirrorMargins/>` an even page swaps its left and right
-/// margins (`layout::Margins::for_page`), the gutter with them, so it is
-/// always on the inside.
+/// page. Under `<w:mirrorMargins/>` an even page swaps its left and right
+/// margins (`layout::Margins::for_page`) and the gutter with them: a left
+/// gutter is on the inside of every page, a right one on the outside, as
+/// measured in Word's own page rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GutterSide {
     Left,

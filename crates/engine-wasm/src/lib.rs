@@ -4951,6 +4951,7 @@ fn apply_page_decor(
                     &numbering,
                     &mut n,
                     numbering.distance() * scale,
+                    sections[s].bidi,
                     fonts,
                     style,
                 );

@@ -164,10 +164,11 @@ fn a_binding_gutter_takes_its_room_from_every_width_of_the_page() {
     assert!(approx(body, 468.0) && approx(header, 468.0) && approx(note, 468.0));
 }
 
-/// Issue #610 × #354 — under `<w:mirrorMargins/>` the gutter stays on the
-/// inside: an even page swaps its margins with the gutter already in them,
-/// and the text width is the same on both pages. `<w:gutterAtTop/>` says
-/// nothing there (Word binds a mirrored document on its inside edge).
+/// Issue #610 × #354 — under `<w:mirrorMargins/>` the gutter changes sides
+/// with the margins: on the inside, an odd page's left edge and an even
+/// page's right one, and the text width is the same on both pages.
+/// `<w:gutterAtTop/>` says nothing there (Word binds a mirrored document on
+/// its inside edge).
 #[test]
 fn a_mirrored_document_keeps_its_gutter_on_the_inside() {
     let mut doc = letter_doc(2);
@@ -186,6 +187,30 @@ fn a_mirrored_document_keeps_its_gutter_on_the_inside() {
         for p in &pages {
             assert!(approx(width_of(&p.blocks), 450.0));
         }
+    }
+}
+
+/// The probe measured in Word's own page rendering (issue #610): mirrored
+/// margins of 300 twips and a gutter of 900. The text of an odd page starts
+/// 1200 twips in and that of an even page 300; `<w:rtlGutter/>` swaps the two
+/// (the document opens to the right).
+#[test]
+fn a_mirrored_gutter_lies_where_word_puts_it() {
+    let mut doc = letter_doc(2);
+    doc.settings.mirror_margins = true;
+    let g = &mut doc.body_section.geometry;
+    (g.margin_left, g.margin_right, g.gutter) = (15.0, 15.0, 45.0);
+    for (rtl_gutter, want) in [
+        (false, [(60.0, 15.0), (15.0, 60.0)]),
+        (true, [(15.0, 60.0), (60.0, 15.0)]),
+    ] {
+        doc.body_section.geometry.rtl_gutter = rtl_gutter;
+        let pages = pages_of(&engine_with(doc.clone()));
+        let got: Vec<_> = pages
+            .iter()
+            .map(|p| (p.margins.left, p.margins.right))
+            .collect();
+        assert_eq!(got, want, "rtlGutter {rtl_gutter}");
     }
 }
 
@@ -318,6 +343,39 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
     );
     let g = section(&e);
     assert!(g.equal_column_width && g.column_separator);
+}
+
+/// Word's page rendering has no line beside a column the text never reached
+/// (measured on a right-to-left section, issue #729): "Line between" on a
+/// document of one short paragraph paints nothing yet, and the line comes
+/// with the text of the second column.
+#[test]
+fn the_line_between_waits_for_text_in_the_second_column() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut doc = letter_doc(1);
+        doc.blocks[0].as_paragraph_mut().expect("paragraph").text = "one line".into();
+        let mut e = engine_with(doc);
+        apply(&mut e, set_columns(left_preset(), Some(true)));
+        apply(
+            &mut e,
+            Command::SetSectionDirection {
+                at: bpos_top(0, 0),
+                direction,
+            },
+        );
+        assert_eq!(columns_used(&pages_of(&e)[0]).len(), 1);
+        assert_eq!(rules(&pages_of(&e)), Vec::<f64>::new(), "{direction:?}");
+        apply(
+            &mut e,
+            Command::InsertText {
+                at: None,
+                text: "one two three four five six seven eight ".repeat(50),
+            },
+        );
+        assert_eq!(columns_used(&pages_of(&e)[0]).len(), 2);
+        let painted = rules(&pages_of(&e)[..1]);
+        assert_eq!(painted.len(), 1, "{direction:?}: {painted:?}");
+    }
 }
 
 /// Issue #705 — the stored widths follow the text area: a margin change

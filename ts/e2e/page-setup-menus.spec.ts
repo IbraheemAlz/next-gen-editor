@@ -46,10 +46,10 @@ const letter = (inner = ''): string =>
     '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" ' +
     `w:header="720" w:footer="720" w:gutter="0"/>${inner}</w:sectPr>`;
 
-/** Boot, open `sectPr`'s document and put the caret at its start. */
-async function openLetter(page: Page, sectPr = letter()): Promise<void> {
+/** Boot, open `body` in `sectPr`'s section and put the caret at its start. */
+async function openLetter(page: Page, sectPr = letter(), body = BODY): Promise<void> {
     await boot(page);
-    await openDocx(page, 'columns.docx', storedDocx(documentXml(BODY + sectPr), STYLES));
+    await openDocx(page, 'columns.docx', storedDocx(documentXml(body + sectPr), STYLES));
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('H17.');
     await toStart(page);
 }
@@ -359,6 +359,32 @@ test('More Columns: the table edits like Word, "Line between" is painted, OK is 
     await expect(dialog.getByLabel('Line between')).not.toBeChecked();
 });
 
+test('"Line between" is drawn once the text reaches the second column (#705)', async ({ page }) => {
+    /* Word's page rendering has no line beside an empty column. */
+    test.setTimeout(60_000);
+    await openLetter(page, letter(), p('H17. One line.'));
+    await openColumnsDialog(page);
+    const dialog = columnsDialog(page);
+    await dialog.getByRole('button', { name: 'Two' }).click();
+    await dialog.getByLabel('Line between').check();
+    await dialog.getByRole('button', { name: 'OK' }).click();
+    await expect(dialog).toHaveCount(0);
+    await settle(page);
+    const FIRST_LINE: [number, number] = [TEXT_TOP_PX + 4, TEXT_TOP_PX + 12];
+    expect(await ruledXs(page, 390, 430, ...FIRST_LINE), 'column 2 is empty').toEqual([]);
+
+    /* 51 lines fill the column; the text goes on in the next one. */
+    await toStart(page);
+    await page.keyboard.press('End');
+    for (let i = 0; i < 54; i++) await page.keyboard.press('Enter');
+    await page.keyboard.type('Two');
+    await page.keyboard.press('Home');
+    expectAt((await caretOn(page)).x, 4.5, 'the caret is in column 2');
+    const rule = await ruledXs(page, 390, 430, TEXT_TOP_PX + 4, 9.5 * PX_PER_IN);
+    expect(rule.length, 'the line came with the text').toBeGreaterThan(0);
+    for (const x of rule) expectAt(x, 4.25, 'the line between two equal columns');
+});
+
 test('the Columns dialog by keyboard: refused entries, Enter is OK, Escape is Cancel (#705)', async ({
     page,
 }) => {
@@ -607,6 +633,28 @@ test('Page Setup: the section direction runs the columns from the right (#705)',
     await toStart(page);
     expectAt((await caretOn(page)).x, 1 + 11 / 6 + 0.5, 'Left in a right-to-left section');
     expect(await checkedIn(page, columnsButton(page))).toEqual(['Left']);
+});
+
+test('Page Setup: a right-to-left section numbers its lines on the right (#487)', async ({ page }) => {
+    test.setTimeout(60_000);
+    await openLetter(page, letter('<w:lnNumType w:countBy="1"/>'));
+    const FIRST_LINE: [number, number] = [TEXT_TOP_PX, TEXT_TOP_PX + 16];
+    const inLeftMargin = () => firstInk(page, 20, 92, ...FIRST_LINE);
+    const inRightMargin = () => firstInk(page, 724, 800, ...FIRST_LINE);
+    expect(await inLeftMargin(), 'left to right: the 1 ends 0.25 in before the text').toBeGreaterThan(60);
+    expect(await inRightMargin()).toBeUndefined();
+
+    await page.getByRole('button', { name: 'Page setup' }).click();
+    const dialog = pageSetup(page);
+    await dialog.getByRole('radio', { name: 'Right-to-left' }).click();
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog).toHaveCount(0);
+    await settle(page);
+    /* 0.25 in past the right edge of the text (7.5 in). */
+    const one = await inRightMargin();
+    expect(one, 'the 1 is painted in the right margin').toBeGreaterThanOrEqual(7.75 * PX_PER_IN);
+    expect(one).toBeLessThanOrEqual(7.75 * PX_PER_IN + 4);
+    expect(await inLeftMargin(), 'nothing is left of the text any more').toBeUndefined();
 });
 
 test('a Word document with a gutter: the binding side of a mirrored page (#610)', async ({ page }) => {
