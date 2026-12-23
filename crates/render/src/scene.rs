@@ -8,7 +8,7 @@
 //! is the geometry vocabulary, `peniko` the paint vocabulary.
 
 use kurbo::{Affine, Rect};
-use layout::{LayoutBlock, NoteBand, PageBox, ParagraphBox, TableBox};
+use layout::{BorderSide as Side, LayoutBlock, NoteBand, PageBox, ParagraphBox, TableBox};
 use peniko::{Brush, Color};
 
 /// Font identifier — a key into the engine's font map.
@@ -517,29 +517,73 @@ fn paint_table(t: &TableBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd
             let cell_y = row_y + cell.origin.y;
             let cx1 = cell_x + cell.size.width;
             let cy1 = cell_y + cell.size.height;
-            paint_border_edge(&cell.borders.top, cell_x, cell_y, cx1, cell_y, cmds);
-            paint_border_edge(&cell.borders.left, cell_x, cell_y, cell_x, cy1, cmds);
+            /* Issue #487 — an interior line is stroked by both of its
+            cells: one orientation, so a thin / thick style lays out the
+            same pieces from either side. */
+            let [top_side, left_side, right_side, bottom_side] = layout::table_cell_sides(
+                [cell_x, cell_y, cx1, cy1],
+                [tx, ty, tx + t.size.width, ty + t.size.height],
+            );
+            paint_border_edge(
+                &cell.borders.top,
+                top_side,
+                cell_x,
+                cell_y,
+                cx1,
+                cell_y,
+                cmds,
+            );
+            paint_border_edge(
+                &cell.borders.left,
+                left_side,
+                cell_x,
+                cell_y,
+                cell_x,
+                cy1,
+                cmds,
+            );
             /* The "right + bottom win" de-duplication convention applies
             in both branches — paint the cell's right + bottom regardless
             of whether the next column / row exists, and skip the
             neighbour's left / top. `last_col` / `last_row` are tracked
             for the outer-table perimeter check below. */
-            paint_border_edge(&cell.borders.right, cx1, cell_y, cx1, cy1, cmds);
-            paint_border_edge(&cell.borders.bottom, cell_x, cy1, cx1, cy1, cmds);
+            paint_border_edge(&cell.borders.right, right_side, cx1, cell_y, cx1, cy1, cmds);
+            paint_border_edge(
+                &cell.borders.bottom,
+                bottom_side,
+                cell_x,
+                cy1,
+                cx1,
+                cy1,
+                cmds,
+            );
             let _ = (last_col, last_row);
         }
     }
     /* Outer-table perimeter. */
     let tx1 = tx + t.size.width;
     let ty1 = ty + t.size.height;
-    paint_border_edge(&t.outer_borders.top, tx, ty, tx1, ty, cmds);
-    paint_border_edge(&t.outer_borders.left, tx, ty, tx, ty1, cmds);
-    paint_border_edge(&t.outer_borders.right, tx1, ty, tx1, ty1, cmds);
-    paint_border_edge(&t.outer_borders.bottom, tx, ty1, tx1, ty1, cmds);
+    paint_border_edge(&t.outer_borders.top, Side::Top, tx, ty, tx1, ty, cmds);
+    paint_border_edge(&t.outer_borders.left, Side::Left, tx, ty, tx, ty1, cmds);
+    paint_border_edge(&t.outer_borders.right, Side::Right, tx1, ty, tx1, ty1, cmds);
+    paint_border_edge(
+        &t.outer_borders.bottom,
+        Side::Bottom,
+        tx,
+        ty1,
+        tx1,
+        ty1,
+        cmds,
+    );
 }
 
+/// Issue #487 — one border edge through THE border-stroke routine
+/// (`layout::border_pieces`, shared with the PDF exporter): every piece
+/// it lays out (one for a solid line, one per line of a compound
+/// border, one per dash, the samples of a wave) becomes a filled rect.
 fn paint_border_edge(
     edge: &Option<engine::BorderStroke>,
+    side: Side,
     x0: f32,
     y0: f32,
     x1: f32,
@@ -547,28 +591,24 @@ fn paint_border_edge(
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let Some(stroke) = edge else { return };
-    if matches!(stroke.style, engine::BorderStyle::None) {
-        return;
-    }
-    /* `<w:sz>` is eighths of a point. 1 pt = 1.333 px at 96 DPI.
-    Clamp to at least 1 px so the stroke is visible. */
-    let weight = ((stroke.size_eighth_pt as f64) / 8.0 * 1.333).max(1.0);
-    let color = stroke.color.unwrap_or([0, 0, 0, 255]);
-    let [r, g, b, a] = color;
-    /* Horizontal vs vertical: y0 == y1 → horizontal strip; x0 == x1 →
-    vertical strip. Pad by half the weight on each side so the stroke
-    is centred on the edge. */
-    let (rx0, ry0, rx1, ry1) = if (y1 - y0).abs() < 0.5 {
-        let half = (weight as f32) * 0.5;
-        (x0, y0 - half, x1, y0 + half)
-    } else {
-        let half = (weight as f32) * 0.5;
-        (x0 - half, y0, x0 + half, y1)
-    };
-    cmds.push(DisplayCmd::FillRect {
-        rect: Rect::new(rx0 as f64, ry0 as f64, rx1 as f64, ry1 as f64),
-        paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
-    });
+    let [r, g, b, a] = stroke.color.unwrap_or([0, 0, 0, 255]);
+    let paint = Paint::solid(Color::from_rgba8(r, g, b, a));
+    layout::border_pieces(
+        stroke,
+        side,
+        x0,
+        y0,
+        x1,
+        y1,
+        layout::BorderUnits::SCREEN,
+        &mut |piece| {
+            let (rx0, ry0, rx1, ry1) = piece.rect();
+            cmds.push(DisplayCmd::FillRect {
+                rect: Rect::new(rx0 as f64, ry0 as f64, rx1 as f64, ry1 as f64),
+                paint: paint.clone(),
+            });
+        },
+    );
 }
 
 /// A gutter run ([`layout::MarkerBox`]: a list marker, a line number)
@@ -609,10 +649,10 @@ fn paint_page_borders(b: &layout::PageBorderBox, top: f32, cmds: &mut Vec<Displa
     let y0 = top + b.origin.y;
     let x1 = x0 + b.size.width;
     let y1 = y0 + b.size.height;
-    paint_border_edge(&b.edges.top, x0, y0, x1, y0, cmds);
-    paint_border_edge(&b.edges.left, x0, y0, x0, y1, cmds);
-    paint_border_edge(&b.edges.right, x1, y0, x1, y1, cmds);
-    paint_border_edge(&b.edges.bottom, x0, y1, x1, y1, cmds);
+    paint_border_edge(&b.edges.top, Side::Top, x0, y0, x1, y0, cmds);
+    paint_border_edge(&b.edges.left, Side::Left, x0, y0, x0, y1, cmds);
+    paint_border_edge(&b.edges.right, Side::Right, x1, y0, x1, y1, cmds);
+    paint_border_edge(&b.edges.bottom, Side::Bottom, x0, y1, x1, y1, cmds);
 }
 
 fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd>) {
@@ -640,10 +680,10 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
     if let Some(b) = para.borders.as_ref() {
         let px1 = para_x + para.size.width;
         let py1 = para_y + para.size.height;
-        paint_border_edge(&b.top, para_x, para_y, px1, para_y, cmds);
-        paint_border_edge(&b.left, para_x, para_y, para_x, py1, cmds);
-        paint_border_edge(&b.right, px1, para_y, px1, py1, cmds);
-        paint_border_edge(&b.bottom, para_x, py1, px1, py1, cmds);
+        paint_border_edge(&b.top, Side::Top, para_x, para_y, px1, para_y, cmds);
+        paint_border_edge(&b.left, Side::Left, para_x, para_y, para_x, py1, cmds);
+        paint_border_edge(&b.right, Side::Right, px1, para_y, px1, py1, cmds);
+        paint_border_edge(&b.bottom, Side::Bottom, para_x, py1, px1, py1, cmds);
     }
     {
         /* Phase 4 — list marker. Lives in the leading-edge gutter, baseline
