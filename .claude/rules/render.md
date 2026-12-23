@@ -366,6 +366,31 @@ hard failure so CI catches a new loop instead of a silent recovery.
   the leader is geometry-neutral, so the test compares the glyph field).
   A stale entry after undo is a field missing from a key, never a reason
   for a blanket `clear` in `do_undo`.
+- **Table-style formatting has ONE resolver (issue #356).**
+  `engine::resolve_table_format` (`engine/src/table_style.rs`) turns a
+  table's `<w:tblStyle>` (folded `basedOn` chain; the default table style
+  when it names none or an undefined one), `<w:tblLook>` (hex mask or
+  attributes) and band sizes into, per model cell, its regions, its
+  shading, its four painted edges (the table's `<w:tblBorders>` folded in
+  — `TableBox::outer_borders` stays empty) and its paragraph / run LAYER;
+  precedence ECMA-376 §17.7.6 (whole table < column bands < row bands <
+  first / last column < first / last row < corners < the cell's own
+  `<w:tcPr>`). `resolve_table_layers` / `resolve_cell_layer` /
+  `DocumentTree::table_layer_at` are the same rules without the paint
+  half. The layer enters every cell-paragraph read through the cascade
+  (`StyleCascade::in_table_cell`: `docDefaults → table style → pStyle
+  chain → direct`, §17.7.2): layout / autofit / the cache check through
+  `StyleContext::in_cell` + `cell_paragraph`, the caret / toolbar
+  through `DocumentTree::run_cascade_at` / `resolve_text_style_at`, the
+  a11y mirror and the font-substitution report the same way; the
+  paragraph DIRECTION through #731's `StyleCascade::direction` (chain →
+  layer → paragraph defaults) in layout, the a11y `dir`, the caret's
+  arrow flip and the picture rects. The model
+  never holds it (`StyleCascade::recompute` excludes it; `<w:cnfStyle>`
+  is transported, never read), so the writer stays byte-neutral. The
+  #379 table key hashes the folded style, the look, the band sizes and
+  each styled cell's paragraphs AS LAID OUT under the layer. Never paint
+  a cell from `CellProperties::{shading, borders}` directly.
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
   `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
   paint-only, so `paragraph_layout_key` leaves them out and the paragraph

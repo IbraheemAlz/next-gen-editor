@@ -1,5 +1,19 @@
 {
   "fixtures": {
+    "banded_table_style.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 2,
+        "paragraph_texts": [
+          "Quarterly figures by region",
+          "Source: the regional offices."
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "body_level_passthrough.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -543,6 +557,20 @@
         "paragraph_texts": [
           "intro",
           "after"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "table_grid.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 2,
+        "paragraph_texts": [
+          "A table as Word inserts it",
+          "After the table."
         ]
       },
       "roundtrip": {
