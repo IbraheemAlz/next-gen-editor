@@ -4440,21 +4440,15 @@ fn layout_story_blocks_cut(
                 cache,
             )),
         };
-        let before = match block {
-            engine::Block::Paragraph(p) => twips_to_layout_px(p.props.spacing.before_twips, scale),
-            engine::Block::Table(_) => 0.0,
+        let (before, after) = match block {
+            engine::Block::Paragraph(p) => paragraph_spacing_px(p, scale),
+            engine::Block::Table(_) => (0.0, 0.0),
         };
-        let after = match block {
-            engine::Block::Paragraph(p) => twips_to_layout_px(p.props.spacing.after_twips, scale),
-            engine::Block::Table(_) => 0.0,
-        };
-        y += before;
-        let mut o = lb.origin();
         /* Issue #173 — a table keeps its jc / tblInd offset. */
+        let mut o = lb.origin();
         o.x = lb.placement_dx();
-        o.y = y;
         lb.set_origin(o);
-        y += lb.size().height + after;
+        lb.stack_at(&mut y, before, after);
         out.push(lb);
     }
     out
@@ -5725,12 +5719,15 @@ struct TableLayout<'r, 'a> {
     cache: &'r mut LayoutCache,
     /// `(inner table address, available width bits)` → its laid-out box.
     boxes: HashMap<(usize, u32), TableBox>,
-    /// `(table address, available width bits, grid hint given)` → the
-    /// autofit column widths.
-    columns: HashMap<(usize, u32, bool), Vec<f32>>,
+    /// `(table address, available width bits, grid role)` → the autofit
+    /// column widths.
+    columns: HashMap<(usize, u32, GridRole), Vec<f32>>,
     /// `(cell blocks address, block count)` → `(min_content,
     /// max_content)` — width-independent, measured once per cell.
     intrinsic: HashMap<(usize, usize), (f32, f32)>,
+    /// Issue #607 — `(cell blocks address, block count)` → the width the
+    /// cell's nested tables ask for ([`nested_asked_width`]).
+    asked: HashMap<(usize, usize), f32>,
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
@@ -5742,6 +5739,24 @@ struct TableLayout<'r, 'a> {
     /// Issue #379 — `(cell blocks address, block count, depth)` → their
     /// content key and nesting-cap flag ([`table_cache::cell_blocks_key`]).
     cell_keys: HashMap<(usize, usize, u32), (u64, bool)>,
+}
+
+/// Issue #607 — what an autofit solve takes a table's `<w:tblGrid>` widths
+/// for. They are the author's (or Word's cached) preference, never content:
+/// only the text decides how narrow a column can get.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum GridRole {
+    /// Ignored: the solve answers how narrow the content lets the table be
+    /// ([`measure_unbreakable_width_uncached`]).
+    Ignored,
+    /// A floor under every column: a table of the page (which may stand
+    /// past the margin), and the width a nested table asks its host cell
+    /// for ([`cell_natural_width`]).
+    Floor,
+    /// A floor while the columns fit the room, then only a weight: a
+    /// NESTED table laid out in its host cell. Its columns narrow down to
+    /// their content before the table is painted over the next cell.
+    Yields,
 }
 
 impl<'r, 'a> TableLayout<'r, 'a> {
@@ -5761,6 +5776,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             boxes: HashMap::new(),
             columns: HashMap::new(),
             intrinsic: HashMap::new(),
+            asked: HashMap::new(),
             flat_intrinsic: HashMap::new(),
             nesting_capped: false,
             content_keys: HashMap::new(),
@@ -5909,13 +5925,15 @@ fn flatten_table_paragraphs(table: &engine::Table) -> Vec<&engine::Paragraph> {
 /// unbreakable word.
 ///
 /// Issue #318 — shared by the grid layout and the autofit probe's width
-/// measure of a nested table ([`cell_natural_width`]), so the two can
-/// never disagree.
+/// measure of a nested table ([`cell_natural_width`]). Issue #607 — the
+/// two differ in one thing, the `role` of the grid: the measure asks for
+/// the grid's widths, the layout of a nested table makes do with less.
 fn table_columns(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
     let grid: Vec<f32> = table
         .grid
@@ -5923,7 +5941,7 @@ fn table_columns(
         .map(|&t| twips_to_layout_px(t, tl.scale))
         .collect();
     if matches!(table.props.layout, engine::TableLayout::Autofit) {
-        autofit_distribute_at(tl, table, available_width_px, &grid, depth)
+        autofit_distribute_at(tl, table, available_width_px, &grid, depth, role)
     } else {
         grid
     }
@@ -5952,7 +5970,12 @@ fn layout_table_box_uncached(
     #[cfg(test)]
     TABLE_GRID_LAYOUTS.with(|n| n.set(n.get() + 1));
     let scale = tl.scale;
-    let columns = table_columns(tl, table, available_width_px, depth);
+    let role = if depth == 0 {
+        GridRole::Floor
+    } else {
+        GridRole::Yields
+    };
+    let columns = table_columns(tl, table, available_width_px, depth, role);
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(table.rows.len());
     let mut y = 0.0_f32;
     let table_width = table_width_of(&columns, available_width_px);
@@ -5996,7 +6019,7 @@ fn layout_table_box_uncached(
                 depth + 1,
                 format.layer(ri, ci),
             );
-            let content_height: f32 = inner_blocks.iter().map(|b| b.size().height).sum();
+            let content_height = layout::stacked_height(&inner_blocks);
             /* `VMergeRole::Continue` cells contribute zero — the matching
             `Restart` cell visually owns the merged region. */
             let measured = if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
@@ -6065,7 +6088,7 @@ fn layout_table_box_uncached(
                 engine::VerticalAlign::Bottom => 1.0_f32,
             };
             let inner_height = (row_height - c.padding_top - c.padding_bottom).max(0.0);
-            let content_h: f32 = c.content.iter().map(|b| b.size().height).sum();
+            let content_h = layout::stacked_height(&c.content);
             let slack = (inner_height - content_h).max(0.0);
             if slack <= 0.0 {
                 continue;
@@ -6163,6 +6186,11 @@ fn layout_table_box_uncached(
 ///   * **Overflow** — `Σ col_floor > available`. Return `col_floor`
 ///     as-is; the table grows past the page margin rather than
 ///     clipping a URL or token mid-character. Word does the same.
+///     Issue #607 — a NESTED table (`GridRole::Yields`) first drops the
+///     grid hints from its floors: a column narrows down to its longest
+///     atom before the table leaves its host cell. An autofit host is at
+///     least that wide; a fixed-layout one may not be, and then the table
+///     overflows it rather than break its words.
 ///   * **Fit** — `Σ col_natural <= available`. Scale columns
 ///     proportionally up to fill the available band (Word's "Autofit
 ///     Window" behaviour). No floor violations possible since
@@ -6189,6 +6217,7 @@ fn autofit_distribute_uncached(
     available_width_px: f32,
     grid_hint: &[f32],
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
     #[cfg(test)]
     AUTOFIT_SOLVES.with(|n| n.set(n.get() + 1));
@@ -6260,7 +6289,7 @@ fn autofit_distribute_uncached(
     natural measurement must respect this floor too, since a column
     whose probe-width yielded a small width but whose min-content
     is large would otherwise propose a shrunk-then-clipped layout. */
-    let col_floor: Vec<f32> = (0..n_cols)
+    let mut col_floor: Vec<f32> = (0..n_cols)
         .map(|i| {
             let hint = grid_hint.get(i).copied().unwrap_or(0.0);
             hint.max(col_min_content[i])
@@ -6273,7 +6302,16 @@ fn autofit_distribute_uncached(
     }
 
     let total: f32 = col_natural.iter().sum();
-    let floor_total: f32 = col_floor.iter().sum();
+    let mut floor_total: f32 = col_floor.iter().sum();
+    /* Issue #607 — the grid does not fit the host cell: it stays in the
+    natural widths (the columns keep its proportions) but no longer holds
+    a column above its content. The host cell is at least as wide as that
+    content ([`measure_unbreakable_width_uncached`]), so an autofit host
+    always contains the table. */
+    if role == GridRole::Yields && floor_total > available_width_px {
+        col_floor = col_min_content;
+        floor_total = col_floor.iter().sum();
+    }
 
     if total <= 0.0 {
         return vec![available_width_px / n_cols as f32; n_cols];
@@ -6373,22 +6411,19 @@ fn autofit_column_count(table: &engine::Table, grid_len: usize) -> usize {
 }
 
 /// Issue #318 — [`autofit_distribute_uncached`] once per (table, width,
-/// grid hint) per top-level layout. `grid_hint` is either the table's
-/// own `<w:tblGrid>` in px (from [`layout_table_box_uncached`]) or empty
-/// (the min-content probe), so "given or not" identifies it. A hit must
-/// still have one width per column.
+/// grid role) per top-level layout. `grid_hint` is either the table's own
+/// `<w:tblGrid>` in px or empty (`GridRole::Ignored`, the min-content
+/// probe), so the role identifies it. A hit must still have one width per
+/// column.
 fn autofit_distribute_at(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
     grid_hint: &[f32],
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
-    let key = (
-        node_addr(table),
-        available_width_px.to_bits(),
-        !grid_hint.is_empty(),
-    );
+    let key = (node_addr(table), available_width_px.to_bits(), role);
     if let Some(hit) = tl.columns.get(&key) {
         if hit.len() == autofit_column_count(table, grid_hint.len()) {
             return hit.clone();
@@ -6396,7 +6431,7 @@ fn autofit_distribute_at(
         tl.columns.remove(&key);
         note_layout_degradation(LayoutDegradeReason::TableCacheMismatch);
     }
-    let widths = autofit_distribute_uncached(tl, table, available_width_px, grid_hint, depth);
+    let widths = autofit_distribute_uncached(tl, table, available_width_px, grid_hint, depth, role);
     tl.columns.insert(key, widths.clone());
     widths
 }
@@ -6416,7 +6451,14 @@ fn autofit_distribute(
     cache: &mut LayoutCache,
 ) -> Vec<f32> {
     let mut tl = TableLayout::new(fonts, cfg, scale, sctx, cache);
-    autofit_distribute_at(&mut tl, table, available_width_px, grid_hint, 0)
+    autofit_distribute_at(
+        &mut tl,
+        table,
+        available_width_px,
+        grid_hint,
+        0,
+        GridRole::Floor,
+    )
 }
 
 /// L2.2 (#7) — `(min_content, max_content)` of a standalone table's cell
@@ -6474,9 +6516,10 @@ fn measure_unbreakable_width_at(
 ///
 /// Nested tables recurse through `autofit_distribute` at width = 1.0
 /// so the inner table's min-content sum bubbles up to its parent
-/// cell. Issue #318 — `depth` is the nesting level a table among
-/// `blocks` sits at; one past [`MAX_TABLE_LAYOUT_DEPTH`] is measured
-/// as the paragraphs it flattens to, like it lays out.
+/// cell; a fixed-layout one is as wide as its grid whatever it is
+/// offered (issue #607). Issue #318 — `depth` is the nesting level a
+/// table among `blocks` sits at; one past [`MAX_TABLE_LAYOUT_DEPTH`] is
+/// measured as the paragraphs it flattens to, like it lays out.
 ///
 /// Cost: one extra `shape_text` call per segment per paragraph. The
 /// probe-width [`cell_natural_width`] pass continues to drive the
@@ -6512,7 +6555,13 @@ fn measure_unbreakable_width_uncached(
                 inner table against width = 1.0 so its own
                 `autofit_distribute` lands in the CASE 1 overflow path
                 (returns col_floor verbatim). */
-                let sub_widths = autofit_distribute_at(tl, t, 1.0, &[], depth);
+                let fixed = matches!(t.props.layout, engine::TableLayout::Fixed)
+                    && t.grid.iter().any(|&w| w > 0);
+                let sub_widths = if fixed {
+                    table_columns(tl, t, 1.0, depth, GridRole::Ignored)
+                } else {
+                    autofit_distribute_at(tl, t, 1.0, &[], depth, GridRole::Ignored)
+                };
                 let sub_sum: f32 = sub_widths.iter().sum();
                 if sub_sum > min_content {
                     min_content = sub_sum;
@@ -6627,12 +6676,78 @@ fn cell_natural_width(
                 max_content.min(probe_width.max(min_content))
             }
             engine::Block::Table(t) => {
-                let columns = table_columns(tl, t, probe_width, depth);
-                table_width_of(&columns, probe_width)
+                /* Issue #607 — never less than the width it asks for,
+                with everything nested in it. */
+                let columns = table_columns(tl, t, probe_width, depth, GridRole::Floor);
+                table_width_of(&columns, probe_width).max(table_asked_width(tl, t, depth))
             }
         };
         widest = widest.max(width);
     }
+    widest
+}
+
+/// Issue #607 — the width nested `table` (nesting level `depth`) asks its
+/// host cell for: per column its grid width, or what the column's content
+/// — tables nested deeper included, at THEIR asked width — needs beyond
+/// it. A preference, not a floor: the host column grows to it while the
+/// page has room, and the table narrows (`GridRole::Yields`) when it has
+/// not. A fixed-layout table asks for its grid. Bounded by the nesting
+/// cap; linear in the subtree through the [`nested_asked_width`] memo.
+fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth: u32) -> f32 {
+    let scale = tl.scale;
+    let mut asked: Vec<f32> = table
+        .grid
+        .iter()
+        .map(|&t| twips_to_layout_px(t, scale))
+        .collect();
+    if matches!(table.props.layout, engine::TableLayout::Fixed) {
+        return asked.iter().sum();
+    }
+    asked.resize(autofit_column_count(table, asked.len()), 0.0);
+    for row in &table.rows {
+        let mut col = 0usize;
+        for cell in &row.cells {
+            let span = cell.props.grid_span.max(1) as usize;
+            if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
+                let eff = engine::CellMargins::resolve_edges(
+                    cell.props.cell_margins.as_ref(),
+                    &table.props.cell_margins,
+                );
+                let pad = twips_to_layout_px(eff.left_twips + eff.right_twips, scale);
+                let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1)
+                    .0
+                    .max(nested_asked_width(tl, &cell.blocks, depth + 1));
+                let share = (content + pad) / span as f32;
+                for w in asked.iter_mut().skip(col).take(span) {
+                    *w = w.max(share);
+                }
+            }
+            col += span;
+        }
+    }
+    asked.iter().sum()
+}
+
+/// Issue #607 — the widest [`table_asked_width`] among a cell's `blocks`
+/// (`depth` = the nesting level a table among them sits at; one past
+/// [`MAX_TABLE_LAYOUT_DEPTH`] is flattened, so it asks for nothing), once
+/// per cell per top-level layout.
+fn nested_asked_width(tl: &mut TableLayout<'_, '_>, blocks: &[engine::Block], depth: u32) -> f32 {
+    if depth >= MAX_TABLE_LAYOUT_DEPTH {
+        return 0.0;
+    }
+    let key = (blocks.as_ptr() as usize, blocks.len());
+    if let Some(&hit) = tl.asked.get(&key) {
+        return hit;
+    }
+    let mut widest = 0.0_f32;
+    for b in blocks {
+        if let engine::Block::Table(t) = b {
+            widest = widest.max(table_asked_width(tl, t, depth));
+        }
+    }
+    tl.asked.insert(key, widest);
     widest
 }
 
@@ -7070,6 +7185,18 @@ fn cached_paragraph_is_consistent(
             .all(|l| l.source_start <= len && l.runs.iter().all(|r| r.source_range.end <= len))
 }
 
+/// Issue #623 — `para`'s resolved `<w:spacing>` in layout px, `(before,
+/// after)`: the ONE read of it for the body loop, the note / text-box
+/// story loop and the table cells. A cell passes the paragraph as it lays
+/// out ([`StyleContext::cell_paragraph`]), so its table style's spacing
+/// (Word's "Table Grid": after = 0) decides, not the model's `props`.
+fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
+    (
+        twips_to_layout_px(para.props.spacing.before_twips, scale),
+        twips_to_layout_px(para.props.spacing.after_twips, scale),
+    )
+}
+
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7079,6 +7206,11 @@ fn cached_paragraph_is_consistent(
 /// paragraphs lay out with it (`StyleContext::in_cell`); a nested table
 /// resolves its own style, so the layer does not reach into it (nor into
 /// the paragraphs a table past the cap flattens to).
+///
+/// Issue #623 — the paragraphs keep their space-before / space-after like
+/// the body's ([`LayoutBlock::stack_at`]), the first one's before and the
+/// last one's after included: the content is `layout::stacked_height`
+/// tall, which is what the row and `<w:vAlign>` measure.
 fn layout_cell_blocks(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
@@ -7088,11 +7220,8 @@ fn layout_cell_blocks(
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
-    let mut stack = |mut lb: LayoutBlock, out: &mut Vec<LayoutBlock>| {
-        let mut o = lb.origin();
-        o.y = y;
-        lb.set_origin(o);
-        y += lb.size().height;
+    let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
+        lb.stack_at(&mut y, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -7116,23 +7245,27 @@ fn layout_cell_blocks(
         paragraph_decor::stamp_paragraph_decor(&mut pb, &p);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
-        LayoutBlock::Paragraph(pb)
+        (
+            LayoutBlock::Paragraph(pb),
+            paragraph_spacing_px(&p, tl.scale),
+        )
     };
     for b in blocks {
         match b {
             engine::Block::Paragraph(p) => {
-                let lb = cell_paragraph(tl, p, layer);
-                stack(lb, &mut out);
+                let (lb, spacing) = cell_paragraph(tl, p, layer);
+                stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let lb = cell_paragraph(tl, p, None);
-                    stack(lb, &mut out);
+                    let (lb, spacing) = cell_paragraph(tl, p, None);
+                    stack(lb, spacing, &mut out);
                 }
             }
             engine::Block::Table(t) => stack(
                 LayoutBlock::Table(layout_table_box_at(tl, t, content_width_px, depth)),
+                (0.0, 0.0),
                 &mut out,
             ),
         }
@@ -8414,11 +8547,13 @@ fn empty_list_item_exit(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<Doc
 
 /// The first (`at_end == false`) or last caret position of the story tree
 /// `doc` (the body, or the header / footer / note / text-box story being
-/// edited): offset 0 of its first paragraph, or the end of its last
-/// top-level paragraph. Issue #117 — a table-led / table-ended story has no
-/// paragraph at `top(0)` / at its end, so the walk descends into the first /
-/// last cell. ONE resolution for Ctrl+Home / Ctrl+End, Select All and (epic
-/// #555 row 18) Shift+Up / Shift+Down past the story's edge.
+/// edited): offset 0 of its first paragraph, or the end of its last one —
+/// both in document order. Issues #117 / #637 — a table-led / table-ended
+/// story starts / ends inside a cell, so the walk descends into the first /
+/// last laid-out one (never the last TOP-LEVEL paragraph, which may sit
+/// above a trailing table). ONE resolution for Ctrl+Home / Ctrl+End,
+/// Select All and (epic #555 row 18) Shift+Up / Shift+Down past the
+/// story's edge.
 fn story_edge_pos(doc: &DocumentTree, at_end: bool) -> BridgeLogicalPos {
     if !at_end {
         return BridgeLogicalPos {
@@ -8430,8 +8565,7 @@ fn story_edge_pos(doc: &DocumentTree, at_end: bool) -> BridgeLogicalPos {
         };
     }
     let last = doc
-        .path_to_last_top_paragraph()
-        .or_else(|| doc.path_to_last_paragraph_deep())
+        .path_to_last_paragraph_deep()
         .unwrap_or(EngineBlockPath::top(0));
     let offset = doc
         .paragraph_at_path(&last)
@@ -8509,13 +8643,70 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
 /// [`line_home`]: `end_byte` is the logical end of the line, which
 /// is the visually trailing edge of the line — visually rightmost
 /// for LTR, visually leftmost for RTL.
-fn line_end(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalPos> {
+///
+/// Issue #738 (Word for the web, epic #733 rows A1 / A2 / B4) — on a
+/// WRAPPED line (the paragraph's next line starts at its end) a collapsed
+/// End stops BEFORE the separators the line ends in, so text typed there
+/// joins the line's last word (`zeta |eta` → `zetaQ eta`); Shift+End
+/// (`extend`) selects THROUGH them, to the wrap point. A wrapped line
+/// with no trailing separator (a break inside a long word) and the
+/// paragraph's last line end at `end_byte`.
+fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<BridgeLogicalPos> {
     let geom = engine.document_geometry().ok()?;
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
+    let wrapped = || {
+        geom.iter().any(|l| {
+            l.path == line.path && l.start_byte == line.end_byte && l.end_byte > l.start_byte
+        })
+    };
+    let offset = if !extend && line.end_byte > line.start_byte && wrapped() {
+        engine
+            .with_selection_doc(|d| {
+                d.paragraph_at_path(&bridge_to_engine_path(caret.path.clone()))
+                    .map(|p| {
+                        engine::words::trailing_separators_start(&p.text, line.end_byte as usize)
+                            as u32
+                    })
+            })
+            .filter(|&at| at > line.start_byte)
+            .unwrap_or(line.end_byte)
+    } else {
+        line.end_byte
+    };
     Some(BridgeLogicalPos {
         path: caret.path.clone(),
-        offset: line.end_byte,
+        offset,
     })
+}
+
+/// Issue #739 — Ctrl+Up / Ctrl+Down (Word for the web): `forward` = the
+/// start of the next paragraph in document order (the doc-flat walk
+/// [`doc_paragraph_neighbor`] — into and out of table cells, inside the
+/// story `doc` is), or the end of the last one; backward = the start of
+/// the caret's paragraph, or of the previous paragraph when the caret is
+/// already there (the document start pins).
+fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> BridgeLogicalPos {
+    let engine_path = bridge_to_engine_path(pos.path.clone());
+    let Some(para) = doc.paragraph_at_path(&engine_path) else {
+        return pos;
+    };
+    let start_of = |path: EngineBlockPath| BridgeLogicalPos {
+        path: engine_to_bridge_path(path),
+        offset: 0,
+    };
+    if forward {
+        return match doc_paragraph_neighbor(doc, &engine_path, true) {
+            Some((next, _)) => start_of(next),
+            None => BridgeLogicalPos {
+                path: pos.path,
+                offset: para.text.len() as u32,
+            },
+        };
+    }
+    if pos.offset > 0 {
+        return start_of(engine_path);
+    }
+    doc_paragraph_neighbor(doc, &engine_path, false).map_or(pos, |(prev, _)| start_of(prev))
 }
 
 /// Jump one word backward in logical byte order — the engine half of
@@ -8822,30 +9013,14 @@ fn reads_complex_script(para: &engine::Paragraph, offset: u32, collapsed: bool) 
 /// PoC and the small-table common case; cache when editing lands.
 /// Sample every distinct `SpanStyle` covered by `[lo, hi)` in `para` —
 /// the maximal segments coming out of the same per-byte walk
-/// `serialize_paragraph` uses. A default-styled gap between explicit
+/// `serialize_paragraph` uses — with the RAW span style and the script
+/// slot it is read in (`true` = the complex-script twins), so a caller
+/// can fold the paragraph's style-chain cascade UNDER the direct style
+/// before choosing the slot (issue #509: `ToggleFormatting` over a range
+/// reads the cascaded value, as the toolbar and the renderer do; issue
+/// #773: `attrs_mixed_over` too). A default-styled gap between explicit
 /// spans counts as `SpanStyle::default()`; the empty range yields
-/// nothing. Used by `attrs_mixed_over` to detect non-uniform flags
-/// across a selection.
-fn sample_paragraph_styles(
-    para: &engine::Paragraph,
-    lo: u32,
-    hi: u32,
-    record: &mut dyn FnMut(SpanStyle),
-) {
-    sample_paragraph_segments(para, lo, hi, &mut |style, complex| {
-        record(if complex {
-            style.complex_script_view()
-        } else {
-            style
-        });
-    });
-}
-
-/// [`sample_paragraph_styles`]' walk with the RAW span style and the
-/// script slot it is read in (`true` = the complex-script twins), so a
-/// caller can fold the paragraph's style-chain cascade UNDER the direct
-/// style before choosing the slot (issue #509: `ToggleFormatting` over a
-/// range reads the cascaded value, as the toolbar and the renderer do).
+/// nothing.
 fn sample_paragraph_segments(
     para: &engine::Paragraph,
     lo: u32,
@@ -9404,6 +9579,20 @@ fn replaced_text_style(
 fn paragraph_is_empty(doc: &DocumentTree, at: &BridgeLogicalPos) -> bool {
     doc.paragraph_at_path(&bridge_to_engine_path(at.path.clone()))
         .is_some_and(|p| p.text.is_empty())
+}
+
+/// Issue #777 — Enter resets superscript / subscript only (Word for the
+/// web): it drops them from the formatting armed for typing, as
+/// `Paragraph::split_at` does from the new paragraph's mark, and the rest
+/// of the armed formatting keeps riding into the new paragraph (as before
+/// #777). `None` when nothing else stays armed.
+fn pending_after_enter(pending: Option<SpanStyle>) -> Option<SpanStyle> {
+    pending
+        .map(|p| SpanStyle {
+            vert_align: None,
+            ..p
+        })
+        .filter(|p| *p != SpanStyle::default())
 }
 
 /// Issue #276 — apply [`replaced_text_style`]'s result to the `len` bytes
@@ -11087,6 +11276,7 @@ impl Engine {
             // straight through to the engine; every command flips
             // `Table.dirty = true` so the writer regenerates on save.
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
+            Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
                 table_path,
@@ -13596,9 +13786,7 @@ impl Engine {
                                 &mut cache,
                             )
                         };
-                        let mut before_px =
-                            twips_to_layout_px(para.props.spacing.before_twips, scale);
-                        let after_px = twips_to_layout_px(para.props.spacing.after_twips, scale);
+                        let (mut before_px, after_px) = paragraph_spacing_px(para, scale);
                         let mut para_box = para_box;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
@@ -16542,9 +16730,11 @@ impl Engine {
                 None,
             ),
             MoveDirection::LineEnd => (
-                line_end(self, &sel.caret).unwrap_or(sel.caret.clone()),
+                line_end(self, &sel.caret, extend).unwrap_or(sel.caret.clone()),
                 None,
             ),
+            MoveDirection::ParagraphUp => (step_paragraph(&doc, sel.caret.clone(), false), None),
+            MoveDirection::ParagraphDown => (step_paragraph(&doc, sel.caret.clone(), true), None),
             MoveDirection::DocHome => (story_edge_pos(&doc, false), None),
             MoveDirection::DocEnd => (story_edge_pos(&doc, true), None),
             MoveDirection::NextCell | MoveDirection::PrevCell => {
@@ -16695,7 +16885,9 @@ impl Engine {
                 | MoveDirection::PageDown
                 | MoveDirection::PageUp
                 | MoveDirection::LineHome
-                | MoveDirection::LineEnd => self.snap_nearest_field_boundary(new_caret),
+                | MoveDirection::LineEnd
+                | MoveDirection::ParagraphUp
+                | MoveDirection::ParagraphDown => self.snap_nearest_field_boundary(new_caret),
                 _ => new_caret,
             }
         };
@@ -17154,15 +17346,19 @@ impl Engine {
         })
     }
 
-    /// Compute the per-flag "mixed across the selection" bitmap. A
+    /// Compute the per-attribute "mixed across the selection" bitmap. A
     /// collapsed caret has nothing to disagree over — all `false`. For
     /// a real range we walk every paragraph the selection reaches (issue
     /// #509: across cells, rows, a body -> table boundary, nested tables
     /// and, for a `TABLE_CELLS` selection, exactly its rectangle —
-    /// [`Self::format_targets_in`]) and compare each contributing
-    /// `SpanStyle`'s flags against the first observed value; any
-    /// disagreement flips the flag to mixed. An empty paragraph whose
-    /// mark the range covers contributes its mark style.
+    /// [`Self::format_targets_in`]) and compare each character's
+    /// formatting against the first observed value; any disagreement
+    /// flips the attribute to mixed. An empty paragraph whose mark the
+    /// range covers contributes its mark style. Issue #773 — every
+    /// sample goes through the ONE text-style fold (#558, as
+    /// [`Self::range_flags`] and the caret read-back do), in the script
+    /// slot the text is laid out with, so the size / family compared are
+    /// the ones the toolbar would show for each character.
     fn attrs_mixed_over(
         &self,
         start: &BridgeLogicalPos,
@@ -17174,47 +17370,63 @@ impl Engine {
         /* Phase 3 (#39) — story-aware: paths resolve against the story
         tree while a header/footer is being edited. */
         let doc = &self.selection_doc();
-        /* Track each flag's first observation; flip to `Some(true)` for
-        mixed when a later sample disagrees. `None` until the first
-        sample is recorded. */
-        let mut bold_seen: Option<bool> = None;
-        let mut italic_seen: Option<bool> = None;
-        let mut underline_seen: Option<engine::UnderlineStyle> = None;
-        let mut strike_seen: Option<bool> = None;
+        let styles = doc.style_cascade();
+        let theme = self.undo.current().theme.as_deref();
+        let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
+        /* The toggles compare across scripts (each read in its own slot);
+        the size and the family compare within ONE script slot: Arabic
+        text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
+        mixed size, each script is uniform (the box shows the first
+        character's slot, as for a caret). */
+        type Flags = (bool, bool, engine::UnderlineStyle, bool);
+        type Face = (f32, Option<engine::FontFamily>);
+        let mut first: Option<Flags> = None;
+        let mut first_face: [Option<Face>; 2] = [None, None];
         let mut mixed = bridge::AttrsMixed::default();
-        let mut record = |s: SpanStyle| {
-            let b = s.bold.unwrap_or(false);
-            let i = s.italic.unwrap_or(false);
-            let u = s.underline.unwrap_or(engine::UnderlineStyle::None);
-            let st = s.strike.unwrap_or(false);
-            match bold_seen {
-                None => bold_seen = Some(b),
-                Some(prev) if prev != b => mixed.bold = true,
-                _ => {}
+        let mut record = |s: SpanStyle, complex: bool| {
+            let flags: Flags = (
+                s.bold.unwrap_or(false),
+                s.italic.unwrap_or(false),
+                s.underline.unwrap_or(engine::UnderlineStyle::None),
+                s.strike.unwrap_or(false),
+            );
+            let face: Face = (
+                s.font_size.unwrap_or(default_size),
+                s.resolve_font(theme, engine::FontClass::Latin, None)
+                    .map(|r| r.family),
+            );
+            match &first {
+                None => first = Some(flags),
+                Some(f) => {
+                    mixed.bold |= f.0 != flags.0;
+                    mixed.italic |= f.1 != flags.1;
+                    mixed.underline |= f.2 != flags.2;
+                    mixed.strike |= f.3 != flags.3;
+                }
             }
-            match italic_seen {
-                None => italic_seen = Some(i),
-                Some(prev) if prev != i => mixed.italic = true,
-                _ => {}
-            }
-            match underline_seen {
-                None => underline_seen = Some(u),
-                Some(prev) if prev != u => mixed.underline = true,
-                _ => {}
-            }
-            match strike_seen {
-                None => strike_seen = Some(st),
-                Some(prev) if prev != st => mixed.strike = true,
-                _ => {}
+            match &first_face[usize::from(complex)] {
+                None => first_face[usize::from(complex)] = Some(face),
+                Some(f) => {
+                    mixed.font_size |= f.0 != face.0;
+                    mixed.font_family |= f.1 != face.1;
+                }
             }
         };
         for t in self.format_targets_in(doc, start, end) {
             let Some(p) = doc.paragraph_at_path(&t.path) else {
                 continue;
             };
-            sample_paragraph_styles(p, t.lo, t.hi, &mut record);
+            let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
+            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw, complex| {
+                let full = styles.text_style(&base, Some(&raw));
+                if complex {
+                    record(full.complex_script_view(), true);
+                } else {
+                    record(full, false);
+                }
+            });
             if t.mark && p.text.is_empty() {
-                record(p.mark_style.as_deref().cloned().unwrap_or_default());
+                record(styles.text_style(&base, p.mark_style.as_deref()), false);
             }
         }
         mixed
@@ -17878,6 +18090,8 @@ impl Engine {
             path: engine_to_bridge_path(next_path),
             offset: 0,
         };
+        /* Issue #777 — as in the body. */
+        self.pending_format = pending_after_enter(self.pending_format.take());
         self.commit_story_edit(&new_doc, caret)
     }
 
@@ -17904,8 +18118,8 @@ impl Engine {
             /* Issue #561 — the one range deletion (and its caret); issue
             #615 — Delete clears the whole rows a selection entered,
             Backspace removes them. */
-            let (new_doc, caret) =
-                self.delete_range_in(&temp, &start, &end, RowDelete::for_key(forward));
+            let rows = self.row_delete_for_key(&temp, &start, &end, forward);
+            let (new_doc, caret) = self.delete_range_in(&temp, &start, &end, rows);
             return self.commit_story_edit(&new_doc, caret);
         }
         let plan = Self::collapsed_delete_plan(
@@ -19681,6 +19895,27 @@ impl Engine {
             }
             return self.commit_edit(exited, at);
         }
+        /* Issue #759 (oracle D4) — Enter at the very start of the first
+        cell of a table with no paragraph in front of it (the document /
+        story / cell start, or right after another table) puts an empty
+        paragraph ABOVE the table instead of splitting the cell. */
+        if collapsed {
+            /* A story's Enter is never tracked (#368), the body's is. */
+            let review = (self.tracking_changes && !self.story_active())
+                .then(|| (self.review_author.clone(), self.current_review_date()));
+            let at_pos = to_engine_pos(at.clone());
+            if let Some((above, caret)) = self.with_selection_doc(|d| {
+                d.paragraph_above_leading_table(
+                    &at_pos,
+                    review.as_ref().map(|(a, d)| (a.as_str(), d.as_str())),
+                )
+            }) {
+                if self.story_active() {
+                    return self.commit_story_edit(&above, to_bridge_pos(caret));
+                }
+                return self.commit_edit(above, to_bridge_pos(caret));
+            }
+        }
         if self.story_active() {
             return self.story_split_paragraph(at);
         }
@@ -19720,6 +19955,9 @@ impl Engine {
             path: engine_to_bridge_path(next_path),
             offset: 0,
         };
+        /* Issue #777 — armed superscript / subscript does not ride the
+        Enter; the rest of the armed formatting does. */
+        self.pending_format = pending_after_enter(self.pending_format.take());
         self.commit_edit(new_doc, caret)
     }
 
@@ -19739,8 +19977,8 @@ impl Engine {
         if start != end {
             /* Issue #615 — Delete clears the whole rows a selection
             entered, Backspace (and Cut, which dispatches it) removes them. */
-            return match self.delete_or_mark(start.clone(), end, false, RowDelete::for_key(forward))
-            {
+            let rows = self.row_delete_for_key(self.undo.current(), &start, &end, forward);
+            return match self.delete_or_mark(start, end, false, rows) {
                 Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                 Err(e) => *e,
             };
@@ -19772,6 +20010,32 @@ impl Engine {
                     Err(e) => *e,
                 }
             }
+        }
+    }
+
+    /// Issue #615 — what Delete (`forward`) / Backspace over the selection
+    /// `[start, end]` (ordered) in `doc` does with the rows of a table it
+    /// enters: [`RowDelete::for_key`]. Issue #637 — except Select All in a
+    /// story that ENDS in a table: it includes the story's last mark
+    /// ([`Engine::mark_selection`]), so it runs past the table rather than
+    /// into it, and a table a selection runs past goes with either key —
+    /// Ctrl+A, Delete empties the story.
+    fn row_delete_for_key(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        forward: bool,
+    ) -> RowDelete {
+        let whole_story = self
+            .live_mark_selection()
+            .is_some_and(|(s, e)| s == start && e == end)
+            && *start == story_edge_pos(doc, false)
+            && *end == story_edge_pos(doc, true);
+        if whole_story {
+            RowDelete::Remove
+        } else {
+            RowDelete::for_key(forward)
         }
     }
 
@@ -21270,7 +21534,32 @@ impl Engine {
     /// every paragraph the range spans, then recomputes the resolved
     /// `props` view from `style_cascade(style_id) ∪ direct_overrides`.
     /// Pre-existing direct edits survive.
-    fn do_apply_style(&mut self, range: BridgeLogicalRange, style_id: Option<String>) -> Event {
+    fn do_apply_style(
+        &mut self,
+        range: Option<BridgeLogicalRange>,
+        style_id: Option<String>,
+    ) -> Event {
+        /* Issue #748 — `None` binds to the engine-owned live selection
+        (the heading shortcuts), never the shell's mirror. */
+        let range = match range {
+            Some(r) => r,
+            None => match self.selection.as_ref() {
+                Some(sel) => {
+                    let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+                    BridgeLogicalRange { start, end }
+                }
+                None => {
+                    return Event::error_kind(
+                        bridge::ErrorKind::NoSelection,
+                        "ApplyStyle: no range given and no active selection",
+                    );
+                }
+            },
+        };
+        /* Issue #747 — the paragraph's text takes the style, so formatting
+        armed for typing (a size picked before the text was typed) goes too:
+        the next keystroke types with the style. */
+        self.pending_format = None;
         if self.story_active() {
             let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
@@ -22708,6 +22997,69 @@ impl Engine {
         );
         self.push_table_edit(new_doc, Some(caret))
     }
+    /// Issue #600 — `Command::InsertTableAtCaret`: Insert Table at the
+    /// live caret, Word's placement ([`DocumentTree::insert_table_at_caret`]:
+    /// a mid-text caret splits its paragraph, a caret at a paragraph's start
+    /// puts the table above it, at its end below it), in the body or the
+    /// active story, nested in the caret's cell (#563). The table takes the
+    /// insertion point's formatting and, from a right-to-left paragraph
+    /// (the layout's resolved direction), is right-to-left (#771 / #779).
+    /// Review mode records the split and the rows. One undo step; the caret
+    /// moves to the first cell.
+    fn do_insert_table_at_caret(&mut self, rows: u32, cols: u32) -> Event {
+        if let Err(e) = engine::check_table_dims(rows, cols) {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!("InsertTableAtCaret: {e}"),
+            );
+        }
+        let Some(caret) = self.selection.as_ref().map(|s| s.caret.clone()) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSelection,
+                "InsertTableAtCaret: no caret (set a selection first)",
+            );
+        };
+        /* Issues #563 / #378 — the nesting bound `InsertTable` keeps. */
+        let level = caret
+            .path
+            .steps
+            .iter()
+            .filter(|s| matches!(s, BridgePathStep::Cell { .. }))
+            .count() as u32
+            + 1;
+        if level > MAX_TABLE_LAYOUT_DEPTH {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!(
+                    "InsertTableAtCaret: a table nested {level} levels deep exceeds the \
+                     {MAX_TABLE_LAYOUT_DEPTH}-level limit"
+                ),
+            );
+        }
+        let rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
+        let tracked = self
+            .tracking_changes
+            .then(|| (self.review_author.clone(), self.current_review_date()));
+        let review = tracked.as_ref().map(|(a, d)| (a.as_str(), d.as_str()));
+        let ecaret = to_engine_pos(caret);
+        let built =
+            self.with_selection_doc(|d| d.insert_table_at_caret(&ecaret, rows, cols, rtl, review));
+        let (new_doc, first_cell) = match built {
+            Ok(done) => done,
+            Err(e) => {
+                return Event::error_kind(table_error_kind(&e), format!("InsertTableAtCaret: {e}"));
+            }
+        };
+        self.announce(
+            AnnouncementPriority::Polite,
+            format!("Table inserted, {rows} rows by {cols} columns"),
+        );
+        if self.story_active() {
+            return self.commit_story_edit(&new_doc, to_bridge_pos(first_cell));
+        }
+        self.push_table_edit(new_doc, Some(to_bridge_pos(first_cell)))
+    }
+
     fn do_delete_table(&mut self, path: bridge::BlockPath) -> Event {
         if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
             return *e;
@@ -24621,13 +24973,17 @@ mod tests {
         assert_eq!(out.offset, expected, "land on 'd' of 'done'");
     }
 
-    /// `"3.14"` is ONE word — period between digits is MidNumLet/MidNum
-    /// under WB11/WB12, so WordRight from offset 0 jumps past `3.14`.
+    /// Issue #743 — a full stop ends a word even between digits (Word for
+    /// the web and Google Docs double-click `3` of `3.14` as `3`), and word
+    /// motion reads the same words: WordRight from offset 0 stops at the
+    /// `.`, then at `14`.
     #[test]
-    fn word_right_keeps_decimal_number_intact() {
+    fn word_right_stops_at_the_full_stop_of_a_decimal_number() {
         let doc = one_para_doc("3.14 pi");
         let out = step_word_right(&doc, bpos_top(0, 0));
-        assert_eq!(out.offset, "3.14 ".len() as u32, "land on 'p' of 'pi'");
+        assert_eq!(out.offset, 1, "land on the '.'");
+        let out = step_word_right(&doc, out);
+        assert_eq!(out.offset, 2, "land on '1' of '14'");
     }
 
     /* ---- Roadmap Phase 1: Home / End (§I.2, §III.4) -------------- */
@@ -34581,6 +34937,10 @@ mod para_style_edit_tests;
 #[cfg(test)]
 mod toggle_formatting_tests;
 
+/// Oracle epic #733 — issues #777 / #747 / #748 / #785 / #773.
+#[cfg(test)]
+mod oracle_format_tests;
+
 #[cfg(test)]
 mod complex_script_tests;
 
@@ -34666,6 +35026,11 @@ mod cut_range_tests;
 /// cells selects the nested cell.
 #[cfg(test)]
 mod nested_table_flow_tests;
+
+/// Issues #600 / #754 / #759 / #771 / #779 — the toolbar's Insert Table at
+/// the live caret, and Enter above a table that starts its container.
+#[cfg(test)]
+mod insert_table_at_caret_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]
@@ -35924,6 +36289,19 @@ mod nesting_door_tests;
 /// read as OFF and lay out as ordinary rows.
 #[cfg(test)]
 mod table_row_toggle_tests;
+
+/// Issue #623 — paragraph spacing inside table cells: one stacking rule,
+/// read from the layered cell paragraph.
+#[cfg(test)]
+mod cell_spacing_tests;
+
+/// Issue #607 — a nested table stays inside its host cell at every level.
+#[cfg(test)]
+mod nested_table_fit_tests;
+
+/// Issues #637 / #638 — the end of a story that ends in a table.
+#[cfg(test)]
+mod story_end_tests;
 
 /// Issue #126 — PAGE / NUMPAGES / DATE in table cells: insert, screen, F9,
 /// save (#782: in the language of the cell's text).

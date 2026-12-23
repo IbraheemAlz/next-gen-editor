@@ -164,6 +164,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_FONT_PRIORITY: { variant: 'SetFontPriority', mutates_doc: false, moves_selection: false, logged: true, read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     SELECT_UNITS_IN_PAGE: { variant: 'SelectUnitsInPage', mutates_doc: false, moves_selection: true, logged: true, read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     TAB_KEY: { variant: 'TabKey', mutates_doc: true, moves_selection: true, logged: true, read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text', reads_clock: false },
+    INSERT_TABLE_AT_CARET: { variant: 'InsertTableAtCaret', mutates_doc: true, moves_selection: true, logged: true, read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

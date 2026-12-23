@@ -407,7 +407,7 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             stops: Vec::<BridgeTabStop>::new(),
         }),
         one(Command::ApplyStyle {
-            range: range(),
+            range: Some(range()),
             style_id: None,
         }),
     ]

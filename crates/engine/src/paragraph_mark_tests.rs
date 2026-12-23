@@ -1,10 +1,13 @@
 //! Issue #293 — the paragraph mark's own run properties
 //! (`Paragraph::mark_style`, `<w:pPr><w:rPr>`): typing into an empty
 //! paragraph inherits them, a split gives an empty half the insertion
-//! formatting at the split point, a merge keeps the surviving paragraph's.
+//! formatting at the split point (issue #777: except superscript /
+//! subscript, which Enter at a paragraph's end drops), a merge keeps the
+//! surviving paragraph's.
 
 use crate::{
-    Block, BlockPath, DocumentTree, GrabBag, LogicalPos, Paragraph, SpanStyle, StyleRun, snapshot,
+    Block, BlockPath, DocumentTree, GrabBag, LogicalPos, Paragraph, SpanStyle, StyleRun, VertAlign,
+    snapshot,
 };
 
 fn pos(block: u32, offset: u32) -> LogicalPos {
@@ -56,6 +59,66 @@ fn enter_at_the_end_of_a_bold_run_types_bold() {
             end: 4,
             style: bold(),
         }]
+    );
+}
+
+/// Issue #777 — Word for the web resets ONLY superscript / subscript on
+/// Enter: `small mc` + a superscript `2z`, End, Enter, `q` → `q` is plain;
+/// bold, size and colour on the same run still carry (the new mark is the
+/// run's formatting minus `vertAlign`). A superscript run that is plain
+/// otherwise adds no mark at all.
+#[test]
+fn enter_at_the_end_drops_superscript_and_subscript_only() {
+    let sup = SpanStyle {
+        vert_align: Some(VertAlign::Superscript),
+        ..Default::default()
+    };
+    let d = DocumentTree::from_text("small mc2z").apply_style(pos(0, 8), pos(0, 10), sup);
+    let d = d.split_paragraph(pos(0, 10));
+    let right = d.nth_paragraph(1).unwrap();
+    assert_eq!(mark(right), None, "no mark: plain minus vertAlign");
+    assert_eq!(right.typing_style_at(0), SpanStyle::default());
+    let typed = d.insert_text(pos(1, 0), "q");
+    assert!(
+        typed.nth_paragraph(1).unwrap().spans.is_empty(),
+        "q is plain"
+    );
+
+    let rich = SpanStyle {
+        bold: Some(true),
+        font_size: Some(28.0),
+        color: Some([200, 0, 0, 255]),
+        vert_align: Some(VertAlign::Subscript),
+        ..Default::default()
+    };
+    let d = DocumentTree::from_text("H2").apply_style(pos(0, 1), pos(0, 2), rich.clone());
+    let d = d.split_paragraph(pos(0, 2));
+    let carried = SpanStyle {
+        vert_align: None,
+        ..rich
+    };
+    assert_eq!(mark(d.nth_paragraph(1).unwrap()), Some(carried.clone()));
+    assert_eq!(d.nth_paragraph(1).unwrap().typing_style_at(0), carried);
+    assert_eq!(
+        mark(d.nth_paragraph(0).unwrap()),
+        None,
+        "the text half keeps its mark"
+    );
+    /* Enter in the MIDDLE keeps the text's own formatting on both halves:
+    the right half starts with the subscript `2`. */
+    let mid = DocumentTree::from_text("H2O")
+        .apply_style(
+            pos(0, 1),
+            pos(0, 2),
+            SpanStyle {
+                vert_align: Some(VertAlign::Subscript),
+                ..Default::default()
+            },
+        )
+        .split_paragraph(pos(0, 1));
+    assert_eq!(
+        mid.nth_paragraph(1).unwrap().style_at(0).vert_align,
+        Some(VertAlign::Subscript)
     );
 }
 

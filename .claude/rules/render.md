@@ -474,6 +474,30 @@ hard failure so CI catches a new loop instead of a silent recovery.
   #379 table key hashes the folded style, the look, the band sizes and
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
+- **Paragraph spacing inside a cell is the body's (issue #623).** Two
+  neighbours sit `after + before` apart, the first paragraph keeps its
+  space-before under the cell's top padding and the last its space-after
+  above the bottom padding. ONE read (`paragraph_spacing_px`: body loop,
+  note / text-box stories, cells — a cell passes the paragraph AS IT LAYS
+  OUT, `StyleContext::cell_paragraph`, so "Table Grid"'s after = 0 decides)
+  and ONE stacker (`LayoutBlock::stack_at`, which also stamps
+  `ParaFlow::space_before / space_after` for the hit bands and the row
+  cut). A cell's content height is `layout::stacked_height`, never a sum
+  of block heights (rows, `vAlign`). A row cut at a page boundary swallows
+  the gap it lands in: the upper part ends at its last text line, the
+  continuation opens without a space-before (the page-top rule of
+  `advance_with_keep_chain`), the last space-after counts in the last
+  part. The #379 table key hashes the spacing and the verified hit checks
+  it. Header / footer bands do not apply spacing yet (#816).
+- **A nested table stays inside its host cell (issue #607).** A
+  `<w:tblGrid>` width is a preference, never content (`GridRole`): a cell
+  is at least as wide as its longest word and its nested tables' words
+  (a fixed-layout one: its grid); it GROWS to the width the nested tables
+  ask for (`table_asked_width`, through every level) while the band has
+  room; and a nested table whose grid does not fit narrows its columns
+  towards their content (`GridRole::Yields`). Only a fixed-layout host
+  narrower than a nested word is overflowed (words are never broken, #7).
+  A page-level table keeps its grid as a hard floor (#820).
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
   `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
   paint-only, so `paragraph_layout_key` leaves them out and the paragraph

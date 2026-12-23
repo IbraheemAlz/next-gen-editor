@@ -822,6 +822,33 @@ impl LayoutBlock {
             LayoutBlock::Table(t) => t.placement_dx,
         }
     }
+    /// The paragraph spacing the block was stacked with, `(before, after)`
+    /// ([`ParaFlow`]); a table carries none.
+    pub fn flow_spacing(&self) -> (f32, f32) {
+        match self {
+            LayoutBlock::Paragraph(p) => (p.flow.space_before, p.flow.space_after),
+            LayoutBlock::Table(_) => (0.0, 0.0),
+        }
+    }
+    /// Issue #623 — place this block at the cursor `y` of a container that
+    /// stacks its blocks without paginating them (a table cell, a note or
+    /// text-box story): the space-before above it, its box, the space-after
+    /// below it — the body's rule ([`crate::paginate::Paginator::push_block`]:
+    /// the two gaps between neighbours add up, and the first / last block
+    /// keeps its outer gap). The spacing is stamped on the box like the
+    /// paginator stamps it, so the hit bands and a row cut at a page
+    /// boundary see it. `origin.x` is the caller's.
+    pub fn stack_at(&mut self, y: &mut f32, before: f32, after: f32) {
+        if let LayoutBlock::Paragraph(p) = self {
+            p.flow.space_before = before;
+            p.flow.space_after = after;
+        }
+        *y += before;
+        let mut o = self.origin();
+        o.y = *y;
+        self.set_origin(o);
+        *y += self.size().height + after;
+    }
     pub fn as_paragraph(&self) -> Option<&ParagraphBox> {
         match self {
             LayoutBlock::Paragraph(p) => Some(p),
@@ -834,6 +861,16 @@ impl LayoutBlock {
             _ => None,
         }
     }
+}
+
+/// Issue #623 — the height a cell's stacked `blocks` take up
+/// ([`LayoutBlock::stack_at`]): down to the last block's bottom edge plus
+/// its space-after. Without spacing, the sum of the block heights.
+pub fn stacked_height(blocks: &[LayoutBlock]) -> f32 {
+    blocks
+        .iter()
+        .map(|b| b.origin().y + b.size().height + b.flow_spacing().1)
+        .fold(0.0_f32, f32::max)
 }
 
 /// A laid-out table block (Phase 5 PR 2). `origin` is relative to the
