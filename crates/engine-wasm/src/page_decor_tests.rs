@@ -115,8 +115,10 @@ fn page_borders_frame_every_page_inside_the_page_edge() {
     );
 }
 
-/// Pinned geometry (page + border box) of `page_borders_docx`.
-const PAGE_BORDERS_FINGERPRINT: &str = "0xee4f7dac36d45f51";
+/// Pinned geometry (page + border box) of `page_borders_docx`. Issue
+/// #702 — a word that fits only without its trailing space no longer
+/// wraps; was `0xee4f7dac36d45f51`.
+const PAGE_BORDERS_FINGERPRINT: &str = "0xb03ff86d3f42044c";
 
 #[test]
 fn page_border_display_and_z_order_follow_the_section() {
@@ -239,8 +241,10 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
     );
 }
 
-/// Pinned geometry (page + numbers) of `line_numbers_docx`.
-const LINE_NUMBERS_FINGERPRINT: &str = "0x526587202909f420";
+/// Pinned geometry (page + numbers) of `line_numbers_docx`. Issue #702 —
+/// a word that fits only without its trailing space no longer wraps; was
+/// `0x526587202909f420`.
+const LINE_NUMBERS_FINGERPRINT: &str = "0xf865d0cd18ea417a";
 
 /// Issue #487 — `w:suppressLineNumbers` on a paragraph STYLE is read
 /// into the style table (and through the `basedOn` chain into the
@@ -551,8 +555,10 @@ fn drop_cap_wraps_the_first_lines_of_its_paragraph() {
     );
 }
 
-/// Pinned geometry of `drop_cap_docx`.
-const DROP_CAP_FINGERPRINT: &str = "0xff4a28c0d2fa2602";
+/// Pinned geometry of `drop_cap_docx`. Issue #702 — a word that fits
+/// only without its trailing space no longer wraps; was
+/// `0xff4a28c0d2fa2602`.
+const DROP_CAP_FINGERPRINT: &str = "0x565b0ac62d50b167";
 
 /// veraPDF probe: the three decoration fixtures exported as PDF/A-1b
 /// (untagged) and PDF/UA-1 (tagged — the borders and numbers must be
