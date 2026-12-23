@@ -194,9 +194,23 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
 
     const threads = () => groupThreads(comments());
 
+    /* Issue #690 — a comment whose Delete is in flight: its button is
+       disabled until the reply lands, and a second press (a double click
+       queues both before the first reply) is ignored, so it never reaches
+       the engine as a delete of an id that no longer exists (which the
+       engine answers with a `NoSuchTarget` error toast). */
+    const [deleting, setDeleting] = createSignal<ReadonlySet<number>>(new Set());
     const remove = async (id: number) => {
-        await cmd.deleteComment(id);
-        await refresh();
+        if (deleting().has(id)) return;
+        setDeleting(new Set([...deleting(), id]));
+        try {
+            await cmd.deleteComment(id);
+            await refresh();
+        } finally {
+            const rest = new Set(deleting());
+            rest.delete(id);
+            setDeleting(rest);
+        }
     };
     const toggleResolved = async (c: CommentSnapshot) => {
         await cmd.resolveComment(c.id, !c.resolved);
@@ -395,7 +409,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         class="nge-btn nge-cm__action nge-cm__action--danger"
                                         type="button"
                                         aria-label="Delete comment"
-                                        disabled={deleteGate.locked()}
+                                        disabled={deleteGate.locked() || deleting().has(t.root.id)}
                                         title={deleteGate.title('Delete comment (removes its replies too)')}
                                         onClick={() => void remove(t.root.id)}
                                     >

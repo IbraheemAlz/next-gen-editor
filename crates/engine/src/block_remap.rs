@@ -650,6 +650,37 @@ mod tests {
         assert_eq!(commented_text(&doc), "r1c2");
     }
 
+    /// Issue #634 — deleting the first row of a vertical merge hands the
+    /// merged cell (and its content) down to the next row; an anchor on
+    /// that content follows it instead of collapsing onto the next row's
+    /// first cell.
+    #[test]
+    fn deleting_a_merges_first_row_keeps_the_anchor_on_the_merged_content() {
+        for (ac, text, block) in [(1u32, "r0c1", 0u32), (1, "r1c1", 1)] {
+            /* The anchor sits on "r0c1" or (after the merge) "r1c1". */
+            let ar = if text == "r0c1" { 0 } else { 1 };
+            let merged = table_doc(3, 2, ar, ac).merge_cells(table_path(), 0, 1, 1, 1);
+            let doc = merged.delete_row(table_path(), 0);
+            let t = doc.table_at_path(&table_path()).unwrap();
+            let owner = &t.rows[0].cells[1];
+            assert_eq!(owner.props.v_merge, crate::VMergeRole::None);
+            assert_eq!(
+                owner
+                    .blocks
+                    .iter()
+                    .map(|b| b.as_paragraph().unwrap().text.clone())
+                    .collect::<Vec<_>>(),
+                vec!["r0c1", "r1c1"]
+            );
+            assert_eq!(anchor_cell(&doc), ((0, 1, 0), (0, 1, 4)), "{text}");
+            assert_eq!(
+                doc.comment_ranges[0].start.path.steps[2],
+                PathStep::Block(block)
+            );
+            assert_eq!(commented_text(&doc), text);
+        }
+    }
+
     /// Issue #263 — merging a 2×2 range with text in all four cells
     /// appends every cell's paragraph into the owner in row-major order
     /// (Word's behaviour); no content is lost, and each cell's anchor

@@ -1820,6 +1820,7 @@ classify_variants! {
     ModifyStyle { .. } => true, // gen_measure_command (#503, paragraph patch)
     SetFontPriority { .. } => false,
     SelectUnitsInPage { .. } => false,
+    TabKey { .. } => false,
 }
 
 thread_local! {
@@ -2579,7 +2580,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 109;
+        const EXPECTED_VARIANT_COUNT: usize = 110;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,
