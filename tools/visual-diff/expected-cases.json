@@ -1,0 +1,36 @@
+{
+    "about": "Issue #698 - the cases the visual-diff farm MUST compare, per renderer. A case listed here with no golden fails the run; a golden not listed here fails it too (register a new case / update on a rename). An empty list is never a pass. Adding a case: add the name here, a VIEWPORTS entry in run.mjs, and seed the golden with UPDATE=1 (then eyeball it).",
+    "canvas2d": [
+        "a4-justified-mixed",
+        "autofit-long-url-overflow",
+        "cell-paragraph-decor",
+        "docx-round-trip",
+        "drop-cap",
+        "editing-arabic",
+        "font-substitution",
+        "glyph-a",
+        "hello-arabic",
+        "hello-latin",
+        "hyphenation",
+        "hyphenation-off",
+        "line-numbers",
+        "list-bullet-numbered",
+        "page-borders",
+        "rich-text",
+        "rich-text-caps",
+        "rich-text-cs-size",
+        "run-content",
+        "soft-hyphen",
+        "tab-stops-center-kind-ltr",
+        "tab-stops-decimal-kind-ltr",
+        "tab-stops-right-kind-ltr",
+        "table-merges",
+        "theme-fonts"
+    ],
+    "vello": [
+        "a4-justified-mixed",
+        "docx-round-trip",
+        "editing-arabic",
+        "rich-text"
+    ]
+}

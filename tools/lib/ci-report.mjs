@@ -1,0 +1,100 @@
+#!/usr/bin/env node
+/**
+ * Make a failure of a NON-BLOCKING CI job visible (issue #698).
+ *
+ * `qa-harness` in `ci.yml` is `continue-on-error: true` on purpose (golden
+ * pixel reproducibility on the runner is unproven), which leaves the workflow
+ * conclusion `success` whatever the harnesses found - a red job nobody reads.
+ * Two GitHub features stay visible regardless of that setting and need no
+ * token scope: an ANNOTATION (`::error title=...::...` workflow command, a
+ * red entry on the run page and in the PR checks) and the job SUMMARY
+ * (`$GITHUB_STEP_SUMMARY`, Markdown rendered on the run page). This module
+ * emits both; the pure formatters are unit tested.
+ *
+ * CLI (used by `ci.yml`):
+ *   node tools/lib/ci-report.mjs failed <name> <what> [logfile]
+ *       one annotation + a summary section (with the log's tail when given)
+ *   node tools/lib/ci-report.mjs verdict <name> [<name>...]
+ *       the job-level headline for the harnesses that failed
+ */
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+/** Escape the DATA part of a workflow command (`::error ...::<data>`). */
+export function escapeData(s) {
+    return String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+}
+
+/** Escape a PROPERTY value (`title=...`) of a workflow command. */
+export function escapeProperty(s) {
+    return escapeData(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
+}
+
+/** The workflow-command line for an annotation. `level`: error | warning | notice. */
+export function formatAnnotation(level, title, message) {
+    return `::${level} title=${escapeProperty(title)}::${escapeData(message)}`;
+}
+
+/** Print an annotation to stdout (the runner parses it from there). */
+export function annotate(level, title, message, out = (l) => console.log(l)) {
+    out(formatAnnotation(level, title, message));
+}
+
+/** Append Markdown to the job summary; a no-op outside GitHub Actions.
+ *  @returns {boolean} whether anything was written */
+export function appendSummary(markdown, env = process.env) {
+    const file = env.GITHUB_STEP_SUMMARY;
+    if (!file) return false;
+    appendFileSync(file, `${markdown}\n`);
+    return true;
+}
+
+/** The last `n` lines of `text` (what a reader needs from a long log). */
+export function tailLines(text, n = 40) {
+    const lines = String(text).replace(/\s+$/, '').split('\n');
+    return lines.slice(-n).join('\n');
+}
+
+/** Escape `|` and newlines so a value is safe inside a Markdown table cell. */
+export function cell(s) {
+    return String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+}
+
+/* ---- CLI -------------------------------------------------------------- */
+
+function failed(name, what, logFile) {
+    annotate('error', `${name} failed`, `${name}: ${what}. See the job summary / log.`);
+    let md = `### :x: ${name} failed\n\n${what}\n`;
+    if (logFile && existsSync(logFile)) {
+        md += `\n<details open><summary>last lines of the log</summary>\n\n\`\`\`\n${tailLines(
+            readFileSync(logFile, 'utf8'),
+        )}\n\`\`\`\n\n</details>\n`;
+    }
+    appendSummary(md);
+}
+
+function verdict(names) {
+    annotate(
+        'error',
+        'QA harnesses failed',
+        `${names.join(', ')} failed. This job is non-blocking (continue-on-error), so the ` +
+            `workflow stays green - read the job summary.`,
+    );
+    appendSummary(
+        `## :x: QA harnesses failed: ${names.join(', ')}\n\n` +
+            `\`qa-harness\` is non-blocking, so the workflow conclusion stays \`success\`; ` +
+            `this red annotation and summary are the signal.\n`,
+    );
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+    const [cmd, ...rest] = process.argv.slice(2);
+    if (cmd === 'failed' && rest.length >= 2) {
+        failed(rest[0], rest[1], rest[2]);
+    } else if (cmd === 'verdict' && rest.length >= 1) {
+        verdict(rest);
+    } else {
+        console.error('usage: ci-report.mjs failed <name> <what> [logfile] | verdict <name>...');
+        process.exit(2);
+    }
+}

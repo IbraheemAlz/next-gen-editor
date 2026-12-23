@@ -446,7 +446,14 @@ Engine backlog" references a real issue.
   export of the Latin + Arabic CFF / TrueType fixtures, capped at 2 min;
   its `cargo test -p format-pdf --lib --no-run` pre-build is a separate
   uncapped step) — the whole job stays non-blocking because golden pixel-reproducibility on the GitHub
-  runner's Chrome is still unproven across machines. Issue #486: the
+  runner's Chrome is still unproven across machines. Issue #698: non-blocking
+  no longer means invisible — the farm has an expected-case manifest
+  (`tools/visual-diff/expected-cases.json`, both renderers; `--check-manifest`
+  is the browser-less presence check that also covers the Vello goldens), a
+  missing / unlisted golden or an empty run is a hard failure, `CI` never
+  creates a golden, and every harness failure becomes a job-summary section +
+  a red annotation + a failing "QA verdict" step (`tools/lib/ci-report.mjs`)
+  while the workflow stays green. Issue #486: the
   visual-diff and pdf-validate steps start no dev server and pin no `URL` —
   each harness boots (and stops) its own Vite through `ensureDevServer` on
   the per-checkout port, with that boot inside the step's `timeout` cap.
