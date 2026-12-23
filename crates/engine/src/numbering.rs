@@ -575,11 +575,14 @@ impl NumberingDefinitions {
             .unwrap_or(u32::MAX)
     }
 
-    /// Smallest `u32` not present in `self.abstract_nums` (0-based —
-    /// Word's stock numbering.xml starts abstractNumId at 0).
+    /// The smallest abstractNumId nothing defines and no num names (a
+    /// damaged part's num over a missing definition shows no marker, and
+    /// must not start to). 0-based, as Word's stock numbering.xml.
     fn next_abstract_id(&self) -> u32 {
+        let nums = self.num_instances.values();
+        let named: BTreeSet<u32> = nums.map(|n| n.abstract_num_id).collect();
         (0..=u32::MAX)
-            .find(|id| !self.abstract_nums.contains_key(id))
+            .find(|id| !self.abstract_nums.contains_key(id) && !named.contains(id))
             .unwrap_or(u32::MAX)
     }
 
@@ -758,6 +761,10 @@ mod tests {
             markers(&defs, &[(a, 0), (a, 0), (b, 0), (b, 1), (a, 0), (b, 0)]),
             "1. 2. 1. a. 3. 2."
         );
+        /* A num over a definition the part lacks stays without a marker. */
+        let lost = defs.add_num(2, Vec::new());
+        let c = defs.start_new_list(ListSynthesisKind::Number);
+        assert_eq!(markers(&defs, &[(c, 0), (lost, 0), (c, 0)]), "1. - 2.");
     }
 
     /// Bullets have no number to share: every bullet list references one
