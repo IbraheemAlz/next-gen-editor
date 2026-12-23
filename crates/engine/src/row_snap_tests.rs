@@ -1,0 +1,479 @@
+//! Issue #615 — a range whose ends lie in different containers snaps to
+//! WHOLE ROWS of every table it enters (`DocumentTree::snap_range_to_rows`),
+//! and Delete clears those rows where Backspace / Cut remove them
+//! (`RowDelete`, `DocumentTree::delete_range_at`). The reference is Word
+//! for the web (2026-12-23): `Before` + a 3 x 3 table whose rows read
+//! `a1 a2 a3 / b1 b2 b3 / c1 c2 c3`, caret at the start of `Before`,
+//! Shift+click inside `b2` — rows 1-2 are selected whole; Delete removes
+//! `Before` and clears rows 1-2 (caret in a1); Backspace removes `Before`
+//! and rows 1-2. Rules: `range_delete.rs` module docs.
+
+use crate::{
+    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, RevisionKind, RowDelete,
+    Table, TableCell, TableRow,
+};
+
+const ME: &str = "Reviewer";
+const DATE: &str = "2026-12-23T00:00:00Z";
+
+fn para(text: &str) -> Block {
+    Block::Paragraph(Paragraph {
+        text: text.to_string(),
+        ..Default::default()
+    })
+}
+
+fn cell(blocks: Vec<Block>) -> TableCell {
+    TableCell {
+        blocks,
+        ..Default::default()
+    }
+}
+
+fn table(rows: Vec<Vec<TableCell>>) -> Block {
+    let cols = rows.first().map_or(1, Vec::len);
+    Block::Table(Table {
+        grid: vec![2000; cols],
+        rows: rows
+            .into_iter()
+            .map(|cells| TableRow {
+                cells,
+                ..Default::default()
+            })
+            .collect(),
+        dirty: true,
+        ..Default::default()
+    })
+}
+
+fn grid(texts: &[&[&str]]) -> Block {
+    table(
+        texts
+            .iter()
+            .map(|row| row.iter().map(|t| cell(vec![para(t)])).collect())
+            .collect(),
+    )
+}
+
+fn doc_of(blocks: Vec<Block>) -> DocumentTree {
+    let mut d = DocumentTree::new();
+    d.blocks.clear();
+    for b in blocks {
+        d.blocks.push_back(b);
+    }
+    d
+}
+
+fn b(i: u32) -> PathStep {
+    PathStep::Block(i)
+}
+
+fn c(row: u32, col: u32) -> PathStep {
+    PathStep::Cell { row, col }
+}
+
+fn at(steps: &[PathStep], offset: u32) -> LogicalPos {
+    LogicalPos::new(
+        BlockPath {
+            steps: steps.to_vec(),
+        },
+        offset,
+    )
+}
+
+/// Every block as text: a paragraph's text, a table as `[row / row]` of
+/// `cell | cell`, recursively.
+fn shape_of(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .map(|blk| match blk {
+            Block::Paragraph(p) => format!("{:?}", p.text),
+            Block::Table(t) => format!(
+                "[{}]",
+                t.rows
+                    .iter()
+                    .map(|r| r
+                        .cells
+                        .iter()
+                        .map(|cl| shape_of(&cl.blocks))
+                        .collect::<Vec<_>>()
+                        .join(" | "))
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn shape(d: &DocumentTree) -> String {
+    let blocks: Vec<Block> = d.blocks.iter().cloned().collect();
+    shape_of(&blocks)
+}
+
+/// The oracle document: `Before`, the 3 x 3 table, `After`.
+fn oracle() -> DocumentTree {
+    doc_of(vec![
+        para("Before"),
+        grid(&[
+            &["a1", "a2", "a3"],
+            &["b1", "b2", "b3"],
+            &["c1", "c2", "c3"],
+        ]),
+        para("After"),
+    ])
+}
+
+/// Cell `(row, col)` of the table at body block 1, offset `off`.
+fn cell_at(row: u32, col: u32, off: u32) -> LogicalPos {
+    at(&[b(1), c(row, col), b(0)], off)
+}
+
+#[test]
+fn a_body_range_into_a_cell_snaps_to_the_end_of_its_row() {
+    let d = oracle();
+    let (s, e) = d.snap_range_to_rows(at(&[b(0)], 0), cell_at(1, 1, 1));
+    assert_eq!(s, at(&[b(0)], 0), "the body end stays");
+    assert_eq!(e, cell_at(1, 2, 2), "the end of row 2 (after `b3`)");
+    /* Either order in, ordered out. */
+    assert_eq!(
+        d.snap_range_to_rows(cell_at(1, 1, 1), at(&[b(0)], 0)),
+        (s.clone(), e.clone())
+    );
+    /* Snapping a snapped range changes nothing. */
+    assert_eq!(d.snap_range_to_rows(s.clone(), e.clone()), (s, e));
+}
+
+#[test]
+fn a_cell_range_into_the_body_snaps_to_the_start_of_its_row() {
+    let d = oracle();
+    let (s, e) = d.snap_range_to_rows(cell_at(1, 1, 1), at(&[b(2)], 2));
+    assert_eq!(s, cell_at(1, 0, 0), "the start of row 2 (before `b1`)");
+    assert_eq!(e, at(&[b(2)], 2));
+}
+
+#[test]
+fn a_range_from_one_table_into_another_snaps_in_both() {
+    let d = doc_of(vec![
+        grid(&[&["a", "b"], &["c", "d"]]),
+        para("mid"),
+        grid(&[&["e", "f"], &["g", "h"]]),
+    ]);
+    let (s, e) = d.snap_range_to_rows(at(&[b(0), c(1, 1), b(0)], 1), at(&[b(2), c(0, 0), b(0)], 0));
+    assert_eq!(s, at(&[b(0), c(1, 0), b(0)], 0), "row 2 of the first");
+    assert_eq!(e, at(&[b(2), c(0, 1), b(0)], 1), "row 1 of the second");
+}
+
+#[test]
+fn nested_tables_snap_at_the_depth_where_the_ends_part() {
+    /* A body range into a nested table inside cell (1, 1): the OUTER
+    table is the one entered, its row 2 is taken whole. */
+    let d = doc_of(vec![
+        para("Before"),
+        table(vec![
+            vec![cell(vec![para("x")]), cell(vec![para("y")])],
+            vec![
+                cell(vec![para("z")]),
+                cell(vec![para("head"), grid(&[&["n1", "n2"], &["n3", "n4"]])]),
+            ],
+            vec![cell(vec![para("p")]), cell(vec![para("q")])],
+        ]),
+        para("After"),
+    ]);
+    let deep = at(&[b(1), c(1, 1), b(1), c(0, 0), b(0)], 1);
+    let (s, e) = d.snap_range_to_rows(at(&[b(0)], 2), deep.clone());
+    assert_eq!(s, at(&[b(0)], 2));
+    assert_eq!(
+        e,
+        at(&[b(1), c(1, 1), b(1), c(1, 1), b(0)], 2),
+        "the end of outer row 2: the nested table's last cell"
+    );
+    /* Inside the cell: from `head` into the nested table, the NESTED
+    table's row 1 is taken whole. */
+    let (s, e) = d.snap_range_to_rows(at(&[b(1), c(1, 1), b(0)], 1), deep);
+    assert_eq!(s, at(&[b(1), c(1, 1), b(0)], 1));
+    assert_eq!(e, at(&[b(1), c(1, 1), b(1), c(0, 1), b(0)], 2));
+}
+
+#[test]
+fn ranges_inside_one_container_or_one_table_are_not_snapped() {
+    let d = oracle();
+    for (s, e) in [
+        (at(&[b(0)], 1), at(&[b(0)], 4)),
+        (at(&[b(0)], 1), at(&[b(2)], 2)),
+        /* Two cells of ONE table: a cell selection. */
+        (cell_at(0, 1, 1), cell_at(1, 1, 1)),
+        (cell_at(1, 1, 0), cell_at(1, 1, 2)),
+    ] {
+        assert_eq!(d.snap_range_to_rows(s.clone(), e.clone()), (s, e));
+    }
+}
+
+#[test]
+fn delete_clears_the_snapped_rows_and_removes_the_covered_paragraph() {
+    let d = oracle();
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 1, 1), RowDelete::Clear);
+    assert_eq!(
+        shape(&out),
+        r#"["" | "" | "" / "" | "" | "" / "c1" | "c2" | "c3"], "After""#,
+        "`Before` went with its mark; rows 1-2 cleared and kept"
+    );
+    assert_eq!(caret, at(&[b(0), c(0, 0), b(0)], 0), "the caret in a1");
+}
+
+#[test]
+fn backspace_removes_the_snapped_rows_and_the_covered_paragraph() {
+    let d = oracle();
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 1, 1), RowDelete::Remove);
+    assert_eq!(shape(&out), r#"["c1" | "c2" | "c3"], "After""#);
+    assert_eq!(caret, at(&[b(0), c(0, 0), b(0)], 0), "the caret in c1");
+    /* `delete_range` (no key) is Backspace's edit. */
+    assert_eq!(
+        shape(&d.delete_range(at(&[b(0)], 0), cell_at(1, 1, 1))),
+        shape(&out)
+    );
+}
+
+#[test]
+fn a_range_started_mid_paragraph_keeps_the_head() {
+    let d = oracle();
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 3), cell_at(1, 1, 1), RowDelete::Clear);
+    assert_eq!(
+        shape(&out),
+        r#""Bef", ["" | "" | "" / "" | "" | "" / "c1" | "c2" | "c3"], "After""#
+    );
+    assert_eq!(caret, at(&[b(0)], 3));
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 3), cell_at(1, 1, 1), RowDelete::Remove);
+    assert_eq!(shape(&out), r#""Bef", ["c1" | "c2" | "c3"], "After""#);
+    assert_eq!(caret, at(&[b(0)], 3));
+}
+
+#[test]
+fn a_range_from_a_cell_into_the_body_clears_or_removes_the_rows_after_its_start() {
+    let d = oracle();
+    let (out, caret) = d.delete_range_at(cell_at(1, 1, 1), at(&[b(2)], 2), RowDelete::Clear);
+    assert_eq!(
+        shape(&out),
+        r#""Before", ["a1" | "a2" | "a3" / "" | "" | "" / "" | "" | ""], "ter""#
+    );
+    assert_eq!(
+        caret,
+        cell_at(1, 0, 0),
+        "the start of the first cleared row"
+    );
+    let (out, _) = d.delete_range_at(cell_at(1, 1, 1), at(&[b(2)], 2), RowDelete::Remove);
+    assert_eq!(shape(&out), r#""Before", ["a1" | "a2" | "a3"], "ter""#);
+}
+
+#[test]
+fn every_row_entered_clear_keeps_an_empty_table_remove_drops_it() {
+    let d = oracle();
+    let last = cell_at(2, 1, 0);
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 0), last.clone(), RowDelete::Clear);
+    assert_eq!(
+        shape(&out),
+        r#"["" | "" | "" / "" | "" | "" / "" | "" | ""], "After""#
+    );
+    assert_eq!(caret, at(&[b(0), c(0, 0), b(0)], 0));
+    /* Backspace: the table goes, and `Before` with it — `After` holds the
+    caret. */
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 0), last.clone(), RowDelete::Remove);
+    assert_eq!(shape(&out), r#""After""#);
+    assert_eq!(caret, at(&[b(0)], 0));
+    /* With nothing after the table, `Before`'s (emptied) paragraph stays
+    as the caret's home. */
+    let d = doc_of(vec![para("Before"), grid(&[&["a1", "a2"], &["b1", "b2"]])]);
+    let (out, caret) = d.delete_range_at(
+        at(&[b(0)], 0),
+        at(&[b(1), c(1, 0), b(0)], 1),
+        RowDelete::Remove,
+    );
+    assert_eq!(shape(&out), r#""""#);
+    assert_eq!(caret, at(&[b(0)], 0));
+}
+
+#[test]
+fn a_section_break_on_the_covered_paragraph_keeps_it() {
+    let mut d = oracle();
+    if let Some(Block::Paragraph(p)) = d.blocks.get_mut(0) {
+        p.section_end = Some(Box::default());
+    }
+    let (out, caret) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 1, 1), RowDelete::Remove);
+    assert_eq!(shape(&out), r#""", ["c1" | "c2" | "c3"], "After""#);
+    assert_eq!(caret, at(&[b(0)], 0));
+    assert!(
+        out.blocks[0]
+            .as_paragraph()
+            .is_some_and(|p| p.section_end.is_some()),
+        "the break survives"
+    );
+}
+
+#[test]
+fn a_bracketed_table_goes_with_either_key() {
+    /* Neither end inside the table: it is covered whole and goes, for
+    Delete as for Backspace. */
+    let d = oracle();
+    for rows in [RowDelete::Clear, RowDelete::Remove] {
+        let (out, caret) = d.delete_range_at(at(&[b(0)], 3), at(&[b(2)], 2), rows);
+        assert_eq!(shape(&out), r#""Befter""#, "{rows:?}");
+        assert_eq!(caret, at(&[b(0)], 3));
+    }
+}
+
+#[test]
+fn two_tables_are_cleared_or_cut_from_the_entered_rows() {
+    let d = doc_of(vec![
+        grid(&[&["a", "b"], &["c", "d"]]),
+        para("mid"),
+        grid(&[&["e", "f"], &["g", "h"]]),
+    ]);
+    let s = at(&[b(0), c(1, 1), b(0)], 0);
+    let e = at(&[b(2), c(0, 0), b(0)], 1);
+    let (out, caret) = d.delete_range_at(s.clone(), e.clone(), RowDelete::Clear);
+    assert_eq!(
+        shape(&out),
+        r#"["a" | "b" / "" | ""], "", ["" | "" / "g" | "h"]"#
+    );
+    assert_eq!(caret, at(&[b(0), c(1, 0), b(0)], 0));
+    let (out, _) = d.delete_range_at(s, e, RowDelete::Remove);
+    assert_eq!(shape(&out), r#"["a" | "b"], "", ["g" | "h"]"#);
+}
+
+#[test]
+fn a_cleared_cell_keeps_its_end_of_cell_mark() {
+    /* A cell of two paragraphs clears to ONE: the last one's mark. */
+    let last = Paragraph {
+        text: "y".into(),
+        style_id: Some("Heading1".into()),
+        ..Default::default()
+    };
+    let d = doc_of(vec![
+        para("Before"),
+        table(vec![
+            vec![cell(vec![para("x"), Block::Paragraph(last)])],
+            vec![cell(vec![para("z")])],
+        ]),
+        para("After"),
+    ]);
+    let (out, _) = d.delete_range_at(
+        at(&[b(0)], 0),
+        at(&[b(1), c(0, 0), b(1)], 1),
+        RowDelete::Clear,
+    );
+    let Some(Block::Table(t)) = out.blocks.front() else {
+        panic!("the table leads: {}", shape(&out));
+    };
+    let blocks: Vec<Block> = t.rows[0].cells[0].blocks.to_vec();
+    assert_eq!(shape_of(&blocks), r#""""#);
+    assert_eq!(
+        blocks[0].as_paragraph().and_then(|p| p.style_id.clone()),
+        Some("Heading1".into())
+    );
+}
+
+/// Review mode: Delete marks the CONTENTS of the entered rows' cells
+/// deleted and leaves the rows unmarked, so accepting it clears them like
+/// the untracked Delete; Backspace keeps the #365 row marking.
+#[test]
+fn tracked_delete_marks_the_cells_text_and_backspace_the_rows() {
+    let d = oracle();
+    let t = d
+        .try_tracked_delete_range_rows(at(&[b(0)], 0), cell_at(1, 2, 2), ME, DATE, RowDelete::Clear)
+        .expect("recorded");
+    assert_eq!(shape(&t.doc), shape(&d), "nothing removed yet");
+    let Some(Block::Table(tb)) = t.doc.blocks.get(1) else {
+        panic!("the table stays");
+    };
+    for (r, row) in tb.rows.iter().enumerate() {
+        assert!(
+            row.props.revisions.is_empty(),
+            "row {r} is not marked deleted"
+        );
+        for (col, cl) in row.cells.iter().enumerate() {
+            let p = cl.blocks[0].as_paragraph().expect("a paragraph");
+            let marked = p.revisions.iter().any(|x| x.kind == RevisionKind::Delete);
+            assert_eq!(marked, r < 2, "cell ({r},{col}) text marked: {marked}");
+        }
+    }
+    let accepted = t.doc.resolve_all_revisions(true);
+    let (cleared, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 2, 2), RowDelete::Clear);
+    let accepted_table = shape_of(&[accepted.blocks[1].clone()]);
+    assert_eq!(
+        accepted_table,
+        shape_of(&[cleared.blocks[0].clone()]),
+        "accept clears the rows like the untracked Delete"
+    );
+    /* Backspace: every entered row marked deleted (#365). */
+    let t = d
+        .try_tracked_delete_range_rows(
+            at(&[b(0)], 0),
+            cell_at(1, 2, 2),
+            ME,
+            DATE,
+            RowDelete::Remove,
+        )
+        .expect("recorded");
+    let Some(Block::Table(tb)) = t.doc.blocks.get(1) else {
+        panic!("the table stays");
+    };
+    for (r, row) in tb.rows.iter().enumerate() {
+        let marked = row
+            .props
+            .revisions
+            .iter()
+            .any(|x| x.kind == RevisionKind::Delete);
+        assert_eq!(marked, r < 2, "row {r} marked deleted: {marked}");
+    }
+    let accepted = t.doc.resolve_all_revisions(true);
+    assert_eq!(
+        shape_of(&[accepted.blocks[1].clone()]),
+        r#"["c1" | "c2" | "c3"]"#
+    );
+}
+
+/// The row snap never leaves a malformed table (`table_shape_defects`, the
+/// fuzz invariant): removing rows that start a vertical merge heals the
+/// continuation below (`Table::heal_orphan_continuations`), clearing skips
+/// continuations, and a table left with no rows goes.
+#[test]
+fn snapped_row_edits_keep_the_table_well_formed() {
+    let mut restart = TableCell {
+        blocks: vec![para("m")],
+        ..Default::default()
+    };
+    restart.props.v_merge = crate::VMergeRole::Restart;
+    let mut cont = TableCell {
+        blocks: vec![para("")],
+        ..Default::default()
+    };
+    cont.props.v_merge = crate::VMergeRole::Continue;
+    let d = doc_of(vec![
+        para("Before"),
+        table(vec![
+            vec![cell(vec![para("a1")]), cell(vec![para("a2")])],
+            vec![restart, cell(vec![para("b2")])],
+            vec![cont, cell(vec![para("c2")])],
+        ]),
+        para("After"),
+    ]);
+    assert_eq!(d.table_shape_defects(), 0);
+    for rows in [RowDelete::Clear, RowDelete::Remove] {
+        /* Into row 2 (the merge's first row): rows 1-2 are entered. */
+        let (out, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 1, 1), rows);
+        assert_eq!(out.table_shape_defects(), 0, "{rows:?}: {}", shape(&out));
+        /* Every row entered. */
+        let (out, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(2, 1, 1), rows);
+        assert_eq!(out.table_shape_defects(), 0, "{rows:?}: {}", shape(&out));
+    }
+    let (out, _) = d.delete_range_at(at(&[b(0)], 0), cell_at(1, 1, 1), RowDelete::Remove);
+    let Some(Block::Table(t)) = out.blocks.front() else {
+        panic!("the table leads: {}", shape(&out));
+    };
+    assert_eq!(t.rows.len(), 1, "row 3 is left");
+    assert_eq!(
+        t.rows[0].cells[0].props.v_merge,
+        crate::VMergeRole::Restart,
+        "the orphaned continuation restarts"
+    );
+}

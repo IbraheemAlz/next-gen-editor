@@ -160,7 +160,22 @@
 //! the *uncompressed* program length, as the spec requires. Each `Type0` font
 //! also carries a `/ToUnicode` CMap mapping the shaped glyph ids back to their
 //! source characters, so a viewer can extract and copy the text — ligatures
-//! and Kashida-justified Arabic included.
+//! and Kashida-justified Arabic included. Issue #680: one decode per glyph
+//! cannot spell every cluster (a letter + harakah shaped to two glyphs, a
+//! glyph shared by different text, a Kashida tatweel), so the emitter wraps
+//! each cluster the map cannot spell in a `/Span << /ActualText >>`
+//! marked-content sequence — copy and search return exactly the source text.
+//! See the `text_map` module.
+//!
+//! # Export notes
+//!
+//! Whatever does not make it into the file is a typed [`PdfWarning`] in the
+//! [`PdfExportReport`], never a silent gap or a failed export: a picture
+//! skipped (unsupported, corrupt, too large, or past the export's aggregate
+//! image budget — issue #710), text that could not be shown (a face not
+//! embedded, characters no face covers, non-finite geometry — issue #681),
+//! a tagged figure without alternate text, a tagged file kept unpacked
+//! (issue #711).
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -175,6 +190,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use tagging::{ArtifactKind, FigureMark};
+use text_map::RunSource;
 use text_pipeline::{FontStack, LoadedFont};
 
 #[cfg(test)]
@@ -189,6 +205,9 @@ mod semantic;
 #[cfg(test)]
 mod semantic_tests;
 mod tagging;
+mod text_map;
+#[cfg(test)]
+mod text_map_tests;
 #[doc(hidden)]
 pub use image::test_images;
 /// Issue #227 — the `format_pdf_image_decode` fuzz target drives
@@ -199,7 +218,10 @@ pub use image::test_images;
 /// `ImageColor`/`ImageEncoding`/`prepare_image` were already compiled in,
 /// just not nameable from outside).
 pub use image::{AlphaMode, ImageColor, ImageEncoding, PreparedImage, prepare_image};
-pub use image::{ImageSkipReason, MAX_IMAGE_PIXELS};
+pub use image::{
+    ExportImageBudget, ImageSkipReason, MAX_EXPORT_IMAGE_BYTES, MAX_EXPORT_IMAGE_PIXELS,
+    MAX_IMAGE_PIXELS,
+};
 pub use semantic::{
     CellSemantics, DocumentMetadata, LinkSpan, LinkTarget, ListSemantics, ObjectSemantics,
     ParagraphSemantics, PdfSemantics,
@@ -476,6 +498,44 @@ struct Res<'a> {
     /// Issue #360 — the semantic collector (outline destinations); `None`
     /// for the content-only test driver.
     sem: Option<&'a semantic::SemCtx<'a>>,
+    /// Issue #680 — each font's glyph id → Unicode decode (its
+    /// `/ToUnicode` map before the subset re-keying): `show_run` checks
+    /// every cluster against it.
+    to_unicode: &'a HashMap<String, text_map::UnicodeMap>,
+    /// The source text per `ParagraphBox::source_paragraph_id` — what a
+    /// body run's clusters index.
+    para_texts: &'a [&'a str],
+    /// Issue #681 — text the emitters could not put on the page.
+    notes: &'a RefCell<TextNotes>,
+}
+
+/// Issue #681 — shaped text the content emitters could not show, counted
+/// per content-building round (a rebuilt round starts a fresh one) and
+/// reported as [`PdfWarning`]s.
+#[derive(Debug, Default)]
+struct TextNotes {
+    /// Shown glyphs of runs whose font is not embedded, by font id.
+    font_missing: BTreeMap<String, usize>,
+    /// Clusters holding a visible character that shaped to `.notdef`.
+    missing_glyphs: usize,
+    /// Glyphs dropped for a non-finite position or run size.
+    non_finite: usize,
+}
+
+impl TextNotes {
+    fn into_warnings(self) -> impl Iterator<Item = PdfWarning> {
+        let fonts = self
+            .font_missing
+            .into_iter()
+            .map(|(font, glyphs)| PdfWarning::FontMissing { font, glyphs });
+        let notdef = (self.missing_glyphs > 0).then_some(PdfWarning::MissingGlyphs {
+            count: self.missing_glyphs,
+        });
+        let non_finite = (self.non_finite > 0).then_some(PdfWarning::NonFiniteGeometry {
+            count: self.non_finite,
+        });
+        fonts.chain(notdef).chain(non_finite)
+    }
 }
 
 /// A non-fatal export note (the `DocxWarning` counterpart): the PDF is
@@ -488,6 +548,26 @@ pub enum PdfWarning {
         rel_id: String,
         reason: ImageSkipReason,
     },
+    /// Issue #681 — runs set in `font` showed nothing: the face is not in
+    /// the embedded set. `glyphs` glyphs are missing from the PDF.
+    FontMissing { font: String, glyphs: usize },
+    /// Issue #681 — `count` characters shaped to `.notdef` (no face covers
+    /// them). PDF/A forbids showing `.notdef`, so each leaves a gap.
+    MissingGlyphs { count: usize },
+    /// Issue #681 — `count` glyphs had a non-finite position or size and
+    /// were left out: a `NaN` operand would make the whole page's content
+    /// stream unreadable.
+    NonFiniteGeometry { count: usize },
+    /// Issue #711 — a tagged export's picture has no alternate text in the
+    /// document (`<wp:docPr descr>`), so its `/Alt` is the generic
+    /// "Image": the file is formally PDF/UA-1, but a screen reader learns
+    /// nothing about the picture. One warning per relationship id.
+    FigureWithoutAlt { rel_id: String },
+    /// Issue #711 — the tagged file's dictionaries could not be packed into
+    /// an object stream (`objstm::pack` refused the writer's layout); it is
+    /// written with a classic cross-reference table instead — the same,
+    /// valid file, only larger.
+    ObjectStreamsSkipped { reason: String },
 }
 
 /// What [`export_pdf_with_media`] did beyond writing bytes.
@@ -724,6 +804,12 @@ pub fn export_pdf_document(
     let mut image_names: HashMap<String, String> = HashMap::new();
     let mut xobjs: Vec<ImageObj<'_>> = Vec::new();
     let mut tried: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    /* Issue #710 — one image at a time: each is prepared, compressed
+    (`encode_image`) and its raw samples dropped before the next one is
+    decoded; the aggregate budgets bound the work and the file. */
+    let (max_pixels, max_bytes) = image::export_image_budgets();
+    let mut decoded_pixels: u64 = 0;
+    let mut embedded_bytes: u64 = 0;
     for &rel in page_rels.iter().flatten() {
         if !tried.insert(rel) {
             continue;
@@ -739,7 +825,27 @@ pub fn export_pdf_document(
             image_names.insert(rel.to_string(), existing.resource.clone());
             continue;
         }
-        match image::prepare_image(&blob.data, &blob.content_type, alpha_mode, !conformant) {
+        let prepared = image::prepare(&blob.data, &blob.content_type, alpha_mode, !conformant)
+            .and_then(|img| {
+                if img.encoding == ImageEncoding::Raw {
+                    decoded_pixels += u64::from(img.width) * u64::from(img.height);
+                    if decoded_pixels > max_pixels {
+                        return Err(ImageSkipReason::ExportBudgetExhausted {
+                            budget: ExportImageBudget::DecodedPixels,
+                        });
+                    }
+                }
+                let encoded = encode_image(img, &blob.data);
+                let size = encoded.stream_bytes() as u64;
+                if embedded_bytes + size > max_bytes {
+                    return Err(ImageSkipReason::ExportBudgetExhausted {
+                        budget: ExportImageBudget::EmbeddedBytes,
+                    });
+                }
+                embedded_bytes += size;
+                Ok(encoded)
+            });
+        match prepared {
             Ok(img) => {
                 let resource = format!("Im{}", xobjs.len());
                 image_names.insert(rel.to_string(), resource.clone());
@@ -771,15 +877,26 @@ pub fn export_pdf_document(
     switched to the full-embedding identity codes and the contents are
     rebuilt — every round converts at least one more font, so this runs
     at most `font_objs.len() + 1` times, and in practice once. */
-    let (contents, programs, collected) = loop {
+    /* glyph-id → Unicode per font, harvested across every page BEFORE the
+    contents are built: issue #680 — `show_run` gives a cluster whose
+    glyphs this map cannot spell an `/ActualText`. Split paragraphs
+    contribute clusters from both halves into the same source text — the
+    union is what the CMap actually wants. */
+    let to_unicode = text_map::harvest(pages, para_texts, fonts);
+    let (contents, programs, collected, notes) = loop {
         /* Issue #360 — a fresh collector per round: a rebuilt round
-        re-reports every placement. */
+        re-reports every placement (and, issue #681, every dropped
+        glyph). */
         let sem_ctx = semantic::SemCtx::new(semantics, para_texts, !pdfx, tagged);
+        let notes = RefCell::new(TextNotes::default());
         let res = Res {
             fonts: &font_objs,
             images: &image_names,
             stack: fonts,
             sem: Some(&sem_ctx),
+            to_unicode: &to_unicode,
+            para_texts,
+            notes: &notes,
         };
         let contents: Vec<Vec<u8>> = pages
             .iter()
@@ -808,7 +925,7 @@ pub fn export_pdf_document(
             }
         }
         if !rejected {
-            break (contents, programs, sem_ctx.finish());
+            break (contents, programs, sem_ctx.finish(), notes.into_inner());
         }
         for (_, fo) in &font_objs {
             let mut codes = fo.codes.borrow_mut();
@@ -817,6 +934,14 @@ pub fn export_pdf_document(
             }
         }
     };
+    report.warnings.extend(notes.into_warnings());
+    report
+        .warnings
+        .extend(collected.figures_without_alt().iter().map(|rel_id| {
+            PdfWarning::FigureWithoutAlt {
+                rel_id: rel_id.clone(),
+            }
+        }));
     /* PDF/A-1b (ISO 19005-1 §6.3.5) — every CIDFont subset names the CIDs
     its program holds in a `/CIDSet`. PDF/A-2 makes it optional (and only
     checks one that is present), so it rides A-1b alone. */
@@ -969,10 +1094,6 @@ pub fn export_pdf_document(
         }
     }
 
-    /* glyph-id → Unicode per font, harvested across every page. Split
-    paragraphs contribute clusters from both halves into the same source
-    text — the union is what the CMap actually wants. */
-    let to_unicode = collect_to_unicode_pages(pages, para_texts, fonts);
     for (((id, fo), program), cid_set) in font_objs.iter().zip(&programs).zip(&cid_sets) {
         let face = fonts
             .face(id)
@@ -1024,8 +1145,10 @@ pub fn export_pdf_document(
         );
     }
 
-    for x in &xobjs {
-        write_image_xobject(&mut pdf, x);
+    /* Issue #710 — each image's streams are freed as soon as they are
+    in the file. */
+    for x in xobjs {
+        write_image_xobject(&mut pdf, &x);
     }
 
     let page_ids: Vec<Ref> = page_refs.iter().map(|(p, _)| *p).collect();
@@ -1047,12 +1170,32 @@ pub fn export_pdf_document(
         compressed object stream, a cross-reference stream for the table
         (see `objstm`). PDF/A-1 and PDF/X-3 are PDF 1.4, which has
         neither; an untagged export keeps the classic layout, byte for
-        byte. */
-        out.extend_from_slice(&objstm::pack(&bytes)?);
+        byte. Issue #711 — `pack` relies on pdf-writer's own layout; if it
+        ever refuses one, the unpacked file is the same valid PDF (only
+        larger), so the export goes on with it and says so. */
+        match objstm::pack(&bytes) {
+            Ok(packed) => append_bytes(out, packed),
+            Err(reason) => {
+                report
+                    .warnings
+                    .push(PdfWarning::ObjectStreamsSkipped { reason });
+                append_bytes(out, bytes);
+            }
+        }
+    } else {
+        append_bytes(out, bytes);
+    }
+    Ok(report)
+}
+
+/// Append `bytes` to `out` — moved, not copied, into an empty `out`: an
+/// export with pictures can be hundreds of MiB (issue #710).
+fn append_bytes(out: &mut Vec<u8>, bytes: Vec<u8>) {
+    if out.is_empty() {
+        *out = bytes;
     } else {
         out.extend_from_slice(&bytes);
     }
-    Ok(report)
 }
 
 /// Issue #360 — `/Author`, `/Subject`, `/Keywords` from the document's
@@ -1070,14 +1213,58 @@ fn write_document_info(info: &mut pdf_writer::writers::DocumentInfo<'_>, meta: &
 }
 
 /// Issue #121 — one embedded image: its XObject ref, optional soft-mask
-/// ref, resource name, and the source bytes it was prepared from (the
-/// dedup key).
+/// ref, resource name, the source bytes it was prepared from (the dedup
+/// key) and its encoded streams.
 struct ImageObj<'a> {
     id: Ref,
     smask: Option<Ref>,
     resource: String,
     source: &'a [u8],
-    img: PreparedImage,
+    img: EncodedImage<'a>,
+}
+
+/// Issue #710 — an image in its final, compressed form: what the XObject
+/// writer needs and nothing more. A decoded picture's raw samples (up to
+/// [`MAX_IMAGE_PIXELS`] × 4 bytes) are deflated the moment it is prepared
+/// and dropped, so an export never holds two pictures' raw samples.
+struct EncodedImage<'a> {
+    width: u32,
+    height: u32,
+    color: ImageColor,
+    invert_cmyk: bool,
+    /// `/DCTDecode`: the source JPEG itself, borrowed (issue #711 — no
+    /// copy); `/FlateDecode`: the deflated samples.
+    data: std::borrow::Cow<'a, [u8]>,
+    filter: Filter,
+    /// The deflated `/SMask` samples.
+    alpha: Option<Vec<u8>>,
+}
+
+impl EncodedImage<'_> {
+    /// Bytes this image adds to the file's streams.
+    fn stream_bytes(&self) -> usize {
+        self.data.len() + self.alpha.as_ref().map_or(0, Vec::len)
+    }
+}
+
+/// Compress `img` (prepared from `source`) into its XObject streams.
+fn encode_image(img: PreparedImage, source: &[u8]) -> EncodedImage<'_> {
+    let (data, filter) = match img.encoding {
+        ImageEncoding::Dct => (std::borrow::Cow::Borrowed(source), Filter::DctDecode),
+        ImageEncoding::Raw => (
+            std::borrow::Cow::Owned(deflate(&img.data)),
+            Filter::FlateDecode,
+        ),
+    };
+    EncodedImage {
+        width: img.width,
+        height: img.height,
+        color: img.color,
+        invert_cmyk: img.invert_cmyk,
+        data,
+        filter,
+        alpha: img.alpha.as_deref().map(deflate),
+    }
 }
 
 /// Issue #121 — write an image XObject (+ its `/SMask`). 8 bits per
@@ -1085,13 +1272,9 @@ struct ImageObj<'a> {
 /// (all forbidden or discouraged in PDF/A).
 fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
     let img = &x.img;
-    let (bytes, filter) = match img.encoding {
-        ImageEncoding::Dct => (img.data.clone(), Filter::DctDecode),
-        ImageEncoding::Raw => (deflate(&img.data), Filter::FlateDecode),
-    };
     {
-        let mut xo = pdf.image_xobject(x.id, &bytes);
-        xo.filter(filter);
+        let mut xo = pdf.image_xobject(x.id, &img.data);
+        xo.filter(img.filter);
         xo.width(img.width as i32);
         xo.height(img.height as i32);
         match img.color {
@@ -1107,9 +1290,8 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
             xo.s_mask(sm);
         }
     }
-    if let (Some(sm), Some(alpha)) = (x.smask, img.alpha.as_ref()) {
-        let z = deflate(alpha);
-        let mut mask = pdf.image_xobject(sm, &z);
+    if let (Some(sm), Some(z)) = (x.smask, img.alpha.as_ref()) {
+        let mut mask = pdf.image_xobject(sm, z);
         mask.filter(Filter::FlateDecode);
         mask.width(img.width as i32);
         mask.height(img.height as i32);
@@ -1206,15 +1388,30 @@ fn collect_frame_image_rels<'a>(
 /// top.
 #[cfg(test)]
 fn build_content(page: &PageBox, font_objs: &[(String, FontObj)], fonts: &FontStack) -> Vec<u8> {
-    build_page_content(
+    build_content_noted(page, font_objs, fonts).0
+}
+
+/// [`build_content`] plus what the emitters noted (issue #681).
+#[cfg(test)]
+fn build_content_noted(
+    page: &PageBox,
+    font_objs: &[(String, FontObj)],
+    fonts: &FontStack,
+) -> (Vec<u8>, TextNotes) {
+    let notes = RefCell::new(TextNotes::default());
+    let content = build_page_content(
         page,
         &Res {
             fonts: font_objs,
             images: &HashMap::new(),
             stack: fonts,
             sem: None,
+            to_unicode: &HashMap::new(),
+            para_texts: &[],
+            notes: &notes,
         },
-    )
+    );
+    (content, notes.into_inner())
 }
 
 fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
@@ -1287,6 +1484,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
                 &mut content,
                 page_h,
                 &n.run,
+                &RunSource::marker(n),
                 n.origin.x,
                 n.origin.y + n.baseline,
                 res,
@@ -1601,7 +1799,7 @@ fn figure_begin(
                     .paragraph(id)
                     .and_then(|m| m.objects.iter().find(|o| o.at == at))
             });
-            sem.figure_begin(content, parent, at, meta)
+            sem.figure_begin(content, rel_id, parent, at, meta)
         }
         _ => FigureMark::None,
     }
@@ -1622,7 +1820,8 @@ fn emit_image(
     let Some(name) = res.images.get(rel_id) else {
         return;
     };
-    if w <= 0.0 || h <= 0.0 {
+    /* Issue #681 — a non-finite operand would make the page unreadable. */
+    if !(w > 0.0 && h > 0.0 && x.is_finite() && top.is_finite() && w.is_finite() && h.is_finite()) {
         return;
     }
     content.save_state();
@@ -1925,7 +2124,8 @@ fn emit_paragraph_text(
         let m_x = para_x + marker.origin.x;
         let m_baseline = para_y + marker.origin.y + marker.baseline;
         let labeled = res.sem.is_some_and(|s| s.label_begin(content, id));
-        show_run(content, page_h, &marker.run, m_x, m_baseline, res);
+        let src = RunSource::marker(marker);
+        show_run(content, page_h, &marker.run, &src, m_x, m_baseline, res);
         if labeled && let Some(sem) = res.sem {
             sem.label_end(content);
         }
@@ -1933,13 +2133,15 @@ fn emit_paragraph_text(
     if let Some(sem) = res.sem {
         sem.text_begin(id);
     }
+    let text = text_map::paragraph_text(para, res.para_texts);
     for line in &para.lines {
         let line_x = para_x + line.origin.x;
         /* Layout-space baseline — distance down from the page top. */
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
-            pen += show_run(content, page_h, run, line_x + pen, baseline, res);
+            let src = RunSource::body(para, text, line, run, res.stack);
+            pen += show_run(content, page_h, run, &src, line_x + pen, baseline, res);
         }
     }
     if let Some(sem) = res.sem {
@@ -2068,20 +2270,46 @@ fn run_advance(run: &VisualRun) -> f32 {
 }
 
 /// Show one run's glyphs inside an open text object. `run_x` is the run's
-/// absolute pen start; `baseline` the layout-space line baseline. Returns
-/// the run's total advance so the caller's pen stays in sync even when the
-/// run's font is missing from `res`.
+/// absolute pen start; `baseline` the layout-space line baseline; `src`
+/// where the run's clusters point (issue #680). Returns the run's total
+/// advance so the caller's pen stays in sync even when the run's font is
+/// missing from `res`.
+///
+/// Issue #680 — a cluster whose shown glyphs, decoded through the font's
+/// `/ToUnicode` map, do not spell its text is wrapped in a `/Span <<
+/// /ActualText (text) >> BDC … EMC` sequence (see the `text_map` module):
+/// a reader then extracts exactly the source text. In a tagged export the
+/// cluster's marked-content sequence is switched first, so the span nests
+/// inside it.
 fn show_run(
     content: &mut Content,
     page_h: f32,
     run: &VisualRun,
+    src: &RunSource<'_>,
     run_x: f32,
     baseline: f32,
     res: &Res<'_>,
 ) -> f32 {
     let Some((_, fo)) = res.fonts.iter().find(|(id, _)| id == &run.font) else {
+        /* Issue #681 — never silent: the report names the font. */
+        let lost = run.glyphs.iter().filter(|g| text_map::shows(g)).count();
+        if lost > 0 {
+            *res.notes
+                .borrow_mut()
+                .font_missing
+                .entry(run.font.clone())
+                .or_default() += lost;
+        }
         return run_advance(run);
     };
+    /* Issue #681 — a non-finite size would write `NaN` / `inf` operands,
+    which are not PDF numbers: the whole page's content stream would stop
+    parsing. Drop the run (counted) instead. */
+    if !run.attrs.px_size.is_finite() {
+        res.notes.borrow_mut().non_finite +=
+            run.glyphs.iter().filter(|g| text_map::shows(g)).count();
+        return run_advance(run);
+    }
     let [r, g, b, _] = run.attrs.color;
     content.set_font(Name(fo.resource.as_bytes()), run.attrs.px_size);
     content.set_fill_rgb(
@@ -2106,56 +2334,74 @@ fn show_run(
     } else {
         0.0
     };
+    let decodes = res.to_unicode.get(&run.font);
     let mut pen = 0.0_f32;
-    for glyph in &run.glyphs {
-        /* Issue #69 — a floating object's sentinel glyph reserves no
-        width and shows nothing in the line (the object is positioned
-        from `PageBox::floats`); skip it so a font that maps U+FFFC to a
-        real glyph never prints a zero-advance mark. */
-        /* Issue #121 — likewise an INLINE image's object-replacement
-        glyph: the image paints as an XObject (`emit_paragraph_text`),
-        the glyph itself never shows (scene.rs parity). */
-        if glyph.float.is_some() || glyph.inline_image_rel_id.is_some() {
-            pen += glyph.x_advance;
-            continue;
-        }
-        /* Issue #144 — a leadered tab glyph shows nothing here; its
-        leader fill (real repeated glyphs or a rule) is painted by
-        `emit_paragraph_text` in a separate pass once this `BT`/`ET`
-        block closes — `re`/`f` are not legal text-object operators, and
-        a leader glyph's own show needs its own nested text object. */
-        if glyph.leader.is_some() {
-            pen += glyph.x_advance;
-            continue;
-        }
-        /* Issue #258 (found via the tier-a `toc-leaders.docx` corpus
-        fixture — veraPDF flagged it under PDF/A-2u, ISO 19005-2 §6.2.11.8,
-        "the document contains a reference to the .notdef glyph") — a
-        control character with no visual form in the run's font (the
-        engine's own `\u{000C}` FORM FEED encoding of `<w:br
-        w:type="page"/>` is the case that surfaced this; any character a
-        face can't shape hits the same path) shapes to glyph id 0. `render/
-        scene.rs`'s Canvas2D paint already skips it ("glyph id 0 is
-        .notdef — advance the pen, draw nothing"); this mirrors that
-        exactly — PDF/A-1 and -2 both forbid `.notdef` in ANY text-showing
-        operator, so it must never reach a `Tj`, not even one a viewer
-        would render as nothing. */
-        if glyph.id != 0 {
-            /* Issue #360 — a tagged export switches marked-content
-            sequences where a hyperlink starts or ends. */
-            if let Some(sem) = res.sem {
-                sem.glyph(content, run.source_range.start + glyph.cluster);
+    for cluster in text_map::run_clusters(run, src) {
+        let actual = text_map::actual_text(run, &cluster, decodes);
+        let mut span_open = false;
+        let mut notdef = false;
+        for glyph in &run.glyphs[cluster.glyphs.clone()] {
+            /* Issue #69 — a floating object's sentinel glyph reserves no
+            width and shows nothing in the line (the object is positioned
+            from `PageBox::floats`); issue #121 — an INLINE image's
+            object-replacement glyph paints as an XObject
+            (`emit_paragraph_text`); issue #144 — a leadered tab glyph's
+            fill is painted by `emit_paragraph_text` in a separate pass
+            once this `BT`/`ET` block closes. Issue #258 (found via the
+            tier-a `toc-leaders.docx` corpus fixture — veraPDF flagged it
+            under PDF/A-2u, ISO 19005-2 §6.2.11.8) — a character with no
+            visual form in the run's font shapes to glyph id 0, `.notdef`,
+            which PDF/A-1 and -2 forbid in ANY text-showing operator:
+            advance the pen, draw nothing (`render/scene.rs` parity). */
+            if !text_map::shows(glyph) {
+                notdef |= glyph.id == 0
+                    && glyph.float.is_none()
+                    && glyph.inline_image_rel_id.is_none()
+                    && glyph.leader.is_none();
+                pen += glyph.x_advance;
+                continue;
             }
             let gx = run_x + pen + glyph.x_offset;
             /* Invert the y axis: PDF origin is bottom-left. `<w:vertAlign>`
             baseline shift lifts (positive) / drops (negative) the run. */
             let gy = page_h - (baseline - glyph.y_offset - run.attrs.baseline_shift_px);
+            pen += glyph.x_advance;
+            if !(gx.is_finite() && gy.is_finite()) {
+                /* Issue #681 — the same unparseable-operand hazard. */
+                res.notes.borrow_mut().non_finite += 1;
+                continue;
+            }
+            /* Issue #360 — a tagged export switches marked-content
+            sequences where a hyperlink starts or ends (every glyph of a
+            cluster shares its byte, so only the first can switch). */
+            if let Some(sem) = res.sem {
+                sem.glyph(content, run.source_range.start + glyph.cluster);
+            }
+            if let Some(text) = actual
+                && !span_open
+            {
+                content
+                    .begin_marked_content_with_properties(Name(b"Span"))
+                    .properties()
+                    .actual_text(TextStr(text));
+                span_open = true;
+            }
             content.set_text_matrix([1.0, 0.0, shear, 1.0, gx, gy]);
             /* Issue #327 — the subset's renumbered id, not the shaped one. */
             let code = fo.show_code(glyph.id);
             content.show(Str(&code.to_be_bytes()));
         }
-        pen += glyph.x_advance;
+        if span_open {
+            content.end_marked_content();
+        }
+        /* Issue #681 — a character no face covers leaves a gap; say so. */
+        if notdef
+            && cluster
+                .source_text()
+                .is_some_and(text_map::has_visible_char)
+        {
+            res.notes.borrow_mut().missing_glyphs += 1;
+        }
     }
     if run.attrs.faux_bold {
         /* Text state persists across BT/ET — restore fill-only. */
@@ -2945,282 +3191,6 @@ fn for_each_paragraph<'a, F: FnMut(&'a ParagraphBox)>(blocks: &'a [LayoutBlock],
                     }
                 }
             }
-        }
-    }
-}
-
-/// Harvest a glyph-id → Unicode map, per font, from the laid-out page.
-///
-/// `para_texts[i]` is the source text of `page.paragraphs[i]`. Every glyph
-/// carries a `cluster` byte offset into its run's `source_range`; a run's
-/// distinct clusters partition its source bytes into segments, and a glyph
-/// decodes to the characters of its segment. A ligature glyph therefore maps to
-/// *all* the characters it consumed — the property that lets shaped Arabic copy
-/// back as real text.
-/// Phase 6 — `collect_to_unicode` over every page in a paginated document.
-/// Paragraphs look up their source text by `ParagraphBox::source_paragraph_id`
-/// — split paragraphs share an id, so their two laid-out halves contribute
-/// to the same per-font CMap entries without conflict.
-fn collect_to_unicode_pages(
-    pages: &[PageBox],
-    para_texts: &[&str],
-    fonts: &FontStack,
-) -> HashMap<String, BTreeMap<u16, Vec<char>>> {
-    let mut out: HashMap<String, BTreeMap<u16, Vec<char>>> = HashMap::new();
-    for page in pages {
-        let mut collect = |para: &ParagraphBox| {
-            let text = if para.source_paragraph_id == layout::ParagraphBox::NO_SOURCE_ID {
-                ""
-            } else {
-                para_texts
-                    .get(para.source_paragraph_id as usize)
-                    .copied()
-                    .unwrap_or("")
-            };
-            for line in &para.lines {
-                for run in &line.runs {
-                    let map = out.entry(run.font.clone()).or_default();
-                    add_run_mappings(run, text, map);
-                    add_leader_mappings(run, fonts, map);
-                    add_kashida_mappings(run, fonts, map);
-                    add_hyphen_mappings(line, run, fonts, map);
-                }
-            }
-            /* Issue #360 (found by veraPDF on a tagged list) — the list
-            marker's glyphs map through the marker's own text. After the
-            line runs, so a glyph the body already mapped keeps its entry
-            and a marker whose glyphs all show elsewhere changes nothing. */
-            if let Some(marker) = &para.marker {
-                let map = out.entry(marker.run.font.clone()).or_default();
-                add_marker_mappings(marker, map);
-            }
-        };
-        for_each_paragraph(&page.blocks, &mut collect);
-        /* Issue #71 — band + footnote glyphs need /ToUnicode coverage
-        too (a header-only character otherwise copies as nothing).
-        `source_paragraph_id` for band paragraphs indexes the SAME
-        `para_texts` table — engine-wasm appends part texts after the
-        body walk. */
-        if let Some(hf) = &page.header {
-            for_each_paragraph(&hf.blocks, &mut collect);
-        }
-        if let Some(hf) = &page.footer {
-            for_each_paragraph(&hf.blocks, &mut collect);
-        }
-        page.footnotes.for_each_paragraph(&mut collect);
-        page.endnotes.for_each_paragraph(&mut collect);
-        for f in &page.floats {
-            if let Some(tb) = f.text_box.as_deref() {
-                /* Issue #165 — nested stories too. */
-                tb.for_each_story_blocks(&mut |blocks| for_each_paragraph(blocks, &mut collect));
-            }
-        }
-        /* Issue #328 — a line number maps through its own text. */
-        for n in &page.decor.line_numbers {
-            add_marker_mappings(n, out.entry(n.run.font.clone()).or_default());
-        }
-    }
-    out
-}
-
-/// Fold one run's glyph→Unicode mappings into `map`. The first non-empty decode
-/// seen for a glyph id wins — a glyph always renders the same characters, so
-/// later repeats agree.
-fn add_run_mappings(run: &VisualRun, text: &str, map: &mut BTreeMap<u16, Vec<char>>) {
-    let base = run.source_range.start as usize;
-    let run_end = (run.source_range.end as usize).min(text.len());
-
-    /* Distinct absolute cluster offsets, sorted — they partition the run's
-    source bytes; a glyph's segment runs up to the next-larger cluster. */
-    let mut bounds: Vec<usize> = run
-        .glyphs
-        .iter()
-        .filter(|g| !g.synthetic)
-        .map(|g| base + g.cluster as usize)
-        .collect();
-    bounds.sort_unstable();
-    bounds.dedup();
-
-    for g in &run.glyphs {
-        /* A synthetic glyph (a Kashida tatweel, a tab leader placeholder)
-        carries no source cluster — nothing here to look up. Issue #258:
-        the tatweel case still gets a `/ToUnicode` entry, just via
-        `add_kashida_mappings` (mapped to the real character it draws,
-        U+0640 TATWEEL) rather than a cluster lookup — PDF/A-1b/2u (ISO
-        19005 §6.2.11.7.2) requires every used glyph code to map to
-        Unicode, with no "decorative ink" exception, and U+0640 is not a
-        fiction: it is the actual Unicode character the glyph shapes. */
-        if g.synthetic {
-            continue;
-        }
-        let start = base + g.cluster as usize;
-        let end = bounds
-            .iter()
-            .copied()
-            .find(|&b| b > start)
-            .unwrap_or(run_end)
-            .min(run_end);
-        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-            continue;
-        }
-        let chars: Vec<char> = text[start..end].chars().collect();
-        if chars.is_empty() {
-            continue;
-        }
-        /* Issue #335 — a hidden default-ignorable character (an unbroken
-        U+00AD soft hyphen, a bidi control) shapes to a zero-width glyph
-        that is usually the SPACE glyph. Its decode is weak: it only fills
-        a glyph id nothing visible claimed, and a visible decode replaces
-        it — otherwise every space of the document could extract as a
-        soft hyphen. */
-        match map.entry(g.id) {
-            std::collections::btree_map::Entry::Vacant(v) => {
-                v.insert(chars);
-            }
-            std::collections::btree_map::Entry::Occupied(mut o) => {
-                if is_weak_decode(o.get()) && !is_weak_decode(&chars) {
-                    o.insert(chars);
-                }
-            }
-        }
-    }
-}
-
-/// Issue #335 — `true` when every character of a glyph's decode is
-/// invisible formatting (soft hyphen, bidi controls, zero-width
-/// joiners / spaces, word joiner, BOM) or (issue #357) the U+FFFC object
-/// placeholder a `<w:sym>` glyph's cluster points at: such a decode yields
-/// to any real one for the same glyph id.
-fn is_weak_decode(chars: &[char]) -> bool {
-    chars.iter().all(|&c| {
-        matches!(
-            c,
-            '\u{00AD}'
-                | '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-                | '\u{FFFC}'
-        )
-    })
-}
-
-/// Issues #335 / #326 — a hyphenated line ends with a synthetic break
-/// hyphen (`layout::hyphen::append_break_hyphen`): no source cluster, so
-/// `add_run_mappings` skips it. Map its glyph id to the character it
-/// draws (U+002D, or U+2010 when the face has no hyphen-minus) so PDF/A
-/// text extraction holds and copying the line yields the hyphen Word's
-/// own export shows.
-fn add_hyphen_mappings(
-    line: &layout::LineBox,
-    run: &VisualRun,
-    fonts: &FontStack,
-    map: &mut BTreeMap<u16, Vec<char>>,
-) {
-    if line.hyphen.is_none() {
-        return;
-    }
-    let Some(face) = fonts.face(&run.font) else {
-        return;
-    };
-    let Some((gid, _, ch)) = layout::hyphen::hyphen_glyph(face, run.attrs.px_size) else {
-        return;
-    };
-    if run
-        .glyphs
-        .iter()
-        .any(|g| g.synthetic && g.leader.is_none() && g.id == gid)
-    {
-        map.entry(gid).or_insert_with(|| vec![ch]);
-    }
-}
-
-/// Issue #360 — a list marker's glyph→Unicode mappings. The marker run
-/// is shaped from [`layout::MarkerBox::text`] (its `source_range` is
-/// empty), so its clusters partition that text the way a body run's
-/// partition the paragraph's. Without this a marker glyph that shows
-/// nowhere else ("2." in a list whose body never types a 2) had no
-/// `/ToUnicode` entry — a PDF/A-2u §6.2.11.7.2 / PDF/UA-1 §7.21.7
-/// failure.
-fn add_marker_mappings(marker: &layout::MarkerBox, map: &mut BTreeMap<u16, Vec<char>>) {
-    let text = marker.text.as_str();
-    let mut bounds: Vec<usize> = marker
-        .run
-        .glyphs
-        .iter()
-        .map(|g| g.cluster as usize)
-        .collect();
-    bounds.sort_unstable();
-    bounds.dedup();
-    for g in &marker.run.glyphs {
-        let start = g.cluster as usize;
-        let end = bounds
-            .iter()
-            .copied()
-            .find(|&b| b > start)
-            .unwrap_or(text.len())
-            .min(text.len());
-        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-            continue;
-        }
-        map.entry(g.id)
-            .or_insert_with(|| text[start..end].chars().collect());
-    }
-}
-
-/// Issue #144 — a leadered tab glyph shows a REPEATED FILL CHARACTER (see
-/// `emit_tab_leader_glyphs`), synthesized on the fly rather than shaped by
-/// the layout pass, so it carries no source cluster for `add_run_mappings`
-/// to find. Map its glyph id straight to the fill character so text
-/// extraction returns the dots/hyphens/underscores, matching what a viewer
-/// copies out of a real Word TOC. A no-op for `Heavy` / `MiddleDot`
-/// (`leader_fill_char` returns `None`) or a font that can't shape the fill
-/// character — `emit_tab_leader_rule` paints those as plain ink instead.
-fn add_leader_mappings(run: &VisualRun, fonts: &FontStack, map: &mut BTreeMap<u16, Vec<char>>) {
-    for glyph in &run.glyphs {
-        let Some(kind) = glyph.leader else {
-            continue;
-        };
-        let Some(ch) = leader_fill_char(kind) else {
-            continue;
-        };
-        let Some(face) = fonts.face(&run.font) else {
-            continue;
-        };
-        let Some(gid) = face.glyph_id(ch) else {
-            continue;
-        };
-        map.entry(gid).or_insert_with(|| vec![ch]);
-    }
-}
-
-/// Issue #258 (found via the `tools/pdf-validate` tier-a Arabic-Kashida
-/// corpus fixture — veraPDF flagged it under PDF/A-2u, ISO 19005-2
-/// §6.2.11.7.2, "glyph can not be mapped to Unicode") — `inject_kashida`
-/// (`crates/layout/src/paragraph.rs`) synthesizes a real Tatweel glyph
-/// (U+0640) to elongate a justified Arabic line; it is marked
-/// `synthetic: true` (no source cluster, like a tab leader) so
-/// `add_run_mappings` skips it, which otherwise left it out of
-/// `/ToUnicode` entirely. Re-derive the same font's Tatweel glyph id
-/// `inject_kashida` used and map every synthetic occurrence of it straight
-/// to `'\u{0640}'` — the same "map the placeholder to the real character it
-/// draws" technique `add_leader_mappings` already uses for tab leaders, and
-/// the correct Unicode value (not a guess): a Tatweel elongation genuinely
-/// IS U+0640, so copy-paste extracting it is accurate, not decorative
-/// noise. A no-op when the run's font has no Tatweel glyph (nothing to
-/// match) or the run injected none.
-fn add_kashida_mappings(run: &VisualRun, fonts: &FontStack, map: &mut BTreeMap<u16, Vec<char>>) {
-    let Some(face) = fonts.face(&run.font) else {
-        return;
-    };
-    let Some(tatweel_gid) = face.glyph_id('\u{0640}') else {
-        return;
-    };
-    for glyph in &run.glyphs {
-        if glyph.synthetic && glyph.leader.is_none() && glyph.id == tatweel_gid {
-            map.entry(glyph.id).or_insert_with(|| vec!['\u{0640}']);
         }
     }
 }
@@ -4173,7 +4143,7 @@ mod tests {
     fn to_unicode_map_covers_source_chars() {
         let stack = liberation_stack();
         let page = hello_page(&stack);
-        let map = collect_to_unicode_pages(std::slice::from_ref(&page), &["Hello world"], &stack);
+        let map = text_map::harvest(std::slice::from_ref(&page), &["Hello world"], &stack);
         let liberation = map.get("liberation").expect("liberation font mapped");
         let covered: HashSet<char> = liberation.values().flatten().copied().collect();
         for ch in "Helo wrd".chars() {
@@ -4706,6 +4676,36 @@ mod tests {
                 .expect("write font-size sidecar");
                 eprintln!("wrote {}", path.display());
             }
+            /* Issue #680 — the text layer (harakat, a ligature glyph
+            shared with U+FB01, an NBSP sharing the space glyph, Kashida)
+            with its `/ActualText` spans, tagged under ua1: veraPDF checks
+            every profile; `text_map_tests` checks the text itself. */
+            let (stack, page, texts) = text_map_tests::text_layer_fixture();
+            let mut pdf = Vec::new();
+            export_pdf(
+                std::slice::from_ref(&page),
+                &stack,
+                &texts,
+                profile,
+                &mut pdf,
+            )
+            .expect("export the text-layer page");
+            std::fs::write(dir.join("text-layer.pdf"), &pdf).expect("write text-layer.pdf");
+            let ids = ["liberation", "amiri", "carlito", "noto-naskh"];
+            let sizes: Vec<String> = ids
+                .iter()
+                .filter_map(|id| {
+                    stack
+                        .face(id)
+                        .map(|f| format!("\"{id}\": {}", f.data().len()))
+                })
+                .collect();
+            std::fs::write(
+                dir.join("text-layer.font-sizes.json"),
+                format!("{{ {} }}\n", sizes.join(", ")),
+            )
+            .expect("write font-size sidecar");
+            eprintln!("wrote {}", dir.join("text-layer.pdf").display());
         }
     }
 
@@ -4847,12 +4847,12 @@ mod tests {
     /// The leader glyph's id is synthesized on the fly (it never rides a
     /// layout-produced cluster), so `add_run_mappings` alone would leave
     /// it out of `/ToUnicode` — a viewer would then extract the dots as
-    /// nothing. `collect_to_unicode_pages` must map it straight to `'.'`.
+    /// nothing. `text_map::harvest` must map it straight to `'.'`.
     #[test]
     fn tab_leader_dot_glyph_maps_to_unicode_dot() {
         let stack = liberation_stack();
         let page = page_with_tab_leader(&stack, Some(TabLeaderKind::Dot));
-        let map = collect_to_unicode_pages(std::slice::from_ref(&page), &["Entry\t1"], &stack);
+        let map = text_map::harvest(std::slice::from_ref(&page), &["Entry\t1"], &stack);
         let liberation = map.get("liberation").expect("liberation font mapped");
         let dot_gid = stack
             .face("liberation")
