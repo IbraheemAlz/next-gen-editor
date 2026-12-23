@@ -11,7 +11,10 @@
  * When the current selection spans multiple cells
  * (`selectionKind() === 'TABLE_CELLS'`) the borders + shading apply to
  * every cell in the rectangle (a client-side loop — the engine's
- * `SetCellBorders` is single-cell, one undo push per cell).
+ * `SetCellBorders` is single-cell, one undo push per cell). Issue #484 —
+ * `row` / `col` and the rectangle are GRID coordinates, which the
+ * commands take (a merged cell receives the same values once per grid
+ * position it covers).
  *
  * Driven by an externally-controlled `open` signal so the
  * TableContextMenu can pop it.
@@ -48,6 +51,9 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
     const [shadingHex, setShadingHex] = createSignal('');
     const [borders, setBorders] = createSignal<BridgeCellBorders>(EMPTY_BORDERS);
     const [error, setError] = createSignal<string | null>(null);
+    /* Issue #642 — what the dialog opened with, so Apply sends only what
+       the user changed. */
+    let openedWith: { shadingHex: string; borders: string } | undefined;
 
     /* Prefill from `cellProperties()` — shading + every edge's stroke, so
        the per-edge diagram opens reflecting the live cell (issue #45; the
@@ -55,8 +61,11 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
     createEffect(() => {
         if (!props.open) return;
         const cell = state.cellProperties();
-        setShadingHex(cell?.shading ? colorToHex(cell.shading) : '');
-        setBorders(cell?.borders ?? EMPTY_BORDERS);
+        const hex = cell?.shading ? colorToHex(cell.shading) : '';
+        const edges = cell?.borders ?? EMPTY_BORDERS;
+        setShadingHex(hex);
+        setBorders(edges);
+        openedWith = { shadingHex: hex, borders: JSON.stringify(edges) };
         setError(null);
     });
 
@@ -88,10 +97,18 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
             setError(`Invalid shading hex: "${hex}". Use #RRGGBB or RRGGBB.`);
             return;
         }
+        /* Issue #642 — on ONE cell, Apply with a value left as it opened
+           sends nothing for it: the prefill is that cell's own value, and
+           the border editor does not model every attribute a `.docx`
+           stroke carries, so re-sending it is not a no-op. A rectangle
+           applies the values to every cell (they may differ). */
+        const many = targetCells().length > 1;
+        const sendShading = many || hex.toLowerCase() !== (openedWith?.shadingHex ?? '').toLowerCase();
+        const sendBorders = many || JSON.stringify(borders()) !== openedWith?.borders;
         try {
             for (const { row, col } of targetCells()) {
-                await cmd.setCellShading(props.tablePath, row, col, shading);
-                await cmd.setCellBorders(props.tablePath, row, col, borders());
+                if (sendShading) await cmd.setCellShading(props.tablePath, row, col, shading);
+                if (sendBorders) await cmd.setCellBorders(props.tablePath, row, col, borders());
             }
             props.onClose();
         } catch (e) {

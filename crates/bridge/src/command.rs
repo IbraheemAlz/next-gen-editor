@@ -557,9 +557,15 @@ pub enum Command {
 
     // ===================================================================
     // Phase 5 PR 3 — table mutation commands. `at` / `table_path` are
-    // `BlockPath`s; the engine resolves them through `Vector<Block>`
-    // (PR 3 supports top-level blocks only; nested-cell paths land in
-    // Phase 5b). Every command flips `Table.dirty = true` so the writer
+    // `BlockPath`s. Issue #175 — `table_path` addresses a table at ANY
+    // depth (a table nested in a cell is `[Block(t), Cell{r,c}, Block(n)]`)
+    // and the command acts on that table itself. Issue #484 — every `col`
+    // (and `from_col` / `to_col`) is a GRID column of that table (the
+    // `<w:tblGrid>` index), never a row's cell index (`PathStep::Cell`
+    // counts cells); a merged cell is addressed by any grid column of its
+    // span. On a table without `gridSpan` the two coincide. The caret's
+    // cell in these coordinates is `SelectionChanged.cell_properties.
+    // address`. Every command flips `Table.dirty = true` so the writer
     // regenerates the table on save.
     // ===================================================================
     /// Insert an empty `rows × cols` table at the block position `at`:
@@ -588,13 +594,20 @@ pub enum Command {
         table_path: BlockPath,
         row: u32,
     },
-    /// Insert a column at the given `col` index, on the named `side`.
-    /// See [`Command::InsertRow`] for the same hotfix rationale.
+    /// Insert a GRID column beside grid column `col`, on the named `side`
+    /// (`Before`: the new column takes index `col`; `After`: `col + 1`).
+    /// See [`Command::InsertRow`] for the same hotfix rationale. Issue
+    /// #484 — a cell whose `gridSpan` straddles the new column widens by
+    /// one; every other row gets a fresh cell there. To insert beside a
+    /// merged cell, pass its last grid column with `After` (its first with
+    /// `Before`).
     InsertColumn {
         table_path: BlockPath,
         col: u32,
         side: InsertSide,
     },
+    /// Delete GRID column `col`. Issue #484 — a merged cell spanning it
+    /// narrows by one; a one-column cell there is removed.
     DeleteColumn {
         table_path: BlockPath,
         col: u32,
@@ -614,20 +627,26 @@ pub enum Command {
         to_row: u32,
         to_col: u32,
     },
+    /// Split the merged cell that visually owns grid position `(row,
+    /// col)` (issue #484 — any column of its span, any row of its `vMerge`
+    /// run) back into one-column cells.
     SplitCell {
         table_path: BlockPath,
         row: u32,
         col: u32,
     },
+    /// Shade the cell that visually owns grid position `(row, col)`
+    /// (issue #484); `None` clears the shading.
     SetCellShading {
         table_path: BlockPath,
         row: u32,
         col: u32,
         color: Option<Color>,
     },
-    /// Phase 5 PR 3b — set the per-edge border strokes of one cell. Any
-    /// unset edge clears that edge; the cell-level enum has no
-    /// `inside_h` / `inside_v` (those apply only at table level).
+    /// Phase 5 PR 3b — set the per-edge border strokes of the cell that
+    /// visually owns grid position `(row, col)` (issue #484). Any unset
+    /// edge clears that edge; the cell-level enum has no `inside_h` /
+    /// `inside_v` (those apply only at table level).
     SetCellBorders {
         table_path: BlockPath,
         row: u32,
@@ -635,7 +654,7 @@ pub enum Command {
         borders: BridgeCellBorders,
     },
     /// Issue #79 — patch table-level properties of the table at
-    /// `table_path` (a top-level table, like every table command). Every
+    /// `table_path` (any depth, like every table command — #175). Every
     /// `None` field of the patch leaves that property untouched. Flips
     /// the table dirty (one undo step) and replies
     /// `Event::SelectionChanged` — its `cell_properties.table_bidi_visual`

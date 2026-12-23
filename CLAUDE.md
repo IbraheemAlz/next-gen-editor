@@ -583,6 +583,24 @@ flag. The SDK packages (`@nge/core`, `@nge/ui`) install no globals.
   (`is_cell_content_span`). The clipboard's `text/plain` is
   `targets_plain_text` over the same targets as formatting (cells `\t`, rows `\n`).
   Review mode keeps #365 (`try_tracked_delete_range`). Spec: UX_BEHAVIOR_SPEC §IV.10.
+- **Table commands and the `TABLE_CELLS` rectangle address GRID columns (issues
+  #484 / #175).** `InsertColumn`, `DeleteColumn`, `MergeCells`, `SplitCell`,
+  `SetCellShading`, `SetCellBorders` and the selection rectangle take the
+  `<w:tblGrid>` index (`Table::cell_at_grid` / `grid_col_of` / `cell_region` /
+  `owner_at_grid` are the ONE translation); `PathStep::Cell` stays a cell index
+  (the content address). `Table::check_merge_rect` is the mergeability rule.
+  `table_path` addresses a table at any depth. The commands keep the table's
+  shape (`DocumentTree::table_shape_defects` — ragged rows, orphan `vMerge`
+  continuations, cell-less rows, row-less tables — never raised, a fuzz
+  invariant): a row inserted inside a vertical merge continues it and a deleted
+  first row hands the merged cell down (`Table::inserted_row_cells` /
+  `remove_row_keeping_merges`, #634; other row removals `heal_orphan_continuations`),
+  the last row / column deletes the table (#635), `InsertColumn` takes its width
+  from the column it was inserted beside and moves no other (#641), and a command
+  that changes nothing (`try_split_cell` / `try_merge_cells` / `try_set_cell_*` /
+  `try_set_table_bidi_visual` -> `None`, `mutate_table`'s closure answers
+  `changed`) is no undo step and leaves the table clean (#642,
+  `Engine::apply_table_edit`).
 - **Paragraph commands write DIRECT formatting; the shown value is the cascade's
   (issues #630 / #432).** The list a paragraph is in is ONE rule,
   `ParaProperties::list_binding`: its own `<w:numPr>` (`direct_overrides.list_item`)
