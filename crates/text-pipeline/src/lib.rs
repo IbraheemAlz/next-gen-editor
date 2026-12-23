@@ -6,6 +6,7 @@
 //! Phase 3: `justify_kashida` (priority-band Kashida) + `script` (Unicode
 //! script detection + per-script font resolution, §13.A).
 //! Issue #329: `substitution` (metric-compatible font substitution table).
+//! Issue #730: `symbol_fonts` (Symbol / Wingdings code pages -> Unicode).
 
 pub mod bidi;
 pub mod fonts;
@@ -16,6 +17,7 @@ pub mod line_break;
 pub mod script;
 pub mod shape;
 pub mod substitution;
+pub mod symbol_fonts;
 
 pub use bidi::{BidiAnalysis, VisualRun, analyze_bidi, first_strong_direction};
 pub use fonts::{
@@ -32,3 +34,4 @@ pub use script::{
 };
 pub use shape::{ShapedGlyph, ShapedRun, ShapingDirection, shape_text};
 pub use substitution::{SUBSTITUTIONS, ScriptClass, Substitution, family_key, substitution_for};
+pub use symbol_fonts::{SymbolFont, WINGDINGS_BULLETS, map_symbol_text};

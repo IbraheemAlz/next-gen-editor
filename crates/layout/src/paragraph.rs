@@ -18,7 +18,8 @@ use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
 use std::mem::take;
 use text_pipeline::{
-    Alignment, FontStack, JustifyMode, Script, ShapingDirection, analyze_bidi, break_opportunities,
+    Alignment, FontStack, JustifyMode, Script, ShapingDirection, SymbolFont, analyze_bidi,
+    break_opportunities,
     justify::is_arabic_codepoint,
     justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
     segment_by_script_class, shape_text,
@@ -165,6 +166,42 @@ fn symbol_face<'f>(
     let stand_in = engine::run_content::UNKNOWN_SYMBOL;
     let (id, face) = covering(stand_in).unwrap_or(run_face);
     (id, face, Cow::Owned(stand_in.to_string()))
+}
+
+/// Issue #730 — the symbol font (Symbol, Wingdings, Wingdings 2 / 3) a
+/// piece is set in when the document names it and the stack holds no face
+/// for that family. Such a run's codes mean nothing to the fallback face
+/// that would shape them (a Word bullet is U+F0B7 in Symbol), so they are
+/// read through the symbol-font table instead ([`symbol_piece`]); a stack
+/// that DOES hold a face named like the family shapes the text as stored.
+fn unloaded_symbol_font(fonts: &FontStack, script: Script, sf: SpanFace<'_>) -> Option<SymbolFont> {
+    let family = sf.font_family?;
+    let font = SymbolFont::of_family(family)?;
+    fonts
+        .resolve_detailed(script, Some(family), sf.bold, sf.italic)
+        .is_some_and(|r| r.matched.is_none())
+        .then_some(font)
+}
+
+/// Issue #730 — cut `slice` (a piece set in `font`) at the next symbol
+/// code: `(byte length of the piece, Some(mapped))` when the piece IS one
+/// symbol character (its Unicode equivalent), else `(length up to the next
+/// symbol code or the whole slice, None)` — text that needs no mapping
+/// keeps shaping as one piece. The text itself is never rewritten: a symbol
+/// piece is shaped on its own ([`shape_symbol`]) from the mapped character
+/// and keeps its source bytes as its range, so carets and hit tests still
+/// address the stored text.
+fn symbol_piece(slice: &str, font: SymbolFont) -> (usize, Option<char>) {
+    for (i, ch) in slice.char_indices() {
+        if let Some(mapped) = font.map_char(ch) {
+            return if i == 0 {
+                (ch.len_utf8(), Some(mapped))
+            } else {
+                (i, None)
+            };
+        }
+    }
+    (slice.len(), None)
 }
 
 pub struct ParagraphConfig<'a> {
@@ -957,7 +994,28 @@ fn build_marker(
         font_id = fb_id;
         face = fb_face;
     }
-    let shaped = shape_text(face, text, direction, cfg.px_size_for_marker);
+    /* Issue #730 — a marker character no loaded face draws (a Wingdings
+    check mark mapped to U+2714 while the editor ships no Dingbats face)
+    paints the visible stand-in instead of vanishing; the marker's TEXT
+    (`MarkerBox::text`, what the PDF structure tree reads) stays the
+    character itself. */
+    let draw_text: Cow<'_, str> = if text.chars().all(|c| face.covers(c)) {
+        Cow::Borrowed(text)
+    } else {
+        let stand_in = engine::run_content::UNKNOWN_SYMBOL;
+        Cow::Owned(
+            text.chars()
+                .map(|c| {
+                    if face.covers(c) || !face.covers(stand_in) {
+                        c
+                    } else {
+                        stand_in
+                    }
+                })
+                .collect(),
+        )
+    };
+    let shaped = shape_text(face, &draw_text, direction, cfg.px_size_for_marker);
     let glyphs: Vec<PositionedGlyph> = shaped
         .glyphs
         .iter()
@@ -1976,6 +2034,18 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
                 {
                     piece_end = next;
                 }
+                /* Issue #730 — a run set in a symbol font nothing loaded
+                answers to: each symbol code is a piece of its own. */
+                let mut symbol = None;
+                if marker.is_none()
+                    && let Some(font) =
+                        unloaded_symbol_font(cfg.fonts, script, span.face_for(complex))
+                {
+                    let (len, mapped) =
+                        symbol_piece(&cfg.text[cursor as usize..piece_end as usize], font);
+                    piece_end = cursor + len as u32;
+                    symbol = mapped;
+                }
                 subs.push((
                     (cursor - brun_abs) as usize,
                     (piece_end - brun_abs) as usize,
@@ -1983,6 +2053,7 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
                     complex,
                     span,
                     marker,
+                    symbol,
                 ));
                 cursor = piece_end;
             }
@@ -1991,7 +2062,7 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
             subs.reverse();
         }
 
-        for (rel_start, rel_end, script, complex, span, marker) in subs {
+        for (rel_start, rel_end, script, complex, span, marker, symbol) in subs {
             let sf = span.face_for(complex);
             let Some(resolved) =
                 cfg.fonts
@@ -2074,6 +2145,26 @@ fn build_line(cfg: &ParagraphConfig<'_>, start: usize, end: usize) -> LineBox {
                     },
                     metrics_font: metrics_font.clone(),
                 });
+                continue;
+            }
+            if let Some(mapped) = symbol {
+                /* Issue #730 — one symbol code of a run in a symbol font
+                that is not loaded: the Unicode character it stands for,
+                from the face covering it (else the visible stand-in),
+                exactly as a `<w:sym>`. */
+                let (sym_id, sym_face, sym_text) =
+                    symbol_face(cfg.fonts, &mapped.to_string(), (font_id, face));
+                runs.push(shape_symbol(
+                    sym_face,
+                    sym_id.clone(),
+                    &sym_text,
+                    brun.direction,
+                    &span,
+                    sf,
+                    synth.faux_bold,
+                    synth.faux_italic,
+                    brun_abs + rel_start as u32..brun_abs + rel_end as u32,
+                ));
                 continue;
             }
             let sub_text_raw = &brun_text[rel_start..rel_end];
@@ -2514,6 +2605,24 @@ pub(crate) fn measure_text(
             }
             if let Some(next) = next_note_marker_start(inline_objects, cursor, piece_end) {
                 piece_end = next;
+            }
+            /* Issue #730 — mirror `build_line`'s symbol-code pieces: a run
+            in a symbol font nothing loaded answers to measures each code
+            as the character it stands for, in the face that draws it. */
+            if let Some(font) = unloaded_symbol_font(fonts, script, sf) {
+                let (len, mapped) = symbol_piece(
+                    &text[(cursor - abs_start) as usize..(piece_end - abs_start) as usize],
+                    font,
+                );
+                piece_end = cursor + len as u32;
+                if let Some(mapped) = mapped {
+                    let (_, sym_face, sym_text) =
+                        symbol_face(fonts, &mapped.to_string(), (face_id, face));
+                    total += shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)
+                        .total_advance;
+                    cursor = piece_end;
+                    continue;
+                }
             }
             let sub_raw = &text[(cursor - abs_start) as usize..(piece_end - abs_start) as usize];
             /* L1.3 (#4) — keep the greedy width probe in sync with
@@ -3615,3 +3724,8 @@ mod tests {
 #[cfg(test)]
 #[path = "run_content_layout_tests.rs"]
 mod run_content_layout_tests;
+
+/* Issue #730 — symbol-font runs and markers in the line composer. */
+#[cfg(test)]
+#[path = "symbol_font_layout_tests.rs"]
+mod symbol_font_layout_tests;

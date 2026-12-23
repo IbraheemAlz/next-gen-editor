@@ -1259,6 +1259,7 @@ fn engine_numbering_from(src: &NumberingDefinitions) -> engine::numbering::Numbe
             lvl_text: l.lvl_text.clone(),
             lvl_restart: l.lvl_restart,
             indent: l.indent,
+            marker_font: l.marker_font.clone(),
         }
     }
     let mut out = engine::numbering::NumberingDefinitions::default();

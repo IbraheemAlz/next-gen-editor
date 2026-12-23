@@ -4589,6 +4589,82 @@ impl Paragraph {
         snap_offset(&self.text, offset)
     }
 
+    /// Issue #730 — the bytes `[lo, hi)` of the text as a reader sees them:
+    /// a run set in a symbol font (Symbol, Wingdings, …) shows the Unicode
+    /// character each of its codes stands for (`U+F0B7` in Symbol reads
+    /// `•`, [`run_content::displayed_run_text`] — the ONE table), every
+    /// other byte as stored. The stored text is untouched; this is what the
+    /// a11y mirror and the clipboard's plain text carry. Borrowed when no
+    /// span in the range is a symbol font. `lo` / `hi` must be char
+    /// boundaries ([`Self::snap_offset`]).
+    pub fn displayed_slice(&self, lo: usize, hi: usize) -> std::borrow::Cow<'_, str> {
+        let Some(plain) = self.text.get(lo..hi) else {
+            return std::borrow::Cow::Borrowed("");
+        };
+        let mut shown: Option<String> = None;
+        let mut done = lo;
+        for run in &self.spans {
+            let (s, e) = ((run.start as usize).max(lo), (run.end as usize).min(hi));
+            if s < done || s >= e {
+                continue;
+            }
+            let Some(seg) = self.text.get(s..e) else {
+                continue;
+            };
+            if let std::borrow::Cow::Owned(mapped) =
+                run_content::displayed_run_text(Some(&run.style), seg)
+            {
+                let buf = shown.get_or_insert_with(|| String::with_capacity(hi - lo));
+                buf.push_str(&self.text[done..s]);
+                buf.push_str(&mapped);
+                done = e;
+            }
+        }
+        match shown {
+            Some(mut buf) => {
+                buf.push_str(&self.text[done..hi]);
+                std::borrow::Cow::Owned(buf)
+            }
+            None => std::borrow::Cow::Borrowed(plain),
+        }
+    }
+
+    /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
+    /// in the range read as its Unicode character too (a clipboard's
+    /// plain text; the other object anchors stay as stored).
+    pub fn displayed_slice_with_symbols(&self, lo: usize, hi: usize) -> std::borrow::Cow<'_, str> {
+        let mut symbols: Vec<(usize, char)> = self
+            .inline_objects
+            .iter()
+            .filter_map(|o| match &o.kind {
+                InlineKind::Symbol { font, char } => Some((
+                    snap_offset(&self.text, o.at) as usize,
+                    run_content::symbol_char(font, char),
+                )),
+                _ => None,
+            })
+            .filter(|(at, _)| (lo..hi).contains(at) && self.text[*at..].starts_with('\u{FFFC}'))
+            .collect();
+        if symbols.is_empty() {
+            return self.displayed_slice(lo, hi);
+        }
+        symbols.sort_by_key(|(at, _)| *at);
+        let mut out = String::with_capacity(hi - lo);
+        let mut cursor = lo;
+        for (at, ch) in symbols {
+            if at < cursor {
+                continue;
+            }
+            out.push_str(&self.displayed_slice(cursor, at));
+            out.push(ch);
+            cursor = at + '\u{FFFC}'.len_utf8();
+        }
+        if cursor < hi {
+            out.push_str(&self.displayed_slice(cursor, hi));
+        }
+        std::borrow::Cow::Owned(out)
+    }
+
     /// Byte range `[start, end)` of the word holding caret position
     /// `offset` — issue #598, the ONE word model ([`words`]): a text,
     /// punctuation or object unit plus the separators after it, so a
@@ -11609,7 +11685,7 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
     for obj in &p.inline_objects {
         let at = snap_offset(&p.text, obj.at) as usize;
         if at > cursor {
-            out.push_str(&p.text[cursor..at]);
+            out.push_str(&p.displayed_slice(cursor, at));
         }
         match &obj.kind {
             InlineKind::Image { .. } => out.push_str("[image]"),
@@ -11642,7 +11718,7 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
         cursor = cursor.max(snap_offset(&p.text, (at as u32).saturating_add(3)) as usize);
     }
     if cursor < p.text.len() {
-        out.push_str(&p.text[cursor..]);
+        out.push_str(&p.displayed_slice(cursor, p.text.len()));
     }
 }
 

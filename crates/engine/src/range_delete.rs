@@ -591,14 +591,16 @@ impl DocumentTree {
             if lo >= hi {
                 continue;
             }
-            let text = &p.text[lo..hi];
+            /* Issue #730 — a symbol-font run and a `<w:sym>` read as the
+            character they stand for. */
+            let text = p.displayed_slice_with_symbols(lo, hi);
             if crossed(steps) {
                 out.extend(text.chars().map(|ch| match ch {
                     '\n' | '\r' | '\t' => ' ',
                     other => other,
                 }));
             } else {
-                out.push_str(text);
+                out.push_str(&text);
             }
         }
         out

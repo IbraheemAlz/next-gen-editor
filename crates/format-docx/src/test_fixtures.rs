@@ -1563,3 +1563,8 @@ pub use default_char_style::*;
 #[path = "test_fixtures_settings.rs"]
 mod settings;
 pub use settings::*;
+
+/* Issue #730 — Word's symbol-font bullets, a Symbol run and a `<w:sym>`. */
+#[path = "test_fixtures_symbol_fonts.rs"]
+mod symbol_fonts;
+pub use symbol_fonts::*;

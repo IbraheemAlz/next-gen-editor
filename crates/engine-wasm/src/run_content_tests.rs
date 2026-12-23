@@ -279,7 +279,10 @@ const PINNED_RUN_CONTENT: u64 = 0x0a9c13b6475a08dc;
 
 /// The mirror reads a symbol as its Unicode equivalent and a positional
 /// tab as a tab — never the U+FFFC placeholder; the override's controls
-/// reach the mirror (which nests the runs in a `<bdo dir>`).
+/// reach the mirror (which nests the runs in a `<bdo dir>`). Issue #730 —
+/// the Wingdings check mark (`F0FC`) reads as the heavy check mark U+2714,
+/// the character Word's bullet gallery shows for it (Unicode's own
+/// correspondence says U+2713; `WINGDINGS_BULLETS` documents the choice).
 #[test]
 fn the_accessibility_mirror_reads_symbols_and_tabs() {
     let engine = run_content_engine();
@@ -294,7 +297,7 @@ fn the_accessibility_mirror_reads_symbols_and_tabs() {
     assert_eq!(
         texts[0],
         "Symbol font: \u{3B1} \u{3B2} \u{3C0} \u{2211} \u{221E}; Wingdings: \u{25CF} \u{25A0} \
-         \u{25A1} \u{2713} (a check)."
+         \u{25A1} \u{2714} (a check)."
     );
     assert_eq!(texts[2], "Left\tCentre\tRight");
     assert!(texts[3].contains("\u{202E}ABC def\u{202C}"));
