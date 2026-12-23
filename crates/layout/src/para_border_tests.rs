@@ -557,3 +557,35 @@ fn a_balanced_section_never_overlaps_the_box_above_it() {
     assert_eq!(edges(blocks, 0).len(), 4);
     assert!(edges(blocks, 1).len() >= 4, "a box of its own");
 }
+
+/// Issue #669's fallback: a block taller than the page's room defeats every
+/// arrangement, so the flow's placement stands, its joined boxes included.
+#[test]
+fn a_balance_that_cannot_fit_leaves_the_joined_boxes_as_they_flowed() {
+    let build = |balance: bool| {
+        let mut pag = paginator().with_strict_watchdog(false);
+        pag.set_columns(2, 0.0);
+        let col = pag.column_width();
+        let mut tall = bare(1, 90);
+        tall.size = Size {
+            width: col,
+            height: 300.0,
+        };
+        tall.lines[0].height = 300.0;
+        pag.push_block(block(tall), 0.0, 0.0);
+        for id in 1..4 {
+            let mut p = para(1, id, &ruled());
+            p.size.width = col;
+            pag.push_block(block(p), 0.0, 0.0);
+        }
+        if balance {
+            pag.balance_current_section_columns();
+        }
+        pag.finish()
+    };
+    let (flowed, balanced) = (build(false), build(true));
+    assert_eq!(format!("{flowed:?}"), format!("{balanced:?}"));
+    let blocks = &balanced[0].blocks;
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(edges(blocks, 1).len(), 6, "one box, two rules");
+}

@@ -282,6 +282,14 @@ fn layered_paragraph_key(
     let mut h = std::collections::hash_map::DefaultHasher::new();
     paragraph_layout_key(para, cfg, scale, 0.0, sctx).hash(&mut h);
     paragraph_decor::decor_key(para).hash(&mut h);
+    /* Issue #623 — the cell stacks the paragraph with its spacing, which
+    sits AROUND the paragraph box: no input of the paragraph LRU's key,
+    but one of the table's (row heights, every origin below it). */
+    let engine::Spacing {
+        before_twips,
+        after_twips,
+    } = para.props.spacing;
+    (before_twips, after_twips).hash(&mut h);
     h.finish()
 }
 
@@ -724,6 +732,7 @@ pub(crate) fn cached_table_tree_is_consistent(
 /// Issue #356 — a paragraph is checked as `layout_cell_blocks` laid it
 /// out: under the cell's table-style `layer` (none for the paragraphs a
 /// table past the cap flattens to).
+/// Issue #623 — including the spacing it was stacked with.
 #[allow(clippy::too_many_arguments)]
 fn cell_content_is_consistent(
     content: &[LayoutBlock],
@@ -736,12 +745,14 @@ fn cell_content_is_consistent(
 ) -> bool {
     let paragraph_width = content_width.max(1.0);
     let mut boxes = content.iter();
-    let paragraph_ok = |p: &engine::Paragraph,
-                        layer: Option<&engine::TableCellLayer>,
-                        b: Option<&LayoutBlock>| {
-        let p = sctx.in_cell(layer).cell_paragraph(p);
-        matches!(b, Some(LayoutBlock::Paragraph(pb)) if cached_paragraph_is_consistent(pb, &p, paragraph_width) && paragraph_decor::decor_matches(pb, &p, scale))
-    };
+    let paragraph_ok =
+        |p: &engine::Paragraph, layer: Option<&engine::TableCellLayer>, b: Option<&LayoutBlock>| {
+            let p = sctx.in_cell(layer).cell_paragraph(p);
+            matches!(b, Some(LayoutBlock::Paragraph(pb))
+            if cached_paragraph_is_consistent(pb, &p, paragraph_width)
+                && paragraph_decor::decor_matches(pb, &p, scale)
+                && (pb.flow.space_before, pb.flow.space_after) == paragraph_spacing_px(&p, scale))
+        };
     for block in blocks {
         match block {
             engine::Block::Paragraph(p) => {

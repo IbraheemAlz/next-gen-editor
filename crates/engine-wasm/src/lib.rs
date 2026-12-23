@@ -829,6 +829,7 @@ fn bridge_reason(reason: layout::DegradeReason) -> LayoutDegradeReason {
         R::NestingCapped => LayoutDegradeReason::NestingCapped,
         R::TableCacheMismatch => LayoutDegradeReason::TableCacheMismatch,
         R::FloatWrapCapped => LayoutDegradeReason::FloatWrapCapped,
+        R::ColumnBalanceFallback => LayoutDegradeReason::ColumnBalanceFallback,
     }
 }
 
@@ -4413,22 +4414,15 @@ fn layout_story_blocks_cut(
                 cache,
             )),
         };
-        let before = match block {
-            engine::Block::Paragraph(p) => twips_to_layout_px(p.props.spacing.before_twips, scale),
-            engine::Block::Table(_) => 0.0,
+        let (before, after) = match block {
+            engine::Block::Paragraph(p) => paragraph_spacing_px(p, scale),
+            engine::Block::Table(_) => (0.0, 0.0),
         };
-        let after = match block {
-            engine::Block::Paragraph(p) => twips_to_layout_px(p.props.spacing.after_twips, scale),
-            engine::Block::Table(_) => 0.0,
-        };
-        /* Issue #648 — identically bordered neighbours are one box. */
-        y = layout::join_stacked(out.last_mut(), &mut lb, y + before);
-        let mut o = lb.origin();
         /* Issue #173 — a table keeps its jc / tblInd offset. */
+        let mut o = lb.origin();
         o.x = lb.placement_dx();
-        o.y = y;
         lb.set_origin(o);
-        y += lb.size().height + after;
+        lb.stack_at(out.last_mut(), &mut y, before, after);
         out.push(lb);
     }
     out
@@ -5771,12 +5765,15 @@ struct TableLayout<'r, 'a> {
     cache: &'r mut LayoutCache,
     /// `(inner table address, available width bits)` → its laid-out box.
     boxes: HashMap<(usize, u32), TableBox>,
-    /// `(table address, available width bits, grid hint given)` → the
-    /// autofit column widths.
-    columns: HashMap<(usize, u32, bool), Vec<f32>>,
+    /// `(table address, available width bits, grid role)` → the autofit
+    /// column widths.
+    columns: HashMap<(usize, u32, GridRole), Vec<f32>>,
     /// `(cell blocks address, block count)` → `(min_content,
     /// max_content)` — width-independent, measured once per cell.
     intrinsic: HashMap<(usize, usize), (f32, f32)>,
+    /// Issue #607 — `(cell blocks address, block count)` → the width the
+    /// cell's nested tables ask for ([`nested_asked_width`]).
+    asked: HashMap<(usize, usize), f32>,
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
@@ -5788,6 +5785,24 @@ struct TableLayout<'r, 'a> {
     /// Issue #379 — `(cell blocks address, block count, depth)` → their
     /// content key and nesting-cap flag ([`table_cache::cell_blocks_key`]).
     cell_keys: HashMap<(usize, usize, u32), (u64, bool)>,
+}
+
+/// Issue #607 — what an autofit solve takes a table's `<w:tblGrid>` widths
+/// for. They are the author's (or Word's cached) preference, never content:
+/// only the text decides how narrow a column can get.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum GridRole {
+    /// Ignored: the solve answers how narrow the content lets the table be
+    /// ([`measure_unbreakable_width_uncached`]).
+    Ignored,
+    /// A floor under every column: a table of the page (which may stand
+    /// past the margin), and the width a nested table asks its host cell
+    /// for ([`cell_natural_width`]).
+    Floor,
+    /// A floor while the columns fit the room, then only a weight: a
+    /// NESTED table laid out in its host cell. Its columns narrow down to
+    /// their content before the table is painted over the next cell.
+    Yields,
 }
 
 impl<'r, 'a> TableLayout<'r, 'a> {
@@ -5807,6 +5822,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             boxes: HashMap::new(),
             columns: HashMap::new(),
             intrinsic: HashMap::new(),
+            asked: HashMap::new(),
             flat_intrinsic: HashMap::new(),
             nesting_capped: false,
             content_keys: HashMap::new(),
@@ -5955,13 +5971,15 @@ fn flatten_table_paragraphs(table: &engine::Table) -> Vec<&engine::Paragraph> {
 /// unbreakable word.
 ///
 /// Issue #318 — shared by the grid layout and the autofit probe's width
-/// measure of a nested table ([`cell_natural_width`]), so the two can
-/// never disagree.
+/// measure of a nested table ([`cell_natural_width`]). Issue #607 — the
+/// two differ in one thing, the `role` of the grid: the measure asks for
+/// the grid's widths, the layout of a nested table makes do with less.
 fn table_columns(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
     let grid: Vec<f32> = table
         .grid
@@ -5969,7 +5987,7 @@ fn table_columns(
         .map(|&t| twips_to_layout_px(t, tl.scale))
         .collect();
     if matches!(table.props.layout, engine::TableLayout::Autofit) {
-        autofit_distribute_at(tl, table, available_width_px, &grid, depth)
+        autofit_distribute_at(tl, table, available_width_px, &grid, depth, role)
     } else {
         grid
     }
@@ -5998,7 +6016,12 @@ fn layout_table_box_uncached(
     #[cfg(test)]
     TABLE_GRID_LAYOUTS.with(|n| n.set(n.get() + 1));
     let scale = tl.scale;
-    let columns = table_columns(tl, table, available_width_px, depth);
+    let role = if depth == 0 {
+        GridRole::Floor
+    } else {
+        GridRole::Yields
+    };
+    let columns = table_columns(tl, table, available_width_px, depth, role);
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(table.rows.len());
     let mut y = 0.0_f32;
     let table_width = table_width_of(&columns, available_width_px);
@@ -6042,7 +6065,7 @@ fn layout_table_box_uncached(
                 depth + 1,
                 format.layer(ri, ci),
             );
-            let content_height: f32 = inner_blocks.iter().map(|b| b.size().height).sum();
+            let content_height = layout::stacked_height(&inner_blocks);
             /* `VMergeRole::Continue` cells contribute zero — the matching
             `Restart` cell visually owns the merged region. */
             let measured = if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
@@ -6111,7 +6134,7 @@ fn layout_table_box_uncached(
                 engine::VerticalAlign::Bottom => 1.0_f32,
             };
             let inner_height = (row_height - c.padding_top - c.padding_bottom).max(0.0);
-            let content_h: f32 = c.content.iter().map(|b| b.size().height).sum();
+            let content_h = layout::stacked_height(&c.content);
             let slack = (inner_height - content_h).max(0.0);
             if slack <= 0.0 {
                 continue;
@@ -6209,6 +6232,11 @@ fn layout_table_box_uncached(
 ///   * **Overflow** — `Σ col_floor > available`. Return `col_floor`
 ///     as-is; the table grows past the page margin rather than
 ///     clipping a URL or token mid-character. Word does the same.
+///     Issue #607 — a NESTED table (`GridRole::Yields`) first drops the
+///     grid hints from its floors: a column narrows down to its longest
+///     atom before the table leaves its host cell. An autofit host is at
+///     least that wide; a fixed-layout one may not be, and then the table
+///     overflows it rather than break its words.
 ///   * **Fit** — `Σ col_natural <= available`. Scale columns
 ///     proportionally up to fill the available band (Word's "Autofit
 ///     Window" behaviour). No floor violations possible since
@@ -6235,6 +6263,7 @@ fn autofit_distribute_uncached(
     available_width_px: f32,
     grid_hint: &[f32],
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
     #[cfg(test)]
     AUTOFIT_SOLVES.with(|n| n.set(n.get() + 1));
@@ -6306,7 +6335,7 @@ fn autofit_distribute_uncached(
     natural measurement must respect this floor too, since a column
     whose probe-width yielded a small width but whose min-content
     is large would otherwise propose a shrunk-then-clipped layout. */
-    let col_floor: Vec<f32> = (0..n_cols)
+    let mut col_floor: Vec<f32> = (0..n_cols)
         .map(|i| {
             let hint = grid_hint.get(i).copied().unwrap_or(0.0);
             hint.max(col_min_content[i])
@@ -6319,7 +6348,16 @@ fn autofit_distribute_uncached(
     }
 
     let total: f32 = col_natural.iter().sum();
-    let floor_total: f32 = col_floor.iter().sum();
+    let mut floor_total: f32 = col_floor.iter().sum();
+    /* Issue #607 — the grid does not fit the host cell: it stays in the
+    natural widths (the columns keep its proportions) but no longer holds
+    a column above its content. The host cell is at least as wide as that
+    content ([`measure_unbreakable_width_uncached`]), so an autofit host
+    always contains the table. */
+    if role == GridRole::Yields && floor_total > available_width_px {
+        col_floor = col_min_content;
+        floor_total = col_floor.iter().sum();
+    }
 
     if total <= 0.0 {
         return vec![available_width_px / n_cols as f32; n_cols];
@@ -6419,22 +6457,19 @@ fn autofit_column_count(table: &engine::Table, grid_len: usize) -> usize {
 }
 
 /// Issue #318 — [`autofit_distribute_uncached`] once per (table, width,
-/// grid hint) per top-level layout. `grid_hint` is either the table's
-/// own `<w:tblGrid>` in px (from [`layout_table_box_uncached`]) or empty
-/// (the min-content probe), so "given or not" identifies it. A hit must
-/// still have one width per column.
+/// grid role) per top-level layout. `grid_hint` is either the table's own
+/// `<w:tblGrid>` in px or empty (`GridRole::Ignored`, the min-content
+/// probe), so the role identifies it. A hit must still have one width per
+/// column.
 fn autofit_distribute_at(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
     grid_hint: &[f32],
     depth: u32,
+    role: GridRole,
 ) -> Vec<f32> {
-    let key = (
-        node_addr(table),
-        available_width_px.to_bits(),
-        !grid_hint.is_empty(),
-    );
+    let key = (node_addr(table), available_width_px.to_bits(), role);
     if let Some(hit) = tl.columns.get(&key) {
         if hit.len() == autofit_column_count(table, grid_hint.len()) {
             return hit.clone();
@@ -6442,7 +6477,7 @@ fn autofit_distribute_at(
         tl.columns.remove(&key);
         note_layout_degradation(LayoutDegradeReason::TableCacheMismatch);
     }
-    let widths = autofit_distribute_uncached(tl, table, available_width_px, grid_hint, depth);
+    let widths = autofit_distribute_uncached(tl, table, available_width_px, grid_hint, depth, role);
     tl.columns.insert(key, widths.clone());
     widths
 }
@@ -6462,7 +6497,14 @@ fn autofit_distribute(
     cache: &mut LayoutCache,
 ) -> Vec<f32> {
     let mut tl = TableLayout::new(fonts, cfg, scale, sctx, cache);
-    autofit_distribute_at(&mut tl, table, available_width_px, grid_hint, 0)
+    autofit_distribute_at(
+        &mut tl,
+        table,
+        available_width_px,
+        grid_hint,
+        0,
+        GridRole::Floor,
+    )
 }
 
 /// L2.2 (#7) — `(min_content, max_content)` of a standalone table's cell
@@ -6520,9 +6562,10 @@ fn measure_unbreakable_width_at(
 ///
 /// Nested tables recurse through `autofit_distribute` at width = 1.0
 /// so the inner table's min-content sum bubbles up to its parent
-/// cell. Issue #318 — `depth` is the nesting level a table among
-/// `blocks` sits at; one past [`MAX_TABLE_LAYOUT_DEPTH`] is measured
-/// as the paragraphs it flattens to, like it lays out.
+/// cell; a fixed-layout one is as wide as its grid whatever it is
+/// offered (issue #607). Issue #318 — `depth` is the nesting level a
+/// table among `blocks` sits at; one past [`MAX_TABLE_LAYOUT_DEPTH`] is
+/// measured as the paragraphs it flattens to, like it lays out.
 ///
 /// Cost: one extra `shape_text` call per segment per paragraph. The
 /// probe-width [`cell_natural_width`] pass continues to drive the
@@ -6558,7 +6601,13 @@ fn measure_unbreakable_width_uncached(
                 inner table against width = 1.0 so its own
                 `autofit_distribute` lands in the CASE 1 overflow path
                 (returns col_floor verbatim). */
-                let sub_widths = autofit_distribute_at(tl, t, 1.0, &[], depth);
+                let fixed = matches!(t.props.layout, engine::TableLayout::Fixed)
+                    && t.grid.iter().any(|&w| w > 0);
+                let sub_widths = if fixed {
+                    table_columns(tl, t, 1.0, depth, GridRole::Ignored)
+                } else {
+                    autofit_distribute_at(tl, t, 1.0, &[], depth, GridRole::Ignored)
+                };
                 let sub_sum: f32 = sub_widths.iter().sum();
                 if sub_sum > min_content {
                     min_content = sub_sum;
@@ -6673,12 +6722,78 @@ fn cell_natural_width(
                 max_content.min(probe_width.max(min_content))
             }
             engine::Block::Table(t) => {
-                let columns = table_columns(tl, t, probe_width, depth);
-                table_width_of(&columns, probe_width)
+                /* Issue #607 — never less than the width it asks for,
+                with everything nested in it. */
+                let columns = table_columns(tl, t, probe_width, depth, GridRole::Floor);
+                table_width_of(&columns, probe_width).max(table_asked_width(tl, t, depth))
             }
         };
         widest = widest.max(width);
     }
+    widest
+}
+
+/// Issue #607 — the width nested `table` (nesting level `depth`) asks its
+/// host cell for: per column its grid width, or what the column's content
+/// — tables nested deeper included, at THEIR asked width — needs beyond
+/// it. A preference, not a floor: the host column grows to it while the
+/// page has room, and the table narrows (`GridRole::Yields`) when it has
+/// not. A fixed-layout table asks for its grid. Bounded by the nesting
+/// cap; linear in the subtree through the [`nested_asked_width`] memo.
+fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth: u32) -> f32 {
+    let scale = tl.scale;
+    let mut asked: Vec<f32> = table
+        .grid
+        .iter()
+        .map(|&t| twips_to_layout_px(t, scale))
+        .collect();
+    if matches!(table.props.layout, engine::TableLayout::Fixed) {
+        return asked.iter().sum();
+    }
+    asked.resize(autofit_column_count(table, asked.len()), 0.0);
+    for row in &table.rows {
+        let mut col = 0usize;
+        for cell in &row.cells {
+            let span = cell.props.grid_span.max(1) as usize;
+            if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
+                let eff = engine::CellMargins::resolve_edges(
+                    cell.props.cell_margins.as_ref(),
+                    &table.props.cell_margins,
+                );
+                let pad = twips_to_layout_px(eff.left_twips + eff.right_twips, scale);
+                let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1)
+                    .0
+                    .max(nested_asked_width(tl, &cell.blocks, depth + 1));
+                let share = (content + pad) / span as f32;
+                for w in asked.iter_mut().skip(col).take(span) {
+                    *w = w.max(share);
+                }
+            }
+            col += span;
+        }
+    }
+    asked.iter().sum()
+}
+
+/// Issue #607 — the widest [`table_asked_width`] among a cell's `blocks`
+/// (`depth` = the nesting level a table among them sits at; one past
+/// [`MAX_TABLE_LAYOUT_DEPTH`] is flattened, so it asks for nothing), once
+/// per cell per top-level layout.
+fn nested_asked_width(tl: &mut TableLayout<'_, '_>, blocks: &[engine::Block], depth: u32) -> f32 {
+    if depth >= MAX_TABLE_LAYOUT_DEPTH {
+        return 0.0;
+    }
+    let key = (blocks.as_ptr() as usize, blocks.len());
+    if let Some(&hit) = tl.asked.get(&key) {
+        return hit;
+    }
+    let mut widest = 0.0_f32;
+    for b in blocks {
+        if let engine::Block::Table(t) = b {
+            widest = widest.max(table_asked_width(tl, t, depth));
+        }
+    }
+    tl.asked.insert(key, widest);
     widest
 }
 
@@ -7116,6 +7231,18 @@ fn cached_paragraph_is_consistent(
             .all(|l| l.source_start <= len && l.runs.iter().all(|r| r.source_range.end <= len))
 }
 
+/// Issue #623 — `para`'s resolved `<w:spacing>` in layout px, `(before,
+/// after)`: the ONE read of it for the body loop, the note / text-box
+/// story loop and the table cells. A cell passes the paragraph as it lays
+/// out ([`StyleContext::cell_paragraph`]), so its table style's spacing
+/// (Word's "Table Grid": after = 0) decides, not the model's `props`.
+fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
+    (
+        twips_to_layout_px(para.props.spacing.before_twips, scale),
+        twips_to_layout_px(para.props.spacing.after_twips, scale),
+    )
+}
+
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7125,6 +7252,11 @@ fn cached_paragraph_is_consistent(
 /// paragraphs lay out with it (`StyleContext::in_cell`); a nested table
 /// resolves its own style, so the layer does not reach into it (nor into
 /// the paragraphs a table past the cap flattens to).
+///
+/// Issue #623 — the paragraphs keep their space-before / space-after like
+/// the body's ([`LayoutBlock::stack_at`]), the first one's before and the
+/// last one's after included: the content is `layout::stacked_height`
+/// tall, which is what the row and `<w:vAlign>` measure.
 fn layout_cell_blocks(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
@@ -7134,13 +7266,8 @@ fn layout_cell_blocks(
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut y = 0.0_f32;
-    let mut stack = |mut lb: LayoutBlock, out: &mut Vec<LayoutBlock>| {
-        /* Issue #648 — identically bordered neighbours are one box. */
-        y = layout::join_stacked(out.last_mut(), &mut lb, y);
-        let mut o = lb.origin();
-        o.y = y;
-        lb.set_origin(o);
-        y += lb.size().height;
+    let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
+        lb.stack_at(out.last_mut(), &mut y, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -7162,23 +7289,27 @@ fn layout_cell_blocks(
             tl.cache,
         );
         paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
-        LayoutBlock::Paragraph(pb)
+        (
+            LayoutBlock::Paragraph(pb),
+            paragraph_spacing_px(&p, tl.scale),
+        )
     };
     for b in blocks {
         match b {
             engine::Block::Paragraph(p) => {
-                let lb = cell_paragraph(tl, p, layer);
-                stack(lb, &mut out);
+                let (lb, spacing) = cell_paragraph(tl, p, layer);
+                stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let lb = cell_paragraph(tl, p, None);
-                    stack(lb, &mut out);
+                    let (lb, spacing) = cell_paragraph(tl, p, None);
+                    stack(lb, spacing, &mut out);
                 }
             }
             engine::Block::Table(t) => stack(
                 LayoutBlock::Table(layout_table_box_at(tl, t, content_width_px, depth)),
+                (0.0, 0.0),
                 &mut out,
             ),
         }
@@ -8460,11 +8591,13 @@ fn empty_list_item_exit(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<Doc
 
 /// The first (`at_end == false`) or last caret position of the story tree
 /// `doc` (the body, or the header / footer / note / text-box story being
-/// edited): offset 0 of its first paragraph, or the end of its last
-/// top-level paragraph. Issue #117 — a table-led / table-ended story has no
-/// paragraph at `top(0)` / at its end, so the walk descends into the first /
-/// last cell. ONE resolution for Ctrl+Home / Ctrl+End, Select All and (epic
-/// #555 row 18) Shift+Up / Shift+Down past the story's edge.
+/// edited): offset 0 of its first paragraph, or the end of its last one —
+/// both in document order. Issues #117 / #637 — a table-led / table-ended
+/// story starts / ends inside a cell, so the walk descends into the first /
+/// last laid-out one (never the last TOP-LEVEL paragraph, which may sit
+/// above a trailing table). ONE resolution for Ctrl+Home / Ctrl+End,
+/// Select All and (epic #555 row 18) Shift+Up / Shift+Down past the
+/// story's edge.
 fn story_edge_pos(doc: &DocumentTree, at_end: bool) -> BridgeLogicalPos {
     if !at_end {
         return BridgeLogicalPos {
@@ -8476,8 +8609,7 @@ fn story_edge_pos(doc: &DocumentTree, at_end: bool) -> BridgeLogicalPos {
         };
     }
     let last = doc
-        .path_to_last_top_paragraph()
-        .or_else(|| doc.path_to_last_paragraph_deep())
+        .path_to_last_paragraph_deep()
         .unwrap_or(EngineBlockPath::top(0));
     let offset = doc
         .paragraph_at_path(&last)
@@ -13583,9 +13715,7 @@ impl Engine {
                                 &mut cache,
                             )
                         };
-                        let mut before_px =
-                            twips_to_layout_px(para.props.spacing.before_twips, scale);
-                        let after_px = twips_to_layout_px(para.props.spacing.after_twips, scale);
+                        let (mut before_px, after_px) = paragraph_spacing_px(para, scale);
                         let mut para_box = para_box;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
@@ -17882,8 +18012,8 @@ impl Engine {
             /* Issue #561 — the one range deletion (and its caret); issue
             #615 — Delete clears the whole rows a selection entered,
             Backspace removes them. */
-            let (new_doc, caret) =
-                self.delete_range_in(&temp, &start, &end, RowDelete::for_key(forward));
+            let rows = self.row_delete_for_key(&temp, &start, &end, forward);
+            let (new_doc, caret) = self.delete_range_in(&temp, &start, &end, rows);
             return self.commit_story_edit(&new_doc, caret);
         }
         let plan = Self::collapsed_delete_plan(
@@ -19743,8 +19873,8 @@ impl Engine {
         if start != end {
             /* Issue #615 — Delete clears the whole rows a selection
             entered, Backspace (and Cut, which dispatches it) removes them. */
-            return match self.delete_or_mark(start.clone(), end, false, RowDelete::for_key(forward))
-            {
+            let rows = self.row_delete_for_key(self.undo.current(), &start, &end, forward);
+            return match self.delete_or_mark(start, end, false, rows) {
                 Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                 Err(e) => *e,
             };
@@ -19776,6 +19906,32 @@ impl Engine {
                     Err(e) => *e,
                 }
             }
+        }
+    }
+
+    /// Issue #615 — what Delete (`forward`) / Backspace over the selection
+    /// `[start, end]` (ordered) in `doc` does with the rows of a table it
+    /// enters: [`RowDelete::for_key`]. Issue #637 — except Select All in a
+    /// story that ENDS in a table: it includes the story's last mark
+    /// ([`Engine::mark_selection`]), so it runs past the table rather than
+    /// into it, and a table a selection runs past goes with either key —
+    /// Ctrl+A, Delete empties the story.
+    fn row_delete_for_key(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        forward: bool,
+    ) -> RowDelete {
+        let whole_story = self
+            .live_mark_selection()
+            .is_some_and(|(s, e)| s == start && e == end)
+            && *start == story_edge_pos(doc, false)
+            && *end == story_edge_pos(doc, true);
+        if whole_story {
+            RowDelete::Remove
+        } else {
+            RowDelete::for_key(forward)
         }
     }
 
@@ -34775,6 +34931,11 @@ mod font_substitution_tests;
 /// taller than its page.
 #[cfg(test)]
 mod oversize_line_tests;
+/// Issues #665 / #666 / #669 — the paginator end to end: blocks of a
+/// thousand pages, a page-tall line clipped alone, a balanced section that
+/// stays on its page.
+#[cfg(test)]
+mod paginator_audit_tests;
 /// Issue #467 — control characters / noncharacters at the input boundary.
 #[cfg(test)]
 mod text_input_tests;
@@ -35838,3 +35999,16 @@ mod nesting_door_tests;
 /// read as OFF and lay out as ordinary rows.
 #[cfg(test)]
 mod table_row_toggle_tests;
+
+/// Issue #623 — paragraph spacing inside table cells: one stacking rule,
+/// read from the layered cell paragraph.
+#[cfg(test)]
+mod cell_spacing_tests;
+
+/// Issue #607 — a nested table stays inside its host cell at every level.
+#[cfg(test)]
+mod nested_table_fit_tests;
+
+/// Issues #637 / #638 — the end of a story that ends in a table.
+#[cfg(test)]
+mod story_end_tests;

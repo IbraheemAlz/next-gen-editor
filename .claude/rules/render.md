@@ -285,6 +285,39 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - Every degradation is reported: the paginator's notes ride
   `Event::Painted.layout_degraded` (and the synthetic side-channel).
   A degraded paint is telemetry, never a blocking error.
+- **The flow is a loop and the remainder MOVES (issue #666).**
+  `Paginator::push_block_inner` loops over `place_step`: each round
+  places what fits and returns the rest (`Repush` — a paragraph tail, a
+  table continuation, a moved block), so a block spanning P pages costs
+  one stack frame, not P (the 1 MB wasm stack trapped near a thousand,
+  and recovery replayed the trap). Splits move lines / rows
+  (`split_paragraph_owned` is THE paragraph split, `emit_table_fragments`
+  takes the table by value); only the flow items up to the first that
+  cannot fit are built (`band_flow_items(lines, limit)`, the table's
+  units) — the fitter never reads past it; the watchdog's attempt table
+  is a hash map. The head cut off at a forced page break is a piece of
+  ONE block: its first round is not re-counted and its later rounds add
+  the waiting tail's lines to their fingerprint (`fingerprint_base`) —
+  equal heads used to read as churn and freeze the rest of the paragraph
+  on one page. Never add a recursive re-push.
+- **An oversize item clips ALONE (issue #665).** On a fresh page whose
+  room the first flow item (a line, or a wrap band) of a paragraph
+  exceeds, only that item is pinned (`OversizeLine`); the rest of the
+  paragraph continues on the next column / page (strictly shorter, so the
+  loop terminates). Pinning the whole remainder stacked every following
+  line past the bottom margin, never painted.
+- **The column balance stays on the page and keeps the spacing (issue
+  #669).** `balance_current_section_columns` re-stacks a continuous
+  section's blocks with the gaps the flow placed them with (`stored_gaps`:
+  `ParaFlow` before / after; no `before` at a column top) and bounds every
+  column by the page's room (body bottom above the footnote band and the
+  footer): when the greedy at the target would run past it,
+  `plan_balance` searches the least column height that keeps every
+  column, the last included, under it; when none fits (a block taller
+  than the room) the flow's placement stands with a
+  `ColumnBalanceFallback` note. Uniform and uneven columns share the plan;
+  `refit_for_column` is THE re-layout of a block for a column (the flow's
+  `fit_block_to_column` goes through it too).
 - **A cap inside a layout FUNCTION reports through its return value
   (issue #347).** `layout::layout_paragraph_wrapped`'s defensive band cap
   (past it the remainder is composed ignoring the float cutouts) used to
@@ -409,6 +442,30 @@ hard failure so CI catches a new loop instead of a silent recovery.
   #379 table key hashes the folded style, the look, the band sizes and
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
+- **Paragraph spacing inside a cell is the body's (issue #623).** Two
+  neighbours sit `after + before` apart, the first paragraph keeps its
+  space-before under the cell's top padding and the last its space-after
+  above the bottom padding. ONE read (`paragraph_spacing_px`: body loop,
+  note / text-box stories, cells — a cell passes the paragraph AS IT LAYS
+  OUT, `StyleContext::cell_paragraph`, so "Table Grid"'s after = 0 decides)
+  and ONE stacker (`LayoutBlock::stack_at`, which also stamps
+  `ParaFlow::space_before / space_after` for the hit bands and the row
+  cut). A cell's content height is `layout::stacked_height`, never a sum
+  of block heights (rows, `vAlign`). A row cut at a page boundary swallows
+  the gap it lands in: the upper part ends at its last text line, the
+  continuation opens without a space-before (the page-top rule of
+  `advance_with_keep_chain`), the last space-after counts in the last
+  part. The #379 table key hashes the spacing and the verified hit checks
+  it. Header / footer bands do not apply spacing yet (#816).
+- **A nested table stays inside its host cell (issue #607).** A
+  `<w:tblGrid>` width is a preference, never content (`GridRole`): a cell
+  is at least as wide as its longest word and its nested tables' words
+  (a fixed-layout one: its grid); it GROWS to the width the nested tables
+  ask for (`table_asked_width`, through every level) while the band has
+  room; and a nested table whose grid does not fit narrows its columns
+  towards their content (`GridRole::Yields`). Only a fixed-layout host
+  narrower than a nested word is overflowed (words are never broken, #7).
+  A page-level table keeps its grid as a hard floor (#820).
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
   `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
   not inputs of the TEXT layout, so `paragraph_layout_key` leaves them out

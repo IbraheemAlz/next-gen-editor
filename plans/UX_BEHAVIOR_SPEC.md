@@ -55,7 +55,7 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 
 **Home / End / PageUp / PageDown** `[TODO]`:
 - **Home** — caret to start of current line. **Shift+Home** — extend. **Ctrl+Home** — caret to document start.
-- **End** — caret to end of current line. **Shift+End** — extend. **Ctrl+End** — caret to document end.
+- **End** — caret to end of current line. **Shift+End** — extend. **Ctrl+End** — caret to document end: the end of the LAST paragraph in document order, inside a trailing table's last laid-out cell when the story ends in one (a vertically merged continuation cell is never a caret home); Select All and Shift+Down past the last line end there too (`story_edge_pos`, issues #637 / #638).
 - **PageUp / PageDown** — caret moves by one viewport-height in line geometry; `ideal_x` preserved. **Ctrl+PageUp / PageDown** — page-card-boundary jump (start of next/previous paginated page).
 
 ### I.3 — Mouse pointer

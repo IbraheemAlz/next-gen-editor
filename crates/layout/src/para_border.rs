@@ -302,8 +302,12 @@ pub(crate) fn open_above(block: &mut LayoutBlock) {
 }
 
 /// The two halves of one join, applied separately by the paginator (the
-/// follower is measured before it is known to fit): `next` continues a box.
+/// follower is measured before it is known to fit): `next`, opened above,
+/// continues a box (nothing changes without a join).
 pub(crate) fn join_above(next: &mut LayoutBlock, join: BorderJoin) {
+    if join == BorderJoin::None {
+        return;
+    }
     if let LayoutBlock::Paragraph(p) = next
         && let Some(b) = &p.borders
     {
@@ -320,6 +324,29 @@ pub(crate) fn reclaimed_room(prev: &LayoutBlock, join: BorderJoin) -> f32 {
             .as_ref()
             .map_or(0.0, |b| b.below - b.joined_room(join).0),
         _ => 0.0,
+    }
+}
+
+/// How much shorter `next`, opened above, gets when it continues a box with
+/// `join`.
+pub(crate) fn joined_saving(next: &LayoutBlock, join: BorderJoin) -> f32 {
+    match next {
+        LayoutBlock::Paragraph(p) if join != BorderJoin::None => p
+            .borders
+            .as_ref()
+            .map_or(0.0, |b| b.above - b.joined_room(join).1),
+        _ => 0.0,
+    }
+}
+
+/// How much `block` grows when the box under it closes.
+pub(crate) fn closing_delta(block: &LayoutBlock) -> f32 {
+    match block {
+        LayoutBlock::Paragraph(p) => p
+            .borders
+            .as_ref()
+            .map_or(0.0, |b| b.closed_below() - b.below),
+        LayoutBlock::Table(_) => 0.0,
     }
 }
 
