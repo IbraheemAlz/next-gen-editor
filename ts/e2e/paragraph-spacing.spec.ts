@@ -150,6 +150,135 @@ test('the Before / After boxes read and set the selected paragraphs', async ({ p
     await expect(after(page)).toHaveValue('4');
 });
 
+/* ---- The boxes while the engine answers (#838) -------------------------- */
+
+const input = (page: Page): Locator => page.locator('textarea[data-nge-hidden-input]');
+
+/** An engine reply that says what the boxes already knew: the caret is where
+ *  it was. Made to land while a box is being edited, so these specs do not
+ *  depend on the machine's speed. Resolves once the shell has handled it. */
+async function engineReplies(page: Page, paragraph: number): Promise<void> {
+    await page.evaluate(async (steps) => {
+        const caret = { path: { steps }, offset: 1 };
+        const evt = await (window as any).__dispatch({
+            type: 'SET_SELECTION',
+            range: { start: caret, end: caret },
+            caret,
+        });
+        if (evt.type !== 'SELECTION_CHANGED') throw new Error(evt.type);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }, block(paragraph));
+}
+
+/** The gaps of paragraph `i` as the engine holds them (moves the caret). */
+async function engineGaps(page: Page, i: number): Promise<{ before: number; after: number }> {
+    return page.evaluate(async (steps) => {
+        const at = { path: { steps }, offset: 0 };
+        const evt = await (window as any).__dispatch({
+            type: 'SET_SELECTION',
+            range: { start: at, end: at },
+            caret: at,
+        });
+        const { before_pt, after_pt } = evt.paragraph_spacing;
+        return { before: before_pt, after: after_pt };
+    }, block(i));
+}
+
+async function openedAt(page: Page, paragraph: number): Promise<void> {
+    await boot(page);
+    await openDocx(page, 'paragraph_spacing.docx', FIXTURE);
+    await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Web cell');
+    await clickParagraph(page, paragraph);
+    await expect(after(page)).toHaveValue('8');
+}
+
+test('a reply that lands while a gap is being typed does not replace it', async ({ page }) => {
+    await openedAt(page, 0);
+    /* 2, reply, 4 is 24: neither the old 8 nor 84 / 824. */
+    await after(page).click({ clickCount: 3 });
+    await page.keyboard.type('2');
+    await engineReplies(page, 0);
+    await expect(after(page), 'the first digit stays').toHaveValue('2');
+    await page.keyboard.type('4');
+    await engineReplies(page, 0);
+    await expect(after(page)).toHaveValue('24');
+    /* The other box is nobody's: it keeps following the engine. */
+    await expect(before(page)).toHaveValue('0');
+    await page.keyboard.press('Enter');
+    await expect(input(page), 'Enter hands the focus back').toBeFocused();
+    await settle(page);
+    await expect(after(page)).toHaveValue('24');
+    expect(await engineGaps(page, 0)).toEqual({ before: 0, after: 24 });
+});
+
+test('a fraction goes through, with replies on every key: 7.5', async ({ page }) => {
+    await openedAt(page, 0);
+    await after(page).click({ clickCount: 3 });
+    for (const key of '7.5') {
+        await page.keyboard.type(key);
+        await engineReplies(page, 0);
+    }
+    await expect(after(page)).toHaveValue('7.5');
+    await page.keyboard.press('Enter');
+    await settle(page);
+    expect(await engineGaps(page, 0)).toEqual({ before: 0, after: 7.5 });
+});
+
+test('Escape puts the old gap back and returns to the document', async ({ page }) => {
+    await openedAt(page, 0);
+    await after(page).fill('40');
+    await after(page).press('Escape');
+    await expect(after(page)).toHaveValue('8');
+    await expect(input(page)).toBeFocused();
+    await settle(page);
+    expect(await engineGaps(page, 0), 'nothing was applied').toEqual({ before: 0, after: 8 });
+});
+
+test('leaving the box applies what was typed, to the paragraph it was typed for', async ({
+    page,
+}) => {
+    await openedAt(page, 0);
+    const target = await caretRectAt(page, block(9), 1);
+    await clickParagraph(page, 0);
+    await after(page).fill('30');
+    /* A press on another paragraph takes the focus away. */
+    const at = await client(page, target.x, target.y + target.h / 2);
+    await page.mouse.click(at.x, at.y);
+    await settle(page);
+    await expect(after(page), 'the box shows the paragraph clicked').toHaveValue('8');
+    expect(await engineGaps(page, 0)).toEqual({ before: 0, after: 30 });
+    expect(await engineGaps(page, 9)).toEqual({ before: 0, after: 8 });
+});
+
+test('Enter on an untouched or a blank box changes nothing and takes no undo step', async ({
+    page,
+}) => {
+    await openedAt(page, 0);
+    /* One real edit, so an undo has something of its own to take back. */
+    await before(page).fill('18');
+    await before(page).press('Enter');
+    await settle(page);
+    /* The value it shows already... */
+    await before(page).focus();
+    await before(page).press('Enter');
+    await expect(input(page)).toBeFocused();
+    /* ...and, over two paragraphs that differ, a blank box. */
+    await dragOver(page, 0, 1, 'Heading'.length);
+    await expect(after(page)).toHaveValue('');
+    await after(page).focus();
+    await after(page).press('Enter');
+    await expect(input(page)).toBeFocused();
+    await settle(page);
+    expect(await engineGaps(page, 0)).toEqual({ before: 18, after: 8 });
+    expect(await engineGaps(page, 1)).toEqual({ before: 18, after: 4 });
+    await page.keyboard.press('ControlOrMeta+z');
+    await settle(page);
+    expect(await engineGaps(page, 0), 'one undo is the real edit').toEqual({
+        before: 0,
+        after: 8,
+    });
+});
+
 test('the style dialog sets the space before / after of a style', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
@@ -159,14 +288,26 @@ test('the style dialog sets the space before / after of a style', async ({ page 
     await page.locator('.nge-styles__trigger').click();
     await page.getByRole('menuitem', { name: 'Edit style Heading 1' }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Spacing before (pt)').fill('42');
-    await dialog.getByLabel('Spacing after (pt)').fill('0');
+    /* Typed key by key: a number box reads "42." as no value at all, and the
+       field must not take the 42 away for it. */
+    await dialog.getByLabel('Spacing before (pt)').click();
+    await page.keyboard.type('42.5');
+    await expect(dialog.getByLabel('Spacing before (pt)')).toHaveValue('42.5');
+    /* Past Word's 1584 pt: left alone while typed, held to it on leaving. */
+    const below = dialog.getByLabel('Spacing after (pt)');
+    await below.click();
+    await page.keyboard.type('2000');
+    await expect(below).toHaveValue('2000');
+    await dialog.getByLabel('Display name').click();
+    await expect(below).toHaveValue('1584');
+    await below.click({ clickCount: 3 });
+    await page.keyboard.type('0');
     await dialog.getByRole('button', { name: 'Apply' }).click();
     await expect(dialog).toBeHidden();
     await settle(page);
-    await expect(before(page)).toHaveValue('42');
+    await expect(before(page)).toHaveValue('42.5');
     await expect(after(page)).toHaveValue('0');
     const ptPx = await pxPerPt(page);
     await dragOver(page, 0, 1, 'Heading'.length);
-    expectAll(await gaps(page, 2, ptPx), [42], 'gap');
+    expectAll(await gaps(page, 2, ptPx), [42.5], 'gap');
 });

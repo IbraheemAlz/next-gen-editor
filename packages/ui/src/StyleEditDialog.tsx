@@ -29,7 +29,7 @@ import {
     type Color,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { MAX_SPACING_PT, SPACING_STEP_PT, parseSpacingPt } from './spacingPt';
+import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
 import './StyleEditDialog.css';
 
 /** Small fixed swatch row — the discrete-palette discipline from
@@ -89,6 +89,49 @@ const ResetButton: Component<{
         </button>
     </Show>
 );
+
+/** One of the style's space before / after rows (issue #815). The element
+ *  keeps the user's own text while they type - the parsed value, held to
+ *  Word's limits, is written into it only once they leave it. */
+const SpacingField: Component<{
+    side: 'before' | 'after';
+    value: number | undefined;
+    onChange: (pt: number | undefined) => void;
+}> = (props) => {
+    let el: HTMLInputElement | undefined;
+    const id = () => `nge-style-edit-space-${props.side}`;
+    return (
+        <div class="nge-form__row">
+            <label class="nge-form__label" for={id()}>
+                Spacing {props.side} (pt)
+            </label>
+            <div class="nge-form__inline">
+                <input
+                    ref={el}
+                    id={id()}
+                    class="nge-form__input nge-style-edit__size"
+                    type="number"
+                    min={0}
+                    max={MAX_SPACING_PT}
+                    step={SPACING_STEP_PT}
+                    placeholder="Leave unchanged"
+                    onInput={(e) => props.onChange(parseSpacingPt(e.currentTarget.value))}
+                    onChange={(e) => {
+                        e.currentTarget.value = formatSpacingPt(props.value);
+                    }}
+                />
+                <ResetButton
+                    when={props.value !== undefined}
+                    field={`spacing ${props.side}`}
+                    onReset={() => {
+                        if (el) el.value = '';
+                        props.onChange(undefined);
+                    }}
+                />
+            </div>
+        </div>
+    );
+};
 
 const triLabel = (v: boolean | undefined): string =>
     v === undefined ? 'Leave unchanged' : v ? 'On' : 'Off';
@@ -420,53 +463,9 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     </select>
                 </div>
 
-                <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-style-edit-space-before">
-                        Spacing before (pt)
-                    </label>
-                    <div class="nge-form__inline">
-                        <input
-                            id="nge-style-edit-space-before"
-                            class="nge-form__input nge-style-edit__size"
-                            type="number"
-                            min={0}
-                            max={MAX_SPACING_PT}
-                            step={SPACING_STEP_PT}
-                            placeholder="Leave unchanged"
-                            value={spaceBefore() ?? ''}
-                            onInput={(e) => setSpaceBefore(parseSpacingPt(e.currentTarget.value))}
-                        />
-                        <ResetButton
-                            when={spaceBefore() !== undefined}
-                            field="spacing before"
-                            onReset={() => setSpaceBefore(undefined)}
-                        />
-                    </div>
-                </div>
+                <SpacingField side="before" value={spaceBefore()} onChange={setSpaceBefore} />
 
-                <div class="nge-form__row">
-                    <label class="nge-form__label" for="nge-style-edit-space-after">
-                        Spacing after (pt)
-                    </label>
-                    <div class="nge-form__inline">
-                        <input
-                            id="nge-style-edit-space-after"
-                            class="nge-form__input nge-style-edit__size"
-                            type="number"
-                            min={0}
-                            max={MAX_SPACING_PT}
-                            step={SPACING_STEP_PT}
-                            placeholder="Leave unchanged"
-                            value={spaceAfter() ?? ''}
-                            onInput={(e) => setSpaceAfter(parseSpacingPt(e.currentTarget.value))}
-                        />
-                        <ResetButton
-                            when={spaceAfter() !== undefined}
-                            field="spacing after"
-                            onReset={() => setSpaceAfter(undefined)}
-                        />
-                    </div>
-                </div>
+                <SpacingField side="after" value={spaceAfter()} onChange={setSpaceAfter} />
 
                 <Show when={error()}>
                     <div class="nge-form__hint nge-style-edit__error" role="alert">

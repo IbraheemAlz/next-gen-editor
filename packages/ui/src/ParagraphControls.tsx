@@ -24,6 +24,7 @@ import {
     createEditorState,
     type Color,
 } from '@nge/core';
+import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { protectionGate } from './protectionGate';
 import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
@@ -45,30 +46,42 @@ function hexToColor(hex: string): Color | undefined {
     return { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff, a: 255 };
 }
 
-/** One spacing box: commits on Enter, blur and every step; a blank or
- *  unchanged one goes back to what the selection has. */
+/**
+ * One spacing box. The text is the user's while they edit it
+ * (`createDraftInput`, issue #838): there is no `value={…}` binding, and the
+ * engine's value is written only while nobody is typing, so a reply that
+ * lands between two keystrokes cannot take the first one away.
+ *
+ * As in Word: Enter applies the text and returns to the document; leaving the
+ * box, or a step of its arrows, applies it too; Escape puts the old value
+ * back and returns. A blank box means the selected paragraphs differ, and
+ * applying a blank one changes nothing.
+ */
 const SpacingBox: Component<{
     label: string;
     side: string;
     value: number | undefined;
     disabled: boolean;
     title: string;
-    onCommit: (pt: number) => void;
+    onCommit: (pt: number) => Promise<unknown>;
 }> = (props) => {
     let el: HTMLInputElement | undefined;
-    const shown = () => formatSpacingPt(props.value);
-    const show = () => {
-        if (el && el.value !== shown()) el.value = shown();
-    };
-    createEffect(show);
-    const commit = () => {
-        const pt = parseSpacingPt(el?.value ?? '');
-        if (pt === undefined || formatSpacingPt(pt) === shown()) {
-            show();
-            return;
-        }
-        if (el) el.value = formatSpacingPt(pt);
-        props.onCommit(pt);
+    const draft = createDraftInput((raw) => {
+        const pt = parseSpacingPt(raw);
+        return pt === undefined ? undefined : props.onCommit(pt);
+    });
+    createEffect(() => {
+        const engine = formatSpacingPt(props.value);
+        if (!draft.editing() && el) el.value = engine;
+    });
+    /* Enter and Escape give the focus back themselves: the `change` their
+       blur() fires must not apply the text again (Enter) or at all (Escape). */
+    let handingBack = false;
+    const handBack = () => {
+        handingBack = true;
+        el?.blur();
+        handingBack = false;
+        focusEditorInput();
     };
     return (
         <label class="nge-pcontrols__field">
@@ -86,14 +99,20 @@ const SpacingBox: Component<{
                 title={props.title}
                 disabled={props.disabled}
                 data-nge-command="SET_PARAGRAPH_SPACING"
-                onChange={commit}
+                onInput={() => draft.typed()}
+                onChange={(e) => {
+                    if (!handingBack) void draft.commit(e.currentTarget.value);
+                }}
+                onBlur={() => draft.left()}
                 onKeyDown={(e) => {
-                    /* Enter commits (blur fires `change` when the text was
-                       edited) and goes back to the document, as in Word. */
                     if (e.key === 'Enter') {
                         e.preventDefault();
-                        e.currentTarget.blur();
-                        focusEditorInput();
+                        void draft.commit(e.currentTarget.value);
+                        handBack();
+                    } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        draft.drop();
+                        handBack();
                     }
                 }}
             />
@@ -191,7 +210,7 @@ export const ParagraphControls: Component = () => {
                 value={state.paragraphSpacing().before_pt}
                 disabled={!ready() || gapGate.locked()}
                 title={gapGate.title('Spacing before the paragraph, in points')}
-                onCommit={(pt) => void cmd.setParagraphSpacing({ beforePt: pt })}
+                onCommit={(pt) => cmd.setParagraphSpacing({ beforePt: pt })}
             />
             <SpacingBox
                 label="After"
@@ -199,7 +218,7 @@ export const ParagraphControls: Component = () => {
                 value={state.paragraphSpacing().after_pt}
                 disabled={!ready() || gapGate.locked()}
                 title={gapGate.title('Spacing after the paragraph, in points')}
-                onCommit={(pt) => void cmd.setParagraphSpacing({ afterPt: pt })}
+                onCommit={(pt) => cmd.setParagraphSpacing({ afterPt: pt })}
             />
 
             <div class="nge-pcontrols__group" role="group" aria-label="Paragraph shading">
