@@ -68,7 +68,25 @@ fn soft_hyphens_break_with_a_drawn_hyphen_and_non_breaking_ones_never_break() {
             &SOFT_HYPHEN_TEXT[l.source_start as usize..line_end(l)]
         );
     }
-    let full = lines.iter().map(|l| l.width).fold(0.0_f32, f32::max);
+    /* Issue #702 — a justified line's trailing space hangs past the
+    margin: compare INK widths (the width without the trailing spaces). */
+    let ink_width = |l: &LineBox| -> f32 {
+        let end = line_end(l);
+        let ink_end = SOFT_HYPHEN_TEXT[..end].trim_end_matches(' ').len();
+        let hang: f32 = l
+            .runs
+            .iter()
+            .flat_map(|r| {
+                r.glyphs
+                    .iter()
+                    .filter(move |g| (r.source_range.start + g.cluster) as usize >= ink_end)
+            })
+            .filter(|g| !g.synthetic)
+            .map(|g| g.x_advance)
+            .sum();
+        l.width - hang
+    };
+    let full = lines.iter().map(|l| ink_width(l)).fold(0.0_f32, f32::max);
     for l in &lines {
         let synth = l
             .runs
@@ -81,7 +99,7 @@ fn soft_hyphens_break_with_a_drawn_hyphen_and_non_breaking_ones_never_break() {
         assert_eq!(synth, usize::from(at_shy), "one drawn hyphen per break");
         if at_shy {
             assert!(
-                (l.width - full).abs() < 0.5,
+                (ink_width(l) - full).abs() < 0.5,
                 "a hyphenated line is justified"
             );
         }
@@ -101,8 +119,10 @@ fn soft_hyphens_break_with_a_drawn_hyphen_and_non_breaking_ones_never_break() {
 
 /// Recorded on this change via `--nocapture` (issue #335). Issue #329 —
 /// Word's font-derived line pitch for a document read from a Word package
-/// moved it from `0x56ec09b23de0751b` (line breaks unchanged).
-const PINNED_SOFT_HYPHEN: u64 = 0xd9df663d94b73706;
+/// moved it from `0x56ec09b23de0751b` (line breaks unchanged). Issue
+/// #702 — a justified line's trailing space hangs past the margin (the
+/// ink is flush, the space is not stretched); was `0xd9df663d94b73706`.
+const PINNED_SOFT_HYPHEN: u64 = 0xf23936e8314e2cc0;
 
 /// The end-of-line caret of a hyphenated line stops at the last character,
 /// BEFORE the drawn hyphen (it is ink, not text); the hyphen itself is no
@@ -426,10 +446,13 @@ fn without_auto_hyphenation_nothing_moves() {
 /// Recorded on this change via `--nocapture` (issue #326). Issue #329 —
 /// Word's font-derived line pitch moved both (from `0xf0e2a651dd4f7436` /
 /// `0xf73ce07da5151bbf`); the hyphenation and every line break are
-/// unchanged. Issue #700 moved both again (from `0x5f0d16b8482d3d05` /
-/// `0x0aa783da639ea241`): the justified Arabic paragraph's `ولا` no longer
-/// takes an elongation between its lam and alef (the lam-alef ligature
-/// never stretches), so its share goes to the line's other words; every
-/// line break is unchanged.
-const PINNED_HYPHENATION_ON: u64 = 0xe69bdfee6c193a07;
-const PINNED_HYPHENATION_OFF: u64 = 0x639724a73d29dacb;
+/// unchanged. Issue #702 — a justified line's trailing space hangs past
+/// the margin; issue #700 — the justified Arabic paragraph's `ولا` no
+/// longer takes an elongation between its lam and alef (the lam-alef
+/// ligature never stretches), so its share goes to the line's other
+/// words. Every line break is unchanged by both. Were `0x5f0d16b8482d3d05`
+/// / `0x0aa783da639ea241` (#702 alone: `0x61690fab8d0c34e6` /
+/// `0xf688dd12543f8461`; #700 alone: `0xe69bdfee6c193a07` /
+/// `0x639724a73d29dacb`).
+const PINNED_HYPHENATION_ON: u64 = 0x7ac200dabe9125eb;
+const PINNED_HYPHENATION_OFF: u64 = 0xe8fab4a20862b03c;
