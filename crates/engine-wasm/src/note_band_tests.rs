@@ -300,6 +300,7 @@ fn bottom_float_host() -> engine::Block {
                 width_emu: 1_828_800,
                 height_emu: 914_400,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(engine::FloatAnchor {
                 position_h: engine::HPosition {

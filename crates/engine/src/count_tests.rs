@@ -21,6 +21,7 @@ fn image(at: u32, rel: &str) -> InlineObject {
             width_emu: 1,
             height_emu: 1,
             media_key: None,
+            framing: Default::default(),
         },
         anchor: None,
         source_xml: None,

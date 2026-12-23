@@ -1589,6 +1589,11 @@ pub use columns::*;
 mod list_style;
 pub use list_style::*;
 
+/* Issue #191 — cropped, padded, turned and mirrored pictures. */
+#[path = "test_fixtures_pictures.rs"]
+mod pictures;
+pub use pictures::*;
+
 /* Issue #730 — Word's symbol-font bullets, a Symbol run and a `<w:sym>`. */
 #[path = "test_fixtures_symbol_fonts.rs"]
 mod symbol_fonts;
