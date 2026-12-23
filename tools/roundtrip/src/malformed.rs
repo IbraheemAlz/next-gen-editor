@@ -200,3 +200,43 @@ pub fn run_malformed_parts_roundtrip() -> Result<()> {
     );
     Ok(())
 }
+
+/// Step 73 — issue #620. A `<w:tc>` in a `<w:tc>` (and a `<w:tr>` in a
+/// `<w:tr>`) replaced the one being read: the outer text left the model, and
+/// the first edit of the table left it out of the file. Such a part is
+/// refused with a typed error that names the place, never read short.
+pub(super) fn run_table_structure_roundtrip() -> Result<()> {
+    let cell = |inner: &str| format!("<w:tc><w:p><w:r><w:t>outer</w:t></w:r></w:p>{inner}</w:tc>");
+    let table = |rows: &str| {
+        format!(
+            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>\
+             <w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>{rows}</w:tbl><w:p/><w:sectPr/>\
+             </w:body></w:document>"
+        )
+    };
+    let nested_cell = table(&format!("<w:tr>{}</w:tr>", cell(&cell(""))));
+    let nested_row = table(&format!("<w:tr>{0}<w:tr>{0}</w:tr></w:tr>", cell("")));
+    for (part, want) in [
+        (nested_cell, "a table cell at byte"),
+        (nested_row, "a table row at byte"),
+    ] {
+        match read_docx(&package_with_document_xml_bytes(part.as_bytes(), &[])) {
+            Err(format_docx::DocxError::MalformedXml(detail))
+                if detail.contains(want) && !detail.contains("outer") => {}
+            other => bail!(
+                "step 73: expected a refusal for {want}, got {:?}",
+                other.map(|_| ())
+            ),
+        }
+    }
+    let plain = table(&format!("<w:tr>{}</w:tr>", cell("")));
+    let package = package_with_document_xml_bytes(plain.as_bytes(), &[]);
+    let archive = read_docx(&package).context("step 73: a plain table")?;
+    if extract_doc_xml(&write_docx(&archive, &archive.document)?)? != plain.as_bytes() {
+        bail!("step 73: a zero-edit save of the plain table changed the part");
+    }
+    println!(
+        "[roundtrip] step 73 OK — a cell in a cell and a row in a row are refused, not read short"
+    );
+    Ok(())
+}

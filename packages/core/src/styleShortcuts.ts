@@ -7,20 +7,18 @@
  * Matched on `KeyboardEvent.code` (the physical top-row digit — an Arabic
  * or AZERTY layout reports another `key` there). AltGr is never a shortcut:
  * Windows reports it as Ctrl+Alt, and AltGr+2 / AltGr+3 type `²` / `³` on a
- * German layout, so a press with the `AltGraph` modifier state is left to
- * typing. Shift turns it off too (Ctrl+Alt+Shift+digit is no Word binding).
+ * German layout; `shortcutChord` (issue #678), the rule every shortcut
+ * shares, leaves those presses to typing. Shift turns it off too (Ctrl+Alt+Shift+digit is no Word binding).
  *
  * Pure (no DOM access beyond the event's own fields) so it is unit-tested.
  */
 
+import { shortcutChord, type ChordKeyEvent } from './keyChord';
+
 /** The subset of `KeyboardEvent` the decision reads. */
-export interface StyleKeyEvent {
+export interface StyleKeyEvent extends ChordKeyEvent {
     readonly code: string;
-    readonly ctrlKey: boolean;
-    readonly metaKey: boolean;
-    readonly altKey: boolean;
     readonly shiftKey: boolean;
-    getModifierState?(key: string): boolean;
 }
 
 const HEADINGS: Readonly<Record<string, string>> = {
@@ -31,8 +29,7 @@ const HEADINGS: Readonly<Record<string, string>> = {
 
 /** The paragraph style id the key applies, or `undefined`. */
 export function headingShortcut(e: StyleKeyEvent): string | undefined {
-    if (!(e.ctrlKey || e.metaKey) || !e.altKey || e.shiftKey) return undefined;
-    if (e.getModifierState?.('AltGraph')) return undefined;
+    if (e.shiftKey || shortcutChord(e) !== 'ctrl-alt') return undefined;
     return HEADINGS[e.code];
 }
 

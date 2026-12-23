@@ -689,7 +689,11 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
 /// Issue #81 — carry a top-level body position across a TOC
 /// regeneration (`old` → `new` differ only inside TOC regions, region
 /// for region): positions after a region shift by its size change, a
-/// position inside a region lands on the region's first paragraph.
+/// position inside a region's result lands on the region's first
+/// paragraph. Issue #696 — a position in a kept Tail paragraph's content
+/// (after the field `end`, [`engine::toc::TocRegion::tail_kept`]) stays
+/// on that content, which regeneration keeps as the region's last
+/// paragraph.
 fn shift_pos_across_tocs(
     old: &DocumentTree,
     new: &DocumentTree,
@@ -706,6 +710,13 @@ fn shift_pos_across_tocs(
     for (o, n) in ro.iter().zip(&rn) {
         if b > o.last {
             delta += (n.last - n.first) as i64 - (o.last - o.first) as i64;
+        } else if b == o.last && o.tail_kept && n.tail_kept && pos.offset >= o.tail_end {
+            let mut steps = pos.path.steps.clone();
+            steps[0] = bridge::PathStep::Block { idx: n.last };
+            return BridgeLogicalPos {
+                path: BridgeBlockPath { steps },
+                offset: pos.offset - o.tail_end + n.tail_end,
+            };
         } else if b >= o.first {
             return BridgeLogicalPos {
                 path: BridgeBlockPath::top((n.first as i64 + delta).max(0) as u32),
@@ -1375,9 +1386,10 @@ pub struct Engine {
     /// engine core never reads a wall clock.
     render_date: Option<(i32, u32, u32)>,
     /// Issue #77 — the shell-injected `(hour 0–23, minute)` TIME fields
-    /// resolve against (the optional clock half of `SetRenderDate`).
-    /// `None` keeps cached TIME text.
-    render_clock: Option<(u32, u32)>,
+    /// resolve against (the optional clock half of `SetRenderDate`), plus
+    /// (issue #695) its seconds when the shell sent them. `None` keeps
+    /// cached TIME text.
+    render_clock: Option<(u32, u32, Option<u32>)>,
     /// Issue #77 — the document's file name as opened
     /// (`OpenDocument.name`, directory components stripped); what a
     /// FILENAME field resolves to. `None` (a document never opened from
@@ -2291,6 +2303,33 @@ fn engine_to_bridge_path(p: EngineBlockPath) -> BridgeBlockPath {
 
 /// Wire-shape constructor for the document-empty fallback used by
 /// crash recovery and the empty-document caret seed.
+/// Phase 3 (#39) / issue #715 — the top-level block whose section owns
+/// the header / footer band of page `page`: the first laid-out block on
+/// (or after) that page, so a blank section-lead page (an odd / even
+/// filler) falls through to the next page's first block. `None` past the
+/// last laid-out block. The ONE page → section resolution of the story
+/// entry (`Engine::page_section_block`, also the lazy-nav page jump) and
+/// the post-history re-anchor (`Engine::band_anchor_in_section`).
+fn band_owner_block(page_paths: &[Vec<EngineBlockPath>], page: usize) -> Option<u32> {
+    page_paths
+        .iter()
+        .skip(page)
+        .find_map(|paths| paths.first())
+        .and_then(|path| match path.steps.first()? {
+            engine::PathStep::Block(n) => Some(*n),
+            engine::PathStep::Cell { .. } => None,
+        })
+}
+
+/// The slot a laid-out page's band shows, in the model's terms.
+fn hf_role_of(role: layout::HeaderRole) -> engine::HeaderFooterRole {
+    match role {
+        layout::HeaderRole::Default => engine::HeaderFooterRole::Default,
+        layout::HeaderRole::First => engine::HeaderFooterRole::First,
+        layout::HeaderRole::Even => engine::HeaderFooterRole::Even,
+    }
+}
+
 fn bpos_top(para: u32, offset: u32) -> BridgeLogicalPos {
     BridgeLogicalPos {
         path: BridgeBlockPath::top(para),
@@ -2503,6 +2542,22 @@ fn cell_tab_step(
                 cell_span(doc, &cell).map_or_else(|| cell_start(rr, cc), |(start, _)| start);
             return CellTabStep::MoveTo { cell, caret };
         }
+    }
+}
+
+/// Issues #442 / #601 — `doc` with a new row at `at` in the table at
+/// `table`: the ONE row insertion behind `InsertRow` and Tab past the last
+/// cell, so both record the row as inserted by `stamp` (author, date) in
+/// review mode ([`Engine::row_insert_stamp`]).
+fn row_inserted(
+    doc: &DocumentTree,
+    table: EngineBlockPath,
+    at: usize,
+    stamp: Option<&(String, String)>,
+) -> DocumentTree {
+    match stamp {
+        Some((author, date)) => doc.tracked_insert_row(table, at, author, date),
+        None => doc.insert_row(table, at),
     }
 }
 
@@ -5088,7 +5143,7 @@ fn splice_resolved_fields_into(
     source: &engine::Paragraph,
     fields: &[layout::LayoutField],
 ) -> engine::Paragraph {
-    let mut subs: Vec<(u32, u32, &str)> = fields
+    let subs: Vec<(u32, u32, &str)> = fields
         .iter()
         .filter_map(|f| {
             f.evaluated_text
@@ -5096,7 +5151,10 @@ fn splice_resolved_fields_into(
                 .map(|t| (f.byte_range.start, f.byte_range.end, t))
         })
         .collect();
-    subs.sort_by_key(|(start, ..)| std::cmp::Reverse(*start));
+    /* Issue #697 — one splice-order rule with the F9 / save restamp:
+    disjoint ranges, highest start first (a nested result goes with the
+    outer one). */
+    let subs = engine::fields::field_splice_order(subs);
     let mut para = source.clone();
     for (fs, fe, txt) in subs {
         if para.text.get(fs as usize..fe as usize) == Some(txt) {
@@ -6229,7 +6287,8 @@ fn layout_table_box_uncached(
     (grid, spans, vMerge, content); the RTL presentation is one visual
     mirror of cell x-origins + start/end edge resolution. Geometry,
     hit-testing, image rects, paint and PDF all follow the boxes. */
-    if table.props.bidi_visual {
+    let rtl = table.props.is_bidi_visual(tl.sctx.table_styles);
+    if rtl {
         layout::mirror_bidi_visual(&mut table_box);
     }
     /* Issue #173 — `<w:jc>` + `<w:tblInd>` (direction-aware through
@@ -6240,7 +6299,7 @@ fn layout_table_box_uncached(
         &mut table_box,
         table.props.alignment,
         twips_to_layout_px(table.props.indent_twips, scale),
-        table.props.bidi_visual,
+        rtl,
         available_width_px,
     );
     table_box
@@ -8978,7 +9037,7 @@ fn cell_exit_step(
     };
     let rtl_table = doc
         .table_at_path(&table)
-        .is_some_and(|t| t.props.bidi_visual);
+        .is_some_and(|t| doc.table_is_bidi_visual(t));
     let paths = doc_paragraph_paths(doc);
     let Some(at) = paths.iter().position(|p| *p == here) else {
         return stepped;
@@ -11430,7 +11489,8 @@ impl Engine {
                 day,
                 hour,
                 minute,
-            } => self.do_set_render_date(year, month, day, hour, minute),
+                second,
+            } => self.do_set_render_date(year, month, day, hour, minute, second),
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
             Command::SetFieldInstruction { at, instruction } => {
@@ -11940,6 +12000,9 @@ impl Engine {
     }
 
     fn do_undo(&mut self) -> Event {
+        /* Issue #715 — the open band's section, read off the tree the
+        step is taken from. */
+        let history = self.story_history_sections();
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
@@ -11952,7 +12015,7 @@ impl Engine {
         laid out under the same content and misses the rest. Pinned by
         `paragraph_cache_key_tests::undo_and_redo_of_a_tab_kind_change_…`;
         a stale entry after undo means a field missing from the key. */
-        self.story_validity_guard();
+        self.story_validity_guard(history.as_deref());
         /* Issue #117 — re-clamp BEFORE repainting: the tree has already
         been swapped, so a failing repaint (early return below) must not
         leave the selection pointing into the previous tree. */
@@ -11964,6 +12027,18 @@ impl Engine {
         self.after_history_change()
     }
 
+    /// Issue #715 — the sections of the tree an Undo / Redo is about to
+    /// leave, while a header / footer story is open: the guard maps the
+    /// story's section through the step ([`Self::story_validity_guard`]).
+    /// `None` in every other story state (nothing to map).
+    fn story_history_sections(&self) -> Option<Vec<engine::Section>> {
+        matches!(
+            self.active_story,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
+        )
+        .then(|| self.with_cached_sections(<[engine::Section]>::to_vec))
+    }
+
     /// Phase 3 (#39) / design review B4 — undo/redo can invalidate the
     /// active story THREE ways: the part vanished (undo past
     /// materialize), the paragraph list shrank under the selection, or
@@ -11973,13 +12048,25 @@ impl Engine {
     /// case silently write keystrokes into a part the screen no longer
     /// shows. Re-resolve and re-anchor; exit to body when the chain
     /// resolves to nothing.
-    fn story_validity_guard(&mut self) {
+    ///
+    /// Issue #715 — the undo stack is shared with the body, so the step
+    /// may also be a body edit made before the story was entered: blocks
+    /// and section breaks in front of the story's section move, and its
+    /// stored `section_block` then names a block of ANOTHER section. With
+    /// `history` (the sections of the tree the step left) the section is
+    /// re-addressed through the step
+    /// ([`engine::section_after_history_step`]) and its band anchor
+    /// (page, role, block) re-derived from the new layout
+    /// ([`Self::band_anchor_in_section`], issue #717 item 3: the stored
+    /// page could name another section's page or none at all). A note
+    /// story's reference block is re-read from the note itself. `None`
+    /// (a restored snapshot: story and tree were stored together) only
+    /// re-validates.
+    fn story_validity_guard(&mut self, history: Option<&[engine::Section]>) {
         if !self.story_active() {
             return;
         }
-        /* Invalidate the sections memo (the undo/redo just swapped the
-        tree) then re-run the SAME resolution enter used. */
-        let (is_header, section_block, role) = match &self.active_story {
+        let (is_header, section_block, page, role) = match &self.active_story {
             StoryTarget::Body => return,
             StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
                 /* Issue #80 / #83 — the note (text box) either still
@@ -11987,7 +12074,19 @@ impl Engine {
                 away (exit). */
                 if self.story_blocks().is_none() {
                     self.exit_story_to_body();
-                } else if let Some(sel) = self.selection.clone() {
+                    return;
+                }
+                /* Issue #715 — the reference paragraph may have moved
+                under an undone body edit: re-read it from the note. */
+                if let StoryTarget::Note { kind, id, .. } = &self.active_story
+                    && let Ok(id) = u32::try_from(*id)
+                {
+                    let block = self.note_reference_block(engine::NoteAnchor { kind: *kind, id });
+                    if let StoryTarget::Note { section_block, .. } = &mut self.active_story {
+                        *section_block = block;
+                    }
+                }
+                if let Some(sel) = self.selection.clone() {
                     let clamped = self.with_selection_doc(|d| SelectionState {
                         anchor: clamp_pos(d, sel.anchor),
                         caret: clamp_pos(d, sel.caret),
@@ -12000,38 +12099,62 @@ impl Engine {
             }
             StoryTarget::Header {
                 section_block,
+                page,
                 role,
                 ..
-            } => (true, *section_block, *role),
+            } => (true, *section_block, *page, *role),
             StoryTarget::Footer {
                 section_block,
+                page,
                 role,
                 ..
-            } => (false, *section_block, *role),
+            } => (false, *section_block, *page, *role),
         };
-        let block_count = self.undo.current().block_count();
-        let section_block = section_block.min(block_count.saturating_sub(1));
-        let section_idx = self.section_index_of_block(section_block);
+        let (section_idx, page, role, section_block) = match history {
+            Some(before) => {
+                let old = before
+                    .iter()
+                    .position(|s| s.start_block <= section_block && section_block < s.end_block)
+                    .unwrap_or(before.len().saturating_sub(1));
+                let section_idx = self.with_cached_sections(|after| {
+                    engine::section_after_history_step(before, after, old)
+                });
+                let (page, role, block) = self.band_anchor_in_section(section_idx, page, role);
+                (section_idx, page, role, block)
+            }
+            None => {
+                let block_count = self.undo.current().block_count();
+                let section_block = section_block.min(block_count.saturating_sub(1));
+                (
+                    self.section_index_of_block(section_block),
+                    page,
+                    role,
+                    section_block,
+                )
+            }
+        };
         match self.resolved_hf_rid(section_idx, is_header, role) {
             None => self.exit_story_to_body(),
             Some((resolved, _linked)) => {
-                let stale = match &self.active_story {
-                    StoryTarget::Header { rid, .. } | StoryTarget::Footer { rid, .. } => {
-                        rid != &resolved
+                match &mut self.active_story {
+                    StoryTarget::Header {
+                        rid,
+                        page: p,
+                        section_block: b,
+                        role: r,
                     }
-                    StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
-                        false
+                    | StoryTarget::Footer {
+                        rid,
+                        page: p,
+                        section_block: b,
+                        role: r,
+                    } => {
+                        *rid = resolved;
+                        *p = page;
+                        *b = section_block;
+                        *r = role;
                     }
-                };
-                if stale {
-                    match &mut self.active_story {
-                        StoryTarget::Header { rid, .. } | StoryTarget::Footer { rid, .. } => {
-                            *rid = resolved;
-                        }
-                        StoryTarget::Body
-                        | StoryTarget::Note { .. }
-                        | StoryTarget::TextBox { .. } => {}
-                    }
+                    StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {}
                 }
                 if self.story_blocks().is_none() {
                     /* Resolved rid has no part content (defensive —
@@ -12717,9 +12840,10 @@ impl Engine {
     /// IndexedDB: re-resolve the story (exits to the body when its part
     /// no longer exists) and clamp every caret into its document. Shared
     /// by a snapshot restore and (issue #708) a journalled
-    /// `RestoreSelection`.
+    /// `RestoreSelection`. Both stored the story with the tree it
+    /// addresses: no history step lies between them (issue #715).
     fn revalidate_selection_session(&mut self) {
-        self.story_validity_guard();
+        self.story_validity_guard(None);
         if let Some(sel) = self.selection.clone() {
             let clamped = self.with_selection_doc(|d| SelectionState {
                 anchor: clamp_pos(d, sel.anchor),
@@ -12746,12 +12870,14 @@ impl Engine {
     }
 
     fn do_redo(&mut self) -> Event {
+        /* Issue #715 — see `do_undo`. */
+        let history = self.story_history_sections();
         /* Epic #555 row 35 — Redo restores the caret the step left. */
         if self.undo.redo() {
             self.restore_undo_caret(self.undo.current_step(), true);
         }
         /* Issue #346 — no cache clear: see `do_undo`. */
-        self.story_validity_guard();
+        self.story_validity_guard(history.as_deref());
         /* Issue #117 — re-clamp BEFORE repainting: the tree has already
         been swapped, so a failing repaint (early return below) must not
         leave the selection pointing into the previous tree. */
@@ -15071,7 +15197,8 @@ impl Engine {
         engine::FieldEnv {
             page: None,
             date: self.render_date,
-            clock: self.render_clock,
+            clock: self.render_clock.map(|(h, m, _)| (h, m)),
+            second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.undo.current().settings.author.clone(),
         }
@@ -15373,23 +15500,38 @@ impl Engine {
     /// (Word keeps the stale result until the next update); the
     /// selection is preserved. Body or story.
     fn do_set_field_instruction(&mut self, at: BridgeLogicalPos, instruction: String) -> Event {
-        let instruction = instruction.trim().to_string();
-        if instruction.is_empty() {
+        if instruction.trim().is_empty() {
             return Event::error_kind(
                 bridge::ErrorKind::EmptyInput,
                 "SetFieldInstruction: the field code is empty",
             );
         }
         let epath = bridge_to_engine_path(at.path.clone());
-        let index = self.with_selection_doc(|d| {
-            d.paragraph_at_path(&epath)
-                .and_then(|p| p.field_index_at(at.offset))
+        let field = self.with_selection_doc(|d| {
+            d.paragraph_at_path(&epath).and_then(|p| {
+                p.field_index_at(at.offset)
+                    .map(|i| (i, p.fields[i].clone()))
+            })
         });
-        let Some(index) = index else {
+        let Some((index, field)) = field else {
             return Event::error_kind(
                 bridge::ErrorKind::NoFieldAtCaret,
                 "SetFieldInstruction: no field at the caret",
             );
+        };
+        /* Issue #697 — `{ CODE }` (the code-view spelling) is unwrapped,
+        and a kind the field's structure cannot serve is refused: a local
+        field cannot become a TOC, a TOC cannot become another kind. */
+        let instruction = match field.normalized_code(&instruction) {
+            Ok(code) => code,
+            Err(refusal) => {
+                let kind = match refusal {
+                    engine::FieldCodeRefusal::Empty => bridge::ErrorKind::EmptyInput,
+                    engine::FieldCodeRefusal::TocNeedsItsOwnParagraphs
+                    | engine::FieldCodeRefusal::TocStaysToc => bridge::ErrorKind::UnsupportedHere,
+                };
+                return Event::error_kind(kind, format!("SetFieldInstruction: {refusal}"));
+            }
         };
         if self.story_active() {
             let Some(temp) = self.story_doc() else {
@@ -15518,7 +15660,10 @@ impl Engine {
         let mut page_values = None;
         let mut changed = toc_changed;
         let new_doc = doc.restamp_fields(&mut |site| {
-            let value = match site.field.typed() {
+            /* Issue #697 — dispatch the keyword once (the evaluator takes
+            the typed field, no second tokenization). */
+            let typed = site.field.typed();
+            let value = match typed {
                 engine::TypedField::Page | engine::TypedField::NumPages => {
                     let story = story_key(&site.story);
                     page_values
@@ -15527,7 +15672,7 @@ impl Engine {
                         .find(|(s, p, i, _)| *s == story && p == site.path && *i == site.index)
                         .map(|(.., v)| v.clone())
                 }
-                _ => site.field.evaluate_in(&env),
+                _ => typed.evaluate_in(&env),
             };
             if let Some(v) = value.as_deref()
                 && site
@@ -15576,11 +15721,11 @@ impl Engine {
                 let Some(v) = lf.evaluated_text.as_deref() else {
                     continue;
                 };
-                let Some(index) = sp
-                    .fields
-                    .iter()
-                    .position(|f| f.is_local() && f.start == lf.byte_range.start)
-                else {
+                let Some(index) = sp.fields.iter().position(|f| {
+                    /* Issue #697 — by the whole range: two fields can
+                    start at one byte (a nested one, an empty one). */
+                    f.is_local() && f.start == lf.byte_range.start && f.end == lf.byte_range.end
+                }) else {
                     continue;
                 };
                 let seen = out
@@ -16871,9 +17016,16 @@ impl Engine {
                         the outer one), so its first cell exists. Should
                         the landing cell still not resolve, the step is
                         refused — the caret never lands on a clamp
-                        fallback outside the table. */
-                        let grown =
-                            doc.insert_row(bridge_to_engine_path(table_path.clone()), at_row);
+                        fallback outside the table. Issue #601 — in
+                        review mode it is an inserted row, like
+                        `InsertRow`'s. (An enforced protection refused
+                        the step already, issue #745.) */
+                        let grown = row_inserted(
+                            &doc,
+                            bridge_to_engine_path(table_path.clone()),
+                            at_row,
+                            self.row_insert_stamp().as_ref(),
+                        );
                         if grown
                             .paragraph_at_path(&bridge_to_engine_path(caret.path.clone()))
                             .is_none()
@@ -17424,7 +17576,7 @@ impl Engine {
             Some(BridgeCellProperties {
                 shading: cell.props.shading.map(rgba_to_bridge_color),
                 borders: engine_borders_to_bridge(cell.props.borders.as_ref()),
-                table_bidi_visual: table.props.bidi_visual,
+                table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
                     table_path,
                     row: region.top,
@@ -19136,18 +19288,15 @@ impl Engine {
     /// A top-level block of the section owning `page`: the first laid-out
     /// block on (or after) that page. Blank section-lead pages fall
     /// through to the next page's first block; a fully-empty tail falls
-    /// back to block 0. The layout snapshot must be populated.
+    /// back to block 0. The layout snapshot must be populated. Issue #715
+    /// — through [`band_owner_block`], the resolution the post-history
+    /// re-anchor ([`Self::band_anchor_in_section`]) uses too.
     fn page_section_block(&self, page: u32) -> u32 {
         let snap_cell = self.layout_snapshot.borrow();
         let snap = snap_cell
             .as_ref()
             .expect("ensure_layout_snapshot populated the memo");
-        snap.page_paths
-            .iter()
-            .skip(page as usize)
-            .find_map(|paths| paths.first())
-            .and_then(|p| p.last_block_index())
-            .unwrap_or(0)
+        band_owner_block(&snap.page_paths, page as usize).unwrap_or(0)
     }
 
     /// The role page `page` displays, from the layout snapshot's
@@ -19159,10 +19308,59 @@ impl Engine {
             .and_then(|snap| snap.pages.get(page as usize))
             .map(|p| p.hf_role)
             .unwrap_or(layout::HeaderRole::Default);
-        match role {
-            layout::HeaderRole::Default => engine::HeaderFooterRole::Default,
-            layout::HeaderRole::First => engine::HeaderFooterRole::First,
-            layout::HeaderRole::Even => engine::HeaderFooterRole::Even,
+        hf_role_of(role)
+    }
+
+    /// Issues #715 / #717 — where a header / footer story of section
+    /// `section_idx` shows its band once a history step re-laid the
+    /// document: `(page, role, section_block)`. The stored `page` is kept
+    /// while it still shows that section's `role` slot; otherwise the
+    /// first page of the section that shows it; when no laid-out page of
+    /// the section shows the role any more (an undone "Different first
+    /// page" / "Different odd & even"), the section's first page with the
+    /// role it now shows — the band the screen paints there. Page
+    /// ownership is [`band_owner_block`], the entry's own resolution. No
+    /// layout (headless) or no laid-out page of the section (past the lazy
+    /// band) keeps `page` and `role`.
+    fn band_anchor_in_section(
+        &self,
+        section_idx: usize,
+        page: u32,
+        role: engine::HeaderFooterRole,
+    ) -> (u32, engine::HeaderFooterRole, u32) {
+        let section = self.with_cached_sections(|sections| {
+            sections
+                .get(section_idx)
+                .or_else(|| sections.last())
+                .cloned()
+                .unwrap_or_default()
+        });
+        let fallback = (page, role, section.start_block);
+        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
+        if self
+            .ensure_layout_snapshot(self.scale(), false, target_y)
+            .is_err()
+        {
+            return fallback;
+        }
+        let snap_cell = self.layout_snapshot.borrow();
+        let Some(snap) = snap_cell.as_ref() else {
+            return fallback;
+        };
+        let owner = |p: usize| {
+            band_owner_block(&snap.page_paths, p)
+                .filter(|b| section.start_block <= *b && *b < section.end_block)
+        };
+        let role_of = |p: usize| snap.pages.get(p).map(|pg| hf_role_of(pg.hf_role));
+        let pages = 0..snap.pages.len();
+        let shows_role = |p: &usize| role_of(*p) == Some(role) && owner(*p).is_some();
+        let pick = Some(page as usize)
+            .filter(shows_role)
+            .or_else(|| pages.clone().find(shows_role))
+            .or_else(|| pages.clone().find(|p| owner(*p).is_some()));
+        match pick.and_then(|p| Some((p, owner(p)?, role_of(p)?))) {
+            Some((p, block, shown)) => (p as u32, shown, block),
+            None => fallback,
         }
     }
 
@@ -19698,12 +19896,11 @@ impl Engine {
             evaluates fields. */
             bridge::FieldKind::Time => (
                 "TIME \\@ \"h:mm am/pm\"".to_string(),
-                match self.render_clock {
-                    Some(clock) => {
-                        engine::render_date_time_picture("h:mm am/pm", None, Some(clock))
-                    }
-                    None => "12:00 am".to_string(),
-                },
+                self.render_clock
+                    .and_then(|(h, m, _)| {
+                        engine::render_date_time_picture("h:mm am/pm", None, Some((h, m)), None)
+                    })
+                    .unwrap_or_else(|| "12:00 am".to_string()),
             ),
             bridge::FieldKind::FileName => (
                 "FILENAME".to_string(),
@@ -22685,15 +22882,16 @@ impl Engine {
         day: u32,
         hour: Option<u32>,
         minute: Option<u32>,
+        second: Option<u32>,
     ) -> Event {
-        if let Err(e) = engine::validate_render_date(year, month, day, hour, minute) {
+        if let Err(e) = engine::validate_render_date(year, month, day, hour, minute, second) {
             return Event::error_kind(bridge::ErrorKind::OutOfRange, format!("SetRenderDate: {e}"));
         }
         self.render_date = Some((year, month, day));
         /* Issue #77 — the clock half is optional; both parts or nothing
         (a half-clock keeps TIME cached). */
         self.render_clock = match (hour, minute) {
-            (Some(h), Some(m)) => Some((h, m)),
+            (Some(h), Some(m)) => Some((h, m, second)),
             _ => None,
         };
         self.invalidate_layout_snapshot();
@@ -23390,6 +23588,12 @@ impl Engine {
         self.announce(AnnouncementPriority::Polite, "Table deleted");
         self.push_table_edit(new_doc, None)
     }
+    /// Issue #442 — who and when a new row is recorded as inserted by, for
+    /// [`row_inserted`]; `None` with review mode off.
+    fn row_insert_stamp(&self) -> Option<(String, String)> {
+        self.tracking_changes
+            .then(|| (self.review_author.clone(), self.current_review_date()))
+    }
     fn do_insert_row(
         &mut self,
         path: bridge::BlockPath,
@@ -23416,10 +23620,7 @@ impl Engine {
         }) {
             return *e;
         }
-        /* Issue #442 — review mode on: the new row is an inserted row. */
-        let tracked = self
-            .tracking_changes
-            .then(|| (self.review_author.clone(), self.current_review_date()));
+        let stamp = self.row_insert_stamp();
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
             let caret = self
@@ -23428,22 +23629,13 @@ impl Engine {
                 .map(|s| s.caret.clone())
                 .unwrap_or_else(|| bpos_top(0, 0));
             return self.story_mutate(
-                move |d| match &tracked {
-                    Some((author, date)) => d.tracked_insert_row(epath, at, author, date),
-                    None => d.insert_row(epath, at),
-                },
+                move |d| row_inserted(d, epath, at, stamp.as_ref()),
                 caret,
                 false,
             );
         }
         let epath = bridge_to_engine_path(path);
-        let new_doc = match &tracked {
-            Some((author, date)) => self
-                .undo
-                .current()
-                .tracked_insert_row(epath, at, author, date),
-            None => self.undo.current().insert_row(epath, at),
-        };
+        let new_doc = row_inserted(self.undo.current(), epath, at, stamp.as_ref());
         self.announce(AnnouncementPriority::Polite, "Row inserted");
         self.push_table_edit(new_doc, None)
     }
@@ -30836,7 +31028,7 @@ mod tests {
     fn set_render_date_rejects_out_of_range_calendar_fields() {
         let mut engine = test_engine_with_doc(DocumentTree::from_text("x"));
         // The #187 repro itself: a fuzzer-sent `month: 960_639_140`.
-        let evt = engine.do_set_render_date(2026, 960_639_140, 5, None, None);
+        let evt = engine.do_set_render_date(2026, 960_639_140, 5, None, None, None);
         assert!(matches!(evt, Event::Error { .. }));
         assert_eq!(engine.render_date, None, "rejected date never cached");
 
@@ -30849,7 +31041,7 @@ mod tests {
             (2026, 7, 5, Some(24), Some(0)),
             (2026, 7, 5, Some(0), Some(60)),
         ] {
-            let evt = engine.do_set_render_date(y, m, d, h, min);
+            let evt = engine.do_set_render_date(y, m, d, h, min, None);
             assert!(
                 matches!(evt, Event::Error { .. }),
                 "{y}-{m}-{d} {h:?}:{min:?} should be rejected"
@@ -30859,10 +31051,14 @@ mod tests {
         }
 
         // A valid date (leap-year Feb 29 included) is accepted and cached.
-        let evt = engine.do_set_render_date(2024, 2, 29, Some(23), Some(59));
+        let evt = engine.do_set_render_date(2024, 2, 29, Some(23), Some(59), Some(30));
         assert!(matches!(evt, Event::Pong));
         assert_eq!(engine.render_date, Some((2024, 2, 29)));
-        assert_eq!(engine.render_clock, Some((23, 59)));
+        assert_eq!(engine.render_clock, Some((23, 59, Some(30))));
+        /* Issue #695 — an out-of-range second is refused too. */
+        let evt = engine.do_set_render_date(2024, 2, 29, Some(1), Some(2), Some(60));
+        assert!(matches!(evt, Event::Error { .. }));
+        assert_eq!(engine.render_clock, Some((23, 59, Some(30))));
     }
 
     /* ================================================================
@@ -31372,7 +31568,7 @@ mod tests {
     #[test]
     fn insert_field_new_kinds_and_environment() {
         let mut engine = two_field_engine();
-        engine.render_clock = Some((14, 5));
+        engine.render_clock = Some((14, 5, None));
         engine.document_name = Some("notes.docx".into());
         engine.do_set_selection(
             BridgeLogicalRange {
@@ -31698,6 +31894,70 @@ mod tests {
             hit.path.steps.get(1),
             Some(&BridgePathStep::Cell { row: 0, col: 2 })
         );
+    }
+
+    /// Issue #786 — the direction a table STYLE gives (`<w:tblPr>
+    /// <w:bidiVisual/>`) mirrors the table like its own flag; the table's
+    /// explicit OFF wins over it, and the read-back and the HTML say what
+    /// layout paints.
+    #[test]
+    fn a_table_styles_bidi_visual_mirrors_unless_the_table_says_off() {
+        let styled = |own: Option<bool>| {
+            let mut d = rtl_table_doc(own == Some(true));
+            d.table_styles.insert(
+                "Rtl".into(),
+                engine::TableStyle {
+                    id: "Rtl".into(),
+                    bidi_visual: Some(true),
+                    ..Default::default()
+                },
+            );
+            let t = d.blocks[1].as_table_mut().expect("table");
+            t.props.table_style_id = Some("Rtl".into());
+            t.props.bidi_visual_off = own == Some(false);
+            d
+        };
+        for (own, rtl) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let doc = styled(own);
+            assert_eq!(
+                format_html::to_html(&doc).contains("<table dir=\"rtl\""),
+                rtl,
+                "{own:?}"
+            );
+            let mut e = test_engine_with_doc(doc);
+            let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("pages");
+            assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+            let row = &first_table(&pages).rows[0];
+            assert_eq!(
+                row.cells[0].origin.x > row.cells[2].origin.x,
+                rtl,
+                "{own:?}: column 1 is rightmost"
+            );
+            let caret = BridgeLogicalPos {
+                path: BridgeBlockPath {
+                    steps: vec![
+                        BridgePathStep::Block { idx: 1 },
+                        BridgePathStep::Cell { row: 0, col: 0 },
+                        BridgePathStep::Block { idx: 0 },
+                    ],
+                },
+                offset: 0,
+            };
+            e.selection = Some(SelectionState {
+                anchor: caret.clone(),
+                caret,
+                ideal_x: None,
+                kind: SelectionKind::Linear,
+            });
+            let Event::SelectionChanged {
+                cell_properties: Some(cell),
+                ..
+            } = e.selection_changed()
+            else {
+                panic!("a caret in a cell reports it");
+            };
+            assert_eq!(cell.table_bidi_visual, rtl, "{own:?}");
+        }
     }
 
     /// Issue #79 — text-order oracle (the differential `rtl_table.docx`
@@ -33485,6 +33745,81 @@ mod tests {
                 .any(|n| n.reason == LayoutDegradeReason::PageRefCap),
             "a stable document converges without the cap"
         );
+    }
+
+    /// Issue #696 — F9 through the real command on Word's shape after the
+    /// TOC's empty closing paragraph was deleted: the field `end` opens the
+    /// first heading's paragraph. The heading stays a heading of its own
+    /// (it used to be glued after the last entry's page number and
+    /// restyled `TOC N`), is listed with the page it lands on, and a caret
+    /// in it stays where it was.
+    #[test]
+    fn update_fields_keeps_the_heading_that_holds_the_toc_end_issue_696() {
+        let mut engine = test_engine_with_doc(five_heading_doc());
+        engine.do_insert_toc(bpos_top(0, 0), bridge::TocSwitches::default());
+        let mut doc = engine.undo.current().clone();
+        let r = doc.toc_regions()[0].clone();
+        assert_eq!((r.first, r.last), (0, 4));
+        /* Move the Tail from the last entry to the start of the heading
+        after it (what deleting Word's closing paragraph leaves). */
+        let mut last = doc
+            .paragraph_at_path(&EngineBlockPath::top(4))
+            .unwrap()
+            .clone();
+        last.fields
+            .retain(|f| f.span != Some(engine::FieldSpan::Tail));
+        let mut intro = doc
+            .paragraph_at_path(&EngineBlockPath::top(5))
+            .unwrap()
+            .clone();
+        assert_eq!(intro.text, "Introduction");
+        intro.fields.push(engine::Field {
+            start: 0,
+            end: 0,
+            instruction: String::new(),
+            span: Some(engine::FieldSpan::Tail),
+            source: None,
+        });
+        doc.blocks.set(4, engine::Block::Paragraph(last));
+        doc.blocks.set(5, engine::Block::Paragraph(intro));
+        /* A stale entry, so F9 has something to do. */
+        let doc = doc.insert_text(EnginePos::new(EngineBlockPath::top(1), 0), "Old ");
+        engine.undo.push(doc);
+        engine.do_set_selection(
+            BridgeLogicalRange {
+                start: bpos_top(5, 5),
+                end: bpos_top(5, 5),
+            },
+            bpos_top(5, 5),
+        );
+        let evt = engine.do_update_fields();
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        let doc = engine.undo.current();
+        let texts: Vec<String> = (0..doc.blocks.len() as u32)
+            .map(|b| {
+                doc.paragraph_at_path(&EngineBlockPath::top(b))
+                    .unwrap()
+                    .text
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            texts[..6].to_vec(),
+            vec![
+                "Introduction\t1",
+                "Background\t2",
+                "Details\t2",
+                "Method\t3",
+                "Results\t3",
+                "Introduction",
+            ]
+        );
+        let heading = doc.paragraph_at_path(&EngineBlockPath::top(5)).unwrap();
+        assert_eq!(heading.style_id.as_deref(), Some("Heading1"));
+        let r = &doc.toc_regions()[0];
+        assert_eq!((r.first, r.last, r.tail_kept), (0, 5, true));
+        let sel = engine.selection.clone().unwrap();
+        assert_eq!(sel.caret, bpos_top(5, 5), "the caret stays in the heading");
     }
 
     #[test]
@@ -35421,8 +35756,16 @@ mod list_comment_noop_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;
+
+/// Issue #715 — Undo / Redo inside an open header keep its section.
+#[cfg(test)]
+mod hf_story_history_tests;
 #[cfg(test)]
 mod story_tab_tests;
+/// Issues #745 / #601 — Tab past the last cell appends a row: an edit the
+/// protection gate, the document revision and review mode all see.
+#[cfg(test)]
+mod tab_append_row_tests;
 #[cfg(test)]
 mod tab_key_tests;
 

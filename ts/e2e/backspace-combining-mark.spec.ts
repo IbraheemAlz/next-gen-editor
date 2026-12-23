@@ -54,11 +54,10 @@ async function typeAndBackspace(page: Page, at: Locator): Promise<void> {
     await expectText(page, at, NO_BEH);
 }
 
-test('Backspace takes the haraka, then the letter; undo brings each back', async ({ page }) => {
+test('Backspace takes the haraka, then the letter; one undo brings both back', async ({ page }) => {
     const body = await empty(page);
     await typeAndBackspace(page, body);
-    await page.keyboard.press('Control+z');
-    await expectText(page, body, NO_FATHA);
+    /* The two presses are one Backspace burst (#774). */
     await page.keyboard.press('Control+z');
     await expectText(page, body, KATABA);
     /* The corrected haraka lands on the letter that stayed. */

@@ -1323,9 +1323,11 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
             year: now.getFullYear(),
             month: now.getMonth() + 1,
             day: now.getDate(),
-            /* Issue #77 — the clock half TIME fields resolve against. */
+            /* Issue #77 — the clock half TIME fields resolve against
+               (issue #695 — with its seconds, the `s` / `ss` items). */
             hour: now.getHours(),
             minute: now.getMinutes(),
+            second: now.getSeconds(),
         } as Command);
         /* Report worker-context cross-origin isolation (D2.3) + the chosen
            renderer (Backlog #4) in the reply. */
@@ -1453,6 +1455,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             day: now.getDate(),
             hour: now.getHours(),
             minute: now.getMinutes(),
+            second: now.getSeconds(),
         });
         const recovered = evt.type === 'RECOVERED' ? evt : undefined;
         /* DEV mock (issue #99): the engine truthfully says `canvas2d`;

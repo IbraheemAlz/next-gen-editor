@@ -485,6 +485,10 @@ command_meta! {
     // spatial Left / Right walk the line geometry: journalled resolved.
     // The engine journals a cell step (NextCell / PrevCell, which may
     // append a row, #745) as sent: it reads no layout.
+    // Issue #745 - `NextCell` past a table's last cell appends a row: the
+    // class is the motion's, the engine holds that one step to `InsertRow`'s
+    // protection (`Engine::protection_class`) and its revision moves, which
+    // is what the unsaved-changes fold reads.
     MoveCaret { .. } => M::SELECT.journal_resolved() ; (),
     BeginComposition { .. } => M::SELECT ; (),
     UpdateComposition { .. } => M::SELECT ; (text: T::Body),

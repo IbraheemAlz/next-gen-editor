@@ -568,6 +568,8 @@ fn build_table(rows: Vec<RowIn>) -> Table {
                 TableLayout::Autofit
             },
             bidi_visual: tap.bidi(),
+            /* Issue #786 — no table style to override. */
+            bidi_visual_off: false,
             grab_bag: None,
             /* Issue #356 — a .doc carries no `<w:tblLook>` / band
             sizes (the importer mirrors no table styles). */
