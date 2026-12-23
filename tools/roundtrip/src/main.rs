@@ -38,6 +38,7 @@ mod list_style;
 mod malformed;
 mod note_containers;
 mod package_families;
+mod page_setup;
 mod paragraph_format;
 mod ppr_splice;
 mod protection;
@@ -429,6 +430,12 @@ fn run_default() -> Result<()> {
     regenerated tblPr escapes its style id (68 / 69 are reserved, 70 is
     #630's lists). */
     table_toggles::run_table_toggles_roundtrip()?;
+    /* Steps 100 – 102 — issues #610 / #705 / #729: the binding gutter,
+    uneven columns and the section direction set from the editor, a column
+    count past Word's limit. */
+    page_setup::run_gutter_roundtrip()?;
+    page_setup::run_section_columns_roundtrip()?;
+    page_setup::run_column_bound_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5568,6 +5575,19 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::mirror_margins_docx(),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::MIRROR_MARGINS_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #610 — a half-inch binding gutter (`w:gutter`) under
+        mirrored margins on Letter pages (the e2e `page-setup-menus.spec.ts`
+        opens it; step 100 edits it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "gutter_mirrored.docx",
+            bytes: format_docx::test_fixtures::gutter_docx(true, false),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::GUTTER_TEXTS
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),

@@ -38,7 +38,12 @@ export {
     emptyPatch,
     emptyDocumentDefaults,
 } from './createEditorCommands';
-export type { EditorCommands, ParagraphStyleId, SlotFormatPatch } from './createEditorCommands';
+export type {
+    ColumnOptions,
+    EditorCommands,
+    ParagraphStyleId,
+    SlotFormatPatch,
+} from './createEditorCommands';
 
 export { createEditorState } from './createEditorState';
 /* Issue #748 — Ctrl+Alt+1 / 2 / 3: the heading shortcut table. */
@@ -230,6 +235,7 @@ export type {
     A11yObjectRef,
     AnnouncementPriority,
     BridgeSectionGeometry,
+    BridgeColumn,
     BridgeCellProperties,
     TableCellAddress,
     BridgeTabStop,

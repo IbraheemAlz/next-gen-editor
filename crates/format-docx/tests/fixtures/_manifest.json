@@ -208,6 +208,21 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "gutter_mirrored.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 3,
+        "paragraph_texts": [
+          "One: a sheet bound along one edge needs room for the binding there, so the text of a page is set in from that edge by the margin and by the gutter, and only by the margin from the other one.",
+          "Two: turn the sheet and the bound edge is on the other side of the text, so the page on the back is set in from the right by the margin and by the gutter, and only by the margin from the left.",
+          "Three: the next sheet starts over with its bound edge on the left."
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "hyphenation_off.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

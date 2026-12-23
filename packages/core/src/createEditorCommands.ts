@@ -58,6 +58,7 @@ import type {
     TocSwitches,
     ListKind,
     BridgeStyleProperties,
+    BridgeColumn,
 } from './types';
 import type { LiveCommand } from './facadeMap';
 
@@ -131,6 +132,20 @@ export function emptyPatch(): TextAttrsPatch {
  *  pattern `emptyPatch()` provides for `TextAttrsPatch`. */
 export function emptyDocumentDefaults(): DocumentDefaults {
     return { page_size: undefined, widow_control: undefined };
+}
+
+/**
+ * Issue #705 — what `EditorCommands.setColumns` can set beside the number
+ * of columns and the space between them.
+ */
+export interface ColumnOptions {
+    /** Columns of their OWN widths (Word's dialog with "Equal column
+     *  width" off), in reading order; the space after the last one is 0.
+     *  The list decides the number of columns, and the engine scales it to
+     *  the section's text width. Omitted = equal columns. */
+    cols?: BridgeColumn[];
+    /** Word's "Line between". Omitted = as the section has it. */
+    separator?: boolean;
 }
 
 /**
@@ -360,8 +375,21 @@ export interface EditorCommands {
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
      * + handlers in `crates/engine-wasm/src/lib.rs`). */
-    setColumns(at: LogicalPos, count: number, gutterPt: number): Promise<Event>;
-    setColumnsAtCaret(count: number, gutterPt?: number): Promise<Event>;
+    /** Lay the section containing `at` out in `count` columns (1 – 45),
+     *  `gutterPt` apart. Issue #705 — `options.cols` gives the columns
+     *  their own widths instead, `options.separator` draws Word's "Line
+     *  between". Columns the section already has change nothing (#812). */
+    setColumns(
+        at: LogicalPos,
+        count: number,
+        gutterPt: number,
+        options?: ColumnOptions,
+    ): Promise<Event>;
+    setColumnsAtCaret(
+        count: number,
+        gutterPt?: number,
+        options?: ColumnOptions,
+    ): Promise<Event>;
     /** Issue #75 — Word's Ctrl+Enter: insert a manual page break
      *  (`<w:br w:type="page"/>`) at the caret, replacing any selection.
      *  Rejected with `Event::Error` inside a table cell. */
@@ -555,6 +583,11 @@ export interface EditorCommands {
     ): Promise<Event>;
     setPageOrientation(at: LogicalPos, orientation: PageOrientation): Promise<Event>;
     setPageOrientationAtCaret(orientation: PageOrientation): Promise<Event>;
+    /** Issue #705 — Word's "Section direction": the columns of the section
+     *  containing `at` run right to left (`'Rtl'`) or left to right. No
+     *  paragraph changes direction (that is `setParagraphDirection`). */
+    setSectionDirection(at: LogicalPos, direction: Direction): Promise<Event>;
+    setSectionDirectionAtCaret(direction: Direction): Promise<Event>;
 
     /* I/O */
     /** Open a document byte buffer (passed zero-copy as a Transferable).
@@ -837,14 +870,15 @@ function build(
                 patch: { bidi_visual },
             }),
 
-        setColumns: (at, count, gutter_pt) =>
-            dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt }),
-        setColumnsAtCaret: (count, gutter_pt = 36) =>
+        setColumns: (at, count, gutter_pt, options) =>
+            dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),
+        setColumnsAtCaret: (count, gutter_pt = 36, options) =>
             dispatch({
                 type: 'SET_COLUMNS',
                 at: currentCaret(),
                 count,
                 gutter_pt,
+                ...options,
             }),
         insertPageBreak: (at) =>
             dispatch({ type: 'INSERT_PAGE_BREAK', at: at ?? currentCaret() }),
@@ -1038,6 +1072,14 @@ function build(
                 type: 'SET_PAGE_ORIENTATION',
                 at: currentCaret(),
                 orientation,
+            }),
+        setSectionDirection: (at, direction) =>
+            dispatch({ type: 'SET_SECTION_DIRECTION', at, direction }),
+        setSectionDirectionAtCaret: (direction) =>
+            dispatch({
+                type: 'SET_SECTION_DIRECTION',
+                at: currentCaret(),
+                direction,
             }),
 
         clearParagraphBorders: (range) =>

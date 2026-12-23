@@ -27,7 +27,11 @@ impl Margins {
     /// formatted number a PAGE field shows (`PageBox::page_number`,
     /// `<w:pgNumType w:start>` restart included), the parity the even /
     /// odd header bands and inside / outside float alignment key on — not
-    /// the physical sheet index. Every page geometry goes through here
+    /// the physical sheet index. Issue #610 — a binding gutter is part of
+    /// the nominal margins it arrives in (`engine::Section::page_geometry`
+    /// adds it to the edge an ODD page is bound on), so this swap keeps it
+    /// on the inside; nothing here adds it again. Every page geometry goes
+    /// through here
     /// (the paginator's flush, a blank Even/Odd-page filler); downstream
     /// code reads `PageBox::margins` and never swaps on its own.
     pub fn for_page(self, page_number: u32, mirror: bool) -> Self {

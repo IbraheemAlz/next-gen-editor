@@ -855,11 +855,50 @@ pub fn build_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Issues #460 / #729 - `<w:cols>`: a count at the edges of Word's 1..=45 a
+/// quarter of the time, and a list of widths of its own length (past the
+/// limit one draw in eight).
+fn gen_cols(u: &mut Unstructured) -> String {
+    let num = if u.ratio(1, 4).unwrap_or(false) {
+        pick(
+            u,
+            &["0", "44", "45", "46", "255", "256", "99999999999999999999"],
+        )
+        .to_string()
+    } else {
+        attr_num(u, 6)
+    };
+    let mut s = format!(r#"<w:cols w:num="{num}" w:space="{}""#, attr_num(u, 1440));
+    if u.ratio(1, 3).unwrap_or(false) {
+        s.push_str(r#" w:sep="1""#);
+    }
+    let listed = match u.int_in_range(0u32..=7).unwrap_or(0) {
+        0..=3 => 0,
+        7 => 50,
+        n => n - 2,
+    };
+    if listed == 0 {
+        s.push_str("/>");
+        return s;
+    }
+    s.push_str(r#" w:equalWidth="0">"#);
+    for _ in 0..listed {
+        s.push_str(&format!(
+            r#"<w:col w:w="{}" w:space="{}"/>"#,
+            attr_num(u, 9000),
+            attr_num(u, 1440)
+        ));
+    }
+    s.push_str("</w:cols>");
+    s
+}
+
 /// Issue #503 (residue) - a package whose body is nothing but measures at
 /// Word's edges: paragraph borders (`w:sz` around 2..=48 eighths of a point
 /// and hostile ones, every edge style incl. `nil`), tab-stop lists around
 /// Word's 64, a table with `tblBorders` / `tcBorders`, and a `pgBorders` box
-/// plus margins in the trailing `sectPr`. A SEPARATE generator beside
+/// plus margins, a gutter (issue #610) and text columns (issues #460 /
+/// #729) in the trailing `sectPr`. A SEPARATE generator beside
 /// [`build_docx`] - the committed reproducer seeds pin `build_docx`'s byte
 /// consumption, so its shapes never grow; `run_docx_reader` reads this one
 /// too and holds the model to `first_point_field_beyond_bound`.
@@ -929,12 +968,18 @@ pub fn build_measure_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
         }
     }
     pg_borders.push_str("</w:pgBorders>");
+    let margins = format!(
+        r#"w:top="{}" w:right="{}" w:bottom="{}" w:left="{}""#,
+        attr_num(u, 5000),
+        attr_num(u, 5000),
+        attr_num(u, 5000),
+        attr_num(u, 5000),
+    );
+    let gutter = attr_num(u, 15000);
+    let cols = gen_cols(u);
+    let direction = maybe_bool_element(u, "w:bidi") + &maybe_bool_element(u, "w:rtlGutter");
     let sect = format!(
-        r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720"/>{pg_borders}</w:sectPr>"#,
-        attr_num(u, 5000),
-        attr_num(u, 5000),
-        attr_num(u, 5000),
-        attr_num(u, 5000),
+        r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar {margins} w:header="720" w:footer="720" w:gutter="{gutter}"/>{pg_borders}{cols}{direction}</w:sectPr>"#
     );
     let document_xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -968,6 +1013,7 @@ mod tests {
     fn measure_packages_reach_the_border_and_tab_clamps_and_read_inside_bounds() {
         let mut state = 0x9E37_79B9_7F4A_7C15u64;
         let (mut border_clamps, mut tab_clamps, mut read) = (0, 0, 0);
+        let (mut column_clamps, mut gutters) = (0, 0);
         for _ in 0..600 {
             let mut noise = Vec::new();
             for _ in 0..384 {
@@ -985,16 +1031,21 @@ mod tests {
                 engine::first_point_field_beyond_bound(&archive.document),
                 None
             );
+            gutters += usize::from(archive.document.body_section.geometry.gutter > 0.0);
             for w in &archive.warnings {
                 if let format_docx::DocxWarning::MeasureClamped { attr, .. } = w {
                     border_clamps += usize::from(attr.ends_with("/@w:sz"));
                     tab_clamps += usize::from(attr == "w:tabs");
+                    column_clamps += usize::from(attr.starts_with("w:cols"));
                 }
             }
         }
         assert!(read > 500, "{read}");
         assert!(border_clamps > 50, "{border_clamps}");
         assert!(tab_clamps > 20, "{tab_clamps}");
+        /* Issues #610 / #729. */
+        assert!(gutters > 300, "{gutters}");
+        assert!(column_clamps > 50, "{column_clamps}");
     }
 
     /// Issue #422 — whatever the bytes, a generated package stays within

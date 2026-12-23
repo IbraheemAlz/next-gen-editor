@@ -1,0 +1,350 @@
+//! Issues #705 / #610 — page setup from the command to the page: columns of
+//! their own widths, the line between and the section direction
+//! (`SetColumns.cols` / `.separator`, `SetSectionDirection`), the binding
+//! gutter in every width a page has, and the section read-back the Columns
+//! dialog, the Page Setup dialog and the ruler live on.
+
+use super::*;
+
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = Box::pin(fut);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("Engine::apply suspended in a native test"),
+    }
+}
+
+/// Send `cmd`; it must be accepted.
+fn apply(e: &mut Engine, cmd: Command) -> Event {
+    let evt = block_on(e.apply(cmd.clone()));
+    assert!(!matches!(evt, Event::Error { .. }), "{cmd:?}: {evt:?}");
+    evt
+}
+
+/// A native engine over `doc` at scale 1 (1 layout unit = 1 pt), the caret
+/// at the start.
+fn engine_with(doc: DocumentTree) -> Engine {
+    let mut e = assemble_engine(None, None);
+    let latin = LoadedFont::parse(
+        "test-latin".to_string(),
+        include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec(),
+    )
+    .expect("parse LiberationSans");
+    e.fonts.insert("test-latin".to_string(), Arc::new(latin));
+    e.layout_cfg = Some(RenderConfig {
+        font_id: "test-latin".to_string(),
+        base_direction: ShapingDirection::Ltr,
+        px_size: 16.0,
+        line_height: 26.0,
+        alignment: Alignment::Start,
+        scale: 1.0,
+        base_scale: 1.0,
+        zoom: 1.0,
+    });
+    e.undo = UndoStack::new(doc, 100);
+    e.selection = Some(SelectionState {
+        anchor: bpos_top(0, 0),
+        caret: bpos_top(0, 0),
+        ideal_x: None,
+        kind: SelectionKind::Linear,
+    });
+    e
+}
+
+/// A Letter document: `pages` paragraphs, each opening a page of its own,
+/// long enough to wrap.
+fn letter_doc(pages: usize) -> DocumentTree {
+    let text = "the binding edge of every page keeps its room ".repeat(12);
+    let mut doc = DocumentTree::from_text(text.trim_end());
+    let first = doc.blocks[0].clone();
+    for _ in 1..pages {
+        let mut next = first.clone();
+        next.as_paragraph_mut()
+            .expect("paragraph")
+            .props
+            .page_break_before = true;
+        doc.blocks.push_back(next);
+    }
+    doc.body_section.geometry = engine::PageGeometry::letter();
+    doc
+}
+
+fn pages_of(e: &Engine) -> Vec<PageBox> {
+    let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
+    assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+    pages
+}
+
+fn approx(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.05
+}
+
+fn width_of(blocks: &[LayoutBlock]) -> f32 {
+    match blocks.first() {
+        Some(LayoutBlock::Paragraph(p)) => p.size.width,
+        other => panic!("a paragraph first, got {other:?}"),
+    }
+}
+
+/// `(left, right)` margin and the body / header / footnote widths of `page`.
+fn widths(page: &PageBox) -> ((f32, f32), f32, f32, f32) {
+    let header = page.header.as_ref().expect("a header band");
+    let note = page.footnotes.entries.first().expect("a footnote");
+    (
+        (page.margins.left, page.margins.right),
+        width_of(&page.blocks),
+        width_of(&header.blocks),
+        width_of(&note.blocks),
+    )
+}
+
+/// The caret's section as the shell reads it.
+fn section(e: &Engine) -> BridgeSectionGeometry {
+    match e.selection_changed() {
+        Event::SelectionChanged {
+            section_geometry: Some(g),
+            ..
+        } => g,
+        other => panic!("no section geometry in {other:?}"),
+    }
+}
+
+/// Issue #610 — a gutter used to survive a save and lay out as if it were
+/// not there: every line of a bound document was half an inch too long. It
+/// takes its room from the text area on the binding edge — the left one, the
+/// right one for `<w:rtlGutter/>`, the top for `<w:gutterAtTop/>` — and the
+/// body, the header band and the footnotes all keep to what is left.
+#[test]
+fn a_binding_gutter_takes_its_room_from_every_width_of_the_page() {
+    let mut doc = letter_doc(1);
+    doc.body_section.geometry.gutter = 36.0;
+    let mut e = engine_with(doc.clone());
+    apply(&mut e, Command::InsertFootnote { at: bpos_top(0, 3) });
+    apply(&mut e, Command::ExitHeaderFooter);
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: bridge::HeaderFooterArea::Header,
+        },
+    );
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "head".into(),
+        },
+    );
+    apply(&mut e, Command::ExitHeaderFooter);
+
+    let page = &pages_of(&e)[0];
+    let (margins, body, header, note) = widths(page);
+    assert_eq!(margins, (108.0, 72.0), "bound on the left");
+    assert!(approx(body, 432.0) && approx(header, 432.0) && approx(note, 432.0));
+
+    /* The same document bound on the right, then at the top. */
+    let with = |f: &dyn Fn(&mut DocumentTree)| {
+        let mut bound = e.undo.current().clone();
+        f(&mut bound);
+        let mut e = engine_with(bound);
+        e.layout_cfg.as_mut().expect("cfg").scale = 1.0;
+        pages_of(&e).remove(0)
+    };
+    let right = with(&|d| d.body_section.geometry.rtl_gutter = true);
+    let (margins, body, header, note) = widths(&right);
+    assert_eq!(margins, (72.0, 108.0), "bound on the right");
+    assert!(approx(body, 432.0) && approx(header, 432.0) && approx(note, 432.0));
+    let top = with(&|d| d.settings.gutter_at_top = true);
+    let (margins, body, header, note) = widths(&top);
+    assert_eq!(margins, (72.0, 72.0), "bound at the top");
+    assert_eq!(top.margins.top, 108.0);
+    assert!(approx(body, 468.0) && approx(header, 468.0) && approx(note, 468.0));
+}
+
+/// Issue #610 × #354 — under `<w:mirrorMargins/>` the gutter stays on the
+/// inside: an even page swaps its margins with the gutter already in them,
+/// and the text width is the same on both pages. `<w:gutterAtTop/>` says
+/// nothing there (Word binds a mirrored document on its inside edge).
+#[test]
+fn a_mirrored_document_keeps_its_gutter_on_the_inside() {
+    let mut doc = letter_doc(2);
+    doc.settings.mirror_margins = true;
+    let g = &mut doc.body_section.geometry;
+    g.margin_left = 90.0;
+    g.margin_right = 54.0;
+    g.gutter = 18.0;
+    for at_top in [false, true] {
+        doc.settings.gutter_at_top = at_top;
+        let pages = pages_of(&engine_with(doc.clone()));
+        assert_eq!(pages.len(), 2);
+        let sides = |p: &PageBox| (p.margins.left, p.margins.right, p.margins.top);
+        assert_eq!(sides(&pages[0]), (108.0, 54.0, 72.0), "odd, {at_top}");
+        assert_eq!(sides(&pages[1]), (54.0, 108.0, 72.0), "even, {at_top}");
+        for p in &pages {
+            assert!(approx(width_of(&p.blocks), 450.0));
+        }
+    }
+}
+
+/// The read-back says both what the document says (the margins page setup
+/// edits) and where the text is (what the ruler draws).
+#[test]
+fn the_section_read_back_tells_the_margins_from_the_text_area() {
+    let mut doc = letter_doc(1);
+    doc.body_section.geometry.gutter = 36.0;
+    let g = section(&engine_with(doc.clone()));
+    assert_eq!((g.margin_left_pt, g.margin_right_pt), (72.0, 72.0));
+    assert_eq!((g.text_left_pt, g.text_width_pt), (108.0, 432.0));
+    doc.body_section.geometry.rtl_gutter = true;
+    let g = section(&engine_with(doc.clone()));
+    assert_eq!((g.text_left_pt, g.text_width_pt), (72.0, 432.0));
+    doc.body_section.geometry.gutter = 0.0;
+    let g = section(&engine_with(doc));
+    assert_eq!((g.text_left_pt, g.text_width_pt), (72.0, 468.0));
+    assert_eq!((g.columns, g.cols.len()), (1, 1), "one column, its width");
+    assert_eq!(g.column_gutter_pt, 36.0, "the space the next columns get");
+    assert!(approx(g.cols[0].width_pt, 468.0) && g.cols[0].space_pt == 0.0);
+    assert!(g.equal_column_width && !g.column_separator);
+    assert_eq!(g.direction, Direction::Ltr);
+}
+
+fn col(width_pt: f32, space_pt: f32) -> BridgeColumn {
+    BridgeColumn { width_pt, space_pt }
+}
+
+/// Word's "Left" preset on a 6.5 in text area.
+fn left_preset() -> Vec<BridgeColumn> {
+    vec![col(132.0, 36.0), col(300.0, 0.0)]
+}
+
+fn set_columns(cols: Vec<BridgeColumn>, separator: Option<bool>) -> Command {
+    Command::SetColumns {
+        at: bpos_top(0, 0),
+        count: 2,
+        gutter_pt: 36.0,
+        cols,
+        separator,
+    }
+}
+
+/// `(x, width)` of the columns `page` lays its paragraphs out in.
+fn columns_used(page: &PageBox) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for b in &page.blocks {
+        if let LayoutBlock::Paragraph(p) = b
+            && !out
+                .iter()
+                .any(|&(x, w)| approx(x, p.origin.x) && approx(w, p.size.width))
+        {
+            out.push((p.origin.x, p.size.width));
+        }
+    }
+    out
+}
+
+/// The centre lines of the rules (thin black boxes) `pages` paint.
+fn rules(pages: &[PageBox]) -> Vec<f64> {
+    render::scene::build_document_scene(pages, 0.0)
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            render::scene::DisplayCmd::FillRect { rect, paint }
+                if paint.solid_rgba8() == Some([0, 0, 0, 255]) && rect.x1 - rect.x0 < 1.0 =>
+            {
+                Some((rect.x0 + rect.x1) / 2.0)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Issue #705 — `SetColumns` could only make equal columns. A `cols` list
+/// lays each column out at its own width and place, `separator` paints the
+/// line down the middle of the gap, and the read-back lists the same
+/// columns; `count` equal columns take the list away again and leave the
+/// line alone.
+#[test]
+fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
+    /* More than one page of text in one paragraph: both columns fill. */
+    let mut doc = letter_doc(1);
+    let long = "one two three four five six seven eight nine ten ".repeat(80);
+    doc.blocks[0].as_paragraph_mut().expect("paragraph").text = long.trim_end().to_string();
+    let mut e = engine_with(doc);
+
+    apply(&mut e, set_columns(left_preset(), Some(true)));
+    let pages = pages_of(&e);
+    assert_eq!(columns_used(&pages[0]), vec![(0.0, 132.0), (168.0, 300.0)]);
+    let painted = rules(&pages[..1]);
+    assert_eq!(painted.len(), 1, "{painted:?}");
+    assert!((painted[0] - (72.0 + 150.0)).abs() < 0.05, "{painted:?}");
+    let g = section(&e);
+    assert_eq!((g.columns, g.equal_column_width), (2, false));
+    assert!(g.column_separator);
+    assert!(approx(g.cols[0].width_pt, 132.0) && approx(g.cols[0].space_pt, 36.0));
+    assert!(approx(g.cols[1].width_pt, 300.0) && g.cols[1].space_pt == 0.0);
+
+    /* A right-to-left section: the first column is the rightmost. */
+    apply(
+        &mut e,
+        Command::SetSectionDirection {
+            at: bpos_top(0, 0),
+            direction: Direction::Rtl,
+        },
+    );
+    assert_eq!(
+        columns_used(&pages_of(&e)[0]),
+        vec![(336.0, 132.0), (0.0, 300.0)]
+    );
+    let g = section(&e);
+    assert_eq!(g.direction, Direction::Rtl);
+    assert!(
+        approx(g.cols[0].width_pt, 132.0) && approx(g.cols[0].space_pt, 36.0),
+        "the list stays in reading order: {:?}",
+        g.cols
+    );
+    let p = e.undo.current().blocks[0]
+        .as_paragraph()
+        .expect("paragraph");
+    assert_eq!(p.props.direction, None, "no paragraph turned");
+
+    /* Back to equal columns: the list goes, the line stays. */
+    apply(&mut e, set_columns(Vec::new(), None));
+    assert_eq!(
+        columns_used(&pages_of(&e)[0]),
+        vec![(252.0, 216.0), (0.0, 216.0)]
+    );
+    let g = section(&e);
+    assert!(g.equal_column_width && g.column_separator);
+}
+
+/// Issue #705 — the stored widths follow the text area: a margin change
+/// keeps the columns' proportions (what the layout did with a list that no
+/// longer fits), in the MODEL, so the saved file says what is on screen.
+#[test]
+fn a_margin_change_rescales_the_stored_columns_with_the_text_area() {
+    let mut e = engine_with(letter_doc(1));
+    apply(&mut e, set_columns(left_preset(), None));
+    apply(
+        &mut e,
+        Command::SetPageMargins {
+            at: bpos_top(0, 0),
+            top_pt: 72.0,
+            right_pt: 36.0,
+            bottom_pt: 72.0,
+            left_pt: 36.0,
+        },
+    );
+    let stored = e.undo.current().body_section.columns.cols.clone();
+    let k = 540.0 / 468.0;
+    assert!(approx(stored[0].width_pt, 132.0 * k), "{stored:?}");
+    assert!(approx(stored[0].space_pt, 36.0 * k), "{stored:?}");
+    let total: f32 = stored.iter().map(|c| c.width_pt + c.space_pt).sum();
+    assert!((total - 540.0).abs() < 1e-3, "they fill the text: {total}");
+    /* One undo step brings the margins and the widths back together. */
+    apply(&mut e, Command::Undo);
+    let section = e.undo.current().body_section.clone();
+    assert_eq!(section.geometry.margin_left, 72.0);
+    assert_eq!(section.columns.cols[0].width_pt, 132.0);
+}

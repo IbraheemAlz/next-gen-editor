@@ -81,6 +81,7 @@ export type {
     A11yObjectRef,
     AnnouncementPriority,
     BridgeSectionGeometry,
+    BridgeColumn,
     BridgeCellProperties,
     TableCellAddress,
     BridgeParaPropertiesPatch,

@@ -13,7 +13,10 @@
 //! | command | field | accepted |
 //! | --- | --- | --- |
 //! | `SetPageMargins` | `top_pt` / `right_pt` / `bottom_pt` / `left_pt` | `0 ..= 1584` |
-//! | `SetColumns` | `gutter_pt` | `0 ..= 1584` |
+//! | `SetColumns` | `count` | `1 ..= 45`, Word's column limit (issue #729) |
+//! | `SetColumns` | `gutter_pt` / `cols[i].space_pt` | `0 ..= 1584` |
+//! | `SetColumns` | `cols[i].width_pt` | above 0, at most 1584 (issue #705) |
+//! | `SetColumns` | `cols` (the list length) | at most 45 |
 //! | `SetParagraphIndent` | `start_pt` / `end_pt` / `first_line_pt` | `-1584 ..= 1584` |
 //! | `SetLineSpacing` | `multiplier` | `<= 0` (clear) or `0.06 ..= 132` |
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
@@ -35,8 +38,9 @@
 
 use bridge::{BridgeParaPropertiesPatch, Command, ErrorKind, Event};
 use engine::{
-    MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS, MIN_LINE_SPACING_MULTIPLE,
-    column_gutter_in_bound, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
+    MAX_COLUMNS, MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS,
+    MIN_LINE_SPACING_MULTIPLE, column_count_in_bound, column_gutter_in_bound,
+    column_width_in_bound, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
     tab_position_in_bound,
 };
 
@@ -60,6 +64,38 @@ fn gutter(field: &str, value: f32) -> Option<Refused> {
         field: field.to_string(),
         value,
         range: format!("0..={MAX_POINT_FIELD_PT}, Word's column spacing limits"),
+    })
+}
+
+/// Issue #729 — Word's column limit, for the count and for the list of
+/// explicit columns alike.
+fn column_count(field: &str, count: usize) -> Option<Refused> {
+    (!column_count_in_bound(count)).then(|| Refused {
+        field: field.to_string(),
+        value: count as f32,
+        range: format!("1..={MAX_COLUMNS} columns, Word's limit"),
+    })
+}
+
+fn column_width(field: &str, value: f32) -> Option<Refused> {
+    (!column_width_in_bound(value)).then(|| Refused {
+        field: field.to_string(),
+        value,
+        range: format!("above 0, at most {MAX_POINT_FIELD_PT}, Word's column width limits"),
+    })
+}
+
+/// Issue #705 — every column of an explicit list: its width and the space
+/// after it. An empty list is "no list" (`count` equal columns).
+fn columns(cols: &[bridge::BridgeColumn]) -> Option<Refused> {
+    if cols.is_empty() {
+        return None;
+    }
+    column_count("cols (column count)", cols.len()).or_else(|| {
+        cols.iter().enumerate().find_map(|(i, c)| {
+            column_width(&format!("cols[{i}].width_pt"), c.width_pt)
+                .or_else(|| gutter(&format!("cols[{i}].space_pt"), c.space_pt))
+        })
     })
 }
 
@@ -137,7 +173,14 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .or_else(|| margin("right_pt", *right_pt))
             .or_else(|| margin("bottom_pt", *bottom_pt))
             .or_else(|| margin("left_pt", *left_pt)),
-        Command::SetColumns { gutter_pt, .. } => gutter("gutter_pt", *gutter_pt),
+        Command::SetColumns {
+            count,
+            gutter_pt,
+            cols,
+            ..
+        } => column_count("count", usize::from(*count))
+            .or_else(|| gutter("gutter_pt", *gutter_pt))
+            .or_else(|| columns(cols)),
         Command::SetParagraphIndent {
             start_pt,
             end_pt,

@@ -41,7 +41,7 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
-    Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders,
+    Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
     BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind, BridgeTabStop, Command,
     Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit, ImageWrapMode, InsertSide,
     ListKind, LogicalPos, LogicalRange, MoveDirection, SectionBreakKind, SelectionModifier,
@@ -1263,11 +1263,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                 ])
                 .ok()?,
         },
-        18 => Command::SetColumns {
-            at: pos(u),
-            count: (small(u, 3) as u8) + 1,
-            gutter_pt: unsigned_points_or_hostile(u, 40),
-        },
+        18 => gen_columns_command(u),
         // ---- story (header/footer) -----------------------------------------------
         19 => Command::EnterHeaderFooter {
             page: small(u, 3),
@@ -1372,6 +1368,47 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
         },
         _ => Command::ExitHeaderFooter,
     })
+}
+
+/// Issues #460 / #705 / #729 - the section's text columns: equal ones or a
+/// width list, `count` and the length of the list around Word's 45 a
+/// quarter of the time, every measure at the 22 in bound's edges now and
+/// then; and, one draw in five, the section's direction.
+fn gen_columns_command(u: &mut Unstructured) -> Command {
+    let at = pos(u);
+    if u.ratio(1, 5).unwrap_or(false) {
+        return Command::SetSectionDirection {
+            at,
+            direction: if u.ratio(1, 2).unwrap_or(false) {
+                Direction::Rtl
+            } else {
+                Direction::Ltr
+            },
+        };
+    }
+    let past_the_limit = u.ratio(1, 4).unwrap_or(false);
+    let count = if past_the_limit {
+        [0, 44, 45, 46, u8::MAX][small(u, 4) as usize]
+    } else {
+        small(u, 3) as u8 + 1
+    };
+    let listed = match u.ratio(1, 2) {
+        Ok(true) if past_the_limit => 44 + small(u, 2),
+        Ok(true) => small(u, 4),
+        _ => 0,
+    };
+    Command::SetColumns {
+        at,
+        count,
+        gutter_pt: unsigned_points_or_hostile(u, 40),
+        cols: (0..listed)
+            .map(|_| BridgeColumn {
+                width_pt: unsigned_points_or_hostile(u, 300),
+                space_pt: unsigned_points_or_hostile(u, 40),
+            })
+            .collect(),
+        separator: u.arbitrary().unwrap_or(None),
+    }
 }
 
 /// Issue #503 - the page / paragraph point commands the curated arms above
@@ -1906,7 +1943,7 @@ classify_variants! {
     SetCellShading { .. } => true, // gen_targeted_command
     SetCellBorders { .. } => true, // gen_targeted_command + gen_measure_command (#503 residue)
     SetTableProperties { .. } => true, // gen_targeted_command (#177)
-    SetColumns { .. } => true,                 // gen_targeted_command
+    SetColumns { .. } => true,          // gen_columns_command (#705)
     InsertPageBreak { .. } => false,
     InsertSectionBreak { .. } => true, // gen_targeted_command
     EnterHeaderFooter { .. } => true,   // gen_targeted_command
@@ -1926,6 +1963,7 @@ classify_variants! {
     SetParagraphBorders { .. } => true, // gen_measure_command (#503 residue)
     SetPageMargins { .. } => true, // gen_measure_command (#503)
     SetPageOrientation { .. } => false,
+    SetSectionDirection { .. } => true, // gen_columns_command (#705)
     ToggleList { .. } => true, // gen_targeted_command
     ChangeListLevel { .. } => false,
     SetParagraphIndent { .. } => true, // gen_targeted_command
@@ -2748,7 +2786,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 111;
+        const EXPECTED_VARIANT_COUNT: usize = 112;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

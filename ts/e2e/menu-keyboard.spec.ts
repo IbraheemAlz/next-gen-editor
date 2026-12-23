@@ -235,7 +235,9 @@ test('#682 Styles menu: a pointer drifting off the list does not close it; a pre
     await expect(trigger).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('#682 the Underline-style, Field and Breaks menus share the keyboard model', async ({ page }) => {
+test('#682 the Underline-style, Field, Columns, Breaks and Margins menus share the keyboard model', async ({
+    page,
+}) => {
     await boot(page);
     const cases = [
         {
@@ -253,8 +255,22 @@ test('#682 the Underline-style, Field and Breaks menus share the keyboard model'
             last: page.getByRole('menuitemcheckbox', { name: /field codes/ }),
         },
         {
+            trigger: page.getByRole('button', { name: 'Columns', exact: true }),
+            menu: page.locator('.nge-layout-menu__list'),
+            first: page.getByRole('menuitemradio', { name: 'One' }),
+            second: page.getByRole('menuitemradio', { name: 'Two' }),
+            last: page.getByRole('menuitem', { name: 'More Columns' }),
+        },
+        {
+            trigger: page.getByRole('button', { name: 'Margins', exact: true }),
+            menu: page.locator('.nge-layout-menu__list'),
+            first: page.getByRole('menuitemradio', { name: /^Normal/ }),
+            second: page.getByRole('menuitemradio', { name: /^Narrow/ }),
+            last: page.getByRole('menuitem', { name: /^Custom Margins/ }),
+        },
+        {
             trigger: page.getByRole('button', { name: 'Insert break' }),
-            menu: page.locator('.nge-layout__breaks-menu'),
+            menu: page.locator('.nge-layout-menu__list'),
             first: page.getByRole('menuitem', { name: /^Page Break/ }),
             second: page.getByRole('menuitem', { name: /Section Break \(Next Page\)/ }),
             last: page.getByRole('menuitem', { name: /Section Break \(Odd Page\)/ }),

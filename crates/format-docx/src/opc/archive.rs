@@ -833,6 +833,8 @@ fn read_docx_scoped(
         a save writes the live mode back) and mirrored margins (layout). */
         document.settings.track_revisions = settings.track_revisions;
         document.settings.mirror_margins = settings.mirror_margins;
+        /* Issue #610 — where a section's gutter goes (read-only). */
+        document.settings.gutter_at_top = settings.gutter_at_top;
         /* Issue #326 — hyphenation (read-only: the part passes through). */
         document.settings.auto_hyphenation = settings.auto_hyphenation;
         document.settings.hyphenation_zone = settings.hyphenation_zone;

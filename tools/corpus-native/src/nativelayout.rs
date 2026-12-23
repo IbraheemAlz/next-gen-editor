@@ -342,7 +342,8 @@ pub fn layout_document(
     let mut pages: Vec<PageBox> = Vec::new();
     let mut para_texts: Vec<String> = Vec::new();
     for section in &sections {
-        let geometry = to_paginate_geometry(section.geometry);
+        let page = section.page_geometry();
+        let geometry = to_paginate_geometry(page);
         let mut pag = Paginator::new(
             geometry,
             HeaderBands::default(),
@@ -350,7 +351,7 @@ pub fn layout_document(
             false,
             false,
         );
-        let content_w = section.geometry.content_width();
+        let content_w = page.content_width();
         let start = section.start_block as usize;
         let end = (section.end_block as usize).max(start);
         for b in doc.blocks.iter().skip(start).take(end - start) {

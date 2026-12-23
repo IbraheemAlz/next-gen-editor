@@ -65,7 +65,7 @@ pub fn build_pages(doc: &mut DocumentTree, fonts: &FontStack) -> BuiltDoc {
     let mut pages: Vec<PageBox> = Vec::new();
 
     for section in doc.effective_sections() {
-        let geometry = to_layout_geometry(&section.geometry);
+        let geometry = to_layout_geometry(&section.page_geometry());
         let mut pag = Paginator::with_default_bands(geometry, None, None);
         let content_width = pag.content_width();
         for idx in section.start_block..section.end_block {

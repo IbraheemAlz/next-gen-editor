@@ -25,6 +25,9 @@ pub struct SettingsPart {
     /// Issue #354 — `<w:mirrorMargins/>`: left / right margins are
     /// inside / outside, swapped on even-numbered pages.
     pub mirror_margins: bool,
+    /// Issue #610 — `<w:gutterAtTop/>`: the binding gutter widens the top
+    /// margin, not a side one.
+    pub gutter_at_top: bool,
     /// Issue #80 — document-level `<w:footnotePr>` (position, number
     /// format / start / restart). The `<w:footnote w:id>` separator
     /// references inside it are not modelled (the stories carry their
@@ -153,6 +156,10 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
             }
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:mirrorMargins" => {
                 out.mirror_margins = toggle_attr(e.attributes());
+            }
+            /* Issue #610 — where the binding gutter goes. */
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:gutterAtTop" => {
+                out.gutter_at_top = toggle_attr(e.attributes());
             }
             /* Issue #326 — the hyphenation settings. */
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:autoHyphenation" => {
