@@ -1,0 +1,420 @@
+//! Issue #847 — the Format Painter (and Ctrl+Alt+C / Ctrl+Alt+V): the
+//! formatting of one place, carried to another.
+//!
+//! # What is copied ([`DocumentTree::copy_formatting`])
+//!
+//! The formatting of the selection's FIRST character (Word), and — when the
+//! selection includes a paragraph ([`RangeTarget::includes_paragraph`], "If
+//! you want to copy text and paragraph formatting, select an entire
+//! paragraph, including the paragraph mark") — that paragraph's style, its
+//! direct properties, its list and its mark. A bare caret copies the
+//! formatting typing there would produce, never the paragraph's.
+//!
+//! # What painting does ([`DocumentTree::try_paste_formatting`])
+//!
+//! The target ends up LOOKING like the source, whatever style either
+//! paragraph is in: [`CopiedText`] holds the source's effective look (every
+//! cascade level folded), and each target gets the least direct formatting
+//! that produces it over the target's own style ([`direct_formatting`]) — a
+//! heading's words painted onto body text become large and blue; body text
+//! painted onto a heading's words writes the bold off. A character style the
+//! source names is applied as one. Everything the target had is replaced,
+//! its highlight included.
+//!
+//! What clearing keeps (`clear_format`) painting keeps too: the target's
+//! language, script direction and recorded revisions, the characters
+//! objects are anchored on, the links and fields over the text, and the
+//! direction of every paragraph.
+
+use serde::{Deserialize, Serialize};
+
+use crate::clear_format::{paragraph_look_fragments, repainted_run};
+use crate::{
+    BlockPath, DocumentTree, FormatReview, LogicalPos, ParaProperties, Paragraph, RangeTarget,
+    SpanStyle, StyleCascade, UnderlineStyle, VertAlign, mutate_format_in_top,
+};
+
+/// Issue #847 — what the Format Painter carries (module docs).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct CopiedFormat {
+    text: CopiedText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paragraph: Option<Box<CopiedParagraph>>,
+}
+
+impl CopiedFormat {
+    /// Does it carry paragraph formatting (a paragraph was copied whole),
+    /// so that painting changes the paragraphs it touches?
+    pub fn has_paragraph(&self) -> bool {
+        self.paragraph.is_some()
+    }
+}
+
+/// The formatting of one character (or paragraph mark).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+struct CopiedText {
+    /// Its own run formatting: the character style and what that folds in,
+    /// the unmodeled look.
+    own: SpanStyle,
+    /// What it looks like: every level folded, the unset ones spelled
+    /// ([`spelled`]).
+    look: SpanStyle,
+}
+
+/// The paragraph half of a [`CopiedFormat`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+struct CopiedParagraph {
+    style_id: Option<String>,
+    /// The direct properties, the paragraph's own list binding included;
+    /// no attachment (`clear_format`'s kept children, a recorded change).
+    props: ParaProperties,
+    mark: CopiedText,
+}
+
+/// `style` with every formatting property spelled: a size and a font no
+/// level names from `defaults` (what layout falls back to), an unset on/off
+/// property as off, no underline, the baseline, black. Only the formatting:
+/// no character style, language or unmodeled child.
+fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
+    let mut s = style;
+    s.font_size = s.font_size.or(defaults.font_size);
+    s.font_size_cs = s.font_size_cs.or(defaults.font_size_cs);
+    let bindings = s.font_bindings.as_deref();
+    let latin_bound = bindings.is_some_and(|b| b.ascii.is_some() || b.h_ansi.is_some());
+    let cs_bound = bindings.is_some_and(|b| b.cs.is_some());
+    if !s.names_latin_family() && s.font_theme.is_none() && !latin_bound {
+        s.font_family = defaults.font_family.clone();
+    }
+    if s.font_family_cs.is_none() && !cs_bound {
+        s.font_family_cs = defaults.font_family_cs.clone();
+    }
+    for flag in [
+        &mut s.bold,
+        &mut s.bold_cs,
+        &mut s.italic,
+        &mut s.italic_cs,
+        &mut s.strike,
+        &mut s.caps,
+        &mut s.small_caps,
+    ] {
+        flag.get_or_insert(false);
+    }
+    s.underline.get_or_insert(UnderlineStyle::None);
+    s.vert_align.get_or_insert(VertAlign::Baseline);
+    if s.color.is_none() && s.color_theme.is_none() {
+        s.color = Some([0, 0, 0, 255]);
+    }
+    s.char_style = None;
+    s.lang = None;
+    s.grab_bag = None;
+    s
+}
+
+/// The direct formatting that makes text over `base` (its paragraph
+/// style's run formatting) look like `source` (module docs): the
+/// properties whose look differs, and all of the source's own when it names
+/// a character style (the folded properties belong to it).
+fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
+    let CopiedText { own, look } = source;
+    let styled = own.char_style.is_some();
+    fn pick<T: PartialEq>(styled: bool, set: bool, own: T, look: T, base: T, unset: T) -> T {
+        if styled && set {
+            own
+        } else if look == base {
+            unset
+        } else {
+            look
+        }
+    }
+    macro_rules! field {
+        ($name:ident) => {
+            pick(
+                styled,
+                own.$name.is_some(),
+                own.$name.clone(),
+                look.$name.clone(),
+                base.$name.clone(),
+                None,
+            )
+        };
+    }
+    /* One property each: a colour with its theme binding, a script's font
+    with every slot that names it. */
+    let color = |s: &SpanStyle| (s.color, s.color_theme.clone());
+    let latin_font = |s: &SpanStyle| {
+        let mut bindings = s.font_bindings.as_deref().cloned().unwrap_or_default();
+        bindings.cs = None;
+        (
+            s.font_family.clone(),
+            s.raw_font_family.clone(),
+            s.font_theme.clone(),
+            bindings,
+        )
+    };
+    let cs_font = |s: &SpanStyle| {
+        let binding = s.font_bindings.as_deref().and_then(|b| b.cs.clone());
+        (s.font_family_cs.clone(), binding)
+    };
+    let (rgb, color_theme) = pick(
+        styled,
+        color(own) != (None, None),
+        color(own),
+        color(look),
+        color(base),
+        (None, None),
+    );
+    let none = SpanStyle::default();
+    let (font_family, raw_font_family, font_theme, mut bindings) = pick(
+        styled,
+        latin_font(own) != latin_font(&none),
+        latin_font(own),
+        latin_font(look),
+        latin_font(base),
+        latin_font(&none),
+    );
+    let (font_family_cs, cs_binding) = pick(
+        styled,
+        cs_font(own) != (None, None),
+        cs_font(own),
+        cs_font(look),
+        cs_font(base),
+        (None, None),
+    );
+    bindings.cs = cs_binding;
+    SpanStyle {
+        font_size: field!(font_size),
+        font_size_cs: field!(font_size_cs),
+        color: rgb,
+        color_theme,
+        bold: field!(bold),
+        bold_cs: field!(bold_cs),
+        italic: field!(italic),
+        italic_cs: field!(italic_cs),
+        underline: field!(underline),
+        strike: field!(strike),
+        bg_color: field!(bg_color),
+        font_family,
+        raw_font_family,
+        font_theme,
+        font_bindings: (!bindings.is_empty()).then(|| Box::new(bindings)),
+        font_family_cs,
+        char_style: own.char_style.clone(),
+        caps: field!(caps),
+        small_caps: field!(small_caps),
+        vert_align: field!(vert_align),
+        grab_bag: own.grab_bag.clone(),
+        lang: None,
+    }
+}
+
+impl DocumentTree {
+    /// `own` (run formatting in the paragraph `para` at `path`) as the
+    /// painter carries it.
+    fn copied_text(
+        &self,
+        path: &BlockPath,
+        para: &Paragraph,
+        own: SpanStyle,
+        defaults: &SpanStyle,
+    ) -> CopiedText {
+        let look = self.resolve_text_style_at(path, para.style_id.as_deref(), Some(&own));
+        CopiedText {
+            /* Over nothing: the look without what belongs to the source's
+            text (its language, its direction, its history). */
+            own: repainted_run(&SpanStyle::default(), &own),
+            look: spelled(defaults, look),
+        }
+    }
+
+    /// Issue #847 — the formatting of the selection `targets` (module docs):
+    /// of its first character that is no object, else of its first
+    /// paragraph's mark. `defaults`: what layout falls back to where no
+    /// level says anything (the text size and font). `None` for a selection
+    /// that reaches no paragraph.
+    pub fn copy_formatting(
+        &self,
+        targets: &[RangeTarget],
+        defaults: &SpanStyle,
+    ) -> Option<CopiedFormat> {
+        let first_char = targets.iter().find_map(|t| {
+            let para = self.paragraph_at_path(&t.path)?;
+            let objects = para.object_extents();
+            let (lo, hi) = (para.snap_offset(t.lo), para.snap_offset(t.hi));
+            let at = para
+                .text
+                .get(lo as usize..hi as usize)?
+                .char_indices()
+                .map(|(i, _)| lo + i as u32)
+                .find(|&at| !objects.iter().any(|&(a, b)| a <= at && at < b))?;
+            Some((&t.path, para, para.style_at(at)))
+        });
+        let first = targets.first()?;
+        let first_para = self.paragraph_at_path(&first.path)?;
+        let mark = first_para.mark_style.as_deref().cloned();
+        let (path, para, own) =
+            first_char.unwrap_or((&first.path, first_para, mark.clone().unwrap_or_default()));
+        Some(CopiedFormat {
+            text: self.copied_text(path, para, own, defaults),
+            paragraph: first.includes_paragraph(first_para).then(|| {
+                let mut props = first_para.direct_overrides.clone();
+                props.change = None;
+                props.list_item = first_para.direct_list_binding();
+                let look = paragraph_look_fragments(&props.grab_bag);
+                props.grab_bag =
+                    (!look.is_empty()).then(|| Box::new(crate::GrabBag { fragments: look }));
+                Box::new(CopiedParagraph {
+                    style_id: first_para.style_id.clone(),
+                    props,
+                    mark: self.copied_text(
+                        &first.path,
+                        first_para,
+                        mark.unwrap_or_default(),
+                        defaults,
+                    ),
+                })
+            }),
+        })
+    }
+
+    /// Issue #847 — the formatting a bare caret at `at` copies: `own`, the
+    /// run formatting typing there produces (the caller overlays armed
+    /// formatting on [`Paragraph::typing_style_at`]).
+    pub fn copy_caret_formatting(
+        &self,
+        at: &LogicalPos,
+        own: SpanStyle,
+        defaults: &SpanStyle,
+    ) -> Option<CopiedFormat> {
+        let para = self.paragraph_at_path(&at.path)?;
+        Some(CopiedFormat {
+            text: self.copied_text(&at.path, para, own, defaults),
+            paragraph: None,
+        })
+    }
+
+    /// Issue #847 — paint `copied` onto `targets` (module docs): their
+    /// covered characters and marks, and, when a paragraph was copied, every
+    /// paragraph they touch. Recorded as `review` says. `None` when nothing
+    /// changed.
+    pub fn try_paste_formatting(
+        &self,
+        targets: &[RangeTarget],
+        copied: &CopiedFormat,
+        defaults: &SpanStyle,
+        review: FormatReview<'_>,
+    ) -> Option<Self> {
+        /* A built-in style this document no longer defines (its definition
+        was undone, issue #785) is defined again; one it never had is the
+        default style. */
+        let (doc, style_id) = match copied.paragraph.as_deref().and_then(|p| p.style_id.clone()) {
+            Some(id) => {
+                let (doc, id) = self.with_style_for(&id);
+                let known = doc.styles.contains_key(&id);
+                (doc, known.then_some(id))
+            }
+            None => (self.clone(), None),
+        };
+        let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
+        let cascade = doc.style_cascade();
+        let mut blocks = doc.blocks.clone();
+        let changed = mutate_format_in_top(&mut blocks, &paths, |k, para| {
+            let target = &targets[k];
+            let mark = target.mark || (copied.has_paragraph() && target.includes_paragraph(para));
+            if let Some(source) = copied.paragraph.as_deref() {
+                paint_paragraph(para, source, style_id.as_deref(), &doc, &cascade);
+            }
+            /* What its paragraph style (painted above) gives the text. */
+            let run_base = doc.run_cascade_at(&target.path, para.style_id.as_deref());
+            let direct = |text: &CopiedText| {
+                let named = SpanStyle {
+                    char_style: text.own.char_style.clone(),
+                    ..SpanStyle::default()
+                };
+                let base = cascade.text_style(&run_base, Some(&named));
+                direct_formatting(text, &spelled(defaults, base))
+            };
+            let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
+            if lo < hi {
+                let look = direct(&copied.text);
+                let objects = para.object_extents();
+                let edges: Vec<u32> = objects.iter().flat_map(|&(a, b)| [a, b]).collect();
+                *para = para.restyle_pieces(lo, hi, &edges, |at, style| {
+                    if objects.iter().any(|&(a, b)| a <= at && at < b) {
+                        style
+                    } else {
+                        repainted_run(&style, &look)
+                    }
+                });
+            }
+            if mark {
+                let source = copied
+                    .paragraph
+                    .as_deref()
+                    .map_or(&copied.text, |p| &p.mark);
+                let own = para.mark_style.as_deref().cloned().unwrap_or_default();
+                let mut look = repainted_run(&own, &direct(source));
+                /* A mark's unmodeled children ride the paragraph's bag. */
+                look.grab_bag = None;
+                para.mark_style = para.mark_from(look);
+                if review.runs.is_none() {
+                    para.clear_unmodeled_mark();
+                }
+            }
+        });
+        changed.then(|| {
+            /* A new style resets formatting outside the covered text too
+            (`paint_paragraph`): then the whole paragraph is settled. */
+            let whole: Vec<RangeTarget> = targets
+                .iter()
+                .map(|t| RangeTarget {
+                    lo: 0,
+                    hi: u32::MAX,
+                    ..t.clone()
+                })
+                .collect();
+            let settled = if copied.has_paragraph() {
+                &whole
+            } else {
+                targets
+            };
+            doc.with_blocks(blocks)
+                .settle_format_changes(self, settled, review)
+                .with_list_markers_refreshed()
+        })
+    }
+}
+
+/// The paragraph half of [`DocumentTree::try_paste_formatting`]: `para`
+/// takes the source's style (`style_id`: the id it resolved to) and direct
+/// properties. A style it did not have resets the direct character formatting
+/// most of its text carries, as applying the style does (issue #747).
+fn paint_paragraph(
+    para: &mut Paragraph,
+    source: &CopiedParagraph,
+    style_id: Option<&str>,
+    doc: &DocumentTree,
+    cascade: &StyleCascade<'_>,
+) {
+    let applied = |id: Option<&str>| cascade.applied_style(id).map(|s| s.id.as_str());
+    /* The same style, spelled another way (`Normal` or nothing), stays as
+    the paragraph spells it. */
+    let style_id = if applied(style_id) == applied(para.style_id.as_deref()) {
+        para.style_id.clone()
+    } else {
+        *para = para.reset_direct_formatting_for_style();
+        style_id.map(str::to_owned)
+    };
+    let mut props = source.props.clone();
+    /* A list this document no longer has (it was undone) is no list. */
+    if props
+        .list_item
+        .and_then(|li| li.num_id)
+        .is_some_and(|id| id != 0 && !doc.numbering.num_instances.contains_key(&id))
+    {
+        props.list_item = None;
+    }
+    para.restate_properties(cascade, &doc.style_defaults, style_id, props);
+}

@@ -105,11 +105,21 @@ pub use font_size_bounds::{
     MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, clamp_font_size_pt, first_font_size_beyond_bound,
     font_size_in_bound,
 };
+/// Issue #847 — Change Case.
+mod change_case;
+#[cfg(test)]
+mod change_case_tests;
 /// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;
+pub use change_case::{CaseChange, LetterCase};
+/// Issue #847 — the Format Painter's copy and paste of formatting.
+mod format_painter;
+#[cfg(test)]
+mod format_painter_tests;
+pub use format_painter::CopiedFormat;
 /// Issue #630 — the list a paragraph is in: its own `<w:numPr>`, else
 /// its style's.
 #[cfg(test)]
@@ -129,6 +139,11 @@ pub use stories::{StoryRef, StoryRoot, forked_story};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+/// Issue #847 — Clear All Formatting, Ctrl+Space and Ctrl+Q.
+mod clear_format;
+#[cfg(test)]
+mod clear_format_tests;
+pub use clear_format::ClearScope;
 /// Issue #717 — the counts reach nested tables, text boxes and notes.
 #[cfg(test)]
 mod count_tests;
@@ -227,7 +242,7 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::{ParaPropsChange, ReviewStamp};
+pub use para_change::{FormatReview, ParaPropsChange, ReviewStamp};
 use text_remap::join_at_seam;
 pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
@@ -4925,6 +4940,19 @@ impl Paragraph {
     /// Shared body of [`Self::apply_style`] / [`Self::set_style`]: every
     /// sub-range of `[start, end)` gets `f(current style)`.
     fn restyle_with(&self, start: u32, end: u32, f: impl Fn(SpanStyle) -> SpanStyle) -> Paragraph {
+        self.restyle_pieces(start, end, &[], |_, style| f(style))
+    }
+
+    /// [`Self::restyle_with`] for a rule that also depends on WHERE the
+    /// text is (issue #847): the range is cut at every offset of `edges`
+    /// (char boundaries) too, and `f` gets each piece's first byte.
+    fn restyle_pieces(
+        &self,
+        start: u32,
+        end: u32,
+        edges: &[u32],
+        f: impl Fn(u32, SpanStyle) -> SpanStyle,
+    ) -> Paragraph {
         let text_len = self.text.len() as u32;
         let start = self.snap_offset(start);
         let end = self.snap_offset(end);
@@ -4934,6 +4962,7 @@ impl Paragraph {
 
         /* Every boundary: text extent, the patch range, existing span edges. */
         let mut bounds: Vec<u32> = vec![0, text_len, start, end];
+        bounds.extend_from_slice(edges);
         for s in &self.spans {
             bounds.push(s.start);
             bounds.push(s.end);
@@ -4948,7 +4977,7 @@ impl Paragraph {
             let (a, b) = (win[0], win[1]);
             let mut style = self.style_at(a);
             if a >= start && b <= end {
-                style = f(style);
+                style = f(a, style);
             }
             if style == SpanStyle::default() {
                 continue;
@@ -14799,55 +14828,45 @@ fn mutate_changed_paragraphs_in_top(
     changed
 }
 
-/// Issue #783 — everything a FORMATTING command may change on one
-/// paragraph: its style, resolved and direct paragraph properties, list
-/// binding, character spans, paragraph mark and the tracked records of
-/// either (a format change recorded and then dropped again because the
-/// formatting looks as it did, #381 / #372, leaves them equal). Compared
-/// before and after the command on the paragraphs the command reaches
-/// only — never the whole tree.
-#[derive(PartialEq)]
-struct FormatState {
-    style_id: Option<String>,
-    props: ParaProperties,
-    direct_overrides: ParaProperties,
-    list_item: Option<ListItem>,
-    spans: Vec<StyleRun>,
-    mark_style: Option<Box<SpanStyle>>,
-    revisions: Vec<Revision>,
-    mark_revisions: Vec<Revision>,
-}
-
-impl FormatState {
-    fn of(p: &Paragraph) -> Self {
-        Self {
-            style_id: p.style_id.clone(),
-            props: p.props.clone(),
-            direct_overrides: p.direct_overrides.clone(),
-            list_item: p.list_item,
-            spans: p.spans.clone(),
-            mark_style: p.mark_style.clone(),
-            revisions: p.revisions.clone(),
-            mark_revisions: p.mark_revisions.clone(),
-        }
-    }
+/// Issue #783 — is everything a FORMATTING command may change on one
+/// paragraph the same in `a` and `b`: its style, resolved and direct
+/// paragraph properties, list binding, character spans, paragraph mark and
+/// the tracked records of either (a format change recorded and then dropped
+/// again because the formatting looks as it did, #381 / #372, leaves them
+/// equal)? Compared before and after the command on the paragraphs the
+/// command reaches only — never the whole tree.
+fn same_format(a: &Paragraph, b: &Paragraph) -> bool {
+    a.style_id == b.style_id
+        && a.props == b.props
+        && a.direct_overrides == b.direct_overrides
+        && a.list_item == b.list_item
+        && a.spans == b.spans
+        && a.mark_style == b.mark_style
+        && a.revisions == b.revisions
+        && a.mark_revisions == b.mark_revisions
 }
 
 /// Issue #783 — [`mutate_changed_paragraphs_in_top`] for a formatting
-/// mutation `f`: a paragraph counts as changed when its [`FormatState`]
-/// differs afterwards, so a command that sets what is already there
+/// mutation `f`: a paragraph counts as changed when its formatting differs
+/// afterwards ([`same_format`]), so a command that sets what is already there
 /// dirties nothing (the paragraph keeps its byte-identical save) and, when
 /// no paragraph changed, answers `false` for an undo-free reply
-/// ([`UndoStack::push_if_changed`]).
+/// ([`UndoStack::push_if_changed`]). Issue #847 — a paragraph `f` left as it
+/// was is put back untouched, dirty flag and source bytes included: a table
+/// with one changed cell keeps the others' paragraphs verbatim.
 fn mutate_format_in_top(
     top: &mut Vector<Block>,
     paths: &[BlockPath],
     mut f: impl FnMut(usize, &mut Paragraph),
 ) -> bool {
     mutate_changed_paragraphs_in_top(top, paths, |k, para| {
-        let before = FormatState::of(para);
+        let before = para.clone();
         f(k, para);
-        FormatState::of(para) != before
+        let changed = !same_format(para, &before);
+        if !changed {
+            *para = before;
+        }
+        changed
     })
 }
 
