@@ -14,6 +14,7 @@ pub mod hyphenate;
 pub mod justify;
 pub mod justify_kashida;
 pub mod line_break;
+pub mod math_font;
 pub mod script;
 pub mod shape;
 pub mod substitution;
@@ -32,6 +33,7 @@ pub use fonts::{
 pub use hyphenate::Hyphenator;
 pub use justify::{Alignment, JustifyMode};
 pub use line_break::{break_opportunities, grapheme_boundaries};
+pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};
 pub use script::{
     Script, complex_script_tag, is_complex_script, script_of, segment_by_script,
     segment_by_script_class,
