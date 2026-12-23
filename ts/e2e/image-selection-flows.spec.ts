@@ -20,9 +20,10 @@ import {
  *
  *   1. after INSERT_IMAGE the picture is object-selected exactly as if it
  *      had been clicked (handles, no caret; epic #555 row 31), and typing
- *      leaves the selection with the caret before the picture, so the text
- *      goes in FRONT of it (memo §9) — also for a key typed in the very
- *      task the insert's reply lands in;
+ *      leaves the selection with the caret BEHIND the picture, so the text
+ *      goes in after it and the picture is kept (issue #780: Word for the
+ *      web; the memo's §9 "before the anchor" lost to it) — also for a key
+ *      typed in the very task the insert's reply lands in;
  *   2. Ctrl+C / Ctrl+X act on the picture, not on the stale text selection
  *      the click left behind: the copy carries the picture, the cut removes
  *      it in ONE undo step, and pasting that payload re-inserts it;
@@ -112,7 +113,7 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         await seed(page);
     });
 
-    test('is object-selected: handles, no caret, no text highlight — then typing goes in front of it', async ({
+    test('is object-selected: handles, no caret, no text highlight — then typing goes behind it', async ({
         page,
     }) => {
         await startRecorder(page);
@@ -124,40 +125,50 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
         const samples = await stopRecorder(page);
         expect(both(samples), 'never the caret and the handles together').toEqual([]);
         /* The reply moved the engine caret past the picture: that caret is
-           never drawn. */
+           never drawn. It is the one at (or right of) the picture's right
+           edge, on the picture's own line - not the stale caret the
+           recorder's first sample can still show (the end of `above`, one
+           line higher, which a bare "right of the picture's centre" test
+           matched once #720 made the picture narrow). */
         const r = img!.rect;
         const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
-        const behind = samples.filter((s) => s.caret && s.caret.x > (r.x + r.w / 2) / dpr);
+        const behind = samples.filter(
+            (s) => s.caret && s.caret.y + 1 >= r.y / dpr && s.caret.x >= (r.x + r.w) / dpr - 2,
+        );
         expect(behind, 'the caret behind the new picture never shows').toEqual([]);
 
-        /* Memo §9: typing leaves the object selection with the caret just
-           BEFORE the picture's anchor - the picture stays, the text goes in
-           front of it. */
+        /* Issue #780 (Word for the web): typing leaves the object selection
+           with the caret just AFTER the picture - the picture stays at its
+           anchor, the text goes in behind it. */
         await page.keyboard.type('xy');
         await settle(page);
         const [after] = await waitForImages(page, 1);
-        expect(after!.at, 'two bytes went in front of the sentinel').toBe(2);
+        expect(after!.at, 'the sentinel did not move: the text is behind it').toBe(0);
+        expect(await documentText(page)).toContain('\u{FFFC}xy');
         await expect(handles(page)).toHaveCount(0);
         expect(await caretBox(page)).not.toBeNull();
         await expectPainted(page, after!.rect, RED);
     });
 
-    test('Enter right after the insert splits in front of the picture and keeps it', async ({ page }) => {
-        /* Enter leaves the object selection with the caret before the
-           picture, then splits there: the picture moves down with the
-           right half. `Paragraph::split_at` used to drop the right half's
-           inline objects - the picture vanished, an orphan U+FFFC stayed. */
+    test('Enter right after the insert splits behind the picture and keeps it', async ({ page }) => {
+        /* Issue #780 (Word for the web): Enter leaves the object selection
+           with the caret behind the picture, then splits there: the picture
+           stays on its line, the (empty) right half is a new paragraph
+           below it. */
         await insertPng(page, RED);
-        await waitForImages(page, 1);
+        const [before] = await waitForImages(page, 1);
         await expect(handles(page)).toHaveCount(1);
         await page.keyboard.press('Enter');
         await settle(page);
-        const [moved] = await waitForImages(page, 1);
-        expect(moved!.at, 'at the start of the new paragraph').toBe(0);
-        await expectPainted(page, moved!.rect, RED);
+        const [kept] = await waitForImages(page, 1);
+        expect(kept!.at, 'still at the start of its own paragraph').toBe(0);
+        expect(kept!.rect, 'the picture did not move').toEqual(before!.rect);
+        expect(await documentText(page)).toBe('above\n\u{FFFC}\n');
+        await expectPainted(page, kept!.rect, RED);
         await page.keyboard.press('Control+z');
         await settle(page);
         expect(await waitForImages(page, 1)).toHaveLength(1);
+        expect(await documentText(page)).toBe('above\n\u{FFFC}');
     });
 
     test('Delete right after the insert removes the picture in one undo step', async ({ page }) => {
@@ -176,8 +187,13 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
     }) => {
         /* The picture's rect only arrives with the NEXT reply (the paint's
            GET_IMAGE_RECTS); a key that lands before it must not fall through
-           to the engine caret behind the picture. The key is fired from the
-           client's own reply fan-out, i.e. in the reply's task. */
+           to the engine's caret. The key is fired from the client's own
+           reply fan-out, i.e. in the reply's task. Issue #780: the engine's
+           caret after an insert is already behind the picture, so that
+           fall-through would type in the right place by accident - the
+           fan-out first PARKS the engine caret at the document's start
+           (queued ahead of the key's commands), and only the plan's own
+           caret placement can then put the `x` behind the picture. */
         await page.evaluate(async () => {
             const w = window as any;
             const sel = await w.__dispatch({ type: 'MOVE_CARET', direction: 'DocEnd', extend: false });
@@ -185,6 +201,7 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
             const off = w.__engineClient.subscribe((e: any) => {
                 if (e.type !== 'SELECTION_CHANGED' || e.undo_depth <= baseline) return;
                 off();
+                void w.__dispatch({ type: 'MOVE_CARET', direction: 'DocHome', extend: false });
                 const ta = document.querySelector<HTMLTextAreaElement>('textarea[data-nge-hidden-input]')!;
                 ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
                 ta.dispatchEvent(
@@ -198,8 +215,11 @@ test.describe('the picture right after INSERT_IMAGE (#506 item 1, #555 row 31)',
             });
         });
         await insertPng(page, RED);
-        await expect.poll(async () => (await images(page))[0]?.at, { timeout: 15_000 }).toBe(1);
-        expect(await documentText(page)).toContain('x\u{FFFC}');
+        await waitForImages(page, 1);
+        /* Issue #780: the key was resolved against the new picture, so `x`
+           went in BEHIND it - not at the parked caret (`xabove`). */
+        await expect.poll(() => documentText(page), { timeout: 15_000 }).toBe('above\n\u{FFFC}x');
+        expect((await images(page))[0]?.at).toBe(0);
     });
 });
 
