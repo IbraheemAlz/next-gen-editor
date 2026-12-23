@@ -275,8 +275,16 @@ export interface RecoveryReport {
      *  refused (skipped, not applied). Absent / `0` = none. */
     refusedCommands?: number;
     /** Issue #270 — why the recovery ran: a worker `trap`, or an in-place
-     *  `renderer-retry` (a planned respawn, no crash). Absent = `trap`. */
-    cause?: 'trap' | 'renderer-retry' | 'engine-reload' | 'page-reload' | 'session-restore';
+     *  `renderer-retry` (a planned respawn, no crash). Absent = `trap`.
+     *  Issue #646 — `session-kept`: the boot reopened the previous page's
+     *  unsaved session because it could not be set aside. */
+    cause?:
+        | 'trap'
+        | 'renderer-retry'
+        | 'engine-reload'
+        | 'page-reload'
+        | 'session-restore'
+        | 'session-kept';
 }
 
 /** Read-only revision row consumed by the Track Changes sidebar. */
