@@ -59,6 +59,12 @@ struct SectPrAccum {
     /// `None` ⇒ implicit single column (the writer omits the element so
     /// existing fixtures round-trip byte-identical).
     columns: Option<engine::ColumnSpec>,
+    /// Issue #460 — the `<w:cols>` element read so far (its attributes and
+    /// the `<w:col>` children seen), settled into [`Self::columns`] after
+    /// each child; `None` outside a `<w:cols>`.
+    cols_read: Option<engine::ColumnSpec>,
+    /// Issue #460 — `<w:bidi/>`: a right-to-left section.
+    bidi: bool,
     /// Audit gap A.M11 — `<w:pgNumType w:start w:fmt>`. `None` ⇒
     /// inherit doc-wide page numbering.
     page_num: Option<engine::PageNumType>,
@@ -974,7 +980,32 @@ pub(crate) fn parse_tab_stop(e: &quick_xml::events::BytesStart) -> Option<engine
     })
 }
 
+/// Issue #460 — an `ST_OnOff` attribute value (`true` / `on` / `1` are on;
+/// anything else is off).
+fn on_off_value(v: &str) -> bool {
+    matches!(v.trim(), "1" | "true" | "on")
+}
+
 impl SectPrAccum {
+    /// Issue #460 — fold the `<w:cols>` read so far into [`Self::columns`]:
+    /// explicit `<w:col>` widths (with `w:equalWidth` off) decide the
+    /// column count; otherwise `w:num`. A single-column result stays
+    /// `None` (the implicit body: `<w:cols w:space="708"/>`, which Word
+    /// writes into every section, is not a column descriptor worth
+    /// keeping — the bytes ride `source_xml`).
+    fn settle_columns(&mut self) {
+        let Some(spec) = self.cols_read.as_ref() else {
+            return;
+        };
+        let mut spec = spec.clone();
+        if spec.has_explicit_widths() {
+            spec.count = spec.cols.len() as u8;
+        } else {
+            spec.cols.clear();
+        }
+        self.columns = spec.is_multi().then_some(spec);
+    }
+
     /// Apply one `<w:sectPr>` child element. Both `Empty(...)` and the
     /// `Start(...)` of `<w:headerReference>...</w:headerReference>`-style tags
     /// route here — every child the parser cares about is leaf-shaped.
@@ -1089,10 +1120,7 @@ impl SectPrAccum {
             b"w:cols" => {
                 /* Audit gap A.H2 — `<w:cols w:num="N" w:space="T"/>`.
                 `w:num` defaults to 1 (single column); `w:space` defaults
-                to 720 twips (½ inch) per OOXML §17.6.4 when absent.
-                Per-column `<w:col>` children that would request unequal
-                widths are not yet honoured — the sprint ships equal
-                partitioning only; uneven widths degrade gracefully. */
+                to 720 twips (½ inch) per OOXML §17.6.4 when absent. */
                 let num = attr_val(e, b"w:num")
                     .and_then(|v| v.trim().parse::<u8>().ok())
                     .unwrap_or(1);
@@ -1100,9 +1128,34 @@ impl SectPrAccum {
                 reader (an unusable gutter keeps the 720 default and is
                 reported). */
                 let space = attr_measure_twips(e, b"w:space", TWIPS).unwrap_or(720);
-                if num > 1 {
-                    self.columns = Some(engine::ColumnSpec::from_twips(num, space));
+                /* Issue #460 — `w:equalWidth` (on unless switched off) and
+                `w:sep`; the `<w:col>` children follow and settle the
+                spec one by one. */
+                self.cols_read = Some(engine::ColumnSpec {
+                    equal_width: attr_val(e, b"w:equalWidth").is_none_or(|v| on_off_value(&v)),
+                    separator: attr_val(e, b"w:sep").is_some_and(|v| on_off_value(&v)),
+                    ..engine::ColumnSpec::from_twips(num, space)
+                });
+                self.settle_columns();
+            }
+            /* Issue #460 — one `<w:col w:w w:space>` per column of an
+            uneven layout (`ST_TwipsMeasure`, through the measure reader).
+            Word keeps at most `MAX_COLUMNS`; more cannot come from Word. */
+            b"w:col" => {
+                if let Some(spec) = self.cols_read.as_mut()
+                    && spec.cols.len() < engine::MAX_COLUMNS
+                {
+                    spec.cols.push(engine::ColumnDef {
+                        width_pt: attr_measure_pt(e, b"w:w", TWIPS).unwrap_or(0.0),
+                        space_pt: attr_measure_pt(e, b"w:space", TWIPS).unwrap_or(0.0),
+                    });
+                    self.settle_columns();
                 }
+            }
+            /* Issue #460 — `<w:bidi/>`: the section lays out right to
+            left (its columns run right to left, §17.6.1). */
+            b"w:bidi" => {
+                self.bidi = attr_val(e, b"w:val").is_none_or(|v| on_off_value(&v));
             }
             b"w:titlePg" => {
                 /* Toggle — bare `<w:titlePg/>` is on, explicit `w:val="0"`
@@ -1218,7 +1271,8 @@ impl SectPrAccum {
             header_refs: self.header_refs.clone(),
             footer_refs: self.footer_refs.clone(),
             title_pg: self.title_pg,
-            columns: self.columns.unwrap_or_default(),
+            columns: self.columns.clone().unwrap_or_default(),
+            bidi: self.bidi,
             page_num: self.page_num.unwrap_or_default(),
             section_type: self.section_type,
             footnote_props: self.footnote_props,
@@ -2521,9 +2575,11 @@ pub(crate) fn parse_document_xml_with_events(
                         let source_xml = slice_element(xml, prev_pos, end, b"w:p");
                         let (props, _) =
                             resolver.resolve_paragraph(None, ParaProperties::default());
-                        let list_item = props.list_item;
+                        /* Issue #630 — the default style's list, if any;
+                        nothing direct. */
+                        let list_item = props.list_binding();
                         markup.open_paragraph(&e, &ns, end);
-                        let source_markup = markup.finish(0, &props, &None, list_item);
+                        let source_markup = markup.finish(0, &props, &None, None);
                         out_blocks.push(Block::Paragraph(Paragraph {
                             props,
                             list_item,
@@ -3529,6 +3585,23 @@ pub(crate) fn parse_document_xml_with_events(
                         OWN direction; the cascade turns them to the side
                         the RESOLVED direction names. */
                         std::mem::take(&mut pbdr_logical).fold_into(&mut direct_ppr);
+                        /* Compose the paragraph's OWN `ListItem` from the
+                        numPr accumulators; partial refs (numId without
+                        ilvl) default the missing level to 0 — Word treats
+                        an absent `<w:ilvl>` as level 0. An `ilvl` with no
+                        `numId` binds nothing of its own (the style's list
+                        stays). Issue #630 — it joins the direct pPr, so the
+                        engine tells the paragraph's own `<w:numPr>` from
+                        one its style gives (a restyle keeps it; the writer
+                        spells only it). */
+                        direct_ppr.list_item = match (list_num_id.take(), list_ilvl.take()) {
+                            (Some(num_id), ilvl) => Some(ListItem {
+                                num_id,
+                                ilvl: ilvl.unwrap_or(0),
+                            }),
+                            (None, _) => None,
+                        };
+                        let direct_list_item = direct_ppr.list_item;
                         let direct_overrides_for_paragraph = direct_ppr.clone();
                         /* Paragraph cascade: bake direct_ppr on top of doc
                         defaults + pStyle chain. */
@@ -3536,29 +3609,20 @@ pub(crate) fn parse_document_xml_with_events(
                             p_style_id.take().as_deref(),
                             std::mem::take(&mut direct_ppr),
                         );
-                        /* Compose `ListItem` from the per-paragraph numPr
-                        accumulators; partial refs (numId without ilvl, or
-                        vice versa) default the missing field to 0 — Word
-                        treats absent `<w:ilvl>` as level 0.
-
-                        Audit gap A.M17 — when the paragraph has no
-                        direct `<w:pPr><w:numPr>` but its resolved style
-                        cascade (`props.list_item`) carries one, inherit
-                        the binding. Direct numPr still wins (highest
-                        specificity). The cascade was folded by
-                        `resolve_paragraph` above. */
-                        let list_item = match (list_num_id.take(), list_ilvl.take()) {
-                            (Some(num_id), ilvl) => Some(ListItem {
-                                num_id,
-                                ilvl: ilvl.unwrap_or(0),
-                            }),
-                            (None, _) => props.list_item,
-                        };
+                        /* Audit gap A.M17 / issue #630 — the list the
+                        paragraph is in: its own numPr, else its style
+                        cascade's (the cascade folded by
+                        `resolve_paragraph` above — direct wins), `numId`
+                        0 being none. The ONE rule the engine's cascade
+                        applies too (`ParaProperties::list_binding`). */
+                        let list_item = props.list_binding();
+                        /* The recorded pPr bytes spell the DIRECT binding
+                        (what the writer verifies them against). */
                         let mut source_markup = markup.finish(
                             para_text.len() as u32,
                             &props,
                             &style_id_for_paragraph,
-                            list_item,
+                            direct_list_item,
                         );
                         /* Issues #262 / #303 — the recorded pPr bytes carry
                         the mark revisions: verified against them on write. */
