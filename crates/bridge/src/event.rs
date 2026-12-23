@@ -641,6 +641,18 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         media: Vec<ClipboardMedia>,
+        /// Issue #650 — the range this payload was copied from, as an
+        /// explicit [`crate::Command::DeleteRange`] addresses it: the
+        /// ordered selection, present only for a non-empty LINEAR
+        /// selection in the BODY (`DeleteRange` is body-only and linear,
+        /// so a story selection or a `TABLE_CELLS` rectangle has no
+        /// explicit-range equivalent and leaves it `None`). The shell's
+        /// asynchronous cut deletes exactly this range when the selection
+        /// moved between the copy and the delete while the document did
+        /// not change. Additive: skipped on the wire when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
     },
 
     /// Sprint 10 — broadcast a short, human-readable message describing
@@ -1969,6 +1981,7 @@ mod a11y_note_wire_tests {
             html: "<p>a</p>".into(),
             docx_fragment: vec![],
             media: vec![],
+            range: None,
         })
         .unwrap();
         assert!(text.get("media").is_none(), "{text}");
@@ -1989,6 +2002,7 @@ mod a11y_note_wire_tests {
                 content_type: "image/png".into(),
                 data: vec![0x89, b'P'],
             }],
+            range: None,
         })
         .unwrap();
         assert_eq!(

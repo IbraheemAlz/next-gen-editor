@@ -27,8 +27,11 @@
  * still a copy (`isEmptyPayload`) — and a lone PNG picture also goes on
  * the clipboard as `image/png` (`pictureFlavour`) for applications that
  * take an image but no HTML. */
-import type { EngineClient } from '../engine/engine-client';
-import type { ClipboardMedia } from '../engine/types';
+import type { EngineClient, SentWrites } from '../engine/engine-client';
+import type { ClipboardMedia, LogicalRange } from '../engine/types';
+
+/** What `copy()` / `cut()` need from the engine client. */
+type ClipboardClient = Pick<EngineClient, 'dispatch' | 'sentWrites'>;
 
 /** The flavours a clipboard payload is written from. */
 export interface ClipboardFlavours {
@@ -66,6 +69,57 @@ export class ClipboardWriteError extends Error {
         super('clipboard write blocked by the browser', { cause });
         this.name = 'ClipboardWriteError';
     }
+}
+
+/** Issue #650 — the clipboard write succeeded, but the cut could not
+ *  delete what it copied: the document changed between the copy and the
+ *  delete, a story / cell-rectangle selection moved, or the engine refused
+ *  the range delete (e.g. a header became the edited story meanwhile), so
+ *  no command could address the copied content. Nothing was deleted; the
+ *  content is on the clipboard AND still in the document. */
+export class CutNotDeletedError extends Error {
+    constructor() {
+        super('cut copied the selection but could not remove it: the selection changed meanwhile');
+        this.name = 'CutNotDeletedError';
+    }
+}
+
+/** Issue #650 — how the cut deletes what it copied (`planCutDelete`). */
+export type CutDelete =
+    | { kind: 'live' }
+    | { kind: 'range'; range: LogicalRange }
+    | { kind: 'stale' };
+
+/**
+ * Issue #650 — the cut's copy (`GET_SELECTION_AS_CLIPBOARD`) and its delete
+ * are two commands with the asynchronous clipboard write awaited between
+ * them, and the user may click or type meanwhile. `before` / `after` are
+ * `EngineClient.sentWrites` read when the copy was posted and when the
+ * delete is about to be posted; `range` is the body range the copy
+ * reported (`CLIPBOARD_PAYLOAD.range`).
+ *
+ * - Nothing that can move the selection or change the document was posted
+ *   in between: the engine's live selection IS the copied one, so
+ *   `DELETE_AT_CARET` deletes exactly it, whatever its shape (a story, a
+ *   cell rectangle, review mode).
+ * - Only the selection moved (a click, an arrow key) and the copy reported
+ *   its range: the document still holds that range unchanged, so a
+ *   `DELETE_RANGE` of it deletes exactly the copied content.
+ * - Anything else (the document changed, the worker was respawned, or a
+ *   story / cell-rectangle selection moved): nothing can address the copied
+ *   content any more, so nothing is deleted (`stale`).
+ */
+export function planCutDelete(
+    before: SentWrites,
+    after: SentWrites,
+    range: LogicalRange | undefined,
+): CutDelete {
+    if (before.generation !== after.generation) return { kind: 'stale' };
+    if (before.selection === after.selection) return { kind: 'live' };
+    if (before.document === after.document && range !== undefined) {
+        return { kind: 'range', range };
+    }
+    return { kind: 'stale' };
 }
 
 /** Re-grab focus for the hidden textarea so a clipboard write regains a
@@ -164,7 +218,7 @@ export function writeSync(
 /** Copy the current selection to the system clipboard (plain + HTML).
  *  Rejects with `ClipboardWriteError` when the browser blocked every
  *  write tier — callers surface the failure to the user. */
-export async function copy(client: Pick<EngineClient, 'dispatch'>): Promise<void> {
+export async function copy(client: ClipboardClient): Promise<void> {
     const evt = await client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
     if (evt.type !== 'CLIPBOARD_PAYLOAD' || isEmptyPayload(evt)) return;
     /* The worker round-trip above left the trusted copy-event window;
@@ -178,13 +232,32 @@ export async function copy(client: Pick<EngineClient, 'dispatch'>): Promise<void
  *  WRITE-BEFORE-DELETE INVARIANT: the delete dispatches ONLY after the
  *  clipboard write succeeded. On a totally-blocked write, `writeRich`
  *  throws, the delete is skipped, and the error propagates — the user's
- *  selection is never destroyed without a copy landing somewhere. */
-export async function cut(client: Pick<EngineClient, 'dispatch'>): Promise<void> {
-    const evt = await client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
+ *  selection is never destroyed without a copy landing somewhere.
+ *
+ *  Issue #650 — and the delete removes what was COPIED, never whatever is
+ *  selected once the write resolves (`planCutDelete`). When nothing can
+ *  address the copied content any more it deletes nothing and rejects with
+ *  `CutNotDeletedError` (the copy did land). Issue #579 — a copy of
+ *  pictures alone (empty `plain`) is still a copy (`isEmptyPayload`). */
+export async function cut(client: ClipboardClient): Promise<void> {
+    const copied = client.dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
+    /* Read in the task that posted the copy: commands posted before it ran
+       first, so they are part of what it copied. */
+    const before = client.sentWrites;
+    const evt = await copied;
     if (evt.type !== 'CLIPBOARD_PAYLOAD' || isEmptyPayload(evt)) return;
     if (!document.hasFocus()) refocusHiddenInput();
     await writeRich(evt);
-    await client.dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false });
+    /* The plan and the delete's post share one task: nothing can be posted
+       between them. */
+    const plan = planCutDelete(before, client.sentWrites, evt.range);
+    if (plan.kind === 'stale') throw new CutNotDeletedError();
+    if (plan.kind === 'live') {
+        await client.dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false });
+        return;
+    }
+    const deleted = await client.dispatch({ type: 'DELETE_RANGE', range: plan.range });
+    if (deleted.type === 'ERROR') throw new CutNotDeletedError();
 }
 
 /** Paste the system clipboard at the caret — HTML when present, else plain.

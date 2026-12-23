@@ -158,6 +158,7 @@ fn a_picture_copied_by_its_sentinel_carries_its_media_key_and_cut_then_paste_res
         html,
         docx_fragment,
         media,
+        ..
     } = apply(
         &mut e,
         Command::GetSelectionAsClipboard {

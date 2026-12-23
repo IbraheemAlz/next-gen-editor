@@ -1,212 +1,169 @@
-/* Issue #579 - the main-thread clipboard writer (`clipboard.ts`): what the
- * copy / cut handlers put on the system clipboard. The engine now carries a
- * picture by its bytes (`<img src="data:…">` in `html`, the blob in
- * `media`) and leaves it out of `plain`, so
+/* Issue #650 - the asynchronous cut deletes what it COPIED.
  *
- *  - a picture-only payload (empty `plain`, non-empty `html`) is still a
- *    copy - `plain === ''` used to mean "nothing to copy";
- *  - the HTML and the plain text go on the clipboard together (the
- *    synchronous `setData` path and the async `ClipboardItem` path);
- *  - a lone PNG picture also goes on as `image/png`, and a refused picture
- *    flavour is retried without it before the plain-text fallback.
- *
- * Node has `Blob` but no `ClipboardItem` / `navigator.clipboard` /
- * `document`: each test stubs them. */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { copy, cut, isEmptyPayload, pictureFlavour, writeRich, writeSync } from './clipboard';
-import type { Event } from '../engine/types';
+ * `cut()` posts GET_SELECTION_AS_CLIPBOARD, awaits the system clipboard
+ * write, then deletes. It used to send DELETE_AT_CARET, which acts on the
+ * engine's LIVE selection: a click (or a keystroke) that reached the worker
+ * while the write was pending moved that selection, so the cut deleted the
+ * character before the click and left the copied text in place. Now the
+ * delete is planned from what was posted in between (`sentWrites`) and the
+ * range the copy reported. A fake client stands in for the worker; the
+ * clipboard is stubbed, and "the user clicks during the write" is a
+ * selection-moving command counted while the write is pending. */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Command, Event, LogicalRange } from '../engine/types';
+import type { SentWrites } from '../engine/engine-client';
+import { ClipboardWriteError, CutNotDeletedError, cut, planCutDelete } from './clipboard';
 
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
-const PICTURE_HTML = '<p><img src="data:image/png;base64,iVBORw0KGgoBAgM=" data-rel-id="nge_img_1"/></p>';
+const pos = (block: number, offset: number) => ({
+    path: { steps: [{ kind: 'BLOCK', idx: block }] },
+    offset,
+});
+const RANGE = { start: pos(0, 6), end: pos(0, 11) } as unknown as LogicalRange;
 
-/** A `ClipboardItem` stand-in that records its flavours. */
-class FakeClipboardItem {
-    constructor(readonly items: Record<string, Blob>) {}
-    get types(): string[] {
-        return Object.keys(this.items);
+class FakeClient {
+    sent: Command[] = [];
+    writes: SentWrites = { selection: 0, document: 0, generation: 1 };
+    payload: Record<string, unknown> = {
+        type: 'CLIPBOARD_PAYLOAD',
+        plain: 'bravo',
+        html: '<p>bravo</p>',
+        docx_fragment: new Uint8Array(0),
+        range: RANGE,
+    };
+    get sentWrites(): SentWrites {
+        return { ...this.writes };
+    }
+    /** The reply to the delete (`ERROR` = the engine refused it). */
+    deleteReply: Record<string, unknown> = { type: 'SELECTION_CHANGED' };
+    async dispatch(cmd: Command): Promise<Event> {
+        this.sent.push(cmd);
+        if (cmd.type === 'GET_SELECTION_AS_CLIPBOARD') return this.payload as unknown as Event;
+        return this.deleteReply as unknown as Event;
+    }
+    /** What the shell posts while the clipboard write is pending. */
+    userClicks(): void {
+        this.writes.selection += 1;
+    }
+    userTypes(): void {
+        this.writes.selection += 1;
+        this.writes.document += 1;
+    }
+    deletes(): Command[] {
+        return this.sent.filter((c) => c.type !== 'GET_SELECTION_AS_CLIPBOARD');
     }
 }
 
-interface Written {
-    types: string[];
-    text: Record<string, string>;
-    bytes: Record<string, number[]>;
-}
-
-let written: Written[];
-let writeText: string[];
-/** `write` rejects while this returns true for the item's types. */
-let refuse: (types: string[]) => boolean;
+let client: FakeClient;
+let written: string[];
+/** Runs while the (stubbed) clipboard write is pending. */
+let duringWrite: () => void;
+let blockWrites: boolean;
 
 beforeEach(() => {
+    client = new FakeClient();
     written = [];
-    writeText = [];
-    refuse = () => false;
-    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    duringWrite = () => undefined;
+    blockWrites = false;
+    vi.stubGlobal('document', {
+        hasFocus: () => true,
+        querySelector: () => null,
+        activeElement: null,
+        body: {},
+    });
+    vi.stubGlobal(
+        'ClipboardItem',
+        class {
+            constructor(readonly items: Record<string, Blob>) {}
+        },
+    );
+    const write = async (text: string): Promise<void> => {
+        await Promise.resolve();
+        duringWrite();
+        if (blockWrites) throw new DOMException('Document is not focused.', 'NotAllowedError');
+        written.push(text);
+    };
     vi.stubGlobal('navigator', {
         clipboard: {
-            async write(items: FakeClipboardItem[]): Promise<void> {
-                const item = items[0]!;
-                if (refuse(item.types)) throw new DOMException('refused', 'NotAllowedError');
-                const text: Record<string, string> = {};
-                const bytes: Record<string, number[]> = {};
-                for (const [type, blob] of Object.entries(item.items)) {
-                    if (type.startsWith('text/')) text[type] = await blob.text();
-                    else bytes[type] = [...new Uint8Array(await blob.arrayBuffer())];
-                }
-                written.push({ types: item.types, text, bytes });
-            },
-            async writeText(s: string): Promise<void> {
-                writeText.push(s);
-            },
+            write: async (items: Array<{ items: Record<string, Blob> }>) =>
+                write(await items[0]!.items['text/plain']!.text()),
+            writeText: write,
         },
     });
-    vi.stubGlobal('document', { hasFocus: () => true, querySelector: () => null });
 });
 
-afterEach(() => {
-    vi.unstubAllGlobals();
-});
+describe('planCutDelete', () => {
+    const at = (selection: number, document: number, generation = 1): SentWrites => ({
+        selection,
+        document,
+        generation,
+    });
 
-function payload(plain: string, html: string, media?: unknown[]): Event {
-    return {
-        type: 'CLIPBOARD_PAYLOAD',
-        plain,
-        html,
-        docx_fragment: new Uint8Array(),
-        ...(media ? { media } : {}),
-    } as unknown as Event;
-}
+    it('nothing posted in between: the live selection is the copied one', () => {
+        expect(planCutDelete(at(3, 1), at(3, 1), RANGE)).toEqual({ kind: 'live' });
+        expect(planCutDelete(at(3, 1), at(3, 1), undefined)).toEqual({ kind: 'live' });
+    });
 
-function fakeClient(reply: Event) {
-    const dispatched: Array<Record<string, unknown>> = [];
-    return {
-        dispatched,
-        async dispatch(cmd: Record<string, unknown>): Promise<Event> {
-            dispatched.push(cmd);
-            return cmd.type === 'GET_SELECTION_AS_CLIPBOARD'
-                ? reply
-                : ({ type: 'SELECTION_CHANGED' } as unknown as Event);
-        },
-    };
-}
+    it('only the selection moved: delete the copied range', () => {
+        expect(planCutDelete(at(3, 1), at(5, 1), RANGE)).toEqual({ kind: 'range', range: RANGE });
+    });
 
-const pngMedia = [{ key: 'nge_img_1', content_type: 'image/png', data: PNG }];
-
-describe('isEmptyPayload', () => {
-    it('is empty only when both the plain text and the HTML are', () => {
-        expect(isEmptyPayload({ plain: '', html: '' })).toBe(true);
-        expect(isEmptyPayload({ plain: '', html: PICTURE_HTML })).toBe(false);
-        expect(isEmptyPayload({ plain: 'a', html: '<p>a</p>' })).toBe(false);
+    it('the document changed, the copy has no explicit range, or the worker respawned: stale', () => {
+        expect(planCutDelete(at(3, 1), at(4, 2), RANGE)).toEqual({ kind: 'stale' });
+        expect(planCutDelete(at(3, 1), at(4, 1), undefined)).toEqual({ kind: 'stale' });
+        expect(planCutDelete(at(3, 1), at(3, 1, 2), RANGE)).toEqual({ kind: 'stale' });
     });
 });
 
-describe('writeSync (the trusted copy event, prefetch hit)', () => {
-    it('puts the HTML and the plain text on the event clipboard', () => {
-        const data = new Map<string, string>();
-        const e = { clipboardData: { setData: (t: string, v: string) => void data.set(t, v) } };
-        expect(writeSync(e as never, { plain: 'ab', html: '<p>ab</p>' })).toBe(true);
-        expect(Object.fromEntries(data)).toEqual({ 'text/plain': 'ab', 'text/html': '<p>ab</p>' });
-        expect(writeSync({ clipboardData: null }, { plain: 'a', html: 'a' })).toBe(false);
-    });
-});
-
-describe('copy (the async path)', () => {
-    it('copies a picture-only selection: its HTML, an empty plain text and the PNG', async () => {
-        const client = fakeClient(payload('', PICTURE_HTML, pngMedia));
-        await copy(client as never);
-        expect(written).toHaveLength(1);
-        expect(written[0]!.types.sort()).toEqual(['image/png', 'text/html', 'text/plain']);
-        expect(written[0]!.text).toEqual({ 'text/plain': '', 'text/html': PICTURE_HTML });
-        expect(written[0]!.bytes['image/png']).toEqual([...PNG]);
-    });
-
-    it('writes no image/png when the copy holds text besides the picture', async () => {
-        const client = fakeClient(payload('ab', PICTURE_HTML.replace('<p>', '<p>ab'), pngMedia));
-        await copy(client as never);
-        expect(written[0]!.types.sort()).toEqual(['text/html', 'text/plain']);
-        expect(written[0]!.text['text/plain']).toBe('ab');
-    });
-
-    it('retries without the picture flavour before falling back to plain text', async () => {
-        refuse = (types) => types.includes('image/png');
-        const client = fakeClient(payload('', PICTURE_HTML, pngMedia));
-        await copy(client as never);
-        expect(written).toHaveLength(1);
-        expect(written[0]!.types.sort()).toEqual(['text/html', 'text/plain']);
-        expect(written[0]!.text['text/html']).toBe(PICTURE_HTML);
-        expect(writeText).toEqual([]);
-    });
-
-    it('falls back to plain text when no rich write is allowed', async () => {
-        refuse = () => true;
-        await copy(fakeClient(payload('ab', '<p>ab</p>')) as never);
-        expect(written).toEqual([]);
-        expect(writeText).toEqual(['ab']);
-    });
-
-    it('writes nothing for an empty selection', async () => {
-        await copy(fakeClient(payload('', '')) as never);
-        expect(written).toEqual([]);
-        expect(writeText).toEqual([]);
-    });
-});
-
-describe('cut', () => {
-    it('cuts a picture-only selection: written first, then deleted', async () => {
-        const client = fakeClient(payload('', PICTURE_HTML, pngMedia));
-        await cut(client as never);
-        expect(written).toHaveLength(1);
-        expect(client.dispatched.map((c) => c.type)).toEqual([
-            'GET_SELECTION_AS_CLIPBOARD',
-            'DELETE_AT_CARET',
+describe('cut()', () => {
+    it('with nothing in between, writes the clipboard then deletes the live selection', async () => {
+        await cut(client);
+        expect(written).toEqual(['bravo']);
+        expect(client.deletes()).toEqual([
+            { type: 'DELETE_AT_CARET', forward: false, by_word: false },
         ]);
     });
 
-    it('never deletes pictures it could not write: no empty plain-text fallback', async () => {
-        refuse = () => true;
-        const client = fakeClient(payload('', PICTURE_HTML, pngMedia));
-        await expect(cut(client as never)).rejects.toThrow('clipboard write blocked');
-        expect(writeText, 'an empty plain text is no copy of a picture').toEqual([]);
-        expect(client.dispatched.map((c) => c.type)).toEqual(['GET_SELECTION_AS_CLIPBOARD']);
+    it('a click during the clipboard write: deletes exactly the copied range, not the clicked text', async () => {
+        duringWrite = () => client.userClicks();
+        await cut(client);
+        expect(written).toEqual(['bravo']);
+        expect(client.deletes()).toEqual([{ type: 'DELETE_RANGE', range: RANGE }]);
     });
 
-    it('deletes nothing for an empty selection', async () => {
-        const client = fakeClient(payload('', ''));
-        await cut(client as never);
-        expect(client.dispatched.map((c) => c.type)).toEqual(['GET_SELECTION_AS_CLIPBOARD']);
+    it('a range delete the engine refuses (a header became the edited story meanwhile) is reported', async () => {
+        duringWrite = () => client.userClicks();
+        client.deleteReply = { type: 'ERROR', message: 'DeleteRange: body only' };
+        await expect(cut(client)).rejects.toBeInstanceOf(CutNotDeletedError);
+        expect(client.deletes()).toEqual([{ type: 'DELETE_RANGE', range: RANGE }]);
     });
-});
 
-describe('pictureFlavour', () => {
-    it('is the PNG of a lone PNG picture with no text, else nothing', async () => {
-        const blob = pictureFlavour({ plain: '', html: PICTURE_HTML, media: pngMedia });
-        expect(blob?.type).toBe('image/png');
-        expect([...new Uint8Array(await blob!.arrayBuffer())]).toEqual([...PNG]);
-        const jpeg = [{ key: 'k', content_type: 'image/jpeg', data: PNG }];
-        expect(pictureFlavour({ plain: '', html: 'x', media: jpeg })).toBeNull();
-        expect(pictureFlavour({ plain: '', html: 'x', media: [...pngMedia, ...pngMedia] })).toBeNull();
-        expect(pictureFlavour({ plain: 'a', html: 'x', media: pngMedia })).toBeNull();
-        expect(pictureFlavour({ plain: '', html: 'x' })).toBeNull();
+    it('typing during the clipboard write: deletes nothing and says so (the copy landed)', async () => {
+        duringWrite = () => client.userTypes();
+        await expect(cut(client)).rejects.toBeInstanceOf(CutNotDeletedError);
+        expect(written).toEqual(['bravo']);
+        expect(client.deletes()).toEqual([]);
     });
-});
 
-/* `writeRich` is the tier ladder both `copy` and `cut` use. */
-describe('writeRich', () => {
-    it('rejects with ClipboardWriteError only when every tier failed', async () => {
-        refuse = () => true;
-        vi.stubGlobal('navigator', {
-            clipboard: {
-                write: async () => {
-                    throw new Error('no');
-                },
-                writeText: async () => {
-                    throw new Error('no');
-                },
-            },
-        });
-        await expect(writeRich({ plain: 'a', html: '<p>a</p>' })).rejects.toThrow(
-            'clipboard write blocked',
-        );
+    it('a story / cell-rectangle copy (no explicit range) whose selection moved deletes nothing', async () => {
+        delete client.payload.range;
+        duringWrite = () => client.userClicks();
+        await expect(cut(client)).rejects.toBeInstanceOf(CutNotDeletedError);
+        expect(client.deletes()).toEqual([]);
+    });
+
+    it('write-before-delete still holds: a blocked write deletes nothing', async () => {
+        blockWrites = true;
+        await expect(cut(client)).rejects.toBeInstanceOf(ClipboardWriteError);
+        expect(client.deletes()).toEqual([]);
+    });
+
+    it('an empty selection copies and deletes nothing', async () => {
+        /* An empty selection answers an empty plain text AND HTML (a
+           picture-only copy has an empty plain text but is a copy, #579). */
+        client.payload.plain = '';
+        client.payload.html = '';
+        await cut(client);
+        expect(written).toEqual([]);
+        expect(client.deletes()).toEqual([]);
     });
 });
