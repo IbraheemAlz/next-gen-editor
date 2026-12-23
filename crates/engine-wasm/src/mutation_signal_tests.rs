@@ -8,7 +8,8 @@
 
 use super::*;
 use bridge::{
-    BlockPath as WirePath, FieldKind, HeaderFooterArea, InsertSide, ListKind, TocSwitches,
+    BlockPath as WirePath, FieldKind, FormattingToggle, HeaderFooterArea, InsertSide, ListKind,
+    TocSwitches,
 };
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -466,6 +467,14 @@ fn mutating_cases() -> Vec<Case> {
                 author: "A".into(),
             },
         ),
+        /* Issue #742 — the review switch is saved (`<w:trackRevisions/>`)
+        but sits outside history, so the flip bumps the counter itself. */
+        case(
+            "review: toggle tracking on",
+            text_doc,
+            vec![],
+            Command::ToggleTrackChanges { enabled: true },
+        ),
         case("history: undo", text_doc, vec![insert("x")], Command::Undo),
         case(
             "history: redo",
@@ -581,11 +590,14 @@ fn query_cases() -> Vec<Case> {
             },
         ),
         case("images: rects", text_doc, vec![], Command::GetImageRects),
+        /* Issue #742 — selecting the review mode the engine is already in
+        changes nothing a save would write. (A real flip is a mutation:
+        see `mutating_cases` and `track_changes_flip_is_a_saved_change`.) */
         case(
-            "review: toggle tracking",
+            "review: toggle tracking to its current mode",
             text_doc,
             vec![],
-            Command::ToggleTrackChanges { enabled: true },
+            Command::ToggleTrackChanges { enabled: false },
         ),
         case(
             "ime: preview only",
@@ -760,4 +772,133 @@ fn selection_changed_carries_the_post_command_document_revision() {
         document_revision, edited,
         "a selection move keeps the revision"
     );
+}
+
+/* ---- Issue #742: the signal the shell's unsaved-changes fold reads ------ */
+
+/// The shell marks the document unsaved only when this counter moved across
+/// an accepted command, so every command the UI can send that the engine
+/// answers WITHOUT editing anything must leave it alone: a caret that is
+/// only armed with a pending style, a history step that does not exist, a
+/// Backspace / Delete that has nothing to remove, a Track Changes switch
+/// set to the mode it is already in.
+#[test]
+fn accepted_commands_that_change_nothing_leave_the_revision_alone() {
+    /* Bold on a collapsed caret arms the NEXT typed text; the document
+    is untouched. */
+    let mut e = engine_with(text_doc());
+    let before = e.mutation_seq;
+    let evt = apply(
+        &mut e,
+        Command::ToggleFormatting {
+            attr: FormattingToggle::Bold,
+            underline_style: None,
+        },
+    );
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    assert!(e.pending_format.is_some(), "the toggle armed a pending style");
+    assert_eq!(e.mutation_seq, before, "bold on a collapsed caret");
+
+    /* The same through an explicit `ApplyFormatting` of a collapsed range. */
+    let evt = apply(
+        &mut e,
+        Command::ApplyFormatting {
+            range: None,
+            attrs: TextAttrsPatch {
+                italic: Some(true),
+                ..no_attrs()
+            },
+        },
+    );
+    assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    assert_eq!(e.mutation_seq, before, "italic on a collapsed caret");
+
+    /* Undo / Redo with an empty history. */
+    let mut e = engine_with(text_doc());
+    let before = e.mutation_seq;
+    for cmd in [Command::Undo, Command::Redo] {
+        let evt = apply(&mut e, cmd);
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    }
+    assert_eq!(e.mutation_seq, before, "undo / redo with nothing to step to");
+
+    /* Backspace / Delete at the very start / end of the document remove
+    nothing (`collapsed_delete_plan` -> `Nothing`). */
+    let mut e = engine_with(text_doc());
+    let before = e.mutation_seq;
+    let evt = apply(&mut e, Command::DeleteAtCaret { forward: false, by_word: false });
+    assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    assert_eq!(e.mutation_seq, before, "Backspace at the start of the document");
+}
+
+/// The counterpart: the SAME commands do move it once they have something
+/// to do, so a typed character after a no-op still marks the document.
+#[test]
+fn the_same_commands_move_the_revision_when_they_have_something_to_do() {
+    let mut e = engine_with(text_doc());
+    let before = e.mutation_seq;
+    apply(&mut e, insert("x"));
+    assert!(e.mutation_seq > before, "typing");
+
+    let typed = e.mutation_seq;
+    apply(&mut e, Command::Undo);
+    assert!(e.mutation_seq > typed, "undo of a real step moves it too");
+    let undone = e.mutation_seq;
+    apply(&mut e, Command::Redo);
+    assert!(e.mutation_seq > undone, "redo of a real step moves it too");
+
+    /* Bold over a real range edits the text. */
+    let mut e = engine_with(text_doc());
+    let before = e.mutation_seq;
+    apply(
+        &mut e,
+        Command::ApplyFormatting {
+            range: Some(range(0, 0, 5)),
+            attrs: TextAttrsPatch {
+                bold: Some(true),
+                ..no_attrs()
+            },
+        },
+    );
+    assert!(e.mutation_seq > before, "bold over a range");
+}
+
+/// The Track Changes switch is written by a save (`<w:trackRevisions/>`,
+/// issue #354) but is engine state, not a history step. Flipping it must
+/// move the counter exactly when the saved bytes change - otherwise the
+/// shell's fold (which no longer looks at the command's class) would let a
+/// toggled-and-forgotten setting vanish without a prompt.
+#[test]
+fn track_changes_flip_is_a_saved_change() {
+    let mut e = engine_with(text_doc());
+    apply(
+        &mut e,
+        Command::LoadDocx {
+            bytes: docx_fixture(),
+        },
+    );
+    let save = |e: &mut Engine| -> Vec<u8> {
+        match apply(e, Command::SaveDocx) {
+            Event::DocumentSaved { bytes, .. } => bytes,
+            other => panic!("save answered {other:?}"),
+        }
+    };
+    let off = save(&mut e);
+
+    let seq = e.mutation_seq;
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    assert!(e.mutation_seq > seq, "flipping the switch on");
+    let on = save(&mut e);
+    assert_ne!(off, on, "the saved file carries the switch");
+
+    /* Setting the mode it is already in changes neither. */
+    let seq = e.mutation_seq;
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    assert_eq!(e.mutation_seq, seq, "no flip, no change");
+    assert_eq!(save(&mut e), on, "and the file is the same");
+
+    let seq = e.mutation_seq;
+    apply(&mut e, Command::ToggleTrackChanges { enabled: false });
+    assert!(e.mutation_seq > seq, "flipping it back off");
+    assert_eq!(save(&mut e), off, "back to the original bytes");
 }
