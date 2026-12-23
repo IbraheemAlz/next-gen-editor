@@ -449,16 +449,15 @@ pub enum Event {
         /// state, so a `ToggleTrackChanges` issued by another tab,
         /// macro, or undo path stays in sync.
         is_tracking_changes: bool,
-        /// Issue #38 — total snapshots ever pushed onto the `UndoStack`
-        /// (`UndoStack::depth`). Every interactive edit — typed insert,
-        /// tracked delete, paste, formatting — pushes exactly one new
-        /// snapshot, so a change in this count (and ONLY a change in
-        /// this count) means "a new edit landed," distinct from a plain
-        /// caret move / click, which never pushes. Undo/Redo replay
-        /// existing snapshots and do not change the count. Lets
-        /// `TrackChangesSidebar` re-fetch `revisions_snapshot()` on
-        /// every real edit without a dedicated event or a noisy
-        /// refetch-on-every-caret-move.
+        /// Issue #38 — the number of entries the `UndoStack` holds
+        /// (`UndoStack::depth`, bounded). Every interactive edit that
+        /// starts a new undo step — paste, Enter, formatting, a selection
+        /// delete, the first keystroke of a typing / Backspace burst —
+        /// adds one; a keystroke that continues a burst amends the
+        /// current step and leaves it unchanged (issue #774), as do
+        /// Undo/Redo and every caret move. To learn that the DOCUMENT
+        /// changed, read `document_revision` (the `TrackChangesSidebar`
+        /// refetch key since #774).
         undo_depth: u32,
         /// Issue #42 — `<w:numPr><w:ilvl>` of the paragraph under the
         /// caret. `None` when the paragraph is not a list item. A

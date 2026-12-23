@@ -468,7 +468,8 @@ fn undo_and_redo_restore_the_caret_of_their_step() {
     );
     assert_eq!(caret_pos(&e), top(0, 11));
 
-    /* Typing: each step's own caret. */
+    /* Typing: issue #774 — a burst is ONE step, undone to the caret it
+    started from and redone to the caret it ended at. */
     park(&mut e, top(0, 0));
     for ch in ["a", "b"] {
         apply(
@@ -481,11 +482,29 @@ fn undo_and_redo_restore_the_caret_of_their_step() {
     }
     press(&mut e, MoveDirection::DocEnd, false);
     apply(&mut e, Command::Undo);
-    assert_eq!(caret_pos(&e), top(0, 1), "before the undone `b`");
-    apply(&mut e, Command::Undo);
-    assert_eq!(caret_pos(&e), top(0, 0), "before the undone `a`");
+    assert_eq!(
+        e.undo.current().paragraph_text(0),
+        Some("HelloPASTED world")
+    );
+    assert_eq!(caret_pos(&e), top(0, 0), "before the undone burst");
     apply(&mut e, Command::Redo);
-    assert_eq!(caret_pos(&e), top(0, 1), "after the redone `a`");
+    assert_eq!(caret_pos(&e), top(0, 2), "after the redone burst");
+    /* A click ends the burst: each step keeps its own caret. */
+    park(&mut e, top(0, 2));
+    apply(
+        &mut e,
+        Command::InsertText {
+            at: None,
+            text: "c".to_string(),
+        },
+    );
+    press(&mut e, MoveDirection::DocEnd, false);
+    apply(&mut e, Command::Undo);
+    assert_eq!(caret_pos(&e), top(0, 2), "before the undone `c`");
+    apply(&mut e, Command::Undo);
+    assert_eq!(caret_pos(&e), top(0, 0), "before the undone `ab`");
+    apply(&mut e, Command::Redo);
+    assert_eq!(caret_pos(&e), top(0, 2), "after the redone `ab`");
 
     /* Nothing to undo: the selection is left alone. */
     let mut fresh = engine_with(doc_of("x"));
