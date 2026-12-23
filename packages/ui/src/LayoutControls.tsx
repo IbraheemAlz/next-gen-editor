@@ -36,6 +36,7 @@ import {
     createEditorState,
     type SectionBreakKind,
 } from '@nge/core';
+import { createMenu } from './createMenu';
 import { PageSetupDialog } from './PageSetupDialog';
 import { ParagraphBordersDialog } from './ParagraphBordersDialog';
 import { protectionGate } from './protectionGate';
@@ -99,7 +100,9 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
         await cmd.setColumnsAtCaret(n, gutter());
     };
 
-    const [breaksOpen, setBreaksOpen] = createSignal(false);
+    /* Issue #682 - the shared menu primitive owns the Breaks popup's
+     * open state, focus, arrow-key model, Escape / Tab and dismissal. */
+    const breaksMenu = createMenu();
 
     /* Phase 3 (#40) — section boundaries cannot live inside table
      * cells; the entries grey out there rather than silently erroring. */
@@ -110,13 +113,13 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
      * there and Ctrl+Enter is swallowed rather than erroring. */
     const insertBreak = async () => {
         if (!ready() || inTable()) return;
-        setBreaksOpen(false);
+        breaksMenu.close();
         await cmd.insertPageBreak();
     };
 
     const insertSectionBreak = async (kind: SectionBreakKind) => {
         if (!ready() || inTable()) return;
-        setBreaksOpen(false);
+        breaksMenu.close();
         await cmd.insertSectionBreak(kind);
     };
 
@@ -158,23 +161,17 @@ export const LayoutControls: Component<LayoutControlsProps> = (props) => {
                 <button
                     class="nge-btn nge-layout__btn"
                     type="button"
-                    aria-haspopup="menu"
-                    aria-expanded={breaksOpen()}
                     aria-label="Insert break"
                     title={breaksGate.title('Insert a page or section break')}
                     disabled={!ready() || breaksGate.locked()}
-                    onClick={() => setBreaksOpen((v) => !v)}
+                    {...breaksMenu.trigger}
                 >
                     <span class="nge-layout__icon" aria-hidden="true">↵</span>
                     <span>Breaks</span>
                     <span aria-hidden="true">▾</span>
                 </button>
-                <Show when={breaksOpen()}>
-                    <ul
-                        class="nge-layout__breaks-menu"
-                        role="menu"
-                        onMouseLeave={() => setBreaksOpen(false)}
-                    >
+                <Show when={breaksMenu.open()}>
+                    <ul class="nge-layout__breaks-menu" {...breaksMenu.list}>
                         <li role="none">
                             <button
                                 role="menuitem"
