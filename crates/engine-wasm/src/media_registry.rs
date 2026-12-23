@@ -22,37 +22,10 @@ use std::collections::HashMap;
 
 use engine::ImageBlob;
 
-/// Bytes sampled by [`fingerprint`] (spread evenly over the blob).
-const SAMPLES: usize = 256;
-
-/// A cheap content fingerprint of a blob: its length plus FNV-1a over up
-/// to [`SAMPLES`] bytes spread evenly across it. O(1) in the blob size on
-/// purpose - the check runs after every mutating command, and a 500-picture
-/// document must not hash every megabyte on every keystroke. Sampling the
-/// MIDDLE matters: every PNG starts with the same 8 signature bytes and
-/// ends with the same `IEND` chunk, so a head / tail hash would call any
-/// two equally long PNGs the same.
-pub(crate) fn fingerprint(data: &[u8]) -> u64 {
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut h = FNV_OFFSET ^ (data.len() as u64);
-    h = h.wrapping_mul(FNV_PRIME);
-    if data.is_empty() {
-        return h;
-    }
-    let step = (data.len() / SAMPLES).max(1);
-    let mut i = 0;
-    let mut taken = 0;
-    while i < data.len() && taken < SAMPLES {
-        h ^= u64::from(data[i]);
-        h = h.wrapping_mul(FNV_PRIME);
-        i += step;
-        taken += 1;
-    }
-    /* The last byte always counts, whatever the stride landed on. */
-    h ^= u64::from(data[data.len() - 1]);
-    h.wrapping_mul(FNV_PRIME)
-}
+/// The content fingerprint a registration records - issue #579 moved it
+/// into the engine (`engine::media::media_fingerprint`, also stamped on a
+/// picture the clipboard copies by key only); the ONE definition.
+pub(crate) use engine::media::media_fingerprint as fingerprint;
 
 /// The media keys with no up-to-date bitmap, sorted (a deterministic decode
 /// order). `registered(key)` answers the fingerprint the key's cached bitmap
@@ -110,7 +83,8 @@ mod tests {
         again while the cache still holds A's bitmap. */
         let a = png_like(&[1; 4000]);
         let mut b = png_like(&[1; 4000]);
-        let step = a.len() / SAMPLES;
+        /* 256 bytes are sampled, spread evenly over the blob. */
+        let step = a.len() / 256;
         b[step * 100] = 9; /* equal length, equal head and tail, one sampled byte apart */
         let mut media = HashMap::new();
         media.insert("nge_img_1".to_string(), blob(&b));

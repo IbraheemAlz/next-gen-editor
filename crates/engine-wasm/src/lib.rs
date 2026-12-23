@@ -9951,26 +9951,11 @@ fn build_a11y_table(
     scope: A11yScope<'_>,
     path: &str,
 ) -> A11yTable {
-    /* Pre-compute vMerge row spans: for every (r, c) that is a Restart,
-    count the run of Continue rows directly below at the same column.
-    Continue cells are skipped from the DOM — the Restart cell carries
-    the span. */
-    let n_rows = t.rows.len();
-    let row_span_for = |r: usize, c: usize| -> u32 {
-        let mut span = 1u32;
-        let mut k = r + 1;
-        while k < n_rows
-            && t.rows[k]
-                .cells
-                .get(c)
-                .map(|cell| cell.props.v_merge == engine::VMergeRole::Continue)
-                .unwrap_or(false)
-        {
-            span += 1;
-            k += 1;
-        }
-        span
-    };
+    /* Issue #716 — vMerge row spans through the ONE reading
+    ([`engine::Table::row_spans`], by grid column: a `gridSpan` before a
+    merge no longer shifts it). Continue cells are skipped from the DOM —
+    the Restart cell carries the span. */
+    let spans = t.row_spans();
 
     let mut rows: Vec<A11yRow> = Vec::with_capacity(t.rows.len());
     for (r, row) in t.rows.iter().enumerate() {
@@ -9984,7 +9969,7 @@ fn build_a11y_table(
             }
             let col_span = cell.props.grid_span.max(1) as u32;
             let row_span = if cell.props.v_merge == engine::VMergeRole::Restart {
-                row_span_for(r, c)
+                spans[r][c].max(1)
             } else {
                 1
             };
@@ -10577,7 +10562,13 @@ impl Engine {
                         if parsed.blocks.is_empty() {
                             DocumentTree::from_text("")
                         } else {
-                            DocumentTree::from_blocks(parsed.blocks)
+                            /* Issue #579 — the file's `data:` pictures
+                            become the document's media blobs; issue #714
+                            — its lists the document's numbering. */
+                            let mut doc = DocumentTree::from_blocks(parsed.blocks);
+                            doc.media.extend(parsed.media);
+                            doc.numbering = parsed.numbering;
+                            doc.with_list_markers_refreshed()
                         }
                     } else {
                         DocumentTree::from_paragraphs(plain_text_paragraphs(&text))
@@ -19871,6 +19862,7 @@ impl Engine {
             plain: String::new(),
             html: String::new(),
             docx_fragment: Vec::new(),
+            media: Vec::new(),
             range: None,
         };
         let Some(sel) = self.selection.clone() else {
@@ -19895,7 +19887,9 @@ impl Engine {
         /* Issue #561 — the plain text walks every paragraph the selection
         reaches, the paragraphs formatting would act on (#509): across
         cells, rows and nested tables, a `TABLE_CELLS` rectangle by its
-        rows (cells joined with tabs, rows with newlines). */
+        rows (cells joined with tabs, rows with newlines). Issue #579 — a
+        picture has no plain-text form: `plain` leaves its U+FFFC sentinel
+        out (it travels in `html`). */
         let plain = doc.targets_plain_text(&self.format_targets_in(&doc, &start, &end));
         let estart = to_engine_pos(start);
         let eend = to_engine_pos(end);
@@ -19905,9 +19899,24 @@ impl Engine {
         for high-fidelity round-trip (UX_BEHAVIOR_SPEC §V). The
         paragraph-only `slice` still feeds the legacy `.docx`
         fragment path until `from_rich_paragraphs` learns to accept
-        blocks. */
+        blocks. Issue #579 — every picture's bytes ride its
+        `<img src="data:…">` (bounded), looked up in the REAL tree's
+        media map: the blobs are document-level, a story's synthetic
+        `selection_doc()` tree holds none of its own. Issue #714 — the
+        same tree says which lists are bulleted / numbered and which
+        paragraphs are headings (numbering and styles are document-level
+        too). */
         let block_slice = doc.slice_blocks(estart.clone(), eend.clone());
-        let html = engine::html::to_html_blocks(&block_slice);
+        let engine::html::ClipboardHtml { html, media } =
+            engine::html::to_clipboard_html(&block_slice, self.undo.current());
+        let media = media
+            .into_iter()
+            .map(|(key, blob)| bridge::ClipboardMedia {
+                key,
+                content_type: blob.content_type,
+                data: blob.data,
+            })
+            .collect();
         /* Issue #57 — the shell's prefetch skips the ZIP build. Issue
         #213 — when the source document carries a retained package
         (issue #134), splice its styles/numbering/theme/fontTable parts
@@ -19936,6 +19945,7 @@ impl Engine {
             plain,
             html,
             docx_fragment,
+            media,
             range,
         }
     }
@@ -20012,7 +20022,19 @@ impl Engine {
     /// and splice them in at the caret, replacing any non-empty selection.
     /// The rich counterpart of `do_paste_plain`.
     fn do_paste_html(&mut self, html: String) -> Event {
-        let blocks_in = engine::html::from_html_blocks(&html);
+        /* Issue #579 — a `data:` picture is registered under a key minted
+        in THIS document (`engine::html::HtmlTarget`), not referenced by
+        the source document's key, which names nothing here — or another
+        picture. The worker decodes the new blob after the reply
+        (`pending_media_entries`). Issue #714 — a list item names a list
+        of THIS document (its own list when it is still defined here,
+        else a new one), and every paragraph is formatted through this
+        document's style cascade. */
+        let (blocks_in, adopted) = {
+            let mut target = engine::html::HtmlTarget::new(self.undo.current());
+            let blocks = engine::html::from_html_blocks_into(&html, &mut target);
+            (blocks, target.finish())
+        };
         if blocks_in.is_empty() {
             /* No parseable content — leave the document untouched. */
             return self.selection_changed();
@@ -20028,10 +20050,18 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
-        let (base, start) = match self.paste_base("PasteHtml", &start, end) {
+        let (mut base, start) = match self.paste_base("PasteHtml", &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
         };
+        /* The keys were minted against the current tree's media; deleting
+        the replaced selection never drops a blob (#299), so they are
+        still free in `base`. The numbering is the current tree's plus
+        the lists the fragment needed (a deletion changes no definition). */
+        base.media.extend(adopted.media);
+        if let Some(numbering) = adopted.numbering {
+            base.numbering = numbering;
+        }
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let (new_doc, caret) = if self.tracking_changes {
@@ -33587,6 +33617,16 @@ mod insert_position_tests;
 /// index) is a document, not a trap (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_html_tests;
+
+/// Issues #714 / #716 - a copy -> paste keeps paragraph direction,
+/// alignment, lists, styles, links and table merges: copied in one
+/// headless engine, pasted into another (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_fidelity_tests;
+/// Issue #579 - a picture crosses the clipboard by its bytes: copy in one
+/// headless engine, paste into another under a NEW key (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_media_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
