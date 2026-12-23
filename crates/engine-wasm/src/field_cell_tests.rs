@@ -350,6 +350,63 @@ fn insert_field_works_at_a_cell_caret() {
     assert_eq!(p.fields[0].instruction, "PAGE");
 }
 
+/// The canonical case: "Page X of Y" authored in the cells of the header
+/// table being edited. The fields land in the part (the body is untouched
+/// and the header stays active), F9 pressed inside the header gives them
+/// their values, and so does a save.
+#[test]
+fn insert_field_works_in_the_table_of_an_edited_header() {
+    let (mut engine, rid) = story_tab_tests::header_table_engine();
+    let body = engine.undo.current().to_plain_text();
+    let first = engine.selection.as_ref().expect("selection").caret.clone();
+    let mut second = first.clone();
+    second.path.steps[1] = BridgePathStep::Cell { row: 0, col: 1 };
+    for (at, kind) in [
+        (first, bridge::FieldKind::Page),
+        (second, bridge::FieldKind::NumPages),
+    ] {
+        let evt = engine.do_insert_field(at.clone(), kind);
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+        let caret = engine.selection.as_ref().expect("selection").caret.clone();
+        assert_eq!((caret.path, caret.offset), (at.path, 1));
+        assert!(engine.story_active(), "still in the header");
+    }
+    assert_eq!(engine.undo.current().to_plain_text(), body);
+
+    /* A second page, so that the count is not the inserted placeholder. */
+    let mut longer = engine.undo.current().clone();
+    longer.blocks.push_back(block(plain("more\u{000C}")));
+    longer.blocks.push_back(block(plain("page two")));
+    engine.undo.push(longer);
+    let cells = |part: &[engine::Block]| -> Vec<(String, String)> {
+        let table = part.iter().find_map(|b| b.as_table()).expect("table");
+        table.rows[0]
+            .cells
+            .iter()
+            .map(|c| {
+                let p = c.blocks[0].as_paragraph().expect("paragraph");
+                (p.text.clone(), p.fields[0].instruction.clone())
+            })
+            .collect()
+    };
+    let live = [
+        ("1".to_string(), "PAGE".to_string()),
+        ("2".to_string(), "NUMPAGES".to_string()),
+    ];
+    let Event::DocumentSaved { bytes, .. } = engine.save_docx_bytes("test") else {
+        panic!("saved");
+    };
+    let reread = format_docx::read_docx(&bytes).expect("re-read").document;
+    assert_eq!(
+        cells(reread.headers.values().next().expect("a header part")),
+        live,
+        "the saved file"
+    );
+    engine.do_update_fields();
+    assert!(engine.story_active(), "F9 leaves the header active");
+    assert_eq!(cells(&engine.undo.current().headers[&rid]), live, "F9");
+}
+
 /// A path that names no cell is refused with nothing applied.
 #[test]
 fn insert_field_refuses_a_dangling_cell() {

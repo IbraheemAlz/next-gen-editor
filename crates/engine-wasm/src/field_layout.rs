@@ -116,10 +116,10 @@ pub(crate) fn for_each_field_paragraph(
     f: &mut impl FnMut(&EngineBlockPath, &engine::Paragraph, &ParagraphBox),
 ) {
     match (block, source) {
-        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => {
-            if !pb.fields.is_empty() && fields_match(pb, sp) {
-                f(path, sp, pb);
-            }
+        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp))
+            if !pb.fields.is_empty() && fields_match(pb, sp) =>
+        {
+            f(path, sp, pb);
         }
         (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
             for row in &tb.rows {
