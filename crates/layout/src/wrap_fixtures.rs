@@ -724,16 +724,22 @@ fn wrap_fixtures_are_pinned_by_geometry_fingerprint() {
 /// issue #702: a justified line's trailing space hangs past its segment
 /// (the ink is flush, `width` = segment + one space; an RTL line starts one
 /// space left of its segment) and a word that fits only without its
-/// trailing space stays on its line.
+/// trailing space stays on its line. Re-pinned for issue #767: the width
+/// probe measures the floating picture's sentinel (byte 0 of the float
+/// paragraph) at the 0 px it is drawn with, not at the shaped advance of
+/// its glyph. The RTL face's is wide enough to have pushed a word: the RTL
+/// float paragraph's first line now holds one more (`Rtl/None`: bytes
+/// 0..171 -> 0..180) and every line after it moves; the LTR face's never
+/// crossed a fit.
 const PINNED: &[(&str, u64)] = &[
     ("Ltr/None", 5280054008363808751),
     ("Ltr/Square", 5078290680320167718),
     ("Ltr/TopAndBottom", 7456247194598618380),
     ("Ltr/Tight", 11905508354945762726),
     ("Ltr/Through", 11905508354945762726),
-    ("Rtl/None", 14621382918808522397),
-    ("Rtl/Square", 10165032359638197164),
-    ("Rtl/TopAndBottom", 15296498563202378848),
-    ("Rtl/Tight", 7322866431125611966),
-    ("Rtl/Through", 7322866431125611966),
+    ("Rtl/None", 10496448418135543046),
+    ("Rtl/Square", 10122634748630249800),
+    ("Rtl/TopAndBottom", 9794430722499814182),
+    ("Rtl/Tight", 935815928319610281),
+    ("Rtl/Through", 935815928319610281),
 ];

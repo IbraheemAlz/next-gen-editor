@@ -16,6 +16,8 @@ mod fragment_layout_tests;
 pub mod hyphen;
 #[cfg(test)]
 mod line_compose_tests;
+#[cfg(test)]
+mod line_width_tests;
 pub mod mark;
 #[cfg(test)]
 mod nbsp_tests;
