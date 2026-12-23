@@ -27,6 +27,7 @@ export {
     useDocumentDefaults,
     useTelemetryEndpoint,
     useDebugSurfaces,
+    useOpenLink,
 } from './EngineProvider';
 export type { EngineProviderProps, EngineHandle } from './EngineProvider';
 

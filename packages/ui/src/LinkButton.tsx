@@ -13,7 +13,7 @@ export const LinkButton: Component = () => {
     const state = createEditorState();
     const dialog = linkDialogFor(useEngine());
     const ready = createMemo(() => state.selection() !== undefined);
-    const gate = protectionGate(state, 'setLink');
+    const gate = protectionGate(state, 'setLink', 'removeLink');
 
     /* Ctrl+K in a protected document: the engine says why nothing opens. */
     createEffect(() => {

@@ -27,6 +27,7 @@ import {
     selectionViewForPointer,
 } from '../state/engine-store';
 import { storyMatches, storyOfImage } from './image-keys';
+import { attachLinkFollow } from './link-follow';
 
 /** Issue #80 — footnote / endnote stories ride the header/footer story
  *  protocol (`editing_story`) but live in the body's page flow. Issue
@@ -464,8 +465,10 @@ export function attachPointer(
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('dblclick', onDblClick);
     canvas.addEventListener('click', onClick);
+    const detachLinks = attachLinkFollow(canvas, client, pageIdx, toLocal);
 
     return () => {
+        detachLinks();
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('mousedown', onMouseDown);
         canvas.removeEventListener('pointermove', onPointerMove);

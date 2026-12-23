@@ -102,3 +102,7 @@
     color: var(--nge-color-danger);
     font: 400 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
 }
+
+.nge-link__remove {
+    margin-inline-end: auto;
+}

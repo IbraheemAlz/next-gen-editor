@@ -13,6 +13,7 @@ import {
     createEditorState,
     deviceRatioFor,
     useEngine,
+    useOpenLink,
     type LinkInfo,
 } from '@nge/core';
 import { focusEditorInput } from './focus';
@@ -34,6 +35,7 @@ export const LinkCard: Component<LinkCardProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const dialog = linkDialogFor(useEngine());
+    const openLink = useOpenLink();
     const editGate = protectionGate(state, 'setLink');
     const removeGate = protectionGate(state, 'removeLink');
     const [clicked, setClicked] = createSignal(false);
@@ -132,6 +134,10 @@ export const LinkCard: Component<LinkCardProps> = (props) => {
                             target="_blank"
                             rel="noopener noreferrer"
                             dir="ltr"
+                            onClick={(e) => {
+                                e.preventDefault();
+                                openLink(url());
+                            }}
                         >
                             {shortAddress(url())}
                         </a>

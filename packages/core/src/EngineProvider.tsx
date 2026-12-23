@@ -7,6 +7,7 @@
 import { createContext, useContext, type ParentComponent } from 'solid-js';
 import type { EngineClientLike, EngineClientSnapshots } from './types';
 import type { DocumentDefaults } from './types';
+import { openExternalLink } from './linkAddress';
 
 export type EngineHandle = EngineClientLike & Partial<EngineClientSnapshots>;
 
@@ -41,6 +42,9 @@ const TelemetryEndpointContext = createContext<string | undefined>(undefined);
  */
 const DebugSurfacesContext = createContext<boolean>(false);
 
+/** Issue #149 - what opens a link's address for the user. */
+const OpenLinkContext = createContext<(url: string) => void>(openExternalLink);
+
 export interface EngineProviderProps {
     client: EngineHandle;
     /** Issue #340 - see [`TelemetryEndpointContext`]. */
@@ -49,6 +53,10 @@ export interface EngineProviderProps {
     documentDefaults?: DocumentDefaults;
     /** Issue #389 - see [`DebugSurfacesContext`]. Default `false`. */
     debugSurfaces?: boolean;
+    /** Issue #149 - opens a followed link's address in place of a new tab
+     *  (`openExternalLink`). The address has passed the engine's safe-scheme
+     *  rule. */
+    openLink?: (url: string) => void;
 }
 
 export const EngineProvider: ParentComponent<EngineProviderProps> = (props) => {
@@ -57,7 +65,9 @@ export const EngineProvider: ParentComponent<EngineProviderProps> = (props) => {
             <DocumentDefaultsContext.Provider value={props.documentDefaults}>
                 <TelemetryEndpointContext.Provider value={props.telemetryEndpoint}>
                     <DebugSurfacesContext.Provider value={props.debugSurfaces === true}>
-                        {props.children}
+                        <OpenLinkContext.Provider value={props.openLink ?? openExternalLink}>
+                            {props.children}
+                        </OpenLinkContext.Provider>
                     </DebugSurfacesContext.Provider>
                 </TelemetryEndpointContext.Provider>
             </DocumentDefaultsContext.Provider>
@@ -101,4 +111,10 @@ export function useTelemetryEndpoint(): string | undefined {
  *  (`<EngineProvider debugSurfaces>`); `false` outside any provider. */
 export function useDebugSurfaces(): boolean {
     return useContext(DebugSurfacesContext);
+}
+
+/** Issue #149 - how this host opens a link's address
+ *  (`<EngineProvider openLink>`, else a new tab). */
+export function useOpenLink(): (url: string) => void {
+    return useContext(OpenLinkContext);
 }

@@ -127,6 +127,11 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         close();
     };
 
+    const remove = async (): Promise<void> => {
+        await cmd.removeLink();
+        close();
+    };
+
     const Place = (entry: { to: DocumentPlace; label: string; level: number }) => (
         <button
             type="button"
@@ -169,6 +174,15 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
             onClose={close}
             footer={
                 <>
+                    <Show when={link()}>
+                        <button
+                            class="nge-btn nge-link__remove"
+                            type="button"
+                            onClick={() => void remove()}
+                        >
+                            Remove link
+                        </button>
+                    </Show>
                     <button class="nge-btn" type="button" onClick={close}>
                         Cancel
                     </button>
