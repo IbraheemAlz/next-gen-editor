@@ -26,6 +26,7 @@ use crate::boxes::{
 };
 use crate::column_flow::{ColumnReflow, refit_fragment};
 use crate::page::Margins;
+use crate::para_border::{self, BorderJoin};
 use crate::table_split::{
     SplitRule, recompute_vmerge_spans, restack_rows, restub_continuation, row_cut_points,
     row_units, split_row_in_cells,
@@ -68,9 +69,10 @@ impl HeaderBands {
     }
 }
 
-/// Phase 8a — vertical gap above the footnote separator rule, in layout
-/// pt at scale=1. The renderer multiplies by `scale` if it needs device
-/// pixels.
+/// Phase 8a — the room the footnote separator rule takes above the band,
+/// in points. The paginator reserves it times its scale
+/// ([`Paginator::with_scale`], issue #647: it used to reserve 12 device
+/// pixels at every zoom, so a zoomed page broke elsewhere than the PDF).
 pub const FOOTNOTE_SEPARATOR_HEIGHT_PT: f32 = 12.0;
 
 /// Issue #155 — how far below a row part's height the next negotiation
@@ -197,8 +199,9 @@ const BALANCE_ROOM_EPSILON: f32 = 0.01;
 
 /// Issue #669 — one arrangement of a balanced section's blocks.
 struct BalancePlan {
-    /// Per block: the logical column and the top, section-relative.
-    slots: Vec<(usize, f32)>,
+    /// Per block: the logical column, the top (section-relative) and how
+    /// it continues the border box of the block above it there (#648).
+    slots: Vec<(usize, f32, BorderJoin)>,
     /// The last column was bounded and something did not fit under it.
     overflow: bool,
     /// The smallest column height at which some column would take one
@@ -257,6 +260,8 @@ pub struct Paginator<'r> {
     /// Issue #354 — `<w:mirrorMargins/>`: even-numbered pages swap the
     /// section's left / right margins ([`Margins::for_page`]).
     mirror_margins: bool,
+    /// Issue #647 — layout units per point (see [`Self::with_scale`]).
+    scale: f32,
     /// Set on `new` and after every `start_new_section`; cleared after
     /// the next page flushes. Drives the `First` slot selection when
     /// `title_pg` is on.
@@ -391,6 +396,7 @@ impl<'r> Paginator<'r> {
             title_pg,
             even_and_odd_headers,
             mirror_margins: false,
+            scale: 1.0,
             section_first_page_pending: true,
             column_spec: ColumnSpec::single(),
             column_scale: 1.0,
@@ -436,6 +442,21 @@ impl<'r> Paginator<'r> {
     pub fn with_mirror_margins(mut self, on: bool) -> Self {
         self.mirror_margins = on;
         self
+    }
+
+    /// Issue #647 — the layout units per point the geometry and every
+    /// pushed block are laid out at (default `1.0`). Stamped on the pages
+    /// ([`PageBox::scale`]) and applied to the note-separator gap, the one
+    /// length the paginator itself knows in points.
+    pub fn with_scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// The gap a note band opens with (its separator rule's room), in
+    /// layout units.
+    fn note_separator_height(&self) -> f32 {
+        FOOTNOTE_SEPARATOR_HEIGHT_PT * self.scale
     }
 
     /// Issue #354 — the margins of the page currently being filled: its
@@ -652,11 +673,19 @@ impl<'r> Paginator<'r> {
         }
         let n = self.columns.count();
         let uniform = self.columns.is_uniform();
-        let blocks: Vec<LayoutBlock> = self.cur_blocks.split_off(start);
+        let mut blocks: Vec<LayoutBlock> = self.cur_blocks.split_off(start);
         /* Section's y-baseline = origin.y of the first block placed
         by this section. Captures the bottom of any prior same-page
-        section (e.g. a 1-col title above the 2-col body). */
-        let section_top_y = blocks[0].origin().y;
+        section (e.g. a 1-col title above the 2-col body). Issue #648 —
+        when its first block continued the border box of the section above
+        it, that box closes and the section starts below it. */
+        let first_join = para_border::join_of(&blocks[0]);
+        let section_top_y = blocks[0].origin().y
+            + self
+                .cur_blocks
+                .last()
+                .filter(|_| first_join != BorderJoin::None)
+                .map_or(0.0, para_border::closing_delta);
         let gaps: Vec<(f32, f32)> = blocks.iter().map(stored_gaps).collect();
         /* The gap ABOVE each block when it does not open a column. */
         let gap_above = |j: usize| -> f32 {
@@ -708,6 +737,12 @@ impl<'r> Paginator<'r> {
             area / total_width
         };
 
+        /* Issue #648 — the arrangement is measured from closed boxes, each
+        pair joined where it is stacked; the joins the flow made are kept
+        in case its placement stands. */
+        let flow_joins: Vec<BorderJoin> = blocks.iter().map(para_border::join_of).collect();
+        blocks.iter_mut().for_each(para_border::detach);
+
         /* Issue #669 — the room the page has below the section's top. */
         let body_bottom = self.geometry.content_height()
             - self.cur_footnote_height
@@ -750,6 +785,13 @@ impl<'r> Paginator<'r> {
                     let page = self.cur_page_index();
                     self.watchdog
                         .note(DegradeReason::ColumnBalanceFallback, page);
+                    for (j, &join) in flow_joins.iter().enumerate() {
+                        let (above, rest) = blocks.split_at_mut(j);
+                        para_border::join_above(&mut rest[0], join);
+                        if let Some(prev) = above.last_mut() {
+                            para_border::join_below(prev, join);
+                        }
+                    }
                     let deepest = blocks
                         .iter()
                         .zip(&gaps)
@@ -763,8 +805,13 @@ impl<'r> Paginator<'r> {
             }
         }
 
+        if first_join != BorderJoin::None
+            && let Some(prev) = self.cur_blocks.last_mut()
+        {
+            para_border::close_below(prev);
+        }
         for (j, block) in blocks.into_iter().enumerate() {
-            let (col, top) = plan.slots[j];
+            let (col, top, join) = plan.slots[j];
             let mut block = refits
                 .get_mut(j)
                 .and_then(|row| row[col].take())
@@ -777,6 +824,10 @@ impl<'r> Paginator<'r> {
                 x: self.columns.column(col).x + dx,
                 y: section_top_y + top,
             });
+            para_border::join_above(&mut block, join);
+            if let Some(prev) = self.cur_blocks.last_mut() {
+                para_border::join_below(prev, join);
+            }
             self.cur_blocks.push(block);
         }
         /* Cursor handoff: next section begins below the LONGEST
@@ -796,7 +847,9 @@ impl<'r> Paginator<'r> {
     /// last column takes whatever remains unless `bound_last`, where a
     /// block that does not fit under `limit_h` there marks the
     /// arrangement `overflow`. A block opening a column is never moved on
-    /// (so a block taller than `limit_h` stands alone).
+    /// (so a block taller than `limit_h` stands alone). Issue #648 — the
+    /// `blocks` come with closed border boxes; one stacked under the
+    /// block whose box it continues is measured with the joined room.
     fn plan_balance(
         &self,
         blocks: &[LayoutBlock],
@@ -806,16 +859,27 @@ impl<'r> Paginator<'r> {
         bound_last: bool,
     ) -> BalancePlan {
         let n = self.columns.count();
-        let mut height = |j: usize, col: usize| -> f32 {
-            let Some(row) = refits.get_mut(j) else {
-                return blocks[j].size().height;
+        /* Block `j`'s height in column `col`, and — when it goes under
+        block `j - 1` there — its join and what the join saves: of the room
+        below the upper block, of its own height. */
+        let mut measure = |j: usize, col: usize, stacked: bool| {
+            if let Some(row) = refits.get_mut(j) {
+                row[col].get_or_insert_with(|| self.refit_for_column(&blocks[j], col));
+            }
+            let laid = |j: usize| {
+                refits
+                    .get(j)
+                    .and_then(|row| row[col].as_ref()?.as_ref())
+                    .unwrap_or(&blocks[j])
             };
-            row[col]
-                .get_or_insert_with(|| self.refit_for_column(&blocks[j], col))
-                .as_ref()
-                .unwrap_or(&blocks[j])
-                .size()
-                .height
+            let h = laid(j).size().height;
+            let join = if stacked && j > 0 {
+                para_border::border_join(laid(j - 1), laid(j))
+            } else {
+                BorderJoin::None
+            };
+            let above = para_border::reclaimed_room(laid(j.max(1) - 1), join);
+            (h - para_border::joined_saving(laid(j), join), join, above)
         };
         let mut plan = BalancePlan {
             slots: Vec::with_capacity(blocks.len()),
@@ -830,9 +894,9 @@ impl<'r> Paginator<'r> {
         let mut y_in_col = 0.0_f32;
         let mut prev_after = 0.0_f32;
         for (j, &(before, after)) in gaps.iter().enumerate() {
-            let mut h = height(j, col);
+            let (mut h, mut join, reclaimed) = measure(j, col, y_in_col > 0.0);
             let mut top = if y_in_col > 0.0 {
-                y_in_col + prev_after + before
+                y_in_col + prev_after + before - reclaimed
             } else {
                 0.0
             };
@@ -841,12 +905,12 @@ impl<'r> Paginator<'r> {
                 if col + 1 < n {
                     col += 1;
                     top = 0.0;
-                    h = height(j, col);
+                    (h, join, _) = measure(j, col, false);
                 } else if bound_last {
                     plan.overflow = true;
                 }
             }
-            plan.slots.push((col, top));
+            plan.slots.push((col, top, join));
             y_in_col = top + h;
             prev_after = after;
             bottoms[col] = y_in_col;
@@ -976,11 +1040,7 @@ impl<'r> Paginator<'r> {
     /// they can never diverge.
     fn current_formatted_page_no(&self) -> u32 {
         let doc_page = self.doc_page_offset + self.pages.len() as u32 + 1;
-        let section_start_doc_page = self.doc_page_offset + 1;
-        match self.page_num.start {
-            Some(n) => n + doc_page.saturating_sub(section_start_doc_page),
-            None => doc_page,
-        }
+        self.page_num.number(doc_page, self.doc_page_offset + 1)
     }
 
     /// Issue #71 — how far the given role's HEADER band spills past
@@ -1316,7 +1376,7 @@ impl<'r> Paginator<'r> {
         /* Issue #460 — a paragraph (or the tail of one) entering a column
         of another width wraps to THAT column: the tail of a paragraph
         that ran out of a narrow column re-flows across the wide one. */
-        let block = self.fit_block_to_column(block, usize::from(self.cur_column_index));
+        let mut block = self.fit_block_to_column(block, usize::from(self.cur_column_index));
         /* Issue #278 — the page's header / footer notes open its band
         before any body line is fitted against it. */
         self.seed_band_notes();
@@ -1324,6 +1384,12 @@ impl<'r> Paginator<'r> {
         layer already had this concept; we keep it here so the paginator
         owns every Y-coordinate. */
         self.cur_y += before;
+        /* Issue #648 — a paragraph with the borders of the one right above
+        it continues that one's box: measured with the joined room, the
+        closing room above given back to it. Nothing above changes until
+        the block is placed (`place_atomic`); one that moves on instead
+        takes the join back (`undo_join`). */
+        self.join_border_box(&mut block);
 
         /* Issue #87 stage (c) — past the page cap nothing breaks pages
         any more: append atomically and accept the state. */
@@ -1482,7 +1548,7 @@ impl<'r> Paginator<'r> {
                 bodies.push((*anchor, marker.clone(), body.clone()));
             }
             let sep = if !band_open && !bodies.is_empty() {
-                FOOTNOTE_SEPARATOR_HEIGHT_PT
+                self.note_separator_height()
             } else {
                 0.0
             };
@@ -1620,7 +1686,7 @@ impl<'r> Paginator<'r> {
             return;
         }
         if self.cur_notes.is_empty() && !plan.notes.is_empty() {
-            self.cur_footnote_height += FOOTNOTE_SEPARATOR_HEIGHT_PT;
+            self.cur_footnote_height += self.note_separator_height();
         }
         for n in plan.notes {
             self.cur_footnote_height += n.height;
@@ -1650,7 +1716,7 @@ impl<'r> Paginator<'r> {
         self.cur_footnote_height = if self.cur_notes.is_empty() {
             0.0
         } else {
-            FOOTNOTE_SEPARATOR_HEIGHT_PT + self.cur_notes.iter().map(|n| n.height).sum::<f32>()
+            self.note_separator_height() + self.cur_notes.iter().map(|n| n.height).sum::<f32>()
         };
     }
 
@@ -1707,7 +1773,7 @@ impl<'r> Paginator<'r> {
             return;
         }
         let sep = if self.cur_notes.is_empty() {
-            FOOTNOTE_SEPARATOR_HEIGHT_PT
+            self.note_separator_height()
         } else {
             0.0
         };
@@ -1813,7 +1879,7 @@ impl<'r> Paginator<'r> {
         let allowance = if self.capped {
             f32::INFINITY
         } else {
-            (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - FOOTNOTE_SEPARATOR_HEIGHT_PT).max(0.0)
+            (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - self.note_separator_height()).max(0.0)
         };
         let notice_h = self
             .continuation_notice
@@ -1927,7 +1993,7 @@ impl<'r> Paginator<'r> {
             let sep = if band_open {
                 0.0
             } else {
-                FOOTNOTE_SEPARATOR_HEIGHT_PT
+                self.note_separator_height()
             };
             let remaining = self.body_budget() - sep;
             let h = blocks_height(&c.blocks);
@@ -2007,6 +2073,9 @@ impl<'r> Paginator<'r> {
 
     /// Place `block` at the cursor in the current column, whatever its
     /// height — the "fits" step and every terminal degradation share it.
+    /// The one placement step: the head of a cut paragraph goes through
+    /// here too (`after` = 0), so the block above is always continued when
+    /// the two share a border box (issue #648).
     fn place_atomic(&mut self, mut block: LayoutBlock, after: f32) {
         let h = block.size().height;
         let mut origin = block.origin();
@@ -2017,7 +2086,48 @@ impl<'r> Paginator<'r> {
         origin.y = self.cur_y;
         block.set_origin(origin);
         self.cur_y += h + after;
+        let join = para_border::join_of(&block);
+        if let Some(prev) = self.cur_blocks.last_mut() {
+            para_border::join_below(prev, join);
+        }
         self.cur_blocks.push(block);
+    }
+
+    /// Issue #648 — the block right above the cursor in the current
+    /// column, if any.
+    fn block_above(&self) -> Option<&LayoutBlock> {
+        let col_x = self.current_column_origin_x();
+        self.cur_blocks
+            .last()
+            .filter(|b| (b.origin().x - b.placement_dx() - col_x).abs() < 0.001)
+    }
+
+    /// Issue #648 — make `block`, about to be fitted at the cursor,
+    /// continue the border box of the block above it when they share one
+    /// (else give it a box of its own, whatever it was joined to before),
+    /// and move the cursor up by the closing room that box gives back.
+    fn join_border_box(&mut self, block: &mut LayoutBlock) {
+        para_border::detach(block);
+        let (join, reclaimed) = self.block_above().map_or((BorderJoin::None, 0.0), |prev| {
+            let join = para_border::border_join(prev, block);
+            (join, para_border::reclaimed_room(prev, join))
+        });
+        if join != BorderJoin::None {
+            para_border::join_above(block, join);
+            self.cur_y -= reclaimed;
+        }
+    }
+
+    /// Issue #648 — `block` is not placed here after all: undo
+    /// [`Self::join_border_box`].
+    fn undo_join(&mut self, block: &mut LayoutBlock) {
+        let join = para_border::join_of(block);
+        if join != BorderJoin::None {
+            self.cur_y += self
+                .block_above()
+                .map_or(0.0, |prev| para_border::reclaimed_room(prev, join));
+            para_border::detach(block);
+        }
     }
 
     /// Issue #87 — keep-with-next. The trailing run of `keep_next`
@@ -2046,6 +2156,10 @@ impl<'r> Paginator<'r> {
             return Vec::new();
         }
         let chain: Vec<LayoutBlock> = self.cur_blocks.drain(start..).collect();
+        /* Issue #648 — the box the chain continued ends above it now. */
+        if let Some(anchor) = self.cur_blocks.last_mut() {
+            para_border::close_below(anchor);
+        }
         let anchors: Vec<NoteAnchor> = chain
             .iter()
             .flat_map(collect_note_anchors)
@@ -2147,7 +2261,8 @@ impl<'r> Paginator<'r> {
     /// same content opening that column.
     /// Issue #666 — the moved block itself is handed back to the caller's
     /// flow loop (it re-enters right after its chain, as before).
-    fn advance_with_keep_chain(&mut self, block: LayoutBlock, after: f32) -> Option<Repush> {
+    fn advance_with_keep_chain(&mut self, mut block: LayoutBlock, after: f32) -> Option<Repush> {
+        self.undo_join(&mut block);
         let chain = self.detach_keep_chain();
         self.advance_column_or_flush_page();
         let follower_before = if chain.is_empty() {
@@ -2195,6 +2310,12 @@ impl<'r> Paginator<'r> {
         forced flush. Tail keeps its remaining breaks (already
         index-shifted by `split_page_breaks`). */
         if let Some(&first_break) = para.page_break_after_line.first() {
+            /* Issue #648 — the head re-enters the flow and joins again. */
+            let mut whole = LayoutBlock::Paragraph(para);
+            self.undo_join(&mut whole);
+            let LayoutBlock::Paragraph(para) = whole else {
+                return None;
+            };
             let (head_opt, tail_opt) = split_paragraph_owned(para, first_break + 1);
             if let Some(mut head) = head_opt {
                 /* Strip the consumed break from head's list so the
@@ -2244,6 +2365,9 @@ impl<'r> Paginator<'r> {
         Issue #666 — only the items up to the first that cannot fit are
         built (the fitter never looks past it): a paragraph spanning P
         pages used to collect every remaining line's notes on every page. */
+        /* Issue #648 — whatever line the paragraph is cut after, its
+        border box closes under it. */
+        let remaining = remaining - para.closing_room();
         let FlowItems {
             items,
             line_ends,
@@ -2327,14 +2451,7 @@ impl<'r> Paginator<'r> {
                 self.advance_with_keep_chain(LayoutBlock::Paragraph(tail), after)
             }
             (Some(head), tail) => {
-                let h = head.size.height;
-                let mut head = head;
-                head.origin = Point {
-                    x: self.current_column_origin_x(),
-                    y: self.cur_y,
-                };
-                self.cur_y += h;
-                self.cur_blocks.push(LayoutBlock::Paragraph(head));
+                self.place_atomic(LayoutBlock::Paragraph(head), 0.0);
                 if let Some(tail) = tail {
                     /* Audit gap A.H2 — column-aware tail routing. The
                     head sits where it landed; the tail goes into the
@@ -2516,7 +2633,7 @@ impl<'r> Paginator<'r> {
         /* Start from the room the notes already reserved above leave. */
         let reserved: f32 = if plan.count == k && !plan.notes.is_empty() {
             let sep = if self.cur_notes.is_empty() {
-                FOOTNOTE_SEPARATOR_HEIGHT_PT
+                self.note_separator_height()
             } else {
                 0.0
             };
@@ -2847,15 +2964,9 @@ impl<'r> Paginator<'r> {
         section_start_doc_page: u32,
         env: &engine::FieldEnv,
     ) {
-        /* Audit gap A.M11 — section-relative page numbering.
-        `start: Some(n)` rebases: the section's first page is `n`,
-        every subsequent page is `n + (doc_page -
-        section_start_doc_page)`. `start: None` keeps the doc-wide
-        count. Format renders the integer. */
-        let section_page = match page_num.start {
-            Some(n) => n + doc_page.saturating_sub(section_start_doc_page),
-            None => doc_page,
-        };
+        /* Audit gap A.M11 — section-relative page numbering
+        (`PageNumType::number`); the format renders the integer. */
+        let section_page = page_num.number(doc_page, section_start_doc_page);
         let page_env = env.with_page(Some(page_num.format.render(section_page)), None);
         for f in para.fields.iter_mut() {
             /* Keyword dispatch lives on `engine::Field`; re-build a
@@ -2947,7 +3058,7 @@ impl<'r> Paginator<'r> {
                         - self.footer_intrusion(role)
                         - band_content_h
                 }
-                _ => self.geometry.margins.top + body_bottom + FOOTNOTE_SEPARATOR_HEIGHT_PT,
+                _ => self.geometry.margins.top + body_bottom + self.note_separator_height(),
             }
         };
         let footnote_band_continuation = self
@@ -3047,6 +3158,7 @@ impl<'r> Paginator<'r> {
             `<w:mirrorMargins/>`; body, bands, notes, columns, floats,
             decorations, paint, PDF and hit-testing all read THIS. */
             margins: self.current_page_margins(),
+            scale: self.scale,
             blocks,
             header,
             footer,
@@ -3087,7 +3199,7 @@ impl<'r> Paginator<'r> {
                 /* Issue #354 — the band spans THIS page's text column. */
                 x0: page.margins.left,
                 x1: page.size.width - page.margins.right,
-                top: page.footnotes.y - FOOTNOTE_SEPARATOR_HEIGHT_PT,
+                top: page.footnotes.y - self.note_separator_height(),
                 bottom: page.footnotes.y + page.footnotes.content_height(),
                 floor: self.geometry.margins.top + self.header_intrusion(role),
             };
@@ -3236,7 +3348,11 @@ fn blocks_height(blocks: &[LayoutBlock]) -> f32 {
 /// offset, issue #173); returns the total height.
 fn restack_blocks(blocks: &mut [LayoutBlock]) -> f32 {
     let mut y = 0.0_f32;
-    for b in blocks.iter_mut() {
+    for i in 0..blocks.len() {
+        let (above, rest) = blocks.split_at_mut(i);
+        let b = &mut rest[0];
+        /* Issue #648 — the slice's own border boxes. */
+        y = para_border::join_stacked(above.last_mut(), b, y);
         let x = b.placement_dx();
         b.set_origin(Point { x, y });
         y += b.size().height;
@@ -3273,20 +3389,29 @@ fn split_note_blocks(
     let mut tail_first = 0u32;
     let mut iter = blocks.iter().enumerate();
     for (idx, b) in iter.by_ref() {
-        let h = b.size().height;
+        /* Issue #648 — stacked as it lands in the head: joined to the
+        border box above it, its own box closed. */
+        let mut c = b.clone();
+        let at = para_border::join_stacked(head.last_mut(), &mut c, y);
+        let h = c.size().height;
         tail_first = idx as u32;
-        if y + h <= budget {
-            let mut c = b.clone();
+        if at + h <= budget {
             let x = c.placement_dx();
-            c.set_origin(Point { x, y });
+            c.set_origin(Point { x, y: at });
             head.push(c);
-            y += h;
+            y = at + h;
             tail_first = idx as u32 + 1;
             continue;
         }
-        match b {
+        y = at;
+        match &c {
             LayoutBlock::Paragraph(p) => {
                 let (hd, tl) = split_paragraph_at_line(p, budget - y);
+                if hd.is_none()
+                    && let Some(last) = head.last_mut()
+                {
+                    para_border::close_below(last);
+                }
                 if let Some(mut hd) = hd {
                     hd.origin = Point { x: 0.0, y };
                     head.push(LayoutBlock::Paragraph(hd));
@@ -3626,6 +3751,9 @@ pub fn split_paragraph_at_line(
     if para.lines.is_empty() {
         return (Some(para.clone()), None);
     }
+    /* Issue #648 — a bordered paragraph also needs the room that closes
+    its box under the last line it keeps. */
+    let budget = budget - para.closing_room();
     /* Find the split index — the first line whose bottom edge exceeds
     `budget`. Lines stack top-to-bottom; a line's bottom is
     `origin.y + height`. Not even the first line fitting gives a `None`
@@ -3692,7 +3820,8 @@ pub fn split_paragraph_at_line_index(
 /// field overlays are duplicated onto both halves (the paginator decides
 /// per page which copy gets stamped); the gap above stays with the head,
 /// the gap below, the keep-with-next flag and the review mark with the
-/// tail.
+/// tail. Issue #648 — both halves keep the borders: the head's box closes
+/// under its last line, the tail's opens again above its first.
 pub fn split_paragraph_owned(
     mut para: ParagraphBox,
     split_idx: usize,
@@ -3703,6 +3832,9 @@ pub fn split_paragraph_owned(
     if split_idx >= para.lines.len() {
         return (Some(para), None);
     }
+    /* The text splits bare; each half then takes its border room. */
+    let borders = para.borders.clone();
+    para.set_borders(None);
     let mut tail_lines = para.lines.split_off(split_idx);
     let split_y = tail_lines
         .first()
@@ -3722,7 +3854,7 @@ pub fn split_paragraph_owned(
         .map(|l| l.origin.y + l.height)
         .unwrap_or(0.0);
     let (head_pb, tail_pb) = split_page_breaks(&para.page_break_after_line, split_idx);
-    let tail = ParagraphBox {
+    let mut tail = ParagraphBox {
         origin: Point { x: 0.0, y: 0.0 },
         size: Size {
             width: para.size.width,
@@ -3739,7 +3871,7 @@ pub fn split_paragraph_owned(
         that ends up on the tail still gets re-evaluated. */
         fields: para.fields.clone(),
         page_break_after_line: tail_pb,
-        borders: para.borders.clone(),
+        borders: None,
         shading: para.shading,
         keep_next: para.keep_next,
         /* A continuation has no gap above it, and never re-breaks. */
@@ -3751,7 +3883,7 @@ pub fn split_paragraph_owned(
         /* Issue #262 — the paragraph mark ends the tail. */
         review_mark: para.review_mark,
     };
-    let head = ParagraphBox {
+    let mut head = ParagraphBox {
         size: Size {
             width: para.size.width,
             height: head_height,
@@ -3767,6 +3899,15 @@ pub fn split_paragraph_owned(
         review_mark: None,
         ..para
     };
+    if let Some(b) = borders {
+        let mut upper = b.clone();
+        upper.below = b.closed_below();
+        head.set_borders(Some(upper));
+        let mut lower = b;
+        lower.above = lower.closed_above();
+        lower.join = BorderJoin::None;
+        tail.set_borders(Some(lower));
+    }
     (Some(head), Some(tail))
 }
 
@@ -4956,6 +5097,55 @@ mod tests {
         assert_eq!(header_tag(&pages[1]), 10, "displays 3 → default band");
         assert_eq!(pages[0].page_number, 2, "formatted number stamped");
         assert_eq!(pages[1].page_number, 3);
+    }
+
+    /// Issue #732 — a restart near the top of the counter's range: the second
+    /// page overflowed (a panic with overflow checks on, page 0 without).
+    /// Every page past the top shows the top, in the stamp and in its PAGE
+    /// field; letters fall back to decimal instead of 165 million of them.
+    #[test]
+    fn a_page_number_restart_at_the_top_of_the_range_saturates() {
+        for (format, last) in [
+            (engine::PageNumFormat::Decimal, "4294967295"),
+            (engine::PageNumFormat::UpperLetter, "4294967295"),
+            (engine::PageNumFormat::LowerRoman, "4294967295"),
+        ] {
+            let mut pag = Paginator::new(
+                a4_geometry(),
+                HeaderBands::default(),
+                HeaderBands::default(),
+                false,
+                true,
+            );
+            pag.set_page_numbering(
+                engine::PageNumType {
+                    start: Some(u32::MAX - 1),
+                    format,
+                },
+                7,
+            );
+            for i in 0..4 {
+                if i > 0 {
+                    pag.force_page_break();
+                }
+                let mut p = fake_paragraph(1, 16.0);
+                p.fields.push(crate::boxes::LayoutField {
+                    byte_range: 0..1,
+                    instruction: "PAGE".into(),
+                    evaluated_text: None,
+                });
+                pag.push_block(LayoutBlock::Paragraph(p), 0.0, 0.0);
+            }
+            let pages = pag.finish();
+            assert_eq!(
+                pages.iter().map(|p| p.page_number).collect::<Vec<_>>(),
+                [u32::MAX - 1, u32::MAX, u32::MAX, u32::MAX]
+            );
+            let LayoutBlock::Paragraph(p) = &pages[3].blocks[0] else {
+                panic!("a paragraph");
+            };
+            assert_eq!(p.fields[0].evaluated_text.as_deref(), Some(last));
+        }
     }
 
     /// Issue #354 — `<w:mirrorMargins/>`: a section's left / right margins
@@ -7574,6 +7764,7 @@ mod tests {
                 height: g.height,
             },
             margins: g.margins,
+            scale: 1.0,
             blocks: Vec::new(),
             header: None,
             footer: None,

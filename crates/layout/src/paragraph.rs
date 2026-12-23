@@ -130,6 +130,48 @@ fn next_note_marker_start(objects: &[InlineObjectInfo], from: u32, before: u32) 
         .min()
 }
 
+/// Issue #767 — the picture / text box whose U+FFFC sentinel a TEXT glyph
+/// at paragraph byte `at` stands for. Note markers, symbols and positional
+/// tabs are pieces of their own ([`is_own_piece`]) and never reach a text
+/// glyph.
+fn sentinel_object(objects: &[InlineObjectInfo], at: u32) -> Option<&InlineObjectInfo> {
+    objects.iter().find(|info| {
+        info.at == at
+            && matches!(
+                info.kind,
+                InlineObjectInfoKind::Image { .. }
+                    | InlineObjectInfoKind::FloatingImage { .. }
+                    | InlineObjectInfoKind::TextBox { .. }
+            )
+    })
+}
+
+/// Issue #69 / #83 — a FLOATING object (a `<wp:anchor>` picture, a text
+/// box that is not in line): its sentinel reserves no width and grows no
+/// line; the paginator positions the object against its frame.
+fn is_floating(kind: &InlineObjectInfoKind) -> bool {
+    match kind {
+        InlineObjectInfoKind::FloatingImage { .. } => true,
+        InlineObjectInfoKind::TextBox { text_box, .. } => !text_box.inline,
+        _ => false,
+    }
+}
+
+/// Issue #767 — the advance a text glyph takes on a line: ONE rule for the
+/// line builder ([`build_line`]) and the composer's width probe
+/// ([`measure_text`]), so the breaker measures exactly what is painted. A
+/// sentinel of an in-line picture / text box takes the object's reserved
+/// width, a floating object's nothing, every other glyph its shaped
+/// advance. (The probe used to sum the sentinel glyph's own advance — a few
+/// px — so a line holding a picture overflowed the column.)
+fn text_glyph_advance(object: Option<&InlineObjectInfo>, shaped: f32) -> f32 {
+    match object {
+        None => shaped,
+        Some(info) if is_floating(&info.kind) => 0.0,
+        Some(info) => info.width_px,
+    }
+}
+
 /// Issue #357 — the positional tab anchored exactly at paragraph byte `at`.
 fn positional_tab_at(objects: &[InlineObjectInfo], at: usize) -> Option<&InlineObjectInfo> {
     objects.iter().find(|o| {
@@ -362,16 +404,20 @@ fn layout_paragraph_in(
     in the shrunken content space — alignment_origin_x positions inside it
     — and the leading-edge shift drops onto the line origin. */
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
-    let mut composed = match &fragment {
-        None => compose_lines_with_width(&cfg, content_width),
-        Some(range) => compose_fragment_with_width(&cfg, content_width, range.clone()),
-    };
     /* Issue #460 — where the fragment sits in its paragraph (a whole
     paragraph is both). */
     let starts_paragraph = fragment.as_ref().is_none_or(|r| r.start == 0);
     let ends_paragraph = fragment.as_ref().is_none_or(|r| r.end >= cfg.text.len());
     let first_line_index = usize::from(!starts_paragraph);
     let fragment_start = fragment.as_ref().map_or(0, |r| r.start as u32);
+    /* Issue #760 — every line is broken, justified and aligned in ITS
+    width: the first line's is narrowed (widened) by the first-line
+    (hanging) indent. */
+    let widths = LineWidths::of(&cfg, content_width);
+    let mut composed = match &fragment {
+        None => compose_lines_with_width(&cfg, widths),
+        Some(range) => compose_fragment_with_width(&cfg, widths, range.clone()),
+    };
 
     /* Audit gap A.M3 / L2.1 (#6) — geometric tab stops. Pass runs
     BEFORE justify so post-fix advances are baked into `line.width`
@@ -421,7 +467,12 @@ fn layout_paragraph_in(
             if (i == last && ends_paragraph) || !*broke {
                 continue;
             }
-            justify_line(line, content_width, cfg.text, cfg.fonts);
+            justify_line(
+                line,
+                widths.avail(i + first_line_index),
+                cfg.text,
+                cfg.fonts,
+            );
         }
     }
 
@@ -434,19 +485,6 @@ fn layout_paragraph_in(
         (cfg.indent_end_px, cfg.indent_start_px)
     } else {
         (cfg.indent_start_px, cfg.indent_end_px)
-    };
-
-    /* Issue #50 — a list paragraph's `<w:hanging>` is the MARKER's gutter,
-    not a first-text-line outdent: Word renders the marker inline at
-    `start − hanging` and tabs the body text to `start`. Our marker is a
-    side-car box (`build_marker`), so every text line must sit at the start
-    indent — outdenting the first line would slide it underneath the marker
-    glyph. Non-list paragraphs keep the classic hanging behaviour. */
-    let has_marker = cfg.marker_text.as_deref().is_some_and(|t| !t.is_empty());
-    let hanging_for_lines = if has_marker {
-        0.0
-    } else {
-        cfg.hanging_indent_px
     };
 
     /* Position each line within the paragraph. `origin.y` stacks by the
@@ -472,13 +510,10 @@ fn layout_paragraph_in(
         Both already in layout px. Subsequent lines — soft-wrapped OR forced
         by a soft break (Shift+Enter) — hug `leading_off` (the Golden Rule;
         see `first_line_offset_px`). Issue #460 — a fragment that does not
-        start the paragraph has no first line. */
-        let first_line_extra = first_line_offset_px(
-            i + first_line_index,
-            cfg.first_line_indent_px,
-            hanging_for_lines,
-        );
-        let avail = (content_width - first_line_extra).max(0.0);
+        start the paragraph has no first line. Issue #760 — the line was
+        broken in this same `avail`. */
+        let first_line_extra = widths.offset(i + first_line_index);
+        let avail = widths.avail(i + first_line_index);
         /* Issue #702 — the white space a wrapped line ends with hangs past
         the trailing margin: only the ink is aligned. */
         let hang = hanging_advance(&line, cfg.text, broke, avail);
@@ -517,8 +552,21 @@ fn layout_paragraph_in(
     is the paragraph MARK's: sized from the zero-width mark span the
     caller passes (`crate::mark`), not from the document default. */
     if lines.is_empty() {
-        let inner_origin =
-            alignment_origin_x(0.0, 0.0, content_width, cfg.alignment, cfg.base_direction);
+        /* Issue #760 — the placeholder is the paragraph's first line: it sits
+        where typed text would start, at the first-line (hanging) indent,
+        exactly like a text line (`first_line_origin_shift` above). */
+        let inner_origin = alignment_origin_x(
+            0.0,
+            0.0,
+            widths.avail(first_line_index),
+            cfg.alignment,
+            cfg.base_direction,
+        );
+        let first_line_origin_shift = if rtl {
+            0.0
+        } else {
+            widths.offset(first_line_index)
+        };
         let (baseline, height) = crate::mark::empty_line_extents(
             cfg.fonts,
             cfg.spans.first(),
@@ -528,7 +576,7 @@ fn layout_paragraph_in(
         );
         let mut line = LineBox {
             origin: Point {
-                x: leading_off + inner_origin,
+                x: leading_off + first_line_origin_shift + inner_origin,
                 y: 0.0,
             },
             baseline,
@@ -563,7 +611,7 @@ fn layout_paragraph_in(
     line layout — purely a side-car run. Issue #460 — only the fragment
     that starts the paragraph carries it. */
     let marker = if starts_paragraph {
-        build_marker(&cfg, leading_off, lines.first())
+        build_marker(&cfg, lines.first())
     } else {
         None
     };
@@ -682,12 +730,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     indent — i.e. `indent_end_px`, which is what `leading_off` holds. */
     let box_x0 = leading_off;
     let box_x1 = leading_off + content_width;
-    let has_marker = cfg.marker_text.as_deref().is_some_and(|t| !t.is_empty());
-    let hanging_for_lines = if has_marker {
-        0.0
-    } else {
-        cfg.hanging_indent_px
-    };
+    let widths = LineWidths::of(&cfg, content_width);
     let band_h = if cfg.line_height > 0.5 {
         cfg.line_height
     } else {
@@ -711,7 +754,9 @@ pub fn layout_paragraph_wrapped_with_cap(
         let ignore_cuts = bands > band_cap;
         capped |= ignore_cuts;
         let cuts: &[crate::wrap::WrapCutout] = if ignore_cuts { &[] } else { cutouts };
-        let fl = first_line_offset_px(lines.len(), cfg.first_line_indent_px, hanging_for_lines);
+        /* Issue #760 — the same first-line offset the unwrapped composer
+        breaks with (`LineWidths`). */
+        let fl = widths.offset(lines.len());
         let (cx0, cx1) = if rtl {
             (box_x0, (box_x1 - fl).max(box_x0))
         } else {
@@ -773,7 +818,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         lines.extend(band.lines);
     }
 
-    let marker = build_marker(&cfg, leading_off, lines.first());
+    let marker = build_marker(&cfg, lines.first());
     let paragraph = ParagraphBox {
         origin: Point::default(),
         size: Size {
@@ -1025,11 +1070,15 @@ fn fit_segment_line(
     None
 }
 
-fn build_marker(
-    cfg: &ParagraphConfig<'_>,
-    leading_off: f32,
-    first_line: Option<&LineBox>,
-) -> Option<MarkerBox> {
+/// Issue #778 — the marker sits in the LEADING gutter, measured from the
+/// leading edge by the logical start indent (`indent_start_px`) in both
+/// directions: an LTR text column starts `start` from the left edge, an
+/// RTL one ends `start` from the right edge (the line placement above),
+/// so an RTL marker is mirrored into the right-hand hanging gutter. (The
+/// RTL path used to take the END indent — the physical-left inset — so
+/// the marker landed inside the text of a list item.)
+fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Option<MarkerBox> {
+    let leading_off = cfg.indent_start_px;
     let text = cfg.marker_text.as_deref()?;
     if text.is_empty() {
         return None;
@@ -1163,35 +1212,21 @@ fn build_marker(
     })
 }
 
-/// Adapter that lets the indent-aware path call the existing `compose_lines`
-/// (which read `cfg.max_width`) with the shrunken content width. Phase 1
-/// call sites passed `indent_start_px == indent_end_px == 0`, so the shrunk
-/// width equals `max_width` and behaviour is preserved byte-for-byte.
-fn compose_lines_with_width<'a>(
-    cfg: &ParagraphConfig<'a>,
-    content_width: f32,
-) -> Vec<(LineBox, bool)> {
+/// Adapter that lets the indent-aware path call `compose_lines` with the
+/// paragraph's per-line widths (issue #760, [`LineWidths`]). The scoped
+/// config drops the indents and the marker: the composer reads every
+/// line's width from `widths`, never from the config.
+fn compose_lines_with_width(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Vec<(LineBox, bool)> {
     let scoped = ParagraphConfig {
-        text: cfg.text,
-        fonts: cfg.fonts,
-        spans: cfg.spans,
-        base_direction: cfg.base_direction,
-        max_width: content_width,
-        line_height: cfg.line_height,
-        line_height_exact: cfg.line_height_exact,
-        alignment: cfg.alignment,
+        max_width: widths.content,
         indent_start_px: 0.0,
         indent_end_px: 0.0,
         first_line_indent_px: 0.0,
         hanging_indent_px: 0.0,
         marker_text: None,
-        px_size_for_marker: cfg.px_size_for_marker,
-        inline_objects: cfg.inline_objects,
-        tab_stops_px: cfg.tab_stops_px,
-        font_line: cfg.font_line,
-        hyphenation: cfg.hyphenation,
+        ..*cfg
     };
-    compose_lines(&scoped)
+    compose_lines(&scoped, widths)
 }
 
 /// Issue #460 — [`compose_lines_with_width`] over the fragment `range`
@@ -1200,14 +1235,15 @@ fn compose_lines_with_width<'a>(
 /// belongs to it when its byte lies in `range.start ..= range.end`, a
 /// non-empty one only by a non-empty overlap. A fragment that ends inside
 /// a segment ended at a width break there, so its last line counts as
-/// broken (justified like any mid-paragraph line).
+/// broken (justified like any mid-paragraph line). Issue #760 — only a
+/// fragment that starts the paragraph has a first line.
 fn compose_fragment_with_width(
     cfg: &ParagraphConfig<'_>,
-    content_width: f32,
+    widths: LineWidths,
     range: std::ops::Range<usize>,
 ) -> Vec<(LineBox, bool)> {
     let scoped = ParagraphConfig {
-        max_width: content_width,
+        max_width: widths.content,
         indent_start_px: 0.0,
         indent_end_px: 0.0,
         first_line_indent_px: 0.0,
@@ -1223,6 +1259,7 @@ fn compose_fragment_with_width(
     /* Issue #706 — the WHOLE paragraph's levels; the fragment's lines are
     reordered from them. */
     let bidi = paragraph_bidi(&scoped);
+    let first_line_index = usize::from(range.start != 0);
     let last_seg = segments.len() - 1;
     let mut lines: Vec<(LineBox, bool)> = vec![];
     for (si, &(lo, hi)) in segments.iter().enumerate() {
@@ -1238,7 +1275,8 @@ fn compose_fragment_with_width(
             }
             (clo, chi)
         };
-        let mut seg_lines = compose_width_lines(&scoped, &bidi, &breaks, clo, chi);
+        let base = first_line_index + lines.len();
+        let mut seg_lines = compose_width_lines(&scoped, &bidi, &breaks, clo, chi, widths, base);
         if seg_lines.is_empty() {
             seg_lines.push((build_line(&scoped, &bidi, clo, chi), false));
         }
@@ -1776,7 +1814,60 @@ fn first_line_offset_px(line_index: usize, first_line_px: f32, hanging_px: f32) 
     }
 }
 
-fn compose_lines(cfg: &ParagraphConfig<'_>) -> Vec<(LineBox, bool)> {
+/// Issue #760 — the width every line of a paragraph is composed, justified
+/// and aligned in: ONE resolution for the greedy breaker
+/// ([`compose_width_lines`]: the fit test, the soft-hyphen and automatic
+/// hyphenation probes, the forced in-word break), justification, the
+/// alignment offset and the float-wrap composer's first band. Line `i`
+/// (its ABSOLUTE index in the paragraph, soft-break lines counted) is
+/// `content − first_line_offset_px(i)`: a `<w:firstLine>` indent narrows
+/// the first line, a `<w:hanging>` indent widens it, every later line has
+/// the whole content width. Before #760 the breaker filled every line to
+/// the content width, so an indented first line overflowed the trailing
+/// margin by the indent.
+#[derive(Debug, Clone, Copy)]
+struct LineWidths {
+    /// The content width after the start / end indents.
+    content: f32,
+    first_line_px: f32,
+    /// `<w:hanging>` as it applies to the TEXT lines: `0` for a list
+    /// paragraph, whose hanging indent is the marker's gutter (issue #50).
+    hanging_px: f32,
+}
+
+impl LineWidths {
+    fn of(cfg: &ParagraphConfig<'_>, content: f32) -> Self {
+        /* Issue #50 — a list paragraph's `<w:hanging>` is the MARKER's
+        gutter, not a first-text-line outdent: Word renders the marker
+        inline at `start − hanging` and tabs the body text to `start`. Our
+        marker is a side-car box (`build_marker`), so every text line must
+        sit at the start indent — outdenting the first line would slide it
+        underneath the marker glyph. Non-list paragraphs keep the classic
+        hanging behaviour. */
+        let has_marker = cfg.marker_text.as_deref().is_some_and(|t| !t.is_empty());
+        LineWidths {
+            content,
+            first_line_px: cfg.first_line_indent_px,
+            hanging_px: if has_marker {
+                0.0
+            } else {
+                cfg.hanging_indent_px
+            },
+        }
+    }
+
+    /// The leading-edge offset of line `index` ([`first_line_offset_px`]).
+    fn offset(&self, index: usize) -> f32 {
+        first_line_offset_px(index, self.first_line_px, self.hanging_px)
+    }
+
+    /// The width line `index` is composed in.
+    fn avail(&self, index: usize) -> f32 {
+        (self.content - self.offset(index)).max(0.0)
+    }
+}
+
+fn compose_lines(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Vec<(LineBox, bool)> {
     if cfg.text.is_empty() {
         return vec![];
     }
@@ -1789,7 +1880,7 @@ fn compose_lines(cfg: &ParagraphConfig<'_>) -> Vec<(LineBox, bool)> {
     so output stays byte-identical to the pre-soft-break composer and the
     visual-diff goldens hold at 0.000 %. */
     if segments.len() == 1 {
-        return compose_width_lines(cfg, &bidi, &breaks, 0, cfg.text.len());
+        return compose_width_lines(cfg, &bidi, &breaks, 0, cfg.text.len(), widths, 0);
     }
 
     /* Each U+2028 LINE SEPARATOR (inserted by Shift+Enter) forces a line
@@ -1805,7 +1896,7 @@ fn compose_lines(cfg: &ParagraphConfig<'_>) -> Vec<(LineBox, bool)> {
     let mut lines: Vec<(LineBox, bool)> = vec![];
     let last_seg = segments.len() - 1;
     for (si, &(lo, hi)) in segments.iter().enumerate() {
-        let mut seg_lines = compose_width_lines(cfg, &bidi, &breaks, lo, hi);
+        let mut seg_lines = compose_width_lines(cfg, &bidi, &breaks, lo, hi, widths, lines.len());
         if seg_lines.is_empty() {
             /* Empty hard segment (doubled separators, or a soft break at the
             very start / end) — emit a zero-width placeholder line so the
@@ -1889,18 +1980,28 @@ fn soft_break_segments(text: &str) -> Vec<(usize, usize)> {
 /// was cut mid-word. The range's own end is the last candidate — a range
 /// cut by a soft break has no UAX #14 opportunity there (the break comes
 /// after the separator), and its last word must wrap at its space too.
+///
+/// Issue #760 — every line is filled to ITS width, `widths.avail(base +
+/// k)` for the range's `k`-th line (`base` = the paragraph-absolute index
+/// of the range's first line): the first line of a first-line-indented
+/// paragraph is narrower, a hanging one's wider.
 fn compose_width_lines(
     cfg: &ParagraphConfig<'_>,
     bidi: &ParagraphBidi,
     breaks: &[usize],
     lo: usize,
     hi: usize,
+    widths: LineWidths,
+    base: usize,
 ) -> Vec<(LineBox, bool)> {
     if lo >= hi {
         return vec![];
     }
 
     let mut lines: Vec<(LineBox, bool)> = vec![];
+    /* The width of the line being filled: it changes only when a line is
+    committed. */
+    let avail = |lines: &Vec<(LineBox, bool)>| widths.avail(base + lines.len());
     let mut start = lo;
     let mut last_fit_end = start;
     /* `line_width` is the accumulated width of `[start..seg_from]` — the run
@@ -1918,6 +2019,7 @@ fn compose_width_lines(
         .chain(std::iter::once(hi));
     for b in candidates {
         while seg_from < b {
+            let width = avail(&lines);
             let seg_width = measure_text(
                 cfg.fonts,
                 &cfg.text[seg_from..b],
@@ -1926,14 +2028,14 @@ fn compose_width_lines(
                 cfg.base_direction,
                 cfg.inline_objects,
             );
-            if segment_fits(cfg, cfg.max_width, line_width, seg_from, b, seg_width) {
+            if segment_fits(cfg, width, line_width, seg_from, b, seg_width) {
                 line_width += seg_width;
                 seg_from = b;
                 /* Issue #335 — a line may END right after a U+00AD only when
                 the hyphen it then draws fits too; the text still continues
                 past it at its natural (invisible) width. */
                 if !ends_at_soft_hyphen(cfg.text, b)
-                    || line_width + break_hyphen_advance(cfg, start, b) <= cfg.max_width
+                    || line_width + break_hyphen_advance(cfg, start, b) <= width
                 {
                     last_fit_end = b;
                 }
@@ -1944,7 +2046,7 @@ fn compose_width_lines(
             next line. */
             if let Some(hy) = cfg.hyphenation
                 && let Some(at) = crate::hyphen::auto_hyphen_point(
-                    cfg, hy, &lines, start, seg_from, b, line_width,
+                    cfg, hy, &lines, start, seg_from, b, line_width, width,
                 )
                 && at > start
             {
@@ -1968,7 +2070,7 @@ fn compose_width_lines(
             /* Not even the segment's first piece fits on a fresh line. Force
             a break inside it so the word wraps instead of overflowing the
             page (CSS `overflow-wrap: anywhere`). */
-            let force = char_break_fit(cfg, bidi, start, b);
+            let force = char_break_fit_width(cfg, bidi, start, b, width);
             lines.push((build_line(cfg, bidi, start, force), true));
             start = force;
             seg_from = force;
@@ -2109,18 +2211,8 @@ fn broken_line(
 }
 
 /// Largest forced-break position in `[start..hard_end]` whose rendered
-/// text fits within `cfg.max_width` ([`char_break_fit_width`]).
-fn char_break_fit(
-    cfg: &ParagraphConfig<'_>,
-    bidi: &ParagraphBidi,
-    start: usize,
-    hard_end: usize,
-) -> usize {
-    char_break_fit_width(cfg, bidi, start, hard_end, cfg.max_width)
-}
-
-/// [`char_break_fit`] against an explicit width — issue #82's segment
-/// composer fits into a line segment narrower than the content box.
+/// text fits within `max_width` — the line's own width (issue #760,
+/// [`LineWidths`]) or issue #82's line segment.
 ///
 /// Issue #703 — only [`forced_break_stops`] qualify, never an arbitrary
 /// character boundary. The widest grapheme prefix that fits is found first
@@ -2131,6 +2223,12 @@ fn char_break_fit(
 /// that stop is taken so the composer always makes progress (the piece
 /// then overflows the line by itself — better than an infinite loop or a
 /// split cluster).
+///
+/// Issue #767 — a stop at or past the end of the segment's INK (an
+/// unbreakable piece wider than the line — an in-line picture, one wide
+/// glyph — followed only by white space) takes the whole segment: the
+/// white space hangs on the overflowing line (#702) instead of opening
+/// the next one.
 fn char_break_fit_width(
     cfg: &ParagraphConfig<'_>,
     bidi: &ParagraphBidi,
@@ -2168,10 +2266,16 @@ fn char_break_fit_width(
         .last()
         .unwrap_or(0);
     let stops = forced_break_stops(cfg, bidi, start, overflow_at + lookahead);
-    fit.and_then(|f| stops.iter().rev().find(|&&s| s <= f).copied())
+    let at = fit
+        .and_then(|f| stops.iter().rev().find(|&&s| s <= f).copied())
         .or(stops.first().copied())
         .or(first)
-        .unwrap_or(hard_end)
+        .unwrap_or(hard_end);
+    if at >= ink_end(cfg.text, start, hard_end) {
+        hard_end
+    } else {
+        at
+    }
 }
 
 /// Issue #703 — how many grapheme clusters past the first prefix that
@@ -2697,15 +2801,7 @@ fn build_line(
                     /* Note markers never reach this path (they are
                     their own piece above), so only image anchors
                     (inline or floating) override the glyph. */
-                    let info = cfg.inline_objects.iter().find(|info| {
-                        info.at == abs_cluster
-                            && matches!(
-                                info.kind,
-                                InlineObjectInfoKind::Image { .. }
-                                    | InlineObjectInfoKind::FloatingImage { .. }
-                                    | InlineObjectInfoKind::TextBox { .. }
-                            )
-                    });
+                    let info = sentinel_object(cfg.inline_objects, abs_cluster);
                     let (image_rel, float) = match info.map(|i| &i.kind) {
                         Some(InlineObjectInfoKind::Image { rel_id }) => {
                             (Some(rel_id.clone()), None)
@@ -2746,17 +2842,11 @@ fn build_line(
                     };
                     /* `is_float` ⇒ the glyph reserves nothing; an in-line
                     text box is a float that still reserves its box. */
-                    let is_float = float
-                        .as_deref()
-                        .is_some_and(|f| !f.text_box.as_deref().is_some_and(|t| t.inline));
+                    let is_float = info.is_some_and(|i| is_floating(&i.kind));
                     PositionedGlyph {
                         id: g.glyph_id as u16,
                         cluster: cluster_src,
-                        x_advance: if is_float {
-                            0.0
-                        } else {
-                            info.map_or(g.x_advance, |i| i.width_px)
-                        },
+                        x_advance: text_glyph_advance(info, g.x_advance),
                         y_advance: g.y_advance,
                         x_offset: g.x_offset,
                         y_offset: g.y_offset,
@@ -3092,8 +3182,20 @@ pub(crate) fn measure_text(
                     _ => 0.0,
                 };
             }
-            ShapedPiece::Text { glyphs, .. } => {
-                total += glyphs.iter().map(|g| g.x_advance).sum::<f32>();
+            /* Issue #767 — every glyph measures the advance `build_line`
+            gives it: an in-line picture its reserved width. */
+            ShapedPiece::Text { glyphs, range, .. } => {
+                total += glyphs
+                    .iter()
+                    .map(|g| {
+                        let object = if inline_objects.is_empty() {
+                            None
+                        } else {
+                            sentinel_object(inline_objects, range.start + g.cluster)
+                        };
+                        text_glyph_advance(object, g.x_advance)
+                    })
+                    .sum::<f32>();
             }
         }
     }

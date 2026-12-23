@@ -63,6 +63,12 @@ fn attr_value(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
         .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
 }
 
+/// Every `<Relationship>` row of a `.rels` part, in order. Issue #636 — by
+/// LOCAL name: the part's root may bind the relationships namespace to a
+/// prefix (`<rel:Relationships xmlns:rel="…"><rel:Relationship …/>`), and
+/// a literal match then read a package with no relationships at all — its
+/// headers, links and pictures gone. A row without a `Type` is kept (it can
+/// still be named by id); one without an `Id` or a `Target` says nothing.
 pub fn parse_relationships(xml: &[u8]) -> Result<Relationships, DocxError> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(true);
@@ -70,15 +76,15 @@ pub fn parse_relationships(xml: &[u8]) -> Result<Relationships, DocxError> {
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf)? {
-            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"Relationship" => {
+            Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == b"Relationship" => {
                 let id = attr_value(&e, b"Id");
-                let rel_type = attr_value(&e, b"Type");
+                let rel_type = attr_value(&e, b"Type").unwrap_or_default();
                 let target = attr_value(&e, b"Target");
                 let target_mode = match attr_value(&e, b"TargetMode").as_deref() {
                     Some("External") => TargetMode::External,
                     _ => TargetMode::Internal,
                 };
-                if let (Some(id), Some(rel_type), Some(target)) = (id, rel_type, target) {
+                if let (Some(id), Some(target)) = (id, target) {
                     out.items.push(Relationship {
                         id,
                         rel_type,

@@ -523,9 +523,9 @@ fn tab_in_the_last_nested_cell_appends_a_row_to_the_nested_table() {
     assert_eq!(table_at(&doc, vec![b(1)]).rows.len(), 2);
 }
 
-/// #562 — review mode is not part of the Tab path's contract, but the
-/// tracked row helpers resolve the nested table too: an inserted row is
-/// stamped on the nested table, a deleted row marked there.
+/// #562 — the tracked row helpers resolve the nested table too: an inserted
+/// row is stamped on the nested table, a deleted row marked there. (Tab in
+/// review mode goes through them: #601, `tab_append_row_tests`.)
 #[test]
 fn tracked_row_helpers_address_the_nested_table() {
     let doc = nested_doc();

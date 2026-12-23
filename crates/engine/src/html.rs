@@ -840,7 +840,11 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
     /* Outer style: collapse borders so cell borders abut without
     doubling. Word's default. */
     out.push_str("<table");
-    if t.props.bidi_visual {
+    let rtl = match w.source {
+        Some(doc) => doc.table_is_bidi_visual(t),
+        None => t.props.bidi_visual,
+    };
+    if rtl {
         out.push_str(" dir=\"rtl\"");
     }
     out.push_str(" style=\"border-collapse:collapse;\">");
@@ -4483,9 +4487,9 @@ mod tests {
                 id: "ListNumber".into(),
                 name: "List Number".into(),
                 para: ParaProperties {
-                    list_item: Some(ListItem {
-                        num_id: numbered,
-                        ilvl: 0,
+                    list_item: Some(crate::NumPr {
+                        num_id: Some(numbered),
+                        ilvl: Some(0),
                     }),
                     ..ParaProperties::default()
                 },
@@ -4504,7 +4508,7 @@ mod tests {
         assert_eq!(plain.list_item, None, "not an item: the markup said so");
         assert_eq!(
             plain.direct_overrides.list_item,
-            Some(ListItem { num_id: 0, ilvl: 0 }),
+            Some(crate::NumPr::NO_LIST),
             "the style's list explicitly removed"
         );
         let bullet = para_of(&parsed[1]).list_item.expect("an item");

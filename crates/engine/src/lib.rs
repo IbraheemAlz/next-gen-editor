@@ -58,6 +58,10 @@
 use im::Vector;
 use serde::{Deserialize, Serialize};
 
+/// Issue #776 — a Backspace takes one combining mark, not its letter.
+mod backspace;
+#[cfg(test)]
+mod backspace_tests;
 mod block_remap;
 pub use block_remap::CellMove;
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
@@ -121,6 +125,9 @@ pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+/// Issue #717 — the counts reach nested tables, text boxes and notes.
+#[cfg(test)]
+mod count_tests;
 /// Issue #697 — the field audit notes (restamp depth, overlapping
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
@@ -128,9 +135,15 @@ mod field_audit_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
 mod html_paste_tests;
+/// Issues #752 / #768 / #744 — Backspace at an item's start, Tab on a
+/// list's first item, Restart / Continue numbering.
+mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+pub use list_edit::INDENT_STOP_TWIPS;
+#[cfg(test)]
+mod list_edit_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]
@@ -156,6 +169,9 @@ mod range_target_tests;
 #[cfg(test)]
 mod revision_tests;
 mod revisions;
+/// Issue #715 — a section re-addressed across one Undo / Redo.
+mod section_history;
+pub use section_history::section_after_history_step;
 #[cfg(test)]
 mod row_snap_tests;
 #[cfg(test)]
@@ -189,6 +205,9 @@ mod tracked_paste_tests;
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+/// Issue #757 — Backspace over every cell of a table deletes the table.
+#[cfg(test)]
+mod whole_table_delete_tests;
 pub use nesting::{
     MAX_TABLE_NESTING, MAX_TEXT_BOX_NESTING, NestingExcess, NestingKind, blocks_nesting_excess,
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
@@ -932,6 +951,20 @@ pub struct PageNumType {
     pub format: PageNumFormat,
 }
 
+impl PageNumType {
+    /// The number page `doc_page` (1-based in the document) of a section
+    /// that opens on `section_start` displays — the ONE rule the page's
+    /// stamp (`PageBox::page_number`: band and margin parity) and its PAGE
+    /// fields share. Issue #732 — `w:start` is any `u32` the source spells,
+    /// so the count saturates: past `u32::MAX` every page shows that.
+    pub fn number(self, doc_page: u32, section_start: u32) -> u32 {
+        match self.start {
+            Some(n) => n.saturating_add(doc_page.saturating_sub(section_start)),
+            None => doc_page,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PageNumFormat {
     #[default]
@@ -946,7 +979,9 @@ impl PageNumFormat {
     /// Audit gap A.M11 — render a 1-based page number under this
     /// format. Roman conversion clamps to the 1..=3999 range (above
     /// that the classical Roman system has no glyphs — beyond Word's
-    /// supported range too). Letter format cycles A-Z / AA-ZZ / ...
+    /// supported range too). Letter format cycles A-Z / AA-ZZ / ... up to
+    /// [`MAX_LETTER_COUNTER`]; past it, like past the roman range, the
+    /// number is decimal.
     pub fn render(self, n: u32) -> String {
         match self {
             PageNumFormat::Decimal => n.to_string(),
@@ -987,8 +1022,15 @@ fn to_roman(mut n: u32) -> String {
     out
 }
 
+/// The largest counter spelled as repeated letters (Word's own largest
+/// "start at" value); above it the number is decimal. Issue #422 — the repeat
+/// count grows with the counter, whose start is an untrusted attribute.
+/// Issue #732 — page and note numbers too: `w:start="4294967295"` in letters
+/// was a 165 MB string on every page.
+pub const MAX_LETTER_COUNTER: i32 = 32_767;
+
 fn to_letter(n: u32, upper: bool) -> String {
-    if n == 0 {
+    if n == 0 || n > MAX_LETTER_COUNTER as u32 {
         return n.to_string();
     }
     let base = if upper { b'A' } else { b'a' };
@@ -1854,7 +1896,7 @@ pub struct SourcePPr {
     pub xml: Vec<u8>,
     pub props: ParaProperties,
     pub style_id: Option<String>,
-    pub list_item: Option<ListItem>,
+    pub list_item: Option<NumPr>,
     /// Issues #262 / #303 — the paragraph-mark revisions `xml` spells
     /// (its `<w:rPr><w:ins/><w:del/>`), in source order: the bytes are
     /// re-emitted only while the paragraph still carries exactly these.
@@ -3960,9 +4002,10 @@ pub struct ParaProperties {
     /// paragraph's `direct_overrides`: the paragraph's OWN `<w:numPr>`
     /// (issue #630; `num_id` 0 is Word's explicit "no list", removing an
     /// inherited one). On the resolved `props`: the cascade's answer
-    /// (direct wins over the style chain), which
-    /// [`Paragraph::list_item`] mirrors through [`Self::list_binding`].
-    pub list_item: Option<ListItem>,
+    /// (direct wins over the style chain, half by half — issue #651),
+    /// which [`Paragraph::list_item`] mirrors through
+    /// [`Self::list_binding`].
+    pub list_item: Option<NumPr>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd w:fill>` paragraph
     /// background fill. `None` ⇒ transparent (the implicit default).
     /// Mirror of the cell-shading model; the renderer paints a filled
@@ -4043,7 +4086,11 @@ impl ParaProperties {
     /// ([`StyleCascade::recompute`], [`StyleCascade::bind_list`]) derive
     /// [`Paragraph::list_item`] with.
     pub fn list_binding(&self) -> Option<ListItem> {
-        self.list_item.filter(|li| li.num_id != 0)
+        let NumPr { num_id, ilvl } = self.list_item?;
+        num_id.filter(|&id| id != 0).map(|num_id| ListItem {
+            num_id,
+            ilvl: ilvl.unwrap_or(0),
+        })
     }
 
     /// Issue #95 / #179 — the effective widow / orphan control. `default_on`
@@ -4176,9 +4223,10 @@ impl ParaProperties {
             } else {
                 patch.tab_stops
             },
-            /* Audit gap A.M17 — list binding cascades: patch wins
-            when set, otherwise inherit. */
-            list_item: patch.list_item.or(self.list_item),
+            /* Audit gap A.M17 / issue #651 — the two halves of
+            `<w:numPr>` cascade apart: a level alone (`<w:ilvl>`) moves
+            within the inherited list. */
+            list_item: NumPr::merged(self.list_item, patch.list_item),
             /* Issue #84 — the bag is an attachment, not a cascading
             property: the direct `<w:pPr>` (patch) contributes its own;
             style sources never carry one, so nothing leaks downward. */
@@ -4437,6 +4485,52 @@ pub struct ListItem {
     pub ilvl: u8,
 }
 
+/// Issue #651 — a `<w:numPr>` as ONE level of the cascade (a style, the
+/// docDefaults, a paragraph) spells it. Its children are two properties,
+/// inherited apart (ECMA-376 §17.3.1.19 / §17.9.3): Word writes a paragraph
+/// or a style that only moves within its style's list as `<w:ilvl>` alone,
+/// the list still coming from below. Resolved to the [`ListItem`] a paragraph
+/// is in by [`ParaProperties::list_binding`]. Encoded like a [`ListItem`]
+/// when both halves are set, so older snapshots decode as they are.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct NumPr {
+    /// `<w:numId>`; 0 is Word's explicit "no list".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_id: Option<u32>,
+    /// `<w:ilvl>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ilvl: Option<u8>,
+}
+
+impl From<ListItem> for NumPr {
+    fn from(ListItem { num_id, ilvl }: ListItem) -> Self {
+        Self {
+            num_id: Some(num_id),
+            ilvl: Some(ilvl),
+        }
+    }
+}
+
+impl NumPr {
+    /// The removal Word writes: `<w:ilvl w:val="0"/><w:numId w:val="0"/>`.
+    pub const NO_LIST: Self = Self {
+        num_id: Some(0),
+        ilvl: Some(0),
+    };
+
+    /// `patch` over `base`, each half on its own.
+    fn merged(base: Option<Self>, patch: Option<Self>) -> Option<Self> {
+        match (base, patch) {
+            (Some(b), Some(p)) => Some(Self {
+                num_id: p.num_id.or(b.num_id),
+                ilvl: p.ilvl.or(b.ilvl),
+            }),
+            (b, p) => p.or(b),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct Paragraph {
@@ -4681,14 +4775,14 @@ impl Paragraph {
     /// and no direct record (a hand-built tree, a pre-#630 snapshot) still
     /// writes its binding, and one taken out of an inherited list writes
     /// the removal.
-    pub fn direct_list_binding(&self) -> Option<ListItem> {
+    pub fn direct_list_binding(&self) -> Option<NumPr> {
         if self.direct_overrides.list_item.is_some() {
             return self.direct_overrides.list_item;
         }
         match (self.list_item, self.props.list_binding()) {
             (own, inherited) if own == inherited => None,
-            (Some(own), _) => Some(own),
-            (None, Some(_)) => Some(ListItem { num_id: 0, ilvl: 0 }),
+            (Some(own), _) => Some(own.into()),
+            (None, Some(_)) => Some(NumPr::NO_LIST),
             (None, None) => None,
         }
     }
@@ -5585,8 +5679,9 @@ impl Paragraph {
     /// immediately before `o` (clamped to 0). Audit gap B.H1 — stepping
     /// by Unicode scalar (`char`) bisects Arabic harakat, Devanagari
     /// conjuncts, emoji ZWJ sequences; grapheme stepping keeps each
-    /// user-perceived character atomic so Backspace removes a whole
-    /// cluster instead of leaving an orphaned combining mark.
+    /// user-perceived character atomic, so the caret never rests between a
+    /// letter and its marks. A Backspace is finer:
+    /// [`Self::backspace_offset`].
     pub fn prev_offset(&self, o: u32) -> u32 {
         use unicode_segmentation::UnicodeSegmentation;
         let o = self.snap_offset(o) as usize;
@@ -5594,6 +5689,17 @@ impl Paragraph {
             .grapheme_indices(true)
             .next_back()
             .map_or(0, |(i, _)| i as u32)
+    }
+
+    /// Issue #776 — the byte offset ONE Backspace at `o` deletes back to:
+    /// the start of the combining mark right before `o` (a haraka, a Hebrew
+    /// point, a combining accent goes alone, its letter stays), else the
+    /// start of the grapheme cluster, like [`Self::prev_offset`]. The rule
+    /// and what stays whole (emoji, objects, …): the `backspace` module.
+    pub fn backspace_offset(&self, o: u32) -> u32 {
+        let o = self.snap_offset(o);
+        let start = self.prev_offset(o);
+        start + backspace::backspace_start(&self.text[start as usize..o as usize]) as u32
     }
 
     /// Byte offset of the UAX-#29 extended grapheme cluster boundary
@@ -5892,9 +5998,17 @@ pub struct TableProperties {
     /// rightmost column, and the start/end (`left`/`right`) cell edges
     /// (borders, margins) resolve to the right/left visual edges. Purely
     /// visual: the grid, spans, the logical cell order in `rows` (and so
-    /// Tab order) are unchanged. `false` when the element is absent or
-    /// explicitly off.
+    /// Tab order) are unchanged. `true` = the table spells the flag ON
+    /// itself. Whether the table IS right-to-left is
+    /// [`Self::is_bidi_visual`] over its table style (issue #786), never
+    /// this field alone.
     pub bidi_visual: bool,
+    /// Issue #786 — the table spells the flag OFF itself
+    /// (`<w:bidiVisual w:val="0"/>`): the override of a table style that
+    /// turns it on. Meaningless beside [`Self::bidi_visual`] (ON wins).
+    /// Skipped when `false`, so a pre-#786 snapshot encodes unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bidi_visual_off: bool,
     /// Issue #84 — unmodeled `<w:tblPr>` children (`<w:tblLook>`,
     /// `<w:tblpPr>`, …), verbatim. See [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
@@ -8153,15 +8267,16 @@ impl DocumentTree {
     /// them) count too: the image-geometry query lists them, so a document
     /// whose only pictures live in a box must still trigger the refresh.
     /// The walk is bounded by the tree's own (finite) story nesting.
+    ///
+    /// Issue #717 — every rendered paragraph is walked, nested tables
+    /// included ([`walk_paragraphs`]).
     pub fn count_inline_images(&self) -> u32 {
         fn count(p: &Paragraph, n: &mut u32) {
             for io in &p.inline_objects {
                 match &io.kind {
                     InlineKind::Image { .. } => *n = n.saturating_add(1),
                     InlineKind::TextBox { story, .. } => {
-                        for b in &story.body {
-                            walk_block(b, &mut |sp: &Paragraph| count(sp, n));
-                        }
+                        walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
                     }
                     _ => {}
                 }
@@ -8173,23 +8288,22 @@ impl DocumentTree {
     }
 
     /// Sprint 8 (UI Edition) — total character count across every
-    /// paragraph in the document, including paragraphs nested in
-    /// table cells. Counts Unicode scalars (`char`s), not bytes —
-    /// matches Word's "Characters (no spaces)" minus the no-space
-    /// filter. Cheap O(n) walk.
+    /// paragraph the document counts ([`Self::for_each_counted_paragraph`]).
+    /// Counts Unicode scalars (`char`s), not bytes — matches Word's
+    /// "Characters (with spaces)". Cheap O(n) walk.
     ///
-    /// Issue #73 — includes REFERENCED header/footer stories (typing
-    /// in a band raises the StatusBar count; shared parts count once).
+    /// Issue #717 — the inline-object sentinel `U+FFFC` (a picture, a text
+    /// box anchor, a note reference or a note's own mark) is an object,
+    /// not a character: it does not count; a text box's TEXT does.
     pub fn character_count(&self) -> u32 {
         let mut n = 0u32;
-        let mut count = |p: &Paragraph| {
-            n = n.saturating_add(p.text.chars().count() as u32);
-        };
-        walk_paragraphs(&self.blocks, &mut count);
-        self.for_each_referenced_story(&mut |_, _, blocks| {
-            for b in blocks {
-                walk_block(b, &mut count);
-            }
+        self.for_each_counted_paragraph(&mut |p| {
+            let chars = p
+                .text
+                .chars()
+                .filter(|c| *c != text_input::OBJECT_SENTINEL)
+                .count();
+            n = n.saturating_add(u32::try_from(chars).unwrap_or(u32::MAX));
         });
         n
     }
@@ -8206,23 +8320,70 @@ impl DocumentTree {
     /// punctuation and inter-word whitespace runs don't count as
     /// words.
     ///
-    /// Issue #73 — includes REFERENCED header/footer stories, like
-    /// [`Self::character_count`]. `count_inline_images` deliberately
+    /// Covers the paragraphs [`Self::for_each_counted_paragraph`] visits,
+    /// like [`Self::character_count`]. `count_inline_images` deliberately
     /// stays body-only (body + text-box stories, issue #206): the shell's
     /// image-rect/selection pipeline is body-scoped, and the count gates
     /// exactly that pipeline.
     pub fn word_count(&self) -> u32 {
         let mut n = 0u32;
-        let mut count = |p: &Paragraph| {
-            n = n.saturating_add(count_uax_words(&p.text) as u32);
-        };
-        walk_paragraphs(&self.blocks, &mut count);
-        self.for_each_referenced_story(&mut |_, _, blocks| {
-            for b in blocks {
-                walk_block(b, &mut count);
-            }
+        self.for_each_counted_paragraph(&mut |p| {
+            n = n.saturating_add(u32::try_from(count_uax_words(&p.text)).unwrap_or(u32::MAX));
         });
         n
+    }
+
+    /// Issues #73 / #717 — the paragraphs the status-bar counts cover,
+    /// each visited once: the body, every header / footer part a section
+    /// REFERENCES ([`Self::for_each_referenced_story`]; shared parts once,
+    /// orphans never — they do not render), the footnote / endnote stories
+    /// the document references ([`Self::note_references`]; the separator
+    /// notes are never referenced), and the text-box stories anchored in
+    /// any of those paragraphs (nested boxes too). Tables at any depth
+    /// ([`walk_paragraphs`]).
+    ///
+    /// Word counts text boxes, footnotes and endnotes by default (its
+    /// "Include textboxes, footnotes and endnotes" option); headers and
+    /// footers are counted here since issue #73 (typing in a band moves
+    /// the count), where Word leaves them out.
+    fn for_each_counted_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
+        /* `depth` = text-box stories entered; the model holds at most
+        `MAX_TEXT_BOX_NESTING` of them (issue #378), so the walk never
+        needs to go deeper. */
+        fn visit<'a, F: FnMut(&Paragraph)>(
+            blocks: impl IntoIterator<Item = &'a Block>,
+            depth: u32,
+            f: &mut F,
+        ) {
+            walk_paragraphs(blocks, &mut |p: &'a Paragraph| {
+                f(p);
+                if depth >= MAX_TEXT_BOX_NESTING {
+                    return;
+                }
+                for io in &p.inline_objects {
+                    if let InlineKind::TextBox { story, .. } = &io.kind {
+                        visit(&story.body, depth + 1, f);
+                    }
+                }
+            });
+        }
+        visit(&self.blocks, 0, f);
+        self.for_each_referenced_story(&mut |_, _, blocks| visit(blocks, 0, f));
+        let mut seen = std::collections::HashSet::new();
+        for r in self.note_references() {
+            if !seen.insert(r.anchor) {
+                continue;
+            }
+            let stories = match r.anchor.kind {
+                NoteKind::Footnote => &self.footnote_stories,
+                NoteKind::Endnote => &self.endnote_stories,
+            };
+            if let Ok(id) = i32::try_from(r.anchor.id)
+                && let Some(story) = stories.get(&id)
+            {
+                visit(&story.body, 0, f);
+            }
+        }
     }
 
     /// Issue #73 — every header/footer part REFERENCED by some
@@ -8783,14 +8944,26 @@ impl DocumentTree {
     /// text too, so a whole paragraph set to 8 pt has an 8 pt last line
     /// (the mark's face sizes it) and an 8 pt mark when emptied (Word).
     pub fn apply_style_targets(&self, targets: &[RangeTarget], patch: SpanStyle) -> Self {
+        self.try_apply_style_targets(targets, patch)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::apply_style_targets`], `None` when the patch
+    /// changes no character and no mark of the targets (every covered
+    /// byte already has what it sets): no undo step, nothing dirtied.
+    pub fn try_apply_style_targets(
+        &self,
+        targets: &[RangeTarget],
+        patch: SpanStyle,
+    ) -> Option<Self> {
         let live: Vec<&RangeTarget> = targets.iter().filter(|t| t.lo < t.hi || t.mark).collect();
         if live.is_empty() {
-            return self.clone();
+            return None;
         }
         let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
-        mutate_paragraphs_in_top(&mut blocks, &paths, |k, para| {
+        let changed = mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
             /* Issues #381 / #372 — text (and a mark) formatted back to
             what a tracked change recorded for it is no longer changed. */
@@ -8809,7 +8982,7 @@ impl DocumentTree {
                 para.drop_restored_mark_change(&look);
             }
         });
-        self.with_blocks(blocks)
+        changed.then(|| self.with_blocks(blocks))
     }
 
     /// Issue #276 — give bytes `[at.offset, end)` of the paragraph at
@@ -8830,46 +9003,24 @@ impl DocumentTree {
     /// ranges spread across siblings; cross-container ranges align only
     /// `start`'s paragraph.
     pub fn set_alignment(&self, start: LogicalPos, end: LogicalPos, align: Alignment) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        self.try_set_alignment(start, end, align)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_alignment`], `None` when every paragraph
+    /// of the range already carries `align` directly (nothing to undo).
+    pub fn try_set_alignment(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        align: Alignment,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.alignment = Some(align);
             /* Sprint 12 (#11) — shadow direct_overrides so a
             subsequent ApplyStyle preserves this user edit. */
             para.direct_overrides.alignment = Some(align);
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Set paragraph base direction (`<w:bidi>`) on every paragraph the
@@ -8886,44 +9037,22 @@ impl DocumentTree {
         end: LogicalPos,
         direction: TextDirection,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        self.try_set_direction(start, end, direction)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_direction`], `None` when every paragraph
+    /// of the range already carries `direction` directly.
+    pub fn try_set_direction(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        direction: TextDirection,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.direction = Some(direction);
             para.direct_overrides.direction = Some(direction);
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Phase 3 (#40) — shared per-section mutation. Resolves the section
@@ -9612,7 +9741,20 @@ impl DocumentTree {
         end_pt: f32,
         first_line_pt: f32,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
+        self.try_set_paragraph_indent(start, end, start_pt, end_pt, first_line_pt)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_paragraph_indent`], `None` when every
+    /// paragraph of the range already has exactly this direct indent.
+    pub fn try_set_paragraph_indent(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        start_pt: f32,
+        end_pt: f32,
+        first_line_pt: f32,
+    ) -> Option<Self> {
         /* No `.max(0.0)` floor: negative start/end are first-class outdents
         (Bug B — "the grey area"). The Ruler clamps the drag to the page
         edge so the model never receives an outdent larger than the margin. */
@@ -9623,51 +9765,17 @@ impl DocumentTree {
         } else {
             (0, (-first_line_pt * 20.0).round() as i32)
         };
-        let mut blocks = self.blocks.clone();
-        let apply = |para: &mut Paragraph| {
-            let new_ind = Indent {
-                start_twips,
-                end_twips,
-                first_line_twips,
-                hanging_twips,
-            };
+        let new_ind = Indent {
+            start_twips,
+            end_twips,
+            first_line_twips,
+            hanging_twips,
+        };
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.indent = new_ind;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.indent = new_ind;
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Issue #277 — the style a paragraph created by Enter at the end
@@ -9777,6 +9885,20 @@ impl DocumentTree {
         end: LogicalPos,
         style_id: Option<String>,
     ) -> Self {
+        self.try_set_paragraph_style(start, end, style_id)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_paragraph_style`], `None` when every
+    /// paragraph of the range already is in `style_id` with the
+    /// properties, list binding and text formatting its cascade gives
+    /// (re-applying the style changes nothing).
+    pub fn try_set_paragraph_style(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        style_id: Option<String>,
+    ) -> Option<Self> {
         /* Issue #785 — a Word built-in id the table lacks (every style of
         an engine-authored document) resolves to the document's style of
         that built-in name, else Word's definition is materialized, so the
@@ -9786,56 +9908,28 @@ impl DocumentTree {
         {
             let (with_def, resolved) = self.with_style_for(id);
             if with_def.styles.contains_key(&resolved) {
-                return with_def.set_paragraph_style(start, end, Some(resolved));
+                let minted = !self.styles.contains_key(&resolved);
+                let styled = with_def.try_set_paragraph_style(start, end, Some(resolved));
+                /* A definition added to the table is a change by itself. */
+                return if minted {
+                    Some(styled.unwrap_or(with_def))
+                } else {
+                    styled
+                };
             }
         }
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
-        let apply = |para: &mut Paragraph| {
+        self.try_format_range_paragraphs(start, end, |para| {
             /* Issue #747 — the text takes the style: direct character
             formatting covering most of the paragraph goes (Word). */
             *para = para.reset_direct_formatting_for_style();
             para.style_id = style_id.clone();
             cascade.recompute(para, &self.style_defaults);
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
         /* Issue #630 — a style that binds a list (`List Bullet`, a
         numbered heading) makes its paragraphs list items now: their
         markers are stamped with the rest of the document's. */
-        .with_list_markers_refreshed()
+        .map(|doc| doc.with_list_markers_refreshed())
     }
 
     /// Issue #21 — mutate an existing style definition in-place and
@@ -9975,9 +10069,19 @@ impl DocumentTree {
         end: LogicalPos,
         stops: Vec<TabStopPatch>,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let apply = |para: &mut Paragraph| {
+        self.try_set_tab_stops(start, end, stops)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_tab_stops`], `None` when every paragraph
+    /// of the range already has exactly these direct stops.
+    pub fn try_set_tab_stops(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        stops: Vec<TabStopPatch>,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
             let resolved: Vec<TabStop> = stops
                 .iter()
                 .enumerate()
@@ -9995,46 +10099,25 @@ impl DocumentTree {
             para.props.tab_stops = resolved.clone();
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.tab_stops = resolved;
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
     /// `Auto` (multiplier) line height. 240 twips = single (1.0×).
     /// Pass `multiplier <= 0.0` to clear (`line_height: None`).
     pub fn set_line_spacing(&self, start: LogicalPos, end: LogicalPos, multiplier: f32) -> Self {
+        self.try_set_line_spacing(start, end, multiplier)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_line_spacing`], `None` when every
+    /// paragraph of the range already has this direct line height.
+    pub fn try_set_line_spacing(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        multiplier: f32,
+    ) -> Option<Self> {
         let target = if multiplier > 0.0 {
             Some(LineHeight::Auto {
                 twips: (multiplier * 240.0).round() as i32,
@@ -10042,46 +10125,11 @@ impl DocumentTree {
         } else {
             None
         };
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let apply = |para: &mut Paragraph| {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.line_height = target;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.line_height = target;
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd>` (paragraph
@@ -10092,9 +10140,19 @@ impl DocumentTree {
         end: LogicalPos,
         color: Option<[u8; 4]>,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let apply = |para: &mut Paragraph| {
+        self.try_set_paragraph_shading(start, end, color)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_paragraph_shading`], `None` when every
+    /// paragraph of the range already has this direct shading.
+    pub fn try_set_paragraph_shading(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        color: Option<[u8; 4]>,
+    ) -> Option<Self> {
+        self.try_format_range_paragraphs(start, end, |para| {
             para.props.shading = color;
             /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.shading = color;
@@ -10104,40 +10162,7 @@ impl DocumentTree {
                 para.props.shading_pattern = None;
                 para.direct_overrides.shading_pattern = None;
             }
-        };
-        let paths = self.range_paragraph_paths(&start, &end);
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| apply(para));
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Issue #50 — re-stamp `resolved_marker` / `resolved_list_indent`
@@ -10992,44 +11017,22 @@ impl DocumentTree {
         end: LogicalPos,
         borders: Option<CellBorders>,
     ) -> Self {
-        let (start, end) = order_positions(start, end);
-        let mut blocks = self.blocks.clone();
-        let paths = self.range_paragraph_paths(&start, &end);
+        self.try_set_paragraph_borders(start, end, borders)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #783 — [`Self::set_paragraph_borders`], `None` when every
+    /// paragraph of the range already shows (and stores) these borders.
+    pub fn try_set_paragraph_borders(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        borders: Option<CellBorders>,
+    ) -> Option<Self> {
         let cascade = self.style_cascade();
-        mutate_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        self.try_format_range_paragraphs(start, end, |para| {
             cascade.set_direct_borders(para, &self.style_defaults, borders.as_ref());
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+        })
     }
 
     /// Delete the logical range `[start, end)`. A range spanning paragraphs
@@ -13051,23 +13054,33 @@ impl DocumentTree {
 
     /// Issue #79 — set the table's `<w:bidiVisual>` flag (visual
     /// right-to-left column order). Flips `dirty` like every table edit
-    /// so the writer regenerates `<w:tblPr>` with the flag.
+    /// so the writer regenerates `<w:tblPr>` with the flag. Issue #786 —
+    /// turning it off a table whose STYLE turns it on is an explicit OFF.
     pub fn set_table_bidi_visual(&self, table_path: BlockPath, bidi_visual: bool) -> Self {
         self.try_set_table_bidi_visual(table_path, bidi_visual)
             .unwrap_or_else(|| self.clone())
     }
 
-    /// Issue #642 — [`Self::set_table_bidi_visual`], `None` when the flag
-    /// already has that value (or the path addresses no table).
+    /// Issue #642 — [`Self::set_table_bidi_visual`], `None` when the table
+    /// already is presented that way (or the path addresses no table).
     pub fn try_set_table_bidi_visual(
         &self,
         table_path: BlockPath,
         bidi_visual: bool,
     ) -> Option<Self> {
         self.try_mutate_table(table_path, |t| {
-            let changed = t.props.bidi_visual != bidi_visual;
+            if self.table_is_bidi_visual(t) == bidi_visual {
+                return false;
+            }
+            let inherited = table_style::fold_table_style(
+                &self.table_styles,
+                t.props.table_style_id.as_deref(),
+            )
+            .and_then(|s| s.bidi_visual)
+            .unwrap_or(false);
             t.props.bidi_visual = bidi_visual;
-            changed
+            t.props.bidi_visual_off = !bidi_visual && inherited;
+            true
         })
     }
 
@@ -13501,25 +13514,33 @@ impl<'a> StyleCascade<'a> {
     /// leaving a list its style binds it to records Word's explicit
     /// removal (`num_id` 0) — dropping the direct binding alone would
     /// bring the style's list back (on the next restyle, and on save +
-    /// reopen). `props.list_item` / `list_item` are re-derived from the
-    /// cascade; the caller re-stamps the markers.
+    /// reopen). A paragraph that spells only its LEVEL (issue #651) keeps
+    /// spelling only it while it stays in the list its style names.
+    /// `props.list_item` / `list_item` are re-derived from the cascade; the
+    /// caller re-stamps the markers.
     pub fn bind_list(
         &self,
         para: &mut Paragraph,
         style_defaults: &ParaProperties,
         want: Option<ListItem>,
     ) {
-        let inherited = self
-            .para(style_defaults, para.style_id.as_deref())
-            .list_item;
+        let style = self.para(style_defaults, para.style_id.as_deref());
+        let inherited = style.list_binding();
+        let level_only = para
+            .direct_overrides
+            .list_item
+            .is_some_and(|own| own.num_id.is_none());
         para.direct_overrides.list_item = match want {
-            Some(item) => Some(item),
-            None if inherited.is_some_and(|li| li.num_id != 0) => {
-                Some(ListItem { num_id: 0, ilvl: 0 })
+            Some(item) if level_only && inherited.is_some_and(|i| i.num_id == item.num_id) => {
+                Some(NumPr {
+                    num_id: None,
+                    ilvl: Some(item.ilvl),
+                })
             }
-            None => None,
+            Some(item) => Some(item.into()),
+            None => inherited.map(|_| NumPr::NO_LIST),
         };
-        para.props.list_item = para.direct_overrides.list_item.or(inherited);
+        para.props.list_item = NumPr::merged(style.list_item, para.direct_overrides.list_item);
         para.list_item = para.props.list_binding();
     }
 
@@ -13794,53 +13815,19 @@ fn last_cell_paragraph_path(t: &Table, base: &BlockPath) -> Option<BlockPath> {
     None
 }
 
-/// Issue #73 — single-block twin of [`walk_paragraphs`] for
-/// slice-backed header/footer parts (which are `Vec<Block>`, not
-/// `im::Vector`). Same one-cell-level descent.
-fn walk_block<F: FnMut(&Paragraph)>(block: &Block, f: &mut F) {
-    match block {
-        Block::Paragraph(p) => f(p),
-        Block::Table(t) => {
-            for row in &t.rows {
-                for cell in &row.cells {
-                    for nested in &cell.blocks {
-                        if let Block::Paragraph(p) = nested {
-                            f(p);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Sprint 8 (UI Edition) helper — depth-first walk over every
-/// `Block::Paragraph` in the tree, including paragraphs nested
-/// inside `Block::Table` cells. Used by the count-style helpers
-/// that need to visit every text-bearing node regardless of
-/// container.
-fn walk_paragraphs<F: FnMut(&Paragraph)>(blocks: &Vector<Block>, f: &mut F) {
-    for b in blocks.iter() {
-        match b {
-            Block::Paragraph(p) => f(p),
-            Block::Table(t) => {
-                for row in &t.rows {
-                    for cell in &row.cells {
-                        for nested in &cell.blocks {
-                            match nested {
-                                Block::Paragraph(p) => f(p),
-                                Block::Table(_) => {
-                                    /* Nested tables — uncommon;
-                                     * defer until a real corpus
-                                     * exercises them. */
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+/// Sprint 8 (UI Edition) / issue #717 — every RENDERED paragraph of
+/// `blocks` (a body, a header / footer part, a note or text-box story), in
+/// document order: top-level paragraphs and the paragraphs of table cells
+/// at ANY nesting depth, through the one deep walk
+/// [`visit_rendered_paragraphs`] (a vertically merged continuation cell
+/// paints nothing and is skipped). The count helpers used a one-cell-level
+/// walk that dropped every paragraph of a nested table — a picture there
+/// got no image rect, its words no count.
+fn walk_paragraphs<'a, F: FnMut(&'a Paragraph)>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    f: &mut F,
+) {
+    visit_rendered_paragraphs(blocks, &mut Vec::new(), 0, &mut |_, p| f(p));
 }
 
 /// Phase 3 (#40) — clipboard fragments are never section-marker
@@ -14792,6 +14779,27 @@ impl DocumentTree {
             .collect()
     }
 
+    /// Issue #783 — the ONE mutation behind every paragraph-level range
+    /// command (alignment, direction, indent, tab stops, line spacing,
+    /// shading, borders, paragraph style): run `f` on each paragraph the
+    /// range `[start, end)` reaches ([`Self::range_paragraph_paths`]) and
+    /// keep only what it CHANGED ([`mutate_format_in_top`]). `None` when no
+    /// paragraph changed — the command answers without an undo step, so
+    /// the redo branch, the document revision and every paragraph's source
+    /// bytes stay as they were.
+    fn try_format_range_paragraphs(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        mut f: impl FnMut(&mut Paragraph),
+    ) -> Option<Self> {
+        let (start, end) = order_positions(start, end);
+        let paths = self.range_paragraph_paths(&start, &end);
+        let mut blocks = self.blocks.clone();
+        mutate_format_in_top(&mut blocks, &paths, |_, para| f(para))
+            .then(|| self.with_blocks(blocks))
+    }
+
     /// Issue #509 — the paragraphs of the cell rectangle
     /// `rows.0..=rows.1` x `cols.0..=cols.1` of the table at `table`
     /// (issue #484 — GRID columns, the `TABLE_CELLS` selection's
@@ -14877,24 +14885,14 @@ fn paragraph_in_block_mut<'a>(
 
 /// Issue #509 — run `f(i, paragraph)` on the paragraph each `paths[i]`
 /// addresses (document order, so targets of one top-level block are
-/// adjacent), marking each one dirty like [`mutate_paragraph_in_top`].
-/// Unlike a loop over that function, each top-level block that holds a
-/// target is cloned ONCE: a 5 000-cell table formatted cell by cell cost
-/// 5 000 deep table clones.
-fn mutate_paragraphs_in_top(
-    top: &mut Vector<Block>,
-    paths: &[BlockPath],
-    mut f: impl FnMut(usize, &mut Paragraph),
-) {
-    mutate_changed_paragraphs_in_top(top, paths, |k, p| {
-        f(k, p);
-        true
-    });
-}
-
-/// Issues #690 / #672 — [`mutate_paragraphs_in_top`] for a mutation that
-/// may leave a paragraph as it was: `f` returns whether it CHANGED the
-/// paragraph (it must not touch one it reports unchanged). Only a changed
+/// adjacent). Unlike a loop over [`mutate_paragraph_in_top`], each
+/// top-level block that holds a target is cloned ONCE: a 5 000-cell table
+/// formatted cell by cell cost 5 000 deep table clones.
+///
+/// Issues #690 / #672 / #783 — the mutation may leave a paragraph as it
+/// was: `f` returns whether it CHANGED the paragraph (it must not touch
+/// one it reports unchanged; formatting commands go through
+/// [`mutate_format_in_top`], which decides that for them). Only a changed
 /// paragraph is marked dirty (its source bytes dropped — an unchanged one
 /// keeps its byte-identical save) and only a block holding one is written
 /// back. Returns whether anything changed, so the caller can answer a
@@ -14934,6 +14932,58 @@ fn mutate_changed_paragraphs_in_top(
         i = j;
     }
     changed
+}
+
+/// Issue #783 — everything a FORMATTING command may change on one
+/// paragraph: its style, resolved and direct paragraph properties, list
+/// binding, character spans, paragraph mark and the tracked records of
+/// either (a format change recorded and then dropped again because the
+/// formatting looks as it did, #381 / #372, leaves them equal). Compared
+/// before and after the command on the paragraphs the command reaches
+/// only — never the whole tree.
+#[derive(PartialEq)]
+struct FormatState {
+    style_id: Option<String>,
+    props: ParaProperties,
+    direct_overrides: ParaProperties,
+    list_item: Option<ListItem>,
+    spans: Vec<StyleRun>,
+    mark_style: Option<Box<SpanStyle>>,
+    revisions: Vec<Revision>,
+    mark_revisions: Vec<Revision>,
+}
+
+impl FormatState {
+    fn of(p: &Paragraph) -> Self {
+        Self {
+            style_id: p.style_id.clone(),
+            props: p.props.clone(),
+            direct_overrides: p.direct_overrides.clone(),
+            list_item: p.list_item,
+            spans: p.spans.clone(),
+            mark_style: p.mark_style.clone(),
+            revisions: p.revisions.clone(),
+            mark_revisions: p.mark_revisions.clone(),
+        }
+    }
+}
+
+/// Issue #783 — [`mutate_changed_paragraphs_in_top`] for a formatting
+/// mutation `f`: a paragraph counts as changed when its [`FormatState`]
+/// differs afterwards, so a command that sets what is already there
+/// dirties nothing (the paragraph keeps its byte-identical save) and, when
+/// no paragraph changed, answers `false` for an undo-free reply
+/// ([`UndoStack::push_if_changed`]).
+fn mutate_format_in_top(
+    top: &mut Vector<Block>,
+    paths: &[BlockPath],
+    mut f: impl FnMut(usize, &mut Paragraph),
+) -> bool {
+    mutate_changed_paragraphs_in_top(top, paths, |k, para| {
+        let before = FormatState::of(para);
+        f(k, para);
+        FormatState::of(para) != before
+    })
 }
 
 /// Delete the block at `path` from its parent container.
@@ -17752,9 +17802,9 @@ mod tests {
     /// Audit gap B.H1 — `prev_offset` / `next_offset` step by UAX-#29
     /// extended grapheme cluster, not Unicode scalar. The Arabic letter
     /// `ي` plus FATHATAN diacritic `ً` forms one user-perceived
-    /// character (two `char`s, four UTF-8 bytes); Backspace must
-    /// remove the cluster atomically instead of leaving an orphaned
-    /// combining mark behind.
+    /// character (two `char`s, four UTF-8 bytes); the arrows and a forward
+    /// Delete step over it whole (a Backspace takes the mark alone:
+    /// `backspace_tests`).
     #[test]
     fn prev_next_offset_step_grapheme_cluster() {
         /* Byte map for "aيًb":
