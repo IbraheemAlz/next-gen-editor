@@ -1335,8 +1335,9 @@ pub struct TableCellAddress {
 /// selection that crosses a bold/non-bold boundary would mis-render
 /// the start position's bold state as the whole selection's.
 ///
-/// Each field is `true` iff the underlying spans in the selection
-/// don't unanimously agree on that flag. A collapsed caret reports all
+/// Each field is `true` iff the characters in the selection don't
+/// unanimously agree on that attribute — read through the text-style
+/// cascade, as the toolbar reads a caret. A collapsed caret reports all
 /// `false` (there's no range to disagree over).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
 pub struct AttrsMixed {
@@ -1344,6 +1345,15 @@ pub struct AttrsMixed {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    /// Issue #773 — the selection holds more than one font size (each
+    /// character's size in the script slot it is laid out with): the
+    /// size box shows blank, and entering any size applies it.
+    #[serde(default)]
+    pub font_size: bool,
+    /// Issue #773 — the selection holds more than one font family (the
+    /// family each character resolves to): the family box shows blank.
+    #[serde(default)]
+    pub font_family: bool,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the
