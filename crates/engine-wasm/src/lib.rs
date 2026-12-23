@@ -11343,6 +11343,7 @@ impl Engine {
             // straight through to the engine; every command flips
             // `Table.dirty = true` so the writer regenerates on save.
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
+            Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
                 table_path,
@@ -20004,6 +20005,27 @@ impl Engine {
             }
             return self.commit_edit(exited, at);
         }
+        /* Issue #759 (oracle D4) — Enter at the very start of the first
+        cell of a table with no paragraph in front of it (the document /
+        story / cell start, or right after another table) puts an empty
+        paragraph ABOVE the table instead of splitting the cell. */
+        if collapsed {
+            /* A story's Enter is never tracked (#368), the body's is. */
+            let review = (self.tracking_changes && !self.story_active())
+                .then(|| (self.review_author.clone(), self.current_review_date()));
+            let at_pos = to_engine_pos(at.clone());
+            if let Some((above, caret)) = self.with_selection_doc(|d| {
+                d.paragraph_above_leading_table(
+                    &at_pos,
+                    review.as_ref().map(|(a, d)| (a.as_str(), d.as_str())),
+                )
+            }) {
+                if self.story_active() {
+                    return self.commit_story_edit(&above, to_bridge_pos(caret));
+                }
+                return self.commit_edit(above, to_bridge_pos(caret));
+            }
+        }
         if self.story_active() {
             return self.story_split_paragraph(at);
         }
@@ -23085,6 +23107,69 @@ impl Engine {
         );
         self.push_table_edit(new_doc, Some(caret))
     }
+    /// Issue #600 — `Command::InsertTableAtCaret`: Insert Table at the
+    /// live caret, Word's placement ([`DocumentTree::insert_table_at_caret`]:
+    /// a mid-text caret splits its paragraph, a caret at a paragraph's start
+    /// puts the table above it, at its end below it), in the body or the
+    /// active story, nested in the caret's cell (#563). The table takes the
+    /// insertion point's formatting and, from a right-to-left paragraph
+    /// (the layout's resolved direction), is right-to-left (#771 / #779).
+    /// Review mode records the split and the rows. One undo step; the caret
+    /// moves to the first cell.
+    fn do_insert_table_at_caret(&mut self, rows: u32, cols: u32) -> Event {
+        if let Err(e) = engine::check_table_dims(rows, cols) {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!("InsertTableAtCaret: {e}"),
+            );
+        }
+        let Some(caret) = self.selection.as_ref().map(|s| s.caret.clone()) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSelection,
+                "InsertTableAtCaret: no caret (set a selection first)",
+            );
+        };
+        /* Issues #563 / #378 — the nesting bound `InsertTable` keeps. */
+        let level = caret
+            .path
+            .steps
+            .iter()
+            .filter(|s| matches!(s, BridgePathStep::Cell { .. }))
+            .count() as u32
+            + 1;
+        if level > MAX_TABLE_LAYOUT_DEPTH {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!(
+                    "InsertTableAtCaret: a table nested {level} levels deep exceeds the \
+                     {MAX_TABLE_LAYOUT_DEPTH}-level limit"
+                ),
+            );
+        }
+        let rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
+        let tracked = self
+            .tracking_changes
+            .then(|| (self.review_author.clone(), self.current_review_date()));
+        let review = tracked.as_ref().map(|(a, d)| (a.as_str(), d.as_str()));
+        let ecaret = to_engine_pos(caret);
+        let built =
+            self.with_selection_doc(|d| d.insert_table_at_caret(&ecaret, rows, cols, rtl, review));
+        let (new_doc, first_cell) = match built {
+            Ok(done) => done,
+            Err(e) => {
+                return Event::error_kind(table_error_kind(&e), format!("InsertTableAtCaret: {e}"));
+            }
+        };
+        self.announce(
+            AnnouncementPriority::Polite,
+            format!("Table inserted, {rows} rows by {cols} columns"),
+        );
+        if self.story_active() {
+            return self.commit_story_edit(&new_doc, to_bridge_pos(first_cell));
+        }
+        self.push_table_edit(new_doc, Some(to_bridge_pos(first_cell)))
+    }
+
     fn do_delete_table(&mut self, path: bridge::BlockPath) -> Event {
         if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
             return *e;
@@ -35051,6 +35136,11 @@ mod cut_range_tests;
 /// cells selects the nested cell.
 #[cfg(test)]
 mod nested_table_flow_tests;
+
+/// Issues #600 / #754 / #759 / #771 / #779 — the toolbar's Insert Table at
+/// the live caret, and Enter above a table that starts its container.
+#[cfg(test)]
+mod insert_table_at_caret_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]
