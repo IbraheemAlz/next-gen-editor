@@ -196,6 +196,7 @@ export type {
     FieldKind,
     TocSwitches,
     ListKind,
+    ListNumbering,
     LogicalPos,
     LogicalRange,
     BlockPath,

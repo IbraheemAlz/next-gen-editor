@@ -120,6 +120,10 @@ export interface EditorState {
      *  truthful StylesDropdown active indicator. `undefined` when
      *  detached or before the first SELECTION_CHANGED. */
     paragraphStyleId: Accessor<string | undefined>;
+    /** Issue #744 — the list level (`<w:ilvl>`, 0-based) of the caret
+     *  paragraph, `undefined` when it is in no list (or before the first
+     *  SELECTION_CHANGED): what the list numbering menu enables on. */
+    listIlvl: Accessor<number | undefined>;
     /** Undo availability. */
     canUndo: Accessor<boolean>;
     /** Redo availability. */
@@ -659,6 +663,7 @@ export function createEditorState(): EditorState {
     const [paragraphDirection, setParagraphDirection] = createSignal<Direction | undefined>(undefined);
     const [selectionKind, setSelectionKind] = createSignal<SelectionKind | undefined>(undefined);
     const [paragraphStyleId, setParagraphStyleId] = createSignal<string | undefined>(undefined);
+    const [listIlvl, setListIlvl] = createSignal<number | undefined>(undefined);
     const [canUndo, setCanUndo] = createSignal(false);
     const [canRedo, setCanRedo] = createSignal(false);
     const [stats, setStats] = createSignal<EngineStats | undefined>(undefined);
@@ -706,6 +711,7 @@ export function createEditorState(): EditorState {
                 setParagraphDirection(evt.paragraph_direction);
                 setSelectionKind(evt.selection_kind);
                 setParagraphStyleId(evt.paragraph_style_id);
+                setListIlvl(evt.list_ilvl);
                 setCanUndo(evt.can_undo);
                 setCanRedo(evt.can_redo);
                 setSectionGeometry(evt.section_geometry);
@@ -786,6 +792,7 @@ export function createEditorState(): EditorState {
         paragraphDirection,
         selectionKind,
         paragraphStyleId,
+        listIlvl,
         canUndo,
         canRedo,
         stats,

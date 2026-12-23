@@ -112,9 +112,15 @@ pub mod fields;
 mod list_binding_tests;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+/// Issues #752 / #768 / #744 — Backspace at an item's start, Tab on a
+/// list's first item, Restart / Continue numbering.
+mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+pub use list_edit::INDENT_STOP_TWIPS;
+#[cfg(test)]
+mod list_edit_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]

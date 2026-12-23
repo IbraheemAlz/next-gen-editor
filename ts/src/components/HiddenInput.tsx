@@ -317,11 +317,14 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
 
         /* Tab — context-sensitive (Ctrl+Tab still falls through to the
            textarea default), decided by the ENGINE (issue #664): one
-           `TAB_KEY`, resolved against the engine's live selection — in a
-           table cell it moves to the next / previous cell, in a list item
-           it demotes / promotes (issue #42), otherwise Tab inserts a real
-           `\t` that layout aligns to the ruler tab stops (Shift+Tab does
-           nothing there). The shell reads no state for it: its mirror of
+           `TAB_KEY`, resolved against the engine's live selection — at a
+           list item's START it demotes / promotes (issue #42; on a list's
+           first item the whole list moves, issue #768), also in a table
+           cell; elsewhere in a cell it moves to the next / previous cell;
+           otherwise Tab inserts a real `\t` that layout aligns to the
+           ruler tab stops (inside a list item's text too, issue #768;
+           Shift+Tab promotes a list item and does nothing in body text).
+           The shell reads no state for it: its mirror of
            the last SELECTION_CHANGED lags the queue, so Enter then Tab
            used to demote the PREVIOUS list item. preventDefault stops the
            browser stealing Tab for focus navigation. */

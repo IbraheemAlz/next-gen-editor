@@ -72,6 +72,13 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   paragraph. Left / Right leaving a table cell follow the TABLE's
   direction (`cell_exit_step`, `<w:bidiVisual>`), not the cell
   paragraph's.
+- **List indents are logical (issue #778).** A numbering level's `w:ind`
+  start / end land in the layout START / END slots in both directions
+  (`effective_indent_twips`, no RTL swap): `layout_paragraph` ends an RTL
+  line `indent_start_px` from the right edge, and `build_marker` measures
+  the marker gutter from `indent_start_px` too, so an RTL item is indented
+  from the right with its marker in the right-hand hanging gutter. Never
+  re-introduce a per-direction slot swap for list indents.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
   `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`,

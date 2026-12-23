@@ -1802,6 +1802,8 @@ classify_variants! {
     SetPageOrientation { .. } => false,
     ToggleList { .. } => true, // gen_targeted_command
     ChangeListLevel { .. } => false,
+    ShiftListIndent { .. } => false,
+    SetListNumbering { .. } => false,
     SetParagraphIndent { .. } => true, // gen_targeted_command
     SetLineSpacing { .. } => true,         // gen_targeted_command
     SetParagraphShading { .. } => false,

@@ -57,6 +57,7 @@ import type {
     FieldKind,
     TocSwitches,
     ListKind,
+    ListNumbering,
     BridgeStyleProperties,
 } from './types';
 import type { LiveCommand } from './facadeMap';
@@ -442,6 +443,12 @@ export interface EditorCommands {
      * paragraph the range spans; `Bullet` / `Number` run the engine's
      * idempotent `numbering.xml` synthesis (Sprint 13 #12). */
     toggleList(kind: ListKind, range?: LogicalRange): Promise<Event>;
+    /** Issue #744 — Word's "Restart at 1" (`'Restart'`) / "Continue
+     *  Numbering" (`'Continue'`) on the list item at `at` (default: the
+     *  caret): it and the rest of its list move to a fresh numbering
+     *  instance, or join the closest previous list of the same kind. A
+     *  request that changes nothing takes no undo step. */
+    setListNumbering(mode: ListNumbering, at?: LogicalPos): Promise<Event>;
 
     /* Paragraph formatting (Sprint 6 UI Edition). Units are points. */
     setParagraphIndent(
@@ -913,6 +920,12 @@ function build(
                 type: 'TOGGLE_LIST',
                 range: currentRange(range),
                 kind,
+            }),
+        setListNumbering: (mode, at) =>
+            dispatch({
+                type: 'SET_LIST_NUMBERING',
+                at: at ?? currentCaret(),
+                mode,
             }),
 
         setParagraphIndent: (start_pt, end_pt, first_line_pt, range) =>
