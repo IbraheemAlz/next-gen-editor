@@ -52,8 +52,15 @@ function setup() {
 }
 
 describe('isVerticalMove (issue #559: which replies apply at once)', () => {
-    it('is true for Up / Down / PageUp / PageDown only', () => {
-        for (const d of ['Up', 'Down', 'PageUp', 'PageDown'] as const) {
+    it('is true for Up / Down / PageUp / PageDown / the paragraph jumps only', () => {
+        for (const d of [
+            'Up',
+            'Down',
+            'PageUp',
+            'PageDown',
+            'ParagraphUp',
+            'ParagraphDown',
+        ] as const) {
             expect(isVerticalMove(d), d).toBe(true);
         }
         for (const d of [
