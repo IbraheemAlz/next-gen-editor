@@ -248,10 +248,14 @@ test('Backspace / Delete across the break after a heading keep the heading (#292
     expect(out.text.startsWith('TitleBody'), JSON.stringify(out.text)).toBe(true);
 });
 
-/* Issue #293 — Enter at the end of a bold run gives a new, empty paragraph
- * whose MARK is bold (`<w:pPr><w:rPr><w:b/>`); typing there is bold, as in
- * Word, and the toolbar previews it before the first keystroke. */
-test('Enter at the end of a bold run, then typing, is bold (#293)', async ({ page }) => {
+/* Issues #293 / #777 — Enter at the end of a paragraph gives the new, empty
+ * paragraph the paragraph MARK's formatting (`<w:pPr><w:rPr>`): a paragraph
+ * typed bold from empty has a bold mark, so the next one types bold and the
+ * toolbar previews it before the first keystroke; a bold RUN under a plain
+ * mark does not ride the Enter (Word for the web). */
+test('Enter at the end of a bold-marked paragraph types bold; after a bold run, plain (#293, #777)', async ({
+    page,
+}) => {
     await boot(page);
     const out = await page.evaluate(async () => {
         const dispatch = (window as any).__dispatch;
@@ -265,28 +269,40 @@ test('Enter at the end of a bold run, then typing, is bold (#293)', async ({ pag
                 range: { start: pos(idx, a), end: pos(idx, b) },
                 caret: pos(idx, b),
             });
-        /* A fresh "Hello world" paragraph with "world" bold. */
+        /* A fresh empty paragraph typed bold: its mark follows the text. */
         await select(0, 0, 0);
         await dispatch({ type: 'SPLIT_PARAGRAPH', at: undefined });
         await select(0, 0, 0);
-        await dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'Hello world' });
-        await select(0, 6, 11);
         await dispatch({ type: 'APPLY_FORMATTING', range: undefined, attrs: { bold: true } });
-        await select(0, 11, 11);
+        await dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'Hello' });
         await dispatch({ type: 'SPLIT_PARAGRAPH', at: undefined });
         const preview = await select(1, 0, 0);
         await dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'Next' });
         const typed = await select(1, 0, 4);
-        const first = await select(0, 0, 5);
+        /* "Plain world" with only "world" bold: Enter at its end is plain. */
+        await select(1, 4, 4);
+        await dispatch({ type: 'SPLIT_PARAGRAPH', at: undefined });
+        await select(2, 0, 0);
+        await dispatch({
+            type: 'APPLY_FORMATTING',
+            range: undefined,
+            attrs: { bold: false },
+        });
+        await dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'Plain world' });
+        await select(2, 6, 11);
+        await dispatch({ type: 'APPLY_FORMATTING', range: undefined, attrs: { bold: true } });
+        await select(2, 11, 11);
+        await dispatch({ type: 'SPLIT_PARAGRAPH', at: undefined });
+        const afterRun = await select(3, 0, 0);
         return {
             preview: preview.attrs_at_caret.bold as boolean,
             typed: typed.attrs_at_caret.bold as boolean,
             mixed: typed.attrs_mixed.bold as boolean,
-            hello: first.attrs_at_caret.bold as boolean,
+            afterRun: afterRun.attrs_at_caret.bold as boolean,
         };
     });
-    expect(out.preview, 'the empty paragraph previews bold').toBe(true);
+    expect(out.preview, 'the empty paragraph previews its bold mark').toBe(true);
     expect(out.typed, 'typed text is bold').toBe(true);
     expect(out.mixed, 'all of it').toBe(false);
-    expect(out.hello, '"Hello" stays plain').toBe(false);
+    expect(out.afterRun, 'a bold run does not ride the Enter').toBe(false);
 });

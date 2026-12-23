@@ -517,12 +517,13 @@ fn mark_bold(e: &Engine, para: u32) -> Option<bool> {
         .and_then(|m| m.bold)
 }
 
-/// #293 — Enter at the end of a bold run, then type: the new paragraph's
-/// text is bold, as in Word (it used to come out plain — an empty
-/// paragraph had no character to inherit from). The toolbar previews it
-/// in the still-empty paragraph.
+/// #293 / #777 — Enter at the end of a bold run, then type: the new
+/// paragraph types with the paragraph MARK's formatting (Word for the
+/// web: the last run's formatting does not ride the Enter), so with a
+/// plain mark the text is plain; the toolbar previews it in the
+/// still-empty paragraph.
 #[test]
-fn enter_at_the_end_of_a_bold_run_then_typing_is_bold() {
+fn enter_at_the_end_of_a_bold_run_types_with_the_mark() {
     let mut e = engine_with(formatted_doc());
     /* "plain BOLD" — drop " italic" so the bold run ends the paragraph. */
     apply(
@@ -541,15 +542,15 @@ fn enter_at_the_end_of_a_bold_run_then_typing_is_bold() {
         "plain BOLD"
     );
     caret(&mut e, 0, 10);
+    assert!(toolbar(&e).bold, "the caret after the bold run reads bold");
     apply(&mut e, Command::SplitParagraph { at: None });
     assert_eq!(e.undo.current().nth_paragraph(1).unwrap().text, "");
-    assert_eq!(mark_bold(&e, 1), Some(true));
-    assert!(toolbar(&e).bold, "the empty paragraph previews bold");
+    assert_eq!(mark_bold(&e, 1), None);
+    assert!(!toolbar(&e).bold, "the empty paragraph previews its mark");
     type_text(&mut e, "Next");
     assert_eq!(e.undo.current().nth_paragraph(1).unwrap().text, "Next");
-    assert_eq!(para_style_at(&e, 1, 0).bold, Some(true));
-    assert_eq!(para_style_at(&e, 1, 3).bold, Some(true));
-    assert!(toolbar(&e).bold);
+    assert_ne!(para_style_at(&e, 1, 0).bold, Some(true));
+    assert!(!toolbar(&e).bold);
 }
 
 /// #293 — sticky bold-off armed in that empty bold-marked paragraph wins
@@ -557,7 +558,7 @@ fn enter_at_the_end_of_a_bold_run_then_typing_is_bold() {
 /// in an empty paragraph is its mark's), so the saved pair agrees.
 #[test]
 fn pending_bold_off_in_an_empty_bold_marked_paragraph_formats_the_mark() {
-    let d = DocumentTree::from_text("plain BOLD").apply_style(
+    let mut d = DocumentTree::from_text("plain BOLD").apply_style(
         pos0(6),
         pos0(10),
         SpanStyle {
@@ -565,6 +566,16 @@ fn pending_bold_off_in_an_empty_bold_marked_paragraph_formats_the_mark() {
             ..Default::default()
         },
     );
+    /* A bold MARK (the paragraph was typed bold from empty), which the
+    new paragraph takes (#777). */
+    let mut blocks = d.blocks.clone();
+    if let engine::Block::Paragraph(p) = &mut blocks[0] {
+        p.mark_style = Some(Box::new(SpanStyle {
+            bold: Some(true),
+            ..Default::default()
+        }));
+    }
+    d.blocks = blocks;
     let mut e = engine_with(d);
     caret(&mut e, 0, 10);
     apply(&mut e, Command::SplitParagraph { at: None });

@@ -27,6 +27,7 @@ import {
     createEditorCommands,
     createEditorState,
     STYLE_PRESETS,
+    styleShortcutLabel,
     type ParagraphStyleId,
 } from '@nge/core';
 import { createMenu } from './createMenu';
@@ -90,6 +91,18 @@ export const StylesDropdown: Component = () => {
         }
     };
 
+    /* Issue #748 — each heading row names its keyboard shortcut
+     * (Ctrl+Alt+1 / 2 / 3; Cmd+Option on a Mac), from the ONE table the
+     * shell's key handler reads (`@nge/core` `styleShortcuts`). */
+    const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+    const shortcut = (id: ParagraphStyleId) => styleShortcutLabel(id, mac);
+    const ariaShortcut = (id: ParagraphStyleId) => {
+        const label = styleShortcutLabel(id, false);
+        if (!label) return undefined;
+        const digit = label.slice(-1);
+        return mac ? `Meta+Alt+${digit}` : `Control+Alt+${digit}`;
+    };
+
     const previewStyle = (id: ParagraphStyleId): string => {
         const p = STYLE_PRESETS[id];
         if (!p) return '';
@@ -127,6 +140,8 @@ export const StylesDropdown: Component = () => {
                                     type="button"
                                     role="menuitemradio"
                                     aria-checked={active() === s.id}
+                                    aria-keyshortcuts={ariaShortcut(s.id)}
+                                    data-nge-style={s.id}
                                     onClick={() => void apply(s.id)}
                                 >
                                     <span
@@ -135,6 +150,13 @@ export const StylesDropdown: Component = () => {
                                     >
                                         {s.label}
                                     </span>
+                                    <Show when={shortcut(s.id)}>
+                                        {(label) => (
+                                            <span class="nge-styles__shortcut" aria-hidden="true">
+                                                {label()}
+                                            </span>
+                                        )}
+                                    </Show>
                                 </button>
                                 <button
                                     class="nge-styles__edit"

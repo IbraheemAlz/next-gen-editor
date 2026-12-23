@@ -969,9 +969,15 @@ pub enum Command {
     /// `Paragraph.style_id` and recomputes the resolved `props` view
     /// (`style_cascade(style_id) ∪ direct_overrides`); pre-existing
     /// `direct_overrides` are preserved verbatim. Character styles
-    /// (`<w:rStyle>`) are out of scope.
+    /// (`<w:rStyle>`) are out of scope. Issue #748 — `range: None`
+    /// binds to the engine-owned live selection (a keyboard shortcut
+    /// never reads the shell's lagging mirror), like `ApplyFormatting`.
+    /// Issue #747 — the paragraphs' text takes the style: direct
+    /// character formatting covering most of a paragraph is removed.
+    /// Issue #785 — a Word built-in style the document lacks (`Heading1`,
+    /// `Title`, …) is materialized from Word's definition.
     ApplyStyle {
-        range: LogicalRange,
+        range: Option<LogicalRange>,
         style_id: Option<String>,
     },
     /// Sprint 7 (UI Edition) — toggle the `resolved` flag on a

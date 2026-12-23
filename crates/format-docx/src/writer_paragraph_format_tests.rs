@@ -199,12 +199,37 @@ fn a_changed_mark_regenerates_the_mark_rpr_keeping_its_unmodeled_children() {
     );
 }
 
-/// Issue #293's headline case end to end: Enter at the end of a bold run in
-/// a paragraph WITHOUT a mark rPr gives the new paragraph a bold mark;
-/// the save spells it (`<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>`) while the
-/// original paragraph keeps its bytes; the re-read types bold there.
+/// Issues #293 / #777 end to end: Enter at the end of a paragraph gives the
+/// new paragraph the ORIGINAL paragraph mark. A bold MARK (the source's
+/// `<w:pPr><w:rPr><w:b/>`) is spelled on both paragraphs of the save and
+/// types bold after a re-read; a bold RUN under an unformatted mark does
+/// not ride the Enter (Word for the web: the new paragraph is plain), so
+/// no mark `<w:rPr>` appears — and the original paragraph keeps its bytes.
 #[test]
-fn enter_after_a_bold_run_saves_a_bold_mark_on_the_new_paragraph() {
+fn enter_at_the_end_saves_the_original_mark_on_the_new_paragraph() {
+    let body = r#"<w:p w14:paraId="55555555"><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r></w:p>"#;
+    let parsed = read_docx(&package(STYLES_XML, &document(body))).expect("read");
+    assert_eq!(
+        mark_of(&parsed.document, 0).and_then(|m| m.bold),
+        Some(true)
+    );
+    let split = parsed.document.split_paragraph(at(0, 11));
+    let bytes = write_docx(&parsed, &split).expect("write");
+    let out = document_xml_of(&bytes);
+    assert!(
+        out.contains(body),
+        "the original paragraph is untouched: {out}"
+    );
+    assert_eq!(
+        out.matches("<w:rPr><w:b/></w:rPr></w:pPr>").count(),
+        2,
+        "both marks bold: {out}"
+    );
+    let back = read_docx(&bytes).expect("re-read");
+    assert_eq!(mark_of(&back.document, 1).and_then(|m| m.bold), Some(true));
+    let typed = back.document.insert_text(at(1, 0), "next");
+    assert_eq!(typed.nth_paragraph(1).unwrap().style_at(0).bold, Some(true));
+
     let body = r#"<w:p w14:paraId="55555555"><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r></w:p>"#;
     let parsed = read_docx(&package(STYLES_XML, &document(body))).expect("read");
     assert_eq!(
@@ -215,18 +240,11 @@ fn enter_after_a_bold_run_saves_a_bold_mark_on_the_new_paragraph() {
     let split = parsed.document.split_paragraph(at(0, 11));
     let bytes = write_docx(&parsed, &split).expect("write");
     let out = document_xml_of(&bytes);
-    assert!(
-        out.contains(body),
-        "the original paragraph is untouched: {out}"
-    );
-    assert!(
-        out.contains("<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"),
-        "{out}"
-    );
+    assert!(out.contains(body), "{out}");
+    assert!(!out.contains("<w:pPr><w:rPr>"), "no mark rPr minted: {out}");
     let back = read_docx(&bytes).expect("re-read");
-    assert_eq!(mark_of(&back.document, 1).and_then(|m| m.bold), Some(true));
     let typed = back.document.insert_text(at(1, 0), "next");
-    assert_eq!(typed.nth_paragraph(1).unwrap().style_at(0).bold, Some(true));
+    assert_ne!(typed.nth_paragraph(1).unwrap().style_at(0).bold, Some(true));
 }
 
 /// Issue #295 × #293 — a REGENERATED mark `<w:rPr>` keeps its
@@ -310,9 +328,13 @@ fn minimal_package_writes_the_mark_and_an_empty_mark_rpr_round_trips() {
         bold: Some(true),
         ..Default::default()
     };
-    let d = DocumentTree::from_text("Hello world")
-        .apply_style(at(0, 6), at(0, 11), bold)
-        .split_paragraph(at(0, 11));
+    /* A bold MARK travels to the new paragraph (#777). */
+    let d = with_mark(
+        &DocumentTree::from_text("Hello world").apply_style(at(0, 6), at(0, 11), bold.clone()),
+        0,
+        bold,
+    )
+    .split_paragraph(at(0, 11));
     let bytes = build_minimal_docx(&d).expect("minimal");
     let back = read_docx(&bytes).expect("re-read");
     assert_eq!(mark_of(&back.document, 1).and_then(|m| m.bold), Some(true));
@@ -520,4 +542,101 @@ fn modify_style_keeps_every_style_name() {
             .modify_style("Heading1", None, None, None, Some("Chapter title".into()));
     let out = styles_xml_of(&write_docx(&parsed, &renamed).expect("write renamed"));
     assert!(out.contains(r#"<w:name w:val="Chapter title"/>"#), "{out}");
+}
+
+/* ---- Issues #785 / #747 — built-in styles and the style reset ---- */
+
+/// #785 — Heading 1 applied in a NEW (engine-authored) document: the save
+/// writes Word's built-in definition (`next` = Normal, outline level 0,
+/// 20 pt) and the default `Normal`; the re-read continues with Normal
+/// after Enter at the heading's end.
+#[test]
+fn a_heading_applied_in_a_new_document_saves_its_definition() {
+    let d = DocumentTree::from_text("HH").set_paragraph_style(
+        at(0, 0),
+        at(0, 0),
+        Some("Heading1".into()),
+    );
+    let bytes = build_minimal_docx(&d).expect("minimal");
+    let back = read_docx(&bytes).expect("re-read");
+    let h = back
+        .document
+        .styles
+        .get("Heading1")
+        .expect("Heading1 saved");
+    assert_eq!(h.name, "heading 1");
+    assert_eq!(h.next.as_deref(), Some("Normal"));
+    assert_eq!(h.para.outline_level, Some(0));
+    assert_eq!(h.run.font_size, Some(20.0));
+    assert!(
+        back.document
+            .styles
+            .get("Normal")
+            .is_some_and(|n| n.is_default)
+    );
+    assert_eq!(
+        back.document.nth_paragraph(0).unwrap().style_id.as_deref(),
+        Some("Heading1")
+    );
+    let split = back.document.split_paragraph(at(0, 2));
+    assert_eq!(
+        split.nth_paragraph(1).unwrap().style_id.as_deref(),
+        Some("Normal")
+    );
+}
+
+/// #785 × #371 — a Word package whose `styles.xml` lacks the heading (Word
+/// lists it as a latent style until used): applying it appends Word's
+/// definition to the source part, every source style kept byte for byte.
+/// #747 — the paragraph's direct 28 pt (run and mark) goes; the bold word
+/// that covers less than half of it stays.
+#[test]
+fn applying_a_missing_built_in_appends_it_and_resets_the_text() {
+    let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>"#;
+    let body = concat!(
+        r#"<w:p><w:pPr><w:rPr><w:sz w:val="56"/></w:rPr></w:pPr>"#,
+        r#"<w:r><w:rPr><w:sz w:val="56"/></w:rPr><w:t xml:space="preserve">Galaxy </w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:b/><w:sz w:val="56"/></w:rPr><w:t>far</w:t></w:r></w:p>"#,
+    );
+    let parsed = read_docx(&package(styles, &document(body))).expect("read");
+    assert!(!parsed.document.styles.contains_key("Heading1"));
+    let d = parsed
+        .document
+        .set_paragraph_style(at(0, 0), at(0, 0), Some("Heading1".into()));
+    let bytes = write_docx(&parsed, &d).expect("write");
+    let styles_out = std::str::from_utf8(bytes_entry(&bytes, "word/styles.xml").as_slice())
+        .unwrap()
+        .to_owned();
+    assert!(
+        styles_out.contains(r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>"#),
+        "{styles_out}"
+    );
+    assert!(
+        styles_out.contains(r#"w:styleId="Heading1""#),
+        "{styles_out}"
+    );
+    let back = read_docx(&bytes).expect("re-read");
+    let p = back.document.nth_paragraph(0).unwrap();
+    assert_eq!(p.style_id.as_deref(), Some("Heading1"));
+    assert_eq!(p.style_at(0).font_size, None, "the direct 28 pt is gone");
+    assert_eq!(p.style_at(7).bold, Some(true), "the bold word stays");
+    assert_eq!(
+        p.mark_style.as_deref().and_then(|m| m.font_size),
+        None,
+        "the mark's 28 pt is gone"
+    );
+    assert_eq!(
+        back.document.styles["Heading1"].next.as_deref(),
+        Some("Normal")
+    );
+}
+
+/// The bytes of `name` in the package `bytes`.
+fn bytes_entry(bytes: &[u8], name: &str) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    let mut f = zip.by_name(name).expect(name);
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut out).expect("read entry");
+    out
 }

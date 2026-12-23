@@ -278,7 +278,7 @@ fn mutating_cases() -> Vec<Case> {
             text_doc,
             vec![],
             Command::ApplyStyle {
-                range: range(0, 0, 0),
+                range: Some(range(0, 0, 0)),
                 style_id: Some("Heading1".into()),
             },
         ),

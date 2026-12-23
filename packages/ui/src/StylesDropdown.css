@@ -55,6 +55,15 @@
     color: var(--nge-color-text);
 }
 
+/* Issue #748 — the row's keyboard shortcut, end-aligned. */
+.nge-styles__shortcut {
+    margin-inline-start: auto;
+    padding-inline-start: var(--nge-space-3);
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+    white-space: nowrap;
+}
+
 .nge-styles__note {
     margin-top: var(--nge-space-1);
     padding: var(--nge-space-2) var(--nge-space-3);

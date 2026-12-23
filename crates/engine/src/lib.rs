@@ -112,6 +112,9 @@ pub mod fields;
 mod list_binding_tests;
 mod revision_refs;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+pub mod builtin_styles;
+#[cfg(test)]
+mod builtin_styles_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]
@@ -138,6 +141,9 @@ mod revisions;
 mod section_mark_tests;
 #[cfg(test)]
 mod style_cascade_tests;
+mod style_reset;
+#[cfg(test)]
+mod style_reset_tests;
 mod text_remap;
 mod tracked;
 mod tracked_format;
@@ -4354,11 +4360,12 @@ pub struct Paragraph {
     /// paragraph is engine-synthesized, or the tree predates #293 — and
     /// the bag is the truth.
     ///
-    /// Travel rules: `split_at` gives an EMPTY half the insertion
-    /// formatting at the split point (Enter at the end of a bold run →
-    /// the new empty paragraph types bold; Enter at a paragraph start →
-    /// the empty paragraph above takes the first character's format), a
-    /// non-empty half keeps the original; `concat` keeps the surviving
+    /// Travel rules: `split_at` ends the right half with the ORIGINAL
+    /// mark (issue #777: Enter at the end of a superscript / bold run →
+    /// the new empty paragraph types with the mark's formatting, not the
+    /// run's), and gives an EMPTY left half the insertion formatting at
+    /// the split point (Enter at a paragraph start → the empty paragraph
+    /// above takes the first character's format); `concat` keeps the surviving
     /// paragraph's (the head's, the tail's when the head is empty);
     /// typing into an empty paragraph inherits it. Skipped when `None`,
     /// so a pre-#293 snapshot encodes unchanged. Boxed: `Paragraph`
@@ -4874,11 +4881,17 @@ impl Paragraph {
                 });
             }
         }
-        /* Issue #293 — an EMPTY half is where the caret lands to type: its
-        mark takes the insertion formatting at the split point (Word: Enter
-        at the end of a bold run types bold in the new paragraph; Enter at
-        a paragraph start gives the empty paragraph above the first
-        character's format). A non-empty half keeps the original mark. */
+        /* Issues #293 / #777 — Enter inserts a NEW paragraph mark at the
+        split point, and the ORIGINAL mark — its formatting, like its
+        section marker and its tracked changes below — ends the RIGHT
+        half. So Enter at the end of a paragraph types, in the new
+        paragraph, with the paragraph MARK's formatting, never the last
+        character's (Word for the web: `small mc` + superscript `2z`,
+        End, Enter, `q` → `q` is plain; a mark made bold by typing into
+        the empty paragraph keeps the next one bold). The new mark ends the
+        left half: an EMPTY left half (Enter at a paragraph start) takes
+        the insertion formatting there, the first character's; a left half
+        with text keeps the original mark's formatting. */
         let len = self.text.len() as u32;
         let (left_mark, right_mark) = (
             if at == 0 && len > 0 {
@@ -4886,11 +4899,7 @@ impl Paragraph {
             } else {
                 self.mark_style.clone()
             },
-            if at == len {
-                self.insertion_mark(at)
-            } else {
-                self.mark_style.clone()
-            },
+            self.mark_style.clone(),
         );
         let mut halves = (
             Paragraph {
@@ -8860,17 +8869,35 @@ impl DocumentTree {
     /// back to `style_defaults ∪ direct_overrides`). Issue #630 — the
     /// list membership follows the new cascade too (a paragraph's own
     /// `<w:numPr>` stays; a binding only the old style gave goes), and
-    /// the markers are re-stamped.
+    /// the markers are re-stamped. Issue #747 — the paragraph's text
+    /// takes the style: direct CHARACTER formatting covering most of it
+    /// is removed, emphasis on part of it stays
+    /// ([`Paragraph::reset_direct_formatting_for_style`]).
     pub fn set_paragraph_style(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         style_id: Option<String>,
     ) -> Self {
+        /* Issue #785 — a Word built-in id the table lacks (every style of
+        an engine-authored document) resolves to the document's style of
+        that built-in name, else Word's definition is materialized, so the
+        paragraph shows it and Enter follows its `<w:next>`. */
+        if let Some(id) = style_id.as_deref()
+            && !self.styles.contains_key(id)
+        {
+            let (with_def, resolved) = self.with_style_for(id);
+            if with_def.styles.contains_key(&resolved) {
+                return with_def.set_paragraph_style(start, end, Some(resolved));
+            }
+        }
         let (start, end) = order_positions(start, end);
         let mut blocks = self.blocks.clone();
         let cascade = self.style_cascade();
         let apply = |para: &mut Paragraph| {
+            /* Issue #747 — the text takes the style: direct character
+            formatting covering most of the paragraph goes (Word). */
+            *para = para.reset_direct_formatting_for_style();
             para.style_id = style_id.clone();
             cascade.recompute(para, &self.style_defaults);
         };
@@ -10295,6 +10322,11 @@ impl DocumentTree {
         if p.snap_offset(at.offset) as usize == p.text.len()
             && let Some(next) = self.next_style_after(right.style_id.as_deref())
         {
+            /* Issue #747 — the next style is APPLIED to the new paragraph:
+            its mark's direct formatting goes like any paragraph's (Word,
+            oracle M7: Ctrl+A, 10 pt on a heading, Enter at its end → a
+            Normal paragraph at Normal's size). */
+            right = right.reset_direct_formatting_for_style();
             right.style_id = Some(next);
             recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
         }

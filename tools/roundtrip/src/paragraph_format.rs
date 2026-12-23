@@ -152,16 +152,19 @@ pub(crate) fn run_paragraph_format_roundtrip() -> Result<()> {
         "[roundtrip] step 40b OK — Backspace after a heading keeps its pPr, paraId and the tail's hyperlink"
     );
 
+    /* Issue #777 — the new paragraph takes the paragraph MARK's
+    formatting (P_HELLO's mark has none), never the bold run's: Word for
+    the web types plain after Enter there, and no mark rPr is minted. */
     let split = doc.split_paragraph(at(2, 11)).insert_text(at(3, 0), "Next");
     let bytes = save_both(&a, &split)?;
     let out = String::from_utf8(extract_doc_xml(&bytes)?)?;
-    let new_para = r#"<w:p w:rsidR="00AA0003" w:rsidRDefault="00AA0003"><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Next</w:t></w:r></w:p>"#;
+    let new_para = r#"<w:p w:rsidR="00AA0003" w:rsidRDefault="00AA0003"><w:r><w:t xml:space="preserve">Next</w:t></w:r></w:p>"#;
     if !out.contains(&format!("{P_HELLO}{new_para}{P_EMPTY}")) {
         bail!("Enter after a bold run, then typing:\n{out}");
     }
     let b = read_docx(&bytes).context("re-read the split")?;
     let p = b.document.nth_paragraph(3).context("new paragraph")?;
-    if p.style_at(0).bold != Some(true) || mark(&b.document, 3).and_then(|m| m.bold) != Some(true) {
+    if p.style_at(0).bold == Some(true) || mark(&b.document, 3).and_then(|m| m.bold).is_some() {
         bail!("re-read new paragraph: {:?}", p.spans);
     }
     let typed = doc.insert_text(at(3, 0), "slanted");
@@ -176,7 +179,7 @@ pub(crate) fn run_paragraph_format_roundtrip() -> Result<()> {
         bail!("typing into the italic-marked empty paragraph:\n{out}");
     }
     println!(
-        "[roundtrip] step 40c OK — Enter after a bold run saves a bold mark + run; an empty marked paragraph types its mark"
+        "[roundtrip] step 40c OK — Enter after a bold run types the (plain) mark, #777; an empty marked paragraph types its mark"
     );
 
     let bigger = SpanStyle {

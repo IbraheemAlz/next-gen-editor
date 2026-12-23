@@ -436,9 +436,20 @@ The `tools/roundtrip/` harness asserts:
   folded into the paragraph's runs (a bold mark over plain runs reads
   plain runs). Issue #293 — its modeled children are `Paragraph::mark_style`
   (`schema::ct_rpr::mark_rpr_style`; `None` = not modeled, the bag is the
-  truth): typing into an empty paragraph inherits it, `split_at` gives an
-  EMPTY half the insertion formatting at the split point, `concat` keeps
-  the surviving paragraph's. The writer re-emits the bag fragment while
+  truth): typing into an empty paragraph inherits it, `split_at` ends the
+  right half with the ORIGINAL mark (issue #777: Enter at the end of a
+  superscript / bold run types with the mark's formatting, Word for the
+  web) and gives an EMPTY left half the insertion formatting at the split
+  point, `concat` keeps the surviving paragraph's. Enter drops formatting
+  armed for typing (in an empty paragraph it lands on the mark first).
+  Applying a paragraph style — `ApplyStyle`, or Enter's `<w:next>` switch —
+  resets the text to it (issue #747, `Paragraph::reset_direct_formatting_for_style`:
+  a direct property more than half the characters carry, the mark counted
+  as one, goes from every run and the mark; highlight, language, the grab
+  bag and character-style runs stay), and a Word built-in style the table
+  lacks (`Heading1`–`9`, `Title`, `Subtitle`, `Normal`) is materialized from
+  Word's definition first (issue #785, `engine::builtin_styles`,
+  `styles_dirty`). The writer re-emits the bag fragment while
   `mark_rpr_style(fragment) == mark_style` (also a condition of the
   verified pPr passthrough), else regenerates it from `mark_style` keeping
   the fragment's unmodeled children (`unmodeled_rpr_children`) and the
