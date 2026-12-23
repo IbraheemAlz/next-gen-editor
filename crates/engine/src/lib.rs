@@ -132,9 +132,18 @@ mod count_tests;
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
 mod field_audit_tests;
+/// Issues #781 / #749 — other word processors' clipboard HTML.
+#[cfg(test)]
+mod html_paste_tests;
+/// Issues #752 / #768 / #744 — Backspace at an item's start, Tab on a
+/// list's first item, Restart / Continue numbering.
+mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+pub use list_edit::INDENT_STOP_TWIPS;
+#[cfg(test)]
+mod list_edit_tests;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]
@@ -169,6 +178,11 @@ mod row_snap_tests;
 mod section_mark_tests;
 #[cfg(test)]
 mod style_cascade_tests;
+/// Issue #658 — the paragraph-style gallery a style menu lists.
+pub mod style_gallery;
+#[cfg(test)]
+mod style_gallery_tests;
+pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
@@ -204,7 +218,7 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::ParaPropsChange;
+pub use para_change::{ParaPropsChange, ReviewStamp};
 use text_remap::join_at_seam;
 pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
@@ -606,6 +620,13 @@ pub struct ParagraphStyle {
     /// snapshot encodes unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_default: bool,
+    /// Issue #658 — `<w:uiPriority>` / `<w:qFormat>` / `<w:semiHidden>` /
+    /// `<w:unhideWhenUsed>` / `<w:hidden>`: whether and where a style
+    /// menu lists this style ([`DocumentTree::style_gallery`]). Read-only:
+    /// no command edits it. Skipped when unset, so a pre-#658 snapshot
+    /// (and every engine-authored style) encodes unchanged.
+    #[serde(skip_serializing_if = "StyleGallery::is_unset")]
+    pub gallery: StyleGallery,
 }
 
 /// Phase 8a — author + date + body for one entry of `word/comments.xml`.
@@ -16329,6 +16350,7 @@ mod tests {
                 run: SpanStyle::default(),
                 next: None,
                 is_default: false,
+                gallery: StyleGallery::default(),
             },
         );
         d
@@ -16411,6 +16433,7 @@ mod tests {
                 run: SpanStyle::default(),
                 next: None,
                 is_default: false,
+                gallery: StyleGallery::default(),
             },
         );
         d.styles.insert(
@@ -16427,6 +16450,7 @@ mod tests {
                 run: SpanStyle::default(),
                 next: None,
                 is_default: false,
+                gallery: StyleGallery::default(),
             },
         );
         let p0 = LogicalPos {
@@ -17366,6 +17390,7 @@ mod tests {
                 run: SpanStyle::default(),
                 next: None,
                 is_default: false,
+                gallery: StyleGallery::default(),
             },
         );
         let mut para = doc.nth_paragraph(0).unwrap().clone();

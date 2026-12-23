@@ -1593,3 +1593,9 @@ pub use list_style::*;
 #[path = "test_fixtures_symbol_fonts.rs"]
 mod symbol_fonts;
 pub use symbol_fonts::*;
+
+/* Issues #758 / #628 — every list and heading shape the accessibility
+mirror describes. */
+#[path = "test_fixtures_lists_headings.rs"]
+mod lists_headings;
+pub use lists_headings::*;

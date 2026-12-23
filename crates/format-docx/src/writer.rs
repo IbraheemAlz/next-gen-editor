@@ -773,6 +773,27 @@ fn emit_paragraph_style(id: &str, def: &engine::ParagraphStyle, out: &mut String
         push_escaped_attr(next, out);
         out.push_str("\"/>");
     }
+    /* Issue #658 — the user-interface children, CT_Style order: hidden,
+    uiPriority, semiHidden, unhideWhenUsed, qFormat (after link /
+    autoRedefine, which are not modelled). A source style keeps its own
+    bytes through the styles.xml patch; this spells a style built from
+    the table. */
+    let g = &def.gallery;
+    if g.hidden {
+        out.push_str("<w:hidden/>");
+    }
+    if let Some(priority) = g.ui_priority {
+        out.push_str(&format!("<w:uiPriority w:val=\"{priority}\"/>"));
+    }
+    if g.semi_hidden {
+        out.push_str("<w:semiHidden/>");
+    }
+    if g.unhide_when_used {
+        out.push_str("<w:unhideWhenUsed/>");
+    }
+    if g.q_format {
+        out.push_str("<w:qFormat/>");
+    }
     /* Issue #451 — the style's list binding (`List Bullet`, a numbered
     heading) is its `<w:numPr>`, in schema order with the rest. */
     emit_ppr(&def.para, None, def.para.list_item, None, None, out);
@@ -1162,6 +1183,12 @@ fn serialize_paragraph_body(
         props
     } else {
         std::borrow::Cow::Owned(with_mark_revisions(&props, &para.mark_revisions))
+    };
+    /* Issue #662 — an engine-made paragraph-property change is the
+    `<w:pPrChange>` (its last child). */
+    let props = match format_change::with_props_change(&props, para) {
+        Some(p) => std::borrow::Cow::Owned(p),
+        None => props,
     };
     /* Issue #419 — not current as a whole: the source element with only
     the changed children replaced. */

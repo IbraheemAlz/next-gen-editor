@@ -363,6 +363,7 @@ fn a_header_table_goes_too() {
         Command::EnterHeaderFooter {
             page: 0,
             area: HeaderFooterArea::Header,
+            slot: None,
         },
     );
     let rid = header_rid(&e);
