@@ -1,4 +1,4 @@
-//! Issue #861 — no character of ordinary text leaves an empty gap.
+//! Issues #861 / #790 — no character of ordinary text leaves an empty gap.
 //!
 //! `paragraph::shape_stretch` shapes a text piece in the ONE face its
 //! script, family and style resolve to. A character that face does not map
@@ -10,32 +10,46 @@
 //!
 //! The unit is the GRAPHEME CLUSTER, never a single character: an emoji
 //! sequence or a letter with its marks is one thing to the reader, one
-//! caret stop and one Backspace, so it is one glyph here too. A cluster
-//! whose base the face does draw keeps it, and only the marks it lacks are
-//! filled in after it.
+//! caret stop and one Backspace, so ONE face draws it here too. For each
+//! cluster holding a gap, the first of these that applies:
 //!
-//! A cluster no loaded face draws paints the visible stand-in
-//! ([`UNKNOWN_SYMBOL`], `□` — the rule symbols (#357), symbol-font codes
-//! and list markers (#730) already follow), one per cluster, at the run's
-//! size. What stays exactly as it was:
+//! 1. **Another loaded face has all of it** (#790): the cluster moves there,
+//!    base and marks together, through the stack's one walk
+//!    ([`FontStack::resolve_cluster`], the closest weight / slant).
+//!    Neighbouring clusters that move to the same face shape as one buffer
+//!    with the text around it as context, so Arabic letters keep their
+//!    joining forms across both seams. The letters that stay were shaped
+//!    beside the missing one and joined by its character, not its glyph:
+//!    they already have the right forms.
+//! 2. **Its base is drawn, a mark is not**: the base stays (in the piece's
+//!    own face, else in the first that has it) and only the rest is filled
+//!    in after it, as below.
+//! 3. **Nothing draws it**: the visible stand-in ([`UNKNOWN_SYMBOL`], `□` —
+//!    the rule symbols (#357), symbol-font codes and list markers (#730)
+//!    follow), one per cluster, at the run's size.
 //!
-//! * the TEXT: the glyph keeps the cluster's source bytes, so carets,
+//! What stays exactly as it was:
+//!
+//! * the TEXT: every glyph keeps its cluster's source bytes, so carets,
 //!   Backspace, the clipboard, the a11y tree, the saved file and PDF text
 //!   extraction (`format_pdf::text_map` sees a glyph that does not spell
 //!   its cluster and writes the `/ActualText`) all have the real character;
 //! * the LINE PITCH and the caret: [`Resolved::metrics_id`] names the face
-//!   the text was resolved to, so a stand-in from another face never makes
-//!   a line taller;
+//!   the text was resolved to, so neither another face nor a stand-in makes
+//!   a line taller — also not when a face arrives while the document is
+//!   open;
 //! * a character that is not meant to be seen
 //!   ([`text_pipeline::needs_glyph`]): it keeps its glyph 0;
 //! * a piece with no gap, glyph for glyph — the nominal path never enters
 //!   this module.
 
+use crate::paragraph::transform_for_shape;
 use engine::run_content::UNKNOWN_SYMBOL;
+use std::borrow::Cow;
 use std::ops::Range;
 use text_pipeline::{
-    FontStack, LoadedFont, Resolved, ShapedGlyph, ShapingDirection, Synthesis, grapheme_boundaries,
-    needs_glyph, shape_text,
+    FontStack, LoadedFont, Resolved, ShapeContext, ShapedGlyph, ShapingDirection, Synthesis,
+    grapheme_boundaries, needs_glyph, shape_text, shape_text_in_context,
 };
 
 /// A share of a shaped text piece that ONE face draws.
@@ -55,6 +69,9 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) abs: u32,
     pub(crate) px_size: f32,
     pub(crate) direction: ShapingDirection,
+    /// The weight / slant the run asks for.
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
     /// `<w:caps/>`: the glyphs are those of the upper-cased text.
     pub(crate) caps: bool,
 }
@@ -67,82 +84,155 @@ pub(crate) fn has_gap(glyphs: &[ShapedGlyph]) -> bool {
 /// Cut `text` where its face draws nothing for a character that is meant to
 /// be seen and give those clusters a glyph (module docs). Logical order;
 /// the ranges partition `text.range`. `text` itself comes back when nothing
-/// visible is missing, or when no loaded face even has the stand-in.
-pub(crate) fn fill_gaps<'f>(ctx: &GapContext<'f, '_>, text: ShapedText<'f>) -> Vec<ShapedText<'f>> {
+/// visible is missing.
+pub(crate) fn fill_gaps<'f>(
+    ctx: &GapContext<'f, '_>,
+    mut text: ShapedText<'f>,
+) -> Vec<ShapedText<'f>> {
     let source =
         &ctx.stretch[(text.range.start - ctx.abs) as usize..(text.range.end - ctx.abs) as usize];
-    let cut = Cut::of(source, &text.glyphs, |c| {
+    let gaps = find_gaps(source, &text.glyphs, |c| {
         draws(text.resolved.face, c, ctx.caps)
     });
-    if cut.missing.is_empty() {
+    if gaps.is_empty() {
         return vec![text];
     }
-    let Some(stand_in) = StandIn::of(ctx.fonts, &text.resolved, ctx.px_size) else {
-        return vec![text];
-    };
-
-    /* Each part's own glyphs, still in visual order. A missing cluster's
-    `.notdef` goes: something is drawn in its place. */
-    let mut own: Vec<Vec<ShapedGlyph>> = cut.parts.iter().map(|_| Vec::new()).collect();
-    for g in &text.glyphs {
-        let at = g.cluster as usize;
-        let k = cut
-            .parts
-            .partition_point(|p| p.range.end <= at)
-            .min(cut.parts.len() - 1);
-        if cut.parts[k].gap || (g.glyph_id == 0 && cut.is_missing(at)) {
-            continue;
+    let mut parts = plan(ctx, source, &gaps);
+    /* The `.notdef`s of a cluster whose base stays go: something is drawn
+    after it. With no stand-in in any face there is nothing to draw, and the
+    cluster keeps what the shaper answered. */
+    let stand_in = parts
+        .iter()
+        .any(|p| matches!(p.painter, Painter::StandIn))
+        .then(|| StandIn::of(ctx.fonts, &text.resolved, ctx.px_size))
+        .flatten();
+    if stand_in.is_none() {
+        for part in &mut parts {
+            if matches!(part.painter, Painter::StandIn) {
+                part.painter = Painter::Own;
+            }
         }
-        own[k].push(g.clone());
+    } else {
+        let filled = |at: usize| {
+            let k = gaps.partition_point(|g| g.cluster.end <= at);
+            gaps.get(k).is_some_and(|g| g.cluster.start <= at)
+        };
+        text.glyphs
+            .retain(|g| g.glyph_id != 0 || !filled(g.cluster as usize));
     }
 
+    /* The piece's own glyphs by part, still in visual order. */
+    let mut own: Vec<Vec<ShapedGlyph>> = parts.iter().map(|_| Vec::new()).collect();
+    for g in std::mem::take(&mut text.glyphs) {
+        let k = parts
+            .partition_point(|p| p.range.end <= g.cluster as usize)
+            .min(parts.len() - 1);
+        own[k].push(g);
+    }
+
+    let borrowed_metrics = Some(text.resolved.metrics_id.unwrap_or(text.resolved.id));
     let mut out: Vec<ShapedText<'f>> = Vec::new();
-    let mut push = |range: Range<usize>, resolved: Resolved<'f>, mut glyphs: Vec<ShapedGlyph>| {
-        let abs = |at: usize| text.range.start + at as u32;
-        if glyphs.is_empty()
-            && let Some(prev) = out.last_mut()
-        {
-            /* Bytes whose glyph a neighbour's cluster took. */
-            prev.range.end = abs(range.end);
-            return;
-        }
-        for g in &mut glyphs {
-            g.cluster -= range.start as u32;
-        }
-        out.push(ShapedText {
-            resolved,
-            range: abs(range.start)..abs(range.end),
-            glyphs,
-        });
-    };
     let mut i = 0;
-    while i < cut.parts.len() {
-        if !cut.parts[i].gap {
-            let glyphs = std::mem::take(&mut own[i]);
-            push(cut.parts[i].range.clone(), text.resolved, glyphs);
-            i += 1;
-            continue;
-        }
+    while i < parts.len() {
         let mut j = i + 1;
-        while j < cut.parts.len() && cut.parts[j].gap {
+        while j < parts.len() && parts[i].painter.shares_buffer_with(&parts[j].painter) {
             j += 1;
         }
-        let gaps = &cut.parts[i..j];
-        let mut glyphs: Vec<ShapedGlyph> = gaps
-            .iter()
-            .map(|p| stand_in.glyph_at(p.range.start as u32))
-            .collect();
-        if matches!(ctx.direction, ShapingDirection::Rtl) {
-            glyphs.reverse();
+        let bytes = parts[i].range.start..parts[j - 1].range.end;
+        let range = text.range.start + bytes.start as u32..text.range.start + bytes.end as u32;
+        let shaped = match &parts[i].painter {
+            Painter::Own => {
+                let mut glyphs = std::mem::take(&mut own[i]);
+                for g in &mut glyphs {
+                    g.cluster -= bytes.start as u32;
+                }
+                vec![ShapedText {
+                    resolved: text.resolved,
+                    range,
+                    glyphs,
+                }]
+            }
+            Painter::Face(face) => {
+                let resolved = Resolved {
+                    metrics_id: borrowed_metrics,
+                    ..*face
+                };
+                let glyphs = ctx.shape(face.face, &range);
+                let shaped = ShapedText {
+                    resolved,
+                    range,
+                    glyphs,
+                };
+                /* A face taken for a cluster's base only: its marks. */
+                if has_gap(&shaped.glyphs) {
+                    fill_gaps(ctx, shaped)
+                } else {
+                    vec![shaped]
+                }
+            }
+            Painter::StandIn => stand_in
+                .iter()
+                .map(|s| {
+                    let mut glyphs: Vec<ShapedGlyph> = parts[i..j]
+                        .iter()
+                        .map(|p| s.glyph_at((p.range.start - bytes.start) as u32))
+                        .collect();
+                    if matches!(ctx.direction, ShapingDirection::Rtl) {
+                        glyphs.reverse();
+                    }
+                    ShapedText {
+                        resolved: s.resolved,
+                        range: range.clone(),
+                        glyphs,
+                    }
+                })
+                .collect(),
+        };
+        for unit in shaped {
+            match out.last_mut() {
+                /* Bytes whose glyph a neighbour's cluster took. */
+                Some(prev) if unit.glyphs.is_empty() => prev.range.end = unit.range.end,
+                _ => out.push(unit),
+            }
         }
-        push(
-            gaps[0].range.start..gaps[gaps.len() - 1].range.end,
-            stand_in.resolved,
-            glyphs,
-        );
         i = j;
     }
     out
+}
+
+impl GapContext<'_, '_> {
+    /// Shape paragraph bytes `range` in `face` as one buffer, the stretch
+    /// around it as context; clusters are SOURCE bytes relative to
+    /// `range.start`.
+    fn shape(&self, face: &LoadedFont, range: &Range<u32>) -> Vec<ShapedGlyph> {
+        let (lo, hi) = (
+            (range.start - self.abs) as usize,
+            (range.end - self.abs) as usize,
+        );
+        let raw = &self.stretch[lo..hi];
+        let (text, map) = transform_for_shape(raw, self.caps, false);
+        let context = ShapeContext {
+            pre: &self.stretch[..lo],
+            post: &self.stretch[hi..],
+            mark_clusters: false,
+        };
+        let shaped = shape_text_in_context(face, &text, self.direction, self.px_size, context);
+        let mut glyphs = shaped.glyphs;
+        if let Some(map) = map {
+            for g in &mut glyphs {
+                g.cluster = map
+                    .get(g.cluster as usize)
+                    .copied()
+                    .unwrap_or(raw.len() as u32);
+            }
+        }
+        glyphs
+    }
+
+    /// `text` as it is shaped: its capitals under `<w:caps/>`.
+    fn shaped_form<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        transform_for_shape(text, self.caps, false).0
+    }
 }
 
 /// `true` when `face` draws `c` (its capital under `caps`).
@@ -154,90 +244,142 @@ fn draws(face: &LoadedFont, c: char, caps: bool) -> bool {
     }
 }
 
-/// A piece's source text cut into what its face draws and what it does not.
-struct Cut {
-    /// Consecutive, covering the whole piece; a `gap` part is ONE grapheme
-    /// cluster (or its tail, when the face draws its base).
-    parts: Vec<Part>,
-    /// The grapheme clusters holding a gap, ascending.
-    missing: Vec<Range<usize>>,
+/// One grapheme cluster holding a character its face does not draw.
+struct Gap {
+    /// Bytes of the piece.
+    cluster: Range<usize>,
+    /// The end of what the face does draw of it: `cluster.start` when the
+    /// base itself is missing.
+    drawn_end: usize,
 }
 
-struct Part {
-    range: Range<usize>,
-    gap: bool,
-}
+/// The gaps of a shaped piece, ascending: the grapheme clusters of `source`
+/// that overlap a shaped cluster holding a `.notdef` AND have a character
+/// that is meant to be seen and `draws` denies.
+fn find_gaps(source: &str, glyphs: &[ShapedGlyph], draws: impl Fn(char) -> bool) -> Vec<Gap> {
+    /* The shaped clusters that came back with a `.notdef`, as bytes. */
+    let mut starts: Vec<usize> = glyphs.iter().map(|g| g.cluster as usize).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let mut hits: Vec<Range<usize>> = glyphs
+        .iter()
+        .filter(|g| g.glyph_id == 0)
+        .map(|g| {
+            let at = g.cluster as usize;
+            let next = starts.partition_point(|&s| s <= at);
+            at..starts.get(next).copied().unwrap_or(source.len())
+        })
+        .collect();
+    hits.sort_unstable_by_key(|r| r.start);
+    hits.dedup();
 
-impl Cut {
-    fn of(source: &str, glyphs: &[ShapedGlyph], draws: impl Fn(char) -> bool) -> Self {
-        /* The shaped clusters that came back with a `.notdef`, as bytes. */
-        let mut starts: Vec<usize> = glyphs.iter().map(|g| g.cluster as usize).collect();
-        starts.sort_unstable();
-        starts.dedup();
-        let mut hits: Vec<Range<usize>> = glyphs
-            .iter()
-            .filter(|g| g.glyph_id == 0)
-            .map(|g| {
-                let at = g.cluster as usize;
-                let next = starts.partition_point(|&s| s <= at);
-                at..starts.get(next).copied().unwrap_or(source.len())
-            })
-            .collect();
-        hits.sort_unstable_by_key(|r| r.start);
-        hits.dedup();
-
-        let mut cut = Cut {
-            parts: Vec::new(),
-            missing: Vec::new(),
-        };
-        let mut hit = 0;
-        let bounds: Vec<usize> = grapheme_boundaries(source).collect();
-        for w in bounds.windows(2) {
-            let (start, end) = (w[0], w[1]);
-            while hits.get(hit).is_some_and(|r| r.end <= start) {
-                hit += 1;
-            }
-            let first_missing = hits
-                .get(hit)
-                .filter(|r| r.start < end)
-                .and_then(|_| {
-                    source[start..end]
-                        .char_indices()
-                        .find(|&(_, c)| needs_glyph(c) && !draws(c))
-                })
-                .map(|(i, _)| start + i);
-            let Some(at) = first_missing else {
-                cut.push_drawn(start..end);
-                continue;
-            };
-            cut.missing.push(start..end);
-            let gap_start = if source[start..at].chars().any(needs_glyph) {
-                /* The face draws the base: it stays, the rest follows it. */
-                cut.push_drawn(start..at);
+    let mut gaps = Vec::new();
+    let mut hit = 0;
+    let bounds: Vec<usize> = grapheme_boundaries(source).collect();
+    for w in bounds.windows(2) {
+        let (start, end) = (w[0], w[1]);
+        while hits.get(hit).is_some_and(|r| r.end <= start) {
+            hit += 1;
+        }
+        if hits.get(hit).is_none_or(|r| r.start >= end) {
+            continue;
+        }
+        let missing = source[start..end]
+            .char_indices()
+            .find(|&(_, c)| needs_glyph(c) && !draws(c));
+        let Some((at, _)) = missing else { continue };
+        let at = start + at;
+        gaps.push(Gap {
+            cluster: start..end,
+            drawn_end: if source[start..at].chars().any(needs_glyph) {
                 at
             } else {
                 start
-            };
-            cut.parts.push(Part {
-                range: gap_start..end,
-                gap: true,
+            },
+        });
+    }
+    gaps
+}
+
+/// Who draws a part of the piece.
+enum Painter<'f> {
+    /// The face the piece was shaped in.
+    Own,
+    /// Another loaded face that has the text.
+    Face(Resolved<'f>),
+    /// No loaded face: ONE visible stand-in.
+    StandIn,
+}
+
+impl Painter<'_> {
+    /// Whether the part after this one is shaped together with it.
+    fn shares_buffer_with(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Painter::Face(a), Painter::Face(b)) => a.id == b.id,
+            (Painter::StandIn, Painter::StandIn) => true,
+            _ => false,
+        }
+    }
+}
+
+struct Part<'f> {
+    /// Bytes of the piece.
+    range: Range<usize>,
+    painter: Painter<'f>,
+}
+
+/// Cut `source` at its `gaps` and choose who draws each (module docs). The
+/// parts are consecutive and cover the piece; two `Own` parts never touch.
+fn plan<'f>(ctx: &GapContext<'f, '_>, source: &str, gaps: &[Gap]) -> Vec<Part<'f>> {
+    let mut parts: Vec<Part<'f>> = Vec::new();
+    let mut own_from = 0;
+    let mut cut = |own_from: &mut usize, range: Range<usize>, painter: Painter<'f>| {
+        if *own_from < range.start {
+            parts.push(Part {
+                range: *own_from..range.start,
+                painter: Painter::Own,
             });
         }
-        cut
-    }
-
-    fn push_drawn(&mut self, range: Range<usize>) {
-        match self.parts.last_mut() {
-            Some(prev) if !prev.gap => prev.range.end = range.end,
-            _ => self.parts.push(Part { range, gap: false }),
+        *own_from = range.end;
+        parts.push(Part { range, painter });
+    };
+    for gap in gaps {
+        let whole = ctx.shaped_form(&source[gap.cluster.clone()]);
+        if let Some(face) = ctx.fonts.resolve_cluster(&whole, ctx.bold, ctx.italic) {
+            cut(&mut own_from, gap.cluster.clone(), Painter::Face(face));
+            continue;
         }
+        if gap.drawn_end > gap.cluster.start {
+            cut(
+                &mut own_from,
+                gap.drawn_end..gap.cluster.end,
+                Painter::StandIn,
+            );
+            continue;
+        }
+        /* No face has all of it: the first that has the base, if there is
+        more to the cluster than that. */
+        let mut visible = whole.char_indices().filter(|&(_, c)| needs_glyph(c));
+        let base = match (visible.next(), visible.next()) {
+            (Some((at, c)), Some(_)) => {
+                let base = &whole[at..at + c.len_utf8()];
+                ctx.fonts.resolve_cluster(base, ctx.bold, ctx.italic)
+            }
+            _ => None,
+        };
+        cut(
+            &mut own_from,
+            gap.cluster.clone(),
+            base.map_or(Painter::StandIn, Painter::Face),
+        );
     }
-
-    /// Whether byte `at` lies in a cluster holding a gap.
-    fn is_missing(&self, at: usize) -> bool {
-        let k = self.missing.partition_point(|r| r.end <= at);
-        self.missing.get(k).is_some_and(|r| r.start <= at)
+    if own_from < source.len() {
+        parts.push(Part {
+            range: own_from..source.len(),
+            painter: Painter::Own,
+        });
     }
+    parts
 }
 
 /// The visible stand-in for a cluster no loaded face draws.

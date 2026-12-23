@@ -1,5 +1,6 @@
 //! Font loading + glyph metrics + glyph rasterization via `swash`.
 
+use crate::coverage::needs_glyph;
 use crate::script::{Script, script_of};
 use crate::substitution::{ScriptClass, Substitution, family_key, substitution_for};
 use std::collections::HashMap;
@@ -553,6 +554,16 @@ pub struct Synthesis {
     pub faux_italic: bool,
 }
 
+impl Synthesis {
+    /// The requested weight / slant `face` does not have.
+    fn lacking(face: &LoadedFont, bold: bool, italic: bool) -> Self {
+        Self {
+            faux_bold: bold && !face.is_bold(),
+            faux_italic: italic && !face.is_italic(),
+        }
+    }
+}
+
 /// A per-script font resolver (PHASE_3_RENDER_RTL.md §13.A).
 ///
 /// Holds every loaded face plus, for each script, the ids of the faces that
@@ -877,12 +888,34 @@ impl FontStack {
         bold: bool,
         italic: bool,
     ) -> Option<(&FontId, &LoadedFont)> {
+        self.walk_families(script, bold, italic, |_| true)
+    }
+
+    /// The walk behind [`Self::default_face`] and [`Self::resolve_cluster`],
+    /// over the faces `fits` accepts: the family of the first face of
+    /// [`Self::walk_order`] with an upright, regular-weight member (else the
+    /// first face's), then that family's closest weight / slant.
+    fn walk_families(
+        &self,
+        script: Script,
+        bold: bool,
+        italic: bool,
+        fits: impl Fn(&LoadedFont) -> bool,
+    ) -> Option<(&FontId, &LoadedFont)> {
+        let family = |id: &str| -> Vec<(&FontId, &LoadedFont)> {
+            let mut members = self.family_members(id, script);
+            members.retain(|(_, face)| fits(face));
+            members
+        };
         let mut first: Option<&FontId> = None;
         for id in self.walk_order(script) {
-            let Some((id, _)) = self.faces.get_key_value(id) else {
+            let Some((id, face)) = self.faces.get_key_value(id) else {
                 continue;
             };
-            let members = self.family_members(id, script);
+            if !fits(face) {
+                continue;
+            }
+            let members = family(id);
             if members
                 .iter()
                 .any(|(_, face)| !face.is_bold() && !face.is_italic())
@@ -891,7 +924,33 @@ impl FontStack {
             }
             first.get_or_insert(id);
         }
-        closest_style(self.family_members(first?, script), bold, italic)
+        closest_style(family(first?), bold, italic)
+    }
+
+    /// Issue #790 — the face for a piece of ordinary text the run's own face
+    /// does not map: one grapheme cluster (`cluster`, as it will be shaped),
+    /// looked up whole so a letter and its marks, or an emoji sequence, come
+    /// from ONE face.
+    ///
+    /// The same walk as a run with no family takes
+    /// ([`Self::resolve_detailed`]: [`Self::walk_order`] for the script of
+    /// the cluster's first visible character, the family first, then its
+    /// closest weight / slant, then synthesis), over the faces whose cmap
+    /// has EVERY character of the cluster that is meant to be seen
+    /// ([`needs_glyph`]). `None` when no loaded face has them all, or when
+    /// the cluster holds nothing to draw.
+    pub fn resolve_cluster(&self, cluster: &str, bold: bool, italic: bool) -> Option<Resolved<'_>> {
+        let first = cluster.chars().find(|&c| needs_glyph(c))?;
+        let (id, face) = self.walk_families(script_of(first), bold, italic, |face| {
+            cluster.chars().all(|c| !needs_glyph(c) || face.covers(c))
+        })?;
+        Some(Resolved {
+            id,
+            face,
+            synthesis: Synthesis::lacking(face, bold, italic),
+            matched: None,
+            metrics_id: None,
+        })
     }
 
     /// Resolve `script` plus an optional explicit font `family` and the
@@ -943,10 +1002,7 @@ impl FontStack {
         Some(Resolved {
             id,
             face,
-            synthesis: Synthesis {
-                faux_bold: bold && !face.is_bold(),
-                faux_italic: italic && !face.is_italic(),
-            },
+            synthesis: Synthesis::lacking(face, bold, italic),
             matched,
             metrics_id,
         })
@@ -964,9 +1020,11 @@ impl FontStack {
     /// face by id). [`Self::resolve_detailed`] takes the FAMILY of the
     /// first face of this walk whose family has a regular face, then that
     /// family's closest weight / slant (issue #707);
-    /// [`Self::resolve_covering`] the first one whose cmap has the glyph.
-    /// Both go through here, so no consumer can answer "which face?" from
-    /// the id-sorted chain while another honours the declared default.
+    /// [`Self::resolve_cluster`] does the same over the faces that have the
+    /// text (issue #790); [`Self::resolve_covering`] the first one whose
+    /// cmap has the glyph. All go through here, so no consumer can answer
+    /// "which face?" from the id-sorted chain while another honours the
+    /// declared default.
     fn walk_order(&self, script: Script) -> impl Iterator<Item = &FontId> + '_ {
         let explicit = self.priority.get(&script).into_iter().flatten();
         let preferred = self.by_script.get(&script).into_iter().flatten();
@@ -1963,5 +2021,54 @@ mod tests {
         let empty_typo = lm(patched(AMIRI, b"OS/2", 68, &[0; 4]));
         assert_eq!(empty_typo, win);
         assert!(win.ascent > 0 && win.descent > 0);
+    }
+
+    /* Issue #790 — the cluster lookup: the declared order for the
+    cluster's own script, one face for ALL of it, the family's closest
+    style, and `None` when no face has it or there is nothing to draw. */
+    #[test]
+    fn a_cluster_resolves_whole_through_the_one_walk() {
+        let face = |id: &str, bytes: Vec<u8>| {
+            Arc::new(LoadedFont::parse(id.to_string(), bytes).expect("parse"))
+        };
+        let liberation = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
+        let amiri = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf");
+        let cairo = include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf");
+        let bold = crate::test_fonts::restyled(liberation, 700, false);
+        let faces: HashMap<FontId, Arc<LoadedFont>> = [
+            ("liberation", liberation.to_vec()),
+            /* Sorts before its regular face, as a host's file may. */
+            ("lib-bold", bold),
+            ("amiri", amiri.to_vec()),
+            ("cairo", cairo.to_vec()),
+        ]
+        .into_iter()
+        .map(|(id, bytes)| (id.to_string(), face(id, bytes)))
+        .collect();
+        let stack = FontStack::from_faces(faces, "cairo")
+            .with_priority(Script::Arabic, &["cairo", "amiri"])
+            .with_priority(Script::Latin, &["cairo"])
+            .with_priority(Script::Common, &["liberation"]);
+        let id = |text: &str, bold: bool| {
+            stack
+                .resolve_cluster(text, bold, false)
+                .map(|r| (r.id.as_str(), r.synthesis.faux_bold))
+        };
+        /* Arabic: Cairo is declared first and has beh, not the beeh. */
+        assert_eq!(id("\u{0628}", false), Some(("cairo", false)));
+        assert_eq!(id("\u{067B}", false), Some(("amiri", false)));
+        /* A base Cairo has with a mark it lacks: one face for both. */
+        assert_eq!(id("q", false), Some(("cairo", false)));
+        assert_eq!(id("q\u{0307}", false), Some(("amiri", false)));
+        /* Only Liberation has Hebrew: its closest file, points included. */
+        assert_eq!(id("\u{05E9}\u{05C1}", false), Some(("liberation", false)));
+        assert_eq!(id("\u{05E9}\u{05C1}", true), Some(("lib-bold", false)));
+        /* No bold Amiri: the weight is synthesized, the face stays. */
+        assert_eq!(id("\u{067B}", true), Some(("amiri", true)));
+        /* An invisible character never decides (nor blocks) a face. */
+        assert_eq!(id("\u{2192}\u{FE0E}", false), Some(("liberation", false)));
+        assert_eq!(id("\u{4E2D}", false), None);
+        assert_eq!(id("\u{200D}", false), None);
+        assert_eq!(id("", false), None);
     }
 }

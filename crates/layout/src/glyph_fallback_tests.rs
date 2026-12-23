@@ -1,9 +1,13 @@
-//! Issue #861 — text no loaded face draws is visible, one glyph per
-//! grapheme cluster, and nothing else about the paragraph moves.
+//! Issues #861 / #790 — text the run's face does not map comes from another
+//! loaded face, else is a visible box: one glyph per grapheme cluster, and
+//! nothing else about the paragraph moves.
 
 use super::*;
 use crate::boxes::{ParagraphBox, StyleSpan, VisualRun};
-use crate::paragraph::{FontLinePitch, ParagraphConfig, layout_paragraph, measure_text};
+use crate::paragraph::{
+    FontLinePitch, InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, layout_paragraph,
+    measure_text,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use text_pipeline::{Alignment, Script};
@@ -12,6 +16,8 @@ const PX: f32 = 20.0;
 const LIBERATION: &[u8] = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
 const AMIRI: &[u8] = include_bytes!("../../../ts/fonts/Amiri-Regular.ttf");
 const NASKH: &[u8] = include_bytes!("../../../ts/public/fonts/NotoNaskhArabic-Regular.ttf");
+const CAIRO: &[u8] = include_bytes!("../../../ts/public/fonts/Cairo-Regular.ttf");
+const CARLITO: &[u8] = include_bytes!("../../../ts/public/fonts/Carlito-Regular.ttf");
 
 /// An emoji family: one grapheme cluster of three people and two joiners.
 const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
@@ -34,7 +40,7 @@ fn editor_stack() -> FontStack {
     stack(&[("liberation", LIBERATION), ("amiri", AMIRI)])
 }
 
-fn span(len: usize, caps: bool) -> StyleSpan {
+fn span(len: usize) -> StyleSpan {
     StyleSpan {
         start: 0,
         end: len as u32,
@@ -46,7 +52,7 @@ fn span(len: usize, caps: bool) -> StyleSpan {
         strike: false,
         bg_color: None,
         font_family: None,
-        caps_transform: caps,
+        caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
     }
@@ -54,19 +60,30 @@ fn span(len: usize, caps: bool) -> StyleSpan {
 
 struct Lay<'a> {
     fonts: &'a FontStack,
+    objects: &'a [InlineObjectInfo],
     direction: ShapingDirection,
     max_width: f32,
     caps: bool,
+    bold: bool,
+    family: Option<&'a str>,
 }
 
 impl<'a> Lay<'a> {
     fn new(fonts: &'a FontStack) -> Self {
         Self {
             fonts,
+            objects: &[],
             direction: ShapingDirection::Ltr,
             max_width: 10_000.0,
             caps: false,
+            bold: false,
+            family: None,
         }
+    }
+
+    fn family(mut self, family: &'a str) -> Self {
+        self.family = Some(family);
+        self
     }
 
     fn rtl(mut self) -> Self {
@@ -75,11 +92,16 @@ impl<'a> Lay<'a> {
     }
 
     fn lay(&self, text: &str) -> ParagraphBox {
-        let spans = [span(text.len(), self.caps)];
+        let spans = [StyleSpan {
+            caps_transform: self.caps,
+            bold: self.bold,
+            font_family: self.family.map(str::to_string),
+            ..span(text.len())
+        }];
         let para = layout_paragraph(ParagraphConfig {
             text,
             fonts: self.fonts,
-            inline_objects: &[],
+            inline_objects: self.objects,
             spans: &spans,
             base_direction: self.direction,
             max_width: self.max_width,
@@ -102,7 +124,7 @@ impl<'a> Lay<'a> {
         });
         /* The width probe agrees with the line on every fixture here. */
         if para.lines.len() == 1 {
-            let measured = measure_text(self.fonts, text, 0, &spans, self.direction, &[]);
+            let measured = measure_text(self.fonts, text, 0, &spans, self.direction, self.objects);
             assert!(
                 (measured - para.lines[0].width).abs() < 0.01,
                 "probe {measured} vs line {} for {text:?}",
@@ -381,5 +403,205 @@ fn covered_text_is_one_run() {
         let para = Lay::new(&fonts).lay(text);
         assert_eq!(para.lines[0].runs.len(), 1, "{text:?}");
         assert_eq!(para.lines[0].runs[0].metrics_font, None);
+    }
+}
+
+/* ================================================================
+Issue #790 — another loaded face has the character.
+================================================================ */
+
+/// A full stack as a host may have it: the editor's boot faces, Cairo
+/// (whose Arabic has no Sindhi, whose Latin has no combining marks) and
+/// Carlito (Calibri; no Hebrew).
+fn wide_stack() -> FontStack {
+    stack(&[
+        ("liberation", LIBERATION),
+        ("amiri", AMIRI),
+        ("cairo", CAIRO),
+        ("carlito", CARLITO),
+    ])
+}
+
+/// The glyphs `id` alone draws `text` with, visual order.
+fn alone(fonts: &FontStack, id: &str, text: &str, direction: ShapingDirection) -> Vec<u16> {
+    shape_text(fonts.face(id).unwrap(), text, direction, PX)
+        .glyphs
+        .iter()
+        .map(|g| g.glyph_id as u16)
+        .collect()
+}
+
+/// Acceptance (#790): a word with a letter the run's face lacks shapes no
+/// `.notdef` when a loaded face has it, and every letter keeps its joining
+/// form across both seams — the borrowed one is the medial glyph of its
+/// own face, its neighbours the initial and the final one of theirs.
+#[test]
+fn a_letter_the_face_lacks_comes_from_another_face_joined() {
+    let fonts = stack(&[
+        ("liberation", LIBERATION),
+        ("noto-naskh", NASKH),
+        ("cairo", CAIRO),
+    ]);
+    /* Beh, the Sindhi beeh U+067B, beh. */
+    let text = "\u{0628}\u{067B}\u{0628}";
+    let para = Lay::new(&fonts).family("cairo").rtl().lay(text);
+    let rtl = ShapingDirection::Rtl;
+    let naskh = alone(&fonts, "noto-naskh", text, rtl);
+    let cairo = alone(&fonts, "cairo", "\u{0628}\u{0628}\u{0628}", rtl);
+    assert_eq!((naskh.len(), cairo.len()), (3, 3), "one glyph per letter");
+    assert_ne!(
+        naskh[1],
+        alone(&fonts, "noto-naskh", "\u{067B}", rtl)[0],
+        "the medial form is not the isolated one"
+    );
+    assert_eq!(
+        runs(&para),
+        vec![
+            ("cairo", 4..6, vec![cairo[0]]),
+            ("noto-naskh", 2..4, vec![naskh[1]]),
+            ("cairo", 0..2, vec![cairo[2]]),
+        ]
+    );
+    /* The line is Cairo's, whatever face the letter came from. */
+    assert_eq!(run_at(&para, 2).metrics_font.as_deref(), Some("cairo"));
+    let plain = Lay::new(&fonts)
+        .family("cairo")
+        .rtl()
+        .lay("\u{0628}\u{0628}");
+    assert_eq!(para.lines[0].height, plain.lines[0].height);
+}
+
+/// Acceptance (#790): Hebrew in a family that has none (Calibri stands for
+/// Carlito, and so does a run with no family where the primary face lacks
+/// it) is drawn by the face that has it: whole words in one buffer, points
+/// with their letters; the space between them stays the run's.
+#[test]
+fn hebrew_in_a_family_without_it_is_drawn() {
+    let fonts = wide_stack();
+    /* Shin with its dot and qamats, lamed, vav with holam, final mem. */
+    let word = "\u{05E9}\u{05C1}\u{05B8}\u{05DC}\u{05D5}\u{05B9}\u{05DD}";
+    let text = format!("{word} {word}");
+    let len = word.len() as u32;
+    let drawn = alone(&fonts, "liberation", word, ShapingDirection::Rtl);
+    assert!(!drawn.contains(&0));
+    let para = Lay::new(&fonts).family("Calibri").rtl().lay(&text);
+    assert_eq!(
+        runs(&para),
+        vec![
+            ("liberation", len + 1..2 * len + 1, drawn.clone()),
+            ("carlito", len..len + 1, vec![glyph(&fonts, "carlito", ' ')]),
+            ("liberation", 0..len, drawn.clone()),
+        ]
+    );
+    let amiri_first = stack(&[("amiri", AMIRI), ("liberation", LIBERATION)]);
+    let para = Lay::new(&amiri_first).rtl().lay(word);
+    assert_eq!(runs(&para), vec![("liberation", 0..len, drawn)]);
+}
+
+/// A letter whose mark the run's face lacks moves WITH its mark: the two
+/// come from one face, so the mark sits on its letter.
+#[test]
+fn a_letter_and_its_mark_come_from_one_face() {
+    let fonts = wide_stack();
+    let text = "aq\u{0307}a";
+    let para = Lay::new(&fonts).family("cairo").lay(text);
+    let a = glyph(&fonts, "cairo", 'a');
+    assert_eq!(
+        runs(&para),
+        vec![
+            ("cairo", 0..1, vec![a]),
+            (
+                "liberation",
+                1..4,
+                alone(&fonts, "liberation", "q\u{0307}", ShapingDirection::Ltr)
+            ),
+            ("cairo", 4..5, vec![a]),
+        ]
+    );
+}
+
+/// No loaded face has the letter AND its mark: the letter comes from the
+/// first face that has it, the box follows for the rest.
+#[test]
+fn a_mark_no_face_has_leaves_its_letter_drawn() {
+    let fonts = wide_stack();
+    /* Alef in an enclosing circle: only Carlito has U+20DD, and no alef. */
+    let text = "\u{05D0}\u{20DD}";
+    let para = Lay::new(&fonts).family("cairo").rtl().lay(text);
+    let alef = glyph(&fonts, "liberation", '\u{05D0}');
+    assert_eq!(
+        runs(&para),
+        vec![
+            ("liberation", 2..5, vec![stand_in(&fonts)]),
+            ("liberation", 0..2, vec![alef]),
+        ]
+    );
+}
+
+/// A symbol the run's face lacks takes the declared default for symbols
+/// (`common`), and keeps the run's weight: Liberation has no bold file
+/// here, so the arrow is emboldened like the text around it.
+#[test]
+fn a_borrowed_glyph_keeps_the_weight_and_the_declared_order() {
+    let fonts = wide_stack();
+    let mut lay = Lay::new(&fonts).family("cairo");
+    lay.bold = true;
+    let para = lay.lay("a\u{2192}");
+    let arrow = run_at(&para, 1);
+    assert_eq!(arrow.font, "liberation");
+    assert_eq!(arrow.glyphs[0].id, glyph(&fonts, "liberation", '\u{2192}'));
+    assert!(arrow.attrs.faux_bold);
+}
+
+/// `<w:caps/>`: the capital is looked up, and its bytes are the source's.
+#[test]
+fn a_borrowed_capital_keeps_its_source_bytes() {
+    let fonts = wide_stack();
+    let mut lay = Lay::new(&fonts).family("cairo");
+    lay.caps = true;
+    /* A Cyrillic a: Cairo has neither it nor its capital. */
+    let text = "a\u{0430}a";
+    let para = lay.lay(text);
+    let drawn = run_at(&para, 1);
+    assert_eq!(drawn.source_range, 1..3);
+    let face = drawn.font.clone();
+    assert_eq!(
+        drawn.glyphs.iter().map(|g| g.id).collect::<Vec<_>>(),
+        vec![glyph(&fonts, &face, '\u{0410}')]
+    );
+}
+
+/// A note mark is looked up the same way: the dagger of a `*, \u{2020}`
+/// numbering beside Arabic text, whose face has none, is the Latin face's,
+/// and one no face has is a box. The line stays the Arabic face's.
+#[test]
+fn a_note_mark_the_face_lacks_is_drawn() {
+    let fonts = stack(&[("noto-naskh", NASKH), ("liberation", LIBERATION)]);
+    let text = "\u{0628}\u{FFFC}";
+    let lay = |mark: &str| {
+        let objects = [InlineObjectInfo {
+            at: 2,
+            width_px: 0.0,
+            height_px: 0.0,
+            kind: InlineObjectInfoKind::NoteMarker {
+                text: mark.to_string(),
+                anchor: None,
+            },
+        }];
+        let mut lay = Lay::new(&fonts).family("noto-naskh").rtl();
+        lay.objects = &objects;
+        lay.lay(text)
+    };
+    for (mark, drawn) in [
+        ("\u{2020}", glyph(&fonts, "liberation", '\u{2020}')),
+        ("\u{2714}", stand_in(&fonts)),
+    ] {
+        let para = lay(mark);
+        let run = run_at(&para, 2);
+        assert_eq!(run.font, "liberation", "{mark}");
+        assert_eq!(run.glyphs[0].id, drawn, "{mark}");
+        assert_eq!(run.metrics_font.as_deref(), Some("noto-naskh"));
+        assert_eq!(run.glyphs[0].inline_footnote_marker.as_deref(), Some(mark));
+        assert_eq!(para.lines[0].height, lay("1").lines[0].height, "{mark}");
     }
 }

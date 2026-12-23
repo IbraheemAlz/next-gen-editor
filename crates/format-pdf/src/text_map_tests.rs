@@ -440,6 +440,27 @@ fn stand_ins_extract_as_the_text_they_stand_for() {
     assert_eq!(count, Some(1));
 }
 
+/// Issue #790 — a letter borrowed from another loaded face is embedded with
+/// that face and extracts as itself; nothing is missing.
+#[test]
+fn text_borrowed_from_another_face_extracts() {
+    let stack = stack();
+    /* Carlito has no Hebrew; Liberation Sans does. */
+    let text = "a \u{05D0}\u{05D1} b";
+    let page = page(
+        &stack,
+        &[Para {
+            face: "carlito",
+            ..Para::ltr(text)
+        }],
+    );
+    let (pdf, report) = export_report(&page, &stack, &[text]);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(to_unicode_cmaps(&pdf).len(), 2, "both faces are embedded");
+    /* The Hebrew word is a right-to-left run: visual order. */
+    assert_eq!(extracted_text(&pdf)[0], "a \u{05D1}\u{05D0} b\n");
+}
+
 #[test]
 fn non_finite_geometry_is_dropped_and_reported() {
     let stack = stack();

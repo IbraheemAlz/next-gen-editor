@@ -180,11 +180,12 @@ fn positional_tab_at(objects: &[InlineObjectInfo], at: usize) -> Option<&InlineO
     })
 }
 
-/// Issue #357 — the face a symbol draws in (the span's own face when it
-/// covers the character, else the first loaded face that does) and its
-/// font id, with the text it draws: a character no loaded face has draws
-/// [`engine::run_content::UNKNOWN_SYMBOL`] instead (a visible stand-in,
-/// never an invisible missing glyph).
+/// Issues #357 / #790 — the face a short piece that stands for an object (a
+/// symbol, a note mark) draws in: the span's own face when it maps all of
+/// `text`, else the first loaded face that does
+/// ([`FontStack::resolve_cluster`]), with the text it draws. Text no loaded
+/// face has draws [`engine::run_content::UNKNOWN_SYMBOL`] instead (a visible
+/// stand-in, never an invisible missing glyph).
 fn symbol_face<'f>(
     fonts: &'f FontStack,
     text: &str,
@@ -194,22 +195,35 @@ fn symbol_face<'f>(
     &'f text_pipeline::LoadedFont,
     Cow<'static, str>,
 ) {
-    let covering = |ch: char| {
-        if run_face.1.covers(ch) {
+    let covering = |text: &str| {
+        let own = text
+            .chars()
+            .all(|c| !text_pipeline::needs_glyph(c) || run_face.1.covers(c));
+        if own {
             Some(run_face)
         } else {
-            fonts.resolve_covering(ch)
+            fonts
+                .resolve_cluster(text, false, false)
+                .map(|r| (r.id, r.face))
         }
     };
-    let Some(ch) = text.chars().next() else {
-        return (run_face.0, run_face.1, Cow::Borrowed(""));
-    };
-    if let Some((id, face)) = covering(ch) {
+    if let Some((id, face)) = covering(text) {
         return (id, face, Cow::Owned(text.to_string()));
     }
-    let stand_in = engine::run_content::UNKNOWN_SYMBOL;
-    let (id, face) = covering(stand_in).unwrap_or(run_face);
-    (id, face, Cow::Owned(stand_in.to_string()))
+    let stand_in = engine::run_content::UNKNOWN_SYMBOL.to_string();
+    let (id, face) = covering(&stand_in).unwrap_or(run_face);
+    (id, face, Cow::Owned(stand_in))
+}
+
+/// Issues #763 / #790 — the face whose metrics a symbol or note mark drawn
+/// in `drawn` takes (`VisualRun::metrics_font`): the run's own, so a glyph
+/// borrowed from another face never moves a line. `None` when it draws in
+/// the run's own face.
+fn borrowed_metrics(
+    own: &text_pipeline::Resolved<'_>,
+    drawn: &text_pipeline::FontId,
+) -> Option<text_pipeline::FontId> {
+    (own.id != drawn).then(|| own.metrics_id.unwrap_or(own.id).clone())
 }
 
 /// Issue #730 — the symbol font (Symbol, Wingdings, Wingdings 2 / 3) a
@@ -2441,8 +2455,9 @@ enum ShapedPiece<'f, 'o> {
 /// or the size really changes, each buffer is shaped with the stretch
 /// around it as context (`ShapeContext`), so the Arabic letters on both
 /// sides of the seam still take their joining forms. Pieces whose face
-/// does not resolve are dropped, as before. Issue #861 — a character the
-/// piece's face does not map never stays an empty gap
+/// does not resolve are dropped, as before. Issues #861 / #790 — a
+/// character the piece's face does not map comes from another loaded face,
+/// else paints the visible stand-in; it never stays an empty gap
 /// ([`crate::glyph_fallback`]).
 fn shape_stretch<'f, 'o>(
     fonts: &'f FontStack,
@@ -2506,15 +2521,18 @@ fn shape_stretch<'f, 'o>(
             }
             None => {}
             Some((range, _)) if range.is_empty() => {}
-            /* Issue #861 — characters the face does not map: the piece is
-            cut there and every cluster gets a visible glyph. */
+            /* Issues #861 / #790 — characters the face does not map: the
+            piece is cut there and every cluster gets a visible glyph. */
             Some((range, glyphs)) if has_gap(&glyphs) => {
+                let sf = piece.span.face_for(piece.complex);
                 let ctx = GapContext {
                     fonts,
                     stretch,
                     abs,
                     px_size,
                     direction,
+                    bold: sf.bold,
+                    italic: sf.italic,
                     caps: piece.span.caps_transform,
                 };
                 let text = ShapedText {
@@ -2721,55 +2739,66 @@ fn build_line(
                 let reads_as = mapped.to_string();
                 let (sym_id, sym_face, sym_text) =
                     symbol_face(cfg.fonts, &reads_as, (font_id, face));
-                runs.push(shape_symbol(
-                    sym_face,
-                    sym_id.clone(),
-                    &sym_text,
-                    brun.direction,
-                    span,
-                    sf,
-                    synth.faux_bold,
-                    synth.faux_italic,
-                    piece_range,
-                    mapped,
-                ));
+                runs.push(VisualRun {
+                    metrics_font: borrowed_metrics(&resolved, sym_id),
+                    ..shape_symbol(
+                        sym_face,
+                        sym_id.clone(),
+                        &sym_text,
+                        brun.direction,
+                        span,
+                        sf,
+                        synth.faux_bold,
+                        synth.faux_italic,
+                        piece_range,
+                        mapped,
+                    )
+                });
                 continue;
             }
             if let Some(info) = marker
                 && let InlineObjectInfoKind::NoteMarker { text, anchor } = &info.kind
             {
-                runs.push(shape_note_marker(
-                    face,
-                    font_id.clone(),
-                    text,
-                    *anchor,
-                    brun.direction,
-                    span,
-                    sf,
-                    synth.faux_bold,
-                    synth.faux_italic,
-                    piece_range,
-                ));
+                let (mark_id, mark_face, drawn) = symbol_face(cfg.fonts, text, (font_id, face));
+                runs.push(VisualRun {
+                    metrics_font: borrowed_metrics(&resolved, mark_id),
+                    ..shape_note_marker(
+                        mark_face,
+                        mark_id.clone(),
+                        text,
+                        &drawn,
+                        *anchor,
+                        brun.direction,
+                        span,
+                        sf,
+                        synth.faux_bold,
+                        synth.faux_italic,
+                        piece_range,
+                    )
+                });
                 continue;
             }
             if let Some(info) = marker
                 && let InlineObjectInfoKind::Symbol { text } = &info.kind
             {
                 let (sym_id, sym_face, sym_text) = symbol_face(cfg.fonts, text, (font_id, face));
-                runs.push(shape_symbol(
-                    sym_face,
-                    sym_id.clone(),
-                    &sym_text,
-                    brun.direction,
-                    span,
-                    sf,
-                    synth.faux_bold,
-                    synth.faux_italic,
-                    piece_range,
-                    text.chars()
-                        .next()
-                        .unwrap_or(engine::run_content::UNKNOWN_SYMBOL),
-                ));
+                runs.push(VisualRun {
+                    metrics_font: borrowed_metrics(&resolved, sym_id),
+                    ..shape_symbol(
+                        sym_face,
+                        sym_id.clone(),
+                        &sym_text,
+                        brun.direction,
+                        span,
+                        sf,
+                        synth.faux_bold,
+                        synth.faux_italic,
+                        piece_range,
+                        text.chars()
+                            .next()
+                            .unwrap_or(engine::run_content::UNKNOWN_SYMBOL),
+                    )
+                });
                 continue;
             }
             if let Some(info) = marker
@@ -2938,12 +2967,14 @@ fn build_line(
 /// and the rest are `synthetic` so caret / hit-test slot emission sees
 /// ONE stop for the whole mark (exactly the Kashida rule). An empty
 /// marker (custom mark follows) still yields one zero-advance carrier
-/// glyph so the paginator can find the anchor.
+/// glyph so the paginator can find the anchor. `drawn` is what the face
+/// shapes for `text` ([`symbol_face`]).
 #[allow(clippy::too_many_arguments)]
 fn shape_note_marker(
     face: &text_pipeline::LoadedFont,
     font_id: String,
     text: &str,
+    drawn: &str,
     anchor: Option<engine::NoteAnchor>,
     direction: ShapingDirection,
     span: &StyleSpan,
@@ -2955,10 +2986,10 @@ fn shape_note_marker(
     let px_size = (sf.px_size * NOTE_MARK_SCALE).max(1.0);
     let raise = sf.px_size * NOTE_MARK_RAISE;
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
-    if !text.is_empty() {
+    if !drawn.is_empty() {
         /* Digits and letters are direction-neutral; shape them LTR so
         "12" never comes out as "21" inside an RTL run. */
-        let shaped = shape_text(face, text, ShapingDirection::Ltr, px_size);
+        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, px_size);
         for g in &shaped.glyphs {
             glyphs.push(PositionedGlyph {
                 id: g.glyph_id as u16,
@@ -3131,7 +3162,7 @@ fn line_advance(runs: &[VisualRun]) -> f32 {
 ///
 /// Returns `(Cow::Borrowed(src), None)` for the no-op case to avoid
 /// allocation on the 99% path.
-fn transform_for_shape(
+pub(crate) fn transform_for_shape(
     src: &str,
     caps: bool,
     tabs_to_space: bool,
@@ -3202,7 +3233,9 @@ pub(crate) fn measure_text(
                 }
                 total += match piece.marker.map(|m| &m.kind) {
                     Some(InlineObjectInfoKind::NoteMarker { text: mark, .. }) => {
-                        measure_note_marker(resolved.face, mark, sf.px_size)
+                        let (_, mark_face, drawn) =
+                            symbol_face(fonts, mark, (resolved.id, resolved.face));
+                        measure_note_marker(mark_face, &drawn, sf.px_size)
                     }
                     Some(InlineObjectInfoKind::Symbol { text: sym }) => {
                         let (_, sym_face, sym_text) =
