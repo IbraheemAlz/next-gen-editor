@@ -42,41 +42,37 @@ export function documentXml(body: string): string {
 }
 
 /** A minimal OPC package around `document` (a full `word/document.xml`),
- *  with `styles` (a full `word/styles.xml`) as its style part when given. */
+ *  with a style part when `styles` (a full `word/styles.xml`) is given. */
 export function storedDocx(document: string, styles?: string): Uint8Array {
     const enc = new TextEncoder();
-    let zip = emptyZip();
-    const parts: Array<[string, string]> =
-        styles === undefined
-            ? [
-                  ['[Content_Types].xml', CONTENT_TYPES],
-                  ['_rels/.rels', DOT_RELS],
-                  ['word/document.xml', document],
-                  ['word/_rels/document.xml.rels', DOC_RELS],
-              ]
-            : [
-                  [
-                      '[Content_Types].xml',
-                      CONTENT_TYPES.replace(
-                          '</Types>',
-                          '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
-                      ),
-                  ],
-                  ['_rels/.rels', DOT_RELS],
-                  ['word/document.xml', document],
-                  ['word/styles.xml', styles],
-                  [
-                      'word/_rels/document.xml.rels',
-                      DOC_RELS.replace(
-                          '/>',
-                          '><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
-                      ),
-                  ],
-              ];
-    for (const [name, xml] of parts) {
-        zip = appendStoredEntry(zip, name, enc.encode(xml));
+    const entries: Array<[string, string]> = [
+        ['[Content_Types].xml', CONTENT_TYPES],
+        ['_rels/.rels', DOT_RELS],
+        ['word/document.xml', document],
+        ['word/_rels/document.xml.rels', DOC_RELS],
+    ];
+    if (styles !== undefined) {
+        entries[0]![1] = CONTENT_TYPES.replace(
+            '</Types>',
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>',
+        );
+        entries[3]![1] = DOC_RELS.replace(
+            '/>',
+            '><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+        );
+        entries.push(['word/styles.xml', styles]);
     }
+    let zip = emptyZip();
+    for (const [name, xml] of entries) zip = appendStoredEntry(zip, name, enc.encode(xml));
     return zip;
+}
+
+/** A `word/styles.xml` whose `<w:styles>` holds `body`. */
+export function stylesXml(body: string): string {
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        `<w:styles xmlns:w="${W_NS}">${body}</w:styles>`
+    );
 }
 
 /** Issue #467 - read one entry of a (deflate / stored) zip as UTF-8, e.g.

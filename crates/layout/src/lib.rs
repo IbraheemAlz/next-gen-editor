@@ -26,6 +26,8 @@ pub mod pattern;
 pub mod table_bidi;
 pub mod table_place;
 mod table_split;
+#[cfg(test)]
+mod table_split_tests;
 pub mod watchdog;
 pub mod wrap;
 #[cfg(test)]
@@ -38,7 +40,7 @@ pub use boxes::{
     LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox, NoteBand, PageBorderBox,
     PageBox, PageDecor, ParaFlow, ParagraphBox, Point, PositionedGlyph, Size, SpanFace, StyleSpan,
     TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
-    VisualRun, WrapSide,
+    VisualRun, WrapSide, stacked_height,
 };
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use engine::{ColumnBand, ColumnLayout};

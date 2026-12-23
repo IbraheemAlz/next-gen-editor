@@ -51,6 +51,11 @@ jobs:
 
       - name: Install wasm-pack
         uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          # Pinned like ci.yml: the action's `latest` can resolve to a release
+          # that cannot read a workspace-inherited manifest ("failed to parse
+          # manifest: crates/engine-wasm/Cargo.toml", pages runs of 2026-12-23).
+          version: 'v0.15.0'
 
       - name: Set up Node
         uses: actions/setup-node@v4
