@@ -10556,17 +10556,16 @@ fn selection_rects_geom(
     start: &BridgeLogicalPos,
     end: &BridgeLogicalPos,
 ) -> Vec<BridgeRect> {
-    covered_rects(geom, start, end, |_, _| false)
+    covered_rects(geom, start, end, |_| false)
 }
 
-/// [`selection_rects_geom`]; `marked`: which lines without anything to see are
-/// shown by their mark ([`LineGeom::mark_box`]), told how their paragraph lies
-/// to the one `end` is in.
+/// [`selection_rects_geom`]; `marked`: which of the lines that are covered whole
+/// show their mark too ([`LineGeom::add_mark`]).
 fn covered_rects(
     geom: &[LineGeom],
     start: &BridgeLogicalPos,
     end: &BridgeLogicalPos,
-    marked: impl Fn(&LineGeom, core::cmp::Ordering) -> bool,
+    marked: impl Fn(&LineGeom) -> bool,
 ) -> Vec<BridgeRect> {
     use core::cmp::Ordering;
     /* Cross-container selection (Backlog table-trap bug; issue #615). A
@@ -10594,6 +10593,7 @@ fn covered_rects(
     };
     let mut cells = CellBoxes::default();
     let mut rects: Vec<BridgeRect> = Vec::new();
+    let mut spans: Vec<(f32, f32)> = Vec::new();
     /* Issue #255 — text that is cut away is not marked over what stands in
     its place. */
     for line in geom.iter().filter(|l| l.cut_by.is_none()) {
@@ -10610,10 +10610,6 @@ fn covered_rects(
             rects.extend(cells.first_of(line, depth));
             continue;
         }
-        if whole_line && line.is_blank() && marked(line, cmp_end) {
-            rects.push(line.mark_box());
-            continue;
-        }
         let lo = if cmp_start == Ordering::Equal {
             start.offset.max(line.start_byte)
         } else {
@@ -10624,9 +10620,6 @@ fn covered_rects(
         } else {
             line.end_byte
         };
-        if lo >= hi {
-            continue;
-        }
         for run in &line.runs {
             /* Clip the selected byte range to this run's source span. Runs
             partition the line's bytes, so the clips are disjoint. */
@@ -10637,14 +10630,19 @@ fn covered_rects(
             }
             let xa = nearest_slot_x(&run.slots, clip_lo, line.start_x);
             let xb = nearest_slot_x(&run.slots, clip_hi, line.start_x);
-            let (x0, x1) = if xa <= xb { (xa, xb) } else { (xb, xa) };
-            rects.push(line.on_page(BridgeRect {
+            spans.push((xa.min(xb), xa.max(xb)));
+        }
+        if whole_line && marked(line) {
+            line.add_mark(&mut spans);
+        }
+        rects.extend(spans.drain(..).map(|(x0, x1)| {
+            line.on_page(BridgeRect {
                 x: x0,
                 y: line.y_top,
                 w: x1 - x0,
                 h: line.height,
-            }));
-        }
+            })
+        }));
     }
     rects
 }
@@ -19574,8 +19572,7 @@ impl Engine {
                 if start == end {
                     Vec::new()
                 } else {
-                    let last = self.includes_its_mark(&start, &end);
-                    mark_selection::selected_rects(&geom, &start, &end, last)
+                    self.selected_rects(&geom, &start, &end)
                 }
             }
             /* The handles show it. */

@@ -544,51 +544,98 @@ fn a_recovery_replays_the_drag_with_its_mark() {
     assert_eq!(save(&mut back), save(&mut live));
 }
 
-/// What is coloured of the selection from `a` to `b`: how wide, and where the
-/// caret of an empty line would stand.
-fn coloured(e: &mut Engine, a: BridgeLogicalPos, b: BridgeLogicalPos) -> Vec<BridgeRect> {
+/// What is coloured of the selection from `a` to `b`: from where to where on
+/// each line.
+fn coloured(e: &mut Engine, a: BridgeLogicalPos, b: BridgeLogicalPos) -> Vec<(f32, f32)> {
     let range = BridgeLogicalRange {
         start: a,
         end: b.clone(),
     };
-    match apply(e, Command::SetSelection { range, caret: b }) {
-        Event::SelectionChanged { rects, .. } => rects,
+    spans(&apply(e, Command::SetSelection { range, caret: b }))
+}
+
+fn spans(reply: &Event) -> Vec<(f32, f32)> {
+    match reply {
+        Event::SelectionChanged { rects, .. } => rects.iter().map(|r| (r.x, r.x + r.w)).collect(),
         other => panic!("{other:?}"),
     }
 }
 
-/// A selected blank line shows its mark, or it looks as if it was not
-/// selected; one the selection only ends in is not.
-#[test]
-fn a_selected_blank_line_can_be_seen() {
-    let right = "<w:p><w:pPr><w:bidi/></w:pPr></w:p>";
-    let twice = "<w:p><w:r><w:t>one</w:t><w:br/><w:br/><w:t>two</w:t></w:r></w:p>";
-    let mut e = open(&doc_of(
-        &[&p("one"), "<w:p/>", right, twice, "<w:p/>"].concat(),
-    ));
-    let starts: Vec<_> = {
-        let geom = e.document_geometry().expect("geometry");
-        geom.iter().map(|l| (l.start_x, l.height)).collect()
+/// Where the text of every line begins and ends, and how wide a mark behind it
+/// is coloured.
+fn texts(e: &Engine) -> Vec<(f32, f32, f32)> {
+    let geom = e.document_geometry().expect("geometry");
+    let text = |l: &LineGeom| {
+        let stops = || l.slots.iter().map(|s| s.x);
+        let (from, to) = (
+            stops().fold(l.start_x, f32::min),
+            stops().fold(l.start_x, f32::max),
+        );
+        let letters = l.runs.first().and_then(|r| r.caret);
+        (from, to, letters.map_or(l.height, |(a, b)| a + b) / 4.0)
     };
-    let rects = coloured(&mut e, bpos_top(0, 0), bpos_top(4, 0));
-    assert_eq!(rects.len(), 6, "{rects:?}");
-    let mark = |line: usize| (rects[line].x, rects[line].x + rects[line].w);
-    let expected = |line: usize| (starts[line].0, starts[line].1 / 2.0);
-    let (x, w) = expected(1);
-    assert_eq!(mark(1), (x, x + w), "an empty paragraph");
-    let (x, w) = expected(2);
-    assert_eq!(mark(2), (x - w, x), "one from right to left");
-    let (x, w) = expected(4);
-    assert_eq!(mark(4), (x, x + w), "a line break alone");
-    let text = |line: usize| rects[line].w > 2.0 * expected(line).1;
-    assert!(text(0) && text(3) && text(5), "{rects:?}");
+    geom.iter().map(text).collect()
+}
 
-    /* Up to the start of an empty paragraph: that one is not selected. */
-    assert_eq!(coloured(&mut e, bpos_top(0, 3), bpos_top(1, 0)).len(), 0);
-    assert_eq!(coloured(&mut e, bpos_top(1, 0), bpos_top(2, 0)).len(), 1);
-    /* Select All has the mark of the last one too. */
-    match apply(&mut e, Command::SelectAll) {
-        Event::SelectionChanged { rects, .. } => assert_eq!(rects.len(), 7, "{rects:?}"),
-        other => panic!("{other:?}"),
-    }
+/// A selected blank line shows its mark, or it looks as if it was not selected,
+/// and so does a paragraph that is selected from its first letter on: a space
+/// wide, behind the text, in a paragraph from right to left on its left side.
+#[test]
+fn the_selected_mark_can_be_seen() {
+    let bidi = |text: &str| p(text).replacen("<w:p>", "<w:p><w:pPr><w:bidi/></w:pPr>", 1);
+    let breaks = "<w:p><w:r><w:t>one</w:t><w:br/><w:br/><w:t>two</w:t></w:r></w:p>";
+    let body = [
+        &p("one"),
+        "<w:p/>",
+        &bidi("two"),
+        &bidi(""),
+        breaks,
+        "<w:p/>",
+    ]
+    .concat();
+    let mut e = open(&doc_of(&body));
+    let texts = texts(&e);
+    let behind = |line: usize| {
+        let (from, to, mark) = texts[line];
+        (from, to + mark)
+    };
+    let left_of = |line: usize| {
+        let (from, to, mark) = texts[line];
+        (from - mark, to)
+    };
+    let alone = |line: usize| (texts[line].0, texts[line].1);
+    let all = [
+        behind(0),
+        behind(1),
+        left_of(2),
+        left_of(3),
+        alone(4),
+        behind(5),
+        behind(6),
+    ];
+    assert_eq!(coloured(&mut e, bpos_top(0, 0), bpos_top(5, 0)), all);
+    assert!(all.iter().all(|(from, to)| to - from > 2.0), "{all:?}");
+
+    /* The selection ends in front of a mark, or begins inside the paragraph. */
+    let (_, end, _) = texts[0];
+    let word = coloured(&mut e, bpos_top(0, 0), bpos_top(0, 3));
+    assert_eq!(word, [alone(0)]);
+    let rest = coloured(&mut e, bpos_top(0, 1), bpos_top(2, 0));
+    assert_eq!((rest.len(), rest[0].1, rest[1]), (2, end, behind(1)));
+    assert!(coloured(&mut e, bpos_top(0, 3), bpos_top(1, 0)).is_empty());
+
+    /* The blank line between two line breaks, with its break and without. */
+    let sep = engine::text_input::LINE_BREAK.len_utf8() as u32;
+    let blank = coloured(&mut e, bpos_top(4, 0), bpos_top(4, 3 + sep));
+    assert_eq!(blank, [alone(4)]);
+    let blank = coloured(&mut e, bpos_top(4, 3 + sep), bpos_top(4, 3 + 2 * sep));
+    assert_eq!(blank, [behind(5)]);
+
+    /* Who selects the last mark sees it: Shift+End, Ctrl+A. */
+    caret_at(&mut e, bpos_top(0, 0));
+    let (direction, extend) = (MoveDirection::LineEnd, true);
+    let reply = apply(&mut e, Command::MoveCaret { direction, extend });
+    assert_eq!(spans(&reply), [behind(0)]);
+    let reply = spans(&apply(&mut e, Command::SelectAll));
+    assert_eq!((&reply[..7], reply[7]), (&all[..], behind(7)));
 }

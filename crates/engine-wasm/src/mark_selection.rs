@@ -16,7 +16,7 @@ pub(super) fn is_on_mark(geom: &[LineGeom], x: f32, y: f32) -> bool {
     let Some(line) = nearest_line(geom, x, y) else {
         return false;
     };
-    let half = line.mark_width() / 2.0;
+    let half = line.height / 4.0;
     let stops = line.slots.iter().map(|s| s.x);
     if line.rtl {
         x <= stops.fold(line.start_x, f32::min) - half
@@ -25,43 +25,62 @@ pub(super) fn is_on_mark(geom: &[LineGeom], x: f32, y: f32) -> bool {
     }
 }
 
-/// What is coloured of the selection `[start, end]`: its text, and of a line
-/// without any the mark, or nobody saw that a blank line is selected. `last`:
-/// the selection holds the mark of the paragraph it ends in.
-pub(super) fn selected_rects(
-    geom: &[LineGeom],
-    start: &BridgeLogicalPos,
-    end: &BridgeLogicalPos,
-    last: bool,
-) -> Vec<BridgeRect> {
-    covered_rects(geom, start, end, |line, to_end| {
-        last || to_end.is_lt() || line.start_byte < line.end_byte
-    })
-}
-
 impl LineGeom {
-    /// What the mark of a paragraph takes behind its text.
-    fn mark_width(&self) -> f32 {
-        self.height / 2.0
-    }
-
-    /// Nothing of the line can be seen: an empty paragraph, a line that is a
-    /// line break alone.
-    pub(super) fn is_blank(&self) -> bool {
+    /// Nothing of the line can be seen: an empty paragraph, a line break alone.
+    fn is_blank(&self) -> bool {
         let x = self.slots.first().map_or(self.start_x, |s| s.x);
         self.slots.iter().all(|s| s.x == x)
     }
 
-    /// Where the mark of a line without text would stand.
-    pub(super) fn mark_box(&self) -> BridgeRect {
-        let w = self.mark_width();
-        let (x, y) = (self.start_x - if self.rtl { w } else { 0.0 }, self.y_top);
-        let h = self.height;
-        self.on_page(BridgeRect { x, y, w, h })
+    /// Add the mark at the end of the line to the `spans` coloured on it: a space
+    /// wide, a quarter of the height of the letters.
+    pub(super) fn add_mark(&self, spans: &mut Vec<(f32, f32)>) {
+        let letters = self.runs.iter().filter_map(|r| r.caret);
+        let height = letters.map(|(above, below)| above + below).reduce(f32::max);
+        let width = height.unwrap_or(self.height) / 4.0;
+        let stops = self.slots.iter().map(|s| s.x);
+        let (from, to) = if self.rtl {
+            let end = stops.fold(self.start_x, f32::min);
+            (end - width, end)
+        } else {
+            let end = stops.fold(self.start_x, f32::max);
+            (end, end + width)
+        };
+        /* One piece with the text in front of it, or a seam would show. */
+        match spans.iter_mut().find(|(a, b)| *a <= to && from <= *b) {
+            Some((a, b)) => (*a, *b) = (a.min(from), b.max(to)),
+            None => spans.push((from, to)),
+        }
     }
 }
 
 impl Engine {
+    /// Issue #1451 — what is coloured of the selection `[start, end]`: its text,
+    /// and the mark of every paragraph that it holds from the first letter on.
+    /// Else nobody saw that a blank line is selected. One that begins inside a
+    /// paragraph does not show that paragraph's (both measured in Word for the web,
+    /// 2026-12-25). A line that is nothing but a line break shows that one.
+    pub(super) fn selected_rects(
+        &self,
+        geom: &[LineGeom],
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Vec<BridgeRect> {
+        let with_last = self.includes_its_mark(start, end);
+        self.with_selection_doc(|doc| {
+            covered_rects(geom, start, end, |line| {
+                let para = doc.paragraph_at_path(&bridge_path_to_engine(&line.path));
+                let is_last = para.is_some_and(|p| p.text.len() == line.end_byte as usize);
+                let ends_here = line.path == end.path;
+                if is_last {
+                    (line.path != start.path || start.offset == 0) && (with_last || !ends_here)
+                } else {
+                    line.is_blank() && (!ends_here || line.end_byte < end.offset)
+                }
+            })
+        })
+    }
+
     /// The selection is one paragraph's mark and nothing else: Select All in
     /// an empty document, a triple-click on an empty line. A formatting
     /// command changes it at once; at a bare caret it waits for the text.
