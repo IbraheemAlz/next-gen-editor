@@ -29,9 +29,10 @@ pub(crate) fn restore_charts(history: &mut [DocumentTree]) {
     let theme = history.iter().find_map(|d| d.theme.clone());
     /* A part name is never given twice in one history (`ObjectPaster`). */
     let mut pasted = std::collections::HashMap::new();
-    for d in history.iter() {
-        let mine = parts.iter().filter_map(|p| Some((p, d.media.get(p)?)));
-        pasted.extend(mine.map(|(p, blob)| (p.clone(), blob.data.clone())));
+    for part in &parts {
+        if let Some(blob) = history.iter().find_map(|d| d.media.get(part)) {
+            pasted.insert(part.clone(), blob.data.clone());
+        }
     }
     let table = format_docx::parts::chart::read_chart_table(
         &parts,

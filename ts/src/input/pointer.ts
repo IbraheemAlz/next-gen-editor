@@ -218,7 +218,7 @@ export function attachPointer(
                 console.error('enter the picture\'s story failed', err);
             });
         }
-        selectImage(client, hit);
+        void selectImage(client, hit);
         return true;
     };
 
@@ -451,7 +451,7 @@ export function attachPointer(
             });
             if (bodyPicture) {
                 noteStoryEntry(undefined, placing);
-                selectImage(client, bodyPicture);
+                void selectImage(client, bodyPicture);
             }
             return;
         }

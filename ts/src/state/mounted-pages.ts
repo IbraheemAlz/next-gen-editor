@@ -8,9 +8,9 @@
  *
  * `mountedPages` is pure and unit-tested; `createMountedPages` feeds it from
  * the shell's viewport. */
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js';
+import { createEffect, createSignal, on, onCleanup, onMount } from 'solid-js';
 import { offsetInViewport, pageIndexAt } from '@nge/core';
-import { selectedObject, type EngineStore } from './engine-store';
+import type { EngineStore } from './engine-store';
 
 /** The first and the last page of a run of pages. */
 export interface PageRange {
@@ -59,10 +59,9 @@ export function mountedPages(
     return { first: Math.min(near.first, kept.first), last: Math.max(near.last, kept.last) };
 }
 
-/** Whether page `idx` is mounted: it is near the view, or holds the caret or
- *  the selected picture (what a key does there is on its canvas before the view
- *  follows, and Tab scrolls to the handles). Must be created under a Solid
- *  owner. */
+/** Whether page `idx` is mounted: it is near the view, or holds the caret
+ *  (what a key does there is on its canvas before the view follows). Must be
+ *  created under a Solid owner. */
 export function createMountedPages(
     store: EngineStore,
     viewport: () => HTMLElement | undefined,
@@ -72,12 +71,6 @@ export function createMountedPages(
         { equals: (a, b) => a.first === b.first && a.last === b.last },
     );
     const [caretPage, setCaretPage] = createSignal(0);
-    /* A picture is selected before the engine's caret is there. */
-    const picturePage = createMemo(() => {
-        const geometry = store.pageGeometry();
-        const im = selectedObject();
-        return geometry && im && pageIndexAt(geometry, (im.rect.y + im.rect.h / 2) * geometry.ratio);
-    });
 
     const measure = (): void => {
         const view = viewport();
@@ -105,8 +98,5 @@ export function createMountedPages(
             resized.disconnect();
         });
     });
-    return (idx) =>
-        (idx >= range().first && idx <= range().last) ||
-        idx === caretPage() ||
-        idx === picturePage();
+    return (idx) => (idx >= range().first && idx <= range().last) || idx === caretPage();
 }

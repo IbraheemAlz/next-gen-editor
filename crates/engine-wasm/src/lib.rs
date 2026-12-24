@@ -6137,14 +6137,22 @@ fn is_no_text(c: char) -> bool {
 
 /// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
 /// marked as deleted is on its way out, so a paragraph typed over in review
-/// mode turns as it does without.
+/// mode turns as it does without. One pass over the text and the deletions: a
+/// file may hold any number of both.
 fn keeps_no_text(p: &engine::Paragraph, from: usize) -> bool {
-    let gone = |at: usize| {
-        let mut deletions = p.revisions.iter().filter(|r| r.kind.removes_on_accept());
-        deletions.any(|r| (r.start as usize..r.end as usize).contains(&at))
-    };
-    let mut kept = p.text.char_indices().filter(|(at, _)| *at >= from);
-    kept.all(|(at, c)| is_no_text(c) || gone(at))
+    let deletions = p.revisions.iter().filter(|r| r.kind.removes_on_accept());
+    let mut deletions: Vec<_> = deletions
+        .map(|r| (r.start as usize, r.end as usize))
+        .collect();
+    deletions.sort_unstable();
+    let mut deletions = deletions.into_iter().peekable();
+    let mut gone_to = 0;
+    p.text.char_indices().all(|(at, c)| {
+        while let Some((_, end)) = deletions.next_if(|(start, _)| *start <= at) {
+            gone_to = gone_to.max(end);
+        }
+        at < from || at < gone_to || is_no_text(c)
+    })
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`
@@ -37141,12 +37149,13 @@ mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
 #[cfg(test)]
 mod page_setup_scope_tests;
+/// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
+/// front of a table, a row or a cell.
+#[cfg(test)]
+mod pdf_link_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
-
-#[cfg(test)]
-mod pdf_link_tests;
 /// Issue #460 — uneven `<w:cols>`, the line between and RTL sections, end
 /// to end.
 #[cfg(test)]

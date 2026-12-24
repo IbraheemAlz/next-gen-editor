@@ -13,7 +13,8 @@
 //! - bytes a formatting change returns to their recorded LOOK lose the
 //!   record (bold, then un-bold, leaves no revision) — and, for a record
 //!   read from `.docx`, the `<w:rPrChange>` riding the run's grab bag with
-//!   it. The look is the run's formatting over what its paragraph style
+//!   it — and get the recorded formatting itself back, as a rejection gives
+//!   it: nothing is left that no record speaks of. The look is the run's formatting over what its paragraph style
 //!   gives it, an unset on/off property read as off: the explicit OFF an
 //!   un-bold writes (`<w:b w:val="0"/>`) looks like the unset bold of
 //!   plain text in a plain paragraph, not in a bold heading.
@@ -180,19 +181,23 @@ impl Paragraph {
 
     /// Issue #372 — after the mark's formatting changed (tracked or not):
     /// a mark `FormatChange` whose recorded formatting LOOKS like the
-    /// mark again ([`Look`]) is no longer a change and goes. A record
+    /// mark again ([`Look`]) is no longer a change and goes, and the mark
+    /// has that formatting again. A record
     /// that keeps unmodeled children (a source `<w:rPrChange>` recording
     /// a `<w:lang>`, say — `prev_attrs`' grab bag) is never judged by
     /// the modeled look alone: it stays until accepted or rejected.
     pub(crate) fn drop_restored_mark_change(&mut self, look: &Look<'_>) {
         let now = look.of(self.mark_style.as_deref().unwrap_or(&SpanStyle::default()));
-        self.mark_revisions.retain(|r| {
-            let restored = r.kind == RevisionKind::FormatChange && {
+        let restored = self.mark_revisions.iter().position(|r| {
+            r.kind == RevisionKind::FormatChange && {
                 let prev = r.prev_attrs.clone().unwrap_or_default();
                 prev.grab_bag.is_none() && look.of(&prev) == now
-            };
-            !restored
+            }
         });
+        if let Some(i) = restored {
+            let change = self.mark_revisions.remove(i);
+            self.reject_mark_format_change(&change);
+        }
     }
 
     /// Issue #372 — reject the mark formatting change `rev`: the mark
@@ -261,7 +266,7 @@ impl Paragraph {
     /// of the revision goes (the rest keeps it — the first piece keeps the
     /// source `w:id`, like [`crate::tracked::split_revisions`]), and so
     /// does the `<w:rPrChange>` a source run carries for them in its grab
-    /// bag.
+    /// bag: they have the recorded formatting again.
     pub(crate) fn drop_restored_format_changes(&mut self, lo: u32, hi: u32, look: &Look<'_>) {
         if !self
             .revisions
@@ -270,14 +275,15 @@ impl Paragraph {
         {
             return;
         }
-        let mut restored: Vec<(u32, u32)> = Vec::new();
+        let mut restored: Vec<(u32, u32, SpanStyle)> = Vec::new();
         let mut kept: Vec<Revision> = Vec::with_capacity(self.revisions.len());
         for r in std::mem::take(&mut self.revisions) {
             if r.kind != RevisionKind::FormatChange || r.end <= lo || hi <= r.start {
                 kept.push(r);
                 continue;
             }
-            let prev = look.of(r.prev_attrs.as_ref().unwrap_or(&SpanStyle::default()));
+            let recorded = r.prev_attrs.clone().unwrap_or_default();
+            let prev = look.of(&recorded);
             let mut bounds = vec![r.start, r.end, lo.max(r.start), hi.min(r.end)];
             for s in &self.spans {
                 bounds.extend([s.start, s.end]);
@@ -302,7 +308,7 @@ impl Paragraph {
             let mut first = true;
             for (a, b, back) in pieces {
                 if back {
-                    restored.push((a, b));
+                    restored.push((a, b, recorded.clone()));
                     continue;
                 }
                 kept.push(Revision {
@@ -315,14 +321,8 @@ impl Paragraph {
             }
         }
         self.revisions = kept;
-        for (a, b) in restored {
-            let recorded = self
-                .spans
-                .iter()
-                .any(|s| s.start < b && a < s.end && s.style.for_typing() != s.style);
-            if recorded {
-                *self = self.restyle_with(a, b, |style| style.for_typing());
-            }
+        for (a, b, style) in restored {
+            *self = self.set_style(a, b, style);
         }
     }
 }

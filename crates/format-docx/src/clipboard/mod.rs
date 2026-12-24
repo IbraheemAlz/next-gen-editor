@@ -152,9 +152,10 @@ impl<'a> ObjectCopier<'a> {
             let Some((id, _)) = used.split_once('"') else {
                 continue;
             };
+            /* Looked for once, however many shapes are of the type. */
             if let Some(definition) = types.get(id)
-                && !runs.contains(&format!("<v:shapetype id=\"{id}\""))
                 && added.insert(id)
+                && !runs.contains(&format!("<v:shapetype id=\"{id}\""))
             {
                 out.push_str(definition);
             }

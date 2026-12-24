@@ -26,7 +26,7 @@ use crate::writer::doc_family;
 use engine::html_object::{ObjectReader, PastedObject, travels_whole};
 use engine::media::{MAX_CLIPBOARD_MEDIA_BYTES, sniff_image_type};
 use engine::{Block, DocumentTree, FieldSource, ImageBlob, Paragraph};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const THEME_REL_TYPE: &str =
@@ -44,12 +44,19 @@ const LIMITS: PackageLimits = PackageLimits {
     max_xml_elements: 200_000,
 };
 
-/// Reads objects from the clipboard for one document.
+/// What all objects of one paste may be together, unpacked: a copy of ours
+/// holds [`MAX_CLIPBOARD_MEDIA_BYTES`] of them packed, a page may hold any
+/// number that are small only while they are packed.
+const ROOM: u64 = 4 * MAX_CLIPBOARD_MEDIA_BYTES as u64;
+
+/// Reads objects from the clipboard for one paste into a document.
 pub struct ObjectPaster<'a> {
     target: &'a DocumentTree,
     source: Source<'a>,
     family: NsFamily,
     shown: OnceCell<HashSet<String>>,
+    /// What is left of [`ROOM`].
+    room: Cell<u64>,
 }
 
 impl<'a> ObjectPaster<'a> {
@@ -59,7 +66,32 @@ impl<'a> ObjectPaster<'a> {
             source: Source::new(target.source_package.as_deref(), &StoryPart::Body),
             family: doc_family(target),
             shown: OnceCell::new(),
+            room: Cell::new(ROOM),
         }
+    }
+
+    /// With room for `bytes` unpacked bytes.
+    #[cfg(test)]
+    pub(super) fn with_room(mut self, bytes: u64) -> Self {
+        self.room = Cell::new(bytes);
+        self
+    }
+
+    /// The parts of the package `bytes`, while there is room for them.
+    fn unpacked(&self, bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+        let room = self.room.get();
+        let limits = PackageLimits {
+            max_total_bytes: LIMITS.max_total_bytes.min(room),
+            ..LIMITS
+        };
+        let entries = read_package_entries(bytes, &limits).ok();
+        let used = match &entries {
+            Some(entries) => entries.iter().map(|(_, data)| data.len() as u64).sum(),
+            /* It may have been unpacked as far as it went. */
+            None => limits.max_total_bytes,
+        };
+        self.room.set(room.saturating_sub(used));
+        entries
     }
 
     /// The document in the package `there`, read for this one, and its parts
@@ -115,7 +147,7 @@ impl<'a> ObjectPaster<'a> {
 
 impl ObjectReader for ObjectPaster<'_> {
     fn object(&self, bytes: &[u8], taken: &dyn Fn(&str) -> bool) -> Option<PastedObject> {
-        let entries = read_package_entries(bytes, &LIMITS).ok()?;
+        let entries = self.unpacked(bytes)?;
         let (read, parts) = self.arrived(&Package::of_entries(&entries), taken)?;
         let p = only_paragraph(&read)?;
         let [object] = p.inline_objects.as_slice() else {

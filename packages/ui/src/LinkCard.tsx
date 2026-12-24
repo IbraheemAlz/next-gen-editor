@@ -150,101 +150,101 @@ export const LinkCard: Component = () => {
         const to = () => p.link.destination;
         return (
             <>
-                    <Show when={to().type === 'URL' ? (to() as { url: string }).url : undefined}>
-                        {(url) => (
-                            <a
-                                class="nge-linkcard__title"
-                                href={url()}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                dir="ltr"
-                                onClick={(e) => {
-                                    e.preventDefault();
-                                    openExternalLink(url());
-                                }}
-                            >
-                                {shortAddress(shownAddress(url()))}
-                            </a>
-                        )}
-                    </Show>
-                    <Show when={to().type === 'PLACE' ? (to() as { name: string; title?: string }) : undefined}>
-                        {(place) => (
-                            <button
-                                type="button"
-                                class="nge-linkcard__title"
-                                dir="auto"
-                                onClick={() => {
-                                    hide();
-                                    void cmd.goToPlace({ type: 'BOOKMARK', name: place().name });
-                                    focusEditorInput();
-                                }}
-                            >
-                                {place().title ?? place().name}
-                            </button>
-                        )}
-                    </Show>
-                    <Show when={deadLink(to())}>
-                        {(why) => <span class="nge-linkcard__dead">{why()}</span>}
-                    </Show>
+                <Show when={to().type === 'URL' ? (to() as { url: string }).url : undefined}>
+                    {(url) => (
+                        <a
+                            class="nge-linkcard__title"
+                            href={url()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            dir="ltr"
+                            onClick={(e) => {
+                                e.preventDefault();
+                                openExternalLink(url());
+                            }}
+                        >
+                            {shortAddress(shownAddress(url()))}
+                        </a>
+                    )}
+                </Show>
+                <Show when={to().type === 'PLACE' ? (to() as { name: string; title?: string }) : undefined}>
+                    {(place) => (
+                        <button
+                            type="button"
+                            class="nge-linkcard__title"
+                            dir="auto"
+                            onClick={() => {
+                                hide();
+                                void cmd.goToPlace({ type: 'BOOKMARK', name: place().name });
+                                focusEditorInput();
+                            }}
+                        >
+                            {place().title ?? place().name}
+                        </button>
+                    )}
+                </Show>
+                <Show when={deadLink(to())}>
+                    {(why) => <span class="nge-linkcard__dead">{why()}</span>}
+                </Show>
             </>
         );
     };
 
     return (
         <>
-        <LinkTip quiet={shown() !== undefined} />
-        <Show when={shown()}>
-            {(now) => (
-                <Portal mount={now().on}>
-                    <div
-                        ref={cardEl}
-                        class="nge-linkcard"
-                        role="dialog"
-                        aria-label="Link"
-                        style={{ left: `${at().x}px`, top: `${at().y}px` }}
-                    >
-                        <span class="nge-linkcard__icon" aria-hidden="true">
-                            {now().link.destination.type === 'URL' ? '🌐' : '🔖'}
-                        </span>
-                        <div class="nge-linkcard__text">
-                            <Title link={now().link} />
-                            <span class="nge-linkcard__address" dir="ltr">
-                                {shownAddress(now().link.address)}
+            <LinkTip quiet={shown() !== undefined} />
+            <Show when={shown()}>
+                {(now) => (
+                    <Portal mount={now().on}>
+                        <div
+                            ref={cardEl}
+                            class="nge-linkcard"
+                            role="dialog"
+                            aria-label="Link"
+                            style={{ left: `${at().x}px`, top: `${at().y}px` }}
+                        >
+                            <span class="nge-linkcard__icon" aria-hidden="true">
+                                {now().link.destination.type === 'URL' ? '🌐' : '🔖'}
                             </span>
+                            <div class="nge-linkcard__text">
+                                <Title link={now().link} />
+                                <span class="nge-linkcard__address" dir="ltr">
+                                    {shownAddress(now().link.address)}
+                                </span>
+                            </div>
+                            <button
+                                type="button"
+                                class="nge-btn nge-btn--icon"
+                                aria-label="Copy link"
+                                title={copied() ? 'Copied' : 'Copy link'}
+                                onClick={() => void copy(now().link)}
+                            >
+                                <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="nge-btn nge-btn--icon"
+                                aria-label="Edit link"
+                                title={editGate.title('Edit link')}
+                                disabled={editGate.locked()}
+                                onClick={edit}
+                            >
+                                <span aria-hidden="true">✎</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="nge-btn nge-btn--icon"
+                                aria-label="Remove link"
+                                title={removeGate.title('Remove link')}
+                                disabled={removeGate.locked()}
+                                onClick={() => void remove()}
+                            >
+                                <span aria-hidden="true">✕</span>
+                            </button>
                         </div>
-                        <button
-                            type="button"
-                            class="nge-btn nge-btn--icon"
-                            aria-label="Copy link"
-                            title={copied() ? 'Copied' : 'Copy link'}
-                            onClick={() => void copy(now().link)}
-                        >
-                            <span aria-hidden="true">{copied() ? '✓' : '⧉'}</span>
-                        </button>
-                        <button
-                            type="button"
-                            class="nge-btn nge-btn--icon"
-                            aria-label="Edit link"
-                            title={editGate.title('Edit link')}
-                            disabled={editGate.locked()}
-                            onClick={edit}
-                        >
-                            <span aria-hidden="true">✎</span>
-                        </button>
-                        <button
-                            type="button"
-                            class="nge-btn nge-btn--icon"
-                            aria-label="Remove link"
-                            title={removeGate.title('Remove link')}
-                            disabled={removeGate.locked()}
-                            onClick={() => void remove()}
-                        >
-                            <span aria-hidden="true">✕</span>
-                        </button>
-                    </div>
-                </Portal>
-            )}
-        </Show>
+                    </Portal>
+                )}
+            </Show>
         </>
     );
 };

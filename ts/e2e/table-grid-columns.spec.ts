@@ -567,14 +567,17 @@ async function caretRect(page: Page, steps: Step[]): Promise<{ x: number; y: num
 }
 
 /** The painted ink of the marker in front of the paragraph at `steps`: one
- *  bit per device pixel of the 28 CSS px strip left of its text. */
+ *  bit per device pixel of the 76 CSS px strip left of its text. The cell's
+ *  border is further out: the text is typed over the start page's 24 pt title,
+ *  so "5." is wider than its 18 pt gutter and its text stands at the next tab
+ *  stop, 72 pt from the cell's margin (issue #885, as in Word). */
 async function markerInk(page: Page, steps: Step[]): Promise<string> {
     await settle(page);
     const c = await caretRect(page, steps);
     expect(c.h).toBeGreaterThan(0);
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
     const points: Array<{ x: number; y: number }> = [];
-    for (let x = Math.round(c.x - 28 * dpr); x < Math.round(c.x - 2 * dpr); x++) {
+    for (let x = Math.round(c.x - 76 * dpr); x < Math.round(c.x - 2 * dpr); x++) {
         for (let y = Math.round(c.y); y < Math.round(c.y + c.h); y++) points.push({ x, y });
     }
     const px: Array<[number, number, number, number] | null> = await page.evaluate(

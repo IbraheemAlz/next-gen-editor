@@ -94,7 +94,7 @@ fn is_host(host: &str, public: bool) -> bool {
     let top = labels.last().is_some_and(|l| {
         l.starts_with("xn--") || l.len() >= 2 && l.chars().all(|c| c.is_ascii_alphabetic())
     });
-    labels.iter().all(|l| named(l)) && (!public || labels.len() >= 2 && top)
+    labels.iter().all(named) && (!public || labels.len() >= 2 && top)
 }
 
 fn is_mail(text: &str) -> bool {

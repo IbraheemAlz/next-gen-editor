@@ -22,6 +22,25 @@ use crate::{
     Revision, RevisionKind, SectionProps, SectionType, mutate_paragraph_in_top,
 };
 
+/// Every byte of the paragraph's text was put in under review.
+fn all_inserted(p: &Paragraph) -> bool {
+    let mut upto = 0;
+    let mut stretches: Vec<(u32, u32)> = p
+        .revisions
+        .iter()
+        .filter(|r| r.kind == RevisionKind::Insert)
+        .map(|r| (r.start, r.end))
+        .collect();
+    stretches.sort_unstable();
+    for (start, end) in stretches {
+        if start > upto {
+            break;
+        }
+        upto = upto.max(end);
+    }
+    upto as usize >= p.text.len()
+}
+
 /// One `<w:sectPrChange>` (module docs).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SectionChange {
@@ -190,28 +209,38 @@ impl DocumentTree {
 
     /// Issue #488 — remove the mark of paragraph `i` of `container`, put in
     /// under review, as if it had never been there
-    /// ([`Self::merge_paragraph_with_next`]). What was changed about its look
-    /// goes with it: the whole paragraph's mark looks as this one did at
-    /// first. A section break also said how the text behind it begins; that
-    /// is again how the whole section began.
+    /// ([`Self::merge_paragraph_with_next`]). The mark that stays is the next
+    /// paragraph's. It keeps its look where a change of that is pending, and
+    /// where the text in front of the one taken back came with it (Enter at
+    /// the start of a paragraph); else it looks as the one taken back did at
+    /// first (Enter at the end gives the new paragraph the typing look). A
+    /// section break also said how the text behind it begins; that is again
+    /// how the whole section began.
     pub(crate) fn take_back_mark(&mut self, container: &[PathStep], i: u32) -> bool {
         let mut path = BlockPath {
             steps: container.to_vec(),
         };
         path.steps.push(PathStep::Block(i));
-        let Some(head) = self.block_at(&path).and_then(Block::as_paragraph) else {
+        let paragraph = |path: &BlockPath| self.block_at(path).and_then(Block::as_paragraph);
+        let next = crate::bump_last_block_index(&path);
+        let (Some(head), Some(tail)) = (paragraph(&path), paragraph(&next)) else {
             return false;
         };
         let began = head.section_end.as_ref().map(|s| s.section_type);
         let restyled = |r: &&Revision| r.kind == RevisionKind::FormatChange;
-        let look = (!head.text.is_empty())
-            .then(|| head.mark_revisions.iter().find(restyled))
-            .flatten()
-            .map(|change| {
+        let look = if head.text.is_empty() {
+            None
+        } else if tail.mark_revisions.iter().any(|r| restyled(&r))
+            || (all_inserted(head) && !all_inserted(tail))
+        {
+            Some(tail.mark_style.clone())
+        } else {
+            head.mark_revisions.iter().find(restyled).map(|change| {
                 let mut mark = head.clone();
                 mark.reject_mark_format_change(change);
                 mark.mark_style
-            });
+            })
+        };
         if !self.merge_paragraph_with_next(container, i) {
             return false;
         }
