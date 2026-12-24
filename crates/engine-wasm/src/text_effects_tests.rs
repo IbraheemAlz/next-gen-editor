@@ -208,3 +208,30 @@ fn review_mode_records_a_spacing_change() {
     let id = doc.nth_paragraph(0).unwrap().revisions[0].kind;
     assert_eq!(id, engine::RevisionKind::FormatChange);
 }
+
+#[test]
+fn the_pdf_stretches_and_raises_the_glyphs() {
+    let mut e = engine_of(&["ab"]);
+    select(&mut e, 1, 2);
+    let effects = TextEffectsPatch {
+        scale_pct: Some(150.0),
+        position_pt: Some(6.0),
+        ..Default::default()
+    };
+    set(&mut e, effects);
+    let Event::PdfExported { bytes, .. } = e.do_export_pdf(format_pdf::PdfProfile::Plain) else {
+        panic!("the export");
+    };
+    let content = format_pdf::test_support::content_streams(&bytes).concat();
+    let content = String::from_utf8_lossy(&content).into_owned();
+    let words: Vec<&str> = content.split_ascii_whitespace().collect();
+    let at = (0..words.len()).filter(|i| words[*i] == "Tm");
+    let glyphs: Vec<[f32; 6]> = at
+        .map(|i| core::array::from_fn(|k| words[i - 6 + k].parse().expect("a number")))
+        .collect();
+    let [a, b] = glyphs[..] else {
+        panic!("{glyphs:?}");
+    };
+    assert_eq!((a[0], b[0]), (1.0, 1.5));
+    assert!((b[5] - a[5] - 6.0).abs() < 0.01, "{glyphs:?}");
+}

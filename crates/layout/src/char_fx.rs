@@ -13,7 +13,8 @@ use text_pipeline::{ShapedGlyph, ShapingDirection};
 /// Scale the advances of `glyphs` (visual order) and add the spacing after
 /// every character: behind each cluster in reading order, so to the right of
 /// it left-to-right and to the left of it right-to-left. A cluster without
-/// width (a joiner, a direction mark) is no character to space.
+/// width (a joiner, a direction mark) is no character to space, and none is
+/// condensed past its own width (\[MS-DOC\] sprmCDxaSpace: "ignored").
 pub(crate) fn space_and_scale(
     glyphs: &mut [ShapedGlyph],
     fx: &SpanFx,
@@ -29,16 +30,18 @@ pub(crate) fn space_and_scale(
         return;
     }
     for cluster in glyphs.chunk_by_mut(|a, b| a.cluster == b.cluster) {
-        if cluster.iter().map(|g| g.x_advance).sum::<f32>() <= 0.0 {
+        let width = cluster.iter().map(|g| g.x_advance).sum::<f32>();
+        if width <= 0.0 {
             continue;
         }
+        let spacing = fx.spacing_px.max(-width);
         if direction == ShapingDirection::Rtl {
             if let Some(first) = cluster.first_mut() {
-                first.x_advance += fx.spacing_px;
-                first.x_offset += fx.spacing_px;
+                first.x_advance += spacing;
+                first.x_offset += spacing;
             }
         } else if let Some(last) = cluster.last_mut() {
-            last.x_advance += fx.spacing_px;
+            last.x_advance += spacing;
         }
     }
 }

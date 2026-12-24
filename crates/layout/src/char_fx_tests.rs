@@ -132,6 +132,15 @@ fn spacing_follows_every_character_the_last_one_included() {
 }
 
 #[test]
+fn no_character_is_condensed_past_its_own_width() {
+    for text in ["ab cd", ARABIC] {
+        let l = line(text, spaced(-500.0));
+        assert!(near(width(&l), 0.0), "{}", width(&l));
+        assert_eq!(ids(&l), ids(&line(text, SpanFx::default())));
+    }
+}
+
+#[test]
 fn arabic_letters_stay_joined_and_part_with_real_gaps() {
     let plain = line(ARABIC, SpanFx::default());
     let l = line(ARABIC, spaced(3.0));

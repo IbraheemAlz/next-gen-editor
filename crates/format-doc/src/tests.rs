@@ -254,6 +254,25 @@ fn a_fast_saved_document_reads_through_its_piece_table() {
     assert_eq!(ps[1].props.alignment, Some(Alignment::End));
 }
 
+/// Issue #857 — a fast-saved document may hide a piece by its `Prm0`.
+#[test]
+fn a_piece_hidden_by_its_prm0_stays_hidden() {
+    let piece = |cps, prm| PieceSpec {
+        cps,
+        encoding: Encoding::Compressed,
+        prm,
+    };
+    let text = vec![run("seen SECRETend", Vec::new())];
+    let spec = DocSpec {
+        pieces: vec![piece(5, 0), piece(6, prm0(0x5C, 1)), piece(4, 0)],
+        physical_order: vec![0, 1, 2],
+        ..DocSpec::new(vec![Para::new(text, Vec::new())])
+    };
+    let doc = import(&spec).document;
+    assert_eq!(texts(&doc), vec!["seen SECRETend"]);
+    assert_eq!(doc.to_plain_text().trim_end(), "seen end");
+}
+
 #[test]
 fn every_section_brings_its_page_setup() {
     let spec = DocSpec {
