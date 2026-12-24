@@ -14,6 +14,9 @@ use web_sys::{ImageData, OffscreenCanvas, OffscreenCanvasRenderingContext2d};
 
 /// Decoded pictures kept: about 70 KB each in Noto Color Emoji.
 const CAPACITY: NonZeroUsize = NonZeroUsize::new(256).expect("non-zero");
+/// The pixels of them (64 MB): another face's may be fifty times as large
+/// (`text_pipeline::color_glyph::MAX_PICTURE_PX`, issue #1394).
+const MAX_KEPT_PX: u32 = 16_777_216;
 
 /// The face ([`LoadedFont::serial`]) and the glyph.
 type Key = (u64, u16);
@@ -32,8 +35,13 @@ pub(crate) fn paint_run(
     PICTURES.with_borrow_mut(|pictures| {
         for g in &run.glyphs {
             let key = (font.serial(), g.glyph_id);
-            let picture = pictures.get_or_insert(key, || load(font, g.glyph_id).ok().flatten());
-            let Some((glyph, canvas)) = picture else {
+            if !pictures.contains(&key) {
+                pictures.push(key, load(font, g.glyph_id).ok().flatten());
+                while pictures.len() > 1 && pixels(pictures) > MAX_KEPT_PX {
+                    pictures.pop_lru();
+                }
+            }
+            let Some(Some((glyph, canvas))) = pictures.get(&key) else {
                 continue;
             };
             let [x, y, w, h] = glyph
@@ -49,6 +57,13 @@ pub(crate) fn paint_run(
         }
         Ok(())
     })
+}
+
+fn pixels(pictures: &LruCache<Key, Picture>) -> u32 {
+    let of = |(_, picture): (&Key, &Picture)| {
+        (picture.as_ref()).map_or(0, |(_, canvas)| canvas.width() * canvas.height())
+    };
+    pictures.iter().map(of).sum()
 }
 
 fn load(font: &LoadedFont, gid: u16) -> Result<Picture, JsValue> {

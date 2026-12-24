@@ -15,7 +15,7 @@ use crate::atlas::{GlyphAtlas, GlyphKey};
 use crate::scene::GlyphRun;
 use kurbo::Rect;
 use std::ops::RangeInclusive;
-use text_pipeline::{LoadedFont, RasterizedGlyph};
+use text_pipeline::{FontError, LoadedFont, RasterizedGlyph};
 use wasm_bindgen::{Clamped, JsCast, JsValue};
 use web_sys::{ImageData, OffscreenCanvas};
 
@@ -146,14 +146,15 @@ fn mask_corner(mask: &RasterizedGlyph, x: f64, y: f64) -> (i32, i32) {
 
 /// Merge the run's masks inside `clip`. Where two overlap (a harakah on its
 /// letter, the alef in the lam before it) their coverage adds up. `None`
-/// when nothing is left to draw.
+/// when nothing is left to draw; an error when a letter of it is too large for
+/// a mask (issue #1394), for its outline can still be filled.
 pub(crate) fn merge_run(
     run: &GlyphRun,
     [r, g, b]: [u8; 3],
     font: &LoadedFont,
     atlas: &mut GlyphAtlas,
     clip: Rect,
-) -> Option<RunImage> {
+) -> Result<Option<RunImage>, FontError> {
     let mut key = GlyphKey::new(
         run.font.clone(),
         0,
@@ -165,8 +166,10 @@ pub(crate) fn merge_run(
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     for glyph in &run.glyphs {
         key.glyph_id = glyph.glyph_id;
-        let Some(mask) = atlas.get_or_rasterize(&key, font, run.px_size) else {
-            continue;
+        let mask = match atlas.get_or_rasterize(&key, font, run.px_size) {
+            Ok(mask) => mask,
+            Err(large @ FontError::SizeOutOfRange) => return Err(large),
+            Err(_) => continue,
         };
         if mask.alpha.is_empty() {
             continue;
@@ -183,7 +186,7 @@ pub(crate) fn merge_run(
     x1 = x1.min(clip.x1.ceil() as i32);
     y1 = y1.min(clip.y1.ceil() as i32);
     if x1 <= x0 || y1 <= y0 {
-        return None;
+        return Ok(None);
     }
     let (width, height) = (x0.abs_diff(x1), y0.abs_diff(y1));
     let mut rgba = [r, g, b, 0].repeat(width as usize * height as usize);
@@ -203,13 +206,13 @@ pub(crate) fn merge_run(
             }
         }
     }
-    Some(RunImage {
+    Ok(Some(RunImage {
         x: x0,
         y: y0,
         width,
         height,
         rgba,
-    })
+    }))
 }
 
 /// Puts the images of the runs on the canvas. The scratch canvas is for those
@@ -327,7 +330,28 @@ mod tests {
     }
 
     fn merged(font: &LoadedFont, run: &GlyphRun, clip: Rect) -> Option<RunImage> {
-        merge_run(run, [10, 20, 30], font, &mut GlyphAtlas::new(), clip)
+        merge_run(run, [10, 20, 30], font, &mut GlyphAtlas::new(), clip).expect("masks")
+    }
+
+    /// Issue #1394 — a letter a font calls 100 px large can fill 8 800: no mask
+    /// is made of it, and its outline is there to be filled.
+    #[test]
+    fn a_letter_larger_than_its_size_is_left_to_its_outline() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../ts/fonts/LiberationSans-Regular.ttf"
+        );
+        let units_per_em = 16u16.to_be_bytes();
+        let sans = std::fs::read(path).expect("file");
+        let giant = text_pipeline::test_fonts::patched(&sans, b"head", 18, &units_per_em);
+        let font = LoadedFont::parse("f".to_string(), giant).expect("font");
+        let run = run(&font, "H", ShapingDirection::Ltr, 100.0);
+        let merged = merge_run(&run, [0; 3], &font, &mut GlyphAtlas::new(), PAGE);
+        assert!(matches!(merged, Err(FontError::SizeOutOfRange)));
+        let h = run.glyphs[0].glyph_id;
+        let outline = crate::outline::glyph_path(&font, h, 100.0, (0.0, 0.0), false, 1.0);
+        let height = kurbo::Shape::bounding_box(&outline.expect("an outline")).height();
+        assert!(height > 8_000.0, "{height}");
     }
 
     /// The words of issue #900: whole, whatever box a letter stands in.
@@ -339,7 +363,8 @@ mod tests {
             for text in words {
                 let mut atlas = GlyphAtlas::new();
                 let run = run(&font, text, ShapingDirection::Rtl, 16.0);
-                let img = merge_run(&run, [0; 3], &font, &mut atlas, PAGE).expect("ink");
+                let img = merge_run(&run, [0; 3], &font, &mut atlas, PAGE);
+                let img = img.expect("masks").expect("ink");
                 let mut wiped_by_blits = false;
                 for (i, g) in run.glyphs.iter().enumerate() {
                     let place = |g: &RunGlyph, atlas: &mut GlyphAtlas| {

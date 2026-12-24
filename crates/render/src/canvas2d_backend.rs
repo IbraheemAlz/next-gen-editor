@@ -45,8 +45,12 @@ pub fn paint_glyphs(
         overlaps: false,
     };
     match merge_run(&run, [0; 3], font, atlas, page) {
-        Some(img) => Stamp::default().put(ctx, img, &mut Painted::default()),
-        None => Ok(()),
+        Ok(Some(img)) => Stamp::default().put(ctx, img, &mut Painted::default()),
+        Ok(None) => Ok(()),
+        Err(_) => {
+            fill_run(ctx, &run, font, atlas);
+            Ok(())
+        }
     }
 }
 
@@ -155,32 +159,19 @@ pub fn render_canvas2d(
                     || push_clips.last().is_some_and(|c| c.1)
                     || hit.area() > MAX_RUN_PX
                 {
-                    for g in &run.glyphs {
-                        match crate::outline::glyph_path(
-                            &font,
-                            g.glyph_id,
-                            run.px_size,
-                            (g.x, g.y),
-                            run.faux_italic,
-                            run.x_scale,
-                        ) {
-                            Ok(path) => fill_outline(
-                                ctx,
-                                &path,
-                                &css_color(&run.paint),
-                                run.faux_bold
-                                    .then(|| crate::outline::faux_bold_stroke(run.px_size)),
-                            ),
-                            Err(_) => atlas.note_refused(),
-                        }
-                    }
+                    fill_run(ctx, run, &font, atlas);
                     painted.add(bbox, None);
                     continue;
                 }
                 let (shown, _) = within(&push_clips, clip);
-                let rgb = paint_rgb(&run.paint);
-                if let Some(img) = merge_run(run, rgb, &font, atlas, shown) {
-                    stamp.put(ctx, img, &mut painted)?;
+                match merge_run(run, paint_rgb(&run.paint), &font, atlas, shown) {
+                    Ok(Some(img)) => stamp.put(ctx, img, &mut painted)?,
+                    Ok(None) => {}
+                    /* Issue #1394 — a letter larger than its size says. */
+                    Err(_) => {
+                        fill_run(ctx, run, &font, atlas);
+                        painted.add(bbox, None);
+                    }
                 }
             }
             DisplayCmd::DrawPageCard { rect, color } => {
@@ -299,6 +290,32 @@ pub fn render_canvas2d(
 
     ctx.restore();
     Ok(())
+}
+
+/// The letters of `run`, each filled from its outline.
+fn fill_run(
+    ctx: &web_sys::OffscreenCanvasRenderingContext2d,
+    run: &GlyphRun,
+    font: &LoadedFont,
+    atlas: &mut GlyphAtlas,
+) {
+    let color = css_color(&run.paint);
+    let bold = run
+        .faux_bold
+        .then(|| crate::outline::faux_bold_stroke(run.px_size));
+    for g in &run.glyphs {
+        match crate::outline::glyph_path(
+            font,
+            g.glyph_id,
+            run.px_size,
+            (g.x, g.y),
+            run.faux_italic,
+            run.x_scale,
+        ) {
+            Ok(path) => fill_outline(ctx, &path, &color, bold),
+            Err(_) => atlas.note_refused(),
+        }
+    }
 }
 
 /// What the innermost of `clips` leaves of `r`, and whether an outline cuts it.

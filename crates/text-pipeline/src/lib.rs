@@ -18,6 +18,8 @@ pub mod color_glyph;
 pub mod coverage;
 pub mod emoji;
 pub mod fonts;
+#[cfg(test)]
+mod glyph_limit_tests;
 pub mod hyphenate;
 pub mod justify;
 pub mod justify_kashida;

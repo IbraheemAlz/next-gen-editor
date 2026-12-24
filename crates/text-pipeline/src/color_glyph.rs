@@ -4,8 +4,13 @@
 
 use crate::fonts::LoadedFont;
 use rustybuzz::ttf_parser::{Face, GlyphId, RasterImageFormat};
-use swash::FontRef;
-use swash::scale::{ScaleContext, StrikeWith};
+use std::io::Cursor;
+
+/// Issue #1394 — the longest side of a picture that is unpacked. The picture
+/// says itself how large it is, in a font a document may bring along: 40 000 px
+/// to a side are 6 GB. The emoji faces draw theirs at 96 to 160 px. A face with
+/// a larger one is not taken ([`pictures_fit`]): the text is drawn in another.
+pub const MAX_PICTURE_PX: u32 = 1024;
 
 /// One glyph's picture and where it stands around the pen, in em (y up from
 /// the baseline).
@@ -74,21 +79,50 @@ impl LoadedFont {
         })
     }
 
-    /// The pixels of [`Self::color_glyph`], unscaled.
+    /// The pixels of [`Self::color_glyph`], unscaled; `None` for a picture that
+    /// is no PNG, and for one with a side longer than [`MAX_PICTURE_PX`].
     pub fn color_bitmap(&self, gid: u16) -> Option<ColorBitmap> {
-        if !self.is_color() {
-            return None;
-        }
-        let face = FontRef::from_index(self.data(), 0)?;
-        let mut context = ScaleContext::new();
-        let mut scaler = context.builder(face).build();
-        let image = scaler.scale_color_bitmap(gid, StrikeWith::LargestSize)?;
-        let (width, height) = (image.placement.width, image.placement.height);
-        (width > 0 && height > 0 && image.data.len() == width as usize * height as usize * 4)
-            .then_some(ColorBitmap {
-                width,
-                height,
-                rgba: image.data,
-            })
+        unpacked(self.color_glyph(gid)?.png)
     }
 }
+
+/// Whether the pictures of `face` can be unpacked, by the size each says it
+/// has (`sbix`: a picture of `CBDT` has at most 255 px to a side).
+pub(crate) fn pictures_fit(face: &Face<'_>) -> bool {
+    let sbix = face.tables().sbix;
+    let Some(strike) = sbix.and_then(|t| t.best_strike(u16::MAX)) else {
+        return true;
+    };
+    (0..strike.len())
+        .filter_map(|gid| strike.get(GlyphId(gid)))
+        .all(|image| u32::from(image.width.max(image.height)) <= MAX_PICTURE_PX)
+}
+
+fn unpacked(file: &[u8]) -> Option<ColorBitmap> {
+    use png::{ColorType, Transformations};
+    let mut decoder = png::Decoder::new(Cursor::new(file));
+    decoder.set_transformations(Transformations::normalize_to_color8() | Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let (width, height) = reader.info().size();
+    if width.max(height) > MAX_PICTURE_PX {
+        return None;
+    }
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    let rgba = match frame.color_type {
+        ColorType::Rgba => pixels,
+        ColorType::GrayscaleAlpha => (pixels.chunks_exact(2))
+            .flat_map(|px| [px[0], px[0], px[0], px[1]])
+            .collect(),
+        _ => return None,
+    };
+    (rgba.len() == width as usize * height as usize * 4).then_some(ColorBitmap {
+        width,
+        height,
+        rgba,
+    })
+}
+
+#[cfg(test)]
+#[path = "color_glyph_tests.rs"]
+mod tests;

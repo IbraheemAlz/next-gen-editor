@@ -26363,11 +26363,7 @@ impl Engine {
                     run.faux_bold,
                     run.faux_italic,
                 );
-                if self
-                    .atlas
-                    .get_or_rasterize(&key, font, run.px_size)
-                    .is_some()
-                {
+                if self.atlas.get_or_rasterize(&key, font, run.px_size).is_ok() {
                     rasterized += 1;
                 }
             }

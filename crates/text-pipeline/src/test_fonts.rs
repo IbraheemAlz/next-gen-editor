@@ -122,7 +122,7 @@ pub fn remapped(data: &[u8], chars: &[(char, char)]) -> Vec<u8> {
 }
 
 /// `data` with other bytes for its table `tag`.
-fn with_table(data: &[u8], tag: &[u8; 4], table: &[u8]) -> Vec<u8> {
+pub(crate) fn with_table(data: &[u8], tag: &[u8; 4], table: &[u8]) -> Vec<u8> {
     let record = sfnt_record(data, tag).expect("the table exists");
     let mut out = data.to_vec();
     out.resize(out.len().next_multiple_of(4), 0);
