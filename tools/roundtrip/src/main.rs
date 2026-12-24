@@ -35,6 +35,7 @@ mod default_char_style;
 mod default_style;
 mod field_updates;
 mod inline_spans;
+mod links;
 mod list_style;
 mod malformed;
 mod note_containers;
@@ -459,6 +460,8 @@ fn run_default() -> Result<()> {
     tracked_stories::run_tracked_stories_roundtrip()?;
     tracked_stories::run_tracked_rectangle_roundtrip()?;
     tracked_stories::run_tracked_picture_roundtrip()?;
+    /* Step 115 — issues #846 / #285 / #164: links in every kind of story. */
+    links::run_story_links_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
