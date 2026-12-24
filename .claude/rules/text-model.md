@@ -61,6 +61,10 @@ paths:
   spelling of the substitution table, else as it stands). The family's id is the slug of its name, before and after a
   save; the shell is answered with the id the face is LOADED under (`Engine::shell_font_id`), so the font list shows the
   entry that was picked. Never store or compare the id a host sent, never build a name from an id beside these.
+- **Typed text never takes the look of an object (#898, #1238).** `Paragraph::typing_donor` names the character it goes on
+  with: the nearest one in front of the caret that is no object (`is_object`: a note's number, a picture, a text box, a
+  formula, a symbol), else the nearest one behind, else the paragraph mark. The ribbon, the typing, the end of a link and
+  text typed over an object all ask it; an object's raised number or `noProof` stays its own. Not measured in Word.
 - **What a selection does not agree on is one walk, `mixed_look.rs`.** `attrs_mixed` compares what each run SHOWS (the
   toolbar), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a write to a slot reaches them all, so
   the Font dialog leaves such a value empty and sends it only when the user says one (`fontSlots.ts`).

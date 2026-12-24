@@ -10335,8 +10335,8 @@ fn replaced_text_style(
         });
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    /* Issue #898 — a formula says nothing about text. */
-    let text = (start.offset as usize) < p.text.len() && !p.is_formula(start.offset);
+    /* Issues #898 / #1238 — an object says nothing about text. */
+    let text = (start.offset as usize) < p.text.len() && !p.is_object(start.offset);
     text.then(|| ReplacedStyle {
         in_link: p.style_at(start.offset),
         outside: p.unlinked_style_at(start.offset, &doc.char_styles),
@@ -37047,6 +37047,9 @@ mod paste_reopen_tests;
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod story_cells_tests;
+/// Issue #1238 — text typed behind an object (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod typing_beside_objects_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
