@@ -296,6 +296,10 @@ pub use range_delete::RowDelete;
 /// Issue #901 — which paragraphs of a selection a paragraph tool acts on.
 #[cfg(test)]
 mod paragraph_targets_tests;
+/// Issues #977 / #1091 — the document as a text file.
+mod plain_text;
+#[cfg(test)]
+mod plain_text_file_tests;
 #[cfg(test)]
 mod plain_text_tests;
 #[cfg(test)]
@@ -9611,47 +9615,6 @@ impl DocumentTree {
         self.nth_paragraph(idx).map(|p| p.text.as_str())
     }
 
-    /// Sprint 9 — flatten the whole document to plain text.
-    ///
-    /// Paragraphs join with `\n`. Tables emit one tab-separated row per
-    /// `TableRow` (cells joined with `\t`, in their visual order); the
-    /// table itself sits on its own line, with a blank-line separator
-    /// before and after. Inline objects (images, footnote refs) render
-    /// as the placeholder marker `[image]` / `[footnote N]` so the
-    /// caller never silently drops them.
-    ///
-    /// Issue #857 — the text a reader sees: hidden text never leaves the
-    /// document this way ([`Self::without_hidden_text`]).
-    pub fn to_plain_text(&self) -> String {
-        self.plain_text(false)
-    }
-
-    /// Issue #977 — [`Self::to_plain_text`] for a text FILE: a list item
-    /// starts with its number or bullet and a tab, as Word saves it.
-    pub fn to_plain_text_file(&self) -> String {
-        self.plain_text(true)
-    }
-
-    fn plain_text(&self, markers: bool) -> String {
-        let mut out = String::new();
-        for block in self.without_hidden_text().blocks.iter() {
-            match block {
-                Block::Paragraph(p) => {
-                    push_marker_plain(p, markers, &mut out);
-                    push_paragraph_plain(p, &mut out);
-                    out.push('\n');
-                }
-                Block::Table(t) => push_table_plain(t, markers, &mut out),
-            }
-        }
-        /* Drop the trailing newline so single-paragraph docs are not
-        terminated by an empty line. */
-        if out.ends_with('\n') {
-            out.pop();
-        }
-        out
-    }
-
     /// The end of the document's last paragraph — inside a trailing table's
     /// last cell when the document ends in one (issue #637).
     pub fn end_of_document(&self) -> LogicalPos {
@@ -14315,8 +14278,6 @@ const DEFAULT_BORDER_SIZE_EIGHTH_PT: u16 = 4;
 /// three quarters of the column.
 const DEFAULT_A4_CONTENT_TWIPS: i32 = 9026;
 
-/* ---- Sprint 9 plain-text flattening helpers ------------------------- */
-
 /// Issue #835 — what stands in a text for an object that is not one of its
 /// characters.
 #[derive(Clone, Copy)]
@@ -14360,118 +14321,6 @@ impl ObjectText<'_> {
         }
         text.replace(text_input::OBJECT_SENTINEL, "").into()
     }
-}
-
-/// Flatten one paragraph's text + inline objects into the running plain-
-/// text buffer (no trailing newline). U+FFFC anchors render as marker
-/// strings so the caller never silently drops an image / footnote ref.
-///
-/// Issue #1038 — a line break is a new line.
-fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
-    let push = |lo: usize, hi: usize, out: &mut String| {
-        let text = p.displayed_slice(lo, hi);
-        out.extend(text.chars().map(html_text::plain_char));
-    };
-    let mut cursor: usize = 0;
-    for obj in &p.inline_objects {
-        let at = snap_offset(&p.text, obj.at) as usize;
-        if at > cursor {
-            push(cursor, at, out);
-        }
-        match &obj.kind {
-            InlineKind::Image { .. } if obj.stories().next().is_none() => out.push_str("[image]"),
-            /* Issue #80 — numbers are derived at layout time
-            (`DocumentTree::note_markers`), so the flat placeholder
-            names the kind only. */
-            InlineKind::FootnoteRef { .. } => out.push_str("[footnote]"),
-            InlineKind::EndnoteRef { .. } => out.push_str("[endnote]"),
-            InlineKind::NoteSelfRef { .. } => {}
-            /* Issue #83 — the story flattens inline, one line per
-            paragraph, so a copy never loses text-box content; so do the
-            texts of a drawing (#856). */
-            InlineKind::TextBox { .. } | InlineKind::Image { .. } => {
-                for (i, b) in obj.stories().flat_map(|s| &s.body).enumerate() {
-                    if let Block::Paragraph(sp) = b {
-                        if i > 0 {
-                            out.push('\n');
-                        }
-                        push_paragraph_plain(sp, out);
-                    }
-                }
-            }
-            /* Issue #357 — a symbol flattens to its Unicode equivalent, a
-            positional tab to a tab. */
-            InlineKind::Symbol { font, char } => out.push(run_content::symbol_char(font, char)),
-            InlineKind::PositionalTab { .. } => out.push('\t'),
-            InlineKind::FormField { field } => out.push_str(&field.shown_text()),
-            InlineKind::Math { formula } => out.push_str(&formula.linear_text()),
-            /* Issue #860 — decoration: no words of the text. */
-            InlineKind::Watermark(_) | InlineKind::HorizontalLine(_) => {}
-        }
-        /* Skip the 3-byte U+FFFC sentinel. Snapped (issue #115): an
-        object offset that does not sit on its sentinel must not leave the
-        cursor mid-scalar; never step backwards past `cursor` either. */
-        cursor = cursor.max(snap_offset(&p.text, (at as u32).saturating_add(3)) as usize);
-    }
-    if cursor < p.text.len() {
-        push(cursor, p.text.len(), out);
-    }
-}
-
-/// The number or bullet of a list item and a tab, where `markers` are asked
-/// for.
-fn push_marker_plain(p: &Paragraph, markers: bool, out: &mut String) {
-    if markers && let Some(marker) = p.resolved_marker.as_deref().filter(|m| !m.is_empty()) {
-        out.push_str(marker);
-        out.push('\t');
-    }
-}
-
-/// Flatten a table — one tab-separated row per `TableRow`, with a
-/// leading + trailing blank line so the surrounding paragraphs do not
-/// glue against the table. `VMergeRole::Continue` cells emit an empty
-/// column so the row width matches the document grid.
-fn push_table_plain(t: &Table, markers: bool, out: &mut String) {
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    for row in &t.rows {
-        let mut first = true;
-        for cell in &row.cells {
-            if !first {
-                out.push('\t');
-            }
-            first = false;
-            if cell.props.v_merge == VMergeRole::Continue {
-                continue;
-            }
-            let cell_text = flatten_blocks_plain(&cell.blocks, markers);
-            /* Within a cell, breaks + tabs would break the row layout —
-            collapse them to spaces. */
-            out.extend(cell_text.chars().map(|ch| match ch {
-                '\n' | '\r' | '\t' | text_input::PAGE_BREAK => ' ',
-                other => other,
-            }));
-        }
-        out.push('\n');
-    }
-}
-
-fn flatten_blocks_plain(blocks: &[Block], markers: bool) -> String {
-    let mut s = String::new();
-    for (i, b) in blocks.iter().enumerate() {
-        match b {
-            Block::Paragraph(p) => {
-                if i > 0 {
-                    s.push('\n');
-                }
-                push_marker_plain(p, markers, &mut s);
-                push_paragraph_plain(p, &mut s);
-            }
-            Block::Table(inner) => push_table_plain(inner, markers, &mut s),
-        }
-    }
-    s
 }
 
 /// Sprint 12 (#11) — depth cap on `<w:basedOn>` style chains, matching

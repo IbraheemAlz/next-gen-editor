@@ -25,6 +25,9 @@ paths:
   its few accents among plain letters. A change there is measured on real sentences (translations of programs: 0 of
   46,000 western strings wrong, 5 of 2,107 Arabic ones, all of them format strings), never on one made-up word. A page in
   any other encoding is read by the browser's `TextDecoder` (`engine-wasm/src/text_file.rs`), so there is no third table.
+- **A `.txt` that is saved has every word the page shows (#1091, `engine/src/plain_text.rs`):** list numbers, `[1]` for a
+  note's reference (the clipboard's rule, `ObjectText::Notes`), the notes behind the text with their numbers, the text of a
+  box on lines of its own. An object without words (a picture, a line) leaves none. Measured nowhere: Word desktop.
 - **`dir` of an opened page:** `auto` is each paragraph's own first strong letter; on a `<table>` it is the order of the
   columns, on a cell the direction of its paragraphs.
 
