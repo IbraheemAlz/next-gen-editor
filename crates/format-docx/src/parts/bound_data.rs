@@ -21,6 +21,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::reader::NsReader;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 
 const CORE_STORE: &str = "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}";
@@ -357,6 +358,263 @@ pub fn stored(package: Option<&SourcePackage>, place: &BoundPlace) -> Stored {
         (Some((Found::NotThere { .. } | Found::Nothing, _)), false) => Stored::Nowhere,
         _ => Stored::Unusable,
     }
+}
+
+/// A name as an element and a step have it: its namespace, its local part.
+type Name<'n> = (&'n [u8], &'n [u8]);
+
+/// The ways to many places of one part, joined where they are the same.
+#[derive(Default)]
+struct Junction<'w> {
+    /// The next steps by their name: a number for the name, and where the
+    /// first, the second ... element of it leads.
+    next: HashMap<Name<'w>, (usize, HashMap<u32, usize>)>,
+    /// The places whose way ends here, by their number.
+    here: Vec<usize>,
+}
+
+/// An open element on the ways: its junction, and how many elements of each
+/// name it had so far.
+struct OnWay {
+    junction: usize,
+    /// By the number of the name.
+    seen: HashMap<usize, u32>,
+}
+
+/// What stands at the places `asked` of one part, read once (issue #1416): a
+/// form has hundreds of fields in one part, and [`follow`] reads it for one.
+struct Survey<'w> {
+    places: &'w [&'w BoundPlace],
+    ways: Vec<Junction<'w>>,
+    found: Vec<Option<Stored>>,
+    /// How many places have no answer yet.
+    left: usize,
+}
+
+impl<'w> Survey<'w> {
+    fn of(places: &'w [&'w BoundPlace], asked: &[usize]) -> Self {
+        let mut ways = vec![Junction::default()];
+        for &i in asked {
+            let mut at = 0;
+            for step in &places[i].steps {
+                let name = (step.namespace.as_bytes(), step.name.as_bytes());
+                let new = ways.len();
+                let next = &mut ways[at].next;
+                let number = next.len();
+                let (_, leads) = next.entry(name).or_insert_with(|| (number, HashMap::new()));
+                at = *leads.entry(step.index).or_insert(new);
+                if at == new {
+                    ways.push(Junction::default());
+                }
+            }
+            ways[at].here.push(i);
+        }
+        Self {
+            places,
+            ways,
+            found: vec![None; places.len()],
+            left: asked.len(),
+        }
+    }
+
+    fn answer(&mut self, i: usize, says: Stored) {
+        if self.found[i].is_none() {
+            self.found[i] = Some(says);
+            self.left -= 1;
+        }
+    }
+
+    /// The element at `junction` is over: what was not found in it is not
+    /// there. `root` when it was the root and had room for a child.
+    fn is_over(&mut self, junction: usize, root: bool) {
+        let mut below = vec![junction];
+        while let Some(at) = below.pop() {
+            let next = self.ways[at].next.values();
+            below.extend(next.flat_map(|(_, leads)| leads.values()));
+            for i in self.ways[at].here.clone() {
+                let place = self.places[i];
+                let says = match (grows(place), root && place.steps.len() == 2) {
+                    (true, true) => Stored::Missing,
+                    (true, false) => Stored::Unusable,
+                    (false, _) => Stored::Nowhere,
+                };
+                self.answer(i, says);
+            }
+        }
+    }
+
+    /// Read `body`, a part without its byte-order mark. `None` where it can
+    /// be read no further; what has no answer by then is unusable.
+    fn read(&mut self, body: &[u8]) -> Option<()> {
+        std::str::from_utf8(body).ok()?;
+        let places = self.places;
+        let mut reader = NsReader::from_reader(body);
+        let at = |junction| OnWay {
+            junction,
+            seen: HashMap::new(),
+        };
+        let mut open: Vec<OnWay> = vec![at(0)];
+        let mut depth = 0_usize;
+        /* The places the open element is the value of, what it says so far. */
+        let mut target: Option<(Vec<usize>, String)> = None;
+        while self.left > 0 {
+            count_event();
+            let event = reader.read_event().ok()?;
+            match event {
+                Event::Decl(decl) => {
+                    if let Some(Ok(encoding)) = decl.encoding()
+                        && !encoding.eq_ignore_ascii_case(b"utf-8")
+                        && !encoding.eq_ignore_ascii_case(b"us-ascii")
+                    {
+                        return None;
+                    }
+                }
+                Event::DocType(_) => return None,
+                Event::Start(ref tag) | Event::Empty(ref tag) => {
+                    for i in target.take().map(|(places, _)| places).unwrap_or_default() {
+                        self.answer(i, Stored::Unusable);
+                    }
+                    let empty = matches!(event, Event::Empty(_));
+                    let (ns, local) = reader.resolve_element(tag.name());
+                    let namespace = match ns {
+                        ResolveResult::Bound(Namespace(uri)) => uri,
+                        _ => b"",
+                    };
+                    let name = (namespace, local.into_inner());
+                    let is_on = open.len() == depth + 1;
+                    let above = open.last_mut().filter(|_| is_on);
+                    let next = above.and_then(|above| {
+                        let (number, leads) = self.ways[above.junction].next.get(&name)?;
+                        let seen = above.seen.entry(*number).or_default();
+                        *seen += 1;
+                        leads.get(seen).copied()
+                    });
+                    if let Some(junction) = next {
+                        let mut says = Vec::new();
+                        for i in self.ways[junction].here.clone() {
+                            let place: &BoundPlace = places[i];
+                            match &place.attribute {
+                                Some((ns, name)) => {
+                                    let name = (ns.as_bytes(), name.as_bytes());
+                                    let value = attribute(&reader, body, tag, name);
+                                    let value = value.map(|(_, v)| Stored::Value(one_line_end(v)));
+                                    self.answer(i, value.unwrap_or(Stored::Nowhere));
+                                }
+                                None if empty => self.answer(i, Stored::Value(String::new())),
+                                None => says.push(i),
+                            }
+                        }
+                        if empty {
+                            self.is_over(junction, false);
+                        } else {
+                            open.push(at(junction));
+                            target = (!says.is_empty()).then(|| (says, String::new()));
+                        }
+                    }
+                    depth += usize::from(!empty);
+                }
+                Event::Text(t) => {
+                    if let Some((_, text)) = &mut target {
+                        match t.unescape() {
+                            Ok(piece) => text.push_str(&piece),
+                            Err(_) => {
+                                for i in target.take().map(|(all, _)| all).unwrap_or_default() {
+                                    self.answer(i, Stored::Unusable);
+                                }
+                            }
+                        }
+                    }
+                }
+                Event::CData(t) => {
+                    if let Some((_, text)) = &mut target {
+                        text.push_str(std::str::from_utf8(&t).ok()?);
+                    }
+                }
+                Event::End(_) => {
+                    depth = depth.checked_sub(1)?;
+                    if let Some((places, text)) = target.take() {
+                        let text = one_line_end(text);
+                        for i in places {
+                            self.answer(i, Stored::Value(text.clone()));
+                        }
+                    }
+                    if open.len() > depth + 1
+                        && let Some(over) = open.pop()
+                    {
+                        self.is_over(over.junction, depth == 0);
+                    }
+                }
+                Event::Eof => {
+                    self.is_over(0, false);
+                    return Some(());
+                }
+                _ => {}
+            }
+        }
+        Some(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many pieces of XML the tests made [`Survey`] read.
+    static EVENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_event() {
+    #[cfg(test)]
+    EVENTS.with(|n| n.set(n.get() + 1));
+}
+
+/// The part each store id stands for, of those that say theirs in a part of
+/// properties.
+fn items(parts: &Parts<'_>) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    for (name, _) in parts.iter().filter(|(name, _)| name.ends_with(".rels")) {
+        let item = source_of(name);
+        if part(parts, &item).is_none() {
+            continue;
+        }
+        for props in related(parts, name, &["/customXmlProps"]) {
+            if let Some(id) = part(parts, &props).and_then(item_id) {
+                found.entry(id).or_insert_with(|| item.clone());
+            }
+        }
+    }
+    found
+}
+
+/// What stands at each of `places` ([`stored`]), in their order. Every part is
+/// read once, however many places are in it.
+pub fn stored_at(package: Option<&SourcePackage>, places: &[&BoundPlace]) -> Vec<Stored> {
+    let entries = package.into_iter().flat_map(|p| &p.entries);
+    let parts: Parts<'_> = entries.map(|e| (&*e.name, &*e.data)).collect();
+    let items = items(&parts);
+    let mut stores: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, place) in places.iter().enumerate() {
+        stores.entry(&place.store).or_default().push(i);
+    }
+    let mut out = vec![Stored::Unusable; places.len()];
+    for (store, asked) in stores {
+        let name = match store {
+            CORE_STORE | APP_STORE => part_of(&parts, store),
+            _ => items.get(store).cloned(),
+        };
+        let Some(name) = name else {
+            for i in asked.into_iter().filter(|&i| !grows(places[i])) {
+                out[i] = Stored::Nowhere;
+            }
+            continue;
+        };
+        let mut survey = Survey::of(places, &asked);
+        let _ = survey.read(strip_utf8_bom(part(&parts, &name).unwrap_or_default()));
+        for i in asked {
+            if let Some(says) = survey.found[i].take() {
+                out[i] = says;
+            }
+        }
+    }
+    out
 }
 
 /// `xml` with `value` at `place`; `None` when it says that already, or takes

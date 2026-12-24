@@ -311,4 +311,38 @@ fn data_past_the_limits_of_a_part_are_not_read() {
     assert_eq!(read(500, 200), value("n"));
     assert_eq!(read(600, 0), Stored::Unusable);
     assert_eq!(read(0, 300), Stored::Unusable);
+
+/// Issue #1416 — a form with many fields reads its part once, and each field
+/// gets what it gets on its own.
+#[test]
+fn many_places_are_answered_in_one_reading() {
+    let mut package = package();
+    let rows: String = (1..=300)
+        .map(|i| format!("<row kind=\"k{i}\"><name>v{i}</name><empty/><deep><x/></deep></row>"))
+        .collect();
+    let form = format!("<form xmlns=\"urn:nge:form\">{rows}</form>");
+    let entry = package.entries.iter_mut().find(|e| e.name == FORM_PART);
+    entry.expect("the part of the form").data = form.into_bytes().into();
+    let paths = (1..=300).flat_map(|i| {
+        ["name", "empty", "deep", "deep/x", "gone", "@kind"]
+            .map(|last| self::form(&format!("/form/row[{i}]/{last}")))
+    });
+    let mut places: Vec<BoundPlace> = paths.collect();
+    places.push(self::form("/form/row[301]/name"));
+    places.push(self::form("/other/row/name"));
+    places.push(place("{0}", "urn:nge:form", "/form/row/name"));
+    places.push(core(DC, "title"));
+    places.push(core(CP, "keywords"));
+    let asked: Vec<&BoundPlace> = places.iter().collect();
+    EVENTS.with(|n| n.set(0));
+    let all = stored_at(Some(&package), &asked);
+    let read = EVENTS.with(|n| n.get());
+    /* A row is 9 pieces. Read once for each field they would be millions. */
+    assert!(read < 4_000, "{read} pieces of XML read");
+    for (place, says) in places.iter().zip(&all) {
+        assert_eq!(*says, stored(Some(&package), place), "{place:?}");
+    }
+    assert_eq!(all[0], value("v1"));
+    assert_eq!(all[1], value(""));
+    assert_eq!(all[2], Stored::Unusable);
 }

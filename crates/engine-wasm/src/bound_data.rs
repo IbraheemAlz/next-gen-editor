@@ -16,7 +16,7 @@
 use super::*;
 use crate::content_controls::filled;
 use engine::data_binding::{Binding, BoundControl, BoundData, BoundPlace, Shown};
-use format_docx::parts::bound_data::{Stored, is_author, stored};
+use format_docx::parts::bound_data::{Stored, is_author, stored, stored_at};
 
 /// Whether `a`, a control of the document before an edit, is the control `b`
 /// of the one after it.
@@ -47,10 +47,16 @@ pub(crate) fn with_data_shown(doc: DocumentTree) -> DocumentTree {
     }
     let mut out = doc.clone();
     let controls = doc.bound_controls();
+    let bound = controls.iter().filter_map(|c| match &c.binding {
+        Binding::Place(place) => Some((c, place)),
+        Binding::Other(_) => None,
+    });
+    let (bound, places): (Vec<&BoundControl>, Vec<&BoundPlace>) = bound.unzip();
+    /* Issue #1416 — all of them in one go: each part is read once. */
+    let stored = stored_at(doc.source_package.as_deref(), &places);
     /* From the last one, so the places of the others hold. */
-    for c in controls.iter().rev() {
-        if let Binding::Place(place) = &c.binding
-            && let Stored::Value(value) = stored(doc.source_package.as_deref(), place)
+    for (c, is) in bound.into_iter().zip(stored).rev() {
+        if let Stored::Value(value) = is
             && let Some(next) = with_value(&out, c, &value)
         {
             out = next;
