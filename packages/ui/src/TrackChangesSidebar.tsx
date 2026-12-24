@@ -25,7 +25,7 @@ import { t, tParts } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
 import { authorName } from './reviewer';
-import { ListsShown, reviewPaneFor } from './reviewPane';
+import { EngineUp, ListsShown, reviewPaneFor } from './reviewPane';
 import { placeLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
 
@@ -41,6 +41,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
        protection mode (the "Accept all" / "Reject all" buttons of
        ReviewControls lock for the same reason). */
     const state = createEditorState();
+    const up = useContext(EngineUp);
     const revisionGate = protectionGate(state, 'resolveSelectedChanges');
     const { rows, error, refresh, askSoon } = createDocumentRows(
         engine,
@@ -94,12 +95,13 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                     type="button"
                     aria-label={t('Refresh')}
                     title={t('Refresh')}
+                    disabled={!up()}
                     onClick={() => void refresh()}
                 >
                     <Icon name="refresh" size={16} />
                 </button>
             </header>
-            <Show when={error()}>
+            <Show when={up() && error()}>
                 <div class="nge-tc__error" role="alert">{error()}</div>
             </Show>
             <Show when={cards()?.length === 0}>
@@ -121,6 +123,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                     class="nge-tc__goto"
                                     type="button"
                                     title={t('Go to this change')}
+                                    disabled={!up()}
                                     onClick={() => goTo(card)}
                                 >
                                     <span class="nge-tc__row-head">

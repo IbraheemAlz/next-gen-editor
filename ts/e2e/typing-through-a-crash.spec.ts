@@ -72,8 +72,9 @@ test('when it takes long the crash dialog comes, and what was typed until then s
     expect(await documentText(page)).toBe('One two three');
 });
 
-/* The box of the answer goes with the engine, and the text the comment is about is
- * selected: the rest of the answer was typed over it. */
+/* The box of the answer went with the engine, and the text the comment is about is
+ * selected: the rest of the answer was typed over it. More of it:
+ * answer-through-a-crash.spec.ts. */
 test('an answer to a comment does not go on in the document', async ({ page }) => {
     await boot(page);
     await page.locator('.editor-page').first().click({ position: { x: 300, y: 400 } });
@@ -87,5 +88,6 @@ test('an answer to a comment does not go on in the document', async ({ page }) =
     await page.getByPlaceholder('Reply…').pressSequentially('Are you ');
     await crash(page);
     await page.keyboard.type('sure?');
+    await expect(page.getByPlaceholder('Reply…')).toHaveValue('Are you sure?');
     expect(await documentText(page)).toBe('The price is 100');
 });

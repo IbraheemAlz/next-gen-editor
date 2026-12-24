@@ -1,6 +1,6 @@
 import { createRoot, createSignal, type Accessor } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Event, RevisionSnapshot } from '@nge/core';
+import type { Event, RecoveryReport, RevisionSnapshot } from '@nge/core';
 import {
     SETTLE_MS,
     createDocumentRows,
@@ -15,10 +15,15 @@ const row = (revision_id: number) => ({ revision_id }) as RevisionSnapshot;
 function rig(shown?: Accessor<boolean>) {
     const asked: { answer(rows: RevisionSnapshot[]): void; fail(e: Error): void }[] = [];
     const listeners = new Set<(e: Event) => void>();
+    const recoveries = new Set<(report: RecoveryReport) => void>();
     const engine = {
         subscribe(fn: (e: Event) => void) {
             listeners.add(fn);
             return () => void listeners.delete(fn);
+        },
+        onRecovery(fn: (report: RecoveryReport) => void) {
+            recoveries.add(fn);
+            return () => void recoveries.delete(fn);
         },
         revisionsSnapshot: () =>
             new Promise<RevisionSnapshot[]>((answer, fail) => asked.push({ answer, fail })),
@@ -33,7 +38,12 @@ function rig(shown?: Accessor<boolean>) {
         asked,
         emit: (type: string, more: object = {}) =>
             [...listeners].forEach((fn) => fn({ type, ...more } as Event)),
+        recovered(cause: RecoveryReport['cause']) {
+            [...listeners].forEach((fn) => fn({ type: 'RECOVERED' } as Event));
+            [...recoveries].forEach((fn) => fn({ cause } as RecoveryReport));
+        },
         listeners,
+        recoveries,
     };
 }
 
@@ -45,7 +55,7 @@ describe('createDocumentRows', () => {
         await vi.waitFor(() => expect(r.list.rows()).toEqual([row(1)]));
     });
 
-    it.each(['DOCUMENT_LOADED', 'DOCUMENT_CLOSED', 'RECOVERED'])(
+    it.each(['DOCUMENT_LOADED', 'DOCUMENT_CLOSED'])(
         'has no row of the last document once %s is there',
         async (type) => {
             const r = rig();
@@ -57,6 +67,27 @@ describe('createDocumentRows', () => {
             await vi.waitFor(() => expect(r.list.rows()).toEqual([]));
         },
     );
+
+    /* Issue #1265 - an answer somebody writes stands in one of them. */
+    it('keeps its rows through a crash until the next engine has said its own', async () => {
+        const r = rig();
+        r.asked[0]!.answer([row(1), row(2)]);
+        await vi.waitFor(() => expect(r.list.rows()).toHaveLength(2));
+        r.recovered('trap');
+        expect(r.list.rows()).toEqual([row(1), row(2)]);
+        r.asked[1]!.answer([row(1)]);
+        await vi.waitFor(() => expect(r.list.rows()).toEqual([row(1)]));
+    });
+
+    it('has none of them when the engine brings a session back', async () => {
+        const r = rig();
+        r.asked[0]!.answer([row(1)]);
+        await vi.waitFor(() => expect(r.list.rows()).toHaveLength(1));
+        r.recovered('session-restore');
+        expect(r.list.rows(), 'in the same task').toBeUndefined();
+        r.asked[1]!.answer([row(1)]);
+        await vi.waitFor(() => expect(r.list.rows()).toHaveLength(1));
+    });
 
     it('keeps its rows while it asks about an edit', async () => {
         const r = rig();
@@ -87,9 +118,9 @@ describe('createDocumentRows', () => {
 
     it('stops listening with its pane', () => {
         const r = rig();
-        expect(r.listeners.size).toBe(1);
+        expect([r.listeners.size, r.recoveries.size]).toEqual([1, 1]);
         r.dispose();
-        expect(r.listeners.size).toBe(0);
+        expect([r.listeners.size, r.recoveries.size]).toEqual([0, 0]);
     });
 });
 

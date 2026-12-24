@@ -2735,6 +2735,7 @@ export const ARABIC: Words = {
     'Picture file': 'ملف الصورة',
     Scale: 'المقياس',
     Washout: 'باهتة',
+    'The document is being restored': 'جارٍ استرداد المستند',
     'Restoring your document… You can go on typing.': 'جارٍ استرداد مستندك… يمكنك مواصلة الكتابة.',
     '{n} pictures are too large for the clipboard, and this browser has no copy of them (it keeps none from a document with a password). Copy them again in this browser, then paste.': {
         one:

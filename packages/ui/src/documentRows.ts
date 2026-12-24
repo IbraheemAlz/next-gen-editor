@@ -3,9 +3,11 @@
  *
  * The buttons of a row name the change by a number, and in another document
  * that number is another change. So the rows are those of the document in the
- * window, or none: an open, a close or a recovery empties the list in the task
- * that says so, and it stays unknown until the engine has answered (issue
- * #960).
+ * window, or none: an open, a close or a session brought back empties the list
+ * in the task that says so, and it stays unknown until the engine has answered
+ * (issue #960). A crash brings the same document back: its rows stay until the
+ * next engine has said its own, and with them what somebody writes in one
+ * (issue #1265).
  *
  * The engine walks the whole document for a list (issue #1168). So the edits
  * ask for it together, when they pause; one question is on its way at a time,
@@ -13,7 +15,13 @@
  */
 import { createComputed, createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
-import type { CommentSnapshot, EngineHandle, Event, RevisionSnapshot } from '@nge/core';
+import type {
+    CommentSnapshot,
+    EngineHandle,
+    Event,
+    RecoveryReport,
+    RevisionSnapshot,
+} from '@nge/core';
 
 interface Snapshots {
     revisionsSnapshot: RevisionSnapshot;
@@ -46,7 +54,7 @@ function revisionOf(evt: Event): number | undefined {
 
 /** `shown`: whether somebody sees the list. */
 export function createDocumentRows<K extends keyof Snapshots>(
-    engine: Pick<EngineHandle, 'subscribe' | K>,
+    engine: Pick<EngineHandle, 'subscribe' | 'onRecovery' | K>,
     snapshot: K,
     shown: Accessor<boolean> = () => true,
 ): DocumentRows<Snapshots[K]> {
@@ -92,13 +100,14 @@ export function createDocumentRows<K extends keyof Snapshots>(
     let revision: number | undefined;
     onCleanup(
         engine.subscribe((evt) => {
-            if (
-                evt.type === 'DOCUMENT_LOADED' ||
-                evt.type === 'DOCUMENT_CLOSED' ||
-                evt.type === 'RECOVERED'
-            ) {
+            if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') {
                 setRows(undefined);
                 if (shown()) void refresh();
+                return;
+            }
+            if (evt.type === 'RECOVERED') {
+                if (shown()) void refresh();
+                else setRows(undefined);
                 return;
             }
             const now = revisionOf(evt);
@@ -108,6 +117,10 @@ export function createDocumentRows<K extends keyof Snapshots>(
             if (!shown()) setRows(undefined);
         }),
     );
+    /* In the task of its `RECOVERED`, before the answer to the question above. */
+    const another = (report: RecoveryReport) =>
+        report.cause === 'session-restore' && setRows(undefined);
+    onCleanup(engine.onRecovery?.(another) ?? (() => undefined));
     onCleanup(rest);
     createEffect(() => {
         if (shown()) void refresh();
