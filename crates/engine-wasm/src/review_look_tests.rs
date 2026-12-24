@@ -49,7 +49,7 @@ fn place(cell: bool, (block, offset): Place) -> BridgeLogicalPos {
     at
 }
 
-fn select(e: &mut Engine, cell: bool, from: Place, to: Place) {
+pub(super) fn select(e: &mut Engine, cell: bool, from: Place, to: Place) {
     let (start, end) = (place(cell, from), place(cell, to));
     let caret = end.clone();
     let range = BridgeLogicalRange { start, end };

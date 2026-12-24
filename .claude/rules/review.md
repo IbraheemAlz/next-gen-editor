@@ -87,6 +87,12 @@ paths:
   resolver cannot do it afterwards: a heading typed over and joined later reads
   the same and stays one. `review_random_tests` holds both ways against each
   other after every edit.
+- **A command that asks what a paragraph holds asks the one it will be (#1320):**
+  with review mode on, an item with nothing but struck text is empty, so Enter
+  ends its list and Backspace at its start takes its number, recorded on every
+  line that is one with it (`Engine::struck_goes`, `lines_of_paragraph`). The
+  caret itself still walks over struck letters. Enter there is not measured in
+  Word.
 - **A content control (#1120, #1121):** text over a control's first words is the
   control's, in front of what is struck there (`text_in_its_control`); a
   decision that empties a control puts its prompt back in the same step, in

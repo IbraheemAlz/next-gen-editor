@@ -9539,10 +9539,24 @@ fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
 }
 
 /// The level of the list item at `at` when that is EMPTY. Issue #857 — hidden
-/// text does not make it an item with content.
-fn empty_list_item(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<u8> {
+/// text does not make it an item with content, nor does struck text where the
+/// Enter is recorded (issue #1320, `struck_goes`).
+fn empty_list_item(doc: &DocumentTree, at: &BridgeLogicalPos, struck_goes: bool) -> Option<u8> {
     let path = bridge_to_engine_path(at.path.clone());
-    let para = doc.paragraph_at_path(&path)?;
+    let at = to_engine_pos(at.clone());
+    let accepted = struck_goes.then(|| doc.paragraph_when_accepted(&at));
+    let accepted = accepted.flatten().map(|(para, _)| para);
+    /* An emptied control shows its prompt again (issue #1121). */
+    let prompts = |c: &engine::content_control::PlacedControl| {
+        !c.is_run_level() && c.start.path == c.end.path && c.control.has_placeholder()
+    };
+    if let Some(para) = &accepted
+        && (engine::content_control::holds_controls(para)
+            || doc.content_controls_at(&at, &at).iter().any(prompts))
+    {
+        return None;
+    }
+    let para = accepted.as_ref().or_else(|| doc.paragraph_at_path(&path))?;
     let level = para.list_item?.ilvl;
     let seen = || doc.hidden_text().visible_at(doc, &path, para);
     (para.text.is_empty() || seen().text.is_empty()).then_some(level)
@@ -20638,9 +20652,14 @@ impl Engine {
     /// [`CollapsedDelete::Outdent`] in `doc`; review mode records what it
     /// takes away (issue #867).
     fn outdented(&self, doc: &DocumentTree, para: &EngineBlockPath) -> Option<DocumentTree> {
-        let after = doc.backspace_outdent_at(para)?;
-        let path = std::slice::from_ref(para);
-        Some(self.with_review(|review| after.settle_paragraph_changes(doc, path, review)))
+        let lines = self.lines_of_paragraph(doc, para);
+        let after = lines
+            .iter()
+            .fold(None, |after: Option<DocumentTree>, line| {
+                let base = after.as_ref().unwrap_or(doc);
+                base.backspace_outdent_at(line).or(after)
+            })?;
+        Some(self.with_review(|review| after.settle_paragraph_changes(doc, &lines, review)))
     }
 
     /// [`Self::format_text`] in a story — span patch over the selection (or
@@ -22530,24 +22549,54 @@ impl Engine {
     /// the paragraph: a nested item moves up one level, a top-level item
     /// leaves the list (Word; the OnlyOffice model "loses or outdents its
     /// numbering"). `None` when the paragraph at `at` is no such item. Whether
-    /// it is empty says the page: struck text may not show. Issue #662 — with
-    /// review mode on it is a recorded change like the list buttons'.
+    /// it is empty says the page, struck text apart. Issue #662 — with review
+    /// mode on it is a recorded change like the list buttons'.
     fn empty_list_item_exit(&mut self, at: &BridgeLogicalPos) -> Option<DocumentTree> {
+        let struck_goes = self.struck_goes();
         let level = self.decide_on_page(
             |e| {
                 let at = e.selection.as_ref().map_or(at, |s| &s.caret);
-                e.with_selection_doc(|d| empty_list_item(d, at))
+                e.with_selection_doc(|d| empty_list_item(d, at, struck_goes))
             },
             |_, _, level| level,
         )?;
         self.with_selection_doc(|d| {
-            self.fold_pieces_in(d, at, at, |d, s, e| {
+            let lines = self.lines_of_paragraph(d, &bridge_to_engine_path(at.path.clone()));
+            let exit = |d: &DocumentTree, s, e| {
                 Some(match level {
                     0 => d.clear_list_item_on_range(s, e),
                     _ => d.change_list_level_on_range(s, e, -1),
                 })
-            })
+            };
+            let line = |doc: Option<DocumentTree>, line| {
+                let at = EnginePos::new(line, 0);
+                let base = doc.as_ref().unwrap_or(d);
+                let next = self.with_review(|r| base.paragraph_command(at.clone(), at, r, exit));
+                next.or(doc)
+            };
+            lines.into_iter().fold(None, line)
         })
+    }
+
+    /// Is struck text as good as gone for a command that asks what a
+    /// paragraph holds or how it is set? Where the command is recorded, both
+    /// have to be so once everything is accepted (issue #1320); a view without
+    /// what is struck shows it so already.
+    fn struck_goes(&self) -> bool {
+        self.tracking_changes || self.review.view.resolution() == Some(true)
+    }
+
+    /// The lines of `doc` that a command about the paragraph at `path` is
+    /// about: all that are one with it when what is struck is gone.
+    fn lines_of_paragraph(
+        &self,
+        doc: &DocumentTree,
+        path: &EngineBlockPath,
+    ) -> Vec<EngineBlockPath> {
+        match self.struck_goes() {
+            true => doc.lines_when_accepted(path),
+            false => vec![path.clone()],
+        }
     }
 
     /// The paragraph at `at` of `base` split there, as Enter splits it.
@@ -22989,7 +23038,7 @@ impl Engine {
     /// (`RemoveAboveTable`, issue #756) — one whose mark ends a section, or
     /// is recorded as deleted already, only moves too. Issue #570 — around fields the step goes through
     /// [`Self::field_delete_step_in`] (`code_view`: the field-code view is
-    /// on): inside a result it edits the result, and a step that reaches
+    /// on; `struck_goes`: [`Self::struck_goes`]): inside a result it edits the result, and a step that reaches
     /// into a field from outside selects it first (`SelectField`). Issue
     /// #776 — inside a paragraph Delete takes one grapheme cluster,
     /// Backspace the last combining mark of the one before the caret, else
@@ -22999,7 +23048,7 @@ impl Engine {
         caret: BridgeLogicalPos,
         forward: bool,
         by_word: bool,
-        code_view: bool,
+        (code_view, struck_goes): (bool, bool),
     ) -> CollapsedDelete {
         /* Issue #752 (Word and Google Docs, oracle C4 / C5) — Backspace at
         a list item's start removes its number first, then its indent;
@@ -23013,7 +23062,18 @@ impl Engine {
             let at_start = walk
                 .steps(&path)
                 .is_some_and(|t| t.to_visible(caret.offset) == 0);
-            if at_start && doc.backspace_outdents_at(&path) {
+            /* Issue #1320 — a line that runs on from the struck end of the one
+            above begins a paragraph only where nothing above it stays. */
+            let accepted = (at_start && struck_goes)
+                .then(|| doc.paragraph_when_accepted(&to_engine_pos(caret.clone())));
+            let outdents = match accepted.flatten() {
+                Some((p, offset)) => {
+                    let seen = doc.hidden_text().visible_at(doc, &path, &p);
+                    seen.at_start(offset) && doc.backspace_outdents(&p)
+                }
+                None => doc.backspace_outdents_at(&path),
+            };
+            if at_start && outdents {
                 return CollapsedDelete::Outdent(path);
             }
         }
@@ -39962,6 +40022,9 @@ mod review_look_tests;
 /* Issue #1121 — a form filled in with review mode on. */
 #[cfg(test)]
 mod review_control_tests;
+/* Issue #1320 — a list item whose text is deleted with review mode on. */
+#[cfg(test)]
+mod review_list_tests;
 #[cfg(test)]
 mod table_behind_control_tests;
 /* Issue #302 — the marks of a moved passage between two paragraphs. */

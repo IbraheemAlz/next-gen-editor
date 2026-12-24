@@ -191,6 +191,14 @@ impl DocumentTree {
         self.accepted_paragraph(&joined, (k, at.offset))
     }
 
+    /// The paragraphs that are one with the one at `path` once every change is
+    /// accepted, that one among them: a command about that paragraph is about
+    /// all of them.
+    pub fn lines_when_accepted(&self, path: &BlockPath) -> Vec<BlockPath> {
+        let joined = self.joined(path).map(|(joined, _)| joined);
+        joined.map_or_else(Vec::new, |j| (j.first..=j.last).map(|k| j.at(k)).collect())
+    }
+
     /// How text put in at `at` looks on a page that shows nothing of what is
     /// struck: it goes on the text beside it there. `None`: as it looks here.
     pub fn typing_style_when_accepted(&self, at: &LogicalPos) -> Option<SpanStyle> {
