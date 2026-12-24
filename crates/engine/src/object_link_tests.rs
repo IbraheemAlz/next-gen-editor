@@ -170,7 +170,7 @@ fn it_is_a_link_over_exactly_the_object() {
     assert_eq!(link.tooltip.as_deref(), Some("Tips & tricks"));
     assert_eq!(p.link_touching(5), Some(link.clone()), "and at its end");
     assert_eq!(p.link_touching(1), None);
-    assert_eq!(p.followed_links(), [link.clone()]);
+    assert_eq!(p.followed_links(), std::slice::from_ref(&link));
     assert_eq!(p.link_over(2), None, "a picture has no link look");
 
     let doc = tree(vec![p]);

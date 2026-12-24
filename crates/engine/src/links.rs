@@ -353,7 +353,9 @@ impl Paragraph {
                 if link.is_reference() {
                     continue;
                 }
-                out.pop_if(|around| around.is_reference());
+                if out.last().is_some_and(ParagraphLink::is_reference) {
+                    out.pop();
+                }
             }
             reached = reached.max(link.end);
             out.push(link);

@@ -66,7 +66,7 @@ fn of_a_link_and_a_reference_in_each_other_the_link_counts() {
     let number = || field(21, 23, r"PAGEREF _Toc1 \h");
     let p = paragraph(vec![number()], vec![link(4, 23, "#_Toc1")]);
     let entry = ("Figure 1 on page 12", "#_Toc1".to_owned(), false);
-    assert_eq!(followed(&p), [entry.clone()]);
+    assert_eq!(followed(&p), std::slice::from_ref(&entry));
     let whole = field(4, 23, r#"HYPERLINK \l "_Toc1""#);
     assert_eq!(followed(&paragraph(vec![whole, number()], vec![])), [entry]);
 
