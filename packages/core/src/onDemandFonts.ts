@@ -45,15 +45,23 @@ export function parseUnicodeRanges(ranges: string): [number, number][] {
     return out;
 }
 
-/** Choose the faces for `report` among the `faces` not in `asked`. */
+/** Choose the faces for `report` among the `faces` not in `asked`;
+ *  `resident` are the loaded ones. */
 export function planOnDemand(
     report: Pick<MissingGlyphs, 'text' | 'emoji'>,
     faces: readonly OnDemandFont[],
     asked: ReadonlySet<string>,
+    resident: ReadonlySet<string> = new Set(),
 ): OnDemandPlan {
-    const open = faces
-        .filter((f) => !asked.has(f.id))
-        .map((f) => ({ id: f.id, color: f.color === true, ranges: parseUnicodeRanges(f.ranges) }));
+    const all = faces.map((f) => {
+        const ranges = parseUnicodeRanges(f.ranges);
+        const has = (c: number): boolean => ranges.some(([from, to]) => from <= c && c <= to);
+        return { id: f.id, color: f.color === true, has };
+    });
+    const open = all.filter((f) => !asked.has(f.id));
+    /* Text only a colour face has is named too: a picture, but no box. */
+    const pictured = (c: number): boolean =>
+        all.some((f) => f.color && resident.has(f.id) && f.has(c));
     const load = new Set<string>();
     let unavailable = '';
     const choose = (chars: string, emoji: boolean): void => {
@@ -61,8 +69,9 @@ export function planOnDemand(
         const order = [...open].sort((a, b) => Number(b.color === emoji) - Number(a.color === emoji));
         for (const ch of chars) {
             const c = ch.codePointAt(0) ?? 0;
-            const face = order.find((f) => f.ranges.some(([from, to]) => from <= c && c <= to));
+            const face = order.find((f) => f.has(c));
             if (face) load.add(face.id);
+            else if (!emoji && pictured(c)) continue;
             else if (!unavailable.includes(ch)) unavailable += ch;
         }
     };

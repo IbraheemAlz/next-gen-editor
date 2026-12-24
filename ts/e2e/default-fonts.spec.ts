@@ -66,8 +66,10 @@ test('#472: the declared defaults are what moves Latin - an empty table falls ba
         { script: 'Latin', ids: ['liberation'] },
         { script: 'Arabic', ids: ['amiri', 'noto-naskh'] },
         /* Issue #490 - script-neutral text and the list-marker glyph
-         * fallback have an explicit default, not the seed face implicitly. */
-        { script: 'Common', ids: ['liberation'] },
+         * fallback have an explicit default, not the seed face implicitly.
+         * Issue #763 - the symbols faces declared behind Carlito join when a
+         * character needs them; at boot they are not loaded. */
+        { script: 'Common', ids: ['liberation', 'carlito'] },
     ]);
 
     /* Declaring nothing is the pre-#472 behaviour: `amiri` < `liberation`

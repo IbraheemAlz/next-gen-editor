@@ -207,6 +207,7 @@ fn symbol_face<'f>(
         }
     };
     if let Some((id, face)) = covering(text) {
+        crate::missing_text::note_undrawn(text, face);
         return (id, face, Cow::Owned(text.to_string()));
     }
     crate::missing_text::note_text(text, |c| run_face.1.covers(c));
@@ -978,10 +979,10 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
     paints the visible stand-in instead of vanishing; the marker's TEXT
     (`MarkerBox::text`, what the PDF structure tree reads) stays the
     character itself. */
+    crate::missing_text::note_undrawn(text, face);
     let draw_text: Cow<'_, str> = if text.chars().all(|c| face.covers(c)) {
         Cow::Borrowed(text)
     } else {
-        crate::missing_text::note_text(text, |c| face.covers(c));
         let stand_in = engine::run_content::UNKNOWN_SYMBOL;
         Cow::Owned(
             text.chars()

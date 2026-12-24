@@ -799,13 +799,14 @@ pub enum Event {
     },
 
     /// Issues #861 / #763 - characters of the document that no loaded face
-    /// draws (they are painted as a visible box), broadcast unsolicited on
-    /// `subscribe()` right BEFORE the reply of the command that laid them
-    /// out; never a reply itself. The shell loads a face that has them and
-    /// repaints. Each character is named once per document and per set of
-    /// loaded faces. Additive: no `Command` carries it.
+    /// draws as they are meant (they are painted as a visible box), broadcast
+    /// unsolicited on `subscribe()` right BEFORE the reply of the command that
+    /// laid them out; never a reply itself. The shell loads a face that has
+    /// them and repaints. Each character is named once per document and per
+    /// set of loaded faces. Additive: no `Command` carries it.
     MissingGlyphs {
-        /// Any face that has them will do.
+        /// Meant as text: a text face is wanted, else any. (A picture, no box,
+        /// while only a colour face has it.)
         text: String,
         /// Meant as colour emoji: a colour face is wanted.
         emoji: String,

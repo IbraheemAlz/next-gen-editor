@@ -141,6 +141,17 @@ test('emoji are painted in colour; a family is one arrow press and one Backspace
     await page.keyboard.press('Backspace');
     expect((await glyphFrom(page, from)).coloured).toBeGreaterThan(100);
     expect(await documentText(page)).toBe('ok \u{1F600}!');
+
+    /* A plain check mark beside an emoji is still text. (`documentText`
+       leaves everything selected.) */
+    await page.keyboard.press('ArrowRight');
+    const mark = (await caretBox(page))!.x;
+    await page.keyboard.insertText('\u2714');
+    await expect.poll(() => fonts.includes('NotoSansSymbols2-Regular.ttf')).toBe(true);
+    await fontsSettled(page);
+    expect((await glyphFrom(page, mark)).ink).toBeGreaterThan(20);
+    await expect(page.locator('[data-kind="missing-font"]')).toHaveCount(0);
+    expect(await documentText(page)).toBe('ok \u{1F600}!\u2714');
 });
 
 test('text in a script no font here has is named, and kept', async ({ page }) => {
@@ -179,6 +190,10 @@ test('text in a script no font here has is named, and kept', async ({ page }) =>
         );
     await open('\u6f22\u5b57\u304b\u306a');
     await expect(notice).toContainText('This document has Japanese text.');
+    await page.getByRole('button', { name: 'Dismiss recovery notice' }).click();
+    await expect(notice).toHaveCount(0);
+    await open('\u304b\u306a');
+    await expect(notice, 'another document').toContainText('Japanese text');
     await open('plain');
     await expect(notice).toHaveCount(0);
 });
