@@ -114,6 +114,7 @@ fn config<'a>(
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         font_line: Some(FontLinePitch {
             multiple: 1.0,
             at_least: 0.0,
@@ -284,7 +285,10 @@ fn a_hidden_picture_takes_no_room() {
         at,
         width_px: 50.0,
         height_px: 80.0,
-        kind: InlineObjectInfoKind::Image { rel_id: rel.into() },
+        kind: InlineObjectInfoKind::Image {
+            rel_id: rel.into(),
+            frame: None,
+        },
     };
     let objects = [picture(1, "hidden"), picture(5, "shown")];
     let mut cfg = config(&fonts, &text, &spans, false, 900.0);

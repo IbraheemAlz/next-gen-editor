@@ -71,6 +71,7 @@ fn cfg<'a>(
         marker_text: Some("1.".to_string()),
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: None,
         font_line: None,
     }

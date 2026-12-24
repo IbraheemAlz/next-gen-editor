@@ -102,8 +102,14 @@ pub fn render_vello(
                 let white = peniko::Brush::Solid(peniko::Color::from_rgba8(0xff, 0xff, 0xff, 0xff));
                 scene.fill(Fill::NonZero, transform, &white, None, rect);
             }
-            DisplayCmd::DrawImage { rect, media_key: _ } => {
+            DisplayCmd::DrawImage {
+                rect,
+                media_key: _,
+                crop: _,
+            } => {
                 /* Phase 7 — Vello path paints a placeholder rectangle.
+                Issue #191 — the picture's FRAME, turned by the transform
+                around this command; a crop shows nothing here.
                 Full image decoding through Vello's `Image` resource
                 ships with the dedicated Vello-renderer activation
                 (BACKLOG #4); the placeholder keeps the layout footprint

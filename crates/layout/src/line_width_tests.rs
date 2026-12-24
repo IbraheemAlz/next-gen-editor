@@ -112,6 +112,7 @@ fn config<'a>(
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: None,
         font_line: None,
     }
@@ -396,6 +397,7 @@ fn image(at: usize, width: f32) -> InlineObjectInfo {
         height_px: 20.0,
         kind: InlineObjectInfoKind::Image {
             rel_id: "rId9".into(),
+            frame: None,
         },
     }
 }
@@ -455,6 +457,7 @@ fn a_floating_picture_reserves_no_width() {
         height_px: 20.0,
         kind: InlineObjectInfoKind::FloatingImage {
             rel_id: "rId9".into(),
+            framing: Default::default(),
             spec: crate::boxes::FloatSpec {
                 h_frame: engine::HRelativeFrom::Column,
                 h_offset: crate::boxes::FloatOffsetPx::Px(0.0),

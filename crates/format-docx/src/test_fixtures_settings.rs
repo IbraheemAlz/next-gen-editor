@@ -6,6 +6,10 @@
 //! sources of `tools/roundtrip`'s `track_revisions.docx` /
 //! `mirror_margins.docx`, the engine-wasm pins and the
 //! `settings-toggles.spec.ts` e2e.
+//!
+//! Issue #639 — and `<w:defaultTabStop>`: a document with a quarter-inch tab
+//! grid (`default_tab_stop.docx`), and the tab test page whose positions
+//! were read off Word's own print rendering ([`word_tabs_docx`]).
 
 use super::{SETTINGS_REL, W_NS, rels, zip_entries};
 
@@ -32,7 +36,8 @@ pub const MIRROR_RIGHT_TWIPS: i32 = 720;
 /// (whole elements) spliced in at their CT_Settings rank: `before_proof`
 /// right after `<w:zoom>` (where `w:mirrorMargins` belongs), `after_proof`
 /// right after `<w:proofState>` (where `w:trackRevisions` belongs).
-fn word_settings(before_proof: &str, after_proof: &str) -> String {
+/// `tab_grid`: `<w:defaultTabStop>`, twips (Word writes 720).
+fn word_settings(before_proof: &str, after_proof: &str, tab_grid: u32) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n\
          <w:settings xmlns:w=\"{W_NS}\" \
@@ -41,7 +46,7 @@ fn word_settings(before_proof: &str, after_proof: &str) -> String {
          mc:Ignorable=\"w14\">\
          <w:zoom w:percent=\"100\"/>{before_proof}\
          <w:proofState w:spelling=\"clean\" w:grammar=\"clean\"/>{after_proof}\
-         <w:defaultTabStop w:val=\"720\"/>\
+         <w:defaultTabStop w:val=\"{tab_grid}\"/>\
          <w:characterSpacingControl w:val=\"doNotCompress\"/>\
          <w:compat><w:compatSetting w:name=\"compatibilityMode\" \
          w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>\
@@ -109,7 +114,7 @@ w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
 /// The settings part of [`track_revisions_docx`] (the e2e and the
 /// roundtrip step compare saved parts against it).
 pub fn track_revisions_settings_xml() -> String {
-    word_settings("", "<w:trackRevisions/>")
+    word_settings("", "<w:trackRevisions/>", 720)
 }
 
 /// Issue #354 — a document saved by Word with Track Changes on: opens
@@ -140,5 +145,172 @@ pub fn mirror_margins_docx() -> Vec<u8> {
          w:left=\"{MIRROR_LEFT_TWIPS}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
          </w:sectPr>"
     );
-    package_with_settings(&body, &sect_pr, &word_settings("<w:mirrorMargins/>", ""))
+    package_with_settings(
+        &body,
+        &sect_pr,
+        &word_settings("<w:mirrorMargins/>", "", 720),
+    )
+}
+
+/// Issue #639 — [`default_tab_stop_docx`]'s `<w:defaultTabStop>`, twips: a
+/// quarter inch.
+pub const TAB_GRID_TWIPS: u32 = 360;
+
+/// The paragraphs of [`default_tab_stop_docx`]: tabs on the document's grid,
+/// and a hanging label whose indent is not on it.
+pub const TAB_GRID_TEXTS: [&str; 2] = ["\tone\ttwo\t\tthree", "1.\tHanging"];
+
+/// Issues #639 / #807 — a document whose automatic tab stops are a quarter
+/// inch apart. Its second paragraph hangs a label out by a third of an inch
+/// (480 twips), off the grid.
+pub fn default_tab_stop_docx() -> Vec<u8> {
+    let [grid, hanging] = TAB_GRID_TEXTS;
+    let body = format!(
+        "{}{}",
+        tabbed_para("", "", grid),
+        tabbed_para("<w:ind w:left=\"480\" w:hanging=\"480\"/>", "", hanging),
+    );
+    package_with_settings(&body, A4_SECT_PR, &word_settings("", "", TAB_GRID_TWIPS))
+}
+
+/// A paragraph of runs with the properties `rpr`: every U+0009 of `text` a
+/// `<w:tab/>` run of its own, as Word splits them.
+fn tabbed_para(ppr: &str, rpr: &str, text: &str) -> String {
+    let runs: Vec<String> = text
+        .split('\t')
+        .map(|t| match t {
+            "" => String::new(),
+            t => format!("<w:r>{rpr}<w:t xml:space=\"preserve\">{t}</w:t></w:r>"),
+        })
+        .collect();
+    let ppr = match ppr {
+        "" => String::new(),
+        ppr => format!("<w:pPr>{ppr}</w:pPr>"),
+    };
+    format!(
+        "<w:p>{ppr}{}</w:p>",
+        runs.join(&format!("<w:r>{rpr}<w:tab/></w:r>"))
+    )
+}
+
+/// Issues #639 / #807 / #808 — [`word_tabs_docx`]'s `<w:defaultTabStop>`,
+/// twips, and the width between its margins (A4, 1200 twips each side).
+pub const WORD_TABS_GRID_TWIPS: u32 = 1000;
+pub const WORD_TABS_TEXT_WIDTH_TWIPS: i32 = 9506;
+
+/// The paragraphs of [`word_tabs_docx`]: `<w:pPr>` content and text. The
+/// ones with `<w:bidi/>` are right-to-left.
+pub const WORD_TABS: [(&str, &str); 21] = [
+    ("", "1a\tb\tc\td default grid"),
+    (
+        "<w:tabs><w:tab w:val=\"left\" w:pos=\"2500\"/></w:tabs><w:ind w:firstLine=\"700\"/>",
+        "2a\tfirst line 700 in, left stop 2500",
+    ),
+    (
+        "<w:ind w:left=\"1400\" w:hanging=\"700\"/>",
+        "3a\thanging 700 at 1400: the tab goes to 1400? and this text wraps to a second \
+         line that starts at the indent of the paragraph, 1400 twips",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"left\" w:pos=\"1500\"/></w:tabs>\
+         <w:ind w:left=\"2200\" w:hanging=\"1400\"/>",
+        "4a\tb\thanging 1400 at 2200, own stop at 1500",
+    ),
+    (
+        "<w:ind w:left=\"1400\" w:hanging=\"700\"/>",
+        "5 long first word\thanging 700 at 1400 but the text passes 1400",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"right\" w:pos=\"9000\" w:leader=\"dot\"/></w:tabs>",
+        "6 left\tright stop at 9000 with dots",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"right\" w:pos=\"9000\" w:leader=\"dot\"/></w:tabs>",
+        "7 left\tright stop at 9000 and then a text that is far too long to fit in front of \
+         the stop so that it has to wrap somewhere, where?",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"center\" w:pos=\"4500\"/>\
+         <w:tab w:val=\"right\" w:pos=\"9000\" w:leader=\"hyphen\"/></w:tabs>",
+        "8 left\tcentred at 4500\tright 9000",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"decimal\" w:pos=\"3000\"/></w:tabs>",
+        "9\t12.5",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"decimal\" w:pos=\"3000\"/></w:tabs>",
+        "9\t1234.56 decimal at 3000",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"left\" w:pos=\"10500\"/></w:tabs>",
+        "10\tstop beyond the right margin (10500)",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"right\" w:pos=\"9000\" w:leader=\"dot\"/></w:tabs>\
+         <w:ind w:right=\"2000\"/>",
+        "11 right indent 2000\tright stop at 9000 outside the indent",
+    ),
+    (
+        "",
+        "12 a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a \
+         a a a a a a\ttab near the end of the line",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"bar\" w:pos=\"5000\"/>\
+         <w:tab w:val=\"left\" w:pos=\"6000\"/></w:tabs>",
+        "13 bar stop at 5000\ttext",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"left\" w:pos=\"4000\"/></w:tabs><w:jc w:val=\"both\"/>",
+        "14 justified line with a\ttab in it and then enough text to make this line wrap so \
+         that it is justified up to its right edge, really",
+    ),
+    (
+        "<w:jc w:val=\"center\"/>",
+        "15 centred\tparagraph with a tab",
+    ),
+    ("<w:bidi/>", "أ\tب\tج الشبكة"),
+    (
+        "<w:tabs><w:tab w:val=\"left\" w:pos=\"2500\"/></w:tabs><w:bidi/>",
+        "محطة يسار\tعند 2500",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"right\" w:pos=\"9000\" w:leader=\"dot\"/></w:tabs><w:bidi/>",
+        "محطة يمين\tعند 9000",
+    ),
+    (
+        "<w:tabs><w:tab w:val=\"center\" w:pos=\"4500\"/></w:tabs><w:bidi/>",
+        "الوسط\tعند 4500",
+    ),
+    (
+        "<w:bidi/><w:ind w:left=\"1400\" w:hanging=\"700\"/>",
+        "أ\tمعلقة 700 عند 1400 نص طويل يلتف إلى سطر ثان حتى نرى أين يبدأ السطر الثاني \
+         من هذه الفقرة في الصفحة الآن",
+    ),
+];
+
+/// Issues #639 / #807 / #808 — a page of tab stops of every kind in Arial
+/// 10 pt (Liberation Sans has its advances), left-to-right and
+/// right-to-left, whose print rendering by Word (Word for the web's Reading
+/// View, 2026-12-24) the engine test `tabs_stand_where_word_puts_them`
+/// carries the positions of.
+pub fn word_tabs_docx() -> Vec<u8> {
+    const FONT: &str = "<w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/>\
+                        <w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/>";
+    let body: String = WORD_TABS
+        .iter()
+        .map(|(ppr, text)| {
+            let rtl = if ppr.contains("<w:bidi/>") {
+                "<w:rtl/>"
+            } else {
+                ""
+            };
+            tabbed_para(ppr, &format!("<w:rPr>{FONT}{rtl}</w:rPr>"), text)
+        })
+        .collect();
+    let sect_pr = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
+                   <w:pgMar w:top=\"1200\" w:right=\"1200\" w:bottom=\"1200\" w:left=\"1200\" \
+                   w:header=\"500\" w:footer=\"500\" w:gutter=\"0\"/></w:sectPr>";
+    package_with_settings(&body, sect_pr, &word_settings("", "", WORD_TABS_GRID_TWIPS))
 }

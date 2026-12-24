@@ -1427,6 +1427,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                 BridgeTabKind::Right,
                 BridgeTabKind::Decimal,
                 BridgeTabKind::Clear,
+                BridgeTabKind::Bar,
             ];
             /* A quarter of the time a list around Word's 64-stop limit. */
             let n = if u.ratio(1, 4).unwrap_or(false) {

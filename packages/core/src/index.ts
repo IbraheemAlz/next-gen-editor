@@ -97,6 +97,7 @@ export type {
     EngineClientLike,
     EngineClientSnapshots,
     RevisionSnapshot,
+    RevisionStory,
     CommentSnapshot,
     RecoveryReport,
     CheckpointStatus,

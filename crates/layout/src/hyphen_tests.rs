@@ -70,6 +70,7 @@ fn lay(fonts: &FontStack, text: &str, max_width: f32, dir: ShapingDirection) -> 
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: None,
         font_line: None,
     })
@@ -249,6 +250,7 @@ fn lay_auto(
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: hy,
         font_line: None,
     })
@@ -412,6 +414,7 @@ fn last_words_capitals_and_arabic_stay_whole() {
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: Some(&hy),
         font_line: None,
     });

@@ -168,6 +168,7 @@ fn pass(d: &Doc, fonts: &FontStack, plan: &WrapPlan) -> Vec<PageBox> {
                 height_px: OBJ_H,
                 kind: InlineObjectInfoKind::FloatingImage {
                     rel_id: "rId1".into(),
+                    framing: engine::ImageFraming::default(),
                     spec: *spec,
                     wrap: w.clone(),
                 },
@@ -190,6 +191,7 @@ fn pass(d: &Doc, fonts: &FontStack, plan: &WrapPlan) -> Vec<PageBox> {
             px_size_for_marker: 12.0,
             inline_objects: &infos,
             tab_stops_px: &[],
+            default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         };
@@ -471,6 +473,7 @@ fn empty_cutouts_are_the_unwrapped_composer_byte_for_byte() {
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         };
@@ -533,6 +536,7 @@ fn the_band_cap_reports_float_wrap_capped_and_still_paints_all_text() {
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         };

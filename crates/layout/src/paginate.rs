@@ -2967,7 +2967,7 @@ impl<'r> Paginator<'r> {
         /* Audit gap A.M11 — section-relative page numbering
         (`PageNumType::number`); the format renders the integer. */
         let section_page = page_num.number(doc_page, section_start_doc_page);
-        let page_env = env.with_page(Some(page_num.format.render(section_page)), None);
+        let mut page_env = env.with_page(Some(page_num.format.render(section_page)), None);
         for f in para.fields.iter_mut() {
             /* Keyword dispatch lives on `engine::Field`; re-build a
             synthetic Field just to evaluate — cheap, instructions are
@@ -2979,6 +2979,8 @@ impl<'r> Paginator<'r> {
                 span: None,
                 source: None,
             };
+            /* Issue #782 — the names' language is the field's own. */
+            page_env.language = f.language;
             if let Some(v) = synthetic.evaluate_in(&page_env) {
                 f.evaluated_text = Some(v);
             }
@@ -4023,6 +4025,7 @@ mod tests {
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: float.map(Box::new),
             leader: None,
         };
@@ -4037,6 +4040,7 @@ mod tests {
                         rel_id: "rId9".into(),
                         width: 100.0,
                         height: 50.0,
+                        framing: engine::ImageFraming::default(),
                         spec,
                         wrap: crate::boxes::FloatWrap::default(),
                         text_box: None,
@@ -4315,6 +4319,7 @@ mod tests {
             fields: vec![LayoutField {
                 byte_range: 0..1,
                 instruction: instruction.to_string(),
+                language: Default::default(),
                 evaluated_text: None,
             }],
             page_break_after_line: Vec::new(),
@@ -5142,6 +5147,7 @@ mod tests {
                 p.fields.push(crate::boxes::LayoutField {
                     byte_range: 0..1,
                     instruction: "PAGE".into(),
+                    language: engine::DateLanguage::English,
                     evaluated_text: None,
                 });
                 pag.push_block(LayoutBlock::Paragraph(p), 0.0, 0.0);
@@ -5403,6 +5409,7 @@ mod tests {
             second: None,
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
+            ..Default::default()
         };
         let mut pag = Paginator::new(
             geom,
@@ -5457,6 +5464,7 @@ mod tests {
             second: None,
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
+            ..Default::default()
         };
         let mut pag = Paginator::new(
             geom,
@@ -5516,6 +5524,7 @@ mod tests {
             second: None,
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
+            ..Default::default()
         };
         let base = build(None, false);
         assert_eq!(base, build(Some(full_env.clone()), false));
@@ -5640,6 +5649,7 @@ mod tests {
             inline_footnote_marker: Some(anchor.id.to_string()),
             inline_note_anchor: Some(anchor),
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         };
@@ -7934,6 +7944,7 @@ mod tests {
             rel_id: String::new(),
             width: 100.0,
             height: 40.0,
+            framing: engine::ImageFraming::default(),
             spec: crate::boxes::FloatSpec {
                 h_frame: engine::HRelativeFrom::Character,
                 h_offset: crate::boxes::FloatOffsetPx::Px(0.0),

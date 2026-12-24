@@ -158,6 +158,7 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             width_emu,
             height_emu,
             media_key,
+            framing,
         } => {
             1u8.hash(h);
             rel_id.hash(h);
@@ -165,6 +166,9 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             media_key.hash(h);
             width_emu.hash(h);
             height_emu.hash(h);
+            /* Issue #191 — a rotation moves the reserved box; the crop and
+            the flips ride the laid-out glyph to the painters. */
+            framing.hash(h);
         }
         engine::InlineKind::FootnoteRef {
             id,
@@ -391,6 +395,8 @@ pub(crate) fn paragraph_layout_key(
         theme: _,
         theme_key,
         note_self_mark,
+        // The two settings a paragraph lays out with, hashed below: the
+        // automatic tab grid (#639) and automatic hyphenation (#326).
         settings: _,
         // Issue #356 — read only by the table layout, which lays out a
         // cell paragraph with its layered properties
@@ -400,6 +406,9 @@ pub(crate) fn paragraph_layout_key(
         para_defaults: _,
     } = sctx;
     theme_key.hash(&mut h);
+    /* Issue #639 — the document's automatic tab grid (`scale` is hashed
+    below). */
+    sctx.default_tab_twips().hash(&mut h);
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the
     pilcrow's size / face). Mixed in only for empty paragraphs, so every
     paragraph with text keeps its key. */

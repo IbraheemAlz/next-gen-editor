@@ -107,8 +107,10 @@ pub(super) fn grapheme_boundaries(text: &str) -> Vec<u32> {
 
 /// Whether a run's stops can be anything but one per grapheme: some
 /// logical cluster spans more than one byte (a multi-byte character, a
-/// ligature, a base with its marks). An all-ASCII run of single-glyph
-/// clusters — the common Latin case — never needs the text.
+/// ligature, a base with its marks) or several glyphs share one (a live
+/// field value longer than its cached text, `field_layout`). An all-ASCII
+/// run of single-glyph clusters — the common Latin case — never needs the
+/// text.
 fn run_needs_snap(run: &RunGeom) -> bool {
     /* Fast path, no allocation: an LTR run of one-byte clusters lists
     0, 1, 2, … in order. */
@@ -117,8 +119,7 @@ fn run_needs_snap(run: &RunGeom) -> bool {
     }
     let mut bytes: Vec<u32> = run.slots.iter().map(|s| s.byte).collect();
     bytes.sort_unstable();
-    bytes.dedup();
-    bytes.windows(2).any(|w| w[1] - w[0] > 1)
+    bytes.windows(2).any(|w| w[1] - w[0] != 1)
 }
 
 /// Rebuild one run's stops; `false` when it is left as it was (nothing to

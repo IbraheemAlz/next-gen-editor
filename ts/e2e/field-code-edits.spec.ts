@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, setClock, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 
 /* Issue #697 — field-audit fixes that show in the editor, through the REAL
@@ -14,7 +14,7 @@ import { documentXml, storedDocx } from './helpers/docx';
  *  - F9 reaches a DATE field in a table NESTED in a table (the restamp
  *    walked one cell level only).
  *
- * `__dispatch` only sets up (render clock, documents, caret) and reads
+ * `__dispatch` only sets up (documents, caret) and reads
  * back. */
 
 const dispatch = (page: Page, cmd: unknown): Promise<any> =>
@@ -24,19 +24,6 @@ const pos = (block: number, offset: number) => ({
     path: { steps: [{ kind: 'BLOCK', idx: block }] },
     offset,
 });
-
-async function pinClock(page: Page): Promise<void> {
-    const evt = await dispatch(page, {
-        type: 'SET_RENDER_DATE',
-        year: 2026,
-        month: 11,
-        day: 27,
-        hour: 9,
-        minute: 5,
-        second: 0,
-    });
-    expect(evt.type).not.toBe('ERROR');
-}
 
 async function editCode(page: Page, code: string): Promise<void> {
     const chip = page.locator('.nge-fields__chip');
@@ -97,7 +84,7 @@ const NESTED = [
 
 test('F9 updates a DATE field inside a nested table (#697)', async ({ page }) => {
     await boot(page);
-    await pinClock(page);
+    await setClock(page, [2026, 11, 27]);
     const bytes = Array.from(storedDocx(documentXml(NESTED)));
     const type = await page.evaluate(async (arr: number[]) => {
         const evt = await (window as any).__dispatch({

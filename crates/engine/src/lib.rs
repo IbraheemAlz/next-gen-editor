@@ -70,6 +70,14 @@ pub use emu_bounds::{
     MAX_DRAWING_EMU, clamp_extent_emu, clamp_offset_emu, first_image_beyond_bound,
     fit_extent_within_bound,
 };
+/// Issue #191 - a picture's crop rectangle, rotation and flips.
+mod image_framing;
+pub use image_framing::{
+    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP,
+};
+/// Issue #191 - the HTML of a cropped / turned picture (clipboard, export).
+mod image_framing_html;
+pub use image_framing_html::FramedImg;
 /// Issue #720 - a picture's natural size (declared density) and the
 /// scale-down-only fit into the text area it lands in.
 mod image_natural;
@@ -122,6 +130,10 @@ mod spacing_cascade_tests;
 #[cfg(test)]
 mod story_end_tests;
 pub use revision_refs::{RevisionEntry, RevisionPick, RevisionRef, RevisionSlot};
+/// Issue #368 — the document's stories (body, headers, footers, notes, text
+/// boxes) and how each is edited as a tree of its own.
+mod stories;
+pub use stories::{StoryRef, StoryRoot, forked_story};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
@@ -246,6 +258,9 @@ pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT};
 /// Issue #857 — which text is hidden, and the text a reader sees.
 mod hidden_text;
 pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
+/// Issue #782 — the language of DATE / TIME names (tables + resolution).
+pub mod date_language;
+pub use date_language::{ArabicMonths, DateLanguage};
 pub mod html;
 /// Issue #617 — a table's own formatting across the HTML clipboard.
 mod html_table;
@@ -1322,6 +1337,14 @@ pub struct DocumentSettings {
     /// yet); absent from snapshots while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #639 — `<w:defaultTabStop w:val>` (ECMA-376 §17.15.1.25),
+    /// twips: the distance between the automatic tab stops, the ones a tab
+    /// goes to once it is past every custom stop of its paragraph. `None`
+    /// = the element is absent. Read it through
+    /// [`Self::default_tab_stop_twips`], never raw. Read-only ingest (the
+    /// part passes through); absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_tab_stop: Option<u32>,
 }
 
 impl DocumentSettings {
@@ -1332,6 +1355,24 @@ impl DocumentSettings {
     pub fn hyphenation_zone_twips(&self) -> u32 {
         self.hyphenation_zone
             .unwrap_or(Self::DEFAULT_HYPHENATION_ZONE)
+    }
+
+    /// Issue #639 — the automatic tab stops of a document whose settings
+    /// name no `<w:defaultTabStop>`: every 720 twips (½ inch), ECMA-376
+    /// §17.15.1.25.
+    pub const DEFAULT_TAB_STOP: u32 = 720;
+
+    /// Issue #639 — THE distance between automatic tab stops, in twips:
+    /// the document's own when it is a usable grid, else Word's default.
+    /// A zero-wide grid holds no stop at all, so it reads as unset; the
+    /// upper bound is Word's own for a tab position, 22 in
+    /// ([`point_bounds::MAX_POINT_FIELD_TWIPS`]). Always in
+    /// `1..=31_680`: a caller may divide by it.
+    pub fn default_tab_stop_twips(&self) -> u32 {
+        self.default_tab_stop
+            .filter(|&t| t > 0)
+            .unwrap_or(Self::DEFAULT_TAB_STOP)
+            .min(point_bounds::MAX_POINT_FIELD_TWIPS as u32)
     }
 }
 
@@ -1349,6 +1390,7 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            default_tab_stop: None,
         }
     }
 }
@@ -2936,12 +2978,19 @@ pub enum InlineKind {
     /// targets share one blob. `None` ⇒ `rel_id` doubles as the media key
     /// (engine-inserted pictures, pre-#188 snapshots). Read it through
     /// [`InlineKind::image_media_key`].
+    ///
+    /// Issue #191 — `framing` is the picture's crop, rotation and flips
+    /// inside its frame. `width_emu` / `height_emu` stay the size of the
+    /// UNROTATED frame; layout reserves [`ImageFraming::bounds`]. A resize
+    /// changes the frame only, so crop and rotation survive it.
     Image {
         rel_id: String,
         width_emu: i64,
         height_emu: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         media_key: Option<String>,
+        #[serde(default, skip_serializing_if = "ImageFraming::is_identity")]
+        framing: ImageFraming,
     },
     /// `<w:footnoteReference w:id="N"/>` — Phase 8a / issue #80. `id` is
     /// the OOXML footnote id (a key into
@@ -3178,9 +3227,11 @@ pub struct InlineObject {
     /// from, verbatim: the whole `<w:drawing>`, `<mc:AlternateContent>`
     /// (DrawingML choice + VML fallback), `<w:pict>` or `<w:object>`.
     /// The `.docx` writer re-emits it byte-for-byte while it still
-    /// describes the object (same picture, extent and anchor — verified
-    /// against a re-scan at write time) and regenerates from the typed
-    /// fields only once the object was resized or moved. It is the ONLY
+    /// describes the object (same picture, extent, framing and anchor —
+    /// verified against a re-scan at write time). Issue #191 — of a resized
+    /// or dragged picture only the numbers that changed are re-written in it;
+    /// an edit that cannot be expressed that way (another wrap mode)
+    /// regenerates the element from the typed fields. It is the ONLY
     /// representation of a text box, shape, chart, SmartArt or OLE object
     /// (`InlineKind::Image` with an empty `rel_id`): the extent is
     /// modeled so layout reserves the box, the content is not (text
@@ -3707,15 +3758,6 @@ impl Field {
     }
 }
 
-/// Issue #43 — render `(year, month, day)` through Word's date-picture
-/// language (`fields::render_date_time_picture`, issue #695: month /
-/// weekday names, quoted literals). A picture that also needs the clock
-/// (no clock here) comes back verbatim.
-pub fn render_date_picture(picture: &str, year: i32, month: u32, day: u32) -> String {
-    render_date_time_picture(picture, Some((year, month, day)), None, None)
-        .unwrap_or_else(|| picture.to_string())
-}
-
 /// Phase 8b — kind of tracked-change revision.
 ///
 /// - `Insert` — `<w:ins>` wraps text that a reviewer added.
@@ -3990,6 +4032,9 @@ pub enum TabKind {
     /// `<w:clear>` — explicit "no tab at this position", used to defeat
     /// an inherited tab stop from the style cascade.
     Clear,
+    /// Issue #808 — `bar`: no stop at all but a vertical rule at this
+    /// position (ECMA-376 §17.18.84). A tab never goes to it.
+    Bar,
 }
 
 /// alignment / indent / spacing / direction / line-height subset.
@@ -8582,6 +8627,9 @@ impl DocumentTree {
     ///   keystrokes).
     /// - Otherwise → add a fresh `Insert` revision over `[at,
     ///   at+len)`.
+    ///
+    /// (`tracked::record_insertion`, shared with
+    /// [`Self::tracked_insert_inline_image_at`].)
     pub fn tracked_insert_text(
         &self,
         at: LogicalPos,
@@ -8611,6 +8659,9 @@ impl DocumentTree {
             doc.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
+        let pre = self
+            .paragraph_at_path(&target_path)
+            .map_or(&[][..], |p| p.revisions.as_slice());
         let mut blocks = doc.blocks.clone();
         let _ = mutate_paragraph_in_top(&mut blocks, &target_path, |para| {
             /* `insert_text` clamps `at.offset` to `para.text.len()`
@@ -8619,91 +8670,7 @@ impl DocumentTree {
             landed at. */
             let pre_text_len = (para.text.len() as u32).saturating_sub(len);
             let off = off_input.min(pre_text_len);
-
-            /* Detect boundary state on the PRE-insert geometry (the
-            same paragraph of `self`). `insert_text` already shifted the
-            revisions by `len` (issue #247): revisions starting at or
-            after `off` slid right; revisions containing `off` grew. */
-            let pre_revisions = self
-                .paragraph_at_path(&target_path)
-                .map_or(&[][..], |p| p.revisions.as_slice());
-            let inside_insert_same_author = pre_revisions.iter().any(|r| {
-                r.kind == RevisionKind::Insert && r.start < off && off < r.end && r.author == author
-            });
-            let inside_delete = pre_revisions
-                .iter()
-                .any(|r| r.kind == RevisionKind::Delete && r.start <= off && off < r.end);
-
-            /* If we landed inside a Delete, the shift above grew the
-            Delete to span both halves. Split it back into the two
-            halves around the new Insert. */
-            if inside_delete {
-                let mut split: Vec<Revision> = Vec::with_capacity(para.revisions.len() + 1);
-                for r in para.revisions.drain(..) {
-                    let was_split =
-                        r.kind == RevisionKind::Delete && r.start <= off && off + len < r.end;
-                    if !was_split {
-                        split.push(r);
-                        continue;
-                    }
-                    /* Left half [r.start, off) keeps Delete kind. */
-                    if off > r.start {
-                        split.push(Revision {
-                            start: r.start,
-                            end: off,
-                            kind: RevisionKind::Delete,
-                            author: r.author.clone(),
-                            date: r.date.clone(),
-                            id: None,
-                            prev_attrs: None,
-                            move_name: None,
-                        });
-                    }
-                    /* Right half [off + len, r.end) — note r.end was
-                    already shifted by +len above, so it correctly
-                    covers the post-insert remainder. */
-                    if r.end > off + len {
-                        split.push(Revision {
-                            start: off + len,
-                            end: r.end,
-                            kind: RevisionKind::Delete,
-                            author: r.author,
-                            date: r.date,
-                            id: None,
-                            prev_attrs: None,
-                            move_name: None,
-                        });
-                    }
-                }
-                para.revisions = split;
-            }
-
-            /* Add (or merge-grow) the new Insert revision unless we're
-            already inside an Insert by the same author (the offset-
-            shift already extended its end). */
-            if !inside_insert_same_author {
-                let new_end = off + len;
-                let merged = para
-                    .revisions
-                    .iter_mut()
-                    .find(|r| r.kind == RevisionKind::Insert && r.end == off && r.author == author);
-                if let Some(left) = merged {
-                    left.end = new_end;
-                    left.date = date.clone();
-                } else {
-                    para.revisions.push(Revision {
-                        start: off,
-                        end: new_end,
-                        kind: RevisionKind::Insert,
-                        author: author.clone(),
-                        date: date.clone(),
-                        id: None,
-                        prev_attrs: None,
-                        move_name: None,
-                    });
-                }
-            }
-            para.dirty = true;
+            tracked::record_insertion(para, pre, off, len, &author, &date);
         });
         doc.blocks = blocks;
         doc
@@ -9265,6 +9232,30 @@ impl DocumentTree {
         let mut next = doc;
         next.blocks = blocks;
         next
+    }
+
+    /// Issue #782 — the value a field with `instruction` inserted at `at`
+    /// ([`Self::insert_field_at`]) shows under `env`, its names in the
+    /// language of the run it lands in. `None` when `env` does not resolve
+    /// the kind (a page number) or `at` addresses no paragraph.
+    pub fn inserted_field_value(
+        &self,
+        at: &LogicalPos,
+        instruction: &str,
+        env: &FieldEnv,
+    ) -> Option<String> {
+        /* A digit says nothing about the script, so the text beside the
+        insertion point decides it ([`StyleCascade::field_language`]). */
+        let probe = self.insert_field_at(at.clone(), instruction, "0");
+        let start = self.paragraph_at_path(&at.path)?.snap_offset(at.offset);
+        let para = probe.paragraph_at_path(&at.path)?;
+        let field = para
+            .fields
+            .iter()
+            .find(|f| f.start == start && f.end == start + 1)?;
+        field
+            .evaluate_in(&env.with_language(probe.field_language(para, field)))
+            .filter(|v| !v.is_empty())
     }
 
     /// Phase 3 (#40) — insert a section break at `at`, Word-exact:
@@ -10701,6 +10692,7 @@ impl DocumentTree {
                     width_emu,
                     height_emu,
                     media_key: None,
+                    framing: Default::default(),
                 },
             ));
         });
@@ -13848,11 +13840,6 @@ fn strip_section_marker(mut p: Paragraph) -> Paragraph {
     p
 }
 
-/// Issue #72 — header/footer parts are body-shaped block lists but are
-/// NOT the body: a `section_end` marker inside a part would corrupt
-/// `effective_sections` the moment the part round-trips through a
-/// story tree. Every write into `DocumentTree::headers` / `footers`
-/// funnels through this strip.
 /// Splice a U+FFFC anchor + its [`InlineObject`] into `para` at byte
 /// `offset` (clamped to the text length), shifting every overlay at or
 /// past the anchor by the sentinel's 3 bytes. Shared by inline images
@@ -14042,17 +14029,21 @@ fn walk_block_note_refs(
     }
 }
 
-fn strip_section_markers(blocks: Vec<Block>) -> Vec<Block> {
+/// Issue #72 — header/footer parts, notes and text boxes are body-shaped
+/// block lists but are NOT the body: a `section_end` marker inside one would
+/// corrupt `effective_sections` the moment the part round-trips through a
+/// story tree. Every write into a story funnels through this strip. Issue
+/// #368 — ONLY the section marker goes: the blocks are the story's own, so
+/// their tracked paragraph marks, content-control envelopes and source
+/// markup stay (they used to go with [`strip_section_marker`], the
+/// clipboard's rule, on every keystroke in a header).
+fn strip_section_markers(mut blocks: Vec<Block>) -> Vec<Block> {
+    for b in &mut blocks {
+        if let Block::Paragraph(p) = b {
+            p.section_end = None;
+        }
+    }
     blocks
-        .into_iter()
-        .map(|b| match b {
-            Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p)),
-            Block::Table(mut t) => {
-                t.body_xml = None;
-                Block::Table(t)
-            }
-        })
-        .collect()
 }
 
 /// Issue #83 — [`mutate_paragraph_in_top`] for a TOP-LEVEL paragraph
@@ -14077,10 +14068,9 @@ where
 }
 
 /// Mutate the paragraph addressed by `path` in `top` (the
-/// `im::Vector` top-level container). `f` runs against the cloned
-/// paragraph in place; the containing block (and any intervening
-/// table) is cloned + spliced back so the structural-sharing
-/// invariant holds. Returns `Some(())` on success.
+/// `im::Vector` top-level container). `f` runs against the paragraph in
+/// place; `im` clones what an older tree still shares first, so the
+/// structural-sharing invariant holds. Returns `Some(())` on success.
 fn mutate_paragraph_in_top<F>(top: &mut Vector<Block>, path: &BlockPath, f: F) -> Option<()>
 where
     F: FnOnce(&mut Paragraph),
@@ -14090,18 +14080,19 @@ where
         return None;
     };
     let n = *n as usize;
-    let mut block = top.get(n)?.clone();
+    /* Edited in place: a tree nobody else holds is not cloned again, so a
+    command over every cell of a table clones the table once. */
+    let block = top.get_mut(n)?;
     if path.steps.len() == 1 {
-        let Block::Paragraph(ref mut p) = block else {
+        let Block::Paragraph(p) = block else {
             return None;
         };
         f(p);
         p.dirty = true;
         p.source_xml = None;
-        top.set(n, block);
         return Some(());
     }
-    let Block::Table(ref mut t) = block else {
+    let Block::Table(t) = block else {
         return None;
     };
     let PathStep::Cell { row, col } = path.steps[1] else {
@@ -14114,7 +14105,6 @@ where
     writer regenerates it (PR 3 passthrough invariant). */
     t.dirty = true;
     t.source_xml = None;
-    top.set(n, block);
     Some(())
 }
 
@@ -15641,6 +15631,7 @@ mod tests {
                     width_emu: 0,
                     height_emu: 0,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15662,6 +15653,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 914_400,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15692,6 +15684,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15729,6 +15722,7 @@ mod tests {
                     width_emu: 914_400,
                     height_emu: 914_400,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
@@ -15813,6 +15807,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -15920,6 +15915,7 @@ mod tests {
                 width_emu: 1,
                 height_emu: 2,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: Some(Box::new(FloatAnchor {
                 wrap: WrapKind::Square,
@@ -15948,6 +15944,7 @@ mod tests {
                         width_emu: 1,
                         height_emu: 1,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -15959,6 +15956,7 @@ mod tests {
                         width_emu: 1,
                         height_emu: 1,
                         media_key: None,
+                        framing: Default::default(),
                     },
                     anchor: None,
                     source_xml: None,
@@ -15985,6 +15983,7 @@ mod tests {
                     width_emu: 1,
                     height_emu: 1,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -16638,6 +16637,7 @@ mod tests {
                     width_emu: 100,
                     height_emu: 100,
                     media_key: None,
+                    framing: Default::default(),
                 },
                 anchor: None,
                 source_xml: None,
@@ -19773,11 +19773,18 @@ mod tests {
 
     #[test]
     fn date_picture_render_and_switch_parse() {
-        assert_eq!(render_date_picture("M/d/yyyy", 2026, 7, 5), "7/5/2026");
-        assert_eq!(render_date_picture("dd MM yy", 2026, 7, 5), "05 07 26");
+        let on = |picture: &str, date| {
+            let env = FieldEnv {
+                date: Some(date),
+                ..Default::default()
+            };
+            render_date_time_picture(picture, &env)
+        };
+        assert_eq!(on("M/d/yyyy", (2026, 7, 5)).as_deref(), Some("7/5/2026"));
+        assert_eq!(on("dd MM yy", (2026, 7, 5)).as_deref(), Some("05 07 26"));
         assert_eq!(
-            render_date_picture("yyyy-MM-dd", 2026, 12, 31),
-            "2026-12-31"
+            on("yyyy-MM-dd", (2026, 12, 31)).as_deref(),
+            Some("2026-12-31")
         );
         let f = Field {
             start: 0,
@@ -19974,6 +19981,7 @@ mod image_label_tests {
                 width_emu: 914_400,
                 height_emu: 914_400,
                 media_key: None,
+                framing: Default::default(),
             },
             anchor: anchor_doc_pr.map(|x| {
                 Box::new(FloatAnchor {

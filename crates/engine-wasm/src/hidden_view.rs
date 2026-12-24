@@ -370,47 +370,30 @@ impl Engine {
         self.with_selection_doc(|d| CaretWalk::of(d).settle(pos))
     }
 
-    /// Remove the `pieces` of one Backspace (`backward`) / Delete from
-    /// `doc`, the body or the active story — marked deleted when `tracked`
-    /// — and where the caret goes.
-    pub(super) fn delete_pieces(
+    /// One Backspace (`backward`) / Delete over `start..end` of `doc`, the
+    /// body or the active story: what a reader sees of it goes (in review
+    /// mode: is marked deleted). Also where the caret goes.
+    pub(super) fn delete_seen(
         &self,
         doc: &DocumentTree,
-        pieces: &[(BridgeLogicalPos, BridgeLogicalPos)],
-        tracked: bool,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
         backward: bool,
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
-        let mut out = doc.clone();
-        let mut caret = pieces
-            .first()
-            .map_or_else(|| bpos_top(0, 0), |p| p.0.clone());
-        for (i, (start, end)) in pieces.iter().enumerate().rev() {
-            let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-            if tracked {
-                let t = out
-                    .try_tracked_delete_range_rows(
-                        from,
-                        to,
-                        &self.review_author,
-                        &self.current_review_date(),
-                        RowDelete::Remove,
-                    )
-                    .map_err(|e| {
-                        Box::new(Event::Error {
-                            message: format!("DeleteAtCaret: {e}"),
-                            kind: Some(bridge::ErrorKind::TrackedDeletionRefused),
-                            command: None,
-                        })
-                    })?;
-                if backward && i == 0 {
-                    caret = to_bridge_pos(t.start);
-                } else if !backward && i + 1 == pieces.len() {
-                    caret = to_bridge_pos(t.end);
-                }
-                out = t.doc;
-            } else {
-                out = out.delete_range_at(from, to, RowDelete::Remove).0;
+        let pieces = CaretWalk::of(doc).pieces(start, end);
+        /* The caret goes before what was removed, or (Delete in review
+        mode) past what was marked. */
+        let lands = match self.tracking_changes && !backward {
+            true => pieces.len().saturating_sub(1),
+            false => 0,
+        };
+        let (mut out, mut caret) = (doc.clone(), start.clone());
+        for (i, (lo, hi)) in pieces.into_iter().enumerate().rev() {
+            let (next, at) = self.delete_or_mark(&out, lo, hi, backward, RowDelete::Remove)?;
+            if i == lands {
+                caret = at;
             }
+            out = next;
         }
         Ok((out, caret))
     }

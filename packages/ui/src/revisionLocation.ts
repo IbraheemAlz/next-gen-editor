@@ -1,4 +1,4 @@
-import type { RevisionSnapshot } from '@nge/core';
+import type { RevisionSnapshot, RevisionStory } from '@nge/core';
 
 /** Issue #440 — where a review-pane row's change sits: the top-level
  *  block, the table nesting depth when it is inside a table cell (or is a
@@ -11,6 +11,22 @@ export function locationLabel(rev: RevisionSnapshot): string {
     }
     parts.push(rev.row !== undefined ? `row ${rev.row + 1}` : `${rev.start}–${rev.end}`);
     return parts.join(' · ');
+}
+
+const STORY_LABELS: Readonly<Record<RevisionStory['area'], string>> = {
+    Header: 'Header',
+    Footer: 'Footer',
+    Footnote: 'Footnote',
+    Endnote: 'Endnote',
+    TextBox: 'Text box',
+};
+
+/** Issue #368 — the badge of a change outside the body: the story it is in,
+ *  a note with its printed mark. `undefined` for the body. */
+export function storyLabel(rev: RevisionSnapshot): string | undefined {
+    if (rev.story === undefined) return undefined;
+    const name = STORY_LABELS[rev.story.area];
+    return rev.story.marker === undefined ? name : `${name} ${rev.story.marker}`;
 }
 
 /** Issue #247 — the row label of a revision kind (issue #262: a

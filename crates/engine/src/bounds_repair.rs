@@ -41,7 +41,8 @@
 //! (grid columns, preferred widths, cell margins, row heights: `TWIPS`;
 //! the indent: `SIGNED_TWIPS`), the line-number distance and the list
 //! indents (numbering levels and the ones stamped on paragraphs). The
-//! byte offsets are `offset_repair`'s (#686).
+//! byte offsets are `offset_repair`'s (#686). Issue #639 - and the
+//! document's automatic tab grid (`DocumentSettings::default_tab_stop`).
 
 use crate::{
     Block, CellMargins, CellProperties, CellWidth, ColumnDef, ColumnSpec, DocumentTree,
@@ -61,6 +62,12 @@ const MAX_TWIPS: i32 = point_bounds::MAX_POINT_FIELD_TWIPS;
 /// Pull `v` into `lo..=hi`; `1` when it moved.
 fn clamp_i32(v: &mut i32, lo: i32, hi: i32) -> u32 {
     let c = (*v).clamp(lo, hi);
+    u32::from(std::mem::replace(v, c) != c)
+}
+
+/// [`clamp_i32`] for an unsigned measure's upper bound.
+fn clamp_max_u32(v: &mut u32, hi: u32) -> u32 {
+    let c = (*v).min(hi);
     u32::from(std::mem::replace(v, c) != c)
 }
 
@@ -462,8 +469,11 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
             width_emu,
             height_emu,
             media_key: _,
+            framing,
         } => {
             n += clamp_i64(width_emu, 0, MAX_EMU) + clamp_i64(height_emu, 0, MAX_EMU);
+            /* Issue #191 — crop edges and rotation. */
+            n += framing.repair();
         }
         InlineKind::TextBox {
             width_emu,
@@ -765,6 +775,12 @@ impl DocumentTree {
         for style in self.table_styles.values_mut() {
             n += repair_table_style(style);
         }
+        /* Issue #639 — the distance between automatic tab stops (the
+        reader's `TWIPS`). `0` stays: it reads as Word's default
+        (`DocumentSettings::default_tab_stop_twips`). */
+        if let Some(grid) = self.settings.default_tab_stop.as_mut() {
+            n += clamp_max_u32(grid, MAX_TWIPS as u32);
+        }
         n
     }
 }
@@ -862,6 +878,34 @@ mod tests {
         assert_eq!(doc.repair_bounds(), 0, "idempotent");
     }
 
+    /// Issue #639 - the automatic tab grid is held to 22 in; a zero is no
+    /// measure to repair (it lays out as Word's 720 twips).
+    #[test]
+    fn the_automatic_tab_grid_is_repaired_and_never_zero_wide() {
+        let mut doc = DocumentTree::from_text("hello");
+        assert_eq!(doc.settings.default_tab_stop_twips(), 720, "absent");
+        for (stored, kept, effective, moved) in [
+            (0, 0, 720, 0),
+            (1, 1, 1, 0),
+            (360, 360, 360, 0),
+            (31_680, 31_680, 31_680, 0),
+            (31_681, 31_680, 31_680, 1),
+            (u32::MAX, 31_680, 31_680, 1),
+        ] {
+            doc.settings.default_tab_stop = Some(stored);
+            assert_eq!(doc.settings.default_tab_stop_twips(), effective, "{stored}");
+            assert_eq!(
+                crate::first_point_field_beyond_bound(&doc).is_some(),
+                moved == 1,
+                "{stored}"
+            );
+            assert_eq!(doc.repair_bounds(), moved, "{stored}");
+            assert_eq!(doc.settings.default_tab_stop, Some(kept), "{stored}");
+            assert_eq!(doc.settings.default_tab_stop_twips(), effective, "{stored}");
+            assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
+        }
+    }
+
     /// Issue #679 - the drawing, table, line-numbering and list-indent
     /// measures no restore used to touch.
     #[test]
@@ -899,6 +943,17 @@ mod tests {
                 width_emu: big,
                 height_emu: -7,
                 media_key: None,
+                /* Issue #191 - crop edges and rotation are bounded too. */
+                framing: crate::ImageFraming {
+                    crop: crate::ImageCrop {
+                        left: i32::MAX,
+                        bottom: i32::MIN,
+                        ..Default::default()
+                    },
+                    rotation: -5_400_000,
+                    flip_h: true,
+                    flip_v: false,
+                },
             },
             anchor: Some(Box::new(anchor)),
             source_xml: None,
@@ -972,11 +1027,12 @@ mod tests {
         assert!(crate::first_point_field_beyond_bound(&doc).is_some());
         let n = doc.repair_bounds();
         /* Picture: width, height, offset, simplePos x, two distances, two
-        polygon coordinates (8); text box: width, inset, outline (3); list
+        polygon coordinates (8), two crop edges and the rotation (3); text
+        box: width, inset, outline (3); list
         indent: start, hanging (2); table: two grid columns, width, indent,
         table margin, row height, cell width, cell margin (8); line-number
         distance (1); list level (1). */
-        assert_eq!(n, 23);
+        assert_eq!(n, 26);
         assert_eq!(crate::first_image_beyond_bound(&doc), None);
         assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
         assert_eq!(doc.repair_bounds(), 0, "idempotent");
@@ -984,12 +1040,19 @@ mod tests {
         let InlineKind::Image {
             width_emu,
             height_emu,
+            framing,
             ..
         } = p.inline_objects[0].kind
         else {
             panic!("image");
         };
         assert_eq!((width_emu, height_emu), (crate::MAX_DRAWING_EMU, 0));
+        assert_eq!(
+            (framing.crop.left, framing.crop.bottom, framing.rotation),
+            (crate::MAX_CROP, crate::MIN_CROP, 16_200_000),
+            "-90 degrees is the same turn as 270"
+        );
+        assert!(framing.flip_h);
         let Block::Table(t) = &doc.blocks[1] else {
             panic!("table");
         };

@@ -253,6 +253,7 @@ fn build_paragraph_box(
         marker_text: p.resolved_marker.clone(),
         px_size_for_marker: base_px,
         tab_stops_px: &[],
+        default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
     });

@@ -80,6 +80,7 @@ pub(crate) fn para(
         px_size_for_marker: 14.0,
         inline_objects: &[],
         tab_stops_px: &[],
+        default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
     });
@@ -909,6 +910,7 @@ fn highlights_and_decorations_are_artifacts() {
         px_size_for_marker: 14.0,
         inline_objects: &[],
         tab_stops_px: &[],
+        default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
     });
