@@ -391,6 +391,12 @@ describe('a page that stays', () => {
     });
 });
 
+/** All that a stranger finds in the note `text`. */
+function unread(text: string): string {
+    const { tail } = JSON.parse(text);
+    return text + atob(typeof tail === 'string' ? tail : tail.box);
+}
+
 describe('a document with a password', () => {
     it('leaves nothing readable, and comes back in its own tab', async () => {
         const gone = await busyPage();
@@ -400,11 +406,21 @@ describe('a document with a password', () => {
             gone.goes();
             expect(JSON.parse(note()!)).toHaveProperty('tail');
         });
-        const { tail } = JSON.parse(note()!);
-        expect(note()! + atob(tail.box)).not.toMatch(/geheim|INSERT/);
+        expect(unread(note()!)).not.toMatch(/geheim|INSERT/);
 
         const next = await openPage();
         await next.start();
         expect(texts(await next.recovers())).toBe('Mingeheim');
+
+        /* No engine has said yet that the document has a password. */
+        next.client.typedAhead = () => [insert('wort')];
+        await soon(() => {
+            next.goes();
+            expect(JSON.parse(note()!)).toHaveProperty('tail');
+        });
+        expect(unread(note()!)).not.toMatch(/geheim|wort|INSERT/);
+        const third = await openPage();
+        await third.start();
+        expect(texts(await third.recovers())).toBe('Mingeheimwort');
     });
 });

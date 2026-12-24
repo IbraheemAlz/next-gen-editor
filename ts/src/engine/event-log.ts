@@ -276,6 +276,9 @@ export interface RecoveryLog {
     documentName?: string;
     /** Issue #1370 - what the page that wrote it had besides. */
     pageTail?: LeftTail;
+    /** Issue #446 - some of it is encrypted: its document has a password, or had
+     *  one. */
+    secret?: true;
 }
 
 /** Nothing to recover from. */
@@ -1373,6 +1376,11 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         session: (documentReq.result as { session?: string } | undefined)?.session,
         ...(documentName === undefined ? {} : { documentName }),
         ...(left === undefined ? {} : { pageTail: await openTail(left) }),
+        ...(typeof left?.tail === 'object' ||
+        commandRows.some(({ cmd }) => isSealed(cmd)) ||
+        snapshotRows.some(({ bytes }) => isSealed(bytes))
+            ? { secret: true as const }
+            : {}),
     };
 }
 

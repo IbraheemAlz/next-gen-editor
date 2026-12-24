@@ -579,6 +579,9 @@ export class EngineClient {
      *  crash. In this page's memory only. */
     private passwords = new KnownPasswords();
     private passwordState: FilePasswordState = 'None';
+    /** Issue #1370 - the log that is coming back is encrypted, and no engine has
+     *  said yet whether its document still has a password. */
+    private secretComing = false;
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
@@ -710,8 +713,7 @@ export class EngineClient {
             return false;
         }
         /* As secret as the document was then, or is by now. */
-        const sealed =
-            sealedFor(this.passwordState).sealed ?? left.rows.some((row) => row.sealed === true);
+        const sealed = this.isSecret || left.rows.some((row) => row.sealed === true);
         leavePageNote(this.logDb, this.logSession, left, sealed);
         this.getReadyToSeal();
         return true;
@@ -721,10 +723,14 @@ export class EngineClient {
         if (this.logSession !== undefined) dropPageNote(this.logDb, this.logSession);
     }
 
+    private get isSecret(): boolean {
+        return this.secretComing || sealedFor(this.passwordState).sealed === true;
+    }
+
     /** Issue #1370 - a note about a document with a password is encrypted, and a
      *  page that goes cannot wait for that. */
     private getReadyToSeal(): void {
-        if (!sealedFor(this.passwordState).sealed) return;
+        if (!this.isSecret) return;
         void readyToSealNow().catch((e: unknown) =>
             console.warn('[recovery] what is typed last could not be kept', e),
         );
@@ -1796,6 +1802,8 @@ export class EngineClient {
         const stored = found && this.isOurs(found.session) ? found : undefined;
         if (stored) this.logSession = stored.session;
         const recoveryLog = stored ?? emptyRecoveryLog();
+        this.secretComing = recoveryLog.secret === true;
+        this.getReadyToSeal();
         if (FROM_ANOTHER_PAGE.has(cause)) this.documentName = recoveryLog.documentName;
         /* Issue #1370 - and what the page that wrote the log had besides: once, or
            it would take the place of what this page has by now. */
@@ -1879,6 +1887,7 @@ export class EngineClient {
         if (!r.ok && !this.engineUp) void this.storeTail();
         if (!r.ok) throw new Error(r.error);
         this.tail.handedOver(tail);
+        this.secretComing = false;
         if (tail.unsaved) this.mark = { clean: false };
         this.activeRenderer = r.renderer ?? 'canvas2d';
         if (r.crossOriginIsolated !== undefined) this.workerIsolated = r.crossOriginIsolated;
