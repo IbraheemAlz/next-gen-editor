@@ -4,6 +4,8 @@
 //! text of every page its header stands on, the line is as wide as its text
 //! line.
 
+use crate::{Engine, full_page_rect, to_bridge_pos, to_engine_pos};
+use bridge::{Event, HeaderFooterArea};
 use engine::horizontal_line::HorizontalLine;
 use engine::watermark::Watermark;
 use layout::{
@@ -202,5 +204,133 @@ pub(crate) fn line_drawing(l: &HorizontalLine, line: f32, scale: f32) -> Drawing
             [r, g, b, 255],
         )))],
         key: h.finish(),
+    }
+}
+
+/// Word's "Semitransparent".
+const SEMITRANSPARENT: u8 = 128;
+
+impl Engine {
+    /// `SelectionChanged.page_marks`: what the Page Color and Watermark
+    /// menus show as chosen.
+    pub(crate) fn page_marks_state(&self) -> Option<bridge::BridgePageMarks> {
+        let doc = self.undo.current();
+        let rgb = |[r, g, b]: [u8; 3]| bridge::Color { r, g, b, a: 255 };
+        let color = doc.settings.shown_page_color().map(rgb);
+        let watermark = doc.watermark().map(|w| {
+            let [r, g, b, a] = w.color;
+            bridge::BridgeWatermark {
+                text: w.text.clone(),
+                font: (!w.font.is_empty()).then(|| w.font.clone()),
+                color: rgb([r, g, b]),
+                semitransparent: a < 255,
+                diagonal: w.rotation != 0,
+            }
+        });
+        (color.is_some() || watermark.is_some())
+            .then_some(bridge::BridgePageMarks { color, watermark })
+    }
+
+    /// `Command::SetPageColor` (issue #860).
+    pub(crate) fn do_set_page_color(&mut self, color: Option<bridge::Color>) -> Event {
+        let color = color.map(|c| [c.r, c.g, c.b]);
+        match self.undo.current().try_set_page_color(color) {
+            Some(doc) => self.push_page_marks(doc, None),
+            None => self.selection_changed(),
+        }
+    }
+
+    /// `Command::SetWatermark` (issue #860).
+    pub(crate) fn do_set_watermark(&mut self, spec: Option<bridge::BridgeWatermark>) -> Event {
+        let mark = spec.map(|s| {
+            let text: String = s
+                .text
+                .trim()
+                .chars()
+                .take(engine::watermark::MAX_WATERMARK_CHARS)
+                .collect();
+            let c = s.color;
+            let a = if s.semitransparent {
+                SEMITRANSPARENT
+            } else {
+                255
+            };
+            Watermark {
+                text,
+                font: s.font.unwrap_or_default().trim().to_string(),
+                color: [c.r, c.g, c.b, a],
+                rotation: if s.diagonal {
+                    engine::watermark::WATERMARK_DIAGONAL
+                } else {
+                    0
+                },
+                ..Watermark::default()
+            }
+        });
+        if mark.as_ref().is_some_and(|m| m.text.is_empty()) {
+            return Event::error_kind(
+                bridge::ErrorKind::InvalidArgument,
+                "SetWatermark: the watermark has no text",
+            );
+        }
+        let Some(doc) = self.undo.current().try_set_watermark(mark.as_ref()) else {
+            return self.selection_changed();
+        };
+        /* The shape is an object of the header's text: the caret of a header
+        being edited starts over, as it does when its section changes. */
+        let (_, story) = self.section_anchor_for_toggles();
+        let header = story.filter(|(_, area)| matches!(area, HeaderFooterArea::Header));
+        self.push_page_marks(doc, header)
+    }
+
+    fn push_page_marks(
+        &mut self,
+        doc: engine::DocumentTree,
+        reenter: Option<(u32, HeaderFooterArea)>,
+    ) -> Event {
+        self.undo.push(doc);
+        self.invalidate_layout_snapshot();
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Some((page, area)) = reenter {
+            return self.do_enter_header_footer(page, area, None);
+        }
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.selection_changed()
+    }
+
+    /// `Command::InsertHorizontalLine` (issue #860): Word's line at the
+    /// caret, in place of the selection.
+    pub(crate) fn do_insert_horizontal_line(&mut self) -> Event {
+        let Some(sel) = self.selection.clone() else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSelection,
+                "InsertHorizontalLine: no caret (set a selection first)",
+            );
+        };
+        let doc = self.with_selection_doc(Clone::clone);
+        let (start, end) = crate::ordered(sel.anchor, sel.caret);
+        let (base, at) = match self.replace_base("InsertHorizontalLine", &doc, &start, end) {
+            Ok(d) => d,
+            Err(e) => return *e,
+        };
+        let review = self
+            .tracking_changes
+            .then(|| (self.review_author.clone(), self.current_review_date()));
+        let review = review.as_ref().map(|(a, d)| (a.as_str(), d.as_str()));
+        let line = HorizontalLine::default();
+        let Some((doc, caret)) = base.insert_horizontal_line_at(&to_engine_pos(at), line, review)
+        else {
+            return Event::error_kind(
+                bridge::ErrorKind::InvalidArgument,
+                "InsertHorizontalLine: the caret is in no paragraph",
+            );
+        };
+        let caret = to_bridge_pos(caret);
+        if self.story_active() {
+            return self.commit_story_edit(&doc, caret);
+        }
+        self.push_table_edit(doc, Some(caret))
     }
 }

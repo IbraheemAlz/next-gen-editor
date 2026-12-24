@@ -29,7 +29,10 @@
 
 use std::ops::ControlFlow;
 
-use crate::{BridgeSpanStylePatch, BridgeStyleProperties, Command, ImageBlob, TextAttrsPatch};
+use crate::{
+    BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, Command, ImageBlob,
+    TextAttrsPatch,
+};
 
 /// How a text-bearing field is treated at the input boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +154,40 @@ impl TextSlots for Vec<crate::FontPriority> {
         _: &mut TextVisitor<'_>,
     ) -> ControlFlow<()> {
         ControlFlow::Continue(())
+    }
+}
+
+/// `SetWatermark.watermark` (issue #860): one line of text and a family.
+impl TextSlots for BridgeWatermark {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let BridgeWatermark {
+            text,
+            font,
+            color: _,
+            semitransparent: _,
+            diagonal: _,
+        } = self;
+        text.visit_text("watermark.text", TextClass::Line, f)?;
+        font.visit_text("watermark.font", TextClass::Line, f)
+    }
+}
+
+impl TextSlots for Option<BridgeWatermark> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            Some(w) => w.visit_text(path, class, f),
+            None => ControlFlow::Continue(()),
+        }
     }
 }
 

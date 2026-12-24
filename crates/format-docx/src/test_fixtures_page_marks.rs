@@ -111,8 +111,7 @@ pub fn page_marks_document_xml() -> String {
 
 /// The body's paragraph texts as the model holds them.
 pub fn page_marks_texts() -> Vec<String> {
-    let mut out =
-        vec!["Every line below is one horizontal line; the paper is cream.".to_string()];
+    let mut out = vec!["Every line below is one horizontal line; the paper is cream.".to_string()];
     for i in 1..=HORIZONTAL_LINES.len() {
         out.push("\u{FFFC}".to_string());
         out.push(format!("Text after line {i}."));

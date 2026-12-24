@@ -34,6 +34,7 @@ import type {
     BridgeCellProperties,
     BridgeFontSources,
     BridgeIndent,
+    BridgePageMarks,
     BridgeSectionGeometry,
     BridgeSlotFormats,
     BridgeTabStop,
@@ -190,6 +191,9 @@ export interface EditorState {
      * caret has no addressable top-level block (defensive).
      */
     sectionGeometry: Accessor<BridgeSectionGeometry | undefined>;
+    /** Issue #860 — the page colour and the watermark every page shows;
+     *  `undefined` when there is neither. */
+    pageMarks: Accessor<BridgePageMarks | undefined>;
     /**
      * Sprint 10 — shading + per-edge borders for the active cell when
      * the caret is inside a table. `undefined` outside any table —
@@ -768,6 +772,8 @@ export function createEditorState(): EditorState {
     const [renderer, setRenderer] = createSignal(engine.renderer);
     const [sectionGeometry, setSectionGeometry] =
         createSignal<BridgeSectionGeometry | undefined>(undefined);
+    const [pageMarks, setPageMarks] =
+        createSignal<BridgePageMarks | undefined>(undefined);
     const [cellProperties, setCellProperties] =
         createSignal<BridgeCellProperties | undefined>(undefined);
     const [tabStops, setTabStops] = createSignal<BridgeTabStop[]>([]);
@@ -809,6 +815,7 @@ export function createEditorState(): EditorState {
                 setCanUndo(evt.can_undo);
                 setCanRedo(evt.can_redo);
                 setSectionGeometry(evt.section_geometry);
+                setPageMarks(evt.page_marks);
                 setCellProperties(evt.cell_properties);
                 setTabStops(evt.tab_stops);
                 setParagraphIndent(evt.paragraph_indent ?? ZERO_INDENT);
@@ -899,6 +906,7 @@ export function createEditorState(): EditorState {
         pageWidthAt100: view.pageWidthAt100,
         renderer,
         sectionGeometry,
+        pageMarks,
         cellProperties,
         tabStops,
         paragraphIndent,

@@ -7,8 +7,8 @@ use crate::command::{
     BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
 };
 use crate::common::{
-    Alignment, BlockPath, Color, Direction, DocFormat, FontPriority, ImageRect, LogicalPos,
-    LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgePageMarks, Color, Direction, DocFormat, FontPriority, ImageRect,
+    LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -550,6 +550,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         protection: Option<ProtectionMode>,
+        /// Issue #860 — the page colour and the watermark; absent when the
+        /// pages have neither.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        page_marks: Option<BridgePageMarks>,
         /// Issue #387 — the command this event answers moved the caret
         /// by keyboard or programmatically (navigation, typing, an edit,
         /// undo / redo — `bridge::CommandMeta::reveals_caret`), so the

@@ -5106,7 +5106,13 @@ impl Paragraph {
                     InlineKind::Symbol { font, char } => {
                         Some((at, Some(run_content::symbol_char(font, char))))
                     }
-                    InlineKind::Image { .. } if !keep_pictures => Some((at, None)),
+                    InlineKind::Image { .. }
+                    | InlineKind::HorizontalLine(_)
+                    | InlineKind::Watermark(_)
+                        if !keep_pictures =>
+                    {
+                        Some((at, None))
+                    }
                     _ => None,
                 }
             })
@@ -10716,6 +10722,13 @@ impl DocumentTree {
                     /* Issue #459 - never past Word's 22 in, whoever calls. */
                     *w = clamp_extent_emu(width_emu);
                     *h = clamp_extent_emu(height_emu);
+                } else if io.at == at
+                    && let InlineKind::HorizontalLine(l) = &mut io.kind
+                {
+                    /* Issue #860 - the line's handles set its own size. */
+                    l.width =
+                        horizontal_line::HorizontalLineWidth::Emu(clamp_extent_emu(width_emu));
+                    l.height_emu = clamp_extent_emu(height_emu);
                 }
             }
         });

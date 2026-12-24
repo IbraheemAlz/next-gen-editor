@@ -64,6 +64,46 @@ impl HorizontalLine {
     }
 }
 
+impl crate::DocumentTree {
+    /// Put `line` at `pos`, as an object of its paragraph; `review` marks it
+    /// as inserted by `(author, date)`. The position right after it comes
+    /// back. `None` when `pos` addresses no paragraph.
+    pub fn insert_horizontal_line_at(
+        &self,
+        pos: &crate::LogicalPos,
+        line: HorizontalLine,
+        review: Option<(&str, &str)>,
+    ) -> Option<(Self, crate::LogicalPos)> {
+        const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
+        let before = self.paragraph_at_path(&pos.path)?;
+        let at = before.snap_offset(pos.offset);
+        let mut out = self.clone();
+        let mut edit = None;
+        let mut kind = Some(crate::InlineKind::HorizontalLine(line));
+        let _ = crate::mutate_paragraph_in_top(&mut out.blocks, &pos.path, |p| {
+            if let Some(kind) = kind.take() {
+                edit = Some(crate::splice_inline_object(p, at, kind));
+            }
+            if let Some((author, date)) = review {
+                crate::tracked::record_insertion(
+                    p,
+                    &before.revisions,
+                    at,
+                    SENTINEL_LEN,
+                    author,
+                    date,
+                );
+            }
+        });
+        out.remap_text_edit_record(&pos.path, edit?);
+        let after = crate::LogicalPos {
+            path: pos.path.clone(),
+            offset: at + SENTINEL_LEN,
+        };
+        Some((out, after))
+    }
+}
+
 /// The attribute our own copies carry, beside what every reader of HTML
 /// understands: `<width>;<height EMU>;<align>;<rrggbb>`.
 const DATA: &str = "data-nge-line";

@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, Color, Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos,
-    LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
+    Alignment, BlockPath, BridgeWatermark, Color, Direction, DocFormat, FontPriority,
+    ImageWrapMode, LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop,
+    UnderlineStyle, VerticalScript,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -1193,6 +1194,24 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+    /// Issue #860 — the colour of every page (`<w:background w:color>` with
+    /// `<w:displayBackgroundShape/>`); absent takes it away. One undo step,
+    /// none when the pages already look like that. Never tracked, as in
+    /// Word. Replies `SelectionChanged` (`page_marks`).
+    SetPageColor {
+        color: Option<Color>,
+    },
+    /// Issue #860 — the text watermark of every section, as Word writes it:
+    /// a shape in each header the pages use (a section without one gets an
+    /// empty header for it; the text of a header stays). It replaces the
+    /// watermark there is; absent only takes that away. Replies
+    /// `SelectionChanged` (`page_marks`).
+    SetWatermark {
+        watermark: Option<BridgeWatermark>,
+    },
+    /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
+    /// the caret, in place of the selection. The caret stands after it.
+    InsertHorizontalLine,
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:

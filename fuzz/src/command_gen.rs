@@ -1970,6 +1970,9 @@ classify_variants! {
     TabKey { .. } => false,
     GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
+    SetPageColor { .. } => false,
+    SetWatermark { .. } => false,
+    InsertHorizontalLine => false,
 }
 
 thread_local! {

@@ -11484,6 +11484,9 @@ impl Engine {
             Command::SetHeaderFooterLink { linked } => self.do_set_header_footer_link(linked),
             Command::SetTitlePage { enabled } => self.do_set_title_page(enabled),
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
+            Command::SetPageColor { color } => self.do_set_page_color(color),
+            Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
+            Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::InsertField { at, kind } => self.do_insert_field(at, kind),
             Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
             Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),
@@ -16390,6 +16393,18 @@ impl Engine {
                 im.height_emu = *height_emu;
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
+            } else if let Some(io) = io
+                && let engine::InlineKind::HorizontalLine(l) = &io.kind
+            {
+                /* Issue #860 — the object is as wide as its text line; what
+                is selected and resized is the bar in it. */
+                let scale = self.scale();
+                let (x, width) = l.bar(im.rect.w, scale);
+                im.rect.x += x;
+                im.rect.w = width;
+                let emu_per_px = engine::EMU_PER_PT as f32 / scale.max(f32::MIN_POSITIVE);
+                im.width_emu = (width * emu_per_px).round() as i64;
+                im.height_emu = l.height_emu;
             }
         }
         Ok(out)
@@ -17384,6 +17399,7 @@ impl Engine {
             caret_font_slot: fonts.caret_slot,
             /* Issue #345 — the body document's enforced restriction. */
             protection: self.protection_mode().map(bridge_protection_mode),
+            page_marks: self.page_marks_state(),
             /* Issue #387 — `apply` stamps the command's classification. */
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
@@ -35774,6 +35790,10 @@ mod band_picture_tests;
 /// document to the display list and the PDF.
 #[cfg(test)]
 mod page_marks_tests;
+
+/// Issue #860 — the commands that set them (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_marks_command_tests;
 /// Issue #191 — cropped, turned and mirrored pictures from the opened file to
 /// the display list, the PDF, the reported rects and the saved file.
 #[cfg(test)]

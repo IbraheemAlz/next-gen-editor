@@ -46,6 +46,7 @@ import type {
     LogicalRange,
     Rect,
     BlockPath,
+    BridgeWatermark,
     Color,
     BridgeCellBorders,
     TablePropertiesPatch,
@@ -317,6 +318,14 @@ export interface EditorCommands {
      *  right-to-left table (#779). No shell mirror is read, so a click
      *  followed at once by the toolbar inserts at the clicked caret. */
     insertTableAtCaret(rows: number, cols: number): Promise<Event>;
+    /** Issue #860 — the colour of every page; `undefined` takes it away. */
+    setPageColor(color: Color | undefined): Promise<Event>;
+    /** Issue #860 — the text watermark behind every page, in place of the
+     *  one there is; `undefined` only takes that away. */
+    setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
+    /** Issue #860 — Word's horizontal line at the caret, in place of the
+     *  selection. */
+    insertHorizontalLine(): Promise<Event>;
     deleteTable(path: BlockPath): Promise<Event>;
     /** Insert a row at `row` on the named `side` (Before | After).
      *  Sprint 2 (UI Edition) hotfix: the previous `(tablePath,
@@ -805,6 +814,10 @@ function build(
             dispatch({ type: 'INSERT_TABLE', at, rows, cols }),
         insertTableAtCaret: (rows, cols) =>
             dispatch({ type: 'INSERT_TABLE_AT_CARET', rows, cols }),
+        setPageColor: (color) => dispatch({ type: 'SET_PAGE_COLOR', color }),
+        setWatermark: (watermark) =>
+            dispatch({ type: 'SET_WATERMARK', watermark }),
+        insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
         deleteTable: (path) => dispatch({ type: 'DELETE_TABLE', path }),
         insertRow: (table_path, row, side) =>
             dispatch({ type: 'INSERT_ROW', table_path, row, side }),

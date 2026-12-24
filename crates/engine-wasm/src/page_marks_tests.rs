@@ -15,10 +15,7 @@ fn open() -> Engine {
     let amiri = LoadedFont::parse("amiri".into(), amiri).expect("an Arabic face");
     e.fonts.insert("amiri".into(), Arc::new(amiri));
     /* The shell's declared defaults (`fonts.json`). */
-    for script in [
-        text_pipeline::Script::Latin,
-        text_pipeline::Script::Common,
-    ] {
+    for script in [text_pipeline::Script::Latin, text_pipeline::Script::Common] {
         e.font_priority.insert(script, vec!["test-latin".into()]);
     }
     e
@@ -128,6 +125,16 @@ fn a_watermark_takes_no_room() {
     /* What a click selects: the five lines, never the watermark. */
     let rects = e.image_geometry().expect("geometry");
     assert_eq!(rects.len(), 5, "{rects:?}");
+    /* The bar, not the whole text line it stands in. */
+    let half = &rects[1];
+    let scale = e.scale();
+    assert!(
+        near(half.rect.x / scale, LEFT + WIDTH / 4.0, 0.5),
+        "{half:?}"
+    );
+    assert!(near(half.rect.w / scale, WIDTH / 2.0, 0.5), "{half:?}");
+    assert!(near(engine::emu_to_pt(half.width_emu), WIDTH / 2.0, 0.5));
+    assert_eq!(half.height_emu, 38_100);
 }
 
 /// The table of issue #860, measured in Word's page rendering.

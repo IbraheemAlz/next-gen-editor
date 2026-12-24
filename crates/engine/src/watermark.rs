@@ -246,7 +246,15 @@ impl DocumentTree {
                 changed = true;
             }
         }
-        changed.then_some(next)
+        /* The one there is, chosen again. */
+        let marks = |d: &Self| -> std::collections::BTreeMap<String, Option<Watermark>> {
+            let mark = |blocks| watermark_of(blocks).cloned();
+            d.headers
+                .iter()
+                .map(|(r, b)| (r.clone(), mark(b)))
+                .collect()
+        };
+        (changed && marks(&next) != marks(self)).then_some(next)
     }
 }
 
