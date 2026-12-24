@@ -206,6 +206,7 @@ export { InsertTableDialog } from './InsertTableDialog';
 export type { InsertTableDialogProps } from './InsertTableDialog';
 export { EmojiPicker, SymbolPicker } from './SymbolPicker';
 export { TableDesignButton } from './TableDesignButton';
+export { CellBordersButton } from './CellBordersButton';
 export { TableCellButtons, TableLayoutButton } from './TableLayoutButton';
 export { TablePropertiesDialog } from './TablePropertiesDialog';
 export type { TablePropertiesDialogProps } from './TablePropertiesDialog';

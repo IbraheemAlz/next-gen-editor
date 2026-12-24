@@ -11,26 +11,10 @@
  * `clearParagraphBorders` so the `<w:pBdr>` element is dropped entirely.
  */
 import { createSignal, createEffect, type Component } from 'solid-js';
-import {
-    createEditorCommands,
-    createEditorState,
-    type BridgeCellBorders,
-} from '@nge/core';
+import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
 import { BorderEditor } from './BorderEditor';
-
-const EMPTY_BORDERS: BridgeCellBorders = {
-    top: undefined,
-    right: undefined,
-    bottom: undefined,
-    left: undefined,
-};
-
-const anyEdge = (b: BridgeCellBorders): boolean =>
-    b.top !== undefined ||
-    b.right !== undefined ||
-    b.bottom !== undefined ||
-    b.left !== undefined;
+import { SIDES, type CellLines } from './cellPropertiesForm';
 
 export interface ParagraphBordersDialogProps {
     open: boolean;
@@ -42,19 +26,20 @@ export const ParagraphBordersDialog: Component<ParagraphBordersDialogProps> = (
 ) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [borders, setBorders] = createSignal<BridgeCellBorders>(EMPTY_BORDERS);
+    const [borders, setBorders] = createSignal<CellLines>({});
     const [error, setError] = createSignal<string | null>(null);
 
     createEffect(() => {
         if (!props.open) return;
-        setBorders(state.paragraphBorders() ?? EMPTY_BORDERS);
+        setBorders(state.paragraphBorders() ?? {});
         setError(null);
     });
 
     const apply = async () => {
         try {
-            if (anyEdge(borders())) {
-                await cmd.setParagraphBorders(borders());
+            const { top, right, bottom, left } = borders();
+            if (SIDES.some((side) => borders()[side] !== undefined)) {
+                await cmd.setParagraphBorders({ top, right, bottom, left });
             } else {
                 await cmd.clearParagraphBorders();
             }

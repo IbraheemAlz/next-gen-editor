@@ -125,8 +125,10 @@ fn cell(text: &str) -> TableCell {
 /// Two rows of one cell in a style whose first row is filled with accent 1,
 /// said by the theme alone.
 fn styled_table() -> DocumentTree {
-    let mut d = DocumentTree::default();
-    d.theme = Some(Arc::new(theme()));
+    let mut d = DocumentTree {
+        theme: Some(Arc::new(theme())),
+        ..Default::default()
+    };
     let mut style = TableStyle {
         id: "Styled".into(),
         ..Default::default()

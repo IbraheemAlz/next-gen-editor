@@ -314,6 +314,5 @@ pub struct TablePropertiesReport {
     pub shading: Option<Color>,
     /// The lines one sees around and across the selected cells, whichever of
     /// two cells a line comes from.
-    #[serde(default)]
     pub borders: BridgeCellBorders,
 }

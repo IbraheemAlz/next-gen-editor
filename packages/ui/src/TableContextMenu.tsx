@@ -37,7 +37,7 @@ import {
     type TablePropertiesReport,
 } from '@nge/core';
 import { CellPropertiesDialog } from './CellPropertiesDialog';
-import { createTableTools, type TableCells } from './createTableTools';
+import { createTableTools } from './createTableTools';
 import { protectionGate } from './protectionGate';
 import { SortTableDialog } from './SortTableDialog';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
@@ -55,12 +55,10 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
     const state = createEditorState();
     const [open, setOpen] = createSignal(false);
     const [pos, setPos] = createSignal<{ x: number; y: number }>({ x: 0, y: 0 });
-    /* Cell-properties dialog state. Captures the table context at
-     * the moment the user clicks "Cell Properties…" so the menu
-     * dismissal doesn't drop the selection mid-flight. */
-    const [cellProps, setCellProps] = createSignal<TablePropertiesReport>();
-    /* Issue #864 — the table tools, shared with "Table layout". */
+    /* Issue #864 — the table tools, shared with "Table layout". Each dialog
+     * holds the table as the engine read it when it was opened. */
     const tools = createTableTools(cmd, state);
+    const [cellProps, setCellProps] = createSignal<TablePropertiesReport>();
     const [tableProps, setTableProps] = createSignal<TablePropertiesReport>();
     const [sorting, setSorting] = createSignal<TablePropertiesReport>();
     let menuEl: HTMLUListElement | undefined;

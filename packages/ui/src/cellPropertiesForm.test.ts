@@ -16,7 +16,9 @@ const YELLOW = { r: 255, g: 255, b: 0, a: 255 };
 const NO_COLOR = { r: 0, g: 0, b: 0, a: 0 };
 const CELLS = { from_row: 0, from_col: 1, to_row: 2, to_col: 1 };
 
-function report(over: Partial<TablePropertiesReport> = {}): TablePropertiesReport {
+type Over = { [field in keyof TablePropertiesReport]?: TablePropertiesReport[field] | undefined };
+
+function report(over: Over = {}): TablePropertiesReport {
     const borders = { top: line, right: NO_LINE, bottom: undefined, left: line, tl2br: NO_LINE, tr2bl: NO_LINE };
     return {
         ...CELLS,

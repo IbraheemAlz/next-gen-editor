@@ -230,8 +230,8 @@ impl Table {
 pub struct SharedCellLook {
     /// [`NO_COLOR`]: none of them has a fill.
     pub fill: Option<[u8; 4]>,
-    /// The line one SEES at that side, whichever of the two cells it comes
-    /// from; one of style `BorderStyle::None` = no line.
+    /// The line one sees at that side: the cell's own, or, when it draws
+    /// none, the one of the cell across it. Style `BorderStyle::None` = none.
     pub lines: CellBorders,
 }
 
@@ -240,38 +240,29 @@ impl Table {
     /// what the table resolves to.
     pub fn shared_cell_look(&self, format: &TableFormat, rect: GridRect) -> SharedCellLook {
         let cells = self.owners_in_rect(rect);
-        let of = |(row, i): Cell| format.cell(row, i);
-        let line_at = |cell: Cell, line: Line| {
-            let own = of(cell).and_then(|c| line.of(&c.borders).as_ref());
-            let drawn = own
-                .into_iter()
-                .cloned()
-                .find(|s| is_drawn(&Some(s.clone())));
-            drawn
-                .or_else(|| {
-                    let facing = line.facing().filter(|_| !format.is_spaced())?;
-                    self.across(cell, line)
-                        .into_iter()
-                        .filter_map(|c| line_of(of(c)?, facing))
-                        .next()
-                })
-                .unwrap_or_else(removal)
+        let fill_of = |&(row, i): &Cell| {
+            let shown = format.cell(row, i).and_then(|c| c.shading);
+            shown.unwrap_or(NO_COLOR)
         };
-        fn line_of(c: &crate::CellFormat, line: Line) -> Option<BorderStroke> {
-            line.of(&c.borders)
-                .clone()
-                .filter(|s| is_drawn(&Some(s.clone())))
-        }
+        let drawn = |(row, i): Cell, line: Line| {
+            let stroke = line.of(&format.cell(row, i)?.borders);
+            stroke.clone().filter(|_| is_drawn(stroke))
+        };
+        let across = |cell: Cell, line: Line| {
+            let facing = line.facing().filter(|_| !format.is_spaced())?;
+            let mut others = self.across(cell, line).into_iter();
+            others.find_map(|other| drawn(other, facing))
+        };
         let mut look = SharedCellLook {
-            fill: agree(
-                cells
-                    .iter()
-                    .map(|&c| of(c).and_then(|c| c.shading).unwrap_or(NO_COLOR)),
-            ),
+            fill: agree(cells.iter().map(fill_of)),
             lines: CellBorders::default(),
         };
         for line in Line::ALL {
-            *line.of_mut(&mut look.lines) = agree(cells.iter().map(|&c| line_at(c, line)));
+            let seen = |&cell: &Cell| {
+                let stroke = drawn(cell, line).or_else(|| across(cell, line));
+                stroke.unwrap_or_else(removal)
+            };
+            *line.of_mut(&mut look.lines) = agree(cells.iter().map(seen));
         }
         look
     }
