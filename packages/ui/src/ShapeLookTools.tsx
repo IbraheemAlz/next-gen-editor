@@ -32,6 +32,7 @@ import { protectionGate, type ProtectionGate } from './protectionGate';
 import {
     EMU_PER_PT,
     INSET_SIDES,
+    insetAsks,
     OUTLINE_DASHES,
     OUTLINE_WEIGHTS,
     paletteHex,
@@ -52,6 +53,8 @@ interface ShapeTools {
     look: () => ShapeLook | undefined;
     /** Sends what was picked for the selected object. */
     paint: (look: ShapeLookPatch) => Promise<void>;
+    /** The same; says whether it was done. */
+    send: (look: ShapeLookPatch) => Promise<boolean>;
 }
 
 function shapeTools(): ShapeTools {
@@ -62,14 +65,19 @@ function shapeTools(): ShapeTools {
     /* Asked for with the tab: a menu that opens has the theme's colours, and
        the focus goes to the one in use. */
     createThemeColors();
+    const send = async (look: ShapeLookPatch): Promise<boolean> => {
+        const shape = tools.picture();
+        if (!shape) return false;
+        return (await cmd.setShapeLook(shape, look)).type !== 'ERROR';
+    };
     return {
         tools,
         gate,
         look: () => tools.picture()?.look,
         paint: async (look) => {
-            const shape = tools.picture();
-            if (shape) await cmd.setShapeLook(shape, look);
+            await send(look);
         },
+        send,
     };
 }
 
@@ -373,9 +381,10 @@ export const ShapeOutlineMenu: Component = () => {
 /** The space between the edge of a box and its text, and whether the box is as
  *  high as the text. */
 export const TextMarginsButton: Component = () => {
-    const { tools, gate, look, paint } = shapeTools();
+    const { tools, gate, look, paint, send } = shapeTools();
     const popover = createPopover({ escapeTo: 'document' });
     const insets = () => look()?.insets;
+    const asks = insetAsks();
     const why = () => {
         if (!tools.picture()) return undefined;
         if (!look()) return t(NOT_ONE_SHAPE);
@@ -383,7 +392,15 @@ export const TextMarginsButton: Component = () => {
     };
     const setSide = async (side: InsetSide, pt: number) => {
         const now = insets();
-        if (now) await paint({ insets: { ...now, [side]: Math.round(pt * EMU_PER_PT) } });
+        const box = tools.picture()?.key;
+        if (!now || box === undefined) return;
+        const asked = asks.ask(box, now, side, Math.round(pt * EMU_PER_PT));
+        let done = false;
+        try {
+            done = await send({ insets: asked.insets });
+        } finally {
+            asked.answered(done ? insets() : undefined);
+        }
     };
     const fits = () => look()?.fits_text;
     const toggleFit = () => {

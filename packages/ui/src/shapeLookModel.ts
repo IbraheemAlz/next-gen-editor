@@ -78,3 +78,30 @@ export const INSET_SIDES: readonly {
     { side: 'top_emu', label: 'Top', name: 'Top text margin (inches)' },
     { side: 'bottom_emu', label: 'Bottom', name: 'Bottom text margin (inches)' },
 ];
+
+/** The margins of a box with everything sent for it so far. A command names all
+ *  four, and what the engine reads back comes a moment behind its answer: the
+ *  second of two sides set one right after the other took back the first. */
+export function insetAsks() {
+    let last: { box: string; insets: ShapeInsets; seen?: ShapeInsets | undefined } | undefined;
+    return {
+        /** What to send for one side of `box`, whose margins read `now`. */
+        ask(box: string, now: ShapeInsets, side: InsetSide, emu: number) {
+            /* Until something else is read than when the engine answered. */
+            const waits = last?.box === box && (last.seen === undefined || last.seen === now);
+            const insets: ShapeInsets = { ...(waits && last ? last.insets : now), [side]: emu };
+            const mine: NonNullable<typeof last> = { box, insets };
+            last = mine;
+            return {
+                insets,
+                /** The engine has answered; the margins read `seen` then,
+                 *  `undefined` when it refused. */
+                answered(seen: ShapeInsets | undefined) {
+                    if (last !== mine) return;
+                    if (seen === undefined) last = undefined;
+                    else mine.seen = seen;
+                },
+            };
+        },
+    };
+}
