@@ -1395,6 +1395,11 @@ pub struct BridgeSectionGeometry {
     /// Issue #74 — the DOCUMENT-wide `<w:evenAndOddHeaders/>` state
     /// (settings.xml; rides section geometry for checkbox convenience).
     pub even_odd_headers: bool,
+    /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
+    /// `margin_left_pt` / `margin_right_pt` are the inside / outside
+    /// margins, and an even page has them the other way round. Additive.
+    #[serde(default)]
+    pub mirror_margins: bool,
 }
 
 /// Sprint 10 — wire shape for the active cell's shading + per-edge

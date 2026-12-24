@@ -2,8 +2,9 @@
  * MarginsMenu — Word's Layout > Margins: Normal, Narrow, Moderate, Wide,
  * Office 2003 Default, then "Custom Margins" (the Page Setup dialog, which
  * the owner opens). A choice sets the four margins of the section containing
- * the caret (`Command::SetPageMargins`). Word for the web has no mirrored
- * margins here (issue #610).
+ * the caret (`Command::SetPageMargins`). Word for the web has no "Mirrored"
+ * entry here; mirrored margins are set in Page Setup (issue #610), and the
+ * side margins of such a document are called Inside and Outside.
  */
 import { createMemo, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
@@ -14,6 +15,7 @@ import {
     marginsFit,
     sameMargins,
     sectionMargins,
+    sideLabel,
     type Margins,
 } from './marginPresets';
 import { measureLabel } from './measure';
@@ -65,6 +67,8 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
                             {(p) => {
                                 const m = p.margins;
                                 const fits = () => marginsFit(g(), m);
+                                const side = (s: 'left' | 'right') =>
+                                    sideLabel(s, g()?.mirror_margins ?? false);
                                 return (
                                     <li role="none">
                                         <button
@@ -88,8 +92,8 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
                                                 <span class="nge-layout-menu__aside nge-layout-menu__measures">
                                                     <span><bdi>Top: {inches(m.top)}</bdi></span>{' '}
                                                     <span><bdi>Bottom: {inches(m.bottom)}</bdi></span>{' '}
-                                                    <span><bdi>Left: {inches(m.left)}</bdi></span>{' '}
-                                                    <span><bdi>Right: {inches(m.right)}</bdi></span>
+                                                    <span><bdi>{side('left')}: {inches(m.left)}</bdi></span>{' '}
+                                                    <span><bdi>{side('right')}: {inches(m.right)}</bdi></span>
                                                 </span>
                                             </span>
                                         </button>

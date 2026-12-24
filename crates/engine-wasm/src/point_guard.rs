@@ -13,6 +13,7 @@
 //! | command | field | accepted |
 //! | --- | --- | --- |
 //! | `SetPageMargins` | `top_pt` / `right_pt` / `bottom_pt` / `left_pt` | `0 ..= 1584` |
+//! | `SetPageSetup` | `margins.{top_pt, right_pt, bottom_pt, left_pt}` | `0 ..= 1584` (issue #874) |
 //! | `SetColumns` | `count` | `1 ..= 45`, Word's column limit (issue #729) |
 //! | `SetColumns` | `gutter_pt` / `cols[i].space_pt` | `0 ..= 1584` |
 //! | `SetColumns` | `cols[i].width_pt` | above 0, at most 1584 (issue #705) |
@@ -26,7 +27,7 @@
 //! (1584 pt = 22 in, Word's largest margin / indent / spacing / tab
 //! position; see `engine::point_bounds`.) What a single field cannot show -
 //! the margins of ONE axis together leaving at least 0.1 in of text area on
-//! the section's actual page - is checked by `Engine::do_set_page_margins`
+//! the section's actual page - is checked by `Engine::do_set_page_setup`
 //! (it knows the section), with the same `OutOfRange` kind.
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
@@ -173,6 +174,12 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .or_else(|| margin("right_pt", *right_pt))
             .or_else(|| margin("bottom_pt", *bottom_pt))
             .or_else(|| margin("left_pt", *left_pt)),
+        Command::SetPageSetup {
+            margins: Some(m), ..
+        } => margin("margins.top_pt", m.top_pt)
+            .or_else(|| margin("margins.right_pt", m.right_pt))
+            .or_else(|| margin("margins.bottom_pt", m.bottom_pt))
+            .or_else(|| margin("margins.left_pt", m.left_pt)),
         Command::SetColumns {
             count,
             gutter_pt,

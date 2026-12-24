@@ -5,8 +5,8 @@
 //! proofState, compat, rsids, … are never modelled). The writer owns
 //! three on/off settings: `<w:evenAndOddHeaders/>` (issue #74, the
 //! `SetEvenOddHeaders` command), `<w:trackRevisions/>` (the engine's review
-//! mode, stamped onto the saved tree) and `<w:mirrorMargins/>` (read for
-//! layout; no command changes it yet). Each is compared with what the ONE
+//! mode, stamped onto the saved tree) and `<w:mirrorMargins/>` (issue #610,
+//! the `SetPageSetup` command). Each is compared with what the ONE
 //! settings parse ([`crate::parts::settings::parse_settings_xml`]) reads
 //! from the source part:
 //!

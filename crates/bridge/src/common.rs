@@ -347,6 +347,18 @@ pub struct BridgeColumn {
     pub space_pt: f32,
 }
 
+/// Issue #874 — the four margins of a section's page, in points
+/// (`Command::SetPageSetup`). `left_pt` / `right_pt` are the inside /
+/// outside margins of a document with mirrored margins, as in the file.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct BridgePageMargins {
+    pub top_pt: f32,
+    pub right_pt: f32,
+    pub bottom_pt: f32,
+    pub left_pt: f32,
+}
+
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
 /// writing-direction-relative — they resolve against the paragraph's base
 /// direction at layout time; `Center` and `Justify` are absolute. Serializes

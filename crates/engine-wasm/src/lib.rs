@@ -11539,13 +11539,56 @@ impl Engine {
                 right_pt,
                 bottom_pt,
                 left_pt,
-            } => self.do_set_page_margins(at, top_pt, right_pt, bottom_pt, left_pt),
-            Command::SetPageOrientation { at, orientation } => {
-                self.do_set_page_orientation(at, orientation)
-            }
-            Command::SetSectionDirection { at, direction } => {
-                self.do_set_section_direction(at, direction)
-            }
+            } => self.do_set_page_setup(
+                "SetPageMargins",
+                at,
+                engine::PageSetupChange {
+                    margins: Some(engine::PageMargins {
+                        top: top_pt,
+                        right: right_pt,
+                        bottom: bottom_pt,
+                        left: left_pt,
+                    }),
+                    ..Default::default()
+                },
+            ),
+            Command::SetPageOrientation { at, orientation } => self.do_set_page_setup(
+                "SetPageOrientation",
+                at,
+                engine::PageSetupChange {
+                    landscape: Some(orientation == BridgePageOrientation::Landscape),
+                    ..Default::default()
+                },
+            ),
+            Command::SetSectionDirection { at, direction } => self.do_set_page_setup(
+                "SetSectionDirection",
+                at,
+                engine::PageSetupChange {
+                    rtl: Some(direction == Direction::Rtl),
+                    ..Default::default()
+                },
+            ),
+            Command::SetPageSetup {
+                at,
+                orientation,
+                direction,
+                margins,
+                mirror_margins,
+            } => self.do_set_page_setup(
+                "SetPageSetup",
+                at,
+                engine::PageSetupChange {
+                    landscape: orientation.map(|o| o == BridgePageOrientation::Landscape),
+                    rtl: direction.map(|d| d == Direction::Rtl),
+                    margins: margins.map(|m| engine::PageMargins {
+                        top: m.top_pt,
+                        right: m.right_pt,
+                        bottom: m.bottom_pt,
+                        left: m.left_pt,
+                    }),
+                    mirror_margins,
+                },
+            ),
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
@@ -17657,6 +17700,7 @@ impl Engine {
             /* Issue #74 — checkbox state for the story-mode toolbar. */
             title_pg: section.title_pg,
             even_odd_headers: self.undo.current().settings.even_and_odd_headers,
+            mirror_margins: self.undo.current().settings.mirror_margins,
         })
     }
 
@@ -22586,43 +22630,32 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// `Command::SetPageMargins` (Sprint 4 UI Edition) — set the
-    /// page margins (pt) on the section containing `at`.
-    fn do_set_page_margins(
+    /// Issues #874 / #610 — `Command::SetPageSetup`, and the commands that
+    /// set one part of it alone (`SetPageMargins`, `SetPageOrientation`,
+    /// `SetSectionDirection`): every part named is made together, or none.
+    /// `command` is the wire name a refusal starts with.
+    ///
+    /// Issue #503 - what no single field shows (the guard bounded each
+    /// margin to 0..=1584): the pair on one axis must leave at least 0.1 in
+    /// of text area on THIS section's page as it will lie, its binding
+    /// gutter (#610) included.
+    fn do_set_page_setup(
         &mut self,
+        command: &str,
         at: BridgeLogicalPos,
-        top_pt: f32,
-        right_pt: f32,
-        bottom_pt: f32,
-        left_pt: f32,
+        change: engine::PageSetupChange,
     ) -> Event {
-        /* Issue #503 - what no single field shows (the guard bounded each
-        margin to 0..=1584): the pair on one axis must leave at least 0.1 in
-        of text area on THIS section's page, its binding gutter (#610)
-        included. */
-        let pos = to_engine_pos(at);
-        let doc = self.undo.current();
-        if let Err(axis) = doc.section_margins_fit_at(&pos, top_pt, right_pt, bottom_pt, left_pt) {
-            let page = doc.section_geometry_at(&pos);
-            let gutter = if page.gutter > 0.0 {
-                format!(" with a {} pt gutter", page.gutter)
-            } else {
-                String::new()
-            };
-            return Event::error_kind(
+        match self
+            .undo
+            .current()
+            .try_set_page_setup_at(&to_engine_pos(at), &change)
+        {
+            Ok(new_doc) => self.commit_page_setup(new_doc),
+            Err(no_room) => Event::error_kind(
                 bridge::ErrorKind::OutOfRange,
-                format!(
-                    "SetPageMargins: {} swallows the page - the margins must leave at least \
-                     {} pt (0.1 in) of text area on a {} x {} pt page{gutter}",
-                    axis.fields(),
-                    engine::MIN_TEXT_AREA_PT,
-                    page.width,
-                    page.height
-                ),
-            );
+                format!("{command}: {no_room}"),
+            ),
         }
-        let new_doc = doc.try_set_section_margins_at(pos, top_pt, right_pt, bottom_pt, left_pt);
-        self.commit_page_setup(new_doc)
     }
 
     /// Issue #812 — commit what one page-setup command (margins,
@@ -22640,32 +22673,6 @@ impl Engine {
             return *e;
         }
         self.selection_changed()
-    }
-
-    /// `Command::SetPageOrientation` (Sprint 4 UI Edition) — flip
-    /// the orientation of the section containing `at`. No-op when
-    /// the page already matches the requested orientation.
-    fn do_set_page_orientation(
-        &mut self,
-        at: BridgeLogicalPos,
-        orientation: bridge::PageOrientation,
-    ) -> Event {
-        let landscape = matches!(orientation, bridge::PageOrientation::Landscape);
-        let new_doc = self
-            .undo
-            .current()
-            .try_set_section_orientation_at(to_engine_pos(at), landscape);
-        self.commit_page_setup(new_doc)
-    }
-
-    /// `Command::SetSectionDirection` (issue #705) — Word's "Section
-    /// direction": the section's columns run right to left (`<w:bidi/>`).
-    fn do_set_section_direction(&mut self, at: BridgeLogicalPos, direction: Direction) -> Event {
-        let new_doc = self
-            .undo
-            .current()
-            .try_set_section_direction_at(to_engine_pos(at), matches!(direction, Direction::Rtl));
-        self.commit_page_setup(new_doc)
     }
 
     /// Issue #51 / #338 / #339 — install `doc` as a brand-new document:

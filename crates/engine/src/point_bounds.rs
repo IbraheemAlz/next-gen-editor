@@ -11,7 +11,7 @@
 //! of these fields:
 //!
 //! - the command path (engine-wasm `point_guard`, and the section-aware
-//!   margin check in `do_set_page_margins`) REFUSES a value outside the
+//!   margin check in `do_set_page_setup`) REFUSES a value outside the
 //!   bound with `ErrorKind::OutOfRange`, naming the command and the field;
 //! - the `.docx` reader CLAMPS: per attribute `schema::measure`
 //!   (`TWIPS` / `SIGNED_TWIPS` / `PAGE_SIZE` = +-22 in, a page at least

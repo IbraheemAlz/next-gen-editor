@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageWrapMode,
-    LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle,
-    VerticalScript,
+    Alignment, BlockPath, BridgeColumn, BridgePageMargins, Color, Direction, DocFormat,
+    FontPriority, ImageWrapMode, LogicalPos, LogicalRange, Point, Rect, RendererDowngrade,
+    TextBoxHop, UnderlineStyle, VerticalScript,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -927,6 +927,31 @@ pub enum Command {
     SetSectionDirection {
         at: LogicalPos,
         direction: Direction,
+    },
+    /// Issues #874 / #610 — Word's Page Setup > OK: everything the user
+    /// changed there as ONE change of the document, one undo step. A part
+    /// left out (or already so) stays as it is; when every part is, there
+    /// is no step. `orientation`, `direction` and `margins` are those of
+    /// the section containing `at`, each as in the command that sets it
+    /// alone. Refused as a whole (`OutOfRange`) when the margins leave no
+    /// text area on the page as it will lie.
+    SetPageSetup {
+        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        orientation: Option<PageOrientation>,
+        #[serde(default)]
+        #[tsify(optional)]
+        direction: Option<Direction>,
+        #[serde(default)]
+        #[tsify(optional)]
+        margins: Option<BridgePageMargins>,
+        /// Word's "Multiple pages: Mirror margins" (settings.xml
+        /// `<w:mirrorMargins/>`), of the whole DOCUMENT: `left_pt` /
+        /// `right_pt` of every section are its inside / outside margins.
+        #[serde(default)]
+        #[tsify(optional)]
+        mirror_margins: Option<bool>,
     },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;

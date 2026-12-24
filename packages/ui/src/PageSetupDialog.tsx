@@ -1,8 +1,9 @@
 /**
  * PageSetupDialog — modal editor for the section containing the caret:
- * orientation (`Command::SetPageOrientation`, `<w:pgSz>`), the section's
- * direction (`Command::SetSectionDirection`, `<w:sectPr><w:bidi/>`, issue
- * #705) and the four margins (`Command::SetPageMargins`, `<w:pgMar>`).
+ * orientation (`<w:pgSz>`), the section's direction (`<w:sectPr><w:bidi/>`,
+ * issue #705) and the four margins (`<w:pgMar>`); and, for the whole
+ * document, mirrored margins (`<w:mirrorMargins/>`, issue #610: Word's
+ * "Multiple pages"), which name the side margins Inside and Outside.
  *
  * Opens with the section's own values, read back through
  * `createEditorState().sectionGeometry()` (1-inch margins before the engine
@@ -10,23 +11,23 @@
  * user edits them; the fields only SHOW them, rounded, in the chosen unit
  * (`measure.ts`).
  *
- * Apply sends what the user changed and nothing else: a changed setting is
- * one undo step, and an Apply without a change leaves the document alone
- * (issue #812).
+ * Apply sends what the user changed and nothing else, in ONE command
+ * (`Command::SetPageSetup`): one visit is one undo step (issue #874), and an
+ * Apply without a change leaves the document alone (issue #812).
  */
 import { createSignal, createEffect, For, on, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
     type Direction,
-    type Event,
     type PageOrientation,
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
-import { marginsFit, sameMargins, sectionMargins, type Margins } from './marginPresets';
+import { marginsFit, sectionMargins, sideLabel, type Margins } from './marginPresets';
 import { measureLabel, PT_PER_INCH, type MeasureUnit } from './measure';
 import { MeasureField } from './MeasureField';
+import { changedParts, type PageSetup } from './pageSetupModel';
 
 /** Word's largest margin, 22 in (`engine::point_bounds`). */
 const MAX_MARGIN_PT = 22 * PT_PER_INCH;
@@ -41,17 +42,11 @@ export interface PageSetupDialogProps {
     startAt?: 'page' | 'margins';
 }
 
-interface PageSetup {
-    orientation: PageOrientation;
-    direction: Direction;
-    margins: Margins;
-}
-
-const SIDES: readonly { side: keyof Margins; label: string }[] = [
-    { side: 'top', label: 'Top' },
-    { side: 'bottom', label: 'Bottom' },
-    { side: 'left', label: 'Left' },
-    { side: 'right', label: 'Right' },
+const SIDES: readonly { side: keyof Margins; label: (mirrored: boolean) => string }[] = [
+    { side: 'top', label: () => 'Top' },
+    { side: 'bottom', label: () => 'Bottom' },
+    { side: 'left', label: (mirrored) => sideLabel('left', mirrored) },
+    { side: 'right', label: (mirrored) => sideLabel('right', mirrored) },
 ];
 
 export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
@@ -67,10 +62,12 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         orientation: 'Portrait',
         direction: 'Ltr',
         margins: uniform(),
+        mirrorMargins: false,
     });
     const [orientation, setOrientation] = createSignal<PageOrientation>('Portrait');
     const [direction, setDirection] = createSignal<Direction>('Ltr');
     const [margins, setMargins] = createSignal<Margins>(uniform());
+    const [mirrorMargins, setMirrorMargins] = createSignal(false);
     const [error, setError] = createSignal('');
     const [busy, setBusy] = createSignal(false);
     /* An entry refused by the very key or press that also applies keeps the
@@ -90,12 +87,14 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                     orientation: g?.orientation ?? 'Portrait',
                     direction: g?.direction ?? 'Ltr',
                     margins: g ? sectionMargins(g) : uniform(),
+                    mirrorMargins: g?.mirror_margins ?? false,
                 };
                 setBefore(found);
                 setUnit('in');
                 setOrientation(found.orientation);
                 setDirection(found.direction);
                 setMargins(found.margins);
+                setMirrorMargins(found.mirrorMargins);
                 setError('');
                 newPress();
             },
@@ -111,40 +110,33 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
 
     const apply = async () => {
         if (refused || busy()) return;
-        const from = before();
-        const turned = orientation() !== from.orientation;
-        const newMargins = !sameMargins(margins(), from.margins);
-        const g = state.sectionGeometry();
-        /* All of it before anything is sent: the page would be turned already
-           when the engine refused the margins. A Word file can hold a
-           negative top or bottom margin, which the command does not take. */
-        if (newMargins && SIDES.some(({ side }) => margins()[side] < 0)) {
+        const patch = changedParts(before(), {
+            orientation: orientation(),
+            direction: direction(),
+            margins: margins(),
+            mirrorMargins: mirrorMargins(),
+        });
+        if (!patch) {
+            props.onClose();
+            return;
+        }
+        /* A Word file can hold a negative top or bottom margin, which the
+           command does not take. */
+        if (patch.margins && SIDES.some(({ side }) => margins()[side] < 0)) {
             setError(`Enter margins ${marginRange()}.`);
             return;
         }
-        if (g && (turned || newMargins) && !marginsFit(g, margins(), turned)) {
+        const g = state.sectionGeometry();
+        const turned = patch.orientation !== undefined;
+        if (g && (turned || patch.margins) && !marginsFit(g, margins(), turned)) {
             setError('These margins leave no room for text on this page. Make them smaller.');
             return;
         }
-        const changes: (() => Promise<Event>)[] = [];
-        if (turned) changes.push(() => cmd.setPageOrientationAtCaret(orientation()));
-        if (direction() !== from.direction) {
-            changes.push(() => cmd.setSectionDirectionAtCaret(direction()));
-        }
-        if (newMargins) {
-            const m = margins();
-            changes.push(() => cmd.setPageMarginsAtCaret(m.top, m.right, m.bottom, m.left));
-        }
         setBusy(true);
         try {
-            for (const change of changes) {
-                const evt = await change();
-                if (evt.type === 'ERROR') {
-                    setError(refusalText(evt));
-                    return;
-                }
-            }
-            props.onClose();
+            const evt = await cmd.setPageSetupAtCaret(patch);
+            if (evt.type === 'ERROR') setError(refusalText(evt));
+            else props.onClose();
         } catch (e) {
             setError(String(e));
         } finally {
@@ -156,7 +148,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         <Dialog
             open={props.open}
             title="Page Setup"
-            description="Orientation, direction and margins of the section containing the caret."
+            description="Orientation, direction and margins of the section containing the caret. Mirrored margins are for the whole document."
             onClose={props.onClose}
             size="md"
             footer={
@@ -258,6 +250,21 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                     </div>
                 </div>
 
+                {/* Issue #610 — Word's "Multiple pages". */}
+                <div class="nge-form__row">
+                    <label class="nge-form__label" for="nge-page-multiple">Multiple pages</label>
+                    <select
+                        id="nge-page-multiple"
+                        class="nge-form__select"
+                        title="Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page"
+                        value={mirrorMargins() ? 'mirror' : 'normal'}
+                        onChange={(e) => setMirrorMargins(e.currentTarget.value === 'mirror')}
+                    >
+                        <option value="normal">Normal</option>
+                        <option value="mirror">Mirror margins</option>
+                    </select>
+                </div>
+
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-page-unit">Units</label>
                     <select
@@ -278,7 +285,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                             {({ side, label }) => (
                                 <div class="nge-form__inline">
                                     <label class="nge-form__label" for={`nge-margin-${side}`}>
-                                        {label}
+                                        {label(mirrorMargins())}
                                     </label>
                                     <MeasureField
                                         id={`nge-margin-${side}`}
