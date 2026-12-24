@@ -74,6 +74,10 @@ pub enum StyleRefusal {
     NameTaken,
     /// "Based on" or "next paragraph" names a style there is not.
     NoSuchStyle(String),
+    /// Issue #1300 — a style based on itself, in however many steps.
+    Circle,
+    /// Issue #1300 — Word's own styles stay in every document.
+    BuiltIn,
 }
 
 /// The longest name Word takes, and what it takes in none: a comma divides a
@@ -466,14 +470,7 @@ impl DocumentTree {
         defaults: &SpanStyle,
         review: Option<ReviewStamp<'_>>,
     ) -> Result<Self, StyleRefusal> {
-        let name = new.name.trim();
-        let bad = |c: char| c.is_control() || NO_NAME.contains(&c);
-        if name.is_empty() || name.chars().count() > MAX_NAME || name.contains(bad) {
-            return Err(StyleRefusal::BadName);
-        }
-        if is_reserved_name(name) || self.style_named(name) {
-            return Err(StyleRefusal::NameTaken);
-        }
+        let name = self.free_style_name(new.name, None)?;
         let making = Making {
             targets,
             typing,
@@ -571,14 +568,33 @@ impl DocumentTree {
         ids
     }
 
-    /// Whether a style of the document is named `name`, or shown so; two names
-    /// that differ in case only are one.
-    pub(crate) fn style_named(&self, name: &str) -> bool {
+    /// `name` as a new style gets it, or the style `renamed`: one it can have,
+    /// and no other style has.
+    pub(crate) fn free_style_name<'n>(
+        &self,
+        name: &'n str,
+        renamed: Option<&str>,
+    ) -> Result<&'n str, StyleRefusal> {
+        let name = name.trim();
+        let bad = |c: char| c.is_control() || NO_NAME.contains(&c);
+        if name.is_empty() || name.chars().count() > MAX_NAME || name.contains(bad) {
+            return Err(StyleRefusal::BadName);
+        }
+        if is_reserved_name(name) || self.style_named(name, renamed) {
+            return Err(StyleRefusal::NameTaken);
+        }
+        Ok(name)
+    }
+
+    /// Whether a style of the document, `but` that one, is named `name`, or
+    /// shown so; two names that differ in case only are one.
+    pub(crate) fn style_named(&self, name: &str, but: Option<&str>) -> bool {
         let wanted = name.trim().to_lowercase();
         let is = |id: &str, name: &str| {
-            [name.trim(), &style_display_name(id, name)]
-                .map(str::to_lowercase)
-                .contains(&wanted)
+            but != Some(id)
+                && [name.trim(), &style_display_name(id, name)]
+                    .map(str::to_lowercase)
+                    .contains(&wanted)
         };
         self.styles.values().any(|s| is(&s.id, &s.name))
             || self.char_styles.values().any(|s| is(&s.id, &s.name))
@@ -586,9 +602,19 @@ impl DocumentTree {
     }
 
     /// The paragraph style `id` names, defined where it is one of Word's.
-    fn paragraph_style_for(&mut self, id: &str) -> Result<String, StyleRefusal> {
+    pub(crate) fn paragraph_style_for(&mut self, id: &str) -> Result<String, StyleRefusal> {
         let (doc, id) = self.with_style_for(id);
         if !doc.styles.contains_key(&id) {
+            return Err(StyleRefusal::NoSuchStyle(id));
+        }
+        *self = doc;
+        Ok(id)
+    }
+
+    /// [`Self::paragraph_style_for`] for a character style.
+    pub(crate) fn character_style_for(&mut self, id: &str) -> Result<String, StyleRefusal> {
+        let (doc, id) = self.with_char_style_for(id);
+        if !doc.char_styles.contains_key(&id) {
             return Err(StyleRefusal::NoSuchStyle(id));
         }
         *self = doc;
@@ -960,10 +986,8 @@ impl DocumentTree {
                 .char_style_over(making.targets)
                 .unwrap_or(crate::char_styles::DEFAULT_CHARACTER_STYLE),
         };
-        let (mut doc, parent) = self.with_char_style_for(wanted);
-        if !doc.char_styles.contains_key(&parent) {
-            return Err(StyleRefusal::NoSuchStyle(parent));
-        }
+        let mut doc = self.clone();
+        let parent = doc.character_style_for(wanted)?;
         let voices = self.character_voices(making);
         let under = doc.character_level(&SpanStyle::char_style_patch(Some(&parent)));
         let mut run = SpanStyle::default();

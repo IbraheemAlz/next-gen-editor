@@ -23,6 +23,7 @@ import {
     type CaptionSubject,
 } from '@nge/core';
 import {
+    CHAPTER_LEVELS,
     chapterPart,
     NUMBERS,
     numbered,
@@ -50,7 +51,6 @@ const PLACES: Record<CaptionSubject, { readonly above: string; readonly below: s
     Text: { above: 'Above this paragraph', below: 'Below this paragraph' },
 };
 
-const LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /** The choice in the label list that asks for a new one. */
 const NEW_LABEL = '';
@@ -335,7 +335,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                                 askAgain();
                             }}
                         >
-                            <For each={LEVELS}>
+                            <For each={CHAPTER_LEVELS}>
                                 {(n) => <option value={n}>{t('Heading {n}', { n })}</option>}
                             </For>
                         </select>

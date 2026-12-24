@@ -30,6 +30,9 @@ export interface ToolPicture extends PictureAddress {
     /** Issue #1099 — it can be turned and mirrored: a picture, a shape, a
      *  line, a group. */
     readonly canTurn: boolean;
+    /** Issue #1237 — another file can take its place: a picture, or the frame
+     *  of one that is only linked. */
+    readonly canReplace: boolean;
     /** Issue #167 — a text box. */
     readonly textBox: boolean;
     /** Issue #1304 — how it is painted; `undefined` for what is not one shape

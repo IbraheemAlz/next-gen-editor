@@ -153,6 +153,8 @@ mod open_error;
 mod own_fonts_tests;
 /// Issue #922 — what is asked of every laid-out page, read off it once.
 mod page_facts;
+/// Issue #935 — a gradient, picture or texture over the page colour.
+mod page_fill;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
 /// Issue #1179 — the bitmaps pictures are painted from.
@@ -241,6 +243,7 @@ mod page_number_commands;
 /// Issue #998 — page setup by command, and the sections it is for.
 mod page_setup_commands;
 mod picture_look;
+mod picture_replace;
 mod played_metafile;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
@@ -252,6 +255,10 @@ mod row_exceptions_tests;
 mod shown_rows;
 #[cfg(test)]
 mod shown_rows_tests;
+/// Issue #1348 — what a style says, for the dialog that edits it.
+mod style_report;
+#[cfg(test)]
+mod style_report_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -9046,6 +9053,7 @@ fn collect_paragraph_image_rects(
                         look: None,
                         text_over: Vec::new(),
                         chart: false,
+                        can_replace: false,
                     });
                 }
                 pen += g.x_advance;
@@ -9098,6 +9106,7 @@ fn float_image_rect(
         look: None,
         text_over: Vec::new(),
         chart: false,
+        can_replace: false,
     }
 }
 
@@ -12590,6 +12599,7 @@ impl Engine {
                 next,
             } => self.do_new_style(&name, kind, based_on.as_deref(), next.as_deref()),
             Command::UpdateStyle { style_id } => self.do_update_style(&style_id),
+            Command::DeleteStyle { style_id } => self.do_delete_style(&style_id),
             Command::ToggleFormatting {
                 attr,
                 underline_style,
@@ -12959,6 +12969,13 @@ impl Engine {
                 self.apply_formatting("ApplyFormattingPatches", None, &patches)
             }
             Command::MoveParagraphs { up } => self.do_move_paragraphs(up),
+            Command::ReplacePicture {
+                path,
+                at,
+                image,
+                story,
+            } => self.do_replace_picture(path, at, image, &story),
+            Command::GetStyleProperties { style_id } => self.do_get_style_properties(&style_id),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -12988,9 +13005,11 @@ impl Engine {
                 role,
             } => self.do_insert_page_numbers(area, place, with_count, role),
             Command::RemovePageNumbers => self.do_remove_page_numbers(),
-            Command::SetPageNumbering { format, start_at } => {
-                self.do_set_page_numbering(&format, start_at)
-            }
+            Command::SetPageNumbering {
+                format,
+                start_at,
+                chapter,
+            } => self.do_set_page_numbering(&format, start_at, chapter),
             Command::InsertColumnBreak => self.do_insert_column_break(),
             Command::InsertTextWrappingBreak => self.do_insert_text_wrapping_break(),
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
@@ -15253,7 +15272,7 @@ impl Engine {
         (Word paginates fully for its page counts too). */
         let asked = match &reuse {
             Some(r) => r.asked(),
-            None => page_texts::Asked::of(&doc, None),
+            None => page_texts::Asked::of(&doc, &sections, None),
         };
         let cull_budget = if asked.needs_every_page() {
             None
@@ -16110,6 +16129,14 @@ impl Engine {
         for page in &mut emitted_pages {
             page.decor.background = background;
         }
+        let shapes = shape_layout::ShapeContext {
+            fonts: &font_stack,
+            cfg: &cfg,
+            scale,
+            sctx,
+            fields: None,
+        };
+        page_fill::lay_under(&mut emitted_pages, &doc, &shapes);
         if let Some(r) = reuse {
             let end = incremental_layout::End {
                 culled,
@@ -18087,6 +18114,7 @@ impl Engine {
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
                 im.chart = io.kind.chart_part().is_some();
+                im.can_replace = io.can_change_picture();
                 (im.aligned_h, im.aligned_v) = io
                     .anchor
                     .as_deref()
@@ -19636,6 +19664,7 @@ impl Engine {
                 .map(page_decor_commands::line_numbering_to_bridge),
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
+            page_number_chapter: section.page_num.chapter.map(captions::chapter_to_wire),
             footnote_numbering: self.note_numbering_shown(engine::NoteKind::Footnote, &section),
             endnote_numbering: self.note_numbering_shown(engine::NoteKind::Endnote, &section),
             mirror_margins: self.undo.current().settings.mirror_margins,
@@ -23811,6 +23840,7 @@ impl Engine {
         };
         let new_doc = match begins.filter(|_| one) {
             Some(len) => into.text_in_its_control(new_doc, over, &from, len as u32),
+            None if !one => self.with_prompt_at(&into, new_doc, &from),
             None => new_doc,
         };
         /* Issue #1086 — the notes of the references among it. */
@@ -24326,14 +24356,6 @@ impl Engine {
     /// Issue #21 — mutate a style definition and re-cascade. Mirrors
     /// `do_apply_style`'s invalidation discipline.
     fn do_modify_style(&mut self, style_id: String, props: BridgeStyleProperties) -> Event {
-        /* Issue #801 — a character style: run formatting only. */
-        let paragraph_style = self.undo.current().styles.contains_key(&style_id);
-        if !paragraph_style && !self.undo.current().char_styles.contains_key(&style_id) {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSuchTarget,
-                format!("ModifyStyle: unknown style id {style_id}"),
-            );
-        }
         let para_patch = props.para_props.map(|p| {
             let direction = p.direction.map(|d| match d {
                 Direction::Ltr => engine::TextDirection::Ltr,
@@ -24385,74 +24407,35 @@ impl Engine {
             }
             out
         });
-        /* Issue #359 — a style edit sets both script slots, like direct
-        formatting, unless (issue #430) it names one. */
-        let run_patch = props.run_props.map(|r| {
-            let (family, slot) = self.picked_font(r.font_family.as_deref(), r.font_slot);
-            let patch = engine::SpanStyle {
-                bold: r.bold,
-                italic: r.italic,
-                underline: r.underline.map(bridge_to_engine_underline),
-                strike: r.strike,
-                font_size: r.font_size,
-                color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
-                bg_color: None,
-                bg_pattern: None,
-                highlight: None,
-                font_family: family,
-                caps: r.caps,
-                small_caps: r.small_caps,
-                vanish: None,
-                advanced: Default::default(),
-                typography: Default::default(),
-                vert_align: None,
-                raw_font_family: None,
-                font_theme: None,
-                grab_bag: None,
-                font_bindings: None,
-                color_theme: None,
-                lang: None,
-                rtl: None,
-                font_size_cs: None,
-                bold_cs: None,
-                italic_cs: None,
-                font_family_cs: None,
-                char_style: None,
-            };
-            let patch = text_effects::with_patch(patch, r.effects)
-                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
-            picked_font::into_font_slot(patch, slot)
+        let complex = props.complex_script.map(|r| bridge::BridgeSpanStylePatch {
+            font_slot: Some(bridge::FontSlot::ComplexScript),
+            ..r
         });
+        let run_patch = [props.run_props, complex]
+            .iter()
+            .flatten()
+            .map(|r| self.style_run_patch(r))
+            .reduce(SpanStyle::merged_with);
         let based_on = if props.clear_based_on == Some(true) {
             Some(None)
         } else {
             props.based_on.map(Some)
         };
-        let doc = self.undo.current();
-        let new_doc = if paragraph_style {
-            doc.try_modify_style(
-                &style_id,
-                para_patch,
-                run_patch,
-                based_on,
-                props.display_name,
-            )
-        } else {
-            doc.try_modify_char_style(&style_id, run_patch, based_on, props.display_name)
+        let change = engine::StyleChange {
+            para: para_patch,
+            settings: props
+                .paragraph
+                .map(paragraph_dialog::lowered)
+                .unwrap_or_default(),
+            run: run_patch,
+            based_on,
+            next: props.next,
+            name: props.display_name,
         };
-        /* Issue #812 — the style already says all of it. */
-        if !self.push_edit_if_changed(new_doc) {
-            return self.selection_changed();
+        match self.undo.current().try_change_style(&style_id, change) {
+            Ok(changed) => self.commit_styles(changed, format!("Style {style_id} updated")),
+            Err(why) => own_style_commands::refused("ModifyStyle", why),
         }
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
-        }
-        self.announce(
-            AnnouncementPriority::Polite,
-            format!("Style {style_id} updated"),
-        );
-        self.selection_changed()
     }
 
     /// `Command::SetLineSpacing` (Sprint 6 UI Edition).
@@ -37941,6 +37924,10 @@ mod print_background_tests;
 #[cfg(test)]
 mod uneven_columns_tests;
 
+/// Issue #935 — what lies over the page colour, end to end.
+#[cfg(test)]
+mod page_fill_tests;
+
 #[cfg(test)]
 mod a11y_note_tests;
 
@@ -39766,6 +39753,9 @@ mod header_switch_undo_tests;
 mod picture_address_tests;
 #[cfg(test)]
 mod picture_insert_tests;
+/* Issue #1237 - another file in the place of a picture. */
+#[cfg(test)]
+mod picture_replace_tests;
 
 /* Issue #1097 - a photo stands the way it was held. */
 #[cfg(test)]

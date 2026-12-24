@@ -19,21 +19,34 @@ import {
 } from './noteOptionsModel';
 import './OptionsForm.css';
 
-/** What there is to convert, asked whenever `open` turns true. */
-export function createNoteCounts(open: () => boolean) {
+/** What there is to convert, asked whenever `open` turns true; `known` until
+ *  that is answered. */
+export function createNoteCounts(open: () => boolean, known: () => NoteCounts = () => NO_NOTES) {
     const cmd = createEditorCommands();
-    const [has, setHas] = createSignal<NoteCounts>(NO_NOTES);
+    const [told, tell] = createSignal<NoteCounts>();
     const answered = createQuestion(open, async () => {
         const evt = await cmd.getReferenceTargets();
-        setHas(evt.type === 'REFERENCE_TARGETS' ? noteCounts(evt.targets) : NO_NOTES);
+        tell(evt.type === 'REFERENCE_TARGETS' ? noteCounts(evt.targets) : NO_NOTES);
     });
-    return { has, answered };
+    createEffect(on(open, (is) => !is && tell(undefined)));
+    return { has: () => told() ?? known(), answered };
 }
 
-export const ConvertNotesDialog: Component<{ open: boolean; onClose: () => void }> = (props) => {
+export interface ConvertNotesDialogProps {
+    open: boolean;
+    onClose: () => void;
+    /** What there is, from the dialog that opens this one: with nothing to
+     *  choose the keys would go to "Cancel", and Enter closed it unasked. */
+    known: NoteCounts;
+}
+
+export const ConvertNotesDialog: Component<ConvertNotesDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const id = createUniqueId();
-    const { has, answered } = createNoteCounts(() => props.open);
+    const { has, answered } = createNoteCounts(
+        () => props.open,
+        () => props.known,
+    );
     const [chosen, choose] = createSignal<NoteConversion['id']>();
     const close = () => {
         props.onClose();

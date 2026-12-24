@@ -14,6 +14,7 @@ const picture = (part: Partial<ToolPicture> = {}, framing: Partial<Framing> = {}
     at: 0,
     hasFile: true,
     canTurn: true,
+    canReplace: true,
     textBox: false,
     look: undefined,
     chart: false,

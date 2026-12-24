@@ -638,6 +638,7 @@ fn a_section_counts_its_pages_as_told() {
     let roman = PageNumType {
         start: Some(3),
         format: PageNumFormat::LowerRoman,
+        chapter: None,
     };
     let next = doc.try_set_page_numbering_at(at(1, 0), roman).unwrap();
     let of = |d: &DocumentTree| -> Vec<PageNumType> {

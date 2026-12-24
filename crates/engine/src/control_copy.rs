@@ -199,8 +199,9 @@ pub(crate) fn drop_controls_around_all(blocks: &mut [Block]) {
     }
 }
 
-/// The controls of `p` are not those of the bytes it was read from any more.
-fn written_anew(p: &mut Paragraph) {
+/// The controls of `p`, or the marks of comments in it, are not those of the
+/// bytes it was read from any more.
+pub(crate) fn written_anew(p: &mut Paragraph) {
     let bare = p.source_markup.as_deref();
     if bare.is_some_and(|markup| markup.markers.is_empty()) {
         p.source_markup = None;

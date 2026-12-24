@@ -9,9 +9,11 @@
 //!
 //! "Figure 2-1" counts in its chapter (issue #1035): the number of the heading
 //! above it, a `STYLEREF`, stands in front, and the `SEQ` starts over behind
-//! every heading of that level ([`CaptionChapter`]).
+//! every heading of that level ([`InChapter`]).
 
 use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
 
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::references::Places;
@@ -39,18 +41,19 @@ pub struct Caption {
     /// label's sequence.
     pub without_label: bool,
     /// Counted in its chapter: "2-1".
-    pub chapter: Option<CaptionChapter>,
+    pub chapter: Option<InChapter>,
 }
 
-/// The number of the chapter in front of a number that is counted in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CaptionChapter {
+/// The number of the chapter in front of a number that is counted in it: a
+/// caption's (`Figure 2-1`), a page's (`2-14`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InChapter {
     /// The heading a chapter begins with: 1 is Heading 1.
     pub level: u8,
     pub separator: ChapterSeparator,
 }
 
-impl CaptionChapter {
+impl InChapter {
     /// The code of the chapter's number.
     fn code(level: u8) -> String {
         format!("STYLEREF {} \\s", level.clamp(1, 9))
@@ -59,7 +62,7 @@ impl CaptionChapter {
 
 /// What stands between the number of a chapter and one that is counted in it
 /// (ECMA-376 §17.18.6).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ChapterSeparator {
     #[default]
     Hyphen,
@@ -78,6 +81,24 @@ impl ChapterSeparator {
             Self::EmDash => '\u{2014}',
             Self::EnDash => '\u{2013}',
         }
+    }
+
+    /// `w:chapSep`.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Hyphen => "hyphen",
+            Self::Period => "period",
+            Self::Colon => "colon",
+            Self::EmDash => "emDash",
+            Self::EnDash => "enDash",
+        }
+    }
+
+    /// A hyphen for a token that is none.
+    pub fn from_token(token: &str) -> Self {
+        let all = [Self::Period, Self::Colon, Self::EmDash, Self::EnDash];
+        let named = all.into_iter().find(|s| s.token() == token.trim());
+        named.unwrap_or_default()
     }
 }
 
@@ -473,7 +494,7 @@ impl DocumentTree {
         if let Some(PathStep::Block(i)) = at.steps.last_mut().filter(|_| !above) {
             *i += 1;
         }
-        let code = StyleRef::of(&FieldInstruction::parse(&CaptionChapter::code(level)))?;
+        let code = StyleRef::of(&FieldInstruction::parse(&InChapter::code(level)))?;
         let shown = Places::of(self).styled(self, &code, (&at, 0), false)?;
         (shown != crate::style_ref::NO_TEXT).then_some(shown)
     }
@@ -525,9 +546,9 @@ impl DocumentTree {
             });
         };
         let mut code = format!("SEQ {name} \\* {}", format_switch(caption.format));
-        if let Some(CaptionChapter { level, separator }) = caption.chapter {
+        if let Some(InChapter { level, separator }) = caption.chapter {
             let shown = self.caption_chapter(beside, caption.above, level)?;
-            number(&mut line, &shown, CaptionChapter::code(level));
+            number(&mut line, &shown, InChapter::code(level));
             line.text.push(separator.sign());
             code.push_str(&format!(" \\s {}", level.clamp(1, 9)));
         }

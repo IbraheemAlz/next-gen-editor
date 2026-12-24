@@ -290,6 +290,7 @@ fn a_tracked_row_is_struck_and_comes_anew() {
         .tracked_move_rows(&at, (2, 2), true, review)
         .expect("may")
         .expect("moves");
+    assert_eq!(read(&out), "[1 3 2 3]|", "it goes, not its neighbour");
     let resolved = |accept| read(&out.resolve_all_revisions(accept));
     assert_eq!(resolved(true), "[1 3 2]|");
     assert_eq!(resolved(false), "[1 2 3]|");
@@ -299,12 +300,18 @@ fn a_tracked_row_is_struck_and_comes_anew() {
         .tracked_move_rows(&at, (now, now), true, review)
         .expect("may")
         .expect("moves");
+    assert_eq!(read(&again), "[3 1 2 3]|");
     let resolved = |accept| read(&again.resolve_all_revisions(accept));
     assert_eq!(resolved(true), "[3 1 2]|");
     assert_eq!(resolved(false), "[1 2 3]|");
     let first = lands[now as usize];
     let further = again.tracked_move_rows(&at, (first, first), true, review);
     assert!(matches!(further, Ok(None)));
+
+    let both = d.tracked_move_rows(&at, (0, 1), false, review);
+    let (both, lands) = both.expect("may").expect("moves");
+    assert_eq!(read(&both), "[1 2 3 1 2]|");
+    assert_eq!(lands, [3, 4, 2]);
 
     let merged = doc(vec![table(&["1", "2", "^"]), para("")]);
     let refused = merged.tracked_move_rows(&at, (0, 0), false, review).err();

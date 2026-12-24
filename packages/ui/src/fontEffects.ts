@@ -16,9 +16,9 @@ export interface Offset {
     by: number;
 }
 
-/** `undefined` is a field that is left as it is: "Edit style" opens with all
- *  of them so, the Font dialog with those the selected text does not agree on
- *  (issue #1344). */
+/** `undefined` is a field that is left as it is: what the selected text does
+ *  not agree on (issue #1344), or a character style says nothing of
+ *  (`styleForm.ts`). */
 export interface EffectsDraft {
     /** `mixed`: the selection holds hidden and visible text, or the field is
      *  left as it is. */
@@ -57,14 +57,6 @@ export const NO_EFFECTS: EffectsDraft = {
     scale: 100,
     spacing: { way: 'normal', by: 0 },
     position: { way: 'normal', by: 0 },
-};
-
-/** What "Edit style" opens with: every field is left as it is. */
-export const UNTOUCHED_EFFECTS: EffectsDraft = {
-    hidden: 'mixed',
-    scale: undefined,
-    spacing: undefined,
-    position: undefined,
 };
 
 /** What the dialog opens with. Issue #1344 - what the text does not agree on

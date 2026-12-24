@@ -1,5 +1,6 @@
 use super::*;
 use crate::numbering::ListSynthesisKind;
+use crate::{ChapterSeparator, InChapter, PageNumType};
 use crate::{Field, LogicalPos, ParagraphStyle, ReferenceEnv, SpanStyle, StyleRun};
 
 fn at(block: usize, offset: u32) -> LogicalPos {
@@ -48,6 +49,10 @@ fn updated(doc: &DocumentTree, b: usize) -> String {
         .expect("it");
     let f = &p.fields[0];
     p.text[f.start as usize..f.end as usize].to_owned()
+}
+
+fn asked(doc: &DocumentTree) -> Option<StyledTexts> {
+    StyledTexts::of_pages(doc, &doc.effective_sections())
 }
 
 fn code(text: &str) -> StyleRef {
@@ -167,7 +172,7 @@ fn the_headers_say_what_is_asked_and_the_texts_are_found_once() {
         "STYLEREF \"Nobody's\"",
     ];
     let doc = with_header(numbered_chapters(), &codes);
-    let texts = StyledTexts::of_bands(&doc).expect("a header asks");
+    let texts = asked(&doc).expect("a header asks");
     assert_eq!(texts.codes().len(), 3, "an unknown style is not answered");
     let first = code("STYLEREF 1");
     let found = |c: &StyleRef| {
@@ -181,13 +186,59 @@ fn the_headers_say_what_is_asked_and_the_texts_are_found_once() {
         ["Chapter 1:", "Chapter 2:", "Chapter 3:", "0"]
     );
     assert_eq!(&*texts.value(&first, None, &doc), NO_TEXT);
-    assert!(StyledTexts::of_bands(&numbered_chapters()).is_none());
+    assert!(asked(&numbered_chapters()).is_none());
+}
+
+/// Issue #1194 — the pages of a section counted under the headings of `level`.
+fn counted(level: u8) -> PageNumType {
+    let separator = ChapterSeparator::Hyphen;
+    PageNumType {
+        chapter: Some(InChapter { level, separator }),
+        ..PageNumType::default()
+    }
+}
+
+/// `doc` with a section of its own up to block `b`, which counts like that.
+fn with_section(doc: &DocumentTree, b: u32, page_num: PageNumType) -> DocumentTree {
+    let props = crate::SectionProps {
+        page_num,
+        ..doc.body_section.clone()
+    };
+    doc.with_paragraph(&BlockPath::top(b), |p| {
+        p.section_end = Some(Box::new(props))
+    })
+    .expect("a paragraph")
+}
+
+#[test]
+fn pages_are_counted_under_the_headings_a_section_names() {
+    let mut doc = numbered_chapters();
+    doc.body_section.page_num = counted(2);
+    let doc = with_section(&doc, 1, counted(1));
+    let doc = with_section(&doc, 2, PageNumType::default());
+    let doc = with_section(&doc, 3, counted(200));
+    let texts = asked(&doc).expect("a section asks");
+    let found: Vec<_> = texts
+        .chapters()
+        .map(|(level, all)| {
+            (
+                level,
+                all.iter().map(StyledText::number).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let said = |all: &[&str]| all.iter().map(|n| Some(n.to_string())).collect::<Vec<_>>();
+    let mut first = said(&["1", "2", "3"]);
+    first.push(None);
+    assert_eq!(found, [(1, first), (2, said(&["2.1", "2.2"]))]);
 }
 
 #[test]
 fn a_changed_document_is_read_where_it_changed() {
-    let doc = with_header(numbered_chapters(), &["STYLEREF 1", "STYLEREF 2 \\n"]);
-    let then = StyledTexts::of_bands(&doc).expect("a header asks");
+    let mut doc = with_header(numbered_chapters(), &["STYLEREF 1", "STYLEREF 2 \\n"]);
+    doc.body_section.page_num = counted(1);
+    let doc = doc;
+    let then = asked(&doc).expect("a header asks");
     let edits = [
         doc.insert_text(at(1, 0), "Chapter "),
         doc.insert_text(at(5, 0), "text "),
@@ -199,6 +250,8 @@ fn a_changed_document_is_read_where_it_changed() {
         doc.delete_range(at(1, 1), at(3, 2)),
         doc.delete_range(at(4, 0), at(6, 1)),
         doc.delete_range(at(0, 0), at(7, 5)),
+        with_section(&doc, 5, counted(1)),
+        with_section(&doc, 5, counted(2)),
     ];
     for (i, now) in edits.iter().enumerate() {
         let same = |(a, b): &(&Arc<Block>, &Arc<Block>)| Arc::ptr_eq(a, b);
@@ -206,8 +259,8 @@ fn a_changed_document_is_read_where_it_changed() {
         let front = a.iter_shared().zip(b.iter_shared()).take_while(same);
         let back = a.iter_shared().rev().zip(b.iter_shared().rev());
         let ends = (front.count(), back.take_while(same).count());
-        let made = then.of_changed(now, a.len(), ends);
-        assert_eq!(made, StyledTexts::of_bands(now), "edit {i}, {ends:?}");
+        let made = then.of_changed(now, &now.effective_sections(), a.len(), ends);
+        assert_eq!(made, asked(now), "edit {i}, {ends:?}");
     }
 }
 
@@ -236,7 +289,7 @@ fn words_in_a_character_style_are_texts_of_their_own() {
             .expect("a paragraph");
     }
     let doc = with_header(doc, &["STYLEREF \"Dictionary Entry\""]);
-    let texts = StyledTexts::of_bands(&doc).expect("a header asks");
+    let texts = asked(&doc).expect("a header asks");
     let asked = code("STYLEREF \"Dictionary Entry\"");
     let found: Vec<_> = texts
         .texts(&asked)

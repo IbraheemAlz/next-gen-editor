@@ -411,3 +411,129 @@ fn locked_text_stays_as_it_is() {
     let document = &parts(&save(&mut e))["word/document.xml"];
     assert!(document.contains(locked), "{document}");
 }
+
+/* ---- Issue #1300: a style goes, and what it may be based on ---- */
+
+/// `A` (centred) on `Heading 1`, `B` on `A`, `C` followed by `A`, a paragraph
+/// in each, and one whose recorded change says that it was in `A`.
+fn family() -> Vec<u8> {
+    let style = |id: &str, more: &str| {
+        format!(
+            "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"{id}\">\
+             <w:name w:val=\"{id}\"/>{more}</w:style>"
+        )
+    };
+    let styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+         <w:name w:val=\"Normal\"/></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/>\
+         <w:basedOn w:val=\"Normal\"/><w:rPr><w:sz w:val=\"40\"/></w:rPr></w:style>"
+        .to_owned()
+        + &style(
+            "A",
+            "<w:basedOn w:val=\"Heading1\"/><w:pPr><w:jc w:val=\"center\"/></w:pPr>",
+        )
+        + &style("B", "<w:basedOn w:val=\"A\"/>")
+        + &style("C", "<w:next w:val=\"A\"/>");
+    let named = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>text</w:t></w:r></w:p>");
+    let body: String = ["A", "B", "C"]
+        .iter()
+        .map(|id| named(&format!("<w:pStyle w:val=\"{id}\"/>")))
+        .collect();
+    let was = "<w:pPrChange w:id=\"1\" w:author=\"x\" w:date=\"2026-12-24T09:00:00Z\"><w:pPr>\
+         <w:pStyle w:val=\"A\"/></w:pPr></w:pPrChange>";
+    format_docx::test_fixtures::package_with_styles(&(body + &named(was)), "", &styles)
+}
+
+fn delete(style_id: &str) -> Command {
+    Command::DeleteStyle {
+        style_id: style_id.into(),
+    }
+}
+
+#[test]
+fn a_deleted_style_is_in_no_part_of_the_file_and_undo_brings_it_back() {
+    let mut e = open(&family());
+    let before = parts(&save(&mut e));
+    let steps = e.undo.current_step();
+    assert!(gallery(&mut e).0.contains(&"A".to_owned()));
+    done(apply(&mut e, delete("A")));
+    let ids: Vec<Option<String>> = (0..4).map(|i| paragraph(&e, i).style_id).collect();
+    let ids: Vec<Option<&str>> = ids.iter().map(Option::as_deref).collect();
+    assert_eq!(ids, [Some("Heading1"), Some("B"), Some("C"), None]);
+    assert!(!gallery(&mut e).0.contains(&"A".to_owned()));
+
+    let saved = save(&mut e);
+    let written = parts(&saved);
+    for part in ["word/document.xml", "word/styles.xml"] {
+        assert!(!written[part].contains("\"A\""), "{}", written[part]);
+    }
+    for kept in [
+        "<w:name w:val=\"B\"/><w:basedOn w:val=\"Heading1\"/>",
+        "<w:name w:val=\"C\"/><w:next w:val=\"Heading1\"/>",
+    ] {
+        assert!(written["word/styles.xml"].contains(kept), "{written:?}");
+    }
+    let mut again = open(&saved);
+    assert_eq!(shape(&again), shape(&e));
+    assert_eq!(parts(&save(&mut again)), written);
+
+    apply(&mut e, Command::Undo);
+    assert_eq!(e.undo.current_step(), steps, "one step");
+    assert_eq!(parts(&save(&mut e)), before);
+    apply(&mut e, Command::Redo);
+    assert_eq!(parts(&save(&mut e)), written);
+    let refused = [
+        ("Heading1", ErrorKind::InvalidArgument),
+        ("A", ErrorKind::NoSuchTarget),
+    ];
+    for (id, why) in refused {
+        assert_eq!(kind_of(apply(&mut e, delete(id))), Some(why), "{id}");
+    }
+}
+
+#[test]
+fn nothing_is_typed_in_a_style_that_is_gone() {
+    let mut e = open(&letter());
+    select(&mut e, (1, 0), (1, 4));
+    done(apply(&mut e, new_style("Own", StyleKind::Character)));
+    select(&mut e, (0, 0), (0, 0));
+    let arm = Command::ApplyCharacterStyle {
+        range: None,
+        style_id: Some("Own".into()),
+    };
+    done(apply(&mut e, arm));
+    done(apply(&mut e, delete("Own")));
+    let text = "typed".to_owned();
+    done(apply(&mut e, Command::InsertText { at: None, text }));
+    let doc = e.undo.current();
+    assert!(doc.named_character_styles().is_empty());
+    assert!(!doc.char_styles.contains_key("Own"));
+}
+
+#[test]
+fn a_change_of_a_style_that_cannot_be_says_why() {
+    let mut e = open(&family());
+    let edit = |based_on: Option<&str>, name: Option<&str>| Command::ModifyStyle {
+        style_id: "A".into(),
+        properties: bridge::BridgeStyleProperties {
+            based_on: based_on.map(str::to_owned),
+            display_name: name.map(str::to_owned),
+            ..Default::default()
+        },
+    };
+    for (cmd, why) in [
+        (edit(Some("B"), None), ErrorKind::InvalidArgument),
+        (edit(Some("Nowhere"), None), ErrorKind::NoSuchTarget),
+        (edit(None, Some("b")), ErrorKind::StyleNameTaken),
+        (edit(None, Some(" ")), ErrorKind::StyleNameInvalid),
+    ] {
+        assert_eq!(kind_of(apply(&mut e, cmd)), Some(why));
+    }
+    assert!(!e.undo.can_undo());
+    done(apply(&mut e, edit(Some("C"), Some("Lead"))));
+    let style = &e.undo.current().styles["A"];
+    assert_eq!(
+        (style.based_on.as_deref(), style.name.as_str()),
+        (Some("C"), "Lead")
+    );
+}

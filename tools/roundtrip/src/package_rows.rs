@@ -108,7 +108,7 @@ fn edited(doc: &DocumentTree) -> Result<DocumentTree> {
 }
 
 /// a. A zero-edit save writes both parts back byte for byte.
-/// b. With content that needs six new parts and a link, every source byte of
+/// b. With content that needs seven new parts and a link, every source byte of
 ///    both parts stays, every id the body names is declared, every internal
 ///    target exists, every new part has a relationship and a content type.
 /// c. The re-read has the picture, the link, the footnote, the comment and
@@ -175,10 +175,11 @@ pub(crate) fn run_package_rows_roundtrip() -> Result<()> {
                     bail!("step 72b: {what}: {name} has no content type of its own");
                 }
             }
-            /* image, comments, people (who wrote them), footnotes, numbering,
-            styles (the list's). */
-            if reached != 6 {
-                bail!("step 72b: {what}: {reached} parts reached, want 6: {rows:?}");
+            /* image, comments, people (who wrote them), footnotes, settings
+            (they name the line over the notes, #1263), numbering, styles
+            (the list's). */
+            if reached != 7 {
+                bail!("step 72b: {what}: {reached} parts reached, want 7: {rows:?}");
             }
 
             let back = read_docx(&bytes).with_context(|| format!("step 72c: {what}: re-read"))?;

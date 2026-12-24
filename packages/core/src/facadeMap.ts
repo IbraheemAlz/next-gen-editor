@@ -264,6 +264,10 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_CARET_READING: 'setCaretReading',
     /* ---- The Font dialog (#1345) ---------------------------------------- */
     APPLY_FORMATTING_PATCHES: 'setSlotFormats',
+    /* ---- Change Picture (#1237) ----------------------------------------- */
+    REPLACE_PICTURE: 'replacePicture',
+    GET_STYLE_PROPERTIES: 'getStyleProperties', // the dialog that edits a style (#1348)
+    DELETE_STYLE: 'deleteStyle', // #1300
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -411,6 +415,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         toggleTrackChanges: ['TOGGLE_TRACK_CHANGES'],
         setReviewIdentity: ['SET_REVIEW_IDENTITY'],
         setCaretReading: ['SET_CARET_READING'],
+        replacePicture: ['REPLACE_PICTURE'],
+        getStyleProperties: ['GET_STYLE_PROPERTIES'],
         snapshot: ['SNAPSHOT'],
         acceptRevision: ['ACCEPT_REVISION'],
         rejectRevision: ['REJECT_REVISION'],
@@ -424,6 +430,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         applyStyle: ['APPLY_STYLE'],
         applyCharacterStyle: ['APPLY_CHARACTER_STYLE'],
         modifyStyle: ['MODIFY_STYLE'],
+        deleteStyle: ['DELETE_STYLE'],
         getStyleGallery: ['GET_STYLE_GALLERY'],
         getThemeColors: ['GET_THEME_COLORS'],
         getTableProperties: ['GET_TABLE_PROPERTIES'],

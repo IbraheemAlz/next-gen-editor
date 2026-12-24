@@ -643,6 +643,10 @@ fn page_numbers_journal_the_kind_of_page() {
     s.run(Command::SetPageNumbering {
         format: "upperRoman".into(),
         start_at: Some(2),
+        chapter: Some(bridge::CaptionChapter {
+            level: 2,
+            separator: bridge::ChapterSeparator::EnDash,
+        }),
     });
     let (b, evt) = recover(&s.journal);
     assert_eq!(counts(&evt), (4, 0, 0, 0), "{evt:?}");

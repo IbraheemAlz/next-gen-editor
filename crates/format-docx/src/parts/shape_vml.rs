@@ -310,7 +310,7 @@ impl Vml<'_> {
             fill: if s.is("line") {
                 ShapeFill::None
             } else {
-                self.fill(s, kind)
+                fill(s, kind)
             },
             line: self.line(s, kind),
             text: if own_story { None } else { self.text(s) },
@@ -336,56 +336,6 @@ impl Vml<'_> {
             frame: None,
             turn: 0,
         }))
-    }
-
-    fn fill(&self, s: &Node, kind: Option<&Node>) -> ShapeFill {
-        let both = [Some(s), kind];
-        let attr = |k: &str| both.iter().flatten().find_map(|n| n.attr(k));
-        let details = both.iter().flatten().find_map(|n| n.child("fill"));
-        let on = both
-            .iter()
-            .flatten()
-            .find(|n| n.attr("filled").is_some())
-            .is_none_or(|n| n.on_vml("filled", true))
-            && details.is_none_or(|d| d.on_vml("on", true));
-        if !on {
-            return ShapeFill::None;
-        }
-        let base = attr("fillcolor")
-            .or_else(|| details.and_then(|d| d.attr("color")))
-            .and_then(|c| color(&c))
-            .unwrap_or([255, 255, 255, 255]);
-        let share = |k: &str| {
-            details
-                .and_then(|d| fraction(&d.attr(k)?))
-                .unwrap_or(1.0)
-                .clamp(0.0, 1.0)
-        };
-        let faded = |[r, g, b, _]: [u8; 4], by: f64| [r, g, b, (by * 255.0).round() as u8];
-        let first = faded(base, share("opacity"));
-        let kind = details.and_then(|d| d.attr("type"));
-        let (Some(d), Some("gradient" | "gradientRadial")) = (details, kind.as_deref()) else {
-            return ShapeFill::Solid(first);
-        };
-        let second = d
-            .attr("color2")
-            .and_then(|c| color_beside(&c, base))
-            .unwrap_or([255, 255, 255, 255]);
-        let second = faded(second, share("o:opacity2"));
-        if kind.as_deref() == Some("gradientRadial") {
-            let at = d.attr("focusposition").and_then(|p| {
-                let (x, y) = p.split_once(',')?;
-                Some((fraction(x).unwrap_or(0.0), fraction(y).unwrap_or(0.0)))
-            });
-            let (x, y) = at.unwrap_or((0.0, 0.0));
-            return ShapeFill::Gradient(Box::new(gradient_around(first, second, x, y)));
-        }
-        let angle = d.number("angle").unwrap_or(0);
-        let focus = d
-            .attr("focus")
-            .and_then(|f| f.trim().trim_end_matches('%').parse::<f64>().ok())
-            .unwrap_or(0.0);
-        ShapeFill::Gradient(Box::new(gradient_along(first, second, angle, focus as i64)))
     }
 
     fn line(&self, s: &Node, kind: Option<&Node>) -> Option<ShapeLine> {
@@ -598,6 +548,58 @@ fn units(v: f64) -> i64 {
     v.clamp(-MAX_UNITS, MAX_UNITS) as i64
 }
 
+/// What the shape `s` of the type `kind` is filled with.
+pub(crate) fn fill(s: &Node, kind: Option<&Node>) -> ShapeFill {
+    let both = [Some(s), kind];
+    let attr = |k: &str| both.iter().flatten().find_map(|n| n.attr(k));
+    let details = both.iter().flatten().find_map(|n| n.child("fill"));
+    let on = both
+        .iter()
+        .flatten()
+        .find(|n| n.attr("filled").is_some())
+        .is_none_or(|n| n.on_vml("filled", true))
+        && details.is_none_or(|d| d.on_vml("on", true));
+    if !on {
+        return ShapeFill::None;
+    }
+    let base = attr("fillcolor")
+        .or_else(|| details.and_then(|d| d.attr("color")))
+        .and_then(|c| color(&c))
+        .unwrap_or([255, 255, 255, 255]);
+    let share = |k: &str| {
+        details
+            .and_then(|d| fraction(&d.attr(k)?))
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0)
+    };
+    let faded = |[r, g, b, _]: [u8; 4], by: f64| [r, g, b, (by * 255.0).round() as u8];
+    let first = faded(base, share("opacity"));
+    let kind = details.and_then(|d| d.attr("type"));
+    let (Some(d), Some("gradient" | "gradientRadial")) = (details, kind.as_deref()) else {
+        return ShapeFill::Solid(first);
+    };
+    let second = d
+        .attr("color2")
+        .and_then(|c| color_beside(&c, base))
+        .unwrap_or([255, 255, 255, 255]);
+    let second = faded(second, share("o:opacity2"));
+    let way = way_between(first, second, &d.attr("colors").unwrap_or_default());
+    if kind.as_deref() == Some("gradientRadial") {
+        let at = d.attr("focusposition").and_then(|p| {
+            let (x, y) = p.split_once(',')?;
+            Some((fraction(x).unwrap_or(0.0), fraction(y).unwrap_or(0.0)))
+        });
+        let (x, y) = at.unwrap_or((0.0, 0.0));
+        return ShapeFill::Gradient(Box::new(around(&way, x, y)));
+    }
+    let angle = d.number("angle").unwrap_or(0);
+    let focus = d
+        .attr("focus")
+        .and_then(|f| f.trim().trim_end_matches('%').parse::<f64>().ok())
+        .unwrap_or(0.0);
+    ShapeFill::Gradient(Box::new(along(&way, angle, focus as i64)))
+}
+
 /// A VML fraction: `0.5`, `50%` or `32768f` (65 536ths).
 fn fraction(v: &str) -> Option<f64> {
     let v = v.trim();
@@ -688,23 +690,66 @@ fn arrow(detail: &dyn Fn(&str) -> Option<String>, which: &str) -> Option<ArrowHe
     })
 }
 
+/// Colours a gradient may run through between its two ends.
+const MAX_BETWEEN: usize = 30;
+
+/// The colours of a gradient from its first (0) to its second one
+/// ([`FULL_SCALE`]): `listed` names those between them, as Office's presets do
+/// (`colors="0 #5e9eff;26214f #85c2ff;1 #ffebfa"`).
+fn way_between(first: [u8; 4], second: [u8; 4], listed: &str) -> Vec<(i64, [u8; 4])> {
+    let mut way = vec![(0, first)];
+    let stops = listed.split(';').filter_map(|stop| {
+        let (at, c) = stop.trim().split_once(' ')?;
+        let (at, [r, g, b, _]) = (fraction(at)?, color(c)?);
+        let from = f64::from(first[3]);
+        let opacity = from + (f64::from(second[3]) - from) * at;
+        let at = (at * FULL_SCALE as f64) as i64;
+        Some((at, [r, g, b, opacity.round() as u8]))
+    });
+    for stop in stops.take(MAX_BETWEEN) {
+        if (way[way.len() - 1].0 + 1..FULL_SCALE).contains(&stop.0) {
+            way.push(stop);
+        }
+    }
+    way.push((FULL_SCALE, second));
+    way
+}
+
 /// Office's gradient between two colours (VML and the binary format): it runs
 /// from the bottom up, turned counter-clockwise by `angle` degrees; `focus` (a
 /// percentage) is where the second colour stands.
 pub fn gradient_along(first: [u8; 4], second: [u8; 4], angle: i64, focus: i64) -> ShapeGradient {
-    let stops = match focus.clamp(-100, 100) {
-        0 => vec![(0, second), (FULL_SCALE, first)],
-        100 | -100 => vec![(0, first), (FULL_SCALE, second)],
+    along(&[(0, first), (FULL_SCALE, second)], angle, focus)
+}
+
+/// The same through all the colours of a `way` ([`way_between`]).
+fn along(way: &[(i64, [u8; 4])], angle: i64, focus: i64) -> ShapeGradient {
+    let mut way = way.to_vec();
+    let at = match focus.clamp(-100, 100) {
+        0 => 0,
+        100 | -100 => FULL_SCALE,
         f => {
-            let at = f.rem_euclid(100) * FULL_SCALE / 100;
-            let (edge, middle) = if f > 0 {
-                (first, second)
-            } else {
-                (second, first)
-            };
-            vec![(0, edge), (at, middle), (FULL_SCALE, edge)]
+            if f < 0 {
+                way = way
+                    .iter()
+                    .rev()
+                    .map(|(t, c)| (FULL_SCALE - t, *c))
+                    .collect();
+            }
+            f.rem_euclid(100) * FULL_SCALE / 100
         }
     };
+    /* There and back again. */
+    let mut stops = Vec::with_capacity(2 * way.len());
+    if at > 0 {
+        stops.extend(way.iter().map(|(t, c)| (t * at / FULL_SCALE, *c)));
+    }
+    if at < FULL_SCALE {
+        let left = FULL_SCALE - at;
+        let back = way.iter().rev();
+        stops.extend(back.map(|(t, c)| (FULL_SCALE - t * left / FULL_SCALE, *c)));
+    }
+    stops.dedup();
     ShapeGradient {
         stops,
         run: GradientRun::Linear {
@@ -716,8 +761,13 @@ pub fn gradient_along(first: [u8; 4], second: [u8; 4], angle: i64, focus: i64) -
 
 /// The same outwards from a point of the box, given as shares of its sides.
 pub fn gradient_around(first: [u8; 4], second: [u8; 4], x: f64, y: f64) -> ShapeGradient {
+    around(&[(0, first), (FULL_SCALE, second)], x, y)
+}
+
+fn around(way: &[(i64, [u8; 4])], x: f64, y: f64) -> ShapeGradient {
+    let back = way.iter().rev();
     ShapeGradient {
-        stops: vec![(0, second), (FULL_SCALE, first)],
+        stops: back.map(|(t, c)| (FULL_SCALE - t, *c)).collect(),
         run: GradientRun::Radial {
             x: (x * FULL_SCALE as f64) as i64,
             y: (y * FULL_SCALE as f64) as i64,

@@ -1046,7 +1046,7 @@ describe('a log that is not this session’s (#1128)', () => {
 
     it('a picture a command brings is copied too, whichever command it is', async () => {
         await started(true);
-        for (const type of ['INSERT_IMAGE', 'SET_PICTURE_WATERMARK']) {
+        for (const type of ['INSERT_IMAGE', 'SET_PICTURE_WATERMARK', 'REPLACE_PICTURE']) {
             const image = { bytes: new Uint8Array(4), mime: 'image/png', width: 1, height: 1 };
             void client.dispatch({ type, image } as unknown as Command, [image.bytes.buffer]);
             expect(worker().transfers.at(-1), type).toHaveLength(0);
