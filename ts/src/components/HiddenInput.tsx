@@ -24,6 +24,7 @@ import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
     editingStoryForPointer,
+    equationForKeys,
     fieldCodeViewForKeys,
     sameImageAddr,
     selectImage,
@@ -64,13 +65,28 @@ const PAGE_SCROLL_OVERLAP_PX = 40;
  *  Chrome on a Mac sends it by way of its menu; Safari sends none. */
 const PASTE_EVENT_MS = 300;
 
-export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
+/** Keys that lead from one control to the next, or say nothing alone. */
+const MOVES_FOCUS: ReadonlySet<string> = new Set(['Tab', 'Shift', 'Alt', 'AltGraph', 'Escape']);
+
+export function HiddenInput(props: {
+    client: EngineClient;
+    store: EngineStore;
+    /** There is an engine, and it has its fonts and pages. */
+    engineReady: boolean;
+    /** Whether a key that is nobody's belongs to the document (#1155). */
+    takesStrayKeys: () => boolean;
+}) {
     let ref: HTMLTextAreaElement | undefined;
 
     /* Issue #675 — every command of a key goes through here, so that none
        overtakes a paste that is still reading its data. */
     const order = createPostOrder();
     const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
+    /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
+       for the next one, and its caret stands where the last one's stood. */
+    createEffect(() => (props.engineReady ? order.release() : order.hold()));
+    props.client.typedAhead = () => order.typedAhead;
+    onCleanup(() => (props.client.typedAhead = () => false));
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
@@ -167,8 +183,17 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const a = document.activeElement;
         if (!a || a === document.body || a === ref) focus();
     };
+    /* Issue #1155 — the button that had the focus went with its notice, its card
+       or its row: a key that is nobody's belongs to the document. What moves the
+       focus on from there stays the browser's. */
+    const onStrayKey = (e: KeyboardEvent): void => {
+        if (e.target !== document.body || MOVES_FOCUS.has(e.key)) return;
+        if (!props.takesStrayKeys()) return;
+        if (document.querySelector('[aria-modal="true"]') === null) focus();
+    };
     onMount(() => {
         focus();
+        document.addEventListener('keydown', onStrayKey, true);
         /* In the capture phase: a box may stop a press at itself. */
         document.addEventListener('pointerdown', onPointerDown, true);
         document.addEventListener('pointercancel', onPointerCancel);
@@ -176,6 +201,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         window.addEventListener('focus', onWindowFocus);
     });
     onCleanup(() => {
+        document.removeEventListener('keydown', onStrayKey, true);
         document.removeEventListener('pointerdown', onPointerDown, true);
         document.removeEventListener('pointercancel', onPointerCancel);
         document.removeEventListener('pointerup', onPointerUp);
@@ -282,18 +308,33 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
             }
         }
 
+        /* Issue #898 — Escape leaves the equation the caret is in, before it
+           leaves the header that holds it. In the body also when the page
+           does not know yet: the engine leaves none when there is none. */
+        const equation = e.key === 'Escape' && equationForKeys();
+        if (equation || (equation === undefined && !editingStoryForPointer())) {
+            e.preventDefault();
+            void post({ type: 'MOVE_CARET', direction: 'OutOfEquation', extend: false });
+            return;
+        }
+
         /* Phase 3 (#39) — Esc leaves header/footer editing (Word
            parity). Lives HERE, not on a second window-level listener:
            HiddenInput already owns every editing-adjacent key, and
            Dialog.tsx's own Escape handler doesn't stopPropagation — a
            global listener would double-fire when a dialog closes while
            a story is active. */
-        if (e.key === 'Escape' && editingStoryForPointer()) {
+        const story = e.key === 'Escape' ? editingStoryForPointer() : undefined;
+        if (story) {
             e.preventDefault();
-            /* Issue #133 — from a note back to its reference. */
-            const area = editingStoryForPointer()?.area;
-            const inNote = area === 'Footnote' || area === 'Endnote';
-            void post({ type: inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER' });
+            /* Issue #167 — out of a text box by one step: the text, the box,
+               the text around it. Issue #133 — from a note back to its
+               reference. */
+            const inNote = story.area === 'Footnote' || story.area === 'Endnote';
+            const inBox = story.area === 'TextBox';
+            void post({
+                type: inBox ? 'STEP_OUT' : inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER',
+            });
             return;
         }
 
@@ -476,6 +517,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 void post({ type: 'REDO' });
                 break;
             case 'font-dialog':
+            case 'new-comment':
                 requestUi(props.client, shortcut);
                 break;
             default:

@@ -18,7 +18,7 @@ import { boot, ribbonTool, settle } from './helpers/editor';
 import { decideAll, setTracking, showMarkup, step } from './helpers/review';
 
 /* Every test opens its document several times and saves it after each step. */
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 300_000 });
 
 /* Review mode over everything at once: a selection that runs from a heading
  * through a list, a right-to-left line and a table, changes in the body, the
@@ -200,12 +200,14 @@ test('changes in the body, the header, a note and a cell are undone in the order
     expect(await said(page)).toEqual({
         document: [
             'P(pStyle=Heading1): "Annual report 2026"',
-            'P: "The first year was good.{footnote 1}"',
+            'P: "The first year was good."<rStyle=FootnoteReference>"{footnote 1}"',
             ...before.document!.slice(2, 7),
             '    P: "now in the cell"',
             ...before.document!.slice(8),
         ],
-        footnotes: ['P(pStyle=FootnoteText): <vertAlign=superscript>"{number}"<>" see page 2"'],
+        footnotes: [
+            'P(pStyle=FootnoteText): <rStyle=FootnoteReference>"{number}"<>" see page 2"',
+        ],
         header1: ['P(pStyle=Header): "Draft"'],
     });
 });

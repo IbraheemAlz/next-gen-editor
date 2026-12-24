@@ -63,7 +63,7 @@ fn engine_query(q: bridge::FindQuery) -> engine::find::FindQuery {
 
 /// Whether the caret can be put into the story `at`: every one but a text
 /// box the layout gives no frame of its own to enter (`text_box_at_point`) —
-/// one in a header, a footer or a note, or in a table inside a table.
+/// one in a note, or in a table inside a table.
 pub(crate) fn can_enter(at: &StoryRef) -> bool {
     let framed = |host: &EngineBlockPath| {
         use EnginePathStep::{Block, Cell};
@@ -73,7 +73,7 @@ pub(crate) fn can_enter(at: &StoryRef) -> bool {
         )
     };
     at.boxes.is_empty()
-        || (at.root == StoryRoot::Body
+        || (!matches!(at.root, StoryRoot::Note(..))
             && at.boxes.len() <= MAX_TEXT_BOX_LAYOUT_DEPTH as usize
             && at.boxes.iter().all(|(host, _)| framed(host)))
 }
@@ -107,11 +107,7 @@ pub(crate) enum StoryEntry {
         page: u32,
         block: u32,
     },
-    TextBox {
-        addr: TextBoxAddr,
-        page: u32,
-        block: u32,
-    },
+    TextBox(StoryTarget),
 }
 
 /// Issue #862 — the controls that can refuse an edit, of the story read last.
@@ -418,7 +414,31 @@ impl Engine {
         story: &StoryRef,
     ) -> Result<Option<StoryEntry>, Box<Event>> {
         if let Some((host, at)) = story.boxes.first() {
-            let block = top_block(host);
+            let boxed = |page, section_block, band| {
+                StoryEntry::TextBox(StoryTarget::TextBox {
+                    host: host.clone(),
+                    at: *at,
+                    page,
+                    section_block,
+                    inner: story.boxes.get(1).cloned(),
+                    band,
+                })
+            };
+            if story.root != StoryRoot::Body {
+                let part = StoryRef::of(story.root.clone());
+                let Some(StoryEntry::Band {
+                    header,
+                    rid,
+                    page,
+                    block,
+                    role,
+                }) = self.story_entry(&part)?
+                else {
+                    return Ok(None);
+                };
+                let band = band_boxes::BandPart { header, rid, role };
+                return Ok(Some(boxed(page, block, Some(band))));
+            }
             let page = self.lazy_nav_reach_shown(|s| {
                 s.pages.iter().zip(&s.page_paths).position(|(page, paths)| {
                     page.floats.iter().any(|f| {
@@ -428,11 +448,7 @@ impl Engine {
                     })
                 })
             })?;
-            return Ok(page.map(|page| StoryEntry::TextBox {
-                addr: (host.clone(), *at, story.boxes.get(1).cloned()),
-                page: page as u32,
-                block,
-            }));
+            return Ok(page.map(|page| boxed(page as u32, top_block(host), None)));
         }
         let (header, rid) = match &story.root {
             StoryRoot::Body => return Ok(Some(StoryEntry::Body)),
@@ -547,11 +563,7 @@ impl Engine {
                 page,
                 block,
             } => self.enter_note_story(anchor, page, block),
-            StoryEntry::TextBox {
-                addr: (host, at, inner),
-                page,
-                block,
-            } => self.enter_text_box_story(host, at, inner, page, block),
+            StoryEntry::TextBox(story) => self.enter_box(story),
         }
     }
 
@@ -770,18 +782,19 @@ impl Engine {
             stash.caret = moved_pos(&body, &stash.caret);
         }
         /* A text box is addressed by its anchor's place in the text. */
+        let root = StoryRef::of(self.picture_root());
         if let StoryTarget::TextBox {
             host, at, inner, ..
         } = &mut self.active_story
         {
             if let Some((inner_host, inner_at)) = inner {
                 let outer = StoryRef {
-                    root: StoryRoot::Body,
+                    root: root.root.clone(),
                     boxes: vec![(host.clone(), *at)],
                 };
                 *inner_at = moved(&outer, inner_host, *inner_at);
             }
-            *at = moved(&StoryRef::body(), host, *at);
+            *at = moved(&root, host, *at);
         }
         /* Issue #862 — a control the replacement emptied shows its prompt
         again, selected. */

@@ -1,6 +1,6 @@
 /**
- * Issues #861 / #763 — which face to fetch for a character no loaded face
- * draws. Pure: `createFontRegistry` does the fetching.
+ * Issues #861 / #763 / #908 — which face to fetch for a character no loaded
+ * face draws. Pure: `createFontRegistry` does the fetching.
  *
  * The engine names such characters (`MISSING_GLYPHS`); the manifest's
  * `on_demand` rows say, per face, exactly which characters it has. A face is
@@ -8,6 +8,10 @@
  * (a damaged file) cannot start a request loop: the engine names the
  * character again after the load, and the next candidate — or nobody — is
  * asked.
+ *
+ * The emoji face comes in parts (`tools/emoji-font`), and an emoji is one
+ * picture only when ONE of them has all its characters: a family out of two
+ * parts is three people side by side.
  */
 import type { Event } from './types';
 
@@ -18,7 +22,8 @@ export interface OnDemandFont {
     url: string;
     /** The characters it draws, in CSS `unicode-range` syntax. */
     ranges: string;
-    /** A colour-emoji face: asked first for emoji, last for plain text. */
+    /** A part of the colour-emoji face: asked first for emoji, last for plain
+     *  text. */
     color?: boolean;
 }
 
@@ -45,14 +50,16 @@ export function parseUnicodeRanges(ranges: string): [number, number][] {
     return out;
 }
 
-/** Choose the faces for `report` among the `faces` not in `asked`.
+/** Choose the faces for `report` among the `faces` not in `asked`: for text
+ *  character by character, for an emoji the first that has all of it, else what
+ *  its parts need.
  *
  *  `standIns` are the loaded faces of last resort: a colour one, the one for
  *  formulas (#1029). The engine names what only they draw as well, because a
  *  face made for text may have it; when none is left to ask, the reader still
  *  sees no box. */
 export function planOnDemand(
-    report: Pick<MissingGlyphs, 'text' | 'emoji'>,
+    report: Pick<MissingGlyphs, 'text' | 'emoji' | 'emoji_clusters'>,
     faces: readonly OnDemandFont[],
     asked: ReadonlySet<string>,
     standIns: ReadonlySet<string> = new Set(),
@@ -63,7 +70,7 @@ export function planOnDemand(
         return { id: f.id, color: f.color === true, has };
     });
     const open = all.filter((f) => !asked.has(f.id));
-    const shown = (c: number): boolean => all.some((f) => standIns.has(f.id) && f.has(c));
+    const loaded = all.filter((f) => standIns.has(f.id));
     const load = new Set<string>();
     let unavailable = '';
     const choose = (chars: string, emoji: boolean): void => {
@@ -71,13 +78,24 @@ export function planOnDemand(
         const order = [...open].sort((a, b) => Number(b.color === emoji) - Number(a.color === emoji));
         for (const ch of chars) {
             const c = ch.codePointAt(0) ?? 0;
-            const face = order.find((f) => f.has(c));
+            const shown = loaded.filter((f) => f.has(c));
+            /* A second picture of it is no better. */
+            const pictured = shown.some((f) => f.color);
+            if (emoji && pictured) continue;
+            const face = order.find((f) => f.has(c) && !(f.color && pictured));
             if (face) load.add(face.id);
-            else if (!emoji && shown(c)) continue;
-            else if (!unavailable.includes(ch)) unavailable += ch;
+            else if (shown.length === 0 && !unavailable.includes(ch)) unavailable += ch;
         }
     };
     choose(report.text, false);
-    choose(report.emoji, true);
+    /* The longest first: the part with a couple has the woman alone as well. */
+    const pictures = report.emoji_clusters ?? [...report.emoji];
+    for (const emoji of [...pictures].sort((a, b) => b.length - a.length)) {
+        const chars = [...emoji].map((ch) => ch.codePointAt(0) ?? 0);
+        const whole = open.filter((f) => f.color && chars.every(f.has));
+        const face = whole.find((f) => load.has(f.id)) ?? whole[0];
+        if (face) load.add(face.id);
+        else choose(emoji, true);
+    }
     return { load: open.filter((f) => load.has(f.id)).map((f) => f.id), unavailable };
 }

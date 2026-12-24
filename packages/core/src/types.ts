@@ -17,6 +17,7 @@ export type {
     DocumentDefaults,
     DefaultPageSize,
     ErrorKind,
+    FilePasswordState,
     ProtectionMode,
     PackageLimitsOverride,
     TextAttrsPatch,
@@ -41,6 +42,8 @@ export type {
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
+    CellFill,
+    CellTextDirection,
     CellMarginSides,
     ParagraphSortKey,
     TextFieldsReport,
@@ -60,6 +63,8 @@ export type {
     ControlDay,
     ControlValue,
     ControlAppearance,
+    EquationState,
+    EquationAlign,
     BridgeHfRole,
     FieldKind,
     TocSwitches,
@@ -93,9 +98,11 @@ export type {
     AttrsMixed,
     FontSource,
     FontSubstitution,
+    MissingStyle,
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,
+    BridgeSlotMixed,
     EngineStats,
     LayoutDegraded,
     LayoutDegradeReason,
@@ -194,6 +201,7 @@ import type {
     BlockPath,
     Command,
     Event,
+    FilePasswordState,
     HeaderFooterArea,
     PictureNotPasted,
     RendererDowngrade,
@@ -240,9 +248,10 @@ export interface EngineClientLike {
      * Issue #330 - optional in-place engine restart for the crash overlay:
      * `restartInPlace` re-spawns the engine from the event log (joining a
      * recovery already under way), `prepareCarryOver` makes the next page
-     * reload carry the document. A page reload without it starts a new
-     * session and clears the log, so the overlay offers these buttons
-     * only when the client supplies them.
+     * reload carry the document (where the log did not take all of it the
+     * browser asks before the page goes). A page reload
+     * without it starts a new session and clears the log, so the overlay
+     * offers these buttons only when the client supplies them.
      */
     /**
      * Issue #333 - optional checkpoint health: whether the worker's
@@ -305,6 +314,12 @@ export interface EngineClientLike {
      */
     saveForFile?(): Promise<FileSave>;
     isForFile?(evt: Event): boolean;
+    /**
+     * Issue #445 - optional: whether the document in the window has a password,
+     * for a state that is created after the engine said so
+     * (`Event::DocumentPassword`).
+     */
+    readonly filePassword?: FilePasswordState;
     /**
      * Issue #1022 - the page never learns how a DOWNLOAD ended (the browser's
      * own box may have been cancelled). Whoever downloads the bytes of a save
@@ -532,6 +547,7 @@ export type ChangedObject =
     | 'chart'
     | 'shape'
     | 'text-box'
+    | 'equation'
     | 'horizontal-line'
     | 'watermark'
     | 'page-break'
@@ -640,6 +656,10 @@ export interface CommentSnapshot {
      *  trips through `word/commentsExtended.xml`
      *  `<w15:commentEx w15:paraIdParent>`. */
     parent_id?: number;
+    /** Issue #264 — the header, footer, note or text box its text is in: the
+     *  places above are places of that story. Absent for the body. Only a file
+     *  brings such a comment; `goToPlace` finds the way to it. */
+    story?: RevisionStory;
 }
 
 /**

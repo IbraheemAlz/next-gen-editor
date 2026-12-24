@@ -49,8 +49,9 @@ pub enum TextClass {
     /// with the leaf's class.
     Nested,
     /// Never stored in the document or the package (a registry key, a
-    /// password, a harness input) or cleaned elsewhere. The reason is the
-    /// documentation; the guard does not touch it.
+    /// harness input) or cleaned elsewhere. The reason is the documentation;
+    /// the guard does not touch it. (A [`crate::Password`] is no text: no
+    /// visitor is ever handed one.)
     Exempt(&'static str),
 }
 
@@ -256,6 +257,7 @@ impl TextSlots for BridgeSpanStylePatch {
             font_family,
             caps: _,
             small_caps: _,
+            font_slot: _,
             effects: _,
         } = self;
         font_family.visit_text("properties.run_props.font_family", TextClass::Line, f)
@@ -407,7 +409,9 @@ impl TextSlots for DocumentPlace {
     ) -> ControlFlow<()> {
         match self {
             DocumentPlace::Bookmark { name } => f(path, class, name),
-            DocumentPlace::Heading { path: _ } => ControlFlow::Continue(()),
+            DocumentPlace::Heading { path: _ } | DocumentPlace::Comment { id: _ } => {
+                ControlFlow::Continue(())
+            }
         }
     }
 }

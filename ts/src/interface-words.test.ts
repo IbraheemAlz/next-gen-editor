@@ -17,7 +17,7 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 /** Sources nobody reads the words of: tools for developers, and what runs
  *  without a window. */
 const NO_INTERFACE =
-    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic\.ts$/;
+    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic(?:Shell)?\.ts$/;
 
 /** What the client of the engine says is for the log, but for whole sentences:
  *  a failure the user is told of. */
@@ -61,9 +61,14 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Scheherazade New',
         'PRESETS',
     ],
+    /* What stands on the keys. */
+    'packages/core/src/formatShortcuts.ts': ['Page Up', 'Page Down'],
     /* Mistakes and faults for the console. */
     'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],
+    /* How a colour is written, and the name of a font. */
+    'packages/ui/src/CellPropertiesDialog.tsx': ['#RRGGBB'],
+    'ts/src/emojiFaces.ts': ['NGE Emoji'],
     /* The text of the test server's first page. */
     'ts/src/App.tsx': ['Hello world مرحبا بالعالم'],
 };
@@ -115,17 +120,34 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         expect([...lines].map(([text, at]) => `${JSON.stringify(text)}: '', // ${at}`)).toEqual([]);
     });
 
+    it('knows the Arabic for the names of the equations', () => {
+        interface Named {
+            name: string;
+            title?: string;
+            items?: Named[];
+        }
+        const file = readFileSync(`${ROOT}packages/ui/src/equations.json`, 'utf8');
+        const { equations, structures } = JSON.parse(file) as Record<string, Named[]>;
+        const names = [...equations!, ...structures!]
+            .flatMap((one) => [one, ...(one.items ?? [])])
+            .flatMap(({ name, title }) => (title === undefined ? [name] : [name, title]));
+        expect(names.length).toBeGreaterThan(70);
+        expect(names.filter((name) => !(name in ARABIC))).toEqual([]);
+    });
+
     it('knows the Arabic for what the engine announces', () => {
         const dir = `${ROOT}crates/engine-wasm/src/`;
         const announced = readdirSync(dir)
             .filter((file) => file.endsWith('.rs') && !file.includes('tests'))
-            .flatMap((file) => [
-                ...readFileSync(`${dir}${file}`, 'utf8').matchAll(
-                    /\.announce\(\s*AnnouncementPriority::\w+,\s*"([^"]+)"/g,
-                ),
+            .flatMap((file) =>
+                readFileSync(`${dir}${file}`, 'utf8').split(/\.announce(?:_box)?\(/).slice(1),
+            )
+            /* The whole call: one sentence, or one for each case. */
+            .flatMap((call) => [
+                ...call.slice(0, call.indexOf(');')).matchAll(/"([A-Z][^"{}]+)"/g),
             ])
             .map((found) => found[1]!);
-        expect(announced.length).toBeGreaterThan(20);
+        expect(announced.length).toBeGreaterThan(50);
         expect(announced.filter((text) => !(text in ENGINE_ARABIC || text in ARABIC))).toEqual([]);
     });
 

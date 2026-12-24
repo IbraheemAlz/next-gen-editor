@@ -36,8 +36,12 @@ use crate::numbering::NumberingDefinitions;
 use crate::{
     Block, BlockPath, DocumentTree, InlineKind, InlineObject, LogicalPos, Paragraph, PathStep,
     RangeTarget, SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
-    mutate_paragraph_in_top, resolve_table_layers,
+    VMergeRole, mutate_paragraph_in_top, resolve_table_layers,
 };
+
+/// How deep in one another the tables are read that a row holds, to say
+/// whether anything of it shows.
+const NESTED_ROWS_READ: u32 = 8;
 
 /// Which side of a hidden range a position at its seam means: the byte
 /// before the hidden bytes, or the one after them. Both are drawn at the
@@ -423,6 +427,120 @@ impl<'a> HiddenText<'a> {
         out
     }
 
+    /// Issue #915 — which rows of `table`, a table of this document, take no
+    /// room: nothing of them shows, neither a paragraph of their cells
+    /// ([`Self::paragraph`]) nor a table in one, and the table looks as if
+    /// they were not there. Two such rows stay, as empty ones: the last row
+    /// of a table nothing of which shows (the caret needs a place, as in
+    /// [`Self::collapsed`]), and a row in which a merged cell begins that goes
+    /// on below it. Empty when no row goes, the answer of every ordinary
+    /// table.
+    pub fn collapsed_rows(&self, table: &Table) -> Vec<bool> {
+        let layers = self.table_layers(table);
+        let mut out: Vec<bool> = (0..table.rows.len())
+            .map(|r| self.row_is_hidden(table, layers.as_ref(), r, 0))
+            .collect();
+        if !out.contains(&true) {
+            return Vec::new();
+        }
+        /* From below: a row that stays keeps the ones whose merged cells
+        reach it. */
+        for r in (0..out.len()).rev() {
+            let stands_below = |c: usize| {
+                table.rows[r].cells[c].props.v_merge == VMergeRole::Restart
+                    && table
+                        .cell_region(r as u32, c as u32)
+                        .is_some_and(|at| (r + 1..=at.bottom as usize).any(|b| !out[b]))
+            };
+            if out[r] && (0..table.rows[r].cells.len()).any(stands_below) {
+                out[r] = false;
+            }
+        }
+        if out.iter().all(|&gone| gone)
+            && let Some(last) = out.last_mut()
+        {
+            *last = false;
+        }
+        if out.contains(&true) { out } else { Vec::new() }
+    }
+
+    /// `table` as it looks: without the rows that take no room
+    /// ([`Self::collapsed_rows`]), and which row of `table` each of its rows
+    /// is. `None` when every row takes some.
+    pub fn shown_table(&self, table: &Table) -> Option<(Table, Vec<u32>)> {
+        let gone = self.collapsed_rows(table);
+        let shown = |r: &u32| gone.get(*r as usize) != Some(&true);
+        let rows: Vec<u32> = (0..table.rows.len() as u32).filter(shown).collect();
+        (rows.len() < table.rows.len()).then(|| {
+            let mut seen = Table {
+                grid: table.grid.clone(),
+                props: table.props.clone(),
+                dirty: true,
+                ..Table::default()
+            };
+            /* The very rows of `table`: a layout knows them again. */
+            for row in rows.iter().filter_map(|&r| table.rows.shared(r as usize)) {
+                seen.rows.push_shared(std::sync::Arc::clone(row));
+            }
+            (seen, rows)
+        })
+    }
+
+    /// Whether row `row` of `table` is one of its [`Self::collapsed_rows`].
+    pub fn row_collapses(&self, table: &Table, row: usize) -> bool {
+        self.row_is_hidden(table, self.table_layers(table).as_ref(), row, 0)
+            && self.collapsed_rows(table).get(row) == Some(&true)
+    }
+
+    /// Whether nothing of row `row` of `table` shows; `layers` are its cells'
+    /// ([`Self::table_layers`]). The rest of a merged cell holds nothing to
+    /// show. A table nested deeper than [`NESTED_ROWS_READ`] counts as shown.
+    fn row_is_hidden(
+        &self,
+        table: &Table,
+        layers: Option<&TableFormat>,
+        row: usize,
+        depth: u32,
+    ) -> bool {
+        let Some(cells) = table.rows.get(row).map(|r| &r.cells) else {
+            return false;
+        };
+        let mut own = false;
+        let all = cells.iter().enumerate().all(|(c, cell)| {
+            if cell.props.v_merge == VMergeRole::Continue {
+                return true;
+            }
+            own = true;
+            let layer = layers.and_then(|f| f.layer(row, c));
+            let here = (*self).in_table_cell(layer);
+            let hides = |b: &Block| match b {
+                Block::Paragraph(p) => here.paragraph(p),
+                Block::Table(t) => {
+                    let layers = self.table_layers(t);
+                    let gone = |r| self.row_is_hidden(t, layers.as_ref(), r, depth + 1);
+                    depth < NESTED_ROWS_READ && !t.rows.is_empty() && (0..t.rows.len()).all(gone)
+                }
+            };
+            !cell.blocks.is_empty() && cell.blocks.iter().all(hides)
+        });
+        all && own
+    }
+
+    /// Whether the cell path `path` leads into a row that takes no room
+    /// ([`Self::collapsed_rows`]), of any of the tables around it.
+    fn in_collapsed_row(&self, doc: &DocumentTree, path: &BlockPath) -> bool {
+        path.steps.iter().enumerate().any(|(i, step)| {
+            let PathStep::Cell { row, .. } = step else {
+                return false;
+            };
+            let table = BlockPath {
+                steps: path.steps[..i].to_vec(),
+            };
+            doc.table_at_path(&table)
+                .is_some_and(|t| self.row_collapses(t, *row as usize))
+        })
+    }
+
     /// These rules for a paragraph of a table cell whose table style gives
     /// its text `layer` (`StyleCascade::in_table_cell`).
     pub fn in_table_cell(mut self, layer: Option<&'a TableCellLayer>) -> Self {
@@ -476,11 +594,15 @@ impl<'a> HiddenText<'a> {
 
     /// Whether the paragraph `p` at `path` of `doc` takes a line of the
     /// page: something of it shows, or it is the one empty line that a
-    /// container nothing of which shows keeps ([`Self::collapsed`]). The
-    /// caret rests only in such paragraphs.
+    /// container nothing of which shows keeps ([`Self::collapsed`]), outside
+    /// the rows that take no room (issue #915). The caret rests only in such
+    /// paragraphs.
     pub fn takes_a_line(&self, doc: &DocumentTree, path: &BlockPath, p: &Paragraph) -> bool {
         if !self.paragraph_at(doc, path, p) {
             return true;
+        }
+        if self.in_collapsed_row(doc, path) {
+            return false;
         }
         let gone = |h: &HiddenText<'_>, b: &Block| b.as_paragraph().is_some_and(|p| h.paragraph(p));
         self.at(doc, path, |h| match path.steps.as_slice() {
@@ -769,8 +891,11 @@ impl<'a> HiddenText<'a> {
     }
 
     fn strip_table(&self, t: &Table, depth: u32) -> Table {
-        let layers = self.table_layers(t);
-        let mut out = t.clone();
+        let mut out = match self.shown_table(t) {
+            Some((shown, _)) => shown,
+            None => t.clone(),
+        };
+        let layers = self.table_layers(&out);
         for (r, row) in out.rows.iter_mut().enumerate() {
             for (c, cell) in row.cells.iter_mut().enumerate() {
                 let layer = layers.as_ref().and_then(|f| f.layer(r, c));

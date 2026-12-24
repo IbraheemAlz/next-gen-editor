@@ -91,8 +91,8 @@ export { ReviewColumn } from './ReviewColumn';
 export { reviewPaneFor } from './reviewPane';
 export type { ReviewPane } from './reviewPane';
 
-export { TableContextMenu } from './TableContextMenu';
-export type { TableContextMenuProps } from './TableContextMenu';
+export { PageMenu } from './PageMenu';
+export type { PageMenuProps } from './PageMenu';
 
 export {
     BreaksMenu,
@@ -107,6 +107,10 @@ export { PageNumbersMenu } from './PageNumbersMenu';
 export { PageNumberingDialog } from './PageNumberingDialog';
 export type { PageNumberingDialogProps } from './PageNumberingDialog';
 export { HorizontalLineButton } from './HorizontalLineButton';
+export { EquationButton } from './EquationButton';
+export { EquationStructures, EquationLayoutMenu } from './EquationTools';
+export { EquationFrame } from './EquationFrame';
+export type { EquationFrameProps } from './EquationFrame';
 
 export { ColumnsMenu } from './ColumnsMenu';
 export type { ColumnsMenuProps } from './ColumnsMenu';
@@ -124,6 +128,10 @@ export type { MarginsMenuProps } from './MarginsMenu';
 
 export { FileMenu } from './FileMenu';
 export type { FileMenuProps } from './FileMenu';
+/* Issue #1186 - what the document is called; a host may put it in its title. */
+export { DocumentName } from './DocumentName';
+export { documentNameFor, tabTitle } from './documentName';
+export type { DocumentNameState } from './documentName';
 export { UnsavedChangesDialog } from './UnsavedChangesDialog';
 export type { UnsavedChangesDialogProps } from './UnsavedChangesDialog';
 export { mustAskBeforeLeaving } from './leaveDocument';
@@ -162,6 +170,7 @@ export {
     CommentTools,
     EditingModeMenu,
     NewCommentButton,
+    NewCommentKey,
     ReviewIdentity,
     ShowCommentsButton,
     TrackChangesButton,
@@ -213,7 +222,9 @@ export { InsertTableDialog } from './InsertTableDialog';
 export type { InsertTableDialogProps } from './InsertTableDialog';
 export { EmojiPicker, SymbolPicker } from './SymbolPicker';
 export { TableDesignButton } from './TableDesignButton';
+export { CellBordersButton } from './CellBordersButton';
 export { TableCellButtons, TableLayoutButton } from './TableLayoutButton';
+export { TextDirectionButton } from './TextDirectionButton';
 export { TablePropertiesDialog } from './TablePropertiesDialog';
 export type { TablePropertiesDialogProps } from './TablePropertiesDialog';
 export { SortButton } from './SortButton';

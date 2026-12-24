@@ -275,6 +275,7 @@ impl Edge {
             size_eighth_pt: clamp_border_eighth_pt(&style, u16::from(self.width)),
             style,
             color: self.color,
+            color_theme: None,
             space_pt: (space > 0).then_some(space),
             shadow: self.flags & 0x20 != 0,
             frame: self.flags & 0x40 != 0,

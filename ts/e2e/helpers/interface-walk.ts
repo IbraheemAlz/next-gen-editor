@@ -52,8 +52,8 @@ async function faults(page: Page): Promise<string[]> {
         /* What the reader of the document wrote, names that are the same
            everywhere, and what only developers see. */
         const NOT_OURS =
-            '.editor-page canvas, .a11y-mirror, script, style, bdi, kbd, option, [dir="auto"], ' +
-            '[lang="en"], .nge-symbols__symbol, .nge-layout-menu__name, .nge-linkcard__title, ' +
+            '.editor-page canvas, .a11y-mirror, script, style, bdi, kbd, math, option, ' +
+            '[dir="auto"], [lang="en"], .nge-symbols__symbol, .nge-layout-menu__name, .nge-linkcard__title, ' +
             '.nge-tc__loc, .nge-settings__menu [role="group"]:has([data-nge-renderer-target])';
         const place = (el: Element) => {
             const own = el.closest('[class*="nge-"]');
@@ -95,7 +95,8 @@ async function faults(page: Page): Promise<string[]> {
                     out.add(`"${text.slice(0, 40)}" does not fit ${place(up)}`);
                     break;
                 }
-                /* What scrolls shows the rest of it. */
+                /* What scrolls shows the rest of it, whatever stands around it. */
+                if (style.overflowY === 'auto' || style.overflowY === 'scroll') break;
                 const cuts = style.overflowY === 'hidden' || style.overflowY === 'clip';
                 if (cuts && isOneLine && (ink.top < r.top - 1 || ink.bottom > r.bottom + 1)) {
                     out.add(`"${text.slice(0, 40)}" is cut off by ${place(up)}`);

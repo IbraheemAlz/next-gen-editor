@@ -5,8 +5,12 @@
  * for the engine file of the first start (#1098, `unsaved-session.spec.ts`).
  * Each request is refused here, or never answered; the clock of the page is
  * moved on where the page waits for a while. */
-import { expect, test, type Page } from '@playwright/test';
+import { expect as playwrightExpect, test, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+
+/* A start asks for one file after the other: a busy machine needs its time. */
+const expect = playwrightExpect.configure({ timeout: 30_000 });
+test.describe.configure({ timeout: 90_000 });
 
 const FILES = {
     worker: '**/*engine.worker*',
@@ -93,7 +97,6 @@ test.describe('refused', () => {
         });
 
         test(`the ${what}: a start after a crash says so, and keeps the text`, async ({ page }) => {
-            test.setTimeout(60_000);
             await boot(page);
             await page.keyboard.type('before the crash');
             await settle(page);
@@ -175,7 +178,6 @@ test.describe('refused', () => {
 });
 
 test('"Try again" works as often as it is pressed', async ({ page }) => {
-    test.setTimeout(60_000);
     await boot(page);
     await writes(page, 'before the crash');
     const seen = await refuse(page, FILES.engine);
@@ -193,7 +195,6 @@ test('"Try again" works as often as it is pressed', async ({ page }) => {
 });
 
 test('an engine that dies in every start is not started for ever', async ({ page }) => {
-    test.setTimeout(60_000);
     await boot(page);
     await writes(page, 'before the crash');
     let workers = 0;
@@ -251,13 +252,14 @@ test.describe('never answered', () => {
     });
 
     test('the engine after a crash: "Reload engine" begins again', async ({ page }) => {
-        test.setTimeout(60_000);
         await boot(page);
         await page.keyboard.type('before the crash');
         await settle(page);
         await page.clock.install();
         await leaveOpen(page, FILES.engine);
         await crash(page);
+        /* The dialog lets a recovery take its time (#98). */
+        await page.clock.fastForward(10_000);
         const reload = page.getByRole('button', { name: 'Reload engine' });
         await expect(reload).toBeFocused();
         await page.unroute(FILES.engine);

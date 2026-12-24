@@ -20,6 +20,7 @@
 mod builtin_table_styles_tests;
 mod clipboard;
 pub mod error;
+mod gone_parts;
 mod media_plan;
 pub mod opc;
 mod page_background;
@@ -36,6 +37,9 @@ pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
 mod picture_framing_tests;
+/// Issue #934 — a picture watermark set here.
+#[cfg(test)]
+mod picture_watermark_tests;
 pub mod reader;
 #[cfg(test)]
 mod reader_block_marks_tests;
@@ -57,6 +61,8 @@ mod symbol_marker_tests;
 /* Issues #639 / #808 - the document's tab grid and bar stops, read and
 written back. */
 #[cfg(test)]
+mod shading_tests;
+#[cfg(test)]
 mod tab_stop_tests;
 #[doc(hidden)]
 pub mod test_fixtures;
@@ -77,8 +83,11 @@ pub use opc::archive::{
     read_docx_with_settings,
 };
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
+pub use opc::encrypt::encrypt_package;
 pub use opc::limits::{PackageLimit, PackageLimits};
-pub use parts::omml::{pasted_formula, read_formula};
+pub use parts::omml::{
+    OpenFormula, formula_from, formula_xml, new_formula, open_formula, pasted_formula, read_formula,
+};
 pub use restored_settings::complete_restored_settings;
 pub use writer::{
     build_minimal_docx, save_docx, save_docx_with_notes, write_docx, write_docx_with_notes,

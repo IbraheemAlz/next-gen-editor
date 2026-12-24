@@ -55,14 +55,24 @@ export type { StyleKeyEvent } from './styleShortcuts';
 /* Issue #848 - the formatting shortcuts, and the keys that open a dialog. */
 export {
     FORMAT_SHORTCUT_IDS,
+    chordLabel,
     formatShortcut,
+    formatShortcutKeys,
     formatShortcutLabel,
     onApple,
     withShortcut,
 } from './formatShortcuts';
-export type { FormatKeyEvent, FormatShortcutAction, FormatShortcutId } from './formatShortcuts';
+export type {
+    FormatKeyEvent,
+    FormatShortcutAction,
+    FormatShortcutId,
+    KeyChord,
+} from './formatShortcuts';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
+/* Issue #1186 - whether something is in no file yet, as a signal. */
+export { unsavedChangesOf } from './unsavedChanges';
+export type { UnsavedChanges } from './unsavedChanges';
 /* Issue #847 - the Format Painter's state. */
 export { createFormatPainter, formatPainterFor } from './formatPainter';
 /* Issue #938 - the theme colours of the document, for the palettes. */
@@ -97,6 +107,10 @@ export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddr
 export type { TypedLinkAddress } from './linkAddress';
 export { shortcutChord, shortcutCode, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
+
+/* Issue #162 - the header or footer a story is in, also from its text boxes. */
+export { bandOf } from './storyBand';
+export type { Band, StoryPlace } from './storyBand';
 
 /* Issue #850 - the pages the document has (`pageCount()`), and which page a
  * point is on. */
@@ -220,6 +234,7 @@ export {
 export {
     insertPictures,
     looksLikePicture,
+    PICTURE_FIT,
     readPicture,
     readPictures,
     type PictureFiles,
@@ -254,6 +269,7 @@ export type {
     DocumentDefaults,
     DefaultPageSize,
     ErrorKind,
+    FilePasswordState,
     ReadWarning,
     ReadWarningKind,
     SaveNote,
@@ -293,6 +309,8 @@ export type {
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
+    CellFill,
+    CellTextDirection,
     CellMarginSides,
     ParagraphSortKey,
     TextFieldsReport,
@@ -312,6 +330,8 @@ export type {
     ControlDay,
     ControlValue,
     ControlAppearance,
+    EquationState,
+    EquationAlign,
     BridgeHfRole,
     FieldKind,
     TocSwitches,
@@ -336,9 +356,11 @@ export type {
     AttrsMixed,
     FontSource,
     FontSubstitution,
+    MissingStyle,
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,
+    BridgeSlotMixed,
     EngineStats,
     EngineCapabilities,
     A11yTree,

@@ -1,19 +1,8 @@
 //! Issue #858 — the classes of characters and the space between them (Knuth,
-//! *The TeXbook*, chapter 18).
+//! *The TeXbook*, chapter 18). The classes are the engine's: what somebody
+//! types is read by them too.
 
-/// What a character or an object is to its neighbours.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum Class {
-    #[default]
-    Ord,
-    Op,
-    Bin,
-    Rel,
-    Open,
-    Close,
-    Punct,
-    Inner,
-}
+pub(super) use engine::math_class::{MathClass as Class, class_of, drawn};
 
 /// The space between a left (row) and a right (column) class, in eighteenths
 /// of an em; negative: only in text and display style. A binary operator
@@ -55,55 +44,9 @@ pub(super) fn settle_binary(classes: &mut [(Class, Class)]) {
     }
 }
 
-pub(super) fn class_of(c: char) -> Class {
-    use Class::*;
-    match c {
-        '(' | '[' | '{' | '⌈' | '⌊' | '⟨' | '⟦' | '⟪' | '⟮' | '⟬' | '〈' => Open,
-        ')' | ']' | '}' | '⌉' | '⌋' | '⟩' | '⟧' | '⟫' | '⟯' | '⟭' | '〉' | '!' | '?' => {
-            Close
-        }
-        ',' | ';' | '،' | '؛' => Punct,
-        '…' | '⋯' | '⋮' | '⋰' | '⋱' => Inner,
-        '+' | '−' | '±' | '∓' | '×' | '÷' | '·' | '•' | '∗' | '†' | '‡' => Bin,
-        '=' | '<' | '>' | ':' => Rel,
-        /* Letters and constants among the operators. */
-        '∀'..='∇' | '∎' | '∞' | '∟'..='∢' | '⊤' | '⊿' => Ord,
-        '∏'..='∑' | '∫'..='∳' | '⋀'..='⋃' | '⨀'..='⨜' => Op,
-        '∓'..='∙'
-        | '∧'..='∪'
-        | '∸'
-        | '≀'
-        | '⊌'..='⊎'
-        | '⊓'..='⊡'
-        | '⊹'..='⊽'
-        | '⋄'..='⋇'
-        | '⋉'..='⋌'
-        | '⋎'
-        | '⋏'
-        | '⋒'
-        | '⋓'
-        | '⨝'..='⩥' => Bin,
-        '←'..='⇿' | '∈'..='∍' | '∝' | '∣'..='∦' | '∴'..='⋿' | '⟰'..='⟿' | '⤀'..='⥿' => {
-            Rel
-        }
-        '⩦'..='⫿' => Rel,
-        _ => Ord,
-    }
-}
-
 /// Operators whose limits stand beside them in a display formula too.
 pub(super) fn is_integral(c: char) -> bool {
     matches!(c, '∫'..='∳' | '⨋'..='⨜')
-}
-
-/// The character a formula draws for a typed one.
-pub(super) fn drawn(c: char) -> char {
-    match c {
-        '-' => '−',
-        '*' => '∗',
-        '\'' => '′',
-        c => c,
-    }
 }
 
 /// The width of a space, in em; `None` for a character that is none (or an

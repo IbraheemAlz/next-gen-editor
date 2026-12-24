@@ -48,21 +48,20 @@ test('#682 File menu: open with Enter, arrows rove, submenus follow the arrows, 
     expect(await root.getAttribute('aria-labelledby')).toBe(await trigger.getAttribute('id'));
     expect(await trigger.getAttribute('aria-controls')).toBe(await root.getAttribute('id'));
 
-    /* Issues #399 / #849 - Word's order: New, Open, Save, Print, Export,
-       Close. */
-    const items = [/^New/, /^Open/, /^Save/, /^Print/, /^Export/, /^Close/].map((name) =>
-        page.getByRole('menuitem', { name }),
-    );
-    const [first, second, exportItem, last] = [items[0]!, items[1]!, items[4]!, items[5]!];
+    /* Issues #399 / #849 - Word's order: New, Open, Save, Encrypt, Print,
+       Export, Close. */
+    const names = [/^New/, /^Open/, /^Save/, /^Encrypt/, /^Print/, /^Export/, /^Close/];
+    const items = names.map((name) => page.getByRole('menuitem', { name }));
+    const [first, second, exportItem, last] = [items[0]!, items[1]!, items[5]!, items[6]!];
 
     /* Opening moved focus into the list: the first item. */
     await expect(first, await focusedName(page)).toBeFocused();
     /* Roving tabindex: exactly one item is in the tab sequence. */
-    expect(await tabIndexes(root)).toEqual([0, -1, -1, -1, -1, -1]);
+    expect(await tabIndexes(root)).toEqual([0, -1, -1, -1, -1, -1, -1]);
 
     await page.keyboard.press('ArrowDown');
     await expect(second).toBeFocused();
-    expect(await tabIndexes(root)).toEqual([-1, 0, -1, -1, -1, -1]);
+    expect(await tabIndexes(root)).toEqual([-1, 0, -1, -1, -1, -1, -1]);
     for (const item of items.slice(2)) {
         await page.keyboard.press('ArrowDown');
         await expect(item).toBeFocused();
@@ -352,8 +351,14 @@ test('#682 / #685 Settings menu: haspopup, menu semantics, disabled items skippe
         await expect(hud).toBeFocused();
     }
     await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: /^Keyboard shortcuts/ })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
     await expect(english).toBeFocused();
     await page.keyboard.press('End');
+    await expect(telemetry).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.getByRole('menuitem', { name: /^Your name/ })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
     await expect(telemetry).toBeFocused();
     await expect(telemetry).toHaveAttribute('aria-checked', 'false');
 

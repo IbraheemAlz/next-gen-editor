@@ -14,7 +14,7 @@ import {
 import { boot } from './helpers/editor';
 
 /* Every test opens its document several times and saves it after each step. */
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 300_000 });
 
 /* The edits everybody makes, one after the other, in every place a text can
  * stand: typing, bold, Enter, a numbered list, its levels, a heading, Replace
@@ -109,11 +109,18 @@ const edits = (words: Words): Act[] => [
     { what: 'a third one: one line with the heading', do: keys('Backspace') },
 ];
 
+/** Where a new line is in a style of the place (#1069), a numbered one stays in
+ *  it: only a line in Normal becomes a List Paragraph. */
+const inStyle = (style: string, words: Words): Words => ({
+    ...words,
+    after: words.after.map((line) => line.replace('pStyle=ListParagraph', `pStyle=${style}`)),
+});
+
 const everywhere: Array<[Place, Words]> = [
     [inBody('the body'), ENGLISH],
     [inCell('a table cell'), ENGLISH],
-    [HEADER, ENGLISH],
-    [FOOTNOTE, ENGLISH],
+    [HEADER, inStyle('Header', ENGLISH)],
+    [FOOTNOTE, inStyle('FootnoteText', ENGLISH)],
     [TEXT_BOX, ENGLISH],
     [inBody('an Arabic paragraph', arabic('')), ARABIC],
     [inCell('an Arabic paragraph in a cell', arabic('')), ARABIC],

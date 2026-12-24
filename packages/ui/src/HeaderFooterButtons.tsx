@@ -18,6 +18,7 @@
  */
 import { type Component } from 'solid-js';
 import {
+    bandOf,
     createEditorCommands,
     createEditorState,
     type EditorState,
@@ -28,10 +29,12 @@ import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './HeaderFooterButtons.css';
 
-/** The band being edited; a note and a text box are stories too (issue #80). */
+/** The header or footer being edited, in one of its text boxes too (issue
+ *  #162); a note and a text box of the body are stories as well (issue #80). */
 export function editedBand(state: Pick<EditorState, 'editingStory'>) {
     const story = state.editingStory();
-    return story?.area === 'Header' || story?.area === 'Footer' ? story : undefined;
+    const area = bandOf(story);
+    return story && area ? { ...story, area } : undefined;
 }
 
 export const HeaderFooterButtons: Component = () => {

@@ -15,7 +15,8 @@
  * What it promises:
  *   - `role="tablist"` / `tab` / `tabpanel`; the arrow keys, Home and End move
  *     between the tabs and open them, Tab goes on into the row. Ctrl+F6 goes
- *     from the document to the open tab and back, Escape goes back too.
+ *     from the document to the open tab, on to the column beside the page and
+ *     back (`landmarks.ts`), Escape goes back too.
  *   - A click never takes the focus or the selection from the document: only
  *     a box one types into takes the focus.
  *   - A row is one line at any width. When the room is short, what a group has
@@ -63,6 +64,7 @@ import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { interfaceLanguage, t } from './language';
 import { keepInWindow } from './keepInWindow';
+import { addLandmark, goRound } from './landmarks';
 import { PopupHost } from './popupHost';
 import {
     fitGroups,
@@ -187,6 +189,8 @@ export interface RibbonProps {
     start?: JSX.Element;
     /** At the far end of the strip, on every tab. */
     end?: JSX.Element;
+    /** In the room between the tabs and the far end; it may be none. */
+    name?: JSX.Element;
 }
 
 export const Ribbon: ParentComponent<RibbonProps> = (props) => {
@@ -199,9 +203,15 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             chosen(),
         ),
     );
-    /* The table was left: its tab is not to open by itself in the next one. */
+    /* The table was left: its tab is not to open by itself in the next one, and
+     * who deleted it with the keys, from a menu of that tab, stands in the
+     * document again (issue #1155). */
     createEffect(() => {
-        if (chosen() !== undefined && chosen() !== open()) setChosen(undefined);
+        if (chosen() === undefined || chosen() === open()) return;
+        setChosen(undefined);
+        const had = document.activeElement;
+        const gone = had === null || had === document.body || had.getClientRects().length === 0;
+        if (gone) focusEditorInput();
     });
 
     const [stripFit, setStripFit] = createSignal<StripFit>(
@@ -279,6 +289,14 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
         setChosen(id);
         buttons.get(id)?.focus();
     };
+
+    addLandmark({
+        root: () => root,
+        enter: () => {
+            goTo(open());
+            return root.contains(document.activeElement);
+        },
+    });
 
     const [row, setRow] = createSignal(keptRow(kept('local', KEPT)));
     const showing = createMemo(() => rowShows(row()));
@@ -360,18 +378,25 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             e.stopPropagation();
             if (e.key === 'F1') {
                 if (!e.repeat) change('switch');
-            } else if (root.contains(document.activeElement)) {
-                focusEditorInput();
-                change('done');
             } else {
-                goTo(open());
+                goRound(e.shiftKey);
+                if (!root.contains(document.activeElement)) change('done');
             }
         };
         const onMouseDown = (e: MouseEvent) => {
             if (composing || !(e.target instanceof Element)) return;
             if (!e.target.closest(TAKES_FOCUS)) e.preventDefault();
         };
+        /* Issue #1155 - a check box is a switch as well. Pressed, or its words,
+         * it takes the focus, which goes back; whoever came with the keys stays. */
+        const onTicked = (e: Event) => {
+            const box = e.target;
+            if (!(box instanceof HTMLInputElement) || box.type !== 'checkbox') return;
+            if (box.closest('[role="dialog"]') || box.matches(':focus-visible')) return;
+            focusEditorInput();
+        };
         root.addEventListener('mousedown', onMouseDown);
+        root.addEventListener('change', onTicked);
         document.addEventListener('compositionstart', onComposition, true);
         document.addEventListener('compositionend', onComposition, true);
         document.addEventListener('keydown', onKey, true);
@@ -485,6 +510,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
                         </Show>
                     </div>
                 </div>
+                <div class="nge-ribbon__name">{props.name}</div>
                 <div ref={end} class="nge-ribbon__end">
                     {props.end}
                     <FoldSwitch
@@ -691,7 +717,11 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
         const place = () => keepInWindow(box);
         place();
         const onPointerDown = (e: PointerEvent) => {
-            if (e.target instanceof Node && !root.contains(e.target)) row.setOpened(undefined);
+            /* A control of the same group beside the box is outside too: the
+               colours that open from it would lie under the box. */
+            const at = e.target;
+            if (!(at instanceof Node) || box.contains(at) || trigger()?.contains(at)) return;
+            row.setOpened(undefined);
         };
         const onKey = (e: KeyboardEvent) => {
             if (e.key !== 'Escape' || e.isComposing) return;

@@ -1,9 +1,10 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { boot, settle } from './helpers/editor';
-import type { PickedFile } from './helpers/files';
+import { openFile, type PickedFile } from './helpers/files';
 import { clickRect, insertPng, pixels, waitForImages } from './helpers/images';
-import { ar, Walk } from './helpers/interface-walk';
+import { ar, told, Walk } from './helpers/interface-walk';
+import { replyTo } from './helpers/replies';
 import { DOCX_MIME } from './helpers/tables';
 
 /* Issue #454 - the interface in Arabic (`packages/ui/src/language.ts`): chosen
@@ -171,6 +172,7 @@ test('a screen reader hears Arabic: the names in the document, what a command di
     await page
         .getByRole('menuitem', { name: ar('{cols} × {rows} table', { cols: 3, rows: 2 }), exact: true })
         .click();
+    await told(page);
     await expect(page.locator('[aria-live="polite"].visually-hidden')).toHaveText(
         'تم إدراج جدول، عدد الصفوف 2 وعدد الأعمدة 3',
     );
@@ -217,6 +219,20 @@ for (const width of [1280, 1475]) {
         await walk.doors(page.locator('.editor-page').first(), 'picture');
         await page.keyboard.press('Escape');
         await tab(page, ar('Insert')).click();
+        await button(page, ar('Insert text box')).click();
+        await told(page);
+        await page.keyboard.press('Escape');
+        await tab(page, ar('Shape')).click();
+        await walk.look('shape');
+        await walk.doors(ribbon, 'shape');
+        await page.keyboard.press('Escape');
+        await tab(page, ar('Insert')).click();
+        await button(page, ar('Equation')).click();
+        await told(page);
+        await tab(page, ar('Equation')).click();
+        await walk.look('equation');
+        await walk.doors(ribbon, 'equation');
+        await tab(page, ar('Insert')).click();
         await walk.door(
             () => button(page, ar('Edit header')).click(),
             'header',
@@ -243,12 +259,14 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     await page.keyboard.press('ControlOrMeta+h');
     const pane = page.locator('.nge-navigation');
     await pane.getByRole('textbox', { name: ar('Search in document') }).fill('كلمة');
+    await told(page);
     await expect(pane.locator('.nge-navigation__row').first()).toBeVisible();
     await walk.look('find');
     await pane.getByRole('button', { name: ar('Search options') }).click();
     await walk.look('search options');
     await page.keyboard.press('Escape');
     await pane.getByRole('button', { name: ar('Replace All') }).click();
+    await told(page);
     await expect(pane.locator('.nge-navigation__done')).not.toBeEmpty();
     await walk.look('replaced');
     await button(page, ar('Close navigation')).click();
@@ -265,6 +283,7 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     await card.getByRole('button', { name: ar('Reply to comment') }).click();
     await walk.look('reply');
     await card.getByRole('button', { name: ar('Resolve comment') }).click();
+    await told(page);
     await expect(card.getByRole('button', { name: ar('Reopen comment') })).toBeVisible();
     await walk.look('resolved');
 
@@ -274,6 +293,7 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     await page.keyboard.insertText(' جديد');
     await page.keyboard.press('ControlOrMeta+Shift+Home');
     await page.keyboard.press('ControlOrMeta+b');
+    await told(page);
     await expect(page.locator('.nge-tc__row')).toHaveCount(2);
     await walk.look('changes');
 
@@ -294,41 +314,48 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
 
     await tab(page, ar('References')).click();
     await button(page, ar('Insert footnote')).click();
+    await told(page);
     await expect(button(page, ar('Close footnote editing'))).toBeVisible();
     await walk.look('footnote');
     await button(page, ar('Close footnote editing')).click();
     await tab(page, ar('Insert')).click();
     await button(page, ar('Insert text box')).click();
+    await told(page);
     await expect(button(page, ar('Close text box editing'))).toBeVisible();
     await walk.look('text box');
 
     await button(page, ar('File')).click();
     await page.getByRole('menuitem', { name: ar('New') }).click();
+    await told(page);
     const question = page.getByRole('dialog', { name: ar('Save your changes?') });
     await expect(question).toBeVisible();
     await walk.look('unsaved changes');
     await question.getByRole('button', { name: ar('Don’t save') }).click();
+    await told(page);
     await expect(question).toHaveCount(0);
-    const open = (file: PickedFile): Promise<void> =>
-        page.locator('.nge-fm input[type="file"]').setInputFiles(file);
-    await open({ name: 'تالف.docx', mimeType: DOCX_MIME, buffer: Buffer.from('no package') });
+    const refused = (file: PickedFile) =>
+        replyTo(page, ['OPEN_DOCUMENT'], () =>
+            page.locator('.nge-fm input[type="file"]').setInputFiles(file),
+        );
+    await refused({ name: 'تالف.docx', mimeType: DOCX_MIME, buffer: Buffer.from('no package') });
     await expect(page.locator('.nge-fm__error')).toBeVisible();
     await walk.look('a damaged file');
-    await open(fixture('encrypted_agile.docx'));
+    await refused(fixture('encrypted_agile.docx'));
     const locked = page.getByRole('dialog', { name: ar('Password required') });
     await locked.locator('input').fill('wrong');
-    await locked.getByRole('button', { name: ar('Open') }).click();
-    /* The key takes 100 000 rounds. */
-    await expect(locked.getByRole('alert')).not.toBeEmpty({ timeout: 60_000 });
+    await replyTo(page, ['OPEN_DOCUMENT'], () =>
+        locked.getByRole('button', { name: ar('Open') }).click(),
+    );
+    await expect(locked.getByRole('alert')).not.toBeEmpty();
     await walk.look('password');
     await locked.getByRole('button', { name: ar('Cancel') }).click();
-    await open(fixture('forms_protected.docx'));
+    await openFile(page, fixture('forms_protected.docx'));
     await expect(page.locator('.nge-protection')).toBeVisible();
-    await settle(page);
     await walk.look('protected');
     await text.focus();
     await page.keyboard.press('ControlOrMeta+Home');
     await page.keyboard.type('x');
+    await settle(page);
     await expect(page.locator('.nge-toast__message')).toBeVisible();
     await walk.look('refused');
 

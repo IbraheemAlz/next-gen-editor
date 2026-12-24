@@ -23,7 +23,7 @@ import { createMenu, type MenuController } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick, type IconName } from './icons';
 import { t } from './language';
-import { UNFRAMED, mirrored, resetSize, turnedBy, type Framing } from './pictureModel';
+import { framingOf, mirrored, resetSize, turnedBy, type Framing } from './pictureModel';
 import { PictureSizeDialog } from './PictureSizeDialog';
 import { pictureToolsFor, type ToolPicture } from './pictureToolsState';
 import { protectionGate } from './protectionGate';
@@ -79,16 +79,12 @@ const WRAP_MODES: readonly { mode: ImageWrapMode; label: string; icon: IconName;
     ];
 
 /** Why the object has to stay in the line of text; `undefined` when it need
- *  not. A paragraph in a table in a table is five steps away. */
-const staysInLine = (p: ToolPicture | undefined): string | undefined => {
-    if (!p || p.canFloat) return undefined;
-    return p.path.steps.length > 3
-        ? t('In a table inside a table it stays in line with the text for now')
-        : t('In a footnote or endnote it stays in line with the text');
-};
+ *  not. */
+const staysInLine = (p: ToolPicture | undefined): string | undefined =>
+    !p || p.canFloat ? undefined : t('In a footnote or endnote it stays in line with the text');
 
 /** The rows of Word's Wrap Text menu. */
-const WrapChoices: Component<{ menu: MenuController }> = (props) => {
+export const WrapChoices: Component<{ menu: MenuController }> = (props) => {
     const cmd = createEditorCommands();
     const tools = pictureToolsFor(useEngine());
     const now = (): ImageWrapMode | undefined => {
@@ -96,7 +92,7 @@ const WrapChoices: Component<{ menu: MenuController }> = (props) => {
         return p && (p.wrap ?? 'inline');
     };
     const choose = async (mode: ImageWrapMode): Promise<void> => {
-        props.menu.close();
+        props.menu.root().close();
         tools.finishCrop();
         const p = tools.picture();
         focusEditorInput();
@@ -222,6 +218,16 @@ const TURNS: readonly { label: string; icon: IconName; next: (f: Framing) => Fra
     { label: 'Flip horizontal', icon: 'flip-horizontal', next: (f) => mirrored(f, 'horizontal') },
 ];
 
+/** Why the object stays upright; `undefined` when it need not. */
+const staysUpright = (p: ToolPicture | undefined): string | undefined => {
+    if (!p || p.canTurn) return undefined;
+    return t(
+        p.textBox
+            ? 'A text box stays upright for now: its text cannot be turned yet'
+            : 'This cannot be turned',
+    );
+};
+
 export const RotateMenu: Component = () => {
     const tools = pictureToolsFor(useEngine());
     const state = createEditorState();
@@ -231,7 +237,7 @@ export const RotateMenu: Component = () => {
         menu.close();
         tools.finishCrop();
         const p = tools.picture();
-        if (p?.hasFile) void tools.change({ framing: next(p.framing) });
+        if (p?.canTurn) void tools.change({ framing: next(p.framing) });
         focusEditorInput();
     };
     return (
@@ -239,8 +245,8 @@ export const RotateMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(t('Turn or mirror the picture'))}
-                disabled={!tools.picture()?.hasFile || gate.locked()}
+                title={gate.title(staysUpright(tools.picture()) ?? t('Turn or mirror it'))}
+                disabled={!tools.picture()?.canTurn || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="rotate-right" />
@@ -357,10 +363,13 @@ export const ResetPictureButton: Component = () => {
         focusEditorInput();
         if (!p?.hasFile) return;
         const evt = await cmd.getPictureDetails(p);
-        const natural = evt.type === 'PICTURE_DETAILS' ? evt.details?.natural_size : undefined;
+        const natural = evt.type === 'PICTURE_DETAILS' ? evt.details : undefined;
         /* Another picture meanwhile: not the one that was asked about. */
         if (tools.picture()?.key !== p.key) return;
-        await tools.change({ framing: UNFRAMED, size: resetSize(p.framing, p.size, natural) });
+        await tools.change({
+            framing: framingOf(natural?.natural_framing),
+            size: resetSize(p.framing, p.size, natural?.natural_size),
+        });
     };
     return (
         <button

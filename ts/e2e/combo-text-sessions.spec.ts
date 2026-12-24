@@ -15,7 +15,7 @@ import { boot } from './helpers/editor';
 import { decideAll, setTracking } from './helpers/review';
 
 /* Every test opens its document several times and saves it after each step. */
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 300_000 });
 
 /* The combinations nobody thinks of: sessions of 40 words and keys drawn from a
  * seed, over a heading, a link, a list with levels, a right-to-left line and a

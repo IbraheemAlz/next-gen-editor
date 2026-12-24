@@ -2,9 +2,9 @@
  * Dialog — modal primitive built on solid-js/web `<Portal>`.
  *
  * Renders backdrop + chrome at document.body level so the modal is
- * never clipped by the editor surface's z-index stack. Backdrop click
- * + ESC keypress both dismiss; pass a tabbable element in the body
- * with `autofocus` for keyboard-first flows.
+ * never clipped by the editor surface's z-index stack. ESC dismisses, and so
+ * does a press on the backdrop while nothing was entered (issue #1164); pass
+ * a tabbable element in the body with `autofocus` for keyboard-first flows.
  *
  * Composition slots:
  *   - `title` (string) — header text + close button row
@@ -36,7 +36,9 @@ export interface DialogProps {
     size?: 'sm' | 'md' | 'lg' | undefined;
     /** Whether ESC closes. Default true. */
     dismissOnEsc?: boolean | undefined;
-    /** Whether backdrop click closes. Default true. */
+    /** Whether a press on the backdrop closes. Default: until something is
+     *  typed or chosen in the dialog, which a slip of the mouse must not throw
+     *  away. */
     dismissOnBackdrop?: boolean | undefined;
     /** ARIA-labelled body description, optional. */
     description?: string | undefined;
@@ -80,14 +82,19 @@ export const Dialog: ParentComponent<DialogProps> = (props) => {
         });
     });
 
+    let entered = false;
+    createEffect(() => {
+        if (props.open) entered = false;
+    });
+
     const onBackdropMouseDown = (e: MouseEvent) => {
-        if (props.dismissOnBackdrop === false) return;
         /* Only fire when the press starts on the backdrop itself
          * (target === currentTarget) — a click that began inside the
          * chrome but ended outside should NOT close. */
-        if (e.target === e.currentTarget) {
-            props.onClose();
-        }
+        if (e.target !== e.currentTarget) return;
+        if (props.dismissOnBackdrop ?? !entered) props.onClose();
+        /* The box one types in keeps the focus. */
+        else e.preventDefault();
     };
 
     const sizeClass = () => `nge-dialog--${props.size ?? 'md'}`;
@@ -98,6 +105,7 @@ export const Dialog: ParentComponent<DialogProps> = (props) => {
                 <div
                     class="nge-dialog-overlay"
                     onMouseDown={onBackdropMouseDown}
+                    onInput={() => (entered = true)}
                 >
                     <div
                         ref={dialogEl}

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { images } from './helpers/images';
 import { layoutOptions, wrapNow, wrapText } from './helpers/picture-tools';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -51,10 +52,8 @@ const dispatch = (page: Page, cmd: unknown): Promise<any> =>
 /** The engine's picture rects, keyed by owning story (`1@0` = the outer
  *  box's story, `1@0/1@0` = the nested box's). */
 async function pictures(page: Page): Promise<Record<string, Img>> {
-    const evt = await dispatch(page, { type: 'GET_IMAGE_RECTS' });
-    if (evt.type !== 'IMAGE_RECTS') throw new Error(`GET_IMAGE_RECTS → ${evt.type}`);
     const out: Record<string, Img> = {};
-    for (const im of evt.images as Img[]) out[im.story_rid ?? ''] = im;
+    for (const im of (await images(page)) as unknown as Img[]) out[im.story_rid ?? ''] = im;
     return out;
 }
 
