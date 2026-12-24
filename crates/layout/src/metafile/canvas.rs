@@ -4,8 +4,8 @@
 
 use super::dib::{Dib, Look};
 use super::{
-    Across, Down, MAX_BITMAPS, MAX_MARKS, MAX_PIXELS, MAX_SAVED, MAX_SEGMENTS, MAX_WORDS, Mark,
-    Metafile, Placed, What, Words,
+    Across, Down, MAX_BITMAPS, MAX_LETTERS, MAX_MARKS, MAX_PIXELS, MAX_SAVED, MAX_SEGMENTS,
+    MAX_WORDS, Mark, Metafile, Placed, What, Words,
 };
 use crate::boxes::{Point, Size};
 use crate::vector::{
@@ -265,6 +265,7 @@ pub(super) struct Canvas {
     bitmaps: Vec<Dib>,
     segments: usize,
     words: usize,
+    letters: usize,
     pixels: u64,
 }
 
@@ -282,6 +283,7 @@ impl Canvas {
             bitmaps: Vec::new(),
             segments: 0,
             words: 0,
+            letters: 0,
             pixels: 0,
         }
     }
@@ -853,11 +855,13 @@ impl Canvas {
         let shown = line.options & GLYPHS == 0
             && self.open.is_none()
             && !line.text.trim().is_empty()
-            && self.words < MAX_WORDS;
+            && self.words < MAX_WORDS
+            && self.letters < MAX_LETTERS;
+        let room = MAX_LINE.min(MAX_LETTERS.saturating_sub(self.letters));
         if shown {
             let turned = self.state.world[1].atan2(self.state.world[0]);
             let words = Words {
-                text: line.text.chars().take(MAX_LINE).collect(),
+                text: line.text.chars().take(room).collect(),
                 at: self.place(at),
                 across: match align & 6 {
                     6 => Across::Centre,
@@ -895,6 +899,7 @@ impl Canvas {
                     self.clip_to(rect);
                 }
                 self.words += 1;
+                self.letters += words.text.chars().count();
                 self.mark(What::Words(Box::new(words)));
                 self.state.clip = clip;
             }

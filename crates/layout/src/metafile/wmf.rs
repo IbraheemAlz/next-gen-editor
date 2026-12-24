@@ -6,6 +6,7 @@ use super::code_pages;
 use super::dib::{self, Dib};
 use super::{Fields, MAX_OBJECTS, MAX_RECORDS, Metafile};
 use crate::boxes::Size;
+use std::collections::BTreeSet;
 
 /// The key of the header programs put in front of a file to say how large the
 /// picture is (2.3.2.3).
@@ -97,26 +98,24 @@ impl<'a> Iterator for Records<'a> {
 #[derive(Default)]
 struct Objects {
     slots: Vec<Option<Object>>,
-    /// No number below is free.
-    low: usize,
+    /// The numbers that are free again. Issue #1408 — kept, not looked for: a
+    /// file may free the first of 65,536 half a million times.
+    free: BTreeSet<usize>,
 }
 
 impl Objects {
     fn make(&mut self, object: Object) {
-        while self.slots.get(self.low).is_some_and(Option::is_some) {
-            self.low += 1;
-        }
-        if let Some(slot) = self.slots.get_mut(self.low) {
-            *slot = Some(object);
-        } else if self.slots.len() < MAX_OBJECTS {
-            self.slots.push(Some(object));
+        match self.free.pop_first() {
+            Some(number) => self.slots[number] = Some(object),
+            None if self.slots.len() < MAX_OBJECTS => self.slots.push(Some(object)),
+            None => {}
         }
     }
 
     fn drop(&mut self, number: usize) {
-        if let Some(slot) = self.slots.get_mut(number) {
-            *slot = None;
-            self.low = self.low.min(number);
+        let slot = self.slots.get_mut(number);
+        if slot.and_then(Option::take).is_some() {
+            self.free.insert(number);
         }
     }
 }

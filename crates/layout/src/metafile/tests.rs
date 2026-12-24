@@ -710,3 +710,14 @@ fn a_file_is_played_once() {
     assert_eq!(bitmap_file(&media, "word/media/image1.emf"), None);
     assert_eq!(bitmap_file(&media, "word/media/image1.emf#99"), None);
 }
+
+/// Issue #1408 — the letters of all lines together have a bound, not only
+/// those of each line.
+#[test]
+fn a_picture_shows_a_limited_number_of_letters() {
+    let line = [b'a'; 4_000];
+    let lines = (0..100).fold(Wmf::new(1_000, 1_000), |file, _| file.text(&line, 10, 10));
+    let m = read(&lines.finish()).expect("a picture");
+    let letters = words(&m).iter().map(|w| w.text.chars().count());
+    assert_eq!(letters.sum::<usize>(), MAX_LETTERS);
+}

@@ -41,6 +41,10 @@ use std::sync::Arc;
 pub const MAX_MARKS: usize = 50_000;
 const MAX_SEGMENTS: usize = 400_000;
 pub const MAX_WORDS: usize = 3_000;
+/// Issue #1408 — the letters of all words together. Each becomes a glyph of 64
+/// bytes every time the picture is drawn, and [`MAX_WORDS`] full lines, 16 KB of
+/// a file, were 12 million. A page of a book has 3,000.
+const MAX_LETTERS: usize = 200_000;
 pub const MAX_BITMAPS: usize = 500;
 /// Pixels of one bitmap, and of all of them.
 const MAX_BITMAP_PIXELS: u64 = 8_000_000;
