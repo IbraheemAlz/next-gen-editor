@@ -333,6 +333,8 @@ describe('trap handling', () => {
         worker().onerror?.({ message: 'worker blew up' });
         await expect(p).rejects.toThrow('recovering');
         expect(onCrash).toHaveBeenCalledTimes(1);
+        /* Issue #653 - it raised an error, it did not end. */
+        expect(worker().terminated).toBe(true);
     });
 
     it('until recover() runs, dispatch fails fast instead of posting to a dead worker', async () => {

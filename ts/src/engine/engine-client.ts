@@ -1369,7 +1369,9 @@ export class EngineClient {
             return {
                 candidates: [{ seq: 0, snapshot: new Uint8Array(0) }],
                 commands: [],
-                lastSeq: 0,
+                /* Issue #653 - behind every row that may still be stored: no
+                   session has logged a command per millisecond since 1970. */
+                lastSeq: Date.now(),
                 logComplete: false,
                 journalGapSeqs: [],
             };
@@ -1920,6 +1922,9 @@ export class EngineClient {
     private onTrap(stack: string): void {
         if (this.recovering) return;
         this.recovering = true;
+        /* Issue #653 - one that raised an error lives on, and would write its
+           rows and snapshots into the log of the worker that follows it. */
+        this.worker.terminate();
         /* Issue #99 — count the streak by the backend the TRAPPED
            generation painted with; any non-Vello trap breaks it. */
         if (this.stableTimer !== undefined) {
