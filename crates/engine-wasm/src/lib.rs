@@ -34017,7 +34017,8 @@ mod tests {
     /// with its `<w:tblHeader>` row repeated on every page, reports no
     /// degradation, and every fragment's geometry maps back to the MODEL
     /// row (`TableRowBox::source_row`): body rows 1..=120 appear exactly
-    /// once and in order across the pages, the header clones map to row 0.
+    /// once and in order across the pages, the header clones map to row 0 for
+    /// Find and to nothing for a caret (issue #1072).
     #[test]
     fn split_table_fragments_map_geometry_to_model_rows() {
         let mut d = DocumentTree::from_text("intro");
@@ -34034,21 +34035,20 @@ mod tests {
         let engine = test_engine_with_doc(d);
         let (pages, _, _, info) = engine.build_pages(1.0, false, None).expect("pages");
         assert!(info.degradations.is_empty(), "{:?}", info.degradations);
-        let mut fragments = 0usize;
-        let mut rows_seen: Vec<u32> = Vec::new();
-        for page in &pages {
-            for b in &page.blocks {
-                let LayoutBlock::Table(tb) = b else { continue };
+        let faces = FaceMap::new();
+        for copies in [true, false] {
+            let mut fragments = 0usize;
+            let mut rows_seen: Vec<u32> = Vec::new();
+            for tb in pages.iter().flat_map(|p| &p.blocks) {
+                let LayoutBlock::Table(tb) = tb else { continue };
                 fragments += 1;
                 assert!(tb.rows[0].header, "every fragment opens with the header");
                 let mut out = Vec::new();
-                collect_table_line_geom(
-                    tb,
-                    1,
-                    (0.0, 0.0),
-                    TableLines::of(FlowPart::default(), &FaceMap::new()),
-                    &mut out,
-                );
+                let asked = TableLines {
+                    copies,
+                    ..TableLines::of(FlowPart::default(), &faces)
+                };
+                collect_table_line_geom(tb, 1, (0.0, 0.0), asked, &mut out);
                 for g in &out {
                     match g.path.steps.get(1) {
                         Some(BridgePathStep::Cell { row, .. }) => rows_seen.push(*row),
@@ -34056,15 +34056,15 @@ mod tests {
                     }
                 }
             }
+            assert!(fragments >= 3, "120 rows span several pages ({fragments})");
+            let body: Vec<u32> = rows_seen.iter().copied().filter(|&r| r != 0).collect();
+            assert_eq!(body, (1..=120).collect::<Vec<u32>>());
+            assert_eq!(
+                rows_seen.iter().filter(|&&r| r == 0).count(),
+                if copies { fragments } else { 1 },
+                "all header lines map to model row 0"
+            );
         }
-        assert!(fragments >= 3, "120 rows span several pages ({fragments})");
-        let body: Vec<u32> = rows_seen.iter().copied().filter(|&r| r != 0).collect();
-        assert_eq!(body, (1..=120).collect::<Vec<u32>>());
-        assert_eq!(
-            rows_seen.iter().filter(|&&r| r == 0).count(),
-            fragments,
-            "one header line per fragment, all mapped to model row 0"
-        );
     }
 
     /// Recorded on the pre-#87 adapter via `--nocapture`. Issue #329 — the

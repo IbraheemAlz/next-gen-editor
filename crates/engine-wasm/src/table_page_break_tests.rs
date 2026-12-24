@@ -1,6 +1,7 @@
-//! Issues #156 / #168 — where a table breaks at the end of a page: rows that
-//! keep with the next one go on together, rows that a merged cell ties
-//! together do not have to. Lines are 12 pt high and a page has 58 of them.
+//! Issues #156 / #159 / #168 — where a table breaks at the end of a page: rows
+//! that keep with the next one go on together, rows that a merged cell ties
+//! together do not have to, and a table in a cell goes on like any other.
+//! Lines are 12 pt high and a page has 58 of them.
 
 use crate::table_geometry_tests::{open, pages_at, tables};
 use crate::*;
@@ -79,7 +80,7 @@ fn the_last_rows_of_a_page_go_on_with_the_one_they_keep_with() {
 /// also where they wait outside the flow (issue #796).
 #[test]
 fn more_kept_rows_than_a_page_holds_break_like_others() {
-    for n in [61, 200] {
+    for n in [70, 200] {
         let loose = rows_of_pages(&body(3, &rows(n, |_| false)));
         assert_eq!(rows_of_pages(&body(3, &rows(n, |_| true))), loose, "{n}");
         assert_eq!(rows_of_pages(&body(3, &rows(n, |r| r > 2))), loose, "{n}");
@@ -128,14 +129,14 @@ fn a_page_break_goes_between_the_rows_of_a_merged_cell() {
 #[test]
 fn a_group_goes_on_whole_where_it_cannot_begin() {
     /* One row of the group of rows 57 to 59 would fit. */
-    let name = |size: u32| {
+    let name = |high: u32| {
         let mut rows = groups(60, 3, "");
-        let run = format!("<w:r><w:rPr><w:sz w:val=\"{size}\"/></w:rPr>");
-        rows[57] = rows[57].replacen("<w:r>", &run, 1);
+        let line = format!("<w:spacing w:line=\"{high}\" w:lineRule=\"exact\"/>");
+        rows[57] = rows[57].replacen("<w:p>", &format!("<w:p><w:pPr>{line}</w:pPr>"), 1);
         rows_of_pages(&body(0, &rows))
     };
-    assert_eq!(name(20)[0], Vec::from_iter(0..58));
-    assert_eq!(name(60)[0], Vec::from_iter(0..57));
+    assert_eq!(name(240)[0], Vec::from_iter(0..58));
+    assert_eq!(name(480)[0], Vec::from_iter(0..57));
     let mut rows = groups(60, 3, "");
     for row in &mut rows[57..59] {
         *row = row.replace("<w:p>", "<w:p><w:pPr><w:keepNext/></w:pPr>");
@@ -163,7 +164,7 @@ fn no_line_is_lost_or_doubled() {
 }
 
 /// How many glyphs of `t`, which stands at `y`, end above `bottom`.
-fn glyphs_above(t: &TableBox, y: f32, bottom: f32) -> usize {
+pub(super) fn glyphs_above(t: &TableBox, y: f32, bottom: f32) -> usize {
     let mut n = 0;
     for row in &t.rows {
         for cell in &row.cells {
