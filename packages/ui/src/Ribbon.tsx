@@ -25,7 +25,8 @@
  *     `keep` says which goes last). Only where not even these fit is there a
  *     second line. All widths are measured, there are no breakpoints. A
  *     group's DOM never moves, so its state stays.
- *   - A contextual tab (`when`) appears without opening itself, and Home opens
+ *   - A contextual tab (`when`) appears without opening itself, unless it says
+ *     that it `opens` (the one of a picture, as in Word for the web). Home opens
  *     when the thing it is about is left.
  *   - The button at the end of the row, Ctrl+F1 and a double click on a tab
  *     leave only the tabs (issue #1065, `ribbonRow.ts`; the browser keeps it).
@@ -84,6 +85,10 @@ interface TabEntry {
     readonly id: string;
     readonly label: string;
     readonly contextual: boolean;
+    /** It opens when it comes. */
+    readonly opens: boolean;
+    /** None that opens by itself takes its place. */
+    readonly stays: boolean;
     readonly shown: Accessor<boolean>;
 }
 
@@ -214,6 +219,17 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
         const gone = had === null || had === document.body || had.getClientRects().length === 0;
         if (gone) focusEditorInput();
     });
+    /* A picture came to be selected. Where only the tabs are there, its row
+     * waits for a press on one. A button of the row that goes had the focus:
+     * the picture it put in has it now. */
+    createEffect(
+        on(shown, (now, before) => {
+            const came = now.find((tab) => tab.opens && before?.includes(tab) === false);
+            if (!came || now.some((tab) => tab.stays && tab.id === open())) return;
+            if (panel.contains(document.activeElement)) focusEditorInput();
+            setChosen(came.id);
+        }),
+    );
 
     const [stripFit, setStripFit] = createSignal<StripFit>(
         { tight: false, stacked: false },
@@ -543,6 +559,11 @@ export interface RibbonTabProps {
     label: string;
     /** A contextual tab: there while this is true. */
     when?: boolean;
+    /** It opens when it comes. Without it one opens it oneself. */
+    opens?: boolean;
+    /** None that `opens` takes the place of this one: its buttons are pressed
+     *  again and again, and what they lead to may be a picture. */
+    stays?: boolean;
 }
 
 /** One tab: its name in the strip, its `RibbonGroup`s in the row. */
@@ -557,6 +578,8 @@ export const RibbonTab: ParentComponent<RibbonTabProps> = (props) => {
                 return t(props.label);
             },
             contextual,
+            opens: props.opens === true,
+            stays: props.stays === true,
             shown: () => !contextual || props.when === true,
         }),
     );
