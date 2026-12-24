@@ -2018,6 +2018,7 @@ impl Engine {
             RegisteredImage {
                 bitmap,
                 fingerprint,
+                washed: Default::default(),
             },
         );
         /* Issue #497 — a page whose display list names this image paints
@@ -2511,6 +2512,21 @@ struct CommentOut {
 struct RegisteredImage {
     bitmap: web_sys::ImageBitmap,
     fingerprint: u64,
+    /// Issue #1033 - the same in Word's washout, once a page shows it.
+    washed: std::cell::OnceCell<web_sys::ImageBitmap>,
+}
+
+impl RegisteredImage {
+    fn shown(&self, washout: bool) -> web_sys::ImageBitmap {
+        if !washout {
+            return self.bitmap.clone();
+        }
+        let washed = || {
+            let made = render::washout::washed_out(&self.bitmap);
+            made.unwrap_or_else(|_| self.bitmap.clone())
+        };
+        self.washed.get_or_init(washed).clone()
+    }
 }
 
 /// Serialization surface for [`Engine::media_entries`]. Mirrors
@@ -3619,7 +3635,7 @@ fn build_inline_object_infos(
                     .unwrap_or_else(|| {
                         let key = kind.image_media_key().unwrap_or_default();
                         /* Issue #1082 — a format no browser decodes. */
-                        match shapes.picture(key, size, &framing.crop) {
+                        match shapes.picture(key, size, &framing) {
                             Some(d) => {
                                 layout::InlinePicture::drawn(key.to_string(), size, framing, d)
                             }
@@ -15875,7 +15891,7 @@ impl Engine {
                 &page_scene,
                 &mut self.atlas,
                 |id| self.fonts.get(id).cloned(),
-                |rel| image_cache.get(rel).map(|r| r.bitmap.clone()),
+                |rel, washout| image_cache.get(rel).map(|r| r.shown(washout)),
                 clip_rect,
             ) {
                 return Err(Box::new(Event::error_kind(

@@ -635,6 +635,7 @@ pub(crate) fn every_paint(profile: PdfProfile) -> Vec<u8> {
         rect: [0.0, 0.0, 40.0, 40.0],
         crop: Default::default(),
         transform: Transform::rotate(-0.3).then(Transform::translate(220.0, 170.0)),
+        washout: false,
     }));
     let anchor = "A paragraph with a drawing.";
     let mut p = page(vec![LayoutBlock::Paragraph(para(
@@ -771,6 +772,7 @@ fn a_picture_in_a_drawing_is_embedded_and_placed() {
         rect: [0.0, 0.0, 10.0, 20.0],
         crop: Default::default(),
         transform: Transform::translate(5.0, 1.0),
+        washout: false,
     });
     let p = page_with(vec![picture.clone(), picture]);
     let (pdf, report) = export_media(&[p], PdfProfile::Plain, &media);

@@ -880,17 +880,14 @@ pub fn export_pdf_document(
             image_names.insert(key.to_string(), existing.resource.clone());
             continue;
         }
-        let alpha = match alpha_mode {
-            AlphaMode::Flatten(paper) if washed => AlphaMode::Flatten(paper.map(before_washout)),
-            mode => mode,
-        };
+        let how = (alpha_mode, washed);
         let prepared = match blob {
-            Some(b) => budget.encode(&b.data, &b.content_type, alpha, !conformant),
+            Some(b) => budget.encode(&b.data, &b.content_type, how, !conformant),
             /* Issue #1082 — a bitmap inside a metafile is made here, and the
             file of it dropped again. */
             None => match layout::metafile::bitmap_file(media, rel) {
                 Some(file) => budget
-                    .encode(&file, "", alpha, !conformant)
+                    .encode(&file, "", how, !conformant)
                     .map(EncodedImage::into_owned),
                 None => Err(ImageSkipReason::MissingMedia),
             },
@@ -1390,11 +1387,16 @@ impl ImageBudget {
         &mut self,
         file: &'a [u8],
         content_type: &str,
-        alpha: AlphaMode,
+        (alpha, washed): (AlphaMode, bool),
         allow_cmyk: bool,
     ) -> Result<EncodedImage<'a>, ImageSkipReason> {
         let over = |budget| Err(ImageSkipReason::ExportBudgetExhausted { budget });
-        let img = image::prepare(file, content_type, alpha, allow_cmyk)?;
+        let img = if washed {
+            let whole = image::prepare(file, content_type, AlphaMode::SoftMask, allow_cmyk)?;
+            image::washed_out(whole, alpha)?
+        } else {
+            image::prepare(file, content_type, alpha, allow_cmyk)?
+        };
         if img.encoding == ImageEncoding::Raw {
             self.pixels += u64::from(img.width) * u64::from(img.height);
             if self.pixels > self.max.0 {
@@ -1447,14 +1449,16 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
             ImageColor::Cmyk => xo.color_space().device_cmyk(),
         }
         xo.bits_per_component(8);
-        if x.washed {
-            let pale = engine::WASHOUT_STRENGTH;
+        if x.washed && img.filter == Filter::DctDecode {
+            /* What a sample of 0 and one of 255 become; a reader cuts at 1. */
+            let black = f32::from(engine::WASHOUT_BLACK) / 255.0;
+            let white = black + engine::WASHOUT_STRENGTH;
             match (img.color, img.invert_cmyk) {
-                (ImageColor::Gray, _) => xo.decode([1.0 - pale, 1.0]),
-                (ImageColor::Rgb, _) => xo.decode([1.0 - pale, 1.0].repeat(3)),
-                /* Ink, not light: white is 0. */
-                (ImageColor::Cmyk, false) => xo.decode([0.0, pale].repeat(4)),
-                (ImageColor::Cmyk, true) => xo.decode([pale, 0.0].repeat(4)),
+                (ImageColor::Gray, _) => xo.decode([black, white]),
+                (ImageColor::Rgb, _) => xo.decode([black, white].repeat(3)),
+                /* Ink, not light. */
+                (ImageColor::Cmyk, false) => xo.decode([1.0 - white, 1.0 - black].repeat(4)),
+                (ImageColor::Cmyk, true) => xo.decode([1.0 - black, 1.0 - white].repeat(4)),
             };
         } else if img.invert_cmyk {
             xo.decode([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
@@ -1478,23 +1482,15 @@ fn write_image_xobject(pdf: &mut Pdf, x: &ImageObj<'_>) {
 const WASHED: char = '\u{1}';
 
 /// The name a picture goes by in this export: its relationship id. A washed-out
-/// one is an image object of its own (its `/Decode` maps every sample to
-/// `0.3 x value + 0.7`: no transparency, so every profile takes it).
-fn image_key<'a>(rel_id: &'a str, framing: &engine::ImageFraming) -> Cow<'a, str> {
-    if framing.washout {
+/// one is an image object of its own ([`image::washed_out`]; a JPEG stays the
+/// file it is, its `/Decode` pales it): no transparency, so every profile takes
+/// it.
+fn image_key(rel_id: &str, washout: bool) -> Cow<'_, str> {
+    if washout {
         Cow::Owned(format!("{rel_id}{WASHED}"))
     } else {
         Cow::Borrowed(rel_id)
     }
-}
-
-/// The sample a washed-out picture's `/Decode` turns into `v`: the paper in a
-/// flattened picture must come out in its own colour. A page darker than the
-/// washout can make anything keeps the darkest there is.
-fn before_washout(v: u8) -> u8 {
-    let pale = engine::WASHOUT_STRENGTH;
-    let sample = (f32::from(v) / 255.0 - (1.0 - pale)) / pale;
-    (sample.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// Issue #121 — relationship ids of every image `build_page_content` can
@@ -1517,7 +1513,7 @@ fn page_image_rels<'a>(page: &'a PageBox, drawn: &mut Vec<&'a str>) -> Vec<Cow<'
                         if picture.drawing().is_some() {
                             drawn.push(rel);
                         } else {
-                            rels.push(image_key(rel, &picture.framing()));
+                            rels.push(image_key(rel, picture.framing().washout));
                         }
                     }
                 }
@@ -1541,7 +1537,7 @@ fn page_image_rels<'a>(page: &'a PageBox, drawn: &mut Vec<&'a str>) -> Vec<Cow<'
     }
     let mut in_drawings: Vec<Cow<'a, str>> = Vec::new();
     for_each_drawing(page, &mut |d| {
-        in_drawings.extend(d.media_keys().map(Cow::Borrowed));
+        in_drawings.extend(d.images().map(|im| image_key(&im.media_key, im.washout)));
         for t in d.texts() {
             for_each_paragraph(&t.blocks, &mut collect);
         }
@@ -1552,7 +1548,7 @@ fn page_image_rels<'a>(page: &'a PageBox, drawn: &mut Vec<&'a str>) -> Vec<Cow<'
             continue;
         }
         if f.drawing.is_none() {
-            rels.push(image_key(&f.rel_id, &f.framing));
+            rels.push(image_key(&f.rel_id, f.framing.washout));
         } else if !f.rel_id.is_empty() {
             drawn.push(&f.rel_id);
         }
@@ -1614,7 +1610,7 @@ fn collect_frame_image_rels<'a>(
         match f.text_box.as_deref() {
             Some(inner) => collect_frame_image_rels(inner, collect, rels),
             None if f.drawing.is_some() => {}
-            None => rels.push(image_key(&f.rel_id, &f.framing)),
+            None => rels.push(image_key(&f.rel_id, f.framing.washout)),
         }
     }
 }
@@ -2054,7 +2050,11 @@ fn figure_begin(
     at: u32,
 ) -> FigureMark {
     match res.sem {
-        Some(sem) if res.images.contains_key(image_key(rel_id, framing).as_ref()) => {
+        Some(sem)
+            if res
+                .images
+                .contains_key(image_key(rel_id, framing.washout).as_ref()) =>
+        {
             let meta = object_semantics(sem, parent, at);
             sem.figure_begin(content, rel_id, parent, at, meta)
         }
@@ -2116,7 +2116,7 @@ fn emit_image(
     framing: &engine::ImageFraming,
     res: &Res<'_>,
 ) {
-    let Some(name) = res.images.get(image_key(rel_id, framing).as_ref()) else {
+    let Some(name) = res.images.get(image_key(rel_id, framing.washout).as_ref()) else {
         return;
     };
     /* Issue #681 — a non-finite operand would make the page unreadable. */

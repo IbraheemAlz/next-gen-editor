@@ -8,7 +8,7 @@
 //! the file as it came.
 
 use crate::shape_layout::ShapeContext;
-use engine::{ImageBlob, ImageCrop, InlineObject};
+use engine::{ImageBlob, ImageFraming, InlineObject};
 use format_pdf::{ImageSkipReason, PdfWarning};
 use layout::metafile::{self, Metafile};
 use layout::{DrawingBox, DrawingImage, DrawingItem, Size, Transform};
@@ -127,20 +127,26 @@ pub(crate) fn named(drawn: &[String], media: &Media) -> Vec<PdfWarning> {
 
 impl ShapeContext<'_> {
     /// What paints for the picture `key` in a frame of `size` that shows
-    /// `crop` of it, as `layout::FramedPicture::drawn` wants it; `None` for a
-    /// picture that has a bitmap.
-    pub fn picture(&self, key: &str, size: Size, crop: &ImageCrop) -> Option<Arc<DrawingBox>> {
+    /// the crop of `framing`, as `layout::FramedPicture::drawn` wants it; `None`
+    /// for a picture that has a bitmap.
+    pub fn picture(
+        &self,
+        key: &str,
+        size: Size,
+        framing: &ImageFraming,
+    ) -> Option<Arc<DrawingBox>> {
         let from = source(self.sctx.media?.get(key)?);
         let (Source::Played(_) | Source::Named(_)) = &from else {
             return None;
         };
-        let [dx, dy, width, height] = layout::whole_picture(size, crop)?;
+        let [dx, dy, width, height] = layout::whole_picture(size, &framing.crop)?;
         let whole = Size { width, height };
         let format = match from {
             Source::Played(file) => {
                 let fonts = self.fonts;
+                let look = (self.scale, framing.washout);
                 return Some(crate::played_metafile::drawing(
-                    &file, key, whole, self.scale, fonts,
+                    &file, key, whole, look, fonts,
                 ));
             }
             Source::Named(format) => format,
@@ -170,7 +176,12 @@ impl ShapeContext<'_> {
             width: x1 - x0,
             height: y1 - y0,
         };
-        let mut items = self.picture(&im.media_key, size, &im.crop)?.items.clone();
+        let framing = ImageFraming {
+            crop: im.crop,
+            washout: im.washout,
+            ..Default::default()
+        };
+        let mut items = self.picture(&im.media_key, size, &framing)?.items.clone();
         let [dx, dy, _, _] = layout::whole_picture(size, &im.crop)?;
         let place = Transform::translate(x0 + dx, y0 + dy).then(im.transform);
         for item in &mut items {

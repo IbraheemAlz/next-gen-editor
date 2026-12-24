@@ -1106,9 +1106,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
   advance fills the shape's width and its faces' `em_extents` the height, each
   scaled on its own, then the shape is turned. It reserves no room in the
   header, is never hit-tested, and is an `/Artifact` in a PDF.
-- **A washed-out picture (#934)** is 30 % opaque on the canvas
-  (`DrawImage::opacity`); in a PDF it is an image object of its own whose
-  `/Decode` does the paling (`image_key`), so no profile needs transparency.
+- **A washed-out picture (#934, #1033)** has the colours Word gives it,
+  `engine::washed_out` per channel (measured: 0.3 x value + 205), and keeps its
+  alpha. The page never shows through, so it is no see-through picture: the
+  canvas draws a second bitmap with those pixels (`DrawImage::washout`,
+  `render/src/washout.rs`), a PDF an image object of its own (`image_key`) with
+  those samples, a JPEG with them in its `/Decode`.
 - **A horizontal line is an in-line object as wide as its text line; what is
   painted, selected and resized is its BAR** (`engine::HorizontalLine::bar`, the
   one place that knows Word's width and alignment rule). `ImageRect` reports the

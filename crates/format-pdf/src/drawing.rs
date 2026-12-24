@@ -658,7 +658,8 @@ fn emit_drawing_image(
     at: Transform,
     res: &Res<'_>,
 ) {
-    let Some(name) = res.images.get(&im.media_key) else {
+    let key = crate::image_key(&im.media_key, im.washout);
+    let Some(name) = res.images.get(key.as_ref()) else {
         return;
     };
     let [x0, y0, x1, y1] = im.rect;

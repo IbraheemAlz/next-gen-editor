@@ -1416,6 +1416,47 @@ pub fn tiff_as_png(data: &[u8]) -> Option<Vec<u8>> {
     engine::png_file(img.width, img.height, 4, &rgba)
 }
 
+/// Issue #1033 — a decoded picture in Word's washout: first its colours, then,
+/// where the profile takes no transparency, its clear parts are laid on the
+/// paper. The samples of a JPEG stay in its file.
+pub(crate) fn washed_out(
+    mut img: PreparedImage,
+    alpha_mode: AlphaMode,
+) -> Result<PreparedImage, ImageSkipReason> {
+    if img.encoding == ImageEncoding::Dct {
+        return Ok(img);
+    }
+    for v in &mut img.data {
+        *v = match img.color {
+            /* Ink, not light. */
+            ImageColor::Cmyk => 255 - engine::washed_out(255 - *v),
+            _ => engine::washed_out(*v),
+        };
+    }
+    let Some(alpha) = img.alpha.take_if(|_| alpha_mode != AlphaMode::SoftMask) else {
+        return Ok(img);
+    };
+    let color_channels = match img.color {
+        ImageColor::Gray => 1,
+        ImageColor::Rgb => 3,
+        ImageColor::Cmyk => 4,
+    };
+    let mut pixels = Vec::with_capacity(img.data.len() + alpha.len());
+    for (color, a) in img.data.chunks_exact(color_channels).zip(alpha) {
+        pixels.extend_from_slice(color);
+        pixels.push(a);
+    }
+    let layout = PixelLayout {
+        width: img.width,
+        height: img.height,
+        color: img.color,
+        color_channels,
+        has_alpha: true,
+        row_bytes: img.width as usize * (color_channels + 1),
+    };
+    split_samples(layout, &pixels, alpha_mode)
+}
+
 /// Source-over composite of one 8-bit channel onto the opaque `paper`,
 /// rounded: `c·a/255 + paper·(1 − a/255)`.
 pub fn flatten(c: u8, a: u8, paper: u8) -> u8 {

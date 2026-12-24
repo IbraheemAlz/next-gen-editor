@@ -137,9 +137,12 @@ fn fonts() -> FontStack {
     e.build_pages(1.0, false, None).expect("layout").1
 }
 
+/// One px per point, in its own colours.
+const PLAIN: (f32, bool) = (1.0, false);
+
 fn drawn(file: Vec<u8>, width: f32, height: f32) -> Arc<DrawingBox> {
     let played = read(&file).expect("a picture");
-    drawing(&played, "p", Size { width, height }, 1.0, &fonts())
+    drawing(&played, "p", Size { width, height }, PLAIN, &fonts())
 }
 
 /// The corners of the first line of a text, from where it begins.
@@ -278,18 +281,22 @@ fn a_drawing_is_made_once() {
         height: 72.0,
     };
     let fonts = fonts();
-    let first = drawing(&file, "p", size, 1.0, &fonts);
-    assert!(Arc::ptr_eq(&first, &drawing(&file, "p", size, 1.0, &fonts)));
+    let first = drawing(&file, "p", size, PLAIN, &fonts);
+    assert!(Arc::ptr_eq(
+        &first,
+        &drawing(&file, "p", size, PLAIN, &fonts)
+    ));
     let others = [
-        drawing(&other, "p", size, 1.0, &fonts),
-        drawing(&file, "q", size, 1.0, &fonts),
-        drawing(&file, "p", half, 1.0, &fonts),
-        drawing(&file, "p", size, 2.0, &fonts),
+        drawing(&other, "p", size, PLAIN, &fonts),
+        drawing(&file, "q", size, PLAIN, &fonts),
+        drawing(&file, "p", half, PLAIN, &fonts),
+        drawing(&file, "p", size, (2.0, false), &fonts),
+        drawing(&file, "p", size, (1.0, true), &fonts),
         drawing(
             &file,
             "p",
             size,
-            1.0,
+            PLAIN,
             &FontStack::from_faces(HashMap::new(), "none"),
         ),
     ];

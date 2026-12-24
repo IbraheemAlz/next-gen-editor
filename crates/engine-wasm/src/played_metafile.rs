@@ -25,16 +25,16 @@ thread_local! {
 }
 
 /// `file`, the picture `key` of the document, `size` px large at `u` px per
-/// point.
+/// point; `washout`: in the pale look of a watermark.
 pub(crate) fn drawing(
     file: &Metafile,
     key: &str,
     size: Size,
-    u: f32,
+    (u, washout): (f32, bool),
     fonts: &FontStack,
 ) -> Arc<DrawingBox> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (file.key, key, fonts.fingerprint()).hash(&mut h);
+    (file.key, key, washout, fonts.fingerprint()).hash(&mut h);
     [size.width, size.height, u].map(f32::to_bits).hash(&mut h);
     let id = h.finish();
     let known = MEMO.with_borrow(|m| m.iter().find(|d| d.key == id).cloned());
@@ -43,7 +43,7 @@ pub(crate) fn drawing(
     }
     let made = Arc::new(DrawingBox {
         size,
-        items: items(file, key, size, u, fonts),
+        items: items(file, key, size, (u, washout), fonts),
         key: id,
     });
     MEMO.with_borrow_mut(|m| {
@@ -56,7 +56,13 @@ pub(crate) fn drawing(
     made
 }
 
-fn items(file: &Metafile, key: &str, size: Size, u: f32, fonts: &FontStack) -> Vec<DrawingItem> {
+fn items(
+    file: &Metafile,
+    key: &str,
+    size: Size,
+    (u, washout): (f32, bool),
+    fonts: &FontStack,
+) -> Vec<DrawingItem> {
     let fit = Transform::scale(size.width / file.size.width, size.height / file.size.height);
     /* The picture ends with its frame; a line along the edge shows whole. */
     let frame = [-u, -u, size.width + u, size.height + u];
@@ -70,7 +76,8 @@ fn items(file: &Metafile, key: &str, size: Size, u: f32, fonts: &FontStack) -> V
             clip = mark.clip;
             items.extend(clip.map(|rect| DrawingItem::Clip(fit.map_rect(rect))));
         }
-        match &mark.what {
+        let paled = washout.then(|| washed_out(&mark.what));
+        match paled.as_ref().unwrap_or(&mark.what) {
             What::Path(item) => items.extend(path(item, fit, u)),
             What::Words(line) => words(line, fit, u, fonts, &mut items),
             What::Bitmap(b) => {
@@ -84,6 +91,7 @@ fn items(file: &Metafile, key: &str, size: Size, u: f32, fonts: &FontStack) -> V
                     transform: Transform::translate(-cx, -cy)
                         .then(Transform::scale(side(b.flip_h), side(b.flip_v)))
                         .then(Transform::translate(cx, cy)),
+                    washout,
                 }));
             }
         }
@@ -93,6 +101,35 @@ fn items(file: &Metafile, key: &str, size: Size, u: f32, fonts: &FontStack) -> V
     }
     items.push(DrawingItem::Unclip);
     items
+}
+
+/// Issue #1033 — a mark in Word's washout, as a bitmap's pixels are.
+fn washed_out(what: &What) -> What {
+    let pale = |[r, g, b, a]: [u8; 4]| {
+        let [r, g, b] = [r, g, b].map(engine::washed_out);
+        [r, g, b, a]
+    };
+    let paint = |paint: &mut VectorPaint| match paint {
+        VectorPaint::Solid(color) => *color = pale(*color),
+        VectorPaint::Linear { stops, .. } | VectorPaint::Radial { stops, .. } => {
+            for stop in stops {
+                stop.color = pale(stop.color);
+            }
+        }
+    };
+    let mut what = what.clone();
+    match &mut what {
+        What::Path(item) => {
+            let line = item.stroke.as_mut().map(|s| &mut s.paint);
+            item.fill.as_mut().into_iter().chain(line).for_each(paint);
+        }
+        What::Words(words) => {
+            words.color = pale(words.color);
+            words.ground = words.ground.map(pale);
+        }
+        What::Bitmap(_) => {}
+    }
+    what
 }
 
 fn path(item: &PathItem, fit: Transform, u: f32) -> Option<DrawingItem> {

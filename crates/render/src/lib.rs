@@ -20,3 +20,4 @@ pub mod path;
 pub mod scene;
 mod synth;
 pub mod vello_backend;
+pub mod washout;

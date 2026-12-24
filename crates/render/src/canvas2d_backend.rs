@@ -134,7 +134,7 @@ pub fn render_canvas2d(
     list: &DisplayList,
     atlas: &mut GlyphAtlas,
     resolve_font: impl Fn(&str) -> Option<Arc<LoadedFont>>,
-    resolve_image: impl Fn(&str) -> Option<web_sys::ImageBitmap>,
+    resolve_image: impl Fn(&str, bool) -> Option<web_sys::ImageBitmap>,
     clip: Rect,
 ) -> Result<(), JsValue> {
     /* Phase 6c multi-canvas — each canvas is exactly one page card.
@@ -274,15 +274,14 @@ pub fn render_canvas2d(
                 rect,
                 media_key,
                 crop,
-                opacity,
+                washout,
             } => {
-                ctx.set_global_alpha(f64::from(*opacity));
                 /* Phase 7 — inline image. If the worker has already
                 decoded the bytes into an `ImageBitmap`, draw it at
                 `rect` (Canvas2D's `drawImage` respects clip + transform).
                 Cache miss falls back to a gray placeholder rectangle so
                 the layout still shows the image's footprint. */
-                match resolve_image(media_key) {
+                match resolve_image(media_key, *washout) {
                     Some(bitmap) if crop.is_none() => {
                         ctx.draw_image_with_image_bitmap_and_dw_and_dh(
                             &bitmap,
@@ -304,7 +303,6 @@ pub fn render_canvas2d(
                         ctx.stroke_rect(rect.x0, rect.y0, rect.width(), rect.height());
                     }
                 }
-                ctx.set_global_alpha(1.0);
                 /* Text over a picture (behind the text, a watermark) is
                 composited: a glyph blit would cut its box out of it. */
                 painted.add(match transforms.last() {

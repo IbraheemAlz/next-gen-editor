@@ -59,6 +59,8 @@ pub struct DrawingImage {
     pub rect: [f32; 4],
     pub crop: engine::ImageCrop,
     pub transform: Transform,
+    /// Word's washout ([`engine::washed_out`]).
+    pub washout: bool,
 }
 
 /// Laid-out text inside a drawing: a label, the text of a grouped shape.
@@ -172,10 +174,10 @@ impl InlinePicture {
 }
 
 impl DrawingBox {
-    /// Every media key the drawing paints.
-    pub fn media_keys(&self) -> impl Iterator<Item = &str> {
+    /// Every picture the drawing paints.
+    pub fn images(&self) -> impl Iterator<Item = &DrawingImage> {
         self.items.iter().filter_map(|i| match i {
-            DrawingItem::Image(im) => Some(im.media_key.as_str()),
+            DrawingItem::Image(im) => Some(im),
             _ => None,
         })
     }
