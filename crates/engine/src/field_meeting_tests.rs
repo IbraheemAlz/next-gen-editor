@@ -260,8 +260,9 @@ fn a_field_that_shows_nothing_stays_whole() {
     is what was in it. */
     let nested = vec![head(0, 8, "INDEX"), head(2, 8, CONTENTS), tail(5), tail(8)];
     let doc = doc_of(vec![para("abcdefgh", "", nested)]);
-    assert_eq!(shown(&doc.delete_range(at(0, 2), at(0, 5))), ["⟨abfgh⟩"]);
-    assert_eq!(shown(&doc.delete_range(at(0, 0), at(0, 8))), [""]);
+    let cut = |a, b| shown(&doc.delete_range(at(0, a), at(0, b)).with_whole_fields(&doc));
+    assert_eq!(cut(2, 5), ["⟨abfgh⟩"]);
+    assert_eq!(cut(0, 8), [""]);
 }
 
 /// A deletion over several paragraphs up to an end of a field, over one of its

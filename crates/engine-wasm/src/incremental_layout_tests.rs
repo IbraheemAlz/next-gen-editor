@@ -494,8 +494,10 @@ fn the_first_tracked_letter_lays_out_its_own_page() {
         let before = tally();
         twins.apply(&cmd, &format!("{cmd:?}"));
         let after = tally();
-        let pages = after.pages - before.pages;
-        let fresh = after.fresh_pages - before.fresh_pages;
+        let snap = twins.quick.layout_snapshot.borrow();
+        let pages = snap.as_ref().expect("a layout").pages.len();
+        /* The other engine lays out all of them. */
+        let fresh = after.fresh_pages - before.fresh_pages - pages;
         assert_eq!(after.lost, 0, "{cmd:?}");
         assert!(
             pages > 12 && (1..=3).contains(&fresh),
