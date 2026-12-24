@@ -228,6 +228,14 @@ impl Engine {
             (doc.shown_watermark_in(sections), numbers)
         });
         let picture_watermark = matches!(shown, Some(WatermarkRef::Picture(_)));
+        let look = |p: PictureWatermark| bridge::BridgePictureWatermark {
+            scale: p.scale.map(|s| (s as f32).clamp(0.01, 10.0)),
+            washout: p.washout,
+        };
+        let picture = picture_watermark
+            .then(|| self.with_cached_sections(|sections| doc.picture_watermark_in(sections)))
+            .flatten()
+            .map(look);
         let watermark = match shown {
             Some(WatermarkRef::Text(w)) => {
                 let [r, g, b, a] = w.color;
@@ -246,6 +254,7 @@ impl Engine {
             color,
             watermark,
             picture_watermark,
+            picture,
             page_numbers,
         })
     }
@@ -303,10 +312,11 @@ impl Engine {
         self.push_watermark(changed)
     }
 
-    /// `Command::SetPictureWatermark` (issue #934).
+    /// `Command::SetPictureWatermark` (issue #934; without a picture, the one
+    /// that is there: issue #1347).
     pub(crate) fn do_set_picture_watermark(
         &mut self,
-        image: crate::BridgeImageBlob,
+        image: Option<crate::BridgeImageBlob>,
         scale: Option<f32>,
         washout: bool,
     ) -> Event {
@@ -319,19 +329,35 @@ impl Engine {
             );
         }
         let doc = self.undo.current();
-        let refused = crate::picture_insert::refused(NAME, doc, std::slice::from_ref(&image));
-        if let Some(refused) = refused {
-            return refused;
-        }
-        let pixels = (image.width, image.height);
+        let (picture, size) = match image {
+            Some(image) => {
+                let one = std::slice::from_ref(&image);
+                if let Some(refused) = crate::picture_insert::refused(NAME, doc, one) {
+                    return refused;
+                }
+                let pixels = (image.width, image.height);
+                let size = crate::picture_insert::natural_size(&image.bytes, pixels);
+                let picture = engine::ImageBlob {
+                    content_type: image.mime,
+                    data: image.bytes.into(),
+                };
+                (picture, size)
+            }
+            None => match doc.picture_watermark_in(&doc.effective_sections()) {
+                Some(there) => (there.picture, there.size),
+                None => {
+                    return Event::error_kind(
+                        bridge::ErrorKind::InvalidArgument,
+                        format!("{NAME}: there is no picture to change"),
+                    );
+                }
+            },
+        };
         let changed = doc.try_set_picture_watermark(&PictureWatermark {
-            size: crate::picture_insert::natural_size(&image.bytes, pixels),
+            picture,
+            size,
             scale: scale.map(f64::from),
             washout,
-            picture: engine::ImageBlob {
-                content_type: image.mime,
-                data: image.bytes.into(),
-            },
         });
         self.push_watermark(changed)
     }

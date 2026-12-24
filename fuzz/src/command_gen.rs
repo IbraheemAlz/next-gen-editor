@@ -2360,12 +2360,13 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
         },
         /* Issue #934 - in every header, often in place of the last one. */
         6 => Command::SetPictureWatermark {
-            image: ImageBlob {
+            /* Issue #1347 - without one, the picture that is there. */
+            image: u.ratio(3, 4).unwrap_or(true).then(|| ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G'],
                 mime: "image/png".to_string(),
                 width: small(u, 2000),
-                height: u32::arbitrary(u).ok()?,
-            },
+                height: u32::arbitrary(u).unwrap_or(1),
+            }),
             scale: match small(u, 3) {
                 0 => None,
                 1 => f32::arbitrary(u).ok(),

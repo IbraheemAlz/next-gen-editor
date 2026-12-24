@@ -141,6 +141,7 @@ export type {
     AnnouncementPriority,
     SpokenPart,
     BridgePageMarks,
+    BridgePictureWatermark,
     BridgeSectionGeometry,
     SectionPart,
     BridgeColumn,

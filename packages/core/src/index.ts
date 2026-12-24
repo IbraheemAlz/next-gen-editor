@@ -419,6 +419,7 @@ export type {
     A11yObjectRef,
     AnnouncementPriority,
     BridgePageMarks,
+    BridgePictureWatermark,
     BridgeSectionGeometry,
     SectionPart,
     BridgeColumn,

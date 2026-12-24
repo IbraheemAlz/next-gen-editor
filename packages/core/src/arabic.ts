@@ -2719,6 +2719,7 @@ export const ARABIC: Words = {
     Kind: 'النوع',
     'Text watermark': 'علامة مائية نصية',
     'Picture watermark': 'علامة مائية من صورة',
+    'Current picture': 'الصورة الحالية',
     'Select Picture…': 'تحديد صورة…',
     'No picture chosen': 'لم تُحدَّد صورة',
     'Picture file': 'ملف الصورة',
