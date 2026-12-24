@@ -252,3 +252,33 @@ fn a_note_that_goes_on_says_the_page_of_every_line() {
     let stored = &note.body[0].as_paragraph().expect("text").text;
     assert_eq!(numbers(stored), shown.concat());
 }
+
+/// Issue #1194 — where the pages are counted in their chapter, a note says the
+/// number of the chapter too.
+#[test]
+fn a_note_says_the_chapter_of_its_page() {
+    let refers = note_reference("footnote", 1) + &note_reference("endnote", 1);
+    let part = |part| note_separators(part, "") + &note(part, 1, " page ", "7");
+    let text = format!("<w:p>{}</w:p>{}", run("One"), body(3, &refers));
+    let file = notes_docx(&text, &part("footnote"), &part("endnote"), "", "");
+    let at = || engine::LogicalPos::new(EngineBlockPath::top(0), 0);
+    let title = Some("Heading1".to_owned());
+    let doc = open(file)
+        .undo
+        .current()
+        .set_paragraph_style(at(), at(), title);
+    let number = engine::numbering::ListSynthesisKind::Number;
+    let (numbered, _) = doc.toggle_list_on_range_joining(at(), at(), number, None);
+    let mut doc = numbered.expect("a numbered heading");
+    doc.body_section.page_num.chapter = Some(engine::InChapter {
+        level: 1,
+        separator: engine::ChapterSeparator::Hyphen,
+    });
+    let mut e = at_scale_1(doc);
+    let pages = painted(&e);
+    assert_eq!(words(&pages[2]), ["page 1-3 here", "page 1-3 here"]);
+    apply(&mut e, Command::UpdateFields);
+    for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+        assert_eq!(stored(&e, kind), ["page 1-3 here"]);
+    }
+}
