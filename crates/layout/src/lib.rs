@@ -91,7 +91,8 @@ pub use cell_diagonal::CellDiagonal;
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
-    DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture, whole_picture,
+    DrawingBox, DrawingImage, DrawingItem, DrawingText, FramedPicture, InlinePicture, LiveDrawing,
+    whole_picture,
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};

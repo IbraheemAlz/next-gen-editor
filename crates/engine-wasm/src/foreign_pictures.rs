@@ -166,6 +166,7 @@ impl ShapeContext<'_> {
             size: whole,
             items,
             key: h.finish(),
+            live: None,
         }))
     }
 

@@ -26,6 +26,7 @@ import { cardTone, changeCards, type ChangeCard } from './changeCards';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
+import { reviewDate } from './reviewDate';
 import { reviewPaneFor } from './reviewPane';
 import { locationLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
@@ -33,16 +34,6 @@ import './TrackChangesSidebar.css';
 export interface TrackChangesSidebarProps {
     /** Optional title override. */
     title?: string;
-}
-
-function fmtDate(iso: string): string {
-    if (!iso) return '–';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(undefined, {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-    });
 }
 
 export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) => {
@@ -156,7 +147,12 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                         <CardWords card={card} />
                                     </Show>
                                     <span class="nge-tc__meta">
-                                        <span>{fmtDate(card.first.date)}</span>
+                                        <span>
+                                            {reviewDate(card.first.date, {
+                                                dateStyle: 'medium',
+                                                timeStyle: 'short',
+                                            })}
+                                        </span>
                                         <Show when={storyLabel(card.first)}>
                                             {(label) => (
                                                 <span class="nge-tc__story">{label()}</span>

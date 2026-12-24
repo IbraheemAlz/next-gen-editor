@@ -88,6 +88,17 @@ describe('Cell Properties', () => {
         expect(applied(dialog, ONE)).toEqual({ ...ONE, fill: { kind: 'NONE' } });
     });
 
+    it('speaks of the edges one sees in a right-to-left table (#1116)', () => {
+        const leading = { ...NONE, left: line };
+        const dialog = opened({ table_bidi_visual: true, borders: leading });
+        expect(dialog.form.borders()).toEqual({ ...NONE, right: line });
+        dialog.form.setBorders({ ...NONE, left: line });
+        expect(applied(dialog, ONE)).toEqual({ ...ONE, borders: { ...NONE, right: line } });
+        /* Back to what the cell has: nothing to send. */
+        dialog.form.setBorders({ ...NONE, right: line });
+        expect(applied(dialog, ONE)).toBeUndefined();
+    });
+
     it('says what is wrong with a colour', () => {
         const { form } = opened();
         form.setShading('yellow');

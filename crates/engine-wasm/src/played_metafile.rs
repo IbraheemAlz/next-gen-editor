@@ -45,6 +45,7 @@ pub(crate) fn drawing(
         size,
         items: items(file, key, size, (u, washout), fonts),
         key: id,
+        live: None,
     });
     MEMO.with_borrow_mut(|m| {
         let held: usize = m.iter().map(|d| d.items.len()).sum();

@@ -93,6 +93,7 @@ fn drawing(items: Vec<DrawingItem>, size: Size) -> Arc<DrawingBox> {
         size,
         items,
         key: 1,
+        live: None,
     })
 }
 
