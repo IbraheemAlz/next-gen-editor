@@ -200,6 +200,7 @@ fn a_control_that_ends_in_a_link_is_widened() {
         end: 6,
         target: "#there".into(),
         attrs: Vec::new(),
+        in_drawing: false,
     }];
     (p.dirty, p.source_xml) = (true, None);
     doc.blocks.set(0, Block::Paragraph(p));
@@ -264,6 +265,7 @@ fn any_mix_of_wrappers_and_controls_is_well_formed() {
                 end,
                 target: "#there".into(),
                 attrs: Vec::new(),
+                in_drawing: false,
             });
             from = end;
         }
