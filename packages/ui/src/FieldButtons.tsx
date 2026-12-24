@@ -6,16 +6,16 @@
  *      resolves live:
  *        Page Number → `PAGE`      (the page's formatted number)
  *        Page Count  → `NUMPAGES`  (total pages; forces full pagination)
- *        Date        → `DATE`      (the worker-injected render date)
- *        Time        → `TIME`      (the worker-injected clock, #77)
+ *        Date        → `DATE`      (the injected render date; names in
+ *                                  the language of the text, #782)
+ *        Time        → `TIME`      (the injected clock, #77 — read when
+ *                                  the update is issued, #793)
  *        File Name   → `FILENAME`  (the opened file's name, #77)
  *        Author      → `AUTHOR`    (`docProps/core.xml` creator, #77)
  *      Fields are authored at the caret in the BODY or in a
  *      header/footer STORY — a page-number footer is the primary use,
  *      so the insert entries stay enabled while `state.editingStory()`
- *      is active. The engine rejects table-cell carets (`Event::Error`;
- *      the cell reader cannot round-trip fields yet) — the insert
- *      entries grey out there via `cellProperties`.
+ *      is active — and in a table cell of either (issue #126).
  *   2. **Update fields (F9)** — `Command::UpdateFields`: every field
  *      (body + every part) is re-resolved and stamped as ONE undo step.
  *   3. **Field codes (Alt+F9)** — `Command::SetFieldCodeView`: a
@@ -75,12 +75,12 @@ const FIELDS: FieldEntry[] = [
     {
         kind: 'Date',
         label: 'Date',
-        hint: 'Today’s date (updates when the document is opened)',
+        hint: 'Today’s date (updates with F9, on save and on PDF export)',
     },
     {
         kind: 'Time',
         label: 'Time',
-        hint: 'The current time (updates when the document is opened)',
+        hint: 'The current time (updates with F9, on save and on PDF export)',
     },
     {
         kind: 'FileName',
@@ -111,7 +111,8 @@ export const FieldButtons: Component = () => {
     const tocGate = protectionGate(state, 'insertToc');
     const updateGate = protectionGate(state, 'updateFields');
     const codeGate = protectionGate(state, 'setFieldInstruction');
-    const canInsert = createMemo(() => ready() && !inCell() && !insertGate.locked());
+    /* Issue #126 - in a table cell too (only a TOC needs body paragraphs). */
+    const canInsert = createMemo(() => ready() && !insertGate.locked());
     /* Issue #81 — a TOC is body-only. */
     const canInsertToc = createMemo(
         () =>
@@ -245,12 +246,7 @@ export const FieldButtons: Component = () => {
                                 class="nge-fields__item"
                                 type="button"
                                 disabled={!canInsert()}
-                                title={
-                                    insertGate.refusal()?.title ??
-                                    (inCell()
-                                        ? 'Fields inside table cells aren’t supported yet'
-                                        : f.hint)
-                                }
+                                title={insertGate.title(f.hint)}
                                 onClick={() => void insert(f.kind)}
                             >
                                 <span>{f.label}</span>

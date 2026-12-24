@@ -34,11 +34,26 @@
  * Issue #206 — pictures inside text-box stories (and inside a box nested
  * in one) are listed by the same query with their `story` chain; every
  * command below hands that chain back, so selection, drag, resize and
- * the wrap picker work on them exactly as on body pictures. */
+ * the wrap picker work on them exactly as on body pictures.
+ *
+ * Issue #191 — a turned picture: `rect` is its UNROTATED frame, so the
+ * outline, the handles and the body layer turn with it (one CSS rotation
+ * about the centre, `ImageRectCss.rotationDeg`), a handle's drag is read
+ * along the frame's own axes, and the toolbar stays upright above the
+ * bounding box. The commands keep their meaning: a resize sets the
+ * unrotated extent, a move the frame's offset — crop and rotation are not
+ * touched. */
 import { For, Show, createSignal } from 'solid-js';
 import { createEditorState } from '@nge/core';
 import { ImageWrapPicker } from '@nge/ui';
 import type { EngineClient } from '../engine/engine-client';
+import {
+    alongFrame,
+    frameBounds,
+    handleCursor,
+    resizedFrame,
+    type FrameRect,
+} from '../input/picture-frame';
 import { sameImageAddr, type EngineStore, type ImageRectCss } from '../state/engine-store';
 
 interface HandleDef {
@@ -50,21 +65,27 @@ interface HandleDef {
     dw: number;
     dh: number;
     corner: boolean;
-    cursor: string;
 }
 
 const HANDLES: HandleDef[] = [
-    { id: 'nw', fx: 0, fy: 0, dw: -1, dh: -1, corner: true, cursor: 'nwse-resize' },
-    { id: 'n', fx: 0.5, fy: 0, dw: 0, dh: -1, corner: false, cursor: 'ns-resize' },
-    { id: 'ne', fx: 1, fy: 0, dw: 1, dh: -1, corner: true, cursor: 'nesw-resize' },
-    { id: 'e', fx: 1, fy: 0.5, dw: 1, dh: 0, corner: false, cursor: 'ew-resize' },
-    { id: 'se', fx: 1, fy: 1, dw: 1, dh: 1, corner: true, cursor: 'nwse-resize' },
-    { id: 's', fx: 0.5, fy: 1, dw: 0, dh: 1, corner: false, cursor: 'ns-resize' },
-    { id: 'sw', fx: 0, fy: 1, dw: -1, dh: 1, corner: true, cursor: 'nesw-resize' },
-    { id: 'w', fx: 0, fy: 0.5, dw: -1, dh: 0, corner: false, cursor: 'ew-resize' },
+    { id: 'nw', fx: 0, fy: 0, dw: -1, dh: -1, corner: true },
+    { id: 'n', fx: 0.5, fy: 0, dw: 0, dh: -1, corner: false },
+    { id: 'ne', fx: 1, fy: 0, dw: 1, dh: -1, corner: true },
+    { id: 'e', fx: 1, fy: 0.5, dw: 1, dh: 0, corner: false },
+    { id: 'se', fx: 1, fy: 1, dw: 1, dh: 1, corner: true },
+    { id: 's', fx: 0.5, fy: 1, dw: 0, dh: 1, corner: false },
+    { id: 'sw', fx: 0, fy: 1, dw: -1, dh: 1, corner: true },
+    { id: 'w', fx: 0, fy: 0.5, dw: -1, dh: 0, corner: false },
 ];
 
 const MIN_PX = 12;
+
+const boxStyle = (r: FrameRect): Record<'left' | 'top' | 'width' | 'height', string> => ({
+    left: `${r.x}px`,
+    top: `${r.y}px`,
+    width: `${r.w}px`,
+    height: `${r.h}px`,
+});
 
 export function ImageHandlesOverlay(props: {
     store: EngineStore;
@@ -98,19 +119,24 @@ export function ImageHandlesOverlay(props: {
             );
     };
 
-    /** Local-page CSS box for the outline + handles (optimistic during drag). */
-    const box = (): { left: number; top: number; w: number; h: number } | undefined => {
+    /** Local-page CSS box for the outline + handles (optimistic during
+     *  drag): the picture's unrotated frame and its clockwise rotation. */
+    const box = (): { frame: FrameRect; deg: number } | undefined => {
         const im = selected();
         if (!im) return undefined;
         const live = liveSize();
-        const w = live ? live.w : im.rect.w;
-        const h = live ? live.h : im.rect.h;
         const off = liveOffset();
+        const at = live
+            ? resizedFrame(im.rect, im.rotationDeg, live.w, live.h, im.floating)
+            : im.rect;
         return {
-            left: im.rect.x + (off ? off.dx : 0),
-            top: im.rect.y - props.store.pageTopCss(props.pageIdx) + (off ? off.dy : 0),
-            w,
-            h,
+            frame: {
+                x: at.x + (off ? off.dx : 0),
+                y: at.y - props.store.pageTopCss(props.pageIdx) + (off ? off.dy : 0),
+                w: at.w,
+                h: at.h,
+            },
+            deg: im.rotationDeg,
         };
     };
 
@@ -181,6 +207,7 @@ export function ImageHandlesOverlay(props: {
         const startH = im.rect.h;
         const emuW = im.widthEmu;
         const emuH = im.heightEmu;
+        const degrees = im.rotationDeg;
         const aspect = startH / Math.max(1, startW);
         /* Last computed target extent (EMU). The engine is dispatched
            ONCE, on pointerup — every animation frame would otherwise push
@@ -202,8 +229,8 @@ export function ImageHandlesOverlay(props: {
         }
 
         const onMove = (ev: PointerEvent): void => {
-            const dx = ev.clientX - startX;
-            const dy = ev.clientY - startY;
+            /* Issue #191 — along the picture's own width and height. */
+            const { dx, dy } = alongFrame(ev.clientX - startX, ev.clientY - startY, degrees);
             let newW = Math.max(MIN_PX, startW + handle.dw * dx);
             let newH = Math.max(MIN_PX, startH + handle.dh * dy);
             if (handle.corner) {
@@ -251,58 +278,67 @@ export function ImageHandlesOverlay(props: {
     return (
         <Show when={box()}>
             {(b) => (
-                <div
-                    class="image-handles"
-                    data-locked={refusal() !== undefined ? 'true' : 'false'}
-                    style={{
-                        left: `${b().left}px`,
-                        top: `${b().top}px`,
-                        width: `${b().w}px`,
-                        height: `${b().h}px`,
-                    }}
-                >
+                <>
                     {/* Issue #82 — the image toolbar: the wrap picker rides
-                        just above the selected picture (hidden mid-drag). */}
+                        just above the selected picture (hidden mid-drag).
+                        Issue #191 — above its bounding box, never turned. */}
                     <Show when={!liveSize() && !liveOffset()}>
-                        <div class="image-toolbar">
-                            <ImageWrapPicker
-                                image={() => {
-                                    const im = selected();
-                                    return im && {
-                                        path: im.path,
-                                        at: im.at,
-                                        floating: im.floating,
-                                        wrap: im.wrap,
-                                        story: im.story,
-                                    };
-                                }}
-                            />
+                        <div
+                            class="image-toolbar-anchor"
+                            style={boxStyle(frameBounds(b().frame, b().deg))}
+                        >
+                            <div class="image-toolbar">
+                                <ImageWrapPicker
+                                    image={() => {
+                                        const im = selected();
+                                        return im && {
+                                            path: im.path,
+                                            at: im.at,
+                                            floating: im.floating,
+                                            wrap: im.wrap,
+                                            story: im.story,
+                                        };
+                                    }}
+                                />
+                            </div>
                         </div>
                     </Show>
-                    <Show when={selected()?.floating}>
-                        <div
-                            class="image-body-drag"
-                            title={
-                                refusal()?.title ?? 'Drag to reposition the floating image'
-                            }
-                            onPointerDown={startMove}
-                        />
-                    </Show>
-                    <For each={HANDLES}>
-                        {(handle) => (
+                    <div
+                        class="image-handles"
+                        data-locked={refusal() !== undefined ? 'true' : 'false'}
+                        style={{
+                            ...boxStyle(b().frame),
+                            transform: b().deg === 0 ? undefined : `rotate(${b().deg}deg)`,
+                        }}
+                    >
+                        <Show when={selected()?.floating}>
                             <div
-                                class={`image-handle image-handle--${handle.id}`}
-                                title={refusal()?.title}
-                                style={{
-                                    left: `${handle.fx * 100}%`,
-                                    top: `${handle.fy * 100}%`,
-                                    cursor: refusal() !== undefined ? 'not-allowed' : handle.cursor,
-                                }}
-                                onPointerDown={(e) => startDrag(handle, e)}
+                                class="image-body-drag"
+                                title={
+                                    refusal()?.title ?? 'Drag to reposition the floating image'
+                                }
+                                onPointerDown={startMove}
                             />
-                        )}
-                    </For>
-                </div>
+                        </Show>
+                        <For each={HANDLES}>
+                            {(handle) => (
+                                <div
+                                    class={`image-handle image-handle--${handle.id}`}
+                                    title={refusal()?.title}
+                                    style={{
+                                        left: `${handle.fx * 100}%`,
+                                        top: `${handle.fy * 100}%`,
+                                        cursor:
+                                            refusal() !== undefined
+                                                ? 'not-allowed'
+                                                : handleCursor(handle.fx, handle.fy, b().deg),
+                                    }}
+                                    onPointerDown={(e) => startDrag(handle, e)}
+                                />
+                            )}
+                        </For>
+                    </div>
+                </>
             )}
         </Show>
     );

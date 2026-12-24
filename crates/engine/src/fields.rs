@@ -39,7 +39,8 @@
 //!    entry text.
 
 use crate::{
-    Block, BlockPath, DocumentTree, Field, LogicalPos, Paragraph, PathStep, SourceMarkup, TextEdit,
+    Block, BlockPath, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph, PathStep,
+    SourceMarkup, TextEdit,
 };
 use im::Vector;
 
@@ -174,7 +175,7 @@ fn switch_argument(keyword: &str, name: &str) -> SwitchArgument {
         "PAGEREF" | "NOTEREF" => matches!(name, "f" | "h" | "p"),
         "REF" => matches!(name, "f" | "h" | "n" | "p" | "r" | "t" | "w"),
         "HYPERLINK" => matches!(name, "m" | "n"),
-        "DATE" | "TIME" => matches!(name, "h" | "l" | "s"),
+        "DATE" | "TIME" => matches!(name, "h" | "l" | "s" | "u"),
         "SEQ" => matches!(name, "c" | "h" | "n"),
         _ => false,
     };
@@ -401,6 +402,15 @@ impl Field {
         match ins.keyword.as_str() {
             "PAGE" => TypedField::Page,
             "NUMPAGES" => TypedField::NumPages,
+            /* Issue #782 — another CALENDAR (`\h` Hijri / Lunar, `\u`
+            Um-al-Qura, `\s` Saka Era): not one the engine can evaluate
+            (issue #827), and the Gregorian date is not its result.
+            The cached result stands, as for any unknown kind. */
+            "DATE" | "TIME" if ["h", "s", "u"].iter().any(|s| ins.has_switch(s)) => {
+                TypedField::Other {
+                    keyword: ins.keyword,
+                }
+            }
             "DATE" => TypedField::Date {
                 picture: ins.switch_arg("@").map(str::to_string),
             },
@@ -473,18 +483,12 @@ impl TypedField {
             /* Issue #695 — `None` when the picture needs an input the
             environment lacks (a DATE picture with seconds and no clock):
             the cached result stands rather than a half-rendered one. */
-            TypedField::Date { picture } => render_date_time_picture(
-                picture.as_deref().unwrap_or("M/d/yyyy"),
-                env.date,
-                env.clock,
-                env.second,
-            ),
-            TypedField::Time { picture } => render_date_time_picture(
-                picture.as_deref().unwrap_or("h:mm am/pm"),
-                env.date,
-                env.clock,
-                env.second,
-            ),
+            TypedField::Date { picture } => {
+                render_date_time_picture(picture.as_deref().unwrap_or("M/d/yyyy"), env)
+            }
+            TypedField::Time { picture } => {
+                render_date_time_picture(picture.as_deref().unwrap_or("h:mm am/pm"), env)
+            }
             TypedField::FileName { .. } => env.document_name.clone(),
             TypedField::Author => env.author.clone(),
             /* The TOC result is regenerated structurally (several
@@ -576,6 +580,11 @@ pub struct FieldEnv {
     pub document_name: Option<String>,
     /// `docProps/core.xml` `dc:creator` (`AUTHOR`).
     pub author: Option<String>,
+    /// Issue #782 — the language DATE / TIME write their names in. A
+    /// property of the FIELD, not of the document: every caller sets it
+    /// per field ([`Self::with_language`], from
+    /// [`crate::StyleCascade::field_language`]).
+    pub language: DateLanguage,
 }
 
 impl FieldEnv {
@@ -585,38 +594,16 @@ impl FieldEnv {
         env.page = Some(PageContext { current, total });
         env
     }
+
+    /// Issue #782 — copy of `self` for a field that writes its names in
+    /// `language`.
+    pub fn with_language(&self, language: DateLanguage) -> FieldEnv {
+        FieldEnv {
+            language,
+            ..self.clone()
+        }
+    }
 }
-
-/// English month names (ECMA-376 §17.16.4.1 `MMMM`; `MMM` is the first
-/// three letters). Issue #695 — the picture renderer is English-only:
-/// Word takes the names from the field's language / the system locale
-/// (Arabic, Hijri `\h`, Saka `\s` calendars), which the engine does not
-/// model yet (issue #782).
-const MONTH_NAMES: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
-/// English weekday names, Sunday first (`dddd`; `ddd` = first three).
-const WEEKDAY_NAMES: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
 
 /// Day of the week of a proleptic-Gregorian date, `0` = Sunday
 /// (Sakamoto's method). `None` for a month outside `1..=12`.
@@ -687,16 +674,13 @@ fn picture_item(rest: &str) -> Option<(PictureItem, usize)> {
 ///   quote runs to the end), and every other character is literal.
 ///
 /// Longest match at each position (`ddddd` = weekday + day). Date items
-/// need `date`, clock items `clock`, seconds `second`: `None` when a
-/// picture uses an item whose input is absent — the caller then keeps
-/// the cached result instead of writing a half-rendered one. Names are
-/// English (see [`MONTH_NAMES`]).
-pub fn render_date_time_picture(
-    picture: &str,
-    date: Option<(i32, u32, u32)>,
-    clock: Option<(u32, u32)>,
-    second: Option<u32>,
-) -> Option<String> {
+/// need `env.date`, clock items `env.clock`, seconds `env.second`: `None`
+/// when a picture uses an item whose input is absent — the caller then
+/// keeps the cached result instead of writing a half-rendered one. Names
+/// and the meridiem are written in `env.language` (issue #782); digits are
+/// ASCII in every language ([`crate::date_language`]).
+pub fn render_date_time_picture(picture: &str, env: &FieldEnv) -> Option<String> {
+    let (date, clock, second) = (env.date, env.clock, env.second);
     let mut out = String::with_capacity(picture.len() + 8);
     let mut rest = picture;
     let h12 = |h: u32| -> u32 {
@@ -730,8 +714,8 @@ pub fn render_date_time_picture(
                 match n {
                     1 | 2 => out.push_str(&pad(d, n)),
                     _ => {
-                        let name = WEEKDAY_NAMES[weekday_of(y, m, d)?];
-                        out.push_str(if n == 3 { &name[..3] } else { name });
+                        let day = weekday_of(y, m, d)?;
+                        out.push_str(env.language.weekday_name(day, n == 3)?);
                     }
                 }
             }
@@ -739,10 +723,7 @@ pub fn render_date_time_picture(
                 let (_, m, _) = date?;
                 match n {
                     1 | 2 => out.push_str(&pad(m, n)),
-                    _ => {
-                        let name = MONTH_NAMES.get(usize::try_from(m.checked_sub(1)?).ok()?)?;
-                        out.push_str(if n == 3 { &name[..3] } else { name });
-                    }
+                    _ => out.push_str(env.language.month_name(m, n == 3)?),
                 }
             }
             PictureItem::Year(n) => {
@@ -758,13 +739,7 @@ pub fn render_date_time_picture(
             PictureItem::Minute(n) => out.push_str(&pad(clock?.1, n)),
             PictureItem::Second(n) => out.push_str(&pad(second?, n)),
             PictureItem::AmPm(upper) => {
-                let pm = clock?.0 >= 12;
-                out.push_str(match (pm, upper) {
-                    (false, false) => "am",
-                    (true, false) => "pm",
-                    (false, true) => "AM",
-                    (true, true) => "PM",
-                });
+                out.push_str(env.language.meridiem(clock?.0 >= 12, upper));
             }
         }
     }
@@ -1167,7 +1142,10 @@ impl DocumentTree {
     pub fn restamp_fields_with_env(&self, env: &FieldEnv) -> DocumentTree {
         let mut env = env.clone();
         env.page = None;
-        self.restamp_fields(&mut |site| site.field.evaluate_in(&env))
+        self.restamp_fields(&mut |site| {
+            let language = self.field_language(site.paragraph, site.field);
+            site.field.evaluate_in(&env.with_language(language))
+        })
     }
 }
 
@@ -1482,6 +1460,7 @@ mod tests {
             second: None,
             document_name: Some("report.docx".into()),
             author: Some("Ibrahim".into()),
+            language: DateLanguage::English,
         };
         assert_eq!(field(0, 1, "PAGE").evaluate_in(&env).as_deref(), Some("iv"));
         assert_eq!(
@@ -1521,11 +1500,25 @@ mod tests {
         assert_eq!(field(0, 1, "AUTHOR").evaluate_in(&empty), None);
     }
 
+    /// An English environment holding only a date / clock.
+    fn at(
+        date: Option<(i32, u32, u32)>,
+        clock: Option<(u32, u32)>,
+        second: Option<u32>,
+    ) -> FieldEnv {
+        FieldEnv {
+            date,
+            clock,
+            second,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn date_time_picture_tokens() {
         let d = Some((2026, 7, 5));
         let c = Some((9, 7));
-        let r = |pic: &str, d, c| render_date_time_picture(pic, d, c, None);
+        let r = |pic: &str, d, c| render_date_time_picture(pic, &at(d, c, None));
         assert_eq!(r("h:mm am/pm", d, c).as_deref(), Some("9:07 am"));
         assert_eq!(
             r("hh:mm AM/PM", d, Some((0, 0))).as_deref(),
@@ -1599,24 +1592,24 @@ mod tests {
         ];
         for (picture, date, (clock, second), want) in rows {
             assert_eq!(
-                render_date_time_picture(picture, *date, *clock, *second).as_deref(),
+                render_date_time_picture(picture, &at(*date, *clock, *second)).as_deref(),
                 Some(*want),
                 "picture {picture:?}"
             );
         }
         /* Seconds need the clock's seconds. */
         assert_eq!(
-            render_date_time_picture("h:mm:ss", nov, Some((1, 2)), None),
+            render_date_time_picture("h:mm:ss", &at(nov, Some((1, 2)), None)),
             None
         );
         /* A month outside 1..=12 (an env that bypassed the door) never
         panics: names are refused, numbers print. */
         assert_eq!(
-            render_date_time_picture("MMMM", Some((2026, 13, 1)), None, None),
+            render_date_time_picture("MMMM", &at(Some((2026, 13, 1)), None, None)),
             None
         );
         assert_eq!(
-            render_date_time_picture("dddd", Some((2026, 0, 1)), None, None),
+            render_date_time_picture("dddd", &at(Some((2026, 0, 1)), None, None)),
             None
         );
     }

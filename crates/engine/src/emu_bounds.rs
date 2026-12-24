@@ -67,7 +67,8 @@ const MAX_SCAN_DEPTH: u32 = 32;
 /// vertices (+-bound) and its wrap distances (`0..=`bound) — the
 /// `.docx` reader's `EMU_EXTENT` / `EMU_COORD` bounds, which
 /// `DocumentTree::repair_bounds` also restores. Header, footer and note
-/// stories are walked too.
+/// stories are walked too. Issue #191 — and every picture's crop edges and
+/// rotation ([`crate::ImageFraming::beyond_bound`]).
 pub fn first_image_beyond_bound(doc: &DocumentTree) -> Option<String> {
     if let Some(why) = scan_blocks(doc.blocks.iter(), 0) {
         return Some(why);
@@ -155,12 +156,17 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
             InlineKind::Image {
                 width_emu,
                 height_emu,
+                framing,
                 ..
             } => {
                 for (name, v) in [("width_emu", *width_emu), ("height_emu", *height_emu)] {
                     if !(0..=m).contains(&v) {
                         return Some(format!("image {name} {v} is outside 0..={m}"));
                     }
+                }
+                /* Issue #191 — crop edges and rotation. */
+                if let Some(why) = framing.beyond_bound() {
+                    return Some(format!("image {why}"));
                 }
             }
             InlineKind::TextBox {
@@ -220,6 +226,66 @@ mod tests {
         assert_eq!(clamp_offset_emu(-MAX_DRAWING_EMU), -MAX_DRAWING_EMU);
         assert_eq!(clamp_offset_emu(0), 0);
         assert_eq!(clamp_offset_emu(i64::MAX), MAX_DRAWING_EMU);
+    }
+
+    /// Issue #191 - a crop edge or a rotation outside its range is reported
+    /// wherever the picture stands; the edges of the ranges are inside.
+    #[test]
+    fn a_picture_framing_outside_its_range_is_reported() {
+        use crate::{ImageCrop, ImageFraming, InlineObject, MAX_CROP, MIN_CROP};
+        let doc = |framing: ImageFraming| {
+            let mut p = Paragraph {
+                text: "\u{FFFC}".into(),
+                ..Default::default()
+            };
+            p.inline_objects.push(InlineObject {
+                at: 0,
+                kind: InlineKind::Image {
+                    rel_id: "r".into(),
+                    width_emu: 914_400,
+                    height_emu: 914_400,
+                    media_key: None,
+                    framing,
+                },
+                anchor: None,
+                source_xml: None,
+            });
+            let mut doc = DocumentTree::from_blocks([Block::Paragraph(Paragraph::default())]);
+            doc.headers.insert("rId7".into(), vec![Block::Paragraph(p)]);
+            doc
+        };
+        let crop = |top: i32| ImageFraming {
+            crop: ImageCrop {
+                top,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let turned = |rotation: i32| ImageFraming {
+            rotation,
+            ..Default::default()
+        };
+        let one_turn = 360 * 60_000;
+        for held in [
+            crop(MIN_CROP),
+            crop(MAX_CROP),
+            turned(0),
+            turned(one_turn - 1),
+        ] {
+            assert_eq!(first_image_beyond_bound(&doc(held)), None, "{held:?}");
+        }
+        for (outside, what) in [
+            (crop(MIN_CROP - 1), "crop top"),
+            (crop(MAX_CROP + 1), "crop top"),
+            (turned(-1), "rotation"),
+            (turned(one_turn), "rotation"),
+        ] {
+            let why = first_image_beyond_bound(&doc(outside)).expect("reported");
+            assert!(
+                why.starts_with("story rId7") && why.contains(what),
+                "{outside:?}: {why}"
+            );
+        }
     }
 
     #[test]
