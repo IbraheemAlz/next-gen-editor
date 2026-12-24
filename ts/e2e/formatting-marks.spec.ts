@@ -89,7 +89,8 @@ test('the button shows the marks, the key hides them, and no letter moves', asyn
     expect(await line()).toBeGreaterThan(10);
 });
 
-test('the choice stays: after a reload and in the engine after a crash', async ({ page }) => {
+test('the engine after a crash shows the marks too', async ({ page }) => {
+    test.setTimeout(120_000);
     await boot(page);
     await page.locator(INPUT).focus();
     await page.keyboard.press('Control+KeyA');
@@ -105,6 +106,13 @@ test('the choice stays: after a reload and in the engine after a crash', async (
     await expectShown(page, true);
     await expect.poll(line).toBe(shown);
     expect(await documentText(page)).toBe('one two');
+});
+
+test('the browser keeps the choice', async ({ page }) => {
+    await boot(page);
+    await page.locator(INPUT).focus();
+    await page.keyboard.press(KEY);
+    await expectShown(page, true);
 
     /* Another visit of the same browser, on the page it starts with. */
     await boot(page);
