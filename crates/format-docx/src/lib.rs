@@ -26,8 +26,10 @@ mod page_background;
 /// save and edit.
 #[cfg(test)]
 mod page_marks_tests;
-pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
+#[cfg(test)]
+mod part_scope_tests;
+pub mod parts;
 #[cfg(test)]
 mod picture_framing_tests;
 pub mod reader;

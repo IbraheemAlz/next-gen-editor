@@ -5119,13 +5119,8 @@ fn write_docx_raw(
     package relationship ids and content-type defaults, and write from a
     copy of the tree whose image references carry the package ids. */
     let media_plan = crate::media_plan::plan_new_media(&archive.other_entries, doc, names);
-    let renamed_doc;
-    let doc: &DocumentTree = if media_plan.renames.is_empty() {
-        doc
-    } else {
-        renamed_doc = crate::media_plan::rename_image_rel_ids(doc, &media_plan.renames);
-        &renamed_doc
-    };
+    let renamed_doc = media_plan.applied_to(doc);
+    let doc: &DocumentTree = &renamed_doc;
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
     {
         let mut zip = ZipWriter::new(Cursor::new(&mut buf));
@@ -5408,7 +5403,7 @@ fn write_docx_raw(
                 .items
                 .iter()
                 .map(|r| r.id.clone())
-                .chain(media_plan.new_media.iter().map(|m| m.rel_id.clone())),
+                .chain(media_plan.minted_ids()),
         );
         /* Issue #636 — the parts this save creates that the main part
         reaches by relationship TYPE (nothing in the content names their
@@ -5593,42 +5588,42 @@ fn write_docx_raw(
                 }
             }
         }
-        /* Issue #135 — one image `<Relationship>` row per (new picture,
-        referencing part), keyed by the part's rels entry name, plus one
-        `<Default Extension>` per extension the package does not type. */
+        /* Issue #135 — the `<Relationship>` rows of what each story part
+        shows, keyed by the part's rels entry name. */
         let mut media_rels_rows: BTreeMap<String, Vec<NewRel<'_>>> = BTreeMap::new();
-        for m in &media_plan.new_media {
-            for part in &m.parts {
-                use crate::media_plan::StoryPart;
-                let rels_name = match part {
-                    StoryPart::Body => Some(names.main_rels.to_string()),
-                    StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
-                        .iter()
-                        .find(|(r, ..)| r == rid)
-                        .map(|(_, part_name, ..)| part_name.clone())
-                        .or_else(|| {
-                            existing_rels.by_id(rid).map(|rel| {
-                                crate::opc::archive::resolve_in_package(
-                                    &archive.other_entries,
-                                    names.main.as_str(),
-                                    &rel.target,
-                                )
-                            })
+        for (part, rows) in &media_plan.rows {
+            use crate::media_plan::StoryPart;
+            let part_name = match part {
+                StoryPart::Body => Some(names.main.clone()),
+                StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
+                    .iter()
+                    .find(|(r, ..)| r == rid)
+                    .map(|(_, part_name, ..)| part_name.clone())
+                    .or_else(|| {
+                        existing_rels.by_id(rid).map(|rel| {
+                            crate::opc::archive::resolve_in_package(
+                                &archive.other_entries,
+                                names.main.as_str(),
+                                &rel.target,
+                            )
                         })
-                        .map(|part_name| hf_part_rels_name(&part_name)),
-                    StoryPart::Footnotes => Some(hf_part_rels_name(names.footnotes.as_str())),
-                    StoryPart::Endnotes => Some(hf_part_rels_name(names.endnotes.as_str())),
-                };
-                if let Some(rels_name) = rels_name {
-                    media_rels_rows.entry(rels_name).or_default().push(NewRel {
-                        id: m.rel_id.as_str().into(),
-                        rel_type: fam(crate::media_plan::IMAGE_REL_TYPE),
-                        target: m.target.as_str().into(),
-                        external: false,
-                        named: true,
-                    });
-                }
-            }
+                    }),
+                StoryPart::Footnotes => Some(names.footnotes.clone()),
+                StoryPart::Endnotes => Some(names.endnotes.clone()),
+            };
+            let Some(part_name) = part_name else {
+                continue;
+            };
+            media_rels_rows
+                .entry(hf_part_rels_name(&part_name))
+                .or_default()
+                .extend(rows.iter().map(|row| NewRel {
+                    id: row.id.as_str().into(),
+                    rel_type: fam(&row.rel_type),
+                    target: crate::media_plan::target_from(&part_name, &row.entry).into(),
+                    external: false,
+                    named: true,
+                }));
         }
 
         let mut media_rels_written: Vec<String> = Vec::new();
@@ -5712,13 +5707,8 @@ fn write_docx_raw(
             &main_rows,
         )?;
         let mut type_rows: Vec<NewType<'_>> = Vec::new();
-        /* Issue #135 — one `<Default>` per new picture's extension. */
-        for m in &media_plan.new_media {
-            type_rows.push(NewType::Default {
-                extension: m.extension,
-                content_type: m.default_content_type,
-            });
-        }
+        /* Issue #135 — what the new pictures and charts are. */
+        type_rows.extend(media_plan.parts.iter().map(|p| p.type_row()));
         let new_parts = implicit_parts
             .iter()
             .map(|&(_, part, _, content_type)| (part, content_type))
@@ -5867,9 +5857,9 @@ fn write_docx_raw(
             zip.write_all(&add_relationships(name, EMPTY_RELS_XML.as_bytes(), rows)?)?;
         }
         /* Issue #135 — the new media parts themselves. */
-        for m in &media_plan.new_media {
-            zip.start_file(&m.entry_name, opts)?;
-            zip.write_all(&m.data)?;
+        for part in &media_plan.parts {
+            zip.start_file(&part.entry_name, opts)?;
+            zip.write_all(&part.data)?;
         }
         /* Issue #74 — synthesized settings.xml on a document that never
         had one. */
@@ -5970,7 +5960,7 @@ pub(crate) fn build_fragment_docx(
     `media_extensions` / `build_doc_rels`. */
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let filename = media_filename(rel_id, &blob.content_type);
         other_entries.push((format!("word/media/{filename}"), blob.data.clone()));
@@ -6004,8 +5994,9 @@ pub(crate) fn build_fragment_docx(
 /// it is re-keyed first on a copy: every distinct media key gets ONE
 /// relationship id — the first referencing picture's `rel_id` while that
 /// is free, else a minted `nge_media_N` — and every picture is rewritten
-/// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them).
-/// `None` when the tree has no path-keyed media (engine-authored trees,
+/// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them); one
+/// the bytes of an object name keeps its name, and is a part the save plans
+/// (`media_plan`) like for any package. `None` when the tree has no path-keyed media (engine-authored trees,
 /// pre-#188 snapshots): the output stays byte-identical.
 fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
     let path_keyed = |k: &str| k.contains('/');
@@ -6076,15 +6067,18 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         return None;
     }
     out.blocks = body.into_iter().collect();
-    out.media = doc
-        .media
-        .iter()
-        .filter_map(|(k, blob)| match assign.get(k) {
-            Some(rid) => Some((rid.clone(), blob.clone())),
-            None if path_keyed(k) => None,
-            None => Some((k.clone(), blob.clone())),
-        })
-        .collect();
+    let named = crate::media_plan::parts_named_in(doc);
+    out.media = HashMap::with_capacity(doc.media.len());
+    for (k, blob) in &doc.media {
+        if let Some(rid) = assign.get(k) {
+            out.media.insert(rid.clone(), blob.clone());
+        } else if !path_keyed(k) {
+            out.media.insert(k.clone(), blob.clone());
+        }
+        if named.contains(k) {
+            out.media.insert(k.clone(), blob.clone());
+        }
+    }
     Some(out)
 }
 
@@ -6125,7 +6119,7 @@ fn media_extensions(doc: &DocumentTree) -> Vec<(&'static str, &'static str)> {
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
     let mut out: Vec<(&'static str, &'static str)> = Vec::new();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let ext = media_extension(&blob.content_type);
         let mime: &'static str = match ext {
@@ -6176,7 +6170,7 @@ fn build_doc_rels(doc: &DocumentTree) -> String {
     runs (see `media_extensions`'s doc comment). */
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let filename = media_filename(rel_id, &blob.content_type);
         out.push_str(&format!(
