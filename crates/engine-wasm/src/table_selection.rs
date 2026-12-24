@@ -1,35 +1,23 @@
-//! Issue #1249 — the selection after a command that moves, joins or takes
-//! away cells of a table: what was selected before, or a caret. A letter typed
-//! next replaces the selection, so one that reached into a neighbour lost its
-//! text.
+//! Issue #1249 — the selection after a command that moves the cells of a table
+//! and changes no text of theirs (a split, a sort): what was selected before,
+//! or a caret. A letter typed next replaces the selection, so one that reached
+//! into a neighbour lost its text. A command that adds or takes cells names
+//! the place of the caret itself (`Engine::commit_table_edit`, #1104).
 //!
 //! The ends travel with their cells the way a comment does
 //! (`DocumentTree::with_places_aboard`). [`Engine::after_reshape`] says when
 //! that is not enough.
 
 use super::*;
-use engine::GridRect;
 
 /// What a command does to the cells of its table.
 #[derive(Clone, Copy)]
 pub(super) enum Reshape {
-    /// They keep their content; empty ones may come in between.
-    Moves,
-    /// These go.
-    Removes(GridRect),
-    /// The content of these becomes one cell's.
-    Merges(GridRect),
+    /// Empty ones come in between them.
+    Splits,
     /// These rows, first to last, change places among each other.
     Sorts(u32, u32),
 }
-
-/// The whole table, whatever its size.
-pub(super) const ALL_CELLS: GridRect = GridRect {
-    top: 0,
-    left: 0,
-    bottom: u32::MAX,
-    right: u32::MAX,
-};
 
 /// Where the ends of the selection go.
 enum Ends {
@@ -37,18 +25,8 @@ enum Ends {
     Along,
     /// To the cells that stand where theirs stood.
     InPlace([Option<(u32, u32)>; 2]),
-    /// Around the whole cell the moving end is in.
-    Cell,
     /// Both to where the moving end went.
     Caret,
-}
-
-fn covers(outer: GridRect, r: GridRect) -> bool {
-    outer.union(r) == outer
-}
-
-fn meet(a: GridRect, b: GridRect) -> bool {
-    a.top <= b.bottom && b.top <= a.bottom && a.left <= b.right && b.left <= a.right
 }
 
 impl Engine {
@@ -87,33 +65,21 @@ impl Engine {
 
     /// What the selection is once `reshape` has happened to the table.
     fn after_reshape(&self, table: &BridgeBlockPath, reshape: Reshape) -> Ends {
-        let Some(sel) = &self.selection else {
+        let (Reshape::Sorts(from, to), Some(sel)) = (reshape, &self.selection) else {
             return Ends::Along;
         };
         let cells = [&sel.anchor, &sel.caret].map(|p| self.region_in(table, &p.path));
-        if let Reshape::Removes(gone) = reshape {
-            return match cells.iter().flatten().any(|c| covers(gone, *c)) {
-                true => Ends::Caret,
-                false => Ends::Along,
-            };
-        }
-        let Some(selected) = self
-            .selected_in(table)
-            .filter(|_| cells[0] != cells[1] && sel.anchor != sel.caret)
-        else {
-            return Ends::Along;
-        };
-        match reshape {
-            Reshape::Moves | Reshape::Removes(_) => Ends::Along,
-            Reshape::Merges(one) if one == selected => Ends::Cell,
-            /* A cell joined with one beside the selection. */
-            Reshape::Merges(one) if meet(one, selected) && !covers(selected, one) => Ends::Caret,
-            Reshape::Merges(_) => Ends::Along,
-            Reshape::Sorts(from, to) if selected.top <= from && to <= selected.bottom => {
-                Ends::InPlace(cells.map(|c| c.map(|c| (c.top, c.left))))
+        match self.selected_in(table) {
+            Some(rect) if cells[0] != cells[1] => {
+                if rect.top <= from && to <= rect.bottom {
+                    Ends::InPlace(cells.map(|c| c.map(|c| (c.top, c.left))))
+                } else if to < rect.top || rect.bottom < from {
+                    Ends::Along
+                } else {
+                    Ends::Caret
+                }
             }
-            Reshape::Sorts(from, to) if to < selected.top || selected.bottom < from => Ends::Along,
-            Reshape::Sorts(..) => Ends::Caret,
+            _ => Ends::Along,
         }
     }
 
@@ -138,23 +104,11 @@ impl Engine {
                 },
                 None => (Ends::Caret, [was.anchor, was.caret]),
             };
-            let whole = matches!(ends, Ends::Cell);
             let [anchor, caret] = self.with_selection_doc(|d| {
                 let [anchor, caret] = at;
                 let ends = match ends {
                     Ends::Along => [anchor, caret],
                     Ends::Caret => [caret.clone(), caret],
-                    Ends::Cell => {
-                        let cell = BridgeBlockPath {
-                            steps: caret.path.steps[..]
-                                .get(..=table.steps.len())
-                                .unwrap_or_default()
-                                .to_vec(),
-                        };
-                        let span = cell_span(d, &cell);
-                        let (start, end) = span.unwrap_or_else(|| (caret.clone(), caret));
-                        [start, end]
-                    }
                     Ends::InPlace([a, c]) => {
                         let place = |at: Option<(u32, u32)>, along: BridgeLogicalPos| {
                             at.and_then(|(row, column)| cell_at_grid(d, table, row, column))
@@ -166,9 +120,6 @@ impl Engine {
                 ends.map(|p| clamp_pos(d, p))
             });
             self.store_selection(anchor, caret, None);
-            if whole {
-                self.note_selection_includes_its_mark();
-            }
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {

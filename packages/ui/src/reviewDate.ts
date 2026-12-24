@@ -1,3 +1,5 @@
+import { interfaceLocale } from '@nge/core';
+
 /**
  * When a comment was written or a change was made, as the file says it.
  *
@@ -13,5 +15,5 @@
 export function reviewDate(iso: string, options: Intl.DateTimeFormatOptions): string {
     const ours = /\.\d{3}Z$/.test(iso);
     const at = new Date(ours ? iso : iso.replace(/(?:Z|[+-]\d\d:\d\d)$/, ''));
-    return Number.isNaN(at.getTime()) ? iso : at.toLocaleString(undefined, options);
+    return Number.isNaN(at.getTime()) ? iso : at.toLocaleString(interfaceLocale(), options);
 }

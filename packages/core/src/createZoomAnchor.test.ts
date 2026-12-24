@@ -25,6 +25,11 @@ vi.mock('./EngineProvider', () => ({
     useEngine: () => current.engine,
     useDocumentDefaults: () => undefined,
 }));
+/* Here and not in `mount`: the first test would load the whole package within
+ * its own time limit. */
+const { createEditorCommands } = await import('./createEditorCommands');
+const { createEditorState } = await import('./createEditorState');
+const { createZoomAnchor } = await import('./createZoomAnchor');
 
 const newEngine = (): FakeEngine => {
     const engine: FakeEngine = {
@@ -151,9 +156,6 @@ afterEach(() => {
 
 /** Mount the anchor over `h` and return the facade + state. */
 async function mount(h: HostModel, opts: { anchor?: boolean } = {}) {
-    const { createEditorCommands } = await import('./createEditorCommands');
-    const { createEditorState } = await import('./createEditorState');
-    const { createZoomAnchor } = await import('./createZoomAnchor');
     let disposeRoot: () => void = () => {};
     const api = createRoot((dispose) => {
         disposeRoot = dispose;
@@ -209,6 +211,33 @@ describe('createZoomAnchor + cmd.setZoom (#312)', () => {
             expect(Math.abs(h.y(2, 400) - h.viewport.scrollTop - before)).toBeLessThan(1);
         }
         dispose();
+    });
+
+    it('waits for the engine however long it lays the pages out (#1112)', async () => {
+        const real = performance.now.bind(performance);
+        for (const scrolls of [false, true]) {
+            const h = host();
+            const { cmd, dispose } = await mount(h);
+            const at = { page: 2, offset100: 400 };
+            h.viewport.scrollTop = h.y(2, 400) - 300;
+            emit(selectionChanged(1, h.caret(2, 400, 1)));
+            let ahead = 0;
+            const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + ahead);
+            const zoomed = cmd.setZoom(1.5);
+            ahead = 4000;
+            /* Whoever goes on reading meanwhile is not fetched back. */
+            if (scrolls) h.viewport.scrollTop = h.y(4, 100);
+            emit(selectionChanged(1.5, h.caret(at.page, at.offset100, 1.5)));
+            await zoomed;
+            h.domZoom = 1.5;
+            emit(painted(2));
+            await flush();
+            const [page, offset100, inWindow] = scrolls ? [4, 450, 350] : [2, 400, 300];
+            const now = h.y(page, offset100) - h.viewport.scrollTop;
+            expect(Math.abs(now - inWindow), `scrolled: ${scrolls}`).toBeLessThan(1);
+            clock.mockRestore();
+            dispose();
+        }
     });
 
     it('anchors on the viewport centre when the caret is out of view', async () => {

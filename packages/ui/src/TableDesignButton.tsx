@@ -11,6 +11,7 @@ import { createSignal, For, Index, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    tEngine,
     type TableStyleOptions,
     type TableStyleSection,
     type TableStyleTile,
@@ -18,6 +19,7 @@ import {
 import { createPopover } from './createPopover';
 import { createTableTools } from './createTableTools';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { TableStylePreview } from './TableStylePreview';
 import './TableDesignButton.css';
@@ -41,7 +43,8 @@ const OPTIONS: { option: keyof TableStyleOptions; label: string }[] = [
 /** Tiles in one line of the gallery (the arrow keys' step). */
 const TILES_PER_LINE = 7;
 
-const accentName = (accent: number) => (accent === 0 ? 'Black' : `Accent ${accent}`);
+const accentName = (accent: number) =>
+    accent === 0 ? t('Black') : t('Accent {n}', { n: accent });
 
 export const TableDesignButton: Component = () => {
     const cmd = createEditorCommands();
@@ -146,29 +149,29 @@ export const TableDesignButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Table design"
+                aria-label={t('Table design')}
                 disabled={disabled()}
                 title={gate.title(
-                    tools.inTable()
+                    t(tools.inTable()
                         ? 'Table styles and style options'
-                        : 'Table design: place the cursor in a table first',
+                        : 'Table design: place the cursor in a table first'),
                 )}
                 {...popover.trigger}
                 onClick={() => (popover.open() ? popover.close('trigger') : void show())}
             >
                 <Icon name="table-design" />
-                <span class="nge-btn__word">Table Design</span>
+                <span class="nge-btn__word">{t('Table Design')}</span>
                 <Chevron />
             </button>
             <Show when={popover.open()}>
                 <div
                     class="nge-popover nge-tdesign__panel"
-                    aria-label="Table design"
+                    aria-label={t('Table design')}
                     {...popover.box}
                 >
                     <div class="nge-tdesign__side">
                         <fieldset class="nge-tdesign__group">
-                            <legend class="nge-tdesign__heading">Style Options</legend>
+                            <legend class="nge-tdesign__heading">{t('Style Options')}</legend>
                             <div class="nge-tdesign__options">
                                 <For each={OPTIONS}>
                                     {(o) => (
@@ -180,14 +183,14 @@ export const TableDesignButton: Component = () => {
                                                     void setOption(o.option, e.currentTarget.checked)
                                                 }
                                             />
-                                            {o.label}
+                                            {t(o.label)}
                                         </label>
                                     )}
                                 </For>
                             </div>
                         </fieldset>
-                        <div class="nge-tdesign__group" role="group" aria-label="Table Color">
-                            <div class="nge-tdesign__heading">Table Color</div>
+                        <div class="nge-tdesign__group" role="group" aria-label={t('Table Color')}>
+                            <div class="nge-tdesign__heading">{t('Table Color')}</div>
                             <div class="nge-tdesign__dots">
                                 <For each={gallery()?.swatches ?? []}>
                                     {(color, i) => (
@@ -209,8 +212,8 @@ export const TableDesignButton: Component = () => {
                         <For each={SECTIONS}>
                             {(s) => (
                                 <Show when={tiles(s.section).length > 0}>
-                                    <div role="group" aria-label={s.label}>
-                                        <div class="nge-tdesign__heading">{s.label}</div>
+                                    <div role="group" aria-label={t(s.label)}>
+                                        <div class="nge-tdesign__heading">{t(s.label)}</div>
                                         <div class="nge-tdesign__tiles">
                                             {/* By place: every choice brings the
                                                 tiles anew, and a button made
@@ -220,8 +223,8 @@ export const TableDesignButton: Component = () => {
                                                     <button
                                                         class="nge-tdesign__tile"
                                                         type="button"
-                                                        aria-label={tile().name}
-                                                        title={tile().name}
+                                                        aria-label={tEngine(tile().name)}
+                                                        title={tEngine(tile().name)}
                                                         aria-pressed={table()?.style_id === tile().id}
                                                         tabIndex={inTabOrder(tile()) ? 0 : -1}
                                                         onClick={() => void apply(tile().id)}
@@ -243,10 +246,10 @@ export const TableDesignButton: Component = () => {
                         class="nge-btn nge-tdesign__clear"
                         type="button"
                         disabled={table()?.style_id === undefined}
-                        title="Remove the table style"
+                        title={t('Remove the table style')}
                         onClick={(e) => void clear(e.currentTarget)}
                     >
-                        Clear
+                        {t('Clear')}
                     </button>
                 </div>
             </Show>

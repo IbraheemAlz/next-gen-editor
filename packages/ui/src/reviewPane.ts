@@ -8,7 +8,7 @@
  * closed it has decided for this browser session, in every document. One
  * exception: whoever writes a comment sees it.
  */
-import { createMemo, createRoot, createSignal, type Accessor } from 'solid-js';
+import { createContext, createMemo, createRoot, createSignal, type Accessor } from 'solid-js';
 import type { EngineHandle } from '@nge/core';
 import { keep, kept } from './browserStore';
 
@@ -21,6 +21,9 @@ export const PANE_BESIDE = '(min-width: 1000px)';
 export function paneOpen(choice: PaneChoice, holdsSomething: boolean, room: boolean): boolean {
     return choice === 'open' || (choice === 'auto' && holdsSomething && room);
 }
+
+/** Whether the lists in the column are seen; anywhere else they are. */
+export const ListsShown = createContext<Accessor<boolean>>(() => true);
 
 const KEY = 'nge.review-pane';
 

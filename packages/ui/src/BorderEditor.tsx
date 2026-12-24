@@ -13,6 +13,7 @@ import { For, Show, untrack, type Component } from 'solid-js';
 import type { BridgeBorderStroke } from '@nge/core';
 import { penLike } from './borderDraft';
 import {
+    BORDER_NAMES,
     DIAGONALS,
     isDrawn,
     LINE_NAMES,
@@ -21,6 +22,7 @@ import {
     type CellLine,
     type CellLines,
 } from './cellPropertiesForm';
+import { interfaceLanguage, t } from './language';
 import { createLinePen, LinePen } from './LinePen';
 import { LineSketch } from './LineSketch';
 import './BorderEditor.css';
@@ -57,21 +59,21 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
         <div class="nge-borders">
             <LinePen pen={pen} idPrefix={props.idPrefix} />
 
-            <div class="nge-borders__diagram" role="group" aria-label="Edges">
+            <div class="nge-borders__diagram" role="group" aria-label={t('Edges')}>
                 <div class="nge-borders__presets">
                     <button
                         class="nge-btn nge-btn--sm"
                         type="button"
                         onClick={() => setLines(SIDES, pen.line())}
                     >
-                        All
+                        {t('All')}
                     </button>
                     <button
                         class="nge-btn nge-btn--sm"
                         type="button"
                         onClick={() => setLines(LINES, NO_LINE)}
                     >
-                        None
+                        {t('None')}
                     </button>
                 </div>
                 <div class="nge-borders__grid">
@@ -82,13 +84,18 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                                 classList={{ 'nge-borders__edge--on': edgeOn(edge) }}
                                 type="button"
                                 aria-pressed={pressed(edge)}
-                                aria-label={`${LINE_NAMES[edge]} border`}
-                                title={`${LINE_NAMES[edge]} border`}
+                                aria-label={t(BORDER_NAMES[edge])}
+                                title={t(BORDER_NAMES[edge])}
                                 onClick={() => toggleEdge(edge)}
                             >
                                 <Show
                                     when={(DIAGONALS as readonly CellLine[]).includes(edge)}
-                                    fallback={LINE_NAMES[edge].charAt(0)}
+                                    fallback={
+                                        /* In Arabic two sides begin with the same letter. */
+                                        interfaceLanguage() === 'ar'
+                                            ? t(LINE_NAMES[edge])
+                                            : LINE_NAMES[edge].charAt(0)
+                                    }
                                 >
                                     <LineSketch lines={{ [edge]: pen.line() }} size={14} bare />
                                 </Show>

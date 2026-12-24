@@ -5,7 +5,7 @@
  * command's class. */
 import { describe, expect, it } from 'vitest';
 import type { Command, Event } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
-import { nextCleanState } from './clean-state';
+import { foldReply, nextCleanState } from './clean-state';
 
 const cmd = (type: string, extra: Record<string, unknown> = {}): Command =>
     ({ type, ...extra }) as unknown as Command;
@@ -88,6 +88,17 @@ describe('nextCleanState (#742) - File -> Save is a save', () => {
             true,
         );
         expect(nextCleanState(false, cmd('SAVE_DOCUMENT', { format: 'docx' }), saved)).toBe(true);
+    });
+
+    it('and so does a template or a file with macros (#1193)', () => {
+        for (const format of ['dotx', 'docm', 'dotm']) {
+            const save = cmd('SAVE_DOCUMENT', { format });
+            expect(nextCleanState(false, save, saved, false), format).toBe(true);
+            expect(foldReply({ clean: false }, save, saved, false, 7), format).toEqual({
+                clean: false,
+                handedOut: 7,
+            });
+        }
     });
 
     it('a refused or unanswered docx save does not clean', () => {

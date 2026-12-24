@@ -23,7 +23,7 @@
 //! is behind both letters, whichever side it comes from ([`last_there`]).
 
 use super::{
-    BridgeLogicalPos, CaretAffinity, CaretSlot, LineGeom, LineHint, RunGeom, caret_line,
+    BridgeLogicalPos, CaretAffinity, CaretSlot, LineGeom, LineHint, RunGeom, line_holding,
     slot_x_for_byte_with_affinity,
 };
 
@@ -347,7 +347,7 @@ fn paragraph<'g>(
     caret: &BridgeLogicalPos,
     hint: LineHint,
 ) -> Option<(Vec<&'g LineGeom>, usize)> {
-    let here = caret_line(geom, caret, hint)?;
+    let here = line_holding(geom, caret, hint)?;
     let lines: Vec<&LineGeom> = geom.iter().filter(|l| l.path == caret.path).collect();
     let i = lines.iter().position(|l| std::ptr::eq(*l, here))?;
     Some((lines, i))
@@ -409,7 +409,7 @@ pub(super) fn out_of(
     (start, end): (&BridgeLogicalPos, &BridgeLogicalPos),
     going_right: bool,
 ) -> Option<Step> {
-    let rtl = caret_line(geom, start, LineHint::Following)?.rtl;
+    let rtl = line_holding(geom, start, LineHint::Following)?.rtl;
     let (lines, i) = match going_right != rtl {
         true => paragraph(geom, end, LineHint::Preceding)?,
         false => paragraph(geom, start, LineHint::Following)?,

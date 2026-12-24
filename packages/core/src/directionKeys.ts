@@ -9,6 +9,7 @@
  * chord that was given up halfway would turn a paragraph for everybody else.
  */
 import { onApple } from './formatShortcuts';
+import { t } from './i18n';
 import type { Direction } from './types';
 
 /** The subset of `KeyboardEvent` the rule reads. */
@@ -69,5 +70,7 @@ export const writesFromTheRight = (languages: readonly string[]): boolean =>
  *  has none. */
 export function withDirectionKey(title: string, to: Direction, apple = onApple()): string {
     if (apple) return title;
-    return `${title} (Ctrl+${to === 'Rtl' ? 'Right' : 'Left'} Shift)`;
+    return to === 'Rtl'
+        ? t('{title} (Ctrl+Right Shift)', { title })
+        : t('{title} (Ctrl+Left Shift)', { title });
 }

@@ -35,6 +35,9 @@ describe('describeSaveNote (#485)', () => {
         expect(saveNoteKind(replaced(1))).toBe('ForbiddenCharactersReplaced');
         expect(saveNoteKind(clamped(1))).toBe('StaleMarkupClamped');
         expect(saveNoteKind(widened(1))).toBe('InlineWrapperWidened');
+        expect(saveNoteKind({ type: 'MACROS_LEFT_OUT' })).toBe('MacrosLeftOut');
+        expect(saveNoteKind({ type: 'SIGNATURE_REMOVED' })).toBe('SignatureRemoved');
+        expect(saveNoteKind({ type: 'BINDINGS_REMOVED', count: 2 })).toBe('BindingsRemoved');
     });
 });
 
@@ -55,6 +58,29 @@ describe('saveNoteCount / saveNotices (#485)', () => {
         expect(n?.lines).toEqual([describeSaveNote(replaced(2)), describeSaveNote(widened(1))]);
         expect(n?.lines?.[0]).toContain('2 characters could not be saved and were replaced');
         expect(n?.action?.length).toBeGreaterThan(5);
+    });
+
+    it('what the file could not keep is no repair, and says why (#1190, #1193, #1197)', () => {
+        const gone: SaveNote[] = [
+            { type: 'MACROS_LEFT_OUT' },
+            { type: 'SIGNATURE_REMOVED' },
+            { type: 'BINDINGS_REMOVED', count: 2 },
+        ];
+        const told = saveNotices(gone);
+        expect(told.map((n) => n.title)).toEqual([
+            'The macros are not in the saved copy.',
+            'The digital signature was removed because the document was changed.',
+            '2 fields you changed are no longer filled in from the document’s properties or data.',
+        ]);
+        expect(told.every((n) => n.lines === undefined && n.action === undefined)).toBe(true);
+        expect(told.every((n) => n.detail.length > 10)).toBe(true);
+        const both = saveNotices([gone[0]!, replaced(1)]);
+        expect(both.map((n) => n.title)).toEqual([
+            'Your file was saved with repairs',
+            'The macros are not in the saved copy.',
+        ]);
+        expect(both[0]?.lines).toHaveLength(1);
+        expect(saveNoteCount(gone)).toBe(4);
     });
 });
 

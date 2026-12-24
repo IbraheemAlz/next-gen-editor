@@ -1,6 +1,7 @@
-//! Issue #1249 — a letter typed after a command that moved, joined or took
-//! away cells of a table replaces nothing that was not selected before the
-//! command: in the page, in a header and in a note, with Undo and Redo of it.
+//! Issue #1249 — a letter typed after a command that moved, joined, added or
+//! took away cells of a table replaces nothing that was not selected before
+//! the command: in the page, in a header and in a note, with Undo and Redo of
+//! it. Where the caret goes: `table_caret_tests` (#1104).
 
 use super::nav_cursor_tests::{apply, engine_with};
 use super::varied_documents::Rng;
@@ -141,109 +142,23 @@ fn merge(table: &BridgeBlockPath, (r0, c0): (u32, u32), (r1, c1): (u32, u32)) ->
 }
 
 #[test]
-fn a_letter_after_merge_cells_leaves_the_neighbours_alone() {
+fn a_split_leaves_what_is_beside_it_selected() {
     for home in HOMES {
-        /* Cells of a row, of a column, a block; dragged either way. */
-        for (from, to, first_row) in [
-            ((0, 0), (0, 1), vec!["z", "r0c2"]),
-            ((0, 1), (0, 0), vec!["z", "r0c2"]),
-            ((0, 0), (1, 0), vec!["z", "r0c1", "r0c2"]),
-            ((1, 1), (0, 0), vec!["z", "r0c2"]),
-            ((0, 2), (2, 2), vec!["r0c0", "r0c1", "z"]),
-        ] {
-            let (mut e, table) = table_in(home, 3, 3);
-            select(
-                &mut e,
-                in_cell(&table, from.0, from.1, 2),
-                in_cell(&table, to.0, to.1, 2),
-            );
-            let before = (selected(&e), e.selection.clone());
-            apply(&mut e, merge(&table, from, to));
-            let what = format!("{home:?} {from:?} {to:?}");
-            assert_eq!(selected(&e), before.0, "{what}: the merged cell, no other");
-            let merged = e.selection.clone();
-            apply(&mut e, Command::Undo);
-            assert_eq!(e.selection, before.1, "{what}: undone");
-            apply(&mut e, Command::Redo);
-            assert_eq!(e.selection, merged, "{what}: done again");
-            typed(&mut e, "z");
-            assert_eq!(cells(&e, &table, 0), first_row, "{what}");
-            for word in ["r1c2", "r2c1"]
-                .iter()
-                .filter(|w| !before.0.contains(&w.to_string()))
-            {
-                assert!(
-                    words(&e).contains(&word.to_string()),
-                    "{what}: {word} is lost"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn a_caret_stays_at_its_letter() {
-    let (mut e, table) = table_in(Home::Page, 3, 3);
-    let caret = |e: &mut Engine, cmd: Command, at: BridgeLogicalPos| {
-        apply(e, cmd);
-        let sel = e.selection.clone().expect("a caret");
-        assert_eq!((sel.anchor, sel.caret), (at.clone(), at));
-    };
-    let here = in_cell(&table, 1, 1, 2);
-    select(&mut e, here.clone(), here);
-    let row = |row, side| Command::InsertRow {
-        table_path: block(&[], 1),
-        row,
-        side,
-    };
-    let column = |col, side| Command::InsertColumn {
-        table_path: block(&[], 1),
-        col,
-        side,
-    };
-    caret(&mut e, row(1, InsertSide::Before), in_cell(&table, 2, 1, 2));
-    caret(&mut e, row(2, InsertSide::After), in_cell(&table, 2, 1, 2));
-    caret(
-        &mut e,
-        column(1, InsertSide::Before),
-        in_cell(&table, 2, 2, 2),
-    );
-    caret(
-        &mut e,
-        merge(&table, (2, 0), (2, 1)),
-        in_cell(&table, 2, 1, 2),
-    );
-    /* Its own cell joins the one in front of it. */
-    apply(&mut e, merge(&table, (2, 0), (2, 2)));
-    let caret = e.selection.clone().unwrap().caret;
-    let at = bridge_to_engine_path(caret.path);
-    let text = e.with_selection_doc(|d| d.paragraph_at_path(&at).unwrap().text.to_string());
-    assert_eq!((text.as_str(), caret.offset), ("r1c1", 2));
-}
-
-#[test]
-fn a_cell_that_goes_leaves_a_caret_beside_it() {
-    for home in HOMES {
-        let (mut e, table) = table_in(home, 3, 3);
-        select(&mut e, in_cell(&table, 1, 0, 0), in_cell(&table, 1, 2, 4));
-        apply(
-            &mut e,
-            Command::DeleteRow {
-                table_path: table.clone(),
-                row: 1,
-            },
-        );
-        assert_eq!(selected(&e), Vec::<String>::new(), "{home:?}");
-        assert_eq!(e.selection.clone().unwrap().caret, in_cell(&table, 1, 0, 0));
-        /* The last cell of the page is nobody's place to go on. */
-        apply(
-            &mut e,
-            Command::DeleteTable {
-                path: table.clone(),
-            },
-        );
-        let caret = e.selection.clone().unwrap().caret;
-        assert_eq!(caret, bpos_top(1, 0), "{home:?}: where the table was");
+        let (mut e, table) = table_in(home, 2, 3);
+        apply(&mut e, merge(&table, (0, 0), (0, 1)));
+        /* "r0c2" is the second cell of its row, and the third one again. */
+        select(&mut e, in_cell(&table, 0, 1, 1), in_cell(&table, 0, 1, 4));
+        let was = e.selection.clone();
+        let split = Command::SplitCell {
+            table_path: table.clone(),
+            row: 0,
+            col: 0,
+        };
+        apply(&mut e, split);
+        assert_eq!(selected(&e), ["0c2"], "{home:?}");
+        assert_eq!(e.selection.clone().unwrap().caret, in_cell(&table, 0, 2, 4));
+        apply(&mut e, Command::Undo);
+        assert_eq!(e.selection, was, "{home:?}: undone");
     }
 }
 

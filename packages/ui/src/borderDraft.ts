@@ -12,6 +12,7 @@ import type {
     Color,
 } from '@nge/core';
 import { DEFAULT_BORDER_EIGHTH_PT } from './borderPen';
+import { t } from './language';
 
 export type Side = 'top' | 'right' | 'bottom' | 'left';
 /** `between`: the line between two paragraphs in one box. */
@@ -86,9 +87,12 @@ export function lineStyles(style: BridgeBorderStyle): typeof LINE_STYLES {
 
 /** A line in words. */
 export function lineLabel(line: BridgeBorderStroke): string {
-    if (line.style === 'Art') return 'picture border';
+    if (line.style === 'Art') return t('picture border');
     const style = lineStyles(line.style).find(([id]) => id === line.style);
-    return `${(style?.[1] ?? line.style).toLowerCase()}, ${line.size_eighth_pt / 8} pt`;
+    return t('{style}, {n} pt', {
+        style: t(style?.[1] ?? line.style).toLowerCase(),
+        n: line.size_eighth_pt / 8,
+    });
 }
 
 /** The pen a dialog opens with: the line the first edge has, else Word's. A

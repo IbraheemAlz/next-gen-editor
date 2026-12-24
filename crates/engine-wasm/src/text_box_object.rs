@@ -90,10 +90,7 @@ impl Engine {
             return self.selection_changed();
         }
         let Some((outer, path, at)) = around(&self.active_story) else {
-            return match self.active_story {
-                StoryTarget::Note { .. } => self.do_go_to_note(),
-                _ => self.do_exit_header_footer(),
-            };
+            return self.do_exit_header_footer();
         };
         self.flush_composition_for_story_switch();
         self.go_out_to(outer);
@@ -108,6 +105,20 @@ impl Engine {
     pub(super) fn do_step_in(&mut self) -> Event {
         self.go_into_box();
         self.selection_changed()
+    }
+
+    /// Escape in an equation or a note is the command that leaves it: what
+    /// that one does to the view counts.
+    pub(super) fn resolve_step_out(&self, cmd: Command) -> Command {
+        let in_note = matches!(self.active_story, StoryTarget::Note { .. });
+        match cmd {
+            Command::StepOut if self.in_equation() => Command::MoveCaret {
+                direction: MoveDirection::OutOfEquation,
+                extend: false,
+            },
+            Command::StepOut if in_note && !self.object_is_selected() => Command::GoToNote,
+            cmd => cmd,
+        }
     }
 
     /// Enter on a selected text box goes into its text, where on a picture it

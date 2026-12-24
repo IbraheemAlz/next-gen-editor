@@ -59,12 +59,14 @@ import {
     createEditorCommands,
     createEditorState,
     styleShortcutLabel,
+    tEngine,
     type Event,
     type ParagraphStyleId,
     type StyleGalleryEntry,
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { StyleEditDialog } from './StyleEditDialog';
 import { previewCss, styleMenuModel } from './styleMenuModel';
@@ -113,7 +115,12 @@ export const StylesDropdown: Component = () => {
         );
     });
     const label = () =>
-        `${model().activeKind === 'character' ? 'Character' : 'Paragraph'} style: ${model().activeLabel}`;
+        t(
+            model().activeKind === 'character'
+                ? 'Character style: {name}'
+                : 'Paragraph style: {name}',
+            { name: tEngine(model().activeLabel) },
+        );
 
     /* Issue #658 — keep the shared list fresh. Each trigger is a boolean
        memo, never the list itself: the reply feeds `styleGallery`, and a
@@ -174,9 +181,11 @@ export const StylesDropdown: Component = () => {
             class="nge-styles__edit"
             type="button"
             role="menuitem"
-            aria-label={`Edit style ${props.entry.name}`}
+            aria-label={t('Edit style {name}', { name: tEngine(props.entry.name) })}
             disabled={gate.locked()}
-            title={gate.title(`Edit the "${props.entry.name}" style definition`)}
+            title={gate.title(
+                t('Edit the "{name}" style definition', { name: tEngine(props.entry.name) }),
+            )}
             onClick={() => {
                 menu.close();
                 setEditTarget({ entry: props.entry, character: props.character });
@@ -186,7 +195,7 @@ export const StylesDropdown: Component = () => {
         </button>
     );
     const builtInTitle = (entry: StyleGalleryEntry) =>
-        entry.latent ? `${entry.name} (Word built-in)` : '';
+        entry.latent ? t('{name} (Word built-in)', { name: tEngine(entry.name) }) : '';
     /* Rows are keyed by POSITION (`<Index>`): opening the menu re-asks the
        engine, and a reply that changed (a style materialized or renamed
        since) updates the rows in place instead of re-creating them, so the
@@ -205,7 +214,7 @@ export const StylesDropdown: Component = () => {
                 onClick={() => void apply(props.entry().id)}
             >
                 <span class="nge-styles__preview" style={previewCss(props.entry())}>
-                    {props.entry().name}
+                    {tEngine(props.entry().name)}
                 </span>
                 <Show when={shortcut(props.entry().builtin_id)}>
                     {(label) => (
@@ -231,13 +240,13 @@ export const StylesDropdown: Component = () => {
                 disabled={characterGate.locked()}
                 title={characterGate.title(
                     props.entry().is_default
-                        ? 'No character style: the text looks like its paragraph'
+                        ? t('No character style: the text looks like its paragraph')
                         : builtInTitle(props.entry()),
                 )}
                 onClick={() => void applyCharacter(props.entry())}
             >
                 <span class="nge-styles__preview" style={previewCss(props.entry())}>
-                    {props.entry().name}
+                    {tEngine(props.entry().name)}
                 </span>
             </button>
             <Show when={!props.entry().latent && !props.entry().is_default}>
@@ -256,7 +265,7 @@ export const StylesDropdown: Component = () => {
                 title={locked() ? gate.title(label()) : label()}
                 {...menu.trigger}
             >
-                <span class="nge-styles__label">{model().activeLabel}</span>
+                <span class="nge-styles__label">{tEngine(model().activeLabel)}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -266,7 +275,7 @@ export const StylesDropdown: Component = () => {
                         <li role="separator" class="nge-menu__separator" />
                         <li role="none" class="nge-styles__section">
                             <span id={characterLabelId} class="nge-menu__heading nge-styles__heading">
-                                Character styles
+                                {t('Character styles')}
                             </span>
                             <ul
                                 role="group"
@@ -283,7 +292,7 @@ export const StylesDropdown: Component = () => {
                         <li role="separator" class="nge-menu__separator" />
                         <li role="none" class="nge-styles__section">
                             <span id={moreLabelId} class="nge-menu__heading nge-styles__heading">
-                                More styles
+                                {t('More styles')}
                             </span>
                             <ul role="group" class="nge-styles__group" aria-labelledby={moreLabelId}>
                                 <Index each={model().more}>
@@ -293,7 +302,9 @@ export const StylesDropdown: Component = () => {
                         </li>
                     </Show>
                     <li role="none" class="nge-styles__note">
-                        A character style formats the selected text, the others whole paragraphs.
+                        {t(
+                            'A character style formats the selected text, the others whole paragraphs.',
+                        )}
                     </li>
                 </ul>
             </Show>
