@@ -83,6 +83,7 @@ import {
     RulerButton,
     ShapeFillMenu,
     ShapeOutlineMenu,
+    ShapesMenu,
     ShowCommentsButton,
     SortButton,
     SpacingBoxes,
@@ -246,6 +247,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     }
                 >
                     <TextBoxButton />
+                    <ShapesMenu />
                     <DropCapMenu />
                 </RibbonGroup>
             </RibbonTab>

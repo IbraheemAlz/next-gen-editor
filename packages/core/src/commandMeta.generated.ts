@@ -248,6 +248,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_DOCUMENT_PASSWORD: { variant: 'SetDocumentPassword', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     SET_PICTURE_WATERMARK: { variant: 'SetPictureWatermark', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     SET_SHAPE_LOOK: { variant: 'SetShapeLook', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    INSERT_SHAPE: { variant: 'InsertShape', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

@@ -1,11 +1,27 @@
 //! Issue #1304 - how a shape or a text box is painted ([`ShapeLook`], read
 //! back on [`crate::ImageRect`]) and what `Command::SetShapeLook` changes of it
-//! ([`ShapeLookPatch`]).
+//! ([`ShapeLookPatch`]). Issue #1305 - the shapes `Command::InsertShape` puts
+//! in ([`ShapePreset`]).
 
 use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::{Color, ThemeColor};
+
+/// The shapes of the Insert > Shapes menu.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(rename_all = "snake_case")]
+pub enum ShapePreset {
+    /// From the top left corner of its frame to the bottom right one.
+    Line,
+    /// A line with a head at its end.
+    Arrow,
+    Rectangle,
+    RoundedRectangle,
+    Ellipse,
+    SpeechBubble,
+}
 
 /// What an area or a line is painted with.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]

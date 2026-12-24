@@ -47,7 +47,7 @@ use bridge::{
     ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
     LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, PictureFraming,
     PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, ShapeInsets, ShapeLookPatch,
-    TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
+    ShapePreset, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1988,7 +1988,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 7) {
+    Some(match small(u, 8) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2097,6 +2097,13 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
                 ..ShapeLookPatch::arbitrary(u).ok()?
             },
             story: story_chain(u),
+        },
+        /* Issue #1305 - at the caret as often as at a place of its own. */
+        8 => Command::InsertShape {
+            at: u.ratio(1, 2).unwrap_or(false).then(|| pos(u)),
+            shape: ShapePreset::arbitrary(u).ok()?,
+            width_emu: emu_or_hostile(u, 1_800_000),
+            height_emu: small_i64(u, 900_000).abs().max(1),
         },
         /* Issue #934 - in every header, often in place of the last one. */
         6 => Command::SetPictureWatermark {
@@ -2667,6 +2674,7 @@ classify_variants! {
     SetDocumentPassword { .. } => false,
     SetPictureWatermark { .. } => true, // gen_image_command (#934)
     SetShapeLook { .. } => true, // gen_image_command (#1304)
+    InsertShape { .. } => true, // gen_image_command (#1305)
 }
 
 thread_local! {
@@ -3469,7 +3477,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 184;
+        const EXPECTED_VARIANT_COUNT: usize = 185;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

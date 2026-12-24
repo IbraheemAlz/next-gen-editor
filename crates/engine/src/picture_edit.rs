@@ -266,7 +266,7 @@ impl DocumentTree {
     }
 
     /// The layer in front of every floating object of this story.
-    fn layer_in_front(&self) -> u32 {
+    pub(crate) fn layer_in_front(&self) -> u32 {
         let mut top = None;
         walk_paragraphs(&self.blocks, &mut |p| {
             let layers = p.inline_objects.iter().filter_map(|io| io.anchor.as_ref());

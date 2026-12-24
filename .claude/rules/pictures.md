@@ -83,6 +83,11 @@ paths:
   bytes, every branch of an `<mc:AlternateContent>`, and reads the view back from them; an object without bytes gets its
   markup first (`drawing_xml`), so there is no second way to write a shape. `ImageRect.look` is what the Shape tab
   checks; it is absent for what is not one shape (a group, a chart), and the tools say so.
+- **A new shape is its markup from the first moment (#1305, `format-docx/src/new_shape.rs`):** Word's `<wps:wsp>` with
+  its style, the view read back from it. `engine-wasm/src/shape_insert.rs` puts it in front of the text
+  (`DocumentTree::new_anchor_at`: a quarter of an inch beside one that stands there) in the body, a cell, a header or a
+  footer. Enter on a shape without words (`SplitParagraph` with no place), or a letter typed on it, makes it a text box
+  in the same bytes (`with_text`), a step of its own; not a line, a group, a turned one (#166).
 
 ## A text box is an object and a story (#167)
 

@@ -11,7 +11,7 @@ use crate::common::{
 };
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
-use crate::shape::ShapeLookPatch;
+use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
     TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
@@ -2087,6 +2087,21 @@ pub enum Command {
         /// The story `path` is rooted in (`ImageRect.story`).
         #[serde(default)]
         story: Vec<TextBoxHop>,
+    },
+    /// Issue #1305 — Insert > Shapes: a new shape in Word's look (the theme's
+    /// first accent), in front of the text, held by the paragraph at `at`; the
+    /// caret's when absent, behind what is selected. It is selected then:
+    /// `SetShapeLook`, `SetImageWrap`, `ResizeImage` … take over, and Enter
+    /// (`SplitParagraph` without a place) gives it a text, all but a line. In
+    /// the body, a table cell, a header or a footer; refused with `InStory` in
+    /// a note and in a text box, with `InTableCell` in a table inside a table.
+    InsertShape {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
+        shape: ShapePreset,
+        width_emu: i64,
+        height_emu: i64,
     },
 }
 

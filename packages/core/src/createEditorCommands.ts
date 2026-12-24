@@ -51,6 +51,7 @@ import type {
     PictureOffset,
     PictureSize,
     ShapeLookPatch,
+    ShapePreset,
     MoveDirection,
     ControlValue,
     LogicalPos,
@@ -483,6 +484,17 @@ export interface EditorCommands {
      *  `ImageRect.look` reads it back (absent: a picture, a chart, a group,
      *  which cannot be painted). One undo step, none when it looks so. */
     setShapeLook(shape: PictureAddress, look: ShapeLookPatch): Promise<Event>;
+    /** Issue #1305 — Insert > Shapes (`INSERT_SHAPE`): a new shape in front of
+     *  the text, held by the paragraph of the caret (or at `at`), 5 x 2.5 cm
+     *  unless told otherwise, and selected. Enter on it (`splitParagraph`)
+     *  gives it a text. Refused in a note, a text box and a table inside a
+     *  table. */
+    insertShape(
+        shape: ShapePreset,
+        widthEmu?: number,
+        heightEmu?: number,
+        at?: LogicalPos,
+    ): Promise<Event>;
     /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
      *  form of mathematics, `⬚` an empty place) says built up in it; without
      *  it an empty one, or one of the selected words. With the caret in an
@@ -1303,6 +1315,14 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 at: shape.at,
                 look,
                 story: shape.story ?? [],
+            }),
+        insertShape: (shape, widthEmu = 1_800_000, heightEmu = 900_000, at) =>
+            dispatch({
+                type: 'INSERT_SHAPE',
+                ...placed(at),
+                shape,
+                width_emu: widthEmu,
+                height_emu: heightEmu,
             }),
         insertEquation: (linear = '', replace = false) =>
             dispatch({ type: 'INSERT_EQUATION', linear, replace }),

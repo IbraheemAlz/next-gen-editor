@@ -19,14 +19,15 @@ use engine::drawing::{
 };
 use engine::{FloatAnchor, TextBoxStory};
 
-const NAMESPACES: &str = " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"\
+pub(crate) const NAMESPACES: &str = " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"\
      \u{20}xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"\
      \u{20}xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"\
      \u{20}xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"\
      \u{20}xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\"\
      \u{20}xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"\
      \u{20}xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\"";
-const SHAPE_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+pub(crate) const SHAPE_URI: &str =
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const GROUP_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 
 /// See the module docs. `size` is the object's (its shapes are stretched to

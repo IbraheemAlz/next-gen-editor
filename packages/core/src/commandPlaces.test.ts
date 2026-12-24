@@ -31,6 +31,7 @@ const AT: Record<string, (cmd: Commands, at?: LogicalPos) => unknown> = {
     insertFootnote: (cmd, p) => cmd.insertFootnote(p),
     insertEndnote: (cmd, p) => cmd.insertEndnote(p),
     insertTextBox: (cmd, p) => cmd.insertTextBox(undefined, undefined, p),
+    insertShape: (cmd, p) => cmd.insertShape('ellipse', undefined, undefined, p),
     setListNumbering: (cmd, p) => cmd.setListNumbering('Restart', p),
     setPageBorders: (cmd, p) => cmd.setPageBorders({}, undefined, p),
     setLineNumbering: (cmd, p) => cmd.setLineNumbering(undefined, p),

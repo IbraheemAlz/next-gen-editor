@@ -282,6 +282,7 @@ export type {
     ShapeLook,
     ShapeLookPatch,
     ShapePaint,
+    ShapePreset,
     TextBoxFit,
     SelectionModifier,
     SelectionUnit,

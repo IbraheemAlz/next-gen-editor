@@ -159,7 +159,11 @@ pub struct ShapeLook {
 }
 
 /// The colours and styles the shapes of a document name.
-pub struct LookTheme(ShapeTheme);
+pub struct LookTheme {
+    pub(crate) shapes: ShapeTheme,
+    /// It has a theme: a shape may name a colour of it.
+    pub(crate) is_there: bool,
+}
 
 impl LookTheme {
     /// `doc` is the document itself, not one of its stories.
@@ -169,10 +173,10 @@ impl LookTheme {
                 .iter()
                 .find(|e| e.name.starts_with("word/theme/") && e.name.ends_with(".xml"))
         });
-        LookTheme(ShapeTheme::read(
-            doc.theme.as_deref(),
-            part.map(|e| e.data.as_slice()),
-        ))
+        LookTheme {
+            shapes: ShapeTheme::read(doc.theme.as_deref(), part.map(|e| e.data.as_slice())),
+            is_there: doc.theme.is_some(),
+        }
     }
 }
 
@@ -371,7 +375,7 @@ fn has_source(io: &InlineObject) -> bool {
 
 /// The source bytes of `io`, else the ones a save would write; the text of a
 /// box is put in by the save.
-fn markup(io: &InlineObject) -> Option<String> {
+pub(crate) fn markup(io: &InlineObject) -> Option<String> {
     let (size, story) = match &io.kind {
         InlineKind::Image {
             width_emu,
@@ -421,14 +425,20 @@ fn markup(io: &InlineObject) -> Option<String> {
 }
 
 fn rewritten(src: &str, change: &ShapeLookChange, look: &ShapeLook) -> Option<String> {
+    each_branch(src, &|one| dressed(one, change, look))
+}
+
+/// `src` with `new` made of the object, of each branch of an
+/// `<mc:AlternateContent>`; `None` when the branch that is read here gives none.
+pub(crate) fn each_branch(src: &str, new: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let at = taken(src.as_bytes())?;
     if at == (0..src.len()) {
-        return dressed(src, change, look);
+        return new(src);
     }
     let mut edits = Edits::of(src);
     for (start, end) in branches(src.as_bytes()) {
         let one = trimmed(src.as_bytes(), start..end);
-        match dressed(src.get(one.clone())?, change, look) {
+        match new(src.get(one.clone())?) {
             Some(new) => edits.set(&one, new),
             None if one == at => return None,
             /* A branch that nobody here reads keeps its bytes. */
@@ -447,7 +457,7 @@ fn dressed(src: &str, change: &ShapeLookChange, look: &ShapeLook) -> Option<Stri
 }
 
 /// An element that is getting other children: each at its place among them.
-struct Parent<'a> {
+pub(crate) struct Parent<'a> {
     node: &'a Node,
     at: Tag,
     /// Its new start tag.
@@ -457,7 +467,7 @@ struct Parent<'a> {
 }
 
 impl<'a> Parent<'a> {
-    fn of(src: &str, node: &'a Node) -> Option<Self> {
+    pub(crate) fn of(src: &str, node: &'a Node) -> Option<Self> {
         let at = Tag::of(src, node)?;
         Some(Parent {
             node,
@@ -467,7 +477,7 @@ impl<'a> Parent<'a> {
         })
     }
 
-    fn put(&mut self, edits: &mut Edits, before: Option<usize>, new: String) {
+    pub(crate) fn put(&mut self, edits: &mut Edits, before: Option<usize>, new: String) {
         match (before, &self.at.close) {
             (Some(at), _) => edits.insert(at, new),
             (None, Some(close)) => edits.insert(close.start, new),
@@ -488,7 +498,7 @@ impl<'a> Parent<'a> {
         self.put(edits, before, new);
     }
 
-    fn done(self, edits: &mut Edits) -> Option<()> {
+    pub(crate) fn done(self, edits: &mut Edits) -> Option<()> {
         let mut open = self.open;
         if !self.inside.is_empty() {
             let tag = open.strip_suffix("/>")?.trim_end().to_string();
@@ -501,7 +511,7 @@ impl<'a> Parent<'a> {
 }
 
 /// The prefix of an element, its colon included.
-fn prefix(node: &Node) -> String {
+pub(crate) fn prefix(node: &Node) -> String {
     let name = String::from_utf8_lossy(node.start.name().as_ref()).into_owned();
     name.split_once(':')
         .map_or_else(String::new, |(p, _)| format!("{p}:"))
@@ -620,7 +630,7 @@ fn line_xml(
 }
 
 /// The one `<wps:wsp>` a `<w:drawing>` is.
-fn own_shape(object: &Node) -> Option<&Node> {
+pub(crate) fn own_shape(object: &Node) -> Option<&Node> {
     let place = object.child("inline").or_else(|| object.child("anchor"))?;
     place.at(&["graphic", "graphicData", "wsp"])
 }
@@ -800,9 +810,8 @@ fn read_back(
         by_hand(change, &mut fill, &mut line);
     } else {
         let top = shape_tree::parse(own.as_bytes());
-        let read = theme
-            .0
-            .paint(own_shape(top.first()?)?, &HashMap::new(), None);
+        let own = own_shape(top.first()?)?;
+        let read = theme.shapes.paint(own, &HashMap::new(), None);
         if change.fill.is_some() {
             fill = read.0;
         }

@@ -146,6 +146,8 @@ pub use object_props::AltText;
 pub use picture_edit::{PictureFrameChange, PictureWrap};
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
+/// Issue #1305 — a new object that floats: its place, its number, its mark.
+mod object_insert;
 pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
 /// Issue #503 - Word's bounds for the page / paragraph point fields
 /// (margins, indents, gutters, tab stops, line-spacing multiples).

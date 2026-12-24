@@ -471,6 +471,12 @@ impl InlineObject {
         }
     }
 
+    /// Issue #1305 - its number among the drawings (`<wp:docPr id>`).
+    pub(crate) fn drawing_id(&self) -> Option<u32> {
+        let head = Head::of_field(self.own_doc_pr(self.markup())?);
+        head.attr(0, b"id")?.trim().parse().ok()
+    }
+
     /// The anchor's `<wp:docPr>`, else the one in `source`.
     fn own_doc_pr<'a>(&'a self, source: Option<&'a [u8]>) -> Option<&'a [u8]> {
         self.anchor

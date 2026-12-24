@@ -646,6 +646,7 @@ impl Engine {
             | Command::InsertFootnote { at }
             | Command::InsertEndnote { at }
             | Command::InsertTextBox { at, .. }
+            | Command::InsertShape { at, .. }
             | Command::InsertToc { at, .. } => self.caret_place(at)?,
             Command::InsertCaption {
                 picture: Some(at), ..

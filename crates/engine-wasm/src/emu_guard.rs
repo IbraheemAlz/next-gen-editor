@@ -60,6 +60,11 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             width_emu,
             height_emu,
             ..
+        }
+        | Command::InsertShape {
+            width_emu,
+            height_emu,
+            ..
         } => extent("width_emu", *width_emu).or_else(|| extent("height_emu", *height_emu)),
         Command::MoveImage {
             offset_h_emu,

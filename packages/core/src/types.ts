@@ -90,6 +90,7 @@ export type {
     ShapeLook,
     ShapeLookPatch,
     ShapePaint,
+    ShapePreset,
     TextBoxFit,
     Color,
     Script,
