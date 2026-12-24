@@ -19,6 +19,10 @@ use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::hash::{Hash, Hasher};
 
+mod axes;
+
+use axes::Plane;
+
 /// Free room along the chart's edges.
 const PAD: f32 = 7.0;
 /// Free room right of the plot (and left of it, without value labels).
@@ -178,102 +182,6 @@ struct Painter<'a> {
     notes: Vec<(Label, f32, f32)>,
 }
 
-/// What stands along the category axis: categories at even distances, or
-/// the x values of a scatter chart.
-enum Along {
-    Categories { count: usize, on_ticks: bool },
-    Values(Scale),
-}
-
-impl Along {
-    /// Where label `i` stands.
-    fn label(&self, i: usize) -> f32 {
-        match self {
-            Along::Categories { count, on_ticks } => category_middle(i, *count, *on_ticks),
-            Along::Values(s) => s.at(s.min + i as f64 * s.step),
-        }
-    }
-
-    /// Where the tick marks and grid lines stand.
-    fn ticks(&self) -> Vec<f32> {
-        match self {
-            Along::Categories { count, on_ticks } => {
-                let n = if *on_ticks {
-                    count.saturating_sub(1)
-                } else {
-                    *count
-                }
-                .max(1);
-                (0..=n).map(|i| i as f32 / n as f32).collect()
-            }
-            Along::Values(s) => s.ticks().into_iter().map(|t| s.at(t)).collect(),
-        }
-    }
-
-    /// Where the value axis crosses: at zero, or as close as it gets.
-    fn crossing(&self) -> f32 {
-        match self {
-            Along::Categories { .. } => 0.0,
-            Along::Values(s) => s.at(0.0),
-        }
-    }
-}
-
-/// The labels under a plot, turned by `turn` degrees clockwise.
-struct Row {
-    labels: Vec<(usize, Label)>,
-    turn: f32,
-}
-
-impl Row {
-    fn height(&self) -> f32 {
-        let (sin, cos) = self.turn.abs().to_radians().sin_cos();
-        let tall = |l: &Label| l.w * sin + l.h * cos;
-        self.labels.iter().map(|(_, l)| tall(l)).fold(0.0, f32::max)
-    }
-}
-
-/// The two directions of a plot: categories along one, values along the
-/// other.
-struct Plane {
-    area: Rect,
-    horizontal: bool,
-    along: Along,
-    /// The categories run against the axis' direction.
-    flip_categories: bool,
-    flip_values: bool,
-    scale: Scale,
-}
-
-impl Plane {
-    /// The point `along` (0..1) the category axis at value `v`.
-    fn at(&self, along: f32, v: f64) -> Point {
-        self.point(along, self.scale.at(v))
-    }
-
-    /// The point `along` the category axis and `up` the value axis.
-    fn point(&self, along: f32, up: f32) -> Point {
-        let along = if self.flip_categories {
-            1.0 - along
-        } else {
-            along
-        };
-        let up = if self.flip_values { 1.0 - up } else { up };
-        let a = &self.area;
-        if self.horizontal {
-            Point {
-                x: a.x + up * a.w,
-                y: a.bottom() - along * a.h,
-            }
-        } else {
-            Point {
-                x: a.x + along * a.w,
-                y: a.bottom() - up * a.h,
-            }
-        }
-    }
-}
-
 impl Painter<'_> {
     fn chart(&mut self, spec: &ChartSpec, size: Size) {
         let u = self.u;
@@ -414,8 +322,11 @@ impl Painter<'_> {
             }
             return out;
         }
+        /* Areas, columns, lines, points; of each the second axes' last. */
+        let mut plots: Vec<&ChartPlot> = spec.plots.iter().collect();
+        engine::sort::by_key(&mut plots, |p| (p.kind.layer(), p.second));
         let mut i = 0usize;
-        for plot in &spec.plots {
+        for plot in plots {
             for s in &plot.series {
                 let at = i;
                 i += 1;
@@ -566,395 +477,6 @@ impl Painter<'_> {
 
     /* ---------------------------- bars, lines ---------------------------- */
 
-    fn axes_plot(&mut self, spec: &ChartSpec, kind: PlotKind, area: Rect) {
-        let u = self.u;
-        let (cat, val) = (&spec.category_axis, &spec.value_axis);
-        let horizontal = matches!(
-            kind,
-            PlotKind::Bar {
-                horizontal: true,
-                ..
-            }
-        );
-        let count = spec
-            .series()
-            .map(|s| s.values.len().max(s.categories.len()))
-            .max()
-            .unwrap_or(0)
-            .max(1);
-        let percent = spec
-            .plots
-            .iter()
-            .any(|p| p.grouping == ChartGrouping::Percent);
-        let format = val
-            .format
-            .clone()
-            .filter(|f| !(percent && f.eq_ignore_ascii_case("general")))
-            .or_else(|| (!percent).then(|| spec.series().next().map(|s| s.format.clone()))?)
-            .unwrap_or_else(|| "0%".into());
-        let cat_font = cat.font.over(&spec.font);
-        let val_font = val.font.over(&spec.font);
-        let line_h = self.label("0", &val_font, None, Side::Start).h;
-
-        let mut area = area;
-        self.axis_titles(spec, horizontal, &mut area);
-
-        /* The labels of the axis at the bottom take their room first, then
-        the plot is as high as it can be, then the labels on the left. */
-        let show = |a: &ChartAxis| !a.deleted && a.labels != TickLabels::None;
-        let data = value_range(spec);
-        let fixed = Fixed {
-            min: val.min,
-            max: val.max,
-            step: val.major_unit,
-        };
-        let categories = category_texts(spec, count);
-        let label_ticks = |p: &Self, s: &Scale| -> Vec<Label> {
-            if !show(val) {
-                return Vec::new();
-            }
-            s.ticks()
-                .into_iter()
-                .map(|t| p.label(&format_number(&format, t), &val_font, None, Side::Start))
-                .collect()
-        };
-        let right = PLOT_SIDE * u;
-        let plot: Rect;
-        let scale: Scale;
-        let value_labels: Vec<Label>;
-        let category_labels: Row;
-        let mut along = Along::Categories {
-            count,
-            /* Bars always stand between two tick marks. */
-            on_ticks: cat.on_ticks && !spec.plots.iter().any(ChartPlot::is_bars),
-        };
-        if horizontal {
-            /* Values along the bottom, categories on the left. */
-            let below = if show(val) {
-                line_h + CATEGORY_LABEL_GAP * u
-            } else {
-                PAD * u
-            };
-            let h = (area.h - below).max(u);
-            let pitch = h / count as f32;
-            let step = label_step(line_h, 0.0, pitch, cat.label_skip);
-            let labels = if show(cat) {
-                let limit = (area.w * 0.4).max(u);
-                let all = self.labels(&categories, step, &cat_font, Some(limit), Side::End);
-                /* Names broken over two lines need the room of two. */
-                let tallest = all.iter().map(|(_, l)| l.h).fold(line_h, f32::max);
-                let wider = label_step(tallest, 0.0, pitch, cat.label_skip);
-                if wider > step {
-                    self.labels(&categories, wider, &cat_font, Some(limit), Side::End)
-                } else {
-                    all
-                }
-            } else {
-                Vec::new()
-            };
-            let left = side_room(&labels, u);
-            category_labels = Row { labels, turn: 0.0 };
-            let w = (area.w - left - right).max(u);
-            let (s, labels) = fitted_scale(data, fixed, w, 0.9 * line_h, |s| label_ticks(self, s));
-            let half = labels.last().map_or(0.0, |l| l.w / 2.0);
-            plot = Rect {
-                x: area.x + left,
-                y: area.y,
-                w: (w - half).max(u),
-                h,
-            };
-            scale = s;
-            value_labels = labels;
-        } else {
-            /* Two rounds: the labels below need the plot's width, which
-            needs the labels on the left, which need its height. */
-            let below = if show(cat) {
-                line_h + CATEGORY_LABEL_GAP * u
-            } else {
-                PAD * u
-            };
-            let most = |h: f32| (h / (1.15 * line_h)).clamp(1.0, 10.0) as usize;
-            let mut h = (area.h - below).max(u);
-            let mut s = value_scale(data, fixed, most(h));
-            let mut left_labels = label_ticks(self, &s);
-            let left = side_room(&left_labels, u);
-            let w = (area.w - left - right).max(u);
-            let texts = if matches!(kind, PlotKind::Scatter { .. }) {
-                let fixed = Fixed {
-                    min: cat.min,
-                    max: cat.max,
-                    step: cat.major_unit,
-                };
-                let format = cat.format.as_deref().unwrap_or("General");
-                let texts = |s: &Scale| {
-                    s.ticks()
-                        .iter()
-                        .map(|t| format_number(format, *t))
-                        .collect()
-                };
-                let (x, _) = fitted_scale(x_range(spec), fixed, w, 0.9 * line_h, |s| {
-                    let texts: Vec<String> = texts(s);
-                    let label = |t: &String| self.label(t, &cat_font, None, Side::Start);
-                    texts.iter().map(label).collect()
-                });
-                along = Along::Values(x);
-                texts(&x)
-            } else {
-                categories
-            };
-            let labels = if show(cat) {
-                let place = |i: usize| {
-                    let at = along.label(i);
-                    area.x + left + w * if cat.reversed { 1.0 - at } else { at }
-                };
-                let pitch = match along {
-                    Along::Categories { count, .. } => w / count as f32,
-                    Along::Values(_) => w / (texts.len().max(2) - 1) as f32,
-                };
-                self.category_row(&texts, pitch, place, cat, &cat_font, area.h)
-            } else {
-                Row {
-                    labels: Vec::new(),
-                    turn: 0.0,
-                }
-            };
-            let tallest = labels.height();
-            if tallest > line_h * 1.01 {
-                h = (area.h - tallest - CATEGORY_LABEL_GAP * u).max(u);
-                s = value_scale(data, fixed, most(h));
-                left_labels = label_ticks(self, &s);
-            }
-            plot = Rect {
-                x: area.x + left,
-                y: area.y,
-                w,
-                h,
-            };
-            category_labels = labels;
-            scale = s;
-            value_labels = left_labels;
-        }
-
-        /* The value axis stands where the categories start: on the right
-        when they run from right to left. */
-        let plane = Plane {
-            area: plot,
-            horizontal,
-            along,
-            flip_categories: cat.reversed,
-            flip_values: val.reversed,
-            scale,
-        };
-        self.shape(
-            VectorPath::rect(plot.x, plot.y, plot.w, plot.h),
-            match spec.plot_area.fill {
-                ChartPaint::Solid(c) => Some(c),
-                _ => None,
-            },
-            match spec.plot_area.line.paint {
-                ChartPaint::Solid(c) => self.stroke(&spec.plot_area.line, c, THIN),
-                _ => None,
-            },
-        );
-        self.gridlines(&plane, cat, val);
-        for p in &spec.plots {
-            match p.kind {
-                PlotKind::Bar { gap, overlap, .. } => {
-                    self.bars(spec, p, &plane, count, gap, overlap);
-                }
-                PlotKind::Area => self.areas(spec, p, &plane, count),
-                PlotKind::Scatter { lines } => self.scatter(spec, p, &plane, lines),
-                _ => self.lines(spec, p, &plane, count),
-            }
-        }
-        self.axis_lines(&plane, cat, val);
-        self.value_labels(&plane, val, value_labels);
-        self.category_labels(&plane, cat, category_labels);
-    }
-
-    /// The titles of the axes, each in a strip taken from `area`.
-    fn axis_titles(&mut self, spec: &ChartSpec, horizontal: bool, area: &mut Rect) {
-        let u = self.u;
-        for (axis, below) in [
-            (&spec.category_axis, !horizontal),
-            (&spec.value_axis, horizontal),
-        ] {
-            let Some(t) = axis.title.as_ref().filter(|_| !axis.deleted) else {
-                continue;
-            };
-            let text = if t.text.is_empty() {
-                "Axis Title"
-            } else {
-                t.text.as_str()
-            };
-            let font = t.font.over(&spec.font);
-            let along = if below { area.w } else { area.h };
-            let label = self.label(text, &font, Some(along.max(u)), Side::Centre);
-            let taken = label.h + 4.0 * u;
-            if below {
-                if area.h < 2.0 * taken {
-                    continue;
-                }
-                area.h -= taken;
-                let x = area.x + (area.w - label.w) / 2.0;
-                let y = area.bottom() + 4.0 * u;
-                self.text(label, x, y);
-            } else {
-                if area.w < 2.0 * taken {
-                    continue;
-                }
-                /* Read from the bottom up. */
-                let x = area.x + PAD * u;
-                let y = area.y + (area.h + label.w) / 2.0;
-                area.x += taken;
-                area.w -= taken;
-                self.placed(
-                    label,
-                    Transform::rotate(-FRAC_PI_2).then(Transform::translate(x, y)),
-                );
-            }
-        }
-    }
-
-    fn gridlines(&mut self, plane: &Plane, cat: &ChartAxis, val: &ChartAxis) {
-        if let Some(line) = &val.gridlines
-            && let Some(stroke) = self.stroke(line, BLACK, THIN)
-        {
-            let mut path = VectorPath::new();
-            for t in plane.scale.ticks() {
-                segment(&mut path, plane.at(0.0, t), plane.at(1.0, t));
-            }
-            self.path(PathItem::stroked(path, stroke));
-        }
-        if let Some(line) = &cat.gridlines
-            && let Some(stroke) = self.stroke(line, BLACK, THIN)
-        {
-            let mut path = VectorPath::new();
-            for along in plane.along.ticks() {
-                segment(&mut path, plane.point(along, 0.0), plane.point(along, 1.0));
-            }
-            self.path(PathItem::stroked(path, stroke));
-        }
-    }
-
-    /// Both axis lines with their tick marks.
-    fn axis_lines(&mut self, plane: &Plane, cat: &ChartAxis, val: &ChartAxis) {
-        let tick = TICK * self.u;
-        let crossing = plane.along.crossing();
-        if !val.deleted
-            && let Some(stroke) = self.stroke(&val.line, BLACK, THIN)
-        {
-            let mut path = VectorPath::new();
-            let ends = (plane.point(crossing, 0.0), plane.point(crossing, 1.0));
-            segment(&mut path, ends.0, ends.1);
-            /* Outwards = away from the plot. */
-            let out = if plane.flip_categories { 1.0 } else { -1.0 };
-            for t in plane.scale.ticks() {
-                let p = plane.at(crossing, t);
-                tick_mark(&mut path, p, !plane.horizontal, out * tick, val.ticks);
-            }
-            self.path(PathItem::stroked(path, stroke));
-        }
-        if !cat.deleted
-            && let Some(stroke) = self.stroke(&cat.line, BLACK, THIN)
-        {
-            let zero = plane.scale.at(0.0);
-            let mut path = VectorPath::new();
-            segment(&mut path, plane.point(0.0, zero), plane.point(1.0, zero));
-            let out = if plane.flip_values { 1.0 } else { -1.0 };
-            let ticks = plane.along.ticks();
-            /* Ticks closer than two points are one grey band. */
-            let length = if plane.horizontal {
-                plane.area.h
-            } else {
-                plane.area.w
-            };
-            let every = 2.0 * self.u * ticks.len() as f32 / length.max(1.0);
-            for along in ticks.into_iter().step_by((every.ceil() as usize).max(1)) {
-                let p = plane.point(along, zero);
-                tick_mark(&mut path, p, plane.horizontal, out * tick, cat.ticks);
-            }
-            self.path(PathItem::stroked(path, stroke));
-        }
-    }
-
-    fn value_labels(&mut self, plane: &Plane, val: &ChartAxis, labels: Vec<Label>) {
-        let u = self.u;
-        let far = (val.labels == TickLabels::High) != plane.flip_categories;
-        /* Next to the axis, wherever it crosses; else at the plot's edge. */
-        let beside = match val.labels {
-            TickLabels::NextToAxis => plane.along.crossing(),
-            TickLabels::High => 1.0,
-            _ => 0.0,
-        };
-        for (t, label) in plane.scale.ticks().into_iter().zip(labels) {
-            let p = plane.at(beside, t);
-            let (x, y) = if plane.horizontal {
-                let y = if far {
-                    p.y - CATEGORY_LABEL_GAP * u - label.h
-                } else {
-                    p.y + CATEGORY_LABEL_GAP * u
-                };
-                (p.x - label.w / 2.0, y)
-            } else {
-                let x = if far {
-                    p.x + VALUE_LABEL_GAP * u
-                } else {
-                    p.x - VALUE_LABEL_GAP * u - label.w
-                };
-                (x, p.y - label.h / 2.0)
-            };
-            self.text(label, x, y);
-        }
-    }
-
-    fn category_labels(&mut self, plane: &Plane, cat: &ChartAxis, row: Row) {
-        let u = self.u;
-        let a = plane.area;
-        let far = (cat.labels == TickLabels::High) != plane.flip_values;
-        let on_axis = cat.labels == TickLabels::NextToAxis;
-        /* The label painted last, for the ones moved back into the frame. */
-        let mut last: Option<(f32, f32)> = None;
-        let turn = row.turn.to_radians();
-        for (i, label) in row.labels {
-            let along = plane.along.label(i);
-            /* Next to the axis: at the zero line, unless that would leave
-            the plot. */
-            let p = plane.point(along, if on_axis { plane.scale.at(0.0) } else { 0.0 });
-            let (x, y) = if plane.horizontal {
-                let x = if far {
-                    p.x.max(a.right()) + VALUE_LABEL_GAP * u
-                } else {
-                    p.x - VALUE_LABEL_GAP * u - label.w
-                };
-                (x, p.y - label.h / 2.0)
-            } else {
-                if turn != 0.0 {
-                    /* The end that is up hangs under its tick. */
-                    let hung = if turn < 0.0 { -label.w } else { 0.0 };
-                    let down = CATEGORY_LABEL_GAP * u + label.h / 2.0 * turn.cos();
-                    let t = Transform::translate(hung, -label.h / 2.0)
-                        .then(Transform::rotate(turn))
-                        .then(Transform::translate(p.x, p.y + down));
-                    self.placed(label, t);
-                    continue;
-                }
-                let y = if far {
-                    p.y.min(a.y) - CATEGORY_LABEL_GAP * u - label.h
-                } else {
-                    p.y + CATEGORY_LABEL_GAP * u
-                };
-                let x = (p.x - label.w / 2.0).min(self.width - u - label.w).max(u);
-                if last.is_some_and(|(from, to)| x < to && from < x + label.w) {
-                    continue;
-                }
-                last = Some((x, x + label.w));
-                (x, y)
-            };
-            self.text(label, x, y);
-        }
-    }
-
     fn bars(
         &mut self,
         spec: &ChartSpec,
@@ -970,6 +492,14 @@ impl Painter<'_> {
         /* One bar's width, as a share of the axis. */
         let bar = 1.0 / count as f32 / (n as f32 - (n - 1) as f32 * overlap + gap).max(0.01);
         let stacks = stack(plot, count);
+        /* What is not stacked stands on the category axis. */
+        let foot = |v: f64| {
+            if stacked {
+                plane.scale.at(v)
+            } else {
+                plane.base
+            }
+        };
         for (k, s) in plot.series.iter().enumerate() {
             let first = if stacked {
                 0.0
@@ -980,7 +510,7 @@ impl Painter<'_> {
             for (i, span) in stacks[k].iter().enumerate() {
                 let Some((from, to)) = *span else { continue };
                 let along = i as f32 / count as f32 + bar * gap / 2.0 + first;
-                let (p, q) = (plane.at(along, from), plane.at(along + bar, to));
+                let (p, q) = (plane.point(along, foot(from)), plane.at(along + bar, to));
                 let (x, y) = (p.x.min(q.x), p.y.min(q.y));
                 let (w, h) = ((p.x - q.x).abs(), (p.y - q.y).abs());
                 let auto = if stacked {
@@ -988,8 +518,9 @@ impl Painter<'_> {
                 } else {
                     LabelPosition::OutsideEnd
                 };
-                let middle = |v: f64| plane.at(along + bar / 2.0, v);
-                self.note(spec, s, i, None, (middle(from), middle(to)), auto);
+                let middle = along + bar / 2.0;
+                let ends = (plane.point(middle, foot(from)), plane.at(middle, to));
+                self.note(spec, s, i, None, ends, auto);
                 if w <= 0.0 || h <= 0.0 {
                     continue;
                 }
@@ -1068,17 +599,14 @@ impl Painter<'_> {
     }
 
     fn scatter(&mut self, spec: &ChartSpec, plot: &ChartPlot, plane: &Plane, lines: bool) {
-        let Along::Values(x) = &plane.along else {
-            return;
-        };
-        let inside = |s: &Scale, v: f64| s.min <= v && v <= s.max;
+        let inside = |v: f64| plane.scale.min <= v && v <= plane.scale.max;
         for s in &plot.series {
             let mut runs: Vec<Vec<Point>> = vec![Vec::new()];
             for (i, v) in s.values.iter().enumerate() {
-                match (x_value(s, i), v) {
+                match (x_value(s, i).and_then(|x| plane.along.value(x)), v) {
                     /* A point beyond fixed limits is not on the plot. */
-                    (Some(at), Some(v)) if inside(x, at) && inside(&plane.scale, *v) => {
-                        let p = plane.at(x.at(at), *v);
+                    (Some(at), Some(v)) if inside(*v) => {
+                        let p = plane.at(at, *v);
                         runs.last_mut().expect("one run").push(p);
                         self.note(spec, s, i, None, (p, p), LabelPosition::Right);
                     }
@@ -1092,13 +620,21 @@ impl Painter<'_> {
 
     fn areas(&mut self, spec: &ChartSpec, plot: &ChartPlot, plane: &Plane, count: usize) {
         let stacks = stack(plot, count);
+        let stacked = plot.grouping != ChartGrouping::Standard;
+        let foot = |v: f64| {
+            if stacked {
+                plane.scale.at(v)
+            } else {
+                plane.base
+            }
+        };
         for (k, s) in plot.series.iter().enumerate() {
             let mut outline = Vec::with_capacity(2 * count);
             let mut base = Vec::with_capacity(count);
             for (i, span) in stacks[k].iter().enumerate() {
                 let Some((from, to)) = *span else { continue };
                 let along = plane.along.label(i);
-                let ends = (plane.at(along, from), plane.at(along, to));
+                let ends = (plane.point(along, foot(from)), plane.at(along, to));
                 base.push(ends.0);
                 outline.push(ends.1);
                 self.note(spec, s, i, None, ends, LabelPosition::Centre);
@@ -1376,76 +912,6 @@ impl Painter<'_> {
             .collect()
     }
 
-    /// The labels under a plot with `pitch` px per category, label `i`
-    /// under `place(i)`: on one line when they fit, broken between words when
-    /// that makes them fit, else turned by 45 and then 90 degrees; every n-th
-    /// one when even those would touch. Never overlapping.
-    fn category_row(
-        &self,
-        texts: &[String],
-        pitch: f32,
-        place: impl Fn(usize) -> f32,
-        cat: &ChartAxis,
-        font: &ChartFont,
-        height: f32,
-    ) -> Row {
-        let gap = 0.4 * font.size_pt.unwrap_or(10.0) * self.u;
-        let asked = cat.label_skip;
-        let flat = |labels| Row { labels, turn: 0.0 };
-        /* More labels than pixels: only those that can show are laid out. */
-        let coarse = label_step(gap, gap, pitch, asked);
-        let single = self.labels(texts, coarse, font, None, Side::Centre);
-        let widest = widest_of(&single);
-        let line_h = single.first().map_or(0.0, |(_, l)| l.h);
-        if cat.label_turn.is_none_or(|t| t == 0.0) {
-            if widest + gap <= pitch * coarse as f32 {
-                return flat(single);
-            }
-            if coarse == 1 {
-                let limit = pitch - gap;
-                let wrapped = self.labels(texts, 1, font, Some(limit.max(1.0)), Side::Centre);
-                let whole_words = texts.iter().all(|t| {
-                    t.split_whitespace()
-                        .all(|w| self.label(w, font, None, Side::Start).w <= limit)
-                });
-                let tallest = wrapped.iter().map(|(_, l)| l.h).fold(0.0, f32::max);
-                if whole_words && tallest <= 0.35 * height {
-                    return flat(wrapped);
-                }
-            }
-            if cat.label_turn.is_some() {
-                let step = label_step(widest, gap, pitch, asked);
-                return flat(self.labels(texts, step, font, None, Side::Centre));
-            }
-        }
-        let turned = |turn: f32| {
-            let across = pitch * turn.to_radians().sin().abs().max(0.2);
-            (turn, label_step(line_h, 0.0, across, asked).max(coarse))
-        };
-        let (turn, step) = match cat.label_turn {
-            Some(t) => turned(t),
-            None => Some(turned(-45.0))
-                .filter(|(_, step)| *step == coarse && line_h <= pitch * coarse as f32 * 0.7)
-                .unwrap_or_else(|| turned(-90.0)),
-        };
-        let (sin, cos) = turn.abs().to_radians().sin_cos();
-        let labels = (0..texts.len())
-            .step_by(step)
-            .map(|i| {
-                /* As long as the room below and beside its tick. */
-                let beside = if turn < 0.0 {
-                    place(i)
-                } else {
-                    self.width - place(i)
-                };
-                let below = (0.5 * height - line_h * cos).max(line_h) / sin.max(1e-3);
-                let limit = below.min((beside - self.u) / cos.max(1e-3)).max(line_h);
-                (i, self.cut(&texts[i], font, limit))
-            })
-            .collect();
-        Row { labels, turn }
-    }
-
     /// `text` on one line of at most `limit` px, its end left out where it
     /// is longer.
     fn cut(&self, text: &str, font: &ChartFont, limit: f32) -> Label {
@@ -1704,77 +1170,8 @@ fn x_value(s: &ChartSeries, i: usize) -> Option<f64> {
     s.xs.get(i).copied().flatten()
 }
 
-/// The lowest and highest x value of a scatter chart.
-fn x_range(spec: &ChartSpec) -> Option<(f64, f64)> {
-    let mut range: Option<(f64, f64)> = None;
-    for s in spec.series() {
-        for x in (0..s.values.len()).filter_map(|i| x_value(s, i)) {
-            let (lo, hi) = range.unwrap_or((x, x));
-            range = Some((lo.min(x), hi.max(x)));
-        }
-    }
-    range.filter(|(lo, hi)| (hi - lo).is_finite())
-}
-
-/// The scale of an axis `w` px long whose labels stand side by side, `gap`
-/// apart. The step depends on how wide the labels are, which depend on the
-/// step: two rounds settle it.
-fn fitted_scale(
-    data: Option<(f64, f64)>,
-    fixed: Fixed,
-    w: f32,
-    gap: f32,
-    labels: impl Fn(&Scale) -> Vec<Label>,
-) -> (Scale, Vec<Label>) {
-    let mut scale = value_scale(data, fixed, 10);
-    let mut out = labels(&scale);
-    for _ in 0..2 {
-        let most = (w / (widest(&out) + gap)).clamp(1.0, 10.0) as usize;
-        scale = value_scale(data, fixed, most);
-        out = labels(&scale);
-    }
-    (scale, out)
-}
-
 fn segment(path: &mut VectorPath, a: Point, b: Point) {
     path.move_to(a.x, a.y).line_to(b.x, b.y);
-}
-
-/// The tick mark at `p` of a value (`across` = it runs horizontally) or
-/// category axis; `out` px points away from the plot.
-fn tick_mark(path: &mut VectorPath, p: Point, across: bool, out: f32, kind: TickMark) {
-    let (from, to) = match kind {
-        TickMark::None => return,
-        TickMark::Out => (0.0, out),
-        TickMark::In => (-out, 0.0),
-        TickMark::Cross => (-out, out),
-    };
-    /* The y axis points down: "out" of an axis at the bottom is +y. */
-    if across {
-        segment(
-            path,
-            Point {
-                x: p.x + from,
-                y: p.y,
-            },
-            Point {
-                x: p.x + to,
-                y: p.y,
-            },
-        );
-    } else {
-        segment(
-            path,
-            Point {
-                x: p.x,
-                y: p.y - from,
-            },
-            Point {
-                x: p.x,
-                y: p.y - to,
-            },
-        );
-    }
 }
 
 fn rounded(r: Rect, radius: f32) -> VectorPath {
@@ -1817,15 +1214,6 @@ fn curve(path: &mut VectorPath, run: &[Point], smooth: bool) {
             b.x,
             b.y,
         );
-    }
-}
-
-/// Where category `i` of `count` stands along its axis.
-fn category_middle(i: usize, count: usize, on_ticks: bool) -> f32 {
-    if on_ticks {
-        i as f32 / (count.max(2) - 1) as f32
-    } else {
-        (i as f32 + 0.5) / count as f32
     }
 }
 
@@ -1875,74 +1263,6 @@ pub(super) fn stack(plot: &ChartPlot, count: usize) -> Vec<Vec<Option<(f64, f64)
                 .collect()
         })
         .collect()
-}
-
-/// The lowest and highest value the value axis has to show.
-fn value_range(spec: &ChartSpec) -> Option<(f64, f64)> {
-    let mut range: Option<(f64, f64)> = None;
-    for p in &spec.plots {
-        let count = p.series.iter().map(|s| s.values.len()).max().unwrap_or(0);
-        let stacked = p.grouping != ChartGrouping::Standard;
-        for (from, to) in stack(p, count).into_iter().flatten().flatten() {
-            let (lo, hi) = range.unwrap_or((to, to));
-            range = Some((lo.min(to), hi.max(to)));
-            if stacked {
-                let (lo, hi) = range.unwrap_or((from, from));
-                range = Some((lo.min(from), hi.max(from)));
-            }
-        }
-        /* A 100 % axis ends at 100 %. */
-        if p.grouping == ChartGrouping::Percent {
-            range = range.map(|(lo, _)| (lo.min(0.0), 1.0 / 1.05));
-        }
-    }
-    range.filter(|(lo, hi)| (hi - lo).is_finite())
-}
-
-fn category_texts(spec: &ChartSpec, count: usize) -> Vec<String> {
-    let named = spec
-        .series()
-        .map(|s| &s.categories)
-        .find(|c| c.iter().any(|t| !t.is_empty()));
-    (0..count)
-        .map(|i| match named {
-            Some(c) => c.get(i).cloned().unwrap_or_default(),
-            /* No categories: Word counts them. */
-            None => (i + 1).to_string(),
-        })
-        .collect()
-}
-
-fn widest(labels: &[Label]) -> f32 {
-    labels.iter().map(|l| l.w).fold(0.0, f32::max)
-}
-
-fn widest_of(labels: &[(usize, Label)]) -> f32 {
-    labels.iter().map(|(_, l)| l.w).fold(0.0, f32::max)
-}
-
-/// The room left of a plot for the labels beside it.
-trait Widths {
-    fn widest(&self) -> Option<f32>;
-}
-
-impl Widths for Vec<Label> {
-    fn widest(&self) -> Option<f32> {
-        (!self.is_empty()).then(|| widest(self))
-    }
-}
-
-impl Widths for Vec<(usize, Label)> {
-    fn widest(&self) -> Option<f32> {
-        (!self.is_empty()).then(|| widest_of(self))
-    }
-}
-
-fn side_room(labels: &impl Widths, u: f32) -> f32 {
-    match labels.widest() {
-        Some(w) => (PAD + VALUE_LABEL_GAP) * u + w,
-        None => PLOT_SIDE * u,
-    }
 }
 
 /// Does every point take a colour of its own (a pie, a single series that

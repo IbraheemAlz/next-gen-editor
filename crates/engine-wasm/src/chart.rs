@@ -94,3 +94,7 @@ pub(crate) fn chart_picture(
 #[cfg(test)]
 #[path = "chart_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "chart_axes_tests.rs"]
+mod axes_tests;

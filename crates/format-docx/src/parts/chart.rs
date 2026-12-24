@@ -3,9 +3,9 @@
 //! chart is drawn from, every colour and font decided through the theme.
 //!
 //! Read-only: the part rides the package byte for byte. Reading never fails:
-//! a damaged part, a chart kind this reader does not draw (area, doughnut,
-//! scatter, `cx:` charts, …) and a chart with a secondary axis end in a spec
-//! without plots, which paints as a frame naming the chart.
+//! a damaged part and a chart kind this reader does not draw (radar, bubble,
+//! `cx:` charts, …) end in a spec without plots, which paints as a frame
+//! naming the chart.
 //!
 //! Matching is by LOCAL name, like the theme reader's: a chart part is not
 //! bound to the `c:` / `a:` prefixes. The part is untrusted input: the tree
@@ -13,10 +13,11 @@
 //! has its own cap (`engine::chart::MAX_CHART_*`).
 
 use engine::chart::{
-    BlanksAs, ChartAxis, ChartFont, ChartGrouping, ChartLabels, ChartLegend, ChartLine,
-    ChartMarker, ChartPaint, ChartPlot, ChartSeries, ChartShape, ChartSpec, ChartTable, ChartText,
-    DEFAULT_ACCENTS, LabelParts, LabelPosition, LegendPosition, MAX_CHART_POINTS, MAX_CHART_SERIES,
-    MAX_CHART_TEXT_CHARS, MAX_CHARTS, MarkerSymbol, PlotKind, TickLabels, TickMark, format_number,
+    AxisCrossing, AxisPair, BlanksAs, ChartAxis, ChartFont, ChartGrouping, ChartLabels,
+    ChartLegend, ChartLine, ChartMarker, ChartPaint, ChartPlot, ChartSeries, ChartShape, ChartSpec,
+    ChartTable, ChartText, DEFAULT_ACCENTS, LabelParts, LabelPosition, LegendPosition,
+    MAX_CHART_POINTS, MAX_CHART_SERIES, MAX_CHART_TEXT_CHARS, MAX_CHARTS, MarkerSymbol, PlotKind,
+    TickLabels, TickMark, format_number,
 };
 use engine::{Block, DocumentTheme, InlineKind, SchemeColor};
 use quick_xml::events::{BytesStart, Event};
@@ -431,6 +432,12 @@ impl Env<'_> {
                 .filter(|r| r.abs() <= 90.0),
             label_skip: a.index("tickLblSkip").filter(|n| *n > 0),
             on_ticks: false,
+            crosses: match (a.number("crossesAt"), a.val("crosses")) {
+                (Some(v), _) => AxisCrossing::At(v),
+                (None, Some("min")) => AxisCrossing::Min,
+                (None, Some("max")) => AxisCrossing::Max,
+                _ => AxisCrossing::Zero,
+            },
         }
     }
 
@@ -715,8 +722,55 @@ pub fn parse_chart_xml(xml: &[u8], theme: Option<&DocumentTheme>) -> ChartSpec {
     spec
 }
 
+/// The axis `id` names in the plot area.
+fn axis_named<'a>(area: &'a Node, id: Option<&&str>) -> Option<&'a Node> {
+    let id = id?;
+    let is_axis = |k: &&Node| matches!(k.name.as_str(), "catAx" | "dateAx" | "valAx");
+    let mut axes = area.kids.iter().filter(is_axis);
+    axes.find(|a| a.val("axId") == Some(*id))
+}
+
+/// The pair of axes the groups naming `ids` are drawn over. `points`: a
+/// scatter chart's, whose first id is its x axis. Ids that lead nowhere mean
+/// the axes in the order of the file, for the `first` pair alone.
+fn axis_pair(env: &Env, area: &Node, ids: &[&str], points: bool, first: bool) -> AxisPair {
+    let (cat, val) = if points {
+        let all: Vec<&Node> = area.children("valAx").collect();
+        let x = axis_named(area, ids.first()).or_else(|| all.first().copied().filter(|_| first));
+        let other = |a: &&Node| !x.is_some_and(|x| std::ptr::eq(x, *a));
+        let y = axis_named(area, ids.get(1)).filter(other);
+        (
+            x,
+            y.or_else(|| all.into_iter().find(other).filter(|_| first)),
+        )
+    } else {
+        let of = |names: &[&str]| {
+            let named = |a: &&Node| names.contains(&a.name.as_str());
+            let mut said = ids.iter().filter_map(|id| axis_named(area, Some(id)));
+            said.find(named)
+                .or_else(|| area.kids.iter().find(named).filter(|_| first))
+        };
+        (of(&["catAx", "dateAx"]), of(&["valAx"]))
+    };
+    let read = |a: Option<&Node>| match a {
+        Some(a) => env.axis(a),
+        None => ChartAxis {
+            deleted: !first,
+            ..ChartAxis::default()
+        },
+    };
+    let mut pair = AxisPair {
+        category: read(cat),
+        value: read(val),
+    };
+    pair.category.on_ticks = points || val.is_some_and(|a| a.val("crossBetween") == Some("midCat"));
+    pair
+}
+
 fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
-    let mut axes: Option<Vec<&str>> = None;
+    /* The ids of the axes the groups are drawn over, the first group's
+    first. */
+    let mut pairs: Vec<Vec<&str>> = Vec::new();
     let mut plots: Vec<ChartPlot> = Vec::new();
     let mut kept = 0usize;
     for p in &area.kids {
@@ -765,10 +819,14 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
                 }
             }
         }
-        /* Series on a second pair of axes have a scale of their own. */
         let ids: Vec<&str> = p.children("axId").filter_map(|a| a.attr("val")).collect();
-        let same = axes.get_or_insert_with(|| ids.clone());
-        if *same != ids {
+        let same =
+            |known: &Vec<&str>| known.len() == ids.len() && ids.iter().all(|i| known.contains(i));
+        let pair = pairs.iter().position(same).unwrap_or(pairs.len());
+        if pair == pairs.len() {
+            pairs.push(ids);
+        }
+        if pair > 1 {
             spec.unread_kind = "Combination chart".into();
             return;
         }
@@ -781,6 +839,7 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
             },
             vary_colors: p.flag("varyColors", kind.is_round()),
             series,
+            second: pair == 1,
         });
     }
     let scatter = |p: &ChartPlot| matches!(p.kind, PlotKind::Scatter { .. });
@@ -795,35 +854,40 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
     };
     let mixed =
         |kind: &dyn Fn(&ChartPlot) -> bool| plots.iter().any(kind) && !plots.iter().all(kind);
-    if mixed(&scatter) || mixed(&lying) || mixed(&|p: &ChartPlot| p.kind.is_round()) {
-        /* Groups that share no pair of axes. */
+    /* Points at x values and categories on one axis; bars that lie beside
+    columns that stand; a pie among them: groups that share no plane. */
+    let astray = [false, true].into_iter().any(|second| {
+        let mut own = plots.iter().filter(|p| p.second == second);
+        let first = own.next().map(scatter);
+        own.any(|p| Some(scatter(p)) != first)
+    });
+    if astray || mixed(&lying) || mixed(&|p: &ChartPlot| p.kind.is_round()) {
         spec.unread_kind = "Combination chart".into();
         return;
     }
-    let mut value_axes = area.children("valAx");
-    if plots.iter().any(scatter) {
-        /* The first id the group names is its x axis. */
-        let x = axes.as_ref().and_then(|ids| ids.first().copied());
-        let is_x = |a: &Node| x.is_some() && a.val("axId") == x;
-        let all: Vec<&Node> = value_axes.collect();
-        let at = all.iter().position(|a| is_x(a)).unwrap_or(0);
-        for (i, a) in all.into_iter().enumerate().take(2) {
-            if i == at {
-                spec.category_axis = env.axis(a);
-            } else {
-                spec.value_axis = env.axis(a);
-            }
-        }
-        spec.category_axis.on_ticks = true;
-    } else {
-        if let Some(a) = ["catAx", "dateAx"].iter().find_map(|n| area.child(n)) {
-            spec.category_axis = env.axis(a);
-        }
-        if let Some(a) = value_axes.next() {
-            spec.value_axis = env.axis(a);
-            spec.category_axis.on_ticks = a.val("crossBetween") == Some("midCat");
+    /* A colour per point is for the only series of a chart. */
+    if plots.iter().map(|p| p.series.len()).sum::<usize>() > 1 {
+        for p in plots.iter_mut().filter(|p| !p.kind.is_round()) {
+            p.vary_colors = false;
         }
     }
+    let points = |second: bool| plots.iter().any(|p| p.second == second && scatter(p));
+    if let Some(ids) = pairs.first() {
+        let pair = axis_pair(env, area, ids, points(false), true);
+        (spec.category_axis, spec.value_axis) = (pair.category, pair.value);
+    }
+    if let Some(ids) = pairs.get(1) {
+        let mut pair = axis_pair(env, area, ids, points(true), false);
+        /* Drawn once, with the first pair. */
+        let shared = |id: &&str| {
+            pairs[0].contains(id)
+                && axis_named(area, Some(id)).is_some_and(|a| a.name != "valAx" || points(true))
+        };
+        pair.category.deleted |= ids.iter().any(shared);
+        spec.second_axes = Some(Box::new(pair));
+    }
+    /* What lies over what, whatever the order in the file. */
+    engine::sort::by_key(&mut plots, |p| (p.second, p.kind.layer()));
     spec.plots = plots;
 }
 
@@ -1088,3 +1152,7 @@ fn modified(rgb: [u8; 3], c: &Node) -> [u8; 4] {
 #[cfg(test)]
 #[path = "chart_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "chart_axes_tests.rs"]
+mod axes_tests;

@@ -14,7 +14,9 @@
 //! never serialized: a restored snapshot rebuilds it from the package.
 //!
 //! **Round trip.** Nothing here is ever written: the chart part rides the
-//! package byte for byte and the drawing is written from its own bytes.
+//! package byte for byte and the drawing is written from its own bytes. A
+//! chart whose numbers are changed gets new bytes of its part, patched from
+//! the old ones (`format_docx::chart_edit`), and is read again from them.
 
 use crate::{Block, InlineKind};
 use std::collections::HashMap;
@@ -101,6 +103,17 @@ impl PlotKind {
     }
 
     /// Does the chart show the parts of a whole (no axes)?
+    /// What lies over what, and what a legend names first: areas, bars,
+    /// lines, points.
+    pub fn layer(&self) -> u8 {
+        match self {
+            PlotKind::Area => 0,
+            PlotKind::Line => 2,
+            PlotKind::Scatter { .. } => 3,
+            _ => 1,
+        }
+    }
+
     pub fn is_round(&self) -> bool {
         matches!(self, PlotKind::Pie { .. } | PlotKind::Doughnut { .. })
     }
@@ -288,6 +301,8 @@ pub struct ChartPlot {
     /// `c:varyColors`: every point of the only series takes its own colour.
     pub vary_colors: bool,
     pub series: Vec<ChartSeries>,
+    /// Drawn over the second pair of axes ([`ChartSpec::second_axes`]).
+    pub second: bool,
 }
 
 impl ChartPlot {
@@ -316,6 +331,20 @@ pub enum TickLabels {
     None,
 }
 
+/// Where an axis crosses the other one of its pair (`c:crosses`,
+/// `c:crossesAt`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum AxisCrossing {
+    /// At zero, or as close to it as the other axis comes; at the first
+    /// category.
+    #[default]
+    Zero,
+    Min,
+    Max,
+    /// At a value; in front of a category by its number, the first one is 1.
+    At(f64),
+}
+
 /// An axis (`c:catAx` / `c:dateAx` / `c:valAx`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChartAxis {
@@ -342,6 +371,16 @@ pub struct ChartAxis {
     /// `c:crossBetween val="midCat"` of the crossing value axis: the points
     /// stand ON the tick marks.
     pub on_ticks: bool,
+    /// Where this axis stands on the other one.
+    pub crosses: AxisCrossing,
+}
+
+/// A category axis (the x axis of a scatter chart) and the value axis that
+/// goes with it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AxisPair {
+    pub category: ChartAxis,
+    pub value: ChartAxis,
 }
 
 /// `c:legendPos`.
@@ -390,6 +429,10 @@ pub struct ChartSpec {
     pub legend: Option<ChartLegend>,
     pub category_axis: ChartAxis,
     pub value_axis: ChartAxis,
+    /// The axes of the plots that are [`ChartPlot::second`]: values of
+    /// another size, shown on the other side of the plot. A category axis the
+    /// file hides, or shares with the first pair, is `deleted` there.
+    pub second_axes: Option<Box<AxisPair>>,
     pub frame: ChartShape,
     pub plot_area: ChartShape,
     pub rounded: bool,
@@ -982,6 +1025,7 @@ mod tests {
             grouping: ChartGrouping::Standard,
             vary_colors: false,
             series: names.iter().map(|n| series(n)).collect(),
+            second: false,
         };
         let mut spec = ChartSpec {
             plots: vec![plot(&["Sales"])],
