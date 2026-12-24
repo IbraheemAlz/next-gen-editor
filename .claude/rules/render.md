@@ -1032,6 +1032,34 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - What is not understood is a light frame that NAMES it
   (`UnsupportedDrawing::label`), never a grey block.
 
+## Charts (issue #859)
+
+- **A chart is an `InlineKind::Image` without a picture whose `media_key` names
+  the chart part** (`InlineKind::chart_part`); what the part says is
+  `engine::chart::ChartSpec` in the ONE derived table `DocumentTree::charts`
+  (never serialized, never written back; a recovery rebuilds it from the
+  retained package, `chart::restore_charts`). No spec, no plot, an unread kind
+  or too many points = the chart's own frame with "Chart: <title>" in it, never
+  a grey box.
+- **ONE drawing module, `engine-wasm/src/chart/`.** `draw.rs` turns a spec into
+  one `layout::DrawingBox` (paths + laid-out paragraphs), so Canvas2D, Vello and
+  PDF paint the same items and a label shapes like any text. Its constants are
+  measured off Word's page rendering, in points; `scale.rs` holds the axis
+  arithmetic (Microsoft's published automatic limits, 1 / 2 / 5 steps, label
+  skipping). A new kind is a `PlotKind` variant (the matches name every place)
+  plus one paint function over `Plane` / `Along`; never a second axis layout.
+- Names under a plot stand on one line, else break between words, else turn by
+  45 then 90 degrees, else every n-th one shows: they never overlap
+  (`category_row`, the one place). Data labels are collected (`note`) and
+  painted over the whole plot, held inside the chart's box.
+- **Built once per key.** `ChartSpec::key` hashes everything the spec holds and
+  is part of the paragraph / table layout keys (`chart_key`); the drawing memo
+  adds size, scale and `FontStack::fingerprint`. A new `ChartSpec` field that
+  changes the picture is in the key by construction (the key hashes the part's
+  bytes and the theme), a new layout input is not: add it to `drawn`.
+- The words for a chart (a11y `role="img"`, the PDF `/Figure`'s `/Alt`) are
+  `chart_description`; an author's own `descr` wins.
+
 ## PDF export
 
 - PDF user space has its origin **bottom-left, y-up**; the layout engine is

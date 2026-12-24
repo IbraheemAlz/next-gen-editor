@@ -4,6 +4,7 @@
 //! `settings`, `theme`, `header`, `footer`, `footnotes`, `endnotes`,
 //! `comments`. See `OOXML_ROADMAP.md` §1.1 for the full target layout.
 
+pub mod chart;
 pub mod comments;
 pub mod core_props;
 pub mod document;

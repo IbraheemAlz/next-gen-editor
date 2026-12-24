@@ -272,7 +272,7 @@ fn shapes_stand_in_headers_and_cells() {
 fn a_drawing_that_is_not_understood_is_labelled() {
     let body = document(
         "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"1828800\" cy=\"914400\"/><a:graphic>\
-         <a:graphicData uri=\"x\"><c:chart xmlns:c=\"c\" r:id=\"rId1\"/></a:graphicData></a:graphic>\
+         <a:graphicData uri=\"x\"><w14:contentPart xmlns:w14=\"w\" r:id=\"rId1\"/></a:graphicData></a:graphic>\
          </wp:inline></w:drawing></w:r></w:p>",
     );
     let e = open(&docx_of(&body, &[], &[]));

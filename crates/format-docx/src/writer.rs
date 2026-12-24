@@ -5878,6 +5878,11 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
     let mut changed = doc.media.keys().any(|k| path_keyed(k));
     let mut minted = 0u32;
     let mut visit = |kind: &mut InlineKind| {
+        /* Issue #859 — a chart's key names its part, not a picture; the
+        object is written from its own bytes. */
+        if kind.chart_part().is_some() {
+            return;
+        }
         if let InlineKind::Image {
             rel_id, media_key, ..
         } = kind

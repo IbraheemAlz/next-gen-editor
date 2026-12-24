@@ -55,6 +55,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 mod a11y_delta;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
+mod chart;
+use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
 mod export_report;
@@ -3331,20 +3333,26 @@ fn build_inline_object_infos(
                 Issue #191 — of a turned picture, the line reserves the
                 bounding box of its frame (`<wp:effectExtent>`: "the
                 appropriate line height for inline objects"). */
-                let drawing = drawing_of(obj, *width_emu, *height_emu);
+                /* Issue #859 — a chart paints as a drawing of its own. */
+                let chart = chart_picture(kind, size, scale, fonts, sctx.charts);
+                let drawing = match chart {
+                    Some(_) => None,
+                    None => drawing_of(obj, *width_emu, *height_emu),
+                };
                 /* A drawing reserves its extent whatever it is turned by: its
                 shapes hold their own turn. */
                 let (size, framing) = drawing
                     .as_ref()
                     .map_or((size, *framing), |d| (d.size, Default::default()));
-                let picture = match drawing {
-                    Some(d) => layout::InlinePicture::Drawing(d),
-                    None => layout::InlinePicture::new(
-                        kind.image_media_key().unwrap_or_default().to_string(),
-                        size,
-                        framing,
-                    ),
-                };
+                let picture = chart
+                    .or_else(|| drawing.map(layout::InlinePicture::Drawing))
+                    .unwrap_or_else(|| {
+                        layout::InlinePicture::new(
+                            kind.image_media_key().unwrap_or_default().to_string(),
+                            size,
+                            framing,
+                        )
+                    });
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
                         size,
@@ -3899,6 +3907,8 @@ struct StyleContext<'a> {
     link_styles: &'a [engine::LinkStyle],
     /// Issue #857 — what the document hides.
     hidden: engine::HiddenText<'a>,
+    /// Issue #859 — the document's charts, by part name.
+    charts: Option<&'a engine::chart::ChartTable>,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3909,6 +3919,7 @@ impl<'a> StyleContext<'a> {
             link_styles: &doc.link_styles,
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
+            charts: doc.charts.as_deref(),
             cascade: doc.style_cascade(),
             hidden: doc.hidden_text(),
             run_defaults: &doc.style_run_defaults,
@@ -10510,6 +10521,7 @@ fn a11y_inline_marks(
     p: &engine::Paragraph,
     scope: A11yScope<'_>,
     path: &str,
+    charts: Option<&engine::chart::ChartTable>,
 ) -> Vec<A11ySentinelMark> {
     let mut marks: Vec<A11ySentinelMark> = Vec::new();
     for io in &p.inline_objects {
@@ -10524,6 +10536,9 @@ fn a11y_inline_marks(
             engine::InlineKind::Image { .. } => {
                 let id = io.kind.image_media_key().unwrap_or_default().to_string();
                 let (name, descr) = io.image_label().unwrap_or((None, None));
+                /* Issue #859 — a chart nobody described says its kind and
+                title, not "Chart 1". */
+                let name = chart_description(&io.kind, charts).or(name);
                 marks.push(A11ySentinelMark {
                     at: io.at,
                     text: String::new(),
@@ -10665,6 +10680,8 @@ struct A11yDirs<'a> {
     styles: engine::StyleCascade<'a>,
     base: ShapingDirection,
     headings: &'a engine::toc::HeadingLevels<'a>,
+    /// Issue #859 — the document's charts: what a chart object is called.
+    charts: Option<&'a engine::chart::ChartTable>,
 }
 
 /// Issue #165 — where a block list sits, for the text-box region ids its
@@ -10792,7 +10809,11 @@ fn push_a11y_paragraph(
         #758 — a list item with the marker the page shows. */
         heading: dirs.headings.level(p),
         list: a11y_delta::a11y_list_item(p),
-        runs: a11y_runs(p, &a11y_inline_marks(p, scope, path), scope.sctx),
+        runs: a11y_runs(
+            p,
+            &a11y_inline_marks(p, scope, path, dirs.charts),
+            scope.sctx,
+        ),
     }));
     push_a11y_text_boxes(out, p, &gone, dirs, scope, path);
     /* Issue #203 — the footnotes FIRST referenced in this paragraph
@@ -13231,6 +13252,9 @@ impl Engine {
                 }
             }
         }
+        /* Issue #859 — the charts are derived from the package: read them
+        back for every part any step of the history shows. */
+        restore_charts(&mut s.doc_history);
         let window_len = s.doc_history.len();
         self.install_undo_stack(UndoStack::from_history(
             s.doc_history,
@@ -21889,6 +21913,7 @@ impl Engine {
             },
             styles: doc.style_cascade(),
             base: self.layout_base_direction(),
+            charts: doc.charts.as_deref(),
         };
         /* Issue #203 — the body walk carries the note context: reference
         marks read as their document-order markers, and each footnote's
@@ -26726,6 +26751,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
+            charts: None,
         }
     }
 
@@ -26769,6 +26795,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
+            charts: None,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -26843,6 +26870,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
+            charts: None,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {

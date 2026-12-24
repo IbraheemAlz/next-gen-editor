@@ -30,6 +30,7 @@
 //! Exit 0 on PASS, non-zero on FAIL.
 
 mod char_effects;
+mod charts;
 mod comments;
 mod complex_script;
 mod default_char_style;
@@ -506,6 +507,9 @@ fn run_default() -> Result<()> {
     /* Step 165 — issue #856: shapes, groups and VML are written from their
     bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;
+    /* Steps 205 – 208 — issues #859 / #949: charts are read and saved
+    unchanged, a resized one in its numbers. */
+    charts::run_charts_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5679,6 +5683,14 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             name: "web_numbering.docx",
             bytes: format_docx::test_fixtures::web_numbering_docx(),
             entry: page_decor_fixture_entry(rich_list_texts()),
+        },
+        /* Issue #859 — ten charts (the visual-diff `charts` golden and
+        `charts.spec.ts` open it). Zero-edit drift 0; the default harness's
+        steps 205-208 edit it. */
+        PrebuiltFixture {
+            name: "charts.docx",
+            bytes: format_docx::test_fixtures::charts_docx(),
+            entry: page_decor_fixture_entry(charts::texts()),
         },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */

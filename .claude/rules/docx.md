@@ -1602,6 +1602,27 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   document another way (clipboard, HTML, PDF, plain text) omits it.
 - Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).
 
+## Charts are read, never written (issue #859)
+
+- `parts::chart` reads `word/charts/*.xml` into `engine::chart::ChartSpec`, held
+  to `MAX_CHARTS` / `MAX_CHART_SERIES` / `MAX_CHART_POINTS` /
+  `MAX_CHART_TEXT_CHARS` whatever the part claims (`c:ptCount` is never an
+  allocation); a damaged part is a chart without data, never a refused
+  document. The object keeps its `source_xml`, the part passes through with the
+  package: a save is byte-identical, an edit elsewhere a pure insertion.
+  A resized or dragged chart is patched like a shape (`drawing_patch`: its
+  `InlineObject::drawing` is the shapes reader's "Chart" frame, never painted).
+- `stamp_part_charts` gives each chart object the name of its part through the
+  rels of the part it stands in (a header has its own); a relationship that
+  leads nowhere reads as `chart:<rId>`, a chart with nothing behind it.
+- `read_plots` is the one place that says which kinds are read and which are
+  only named (`unread_kind`); two groups that share no pair of axes, or a second
+  pair, are a "Combination chart" that is not drawn. Colours and fonts are
+  resolved here (theme, `lumMod` …), layout never sees the theme.
+- Harness: `tools/roundtrip` steps 205-208 (`charts.docx`, built in code by
+  `test_fixtures::charts_docx`); fuzz: `docx_gen::build_chart_docx`, a generator
+  of its own because the committed seeds pin `build_docx`'s bytes.
+
 ## Legacy `.doc` import (issue #567)
 
 - **One dispatch, by bytes.** `Engine::load_docx_bytes_with_limits` sends an OLE
