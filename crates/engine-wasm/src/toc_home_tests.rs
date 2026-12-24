@@ -146,3 +146,45 @@ fn a_new_list_goes_into_the_cell_the_caret_is_in() {
     apply(&mut e, Command::Undo);
     assert_eq!(cell_texts(&e), ["Contents"]);
 }
+
+/// As in the body: the letters that are left stay, and nothing of the field.
+#[test]
+fn a_deletion_over_one_end_of_the_list_leaves_no_half_of_it() {
+    let inner = paragraph("", "above") + &list("Old") + &paragraph("", "below");
+    let whole = ["above", "First\t2", "Second\t3", "Behind", "below"];
+    for (from, to, left) in [
+        (
+            (0, 4),
+            (1, 2),
+            ["abovrst\t2", "Second\t3", "Behind", "below"],
+        ),
+        ((2, 3), (3, 2), ["above", "First\t2", "Sechind", "below"]),
+    ] {
+        let mut e = open(&cell(&inner));
+        apply(&mut e, Command::UpdateFields);
+        assert_eq!(cell_texts(&e), whole);
+        let range = bridge::LogicalRange {
+            start: in_cell(from.0, from.1),
+            end: in_cell(to.0, to.1),
+        };
+        let caret = range.end.clone();
+        apply(&mut e, Command::SetSelection { range, caret });
+        let delete = Command::DeleteAtCaret {
+            forward: true,
+            by_word: false,
+        };
+        apply(&mut e, delete);
+        assert_eq!(cell_texts(&e), left);
+        let doc = e.undo.current();
+        assert!(doc.toc_regions().is_empty());
+        let paragraphs =
+            (0..).map_while(|b| doc.paragraph_at_path(&to_engine_pos(in_cell(b, 0)).path));
+        let halves = paragraphs.flat_map(|p| &p.fields).filter(|f| !f.is_local());
+        assert_eq!(halves.count(), 0, "{left:?}");
+
+        apply(&mut e, Command::Undo);
+        assert_eq!(cell_texts(&e), whole);
+        let regions = e.undo.current().toc_regions();
+        assert!(regions.len() == 1 && regions[0].closed);
+    }
+}

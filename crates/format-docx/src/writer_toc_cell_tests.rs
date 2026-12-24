@@ -172,11 +172,11 @@ fn a_list_that_is_read_whole_is_nothing_to_tell() {
     }
     let end = p(&[&mark("end")]);
     let list = entry(&begin(), "Old") + &end;
-    let stray = DocxWarning::StrayFieldChar { kind: "end".into() };
-    assert_eq!(told(&(list.clone() + &end)), [stray.clone()]);
-    assert_eq!(told(&(end.clone() + &list)), [stray.clone()]);
+    let stray = [DocxWarning::StrayFieldChar { kind: "end".into() }];
+    assert_eq!(told(&(list.clone() + &end)), stray);
+    assert_eq!(told(&(end.clone() + &list)), stray);
     let inside = entry(&begin(), "Old") + &p(&[&mark("end"), &mark("end")]);
-    assert_eq!(told(&inside), [stray]);
+    assert_eq!(told(&inside), stray);
     let odd = list.replacen("<w:p>", r#"<w:p><w:pPr><w:ind w:left="wide"/></w:pPr>"#, 1);
     let found = told(&odd);
     assert_eq!(found.len(), 1, "{found:?}");
