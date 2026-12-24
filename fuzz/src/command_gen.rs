@@ -2242,7 +2242,7 @@ fn chart_data(u: &mut Unstructured) -> Option<ChartData> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 10) {
+    Some(match small(u, 11) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2326,6 +2326,23 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             },
             text: text(u),
             decorative: u.ratio(1, 2).unwrap_or(false),
+            story: story_chain(u),
+        },
+        /* Issue #1237 - another file in the place of a picture, of a size
+        that may be hostile. */
+        11 => Command::ReplacePicture {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            image: ImageBlob {
+                bytes: vec![0x89, b'P', b'N', b'G'],
+                mime: "image/png".to_string(),
+                width: small(u, 2000),
+                height: u32::arbitrary(u).ok()?,
+            },
             story: story_chain(u),
         },
         /* Issue #1304 - a shape made here or read from a file, painted again
@@ -2974,6 +2991,7 @@ classify_variants! {
     ApplyFormattingPatches { .. } => false, // #1345 - the blind draw reaches it
     ConvertNotes { .. } => true, // gen_note_command (#1340)
     MoveParagraphs { .. } => true, // gen_table_command (#1240)
+    ReplacePicture { .. } => true, // gen_image_command (#1237)
 }
 
 thread_local! {
@@ -3776,7 +3794,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 210;
+        const EXPECTED_VARIANT_COUNT: usize = 211;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

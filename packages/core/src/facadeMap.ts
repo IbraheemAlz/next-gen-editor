@@ -264,6 +264,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_CARET_READING: 'setCaretReading',
     /* ---- The Font dialog (#1345) ---------------------------------------- */
     APPLY_FORMATTING_PATCHES: 'setSlotFormats',
+    /* ---- Change Picture (#1237) ----------------------------------------- */
+    REPLACE_PICTURE: 'replacePicture',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -411,6 +413,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         toggleTrackChanges: ['TOGGLE_TRACK_CHANGES'],
         setReviewIdentity: ['SET_REVIEW_IDENTITY'],
         setCaretReading: ['SET_CARET_READING'],
+        replacePicture: ['REPLACE_PICTURE'],
         snapshot: ['SNAPSHOT'],
         acceptRevision: ['ACCEPT_REVISION'],
         rejectRevision: ['REJECT_REVISION'],
