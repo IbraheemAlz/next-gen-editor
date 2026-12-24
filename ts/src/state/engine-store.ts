@@ -37,7 +37,7 @@ import {
     storyOfImage,
     type ActiveStory,
 } from '../input/image-keys';
-import { spokenRuns } from '../a11y/spoken';
+import { spokenPieces } from '../a11y/spoken';
 import { ObjectSelection, type SelectedObject } from './object-selection';
 import { oneBehind } from './one-behind';
 import { boxPart, onFrame } from '../input/picture-frame';
@@ -666,7 +666,7 @@ export function createEngineStore(client: EngineClient) {
     const [assertiveAnnouncement, setAssertiveAnnouncement] = createSignal('');
     /* Issue #1322 — what the caret meets. New runs for every message, so new
        elements: one that says the same as the one before is read again. */
-    const [spoken, setSpoken] = createSignal<ReturnType<typeof spokenRuns>[]>([]);
+    const [spoken, setSpoken] = createSignal<ReturnType<typeof spokenPieces>>([]);
     /* Issue #48 — UI-side (non-engine) failure channel. Browser-API
        failures (e.g. a clipboard write blocked by lost focus or
        permissions) never produce an `Event::Error` — the engine was
@@ -986,7 +986,7 @@ export function createEngineStore(client: EngineClient) {
                message still narrates (the screen reader otherwise
                skips identical successive content). */
             if (ev.spoken?.length) {
-                setSpoken(ev.spoken.map(spokenRuns));
+                setSpoken(spokenPieces(ev.spoken));
             } else if (ev.priority === 'Assertive') {
                 setAssertiveAnnouncement('');
                 queueMicrotask(() => setAssertiveAnnouncement(tEngine(ev.message)));

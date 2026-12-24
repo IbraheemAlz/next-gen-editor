@@ -458,12 +458,8 @@ impl Inputs {
     /// Whether the fields are told the same in both. Every save moves a time of
     /// the file (issue #1068): that counts only where a field shows one.
     fn same_fields(&self, other: &Self) -> bool {
-        let but_for_the_file = || {
-            let file = other.fields.file;
-            let env = self.fields.clone();
-            engine::FieldEnv { file, ..env } == other.fields
-        };
-        self.fields == other.fields || (but_for_the_file() && !self.doc.shows_file_times())
+        self.fields == other.fields
+            || (self.fields.same_but_for_the_file(&other.fields) && !self.doc.shows_file_times())
     }
 
     /// The height of the tallest page.
@@ -827,7 +823,9 @@ impl Reuse {
         for &(id, block) in &p.reflow {
             flow.reflow.register(id, block);
         }
-        *flow.paginator = Some(Paginator::resumed(&p.flow, own, Some(flow.reflow)));
+        /* The place may be older than the last save (`same_fields`). */
+        let paginator = Paginator::resumed(&p.flow, own, Some(flow.reflow));
+        *flow.paginator = Some(paginator.with_field_env(self.inputs.fields.clone()));
         *flow.block_paths = p.paths;
         *flow.emitted_pages = pages;
         *flow.emitted_paths = paths;
