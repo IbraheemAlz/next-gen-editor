@@ -16,6 +16,7 @@ vi.mock('./tab-session', () => ({
 
 import { EngineClient, VELLO_TRAP_LIMIT, type RecoveryInfo } from './engine-client';
 import * as eventLog from './event-log';
+import { setRowKey, tabRowKey } from './sealed-rows';
 
 interface Sent {
     id: number;
@@ -688,6 +689,20 @@ describe('a previous session that cannot be set aside (#646)', () => {
         expect(client.previousSessions[0]!.commandCount).toBe(1);
     });
 
+    it('is not reopened when only another tab can read it (#446)', async () => {
+        setRowKey(await tabRowKey());
+        await eventLog.appendCommand(1, insertText('of a closed tab'), { sealed: true });
+        await eventLog.writeCleanMarker(false);
+        failArchiveWrites();
+        const p = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d' });
+        await p;
+        expect(FakeWorker.instances.some((w) => w.byType('RECOVER'))).toBe(false);
+        expect(client.previousSessions).toEqual([]);
+        expect(client.hasUnsavedChanges).toBe(false);
+    });
+
     it('a clean log is neither archived nor reopened', async () => {
         await eventLog.appendCommand(1, insertText('saved'));
         failArchiveWrites();
@@ -841,7 +856,7 @@ describe('Recover previous document (#649)', () => {
         });
         const p = client.recoverPreviousSession(oldId);
         await posted('RETIRE');
-        await vi.advanceTimersByTimeAsync(3000);
+        await vi.advanceTimersByTimeAsync(3000 + 2500);
         vi.useRealTimers();
         await retireAndRecover({ answerRetire: false });
         await p;
@@ -927,6 +942,9 @@ describe('a log that is not this session’s (#1128)', () => {
         await client.prepareCarryOver();
         expect(await activeTexts()).toEqual(['of today']);
         expect(await eventLog.loadCleanMarker(), 'and is unsaved there').toBe(false);
+        expect(client.hasUnsavedChanges, 'the page may go').toBe(false);
+        client.typedAhead = () => true;
+        expect(client.hasUnsavedChanges, 'not with keys that wait: no log has them').toBe(true);
     });
 
     it('an engine whose files do not come: the newest changes are stored without it', async () => {
@@ -939,6 +957,58 @@ describe('a log that is not this session’s (#1128)', () => {
         worker().onerror?.({ message: 'not found' });
         await expect(recovering).rejects.toThrow('not found');
         await vi.waitFor(async () => expect(await activeTexts()).toEqual(['of today']));
+    });
+
+    /** What the worker says when the document gets a password, or loses it. */
+    const password = (state: string): void =>
+        worker().onmessage?.({ data: { evt: { type: 'DOCUMENT_PASSWORD', state } } });
+
+    it('what the page stores of a document with a password only this tab can read (#446)', async () => {
+        const { session } = await started(true);
+        await eventLog.openEventLog('doc', session);
+        password('Set');
+        await typed('secret', 1);
+        /* Another document takes its place before that is stored. */
+        password('None');
+        await typed('open to all', 2);
+        await crashed();
+        await client.prepareCarryOver();
+        expect((await eventLog.loadRecoveryLog()).commands).toEqual([
+            { seq: 1, cmd: insertText('secret'), sealed: true },
+            { seq: 2, cmd: insertText('open to all') },
+        ]);
+    });
+
+    /** An open that brings `word`, and what the engine says to it. */
+    async function opened(word: string, evt: unknown): Promise<void> {
+        const cmd = { type: 'OPEN_DOCUMENT', format: 'docx', name: 'a.docx', password: word };
+        const answered = client.dispatch(cmd as unknown as Command);
+        worker().reply(worker().sent.at(-1)!.id, { row: 1 }, evt as Event);
+        await answered;
+    }
+
+    it('a crash opens a document with its password again, where nothing was stored (#445)', async () => {
+        await started(false);
+        password('Set');
+        await opened('geheim', { type: 'DOCUMENT_LOADED' });
+        await typed('in it', 2);
+        const { commands, passwords } = await crashed();
+        const [open, text] = commands as eventLog.LoggedCommand[];
+        expect(open!.cmd).not.toHaveProperty('password');
+        expect((passwords as Map<string, string>).get(open!.passwordId!)).toBe('geheim');
+        expect(text).toEqual({ seq: 2, cmd: insertText('in it'), sealed: true });
+    });
+
+    it('nobody looks for a password that was refused: what was typed since comes back (#445)', async () => {
+        await started(false);
+        await opened('mistyped', { type: 'ERROR', message: 'OpenDocument: no', kind: 'WrongPassword' });
+        await typed('still the old one', 2);
+        const { commands, passwords } = await crashed();
+        const [refused, text] = commands as eventLog.LoggedCommand[];
+        expect(refused).toMatchObject({ seq: 1, cmd: { type: 'OPEN_DOCUMENT', name: 'a.docx' } });
+        expect(refused!.passwordId).toBeUndefined();
+        expect((passwords as Map<string, string>).size).toBe(0);
+        expect(text).toEqual({ seq: 2, cmd: insertText('still the old one') });
     });
 
     it('a document that is opened while nothing can be stored is copied, not handed over', async () => {
@@ -954,9 +1024,18 @@ describe('a log that is not this session’s (#1128)', () => {
         const evt = { type: 'CHECKPOINT_STATE', ok: true, failures: 1, journal_failing: false };
         worker().onmessage?.({ data: { evt } });
         expect(await open()).toHaveLength(0);
-        expect(await open({ password: 'geheim' }), 'the page keeps no password').toHaveLength(1);
+        expect(await open({ password: 'geheim' }), 'the page knows it (#445)').toHaveLength(0);
         worker().onmessage?.({ data: { evt: { ...evt, failures: 0 } } });
         expect(await open()).toHaveLength(1);
+    });
+
+    it('a picture a command brings is copied too, whichever command it is', async () => {
+        await started(true);
+        for (const type of ['INSERT_IMAGE', 'SET_PICTURE_WATERMARK']) {
+            const image = { bytes: new Uint8Array(4), mime: 'image/png', width: 1, height: 1 };
+            void client.dispatch({ type, image } as unknown as Command, [image.bytes.buffer]);
+            expect(worker().transfers.at(-1), type).toHaveLength(0);
+        }
     });
 
     it('the log this session has opened is the one a crash goes on with', async () => {
@@ -1002,6 +1081,92 @@ describe('a log that is not this session’s (#1128)', () => {
         await expect(recovering).rejects.toThrow(/Save your work first/);
         expect(live.terminated, 'the document is still there').toBe(false);
         expect(onCrash).not.toHaveBeenCalled();
+    });
+
+    /* Issue #98 - what a reload cannot carry is not said to be kept: then the
+       browser asks, as it does before any page with unsaved edits goes. */
+    describe('nothing can be stored, and the page is to be loaded anew', () => {
+        beforeEach(() => eventLog.appendCommand(1, insertText('of another session')));
+        const stays = (): void => {
+            expect(client.hasUnsavedChanges, 'the browser asks').toBe(true);
+        };
+
+        it('by a running engine: it goes on', async () => {
+            await started(false);
+            await typed('of this one', 1);
+            const live = worker();
+            const prepared = client.prepareCarryOver();
+            const retire = await posted('RETIRE');
+            expect(retire).toMatchObject({ keepUnlogged: true });
+            live.onmessage?.({ data: { id: retire.id, ok: false, unlogged: true, error: 'no' } });
+            await prepared;
+            stays();
+            expect(live.terminated).toBe(false);
+            expect(onCrash).not.toHaveBeenCalled();
+        });
+
+        it('by one that hangs: the next one comes when the page has stayed', async () => {
+            vi.stubGlobal('addEventListener', () => undefined);
+            vi.stubGlobal('removeEventListener', () => undefined);
+            await started(false);
+            await typed('of this one', 1);
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            const prepared = client.prepareCarryOver();
+            await vi.advanceTimersByTimeAsync(3_000);
+            await prepared;
+            stays();
+            expect(onCrash).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(20_000);
+            vi.useRealTimers();
+            expect(onCrash).toHaveBeenCalledExactlyOnceWith('engine-reload');
+            void client.recover(canvas());
+            expect((await posted('RECOVER')).commands).toEqual([
+                { seq: 1, cmd: insertText('of this one') },
+            ]);
+        });
+
+        it('while the next engine is coming up', async () => {
+            await started(false);
+            await typed('of this one', 1);
+            await crashed();
+            await client.prepareCarryOver();
+            stays();
+        });
+
+        it('a document whose bytes only the dead engine had', async () => {
+            const { session } = await started(true);
+            await eventLog.openEventLog('doc', session);
+            const bytes = new Uint8Array(4);
+            const open = { type: 'OPEN_DOCUMENT', format: 'docx', bytes } as Command;
+            const opened = client.dispatch(open, [bytes.buffer]);
+            const loaded = { type: 'DOCUMENT_LOADED' } as unknown as Event;
+            worker().reply(worker().sent.at(-1)!.id, { row: 1 }, loaded);
+            await opened;
+            await typed('and typed in it', 2);
+            await crashed();
+            await client.prepareCarryOver();
+            stays();
+        });
+    });
+
+    it('Recover does not give up a document that is stored nowhere, whatever the engine does', async () => {
+        await unsavedSession('kept');
+        await started(false);
+        await typed('only here', 1);
+        await eventLog.openEventLog('doc', 'of-somebody-else');
+        const offer = client.previousSessions[0]!.id;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const recovering = client.recoverPreviousSession(offer);
+        const refused = expect(recovering).rejects.toThrow(/Save your work first/);
+        await vi.advanceTimersByTimeAsync(60_000);
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(onCrash).toHaveBeenCalledExactlyOnceWith('engine-reload'));
+        void client.recover(canvas());
+        const recover = await posted('RECOVER');
+        expect(recover.commands).toEqual([{ seq: 1, cmd: insertText('only here') }]);
+        worker().reply(recover.id, {}, recoveredEvt());
+        await refused;
+        expect(client.previousSessions.map((s) => s.id)).toContain(offer);
     });
 
     it('a reload that carries the document does not take up another session', async () => {

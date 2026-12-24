@@ -22,18 +22,18 @@ import { boot } from './helpers/editor';
  *
  * The behaviour under test then goes through the REAL UI: Ctrl+A and Ctrl+C
  * on the hidden textarea (the copy path the shell's clipboard prefetch and
- * the native copy event drive). The worker must not trap (no crash
- * overlay, no recovery), and the clipboard holds the document's text. */
+ * the native copy event drive). The worker must not trap (no recovery), and
+ * the clipboard holds the document's text. */
 
-/** Install a recorder for the crash overlay (`.nge-trap`) BEFORE anything can
- *  trap, so a trap that recovers quickly is still seen. */
+/** Install a recorder for a crash BEFORE anything can trap, so a trap that
+ *  recovers quickly is still seen. */
 async function watchForTraps(page: Page): Promise<void> {
     await page.evaluate(() => {
         const w = window as any;
-        w.__sawTrapOverlay = false;
-        new MutationObserver(() => {
-            if (document.querySelector('.nge-trap')) w.__sawTrapOverlay = true;
-        }).observe(document.body, { childList: true, subtree: true });
+        w.__sawTrap = false;
+        w.__engineClient.subscribe((evt: { type: string }) => {
+            if (evt.type === 'TRAP') w.__sawTrap = true;
+        });
     });
 }
 
@@ -111,9 +111,9 @@ test('a restored span inside a character is repaired: the document paints and co
     const clip = await copied(page, () => page.keyboard.press('Control+C'));
     expect(clip['text/plain']).toBe('first\naéb\nlast');
 
-    /* The worker never trapped: no crash overlay, no recovery, and it still
-       answers. The repaired span is the bold `a` (the half `é` is gone). */
-    expect(await page.evaluate(() => (window as any).__sawTrapOverlay)).toBe(false);
+    /* The worker never trapped: no recovery, and it still answers. The
+       repaired span is the bold `a` (the half `é` is gone). */
+    expect(await page.evaluate(() => (window as any).__sawTrap)).toBe(false);
     expect(await page.evaluate(() => (window as any).__recovered ?? false)).toBe(false);
     const html = await page.evaluate(async () => {
         const evt = await (window as any).__dispatch({

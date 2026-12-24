@@ -499,15 +499,16 @@ fn cell_shading_and_borders_reach_the_visually_addressed_cell() {
         },
     );
     let t = table_at(&e, vec![b(0)]);
-    let bordered: Vec<bool> = t.rows[0]
-        .cells
-        .iter()
-        .map(|c| c.props.borders.is_some())
-        .collect();
+    let all_four = |c: &engine::TableCell| {
+        let lines = c.props.borders.clone().unwrap_or_default();
+        [lines.top, lines.left, lines.bottom, lines.right].map(|l| l.is_some())
+    };
+    let bordered: Vec<[bool; 4]> = t.rows[0].cells.iter().map(all_four).collect();
+    let (none, c, d) = ([false; 4], [false, false, false, true], [true; 4]);
     assert_eq!(
         bordered,
-        vec![false, false, true],
-        "D (cell index 2), not past the row"
+        vec![none, c, d],
+        "D (cell index 2), not past the row, and the side of C that faces it (issue #954)"
     );
 }
 

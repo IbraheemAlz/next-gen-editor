@@ -150,12 +150,12 @@ describe('createEditorState().lastPasteNotes (#616)', () => {
 describe('a picture the clipboard had no room for', () => {
     it('says that it is not here, and what brings it back', () => {
         expect(describePictureNotPasted({ reason: 'NOT_KEPT', count: 1 })).toBe(
-            '1 picture is too large for the clipboard, and this browser has no copy of it. ' +
-                'Copy it again in this browser, then paste.',
+            '1 picture is too large for the clipboard, and this browser has no copy of it (it ' +
+                'keeps none from a document with a password). Copy it again in this browser, then paste.',
         );
         expect(describePictureNotPasted({ reason: 'NOT_KEPT', count: 2 })).toBe(
-            '2 pictures are too large for the clipboard, and this browser has no copy of them. ' +
-                'Copy them again in this browser, then paste.',
+            '2 pictures are too large for the clipboard, and this browser has no copy of them (it ' +
+                'keeps none from a document with a password). Copy them again in this browser, then paste.',
         );
     });
 

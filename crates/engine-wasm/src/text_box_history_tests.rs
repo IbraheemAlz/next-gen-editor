@@ -249,11 +249,13 @@ fn undo_in_the_outer_story_keeps_the_nested_box_open() {
         let nested = story.text_box_at(&host, byte).expect("nested");
         nested.body[0].as_paragraph().expect("p").text.clone()
     };
-    e.enter_text_box_story(outer.0.clone(), 0, None, 0, 2);
+    let story = e.box_story((outer.0.clone(), 0, None), 0);
+    e.enter_box(story);
     put_caret(&mut e, 0, 0);
     type_text(&mut e, "ab");
     let nested = (EngineBlockPath::top(0), 2);
-    e.enter_text_box_story(outer.0.clone(), 0, Some(nested), 0, 2);
+    let story = e.box_story((outer.0.clone(), 0, Some(nested)), 0);
+    e.enter_box(story);
     apply(&mut e, Command::Undo);
     type_text(&mut e, "X");
     assert_eq!(nested_text(&e), "Xnested");

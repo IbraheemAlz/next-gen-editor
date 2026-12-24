@@ -39,6 +39,7 @@ const OBJECTS: Readonly<Record<ChangedObject, string>> = {
     chart: 'Chart',
     shape: 'Shape',
     'text-box': 'Text box',
+    equation: 'Equation',
     'horizontal-line': 'Horizontal line',
     watermark: 'Watermark',
     'page-break': 'Page break',

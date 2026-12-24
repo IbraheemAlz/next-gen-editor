@@ -14,18 +14,19 @@ import { toldSelection, watchSelection } from './helpers/selection';
  * and `.notdef` when it lacked the script. The fix resolves the family
  * first, then the family's closest weight, then faux bold on it.
  *
- * Only Regular files ship, so the bold files are made here, at test time:
- * a shipped face fetched from `fonts/` with its `OS/2` weight class set to
- * 700 and its `fsSelection` BOLD bit set (outlines and family name kept),
- * loaded under a new id through `LOAD_FONT` - how a host's JIT bold file
- * arrives. That, emptying the start page and the read-backs are SETUP;
- * the typing and the bold toggle are the behaviour under test.
+ * Cairo ships without a bold file, so one is made here, at test time: the
+ * shipped face fetched from `fonts/` with its `OS/2` weight class set to 700
+ * and its `fsSelection` BOLD bit set (outlines and family name kept), loaded
+ * under a new id through `LOAD_FONT` - how a host's JIT bold file arrives.
+ * That, emptying the start page and the read-backs are SETUP; the typing and
+ * the bold toggle are the behaviour under test. Liberation Sans's own bold
+ * file ships and comes with the first bold text (issue #474).
  *
  * Evidence is engine truth (headless Chrome never composites the
  * interactive canvas, CLAUDE.md):
  *   - the `SELECTION_CHANGED` slot read-back (`slot_formats.*.font_family`:
- *     the face the font stack resolves for the caret run's slot, weight
- *     and slant included), and
+ *     the family of the face the font stack resolves for the caret run's
+ *     slot), and
  *   - the PDF export's embedded fonts: every `/BaseFont` is `TAG+<font id>`
  *     of a face the laid-out runs SHAPED glyphs with. */
 
@@ -36,7 +37,7 @@ const LATIN = 'Hello bold world';
 /** A loaded bold face of ANOTHER family (covers Arabic and Latin). */
 const CAIRO_BOLD = 'test-cairo-bold';
 /** Liberation Sans's own bold file (the Latin default's family). */
-const LIBERATION_BOLD = 'test-liberation-bold';
+const LIBERATION_BOLD = 'liberation:bold';
 
 /** Setup: load `fonts/<file>` re-flagged bold under `id`. */
 async function loadBoldVariant(page: Page, id: string, file: string): Promise<void> {
@@ -94,7 +95,7 @@ async function shapedFaces(page: Page): Promise<string[]> {
         if (evt.type !== 'PDF_EXPORTED') throw new Error(`EXPORT_PDF: ${evt.type}`);
         const text = new TextDecoder('latin1').decode(evt.bytes as Uint8Array);
         const ids = new Set<string>();
-        for (const m of text.matchAll(/\/BaseFont\s*\/(?:[A-Z]{6}\+)?([A-Za-z0-9._-]+)/g)) {
+        for (const m of text.matchAll(/\/BaseFont\s*\/(?:[A-Z]{6}\+)?([A-Za-z0-9._:-]+)/g)) {
             ids.add(m[1]!);
         }
         return [...ids].sort();
@@ -128,7 +129,6 @@ test('#707: bold Arabic with no font keeps the declared Arabic face, not a loade
 test("#707: bold Latin with no font takes Liberation Sans's own bold file, never another family's", async ({
     page,
 }) => {
-    await loadBoldVariant(page, LIBERATION_BOLD, 'LiberationSans-Regular.ttf');
     await emptyDocument(page);
     await page.keyboard.type(LATIN);
     await page.keyboard.press('Shift+Home');
@@ -136,7 +136,7 @@ test("#707: bold Latin with no font takes Liberation Sans's own bold file, never
 
     const latin = (await slots(page)).latin;
     expect(latin.bold, 'the toolbar bolded the Latin text').toBe(true);
-    expect(latin.font_family).toBe(LIBERATION_BOLD);
+    expect(latin.font_family).toBe('liberation');
     const faces = await shapedFaces(page);
     expect(faces).toContain(LIBERATION_BOLD);
     expect(faces).not.toContain(CAIRO_BOLD);

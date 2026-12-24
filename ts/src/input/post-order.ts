@@ -8,7 +8,10 @@
  *
  * Never for long. A browser may ask the user for leave first, and a question
  * nobody answers must not hold the keyboard: after `LONGEST_WAIT_MS` the keys go
- * ahead, and the paste goes where the caret is by then. */
+ * ahead, and the paste goes where the caret is by then.
+ *
+ * Issue #98 — and all of it waits while there is no engine to post to (`hold`):
+ * it crashed, and somebody who is typing does not stop for that. */
 
 /** How long a place that nothing came to keeps the others waiting. */
 export const LONGEST_WAIT_MS = 2_000;
@@ -28,11 +31,16 @@ export interface PostOrder {
     run<T>(post: Post<T>): Promise<T>;
     /** Take a place now, to post in it later. */
     place(): Place;
+    /** Post nothing until `release`; everything keeps its order. */
+    hold(): void;
+    release(): void;
     /** Whether a post would have to wait. */
     readonly waiting: boolean;
     /** Issue #259 — a place the others wait behind however long it takes: for
      *  another document that is on its way. Somebody has to leave it. */
     patientPlace(): Place;
+    /** Whether posts do wait: nothing but this page has what was typed then. */
+    readonly typedAhead: boolean;
 }
 
 interface Row {
@@ -42,10 +50,12 @@ interface Row {
 
 export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
     const rows: Row[] = [];
+    let held = false;
 
     /** Everything up to the first place that is still awaited, its own posts
      *  included. */
     const go = (): void => {
+        if (held) return;
         for (let row = rows[0]; row !== undefined; row = rows[0]) {
             for (const post of row.posts.splice(0)) post();
             if (row.open) return;
@@ -53,7 +63,9 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
         }
     };
     const add = <T>(row: Row, post: Post<T>): Promise<T> => {
-        if (rows[0] === row || !rows.includes(row)) return post();
+        const inOrder = rows.includes(row);
+        if (!held && (rows[0] === row || !inOrder)) return post();
+        if (!inOrder) rows.push(row);
         return new Promise<T>((resolve, reject) => {
             row.posts.push(() => void post().then(resolve, reject));
         });
@@ -74,10 +86,20 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
 
     return {
         get waiting() {
-            return rows.length > 0;
+            return held || rows.length > 0;
+        },
+        get typedAhead() {
+            return rows.some((row) => row.posts.length > 0);
+        },
+        hold() {
+            held = true;
+        },
+        release() {
+            held = false;
+            go();
         },
         run(post) {
-            if (rows.length === 0) return post();
+            if (!held && rows.length === 0) return post();
             const row: Row = { posts: [], open: false };
             rows.push(row);
             return add(row, post);

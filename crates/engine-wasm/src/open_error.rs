@@ -13,7 +13,9 @@
 //! | `WrongPassword`                                       | `WrongPassword`       |
 //! | `MalformedXml`, `Xml`, `XmlAttr`, `Utf8`              | `DocumentUnreadable`  |
 //! | `Zip`, `MissingEntry`, `UnsafePartName`               | `DocumentUnreadable`  |
+//! | `IntegrityFailed` (the password is right, #445)       | `DocumentUnreadable`  |
 //! | `CompoundFile`, `Io`                                  | `InvalidDocument`     |
+//! | `NoRandomNumbers` (only a write asks for them)        | `Internal`            |
 //!
 //! Issue #567 — a legacy Word 97-2003 `.doc` no longer reaches the
 //! `CompoundFile` row (the engine routes every non-encrypted compound file
@@ -22,7 +24,8 @@
 //!
 //! | `format_doc::DocError`                                | `ErrorKind`           |
 //! |-------------------------------------------------------|-----------------------|
-//! | `Encrypted` (`FibBase.fEncrypted`)                    | `EncryptedDocument`   |
+//! | `Encrypted`, `UnsupportedEncryption` (issue #582)     | `EncryptedDocument`   |
+//! | `WrongPassword`                                       | `WrongPassword`       |
 //! | `Container`, `Malformed`                              | `DocumentUnreadable`  |
 //! | `TooLarge`                                            | `PackageTooLarge`     |
 //! | `NotWordDocument` (`.xls`, `.ppt`, …), `UnsupportedVersion` (Word 6/95) | `InvalidDocument` |
@@ -77,6 +80,9 @@ pub(crate) fn open_error_event(origin: &str, e: &DocxError) -> Event {
             format!("the file is not a readable ZIP package ({z})"),
         ),
         DocxError::CompoundFile | DocxError::Io(_) => (ErrorKind::InvalidDocument, e.to_string()),
+        /* Issue #445 — it was changed after it was protected. */
+        DocxError::IntegrityFailed => (ErrorKind::DocumentUnreadable, e.to_string()),
+        DocxError::NoRandomNumbers => (ErrorKind::Internal, e.to_string()),
     };
     Event::Error {
         message: format!("{origin}: {message}"),
@@ -89,7 +95,8 @@ pub(crate) fn open_error_event(origin: &str, e: &DocxError) -> Event {
 /// answers (the second table in the module docs).
 pub(crate) fn doc_open_error_event(origin: &str, e: &DocError) -> Event {
     let kind = match e {
-        DocError::Encrypted => ErrorKind::EncryptedDocument,
+        DocError::Encrypted | DocError::UnsupportedEncryption(_) => ErrorKind::EncryptedDocument,
+        DocError::WrongPassword => ErrorKind::WrongPassword,
         DocError::Container { .. } | DocError::Malformed { .. } => ErrorKind::DocumentUnreadable,
         DocError::TooLarge { .. } => ErrorKind::PackageTooLarge,
         DocError::NotWordDocument | DocError::UnsupportedVersion { .. } => {
@@ -280,6 +287,13 @@ mod tests {
         assert_eq!(
             k(&DocError::Encrypted).0,
             Some(ErrorKind::EncryptedDocument)
+        );
+        let (kind, message) = k(&DocError::UnsupportedEncryption("version 4.4".into()));
+        assert_eq!(kind, Some(ErrorKind::EncryptedDocument));
+        assert!(message.contains("version 4.4"), "{message}");
+        assert_eq!(
+            k(&DocError::WrongPassword).0,
+            Some(ErrorKind::WrongPassword)
         );
         let (kind, message) = k(&DocError::Malformed {
             part: "1Table: Clx".into(),

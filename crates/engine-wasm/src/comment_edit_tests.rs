@@ -214,3 +214,65 @@ fn protect(e: &mut Engine, mode: ProtectionMode) {
     });
     e.undo.push(doc);
 }
+
+/// Issue #1229: with nothing selected, a new comment is on the word at the
+/// caret, in the body and in a cell; one step.
+#[test]
+fn a_comment_at_a_bare_caret_is_on_the_word_it_touches() {
+    let texts = ["alpha beta,  gamma", "هذا نص عربي", "", "don't  123"];
+    let doc = DocumentTree::from_paragraphs(texts.map(str::to_owned));
+    let doc = doc.insert_table(engine::BlockPath::top(3), 1, 1);
+    let cell = engine::BlockPath::top(3)
+        .push(EnginePathStep::Cell { row: 0, col: 0 })
+        .push(EnginePathStep::Block(0));
+    let doc = doc.insert_text(EnginePos::new(cell.clone(), 0), "in a cell");
+    let top = engine::BlockPath::top;
+    for (path, offset, words) in [
+        (top(0), 0, "alpha"),
+        (top(0), 3, "alpha"),
+        (top(0), 5, "alpha"),
+        (top(0), 6, "beta"),
+        (top(0), 10, "beta"),
+        (top(0), 12, ""),
+        (top(0), 18, "gamma"),
+        (top(1), 0, "هذا"),
+        (top(1), 6, "هذا"),
+        (top(1), 9, "نص"),
+        (top(2), 0, ""),
+        (top(4), 2, "don't"),
+        (top(4), 6, ""),
+        (top(4), 7, "123"),
+        (cell, 6, "cell"),
+    ] {
+        let mut e = engine_with(doc.clone());
+        let pos = to_bridge_pos(EnginePos::new(path.clone(), offset));
+        let bare = BridgeLogicalRange {
+            start: pos.clone(),
+            end: pos.clone(),
+        };
+        let comment = |range| Command::InsertComment {
+            range,
+            text: "why".into(),
+            author: "A".into(),
+        };
+        let about = |e: &Engine| {
+            let doc = e.undo.current();
+            let r = doc.comment_ranges[0].clone();
+            doc.text_range(r.start, r.end)
+        };
+        ok(
+            &mut e,
+            Command::SetSelection {
+                range: bare.clone(),
+                caret: pos,
+            },
+        );
+        ok(&mut e, comment(None));
+        assert_eq!(about(&e), words, "{path:?} {offset}");
+        ok(&mut e, Command::Undo);
+        assert!(!e.undo.can_undo(), "one step");
+        /* A place somebody names stays a place. */
+        ok(&mut e, comment(Some(bare)));
+        assert_eq!(about(&e), "", "{path:?} {offset}");
+    }
+}

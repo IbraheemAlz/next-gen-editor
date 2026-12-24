@@ -25,9 +25,10 @@ use crate::html_grid::{declared_borders, four, parse_border};
 use crate::html_run::Css;
 use crate::html_table::{align_token, border_css, entries, push_lines_css, read_align};
 use crate::html_tags::attr;
+use crate::text_ground::NO_COLOR;
 use crate::{
-    BorderStroke, BorderStyle, CellBorders, Indent, LineHeight, ParaProperties, Paragraph, TabKind,
-    TabLeader, TabStop,
+    BorderStroke, BorderStyle, CellBorders, DocumentTheme, Indent, LineHeight, ParaProperties,
+    Paragraph, TabKind, TabLeader, TabStop,
 };
 
 const OWN: &str = "data-nge-own";
@@ -47,7 +48,7 @@ const GOOGLE_LINE: f64 = 1.2;
 
 /// Where a paragraph stands, as far as its look goes.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Standing {
+pub(crate) struct Standing<'t> {
     /// It runs from the right.
     pub rtl: bool,
     /// Its document has no automatic gaps
@@ -55,11 +56,13 @@ pub(crate) struct Standing {
     pub no_auto: bool,
     /// A paragraph of its own style is right above, right below.
     pub alike: [bool; 2],
+    /// The colours its lines and its shading name (issue #1060).
+    pub theme: Option<&'t DocumentTheme>,
 }
 
 /// The look of `p`, which shows `shown` where it stands (what a table's style
 /// gives it included), as attributes of its element.
-pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out: &mut String) {
+pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing<'_>, out: &mut String) {
     let mut css = Css::default();
     if let Some(a) = shown.alignment {
         css.push("text-align", align_token(a));
@@ -117,8 +120,8 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
         }
         None => {}
     }
-    if let Some(lines) = &shown.borders {
-        push_lines_css(lines, false, &mut css.0);
+    if let Some(lines) = shown.borders.clone().map(|b| b.in_theme(at.theme)) {
+        push_lines_css(&lines, false, &mut css.0);
         let room = [&lines.top, &lines.right, &lines.bottom, &lines.left].map(|line| {
             let drawn = line.as_ref().filter(|l| l.style != BorderStyle::None);
             format!("{}pt", drawn.and_then(|l| l.space_pt).unwrap_or(0))
@@ -128,8 +131,8 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
             css.push("mso-border-between", &border_css(between, true));
         }
     }
-    if let Some(shade) = shown.shading {
-        css.push("background-color", &color_to_hex(shade));
+    if let Some(shade) = shown.shade(at.theme) {
+        css.push("background-color", &color_to_hex(shade.rgba));
     }
     for (on, name, value) in [
         (shown.keep_next_on(), "page-break-after", "avoid"),
@@ -166,7 +169,7 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
         css.push("tab-stops", &tabs.join(" "));
     }
     push_attr(out, "style", &css.0);
-    push_attr(out, OWN, &own_list(&p.direct_overrides, at.rtl));
+    push_attr(out, OWN, &own_list(&p.direct_overrides, at));
 }
 
 /// How much further in the first line starts; below 0, further out.
@@ -196,7 +199,7 @@ fn tab_css(tab: &TabStop) -> Option<String> {
 }
 
 /// What the paragraph has directly, as `data-nge-own` lists it.
-fn own_list(direct: &ParaProperties, rtl: bool) -> String {
+fn own_list(direct: &ParaProperties, at: Standing<'_>) -> String {
     let mut list = Css::default();
     if let Some(a) = direct.alignment {
         list.push("align", align_token(a));
@@ -223,7 +226,11 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
         ("auto-after", auto(direct.auto_spacing.after)),
         ("keep-next", auto(direct.keep_next)),
         ("keep-lines", auto(direct.keep_lines)),
-        ("page-break", direct.page_break_before.then_some(1)),
+        (
+            "page-break",
+            (direct.page_break_before || direct.page_break_before_off)
+                .then_some(i32::from(direct.page_break_before)),
+        ),
         ("contextual", auto(direct.contextual_spacing)),
         ("widow", auto(direct.widow_control)),
         ("outline", direct.outline_level.map(i32::from)),
@@ -240,10 +247,15 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
         };
         list.push("line", &format!("{rule} {twips}"));
     }
-    if let Some(shade) = direct.shading {
-        list.push("shading", &color_to_hex(shade));
+    if let Some(shade) = direct.own_shade(at.theme) {
+        let color = match shade.rgba {
+            NO_COLOR => NOTHING.to_owned(),
+            color => color_to_hex(color),
+        };
+        list.push("shading", &color);
     }
-    let edges = direct.clone().oriented_borders(rtl).borders;
+    let edges = direct.clone().oriented_borders(at.rtl).borders;
+    let edges = edges.map(|b| b.in_theme(at.theme));
     for (name, edge) in EDGES.iter().zip(edges.iter().flat_map(edges_of)) {
         if let Some(line) = edge {
             list.push(name, &line_value(line));
@@ -259,6 +271,9 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
     }
     list.0
 }
+
+/// A shading that is none on purpose, over the one of a style.
+const NOTHING: &str = "transparent";
 
 const EDGES: [&str; 5] = ["top", "left", "bottom", "right", "between"];
 
@@ -301,6 +316,7 @@ fn read_line(v: &str) -> Option<BorderStroke> {
         space_pt,
         shadow: effects.contains(&"shadow"),
         frame: effects.contains(&"frame"),
+        ..BorderStroke::default()
     })
 }
 
@@ -353,7 +369,10 @@ fn own_properties(list: &str) -> ParaProperties {
             ("auto-after", _) => p.auto_spacing.after = flag,
             ("keep-next", _) => p.keep_next = flag,
             ("keep-lines", _) => p.keep_lines = flag,
-            ("page-break", _) => p.page_break_before = flag == Some(true),
+            ("page-break", _) => {
+                p.page_break_before = flag == Some(true);
+                p.page_break_before_off = flag == Some(false);
+            }
             ("contextual", _) => p.contextual_spacing = flag,
             ("widow", _) => p.widow_control = flag,
             ("outline", _) => p.outline_level = v.parse().ok().filter(|l| *l <= BODY_TEXT),
@@ -366,6 +385,7 @@ fn own_properties(list: &str) -> ParaProperties {
                     _ => None,
                 });
             }
+            ("shading", _) if v == NOTHING => p.shading = Some(NO_COLOR),
             ("shading", _) => p.shading = css_color_value(v).flatten(),
             ("tabs", _) => {
                 let tabs = v.split(',').take(MAX_TABS).filter_map(|tab| {

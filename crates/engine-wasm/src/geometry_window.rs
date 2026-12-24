@@ -69,7 +69,9 @@ impl Engine {
             return self.geometry_at_caret(&sel.caret);
         }
         let (start, end) = match &sel.kind {
-            SelectionKind::Linear | SelectionKind::Object { .. } => {
+            SelectionKind::Linear
+            | SelectionKind::Object { .. }
+            | SelectionKind::Equation { .. } => {
                 let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
                 (start.path, end.path)
             }
@@ -98,7 +100,7 @@ impl Engine {
     ) -> Result<Vec<LineGeom>, Box<Event>> {
         self.geometry_around(
             |(top, bottom)| Some(interval_dist(y, top, bottom)),
-            |lines| nearest_line(lines, x, y).map(|l| band_y_dist(l, y)),
+            |lines| nearest_line(lines, x, y).map(|l| l.distance((x, y), false)[0]),
         )
     }
 
@@ -115,6 +117,10 @@ impl Engine {
         let Some(cur) = caret_line(&around, caret, hint) else {
             return self.document_geometry();
         };
+        /* Issue #1061 — the lines beside turned text stand on its page. */
+        if cur.turn.is_some() {
+            return Ok(around);
+        }
         let ideal = ideal_x.unwrap_or_else(|| self.caret_x_on(cur, caret.offset));
         let from = cur.y_top;
         self.geometry_around(
@@ -128,9 +134,9 @@ impl Engine {
                 let to = vertical_target(lines, cur, ideal, going_up)?;
                 /* The way out of a table looks at both sides. */
                 let dy = if going_up {
-                    from - to.y_top
+                    from - to.top()
                 } else {
-                    to.y_top - from
+                    to.top() - from
                 };
                 (dy > 0.0).then_some(dy)
             },
