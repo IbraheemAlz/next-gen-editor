@@ -2,6 +2,7 @@
  * them: the real keyboard, the real mouse, File -> Save. `__dispatch` only
  * places the caret and reads back. No test loads a real site. */
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import { documentXml, protectionSettingsXml, storedDocx, stylesXml } from './helpers/docx';
 import { partXml, saveThroughFileMenu } from './helpers/review';
@@ -179,10 +180,10 @@ test('a click on a link shows its card: the full address, copy, edit, remove (#8
     await expect(title).toHaveAttribute('rel', 'noopener noreferrer');
     await expect(title).toHaveAttribute('target', '_blank');
 
-    await card(page).getByRole('button', { name: 'Copy link' }).click();
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-        .toBe('https://example.com/old');
+    const copyLink = card(page).getByRole('button', { name: 'Copy link' });
+    expect(await copied(page, () => copyLink.click())).toMatchObject({
+        'text/plain': 'https://example.com/old',
+    });
     /* The next key is the document's. */
     await expect(page.locator('textarea[data-nge-hidden-input]')).toBeFocused();
 

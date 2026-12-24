@@ -3,11 +3,11 @@
  *
  * A spec that reads before the answer is there, or that waits for something
  * the page already showed, passes on a quiet machine and fails on a busy one.
- * Waiting for a busy machine to find it is luck, so the dev server can make
- * the page slow on purpose: `PW_SLOW_ENGINE=<ms>` puts {@link slowPage} in
- * front of the editor (`ts/vite.config.ts`, dev server only), and from then on
- * everything the shell waits for - the worker's answers, a picked file's
- * bytes, the clipboard, a font - comes that much later, in the same order.
+ * Waiting for a busy machine to find it is luck, so the page can be slow on
+ * purpose: `PW_SLOW_ENGINE=<ms>` puts {@link slowPage} in front of the editor
+ * (`ts/vite.config.ts`; never in a release build), and from then on everything
+ * the shell waits for - the worker's answers, a picked file's bytes, the
+ * clipboard, a font - comes that much later, in the same order.
  * The test runner stays as fast as ever, which is the worst case: the next key
  * is always pressed before the engine has answered the last one.
  *

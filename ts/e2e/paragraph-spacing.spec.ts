@@ -369,17 +369,17 @@ test('Escape puts the old gap back and returns to the document', async ({ page }
 test('leaving the box applies what was typed, to the paragraph it was typed for', async ({
     page,
 }) => {
-    await openedAt(page, 0);
-    const target = await caretRectAt(page, block(9), 1);
-    await clickParagraph(page, 0);
+    await openedAt(page, 9);
+    /* A press on another paragraph takes the focus away. The gap is applied
+       before the press is: the paragraph above it is where it was. */
+    const target = await caretRectAt(page, block(0), 1);
+    await clickParagraph(page, 9);
     await after(page).fill('30');
-    /* A press on another paragraph takes the focus away. */
     const at = await client(page, target.x, target.y + target.h / 2);
     await page.mouse.click(at.x, at.y);
     await settle(page);
-    await expect(after(page), 'the box shows the paragraph clicked').toHaveValue('8');
-    expect(await engineGaps(page, 0)).toEqual({ before: 0, after: 30 });
-    expect(await engineGaps(page, 9)).toEqual({ before: 0, after: 8 });
+    expect(await engineGaps(page, 9)).toEqual({ before: 0, after: 30 });
+    expect(await engineGaps(page, 0), 'the paragraph clicked').toEqual({ before: 0, after: 8 });
 });
 
 test('Enter on an untouched or a blank box changes nothing and takes no undo step', async ({

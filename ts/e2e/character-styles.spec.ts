@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { clipboardText } from './helpers/clipboard';
+import { copied } from './helpers/clipboard';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
@@ -267,20 +267,20 @@ test('a copy keeps its character style, in another document too when that knows 
     await open(page);
     await press(page, 'Control+Home', 'Control+Shift+ArrowRight');
     await choose(page, 'Emphasis');
-    await press(page, 'Control+a', 'Control+c');
-    /* The copy reaches the system clipboard on its own time. */
-    await expect.poll(() => clipboardText(page, 'text/html')).toContain('small print');
+    await press(page, 'Control+a');
+    const clip = await copied(page, () => press(page, 'Control+c'));
+    expect(clip['text/html']).toContain('small print');
     const texts = async () => (await documentText(page)).match(/main/g)?.length ?? 0;
 
     await press(page, 'Control+End', 'Enter', 'Control+v');
     await expect.poll(texts).toBe(2);
-    const copied: Saved['runs'] = [
+    const runs: Saved['runs'] = [
         ['Emphasis', 'Read ', ''],
         [null, 'the small print', ''],
         [null, 'Call ', ''],
         ['Code', 'main', ''],
     ];
-    expect((await save(page)).runs).toEqual([...copied, ...copied]);
+    expect((await save(page)).runs).toEqual([...runs, ...runs]);
 
     /* Another document has Word's Emphasis, not the first one's Code: that
        text keeps its look. */
@@ -294,7 +294,7 @@ test('a copy keeps its character style, in another document too when that knows 
     const other = await save(page);
     expect(other.runs).toEqual([
         [null, 'Other ', ''],
-        ...copied.slice(0, 3),
+        ...runs.slice(0, 3),
         [null, 'main', expect.stringMatching(/<w:b\/>.*C00000/s)],
     ]);
     expect(other.styles).toContain('w:styleId="Emphasis"');

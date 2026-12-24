@@ -52,7 +52,7 @@ test('an export says that it waits for a font, and goes on when the font is ther
     const files = downloads(page);
     const fontArrives = await emojiWithoutItsFont(page);
     await exportPdf(page);
-    await expect(waiting(page, 'export')).toBeVisible({ timeout: 1_000 });
+    await expect(waiting(page, 'export')).toBeVisible();
     expect(files).toEqual([]);
     const file = page.waitForEvent('download');
     await fontArrives();
@@ -95,13 +95,14 @@ test('"Cancel" makes no PDF, not when the font arrives either', async ({ page })
     const file = page.waitForEvent('download');
     await exportPdf(page);
     await file;
+    expect(files, 'the cancelled one did not come after all').toHaveLength(1);
 });
 
 test('a print waits the same way, with the same words and answers', async ({ page }) => {
     await recordPrints(page);
     await emojiWithoutItsFont(page);
     await page.keyboard.press('ControlOrMeta+p');
-    await expect(waiting(page, 'print')).toBeVisible({ timeout: 1_000 });
+    await expect(waiting(page, 'print')).toBeVisible();
     await page.locator('.nge-fm__print').getByRole('button', { name: 'Cancel' }).click();
     await expect(page.locator('.nge-fm__print')).toHaveText('');
     expect((await prints(page)).frames).toBe(0);

@@ -117,7 +117,8 @@ async function framed(page: Page, idx: number): Promise<Side[]> {
 }
 
 /** Where the number of line `n` (from 0) is painted on page `idx`: its ink in
- *  the left or the right margin, `undefined` for none. */
+ *  the left or the right margin, `undefined` for none. A stroke as tall as the
+ *  line is no digit but the bar beside a tracked change (#47). */
 async function numberAt(
     page: Page,
     idx: number,
@@ -128,7 +129,10 @@ async function numberAt(
     const xs = Array.from({ length: MARGIN - 8 }, (_, i) => from + i);
     const ys = Array.from({ length: 12 }, (_, i) => Math.round(MARGIN + n * LINE + 2 + i));
     const got = await painted(page, idx, xs.flatMap((x) => ys.map((y) => ({ x, y }))));
-    const inked = xs.filter((_, i) => got.slice(i * ys.length, (i + 1) * ys.length).some(isInk));
+    const inked = xs.filter((_, i) => {
+        const column = got.slice(i * ys.length, (i + 1) * ys.length);
+        return column.some(isInk) && !column.every(isInk);
+    });
     if (inked.length === 0) return undefined;
     return { left: inked[0]!, right: inked[inked.length - 1]! + 1 };
 }
