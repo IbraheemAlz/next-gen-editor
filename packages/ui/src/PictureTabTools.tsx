@@ -22,7 +22,7 @@ import { AltTextDialog } from './AltTextDialog';
 import { createMenu, type MenuController } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick, type IconName } from './icons';
-import { UNFRAMED, mirrored, resetSize, turnedBy, type Framing } from './pictureModel';
+import { framingOf, mirrored, resetSize, turnedBy, type Framing } from './pictureModel';
 import { PictureSizeDialog } from './PictureSizeDialog';
 import { pictureToolsFor, type ToolPicture } from './pictureToolsState';
 import { protectionGate } from './protectionGate';
@@ -356,10 +356,13 @@ export const ResetPictureButton: Component = () => {
         focusEditorInput();
         if (!p?.hasFile) return;
         const evt = await cmd.getPictureDetails(p);
-        const natural = evt.type === 'PICTURE_DETAILS' ? evt.details?.natural_size : undefined;
+        const natural = evt.type === 'PICTURE_DETAILS' ? evt.details : undefined;
         /* Another picture meanwhile: not the one that was asked about. */
         if (tools.picture()?.key !== p.key) return;
-        await tools.change({ framing: UNFRAMED, size: resetSize(p.framing, p.size, natural) });
+        await tools.change({
+            framing: framingOf(natural?.natural_framing),
+            size: resetSize(p.framing, p.size, natural?.natural_size),
+        });
     };
     return (
         <button

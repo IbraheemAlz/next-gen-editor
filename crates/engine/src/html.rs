@@ -619,8 +619,19 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             ));
             out.push_str(&crate::FramedImg::data_attrs(framing));
             out.push_str(&format!(" width=\"{w_px}\" height=\"{h_px}\""));
-            if let Some(f) = &framed {
-                push_attr(out, "style", &f.style);
+            /* Issue #1097 — a browser turns a photo by itself; the frame
+            around it is of the stored pixels. */
+            let as_stored = w
+                .source
+                .and_then(|doc| doc.media.get(media_key.as_deref().unwrap_or(rel_id)))
+                .and_then(|blob| crate::browser_style(&blob.data));
+            let style: Vec<&str> = framed
+                .iter()
+                .map(|f| f.style.as_str())
+                .chain(as_stored)
+                .collect();
+            if !style.is_empty() {
+                push_attr(out, "style", &style.join(";"));
             }
             out.push_str("/>");
             if let Some(f) = &framed {
@@ -1769,6 +1780,16 @@ pub(crate) fn parse_img(
     target: &mut HtmlTarget<'_>,
 ) -> Option<InlineObject> {
     let (rel_id, media_key) = target.media.resolve(body)?;
+    let blob = target.media.blob(media_key.as_deref().unwrap_or(&rel_id));
+    /* Issue #1097 — a photo of another page stands the way its file says, as
+    a browser shows it; the sizes below are of what is seen. */
+    let ours = raw_attr(body, "data-width-emu").is_some();
+    let as_stored =
+        value_of(css, "image-orientation").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+    let held = match blob {
+        Some(blob) if !ours && !as_stored => crate::upright_framing(&blob.data),
+        _ => crate::ImageFraming::default(),
+    };
     let side = |exact: &str, name: &str| {
         let exact = attr(body, exact).and_then(|s| s.trim().parse::<i64>().ok());
         exact
@@ -1787,12 +1808,10 @@ pub(crate) fn parse_img(
         (Some(w), Some(h)) => (w, h),
         (w, h) => {
             /* The picture keeps its proportions, as in a browser. */
-            let (nw, nh) = target
-                .media
-                .blob(media_key.as_deref().unwrap_or(&rel_id))
+            let (nw, nh) = blob
                 .and_then(|blob| {
-                    let (w, h) = crate::image_natural::pixel_size(&blob.data)?;
-                    Some(crate::natural_extent_emu(&blob.data, w, h))
+                    let (w, h) = crate::pixel_size(&blob.data)?;
+                    Some(held.seen_sides(crate::natural_extent_emu(&blob.data, w, h)))
                 })
                 .unwrap_or((0, 0));
             let scaled = |side: i64, of: i64, by: i64| {
@@ -1811,7 +1830,7 @@ pub(crate) fn parse_img(
     /* A picture of another application that is wider than the text goes in
     as Insert > Picture has it; one of ours has the size it was given. */
     let (width_emu, height_emu) = match target.room {
-        Some(twips) if raw_attr(body, "data-width-emu").is_none() => crate::shrink_to_fit(
+        Some(twips) if !ours => crate::shrink_to_fit(
             width_emu,
             height_emu,
             Some(i64::from(twips) * EMU_PER_TWIP),
@@ -1821,10 +1840,16 @@ pub(crate) fn parse_img(
     };
     /* Issue #459 - pasted markup is as untrusted as a command: an
     extent past Word's 22 in (or negative) never reaches layout. */
-    let (width_emu, height_emu) = (
+    let (width_emu, height_emu) = held.seen_sides((
         width_emu.clamp(0, crate::MAX_DRAWING_EMU),
         height_emu.clamp(0, crate::MAX_DRAWING_EMU),
-    );
+    ));
+    let framing = if held.is_identity() {
+        /* Issue #191 — our own clipboard's crop / rotation. */
+        crate::image_framing_html::framing_from_attrs(|name| extract_attr(body, name))
+    } else {
+        held
+    };
     let mut picture = InlineObject {
         /* `at` is filled in by the caller once the paragraph's running
         text length is known. */
@@ -1834,8 +1859,7 @@ pub(crate) fn parse_img(
             width_emu,
             height_emu,
             media_key,
-            /* Issue #191 — our own clipboard's crop / rotation. */
-            framing: crate::image_framing_html::framing_from_attrs(|name| extract_attr(body, name)),
+            framing,
         },
         anchor: None,
         source_xml: None,

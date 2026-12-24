@@ -623,9 +623,20 @@ fn emit_image(
     out.push_str("<img alt=\"");
     escape_attr_into(alt, out);
     out.push('"');
-    if let Some(f) = framed {
+    /* Issue #1097 — a browser turns a photo by itself; what is shown here is
+    the stored picture in its frame. */
+    let as_stored = media
+        .blobs
+        .get(rel_id)
+        .and_then(|blob| engine::browser_style(&blob.data));
+    let style: Vec<&str> = framed
+        .iter()
+        .map(|f| f.style.as_str())
+        .chain(as_stored)
+        .collect();
+    if !style.is_empty() {
         out.push_str(" style=\"");
-        escape_attr_into(&f.style, out);
+        escape_attr_into(&style.join(";"), out);
         out.push('"');
     }
     if w_px > 0 {

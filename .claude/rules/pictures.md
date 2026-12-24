@@ -51,6 +51,10 @@ paths:
   paste and drop differ only in where the caret goes first. Read first, then post caret and insert in one task.
 - **A drop** goes to `<FileMenu onDropPictures>`: a document among the files opens, else pictures go in at the
   pointer (`picture-drop.ts` `wayTo`: a header being edited gives way to the text that was dropped on).
+- **A photo stands the way it was held (#1097).** What every part means are the STORED pixels: a browser gets a JPEG
+  without its EXIF mark (`engine::stored_pixels`; in HTML `browser_style`), and a file that shows a photo without a
+  turn shows it as stored, as Word and the PDF do. A photo that is PUT IN (picker, drop, paste) gets its mark as its
+  framing (`upright_framing`, in `insert_inline_image_at` and `parse_img`), sized by what is seen (`natural_frame`).
 - **Crop mode is the shell's** (`picture-crop-mode.ts`, `CropOverlay`): the engine hears of it once, when it ends.
 - **The arrows move a floating picture** (`image-keys.ts` `nudge`); a held key is one undo step (`undo_burst.rs`).
 - Roundtrip steps 265 (framing), 267 (description), 268 (wrap). e2e: `picture-{tools,places,wrap,alt-text,drop}`.

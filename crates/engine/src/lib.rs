@@ -111,8 +111,12 @@ pub use image_framing_html::FramedImg;
 /// scale-down-only fit into the text area it lands in.
 mod image_natural;
 pub use image_natural::{
-    DEFAULT_IMAGE_DPI, EmuPerPixel, TextArea, declared_density, natural_extent_emu, shrink_to_fit,
+    DEFAULT_IMAGE_DPI, EmuPerPixel, TextArea, declared_density, natural_extent_emu, pixel_size,
+    shrink_to_fit,
 };
+/// Issue #1097 - which way up a photo is.
+mod image_orientation;
+pub use image_orientation::{browser_style, stored_pixels, upright_framing};
 /// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
 mod picture_edit;
 /* Issue #896 — alternative text, the decorative mark: what an object's own
@@ -11759,7 +11763,9 @@ impl DocumentTree {
     ///
     /// Width/height are passed in EMU (English Metric Units —
     /// 914_400 per inch) so the model unit matches what `.docx`
-    /// readers and the renderer already expect.
+    /// readers and the renderer already expect. They are those of the
+    /// picture's frame: a photo that its file says was held upright is
+    /// turned in it ([`upright_framing`], issue #1097).
     pub fn insert_inline_image_at(
         &self,
         pos: LogicalPos,
@@ -11771,6 +11777,7 @@ impl DocumentTree {
         /* A rel_id not already in the media map (issue #579: the ONE
         minting rule, shared with the rich paste). */
         let rel_id = media::mint_media_key(media.len(), |k| media.contains_key(k));
+        let framing = upright_framing(&blob.data);
         media.insert(rel_id.clone(), blob);
 
         let mut blocks = self.blocks.clone();
@@ -11792,7 +11799,7 @@ impl DocumentTree {
                     width_emu,
                     height_emu,
                     media_key: None,
-                    framing: Default::default(),
+                    framing,
                 },
             ));
         });

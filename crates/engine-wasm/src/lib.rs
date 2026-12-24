@@ -1930,7 +1930,9 @@ impl Engine {
             .map(|(rid, blob)| MediaEntryOut {
                 rel_id: rid.clone(),
                 mime: blob.content_type.clone(),
-                bytes: blob.data.to_vec(),
+                /* Issue #1097 - decoded as stored: a photo's turn is in the
+                document, not in the browser. */
+                bytes: engine::stored_pixels(&blob.data),
             })
             .collect();
         serde_wasm_bindgen::to_value(&entries)
@@ -1957,7 +1959,7 @@ impl Engine {
                 doc.media.get(key).map(|blob| MediaEntryOut {
                     rel_id: key.to_string(),
                     mime: blob.content_type.clone(),
-                    bytes: blob.data.to_vec(),
+                    bytes: engine::stored_pixels(&blob.data),
                 })
             })
             .collect();
@@ -38818,6 +38820,11 @@ mod floating_steps_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;
+
+/* Issue #1097 - a photo stands the way it was held. */
+#[cfg(test)]
+mod photo_upright_tests;
+
 /* Issue #896 - what a picture says to somebody who cannot see it. */
 #[cfg(test)]
 mod alt_text_tests;

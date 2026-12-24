@@ -105,11 +105,9 @@ impl Engine {
     /// `tree` with `images` in the paragraph at `path`, one behind the other
     /// from the byte `from`, and the place behind the last one.
     ///
-    /// Issue #720 - a picture has its natural size
-    /// ([`engine::natural_extent_emu`]) and is only ever scaled DOWN, in its
-    /// proportions, to the room there is ([`DocumentTree::text_area_at`]). It
-    /// paints once the worker has decoded it (issue #506,
-    /// `Engine::pending_media_entries`, asked after every command).
+    /// A picture has the size [`natural_frame`] gives it and paints once the
+    /// worker has decoded it (issue #506, `Engine::pending_media_entries`,
+    /// asked after every command).
     fn with_pictures(
         &self,
         mut tree: DocumentTree,
@@ -125,17 +123,7 @@ impl Engine {
             offset: from,
         };
         for image in images {
-            let (w, h) = engine::natural_extent_emu(&image.bytes, image.width, image.height);
-            let (w, h) = match fit {
-                ImageFit::Original => (w, h),
-                ImageFit::FitWidth => engine::shrink_to_fit(w, h, room.width_emu, None),
-                ImageFit::FitPage => {
-                    engine::shrink_to_fit(w, h, room.width_emu, room.page_height_emu)
-                }
-            };
-            /* Issue #459 - no picture the engine makes is wider or taller than
-            the reader would accept; the aspect ratio stays. */
-            let (w, h) = engine::fit_extent_within_bound(w, h);
+            let (w, h) = natural_frame(&image.bytes, (image.width, image.height), &room, fit);
             let blob = engine::ImageBlob {
                 content_type: image.mime,
                 data: image.bytes.into(),
@@ -154,6 +142,38 @@ impl Engine {
         }
         (tree, next)
     }
+}
+
+/// The frame, in EMU, of the picture `bytes` of `pixels` put in where there is
+/// `room`.
+///
+/// Issue #720 - a picture has its natural size
+/// ([`engine::natural_extent_emu`]) and is only ever scaled DOWN, in its
+/// proportions, to the room there is ([`DocumentTree::text_area_at`]).
+/// Issue #1097 - a photo that is turned to stand upright takes the room it is
+/// SEEN to take, and its pixels are counted as they are stored: the browser,
+/// which counted `pixels`, turned it.
+pub(crate) fn natural_frame(
+    bytes: &[u8],
+    pixels: (u32, u32),
+    room: &engine::TextArea,
+    fit: ImageFit,
+) -> (i64, i64) {
+    let framing = engine::upright_framing(bytes);
+    let (w_px, h_px) = if framing.is_identity() {
+        pixels
+    } else {
+        engine::pixel_size(bytes).unwrap_or(pixels)
+    };
+    let (w, h) = framing.seen_sides(engine::natural_extent_emu(bytes, w_px, h_px));
+    let (w, h) = match fit {
+        ImageFit::Original => (w, h),
+        ImageFit::FitWidth => engine::shrink_to_fit(w, h, room.width_emu, None),
+        ImageFit::FitPage => engine::shrink_to_fit(w, h, room.width_emu, room.page_height_emu),
+    };
+    /* Issue #459 - no picture the engine makes is wider or taller than the
+    reader would accept; the aspect ratio stays. */
+    framing.seen_sides(engine::fit_extent_within_bound(w, h))
 }
 
 /// Why `images` cannot go into the document, if so.
