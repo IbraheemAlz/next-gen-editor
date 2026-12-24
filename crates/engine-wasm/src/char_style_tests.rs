@@ -392,7 +392,8 @@ fn review_mode_records_the_style() {
 
 /// Word's rule for a linked style: part of a paragraph takes the character
 /// half, a caret or the whole text the paragraph style; back in a paragraph of
-/// that style, the text needs no half.
+/// that style, the text needs no half; another paragraph style takes the text
+/// out of it.
 #[test]
 fn a_heading_on_part_of_a_paragraph_formats_that_text() {
     let mut e = engine_with(doc(&["one two three"]));
@@ -415,9 +416,22 @@ fn a_heading_on_part_of_a_paragraph_formats_that_text() {
         )
     );
 
+    /* Ctrl+Shift+N on the words brings them back, in one step. */
+    let before = e.undo.current_step();
+    let reply = paragraph_style(&mut e, "Normal");
+    assert_eq!(shown(&reply), (None, false, false, [0, 0, 0]));
+    assert_eq!(
+        runs(&paragraph(&e, 0)),
+        in_styles(&[("one two three", None)])
+    );
+    ok(&mut e, Command::Undo);
+    assert_eq!(e.undo.current_step(), before);
+
     select_text(&mut e, 0, 0, 13);
     paragraph_style(&mut e, "Heading1");
-    assert_eq!(paragraph(&e, 0).style_id.as_deref(), Some("Heading1"));
+    let p = paragraph(&e, 0);
+    assert_eq!(p.style_id.as_deref(), Some("Heading1"));
+    assert_eq!(runs(&p), in_styles(&[("one two three", None)]));
     select_text(&mut e, 0, 4, 7);
     paragraph_style(&mut e, "Heading1");
     let p = paragraph(&e, 0);

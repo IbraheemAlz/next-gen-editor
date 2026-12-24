@@ -572,8 +572,10 @@ paths:
   Word built-in the document lacks is materialized when TEXT takes it
   (`with_char_style_for`: by id, else by Word's name), not when a caret arms
   it. `ApplyStyle` over part of ONE paragraph acts through the style's linked
-  character half (`with_character_half`); `ModifyStyle` on one half edits
-  both. A format without styles reads `DocumentTree::run_look`. Harness:
+  character half (`with_character_half`); a style without one (`Normal`) is
+  the paragraph's, and the selected text leaves the half of the style it was
+  in (`take_out_of_linked_halves`; a character style of its own stays).
+  `ModifyStyle` on one half edits both. A format without styles reads `DocumentTree::run_look`. Harness:
   `tools/roundtrip` steps 247 - 249; engine `char_styles_tests`, engine-wasm
   `char_style_tests`; e2e `character-styles.spec.ts`.
 

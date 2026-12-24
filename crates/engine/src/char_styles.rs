@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::style_gallery::{StyleGallery, builtin_character_gallery, style_display_name};
 use crate::{
-    DocumentTree, MAX_STYLE_CHAIN, RangeTarget, SpanStyle, UnderlineStyle, VertAlign,
+    DocumentTree, MAX_STYLE_CHAIN, Paragraph, RangeTarget, SpanStyle, UnderlineStyle, VertAlign,
     for_each_paragraph_nested,
 };
 
@@ -409,6 +409,30 @@ impl DocumentTree {
         let (doc, id) = self.with_style_for(id);
         let half = doc.character_half(&id)?.id.clone();
         Some((doc, half))
+    }
+
+    /// The text (and mark) `target` covers of `para`, out of the character
+    /// half of a linked style: such text IS in that paragraph style — the
+    /// style menu names it so — and a paragraph style applied to it takes the
+    /// place of the one it was in ([`Self::set_paragraph_style`]).
+    pub(crate) fn take_out_of_linked_halves(&self, para: &mut Paragraph, target: &RangeTarget) {
+        let in_half = |style: &SpanStyle| {
+            let named = style.char_style.as_deref();
+            named.is_some_and(|id| self.char_styles.get(id).is_some_and(|s| s.link.is_some()))
+        };
+        if para.spans.iter().any(|run| in_half(&run.style)) {
+            *para = para.restyle_with(target.lo, target.hi, |mut style| {
+                if in_half(&style) {
+                    style.char_style = None;
+                }
+                style
+            });
+        }
+        if target.mark
+            && let Some(mark) = para.mark_style.as_deref_mut().filter(|m| in_half(m))
+        {
+            mark.char_style = None;
+        }
     }
 
     /// What the character style `id` gives text of a `style_id` paragraph,

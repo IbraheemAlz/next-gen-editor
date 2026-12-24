@@ -103,7 +103,13 @@ pub(super) fn run_character_styles_roundtrip() -> Result<()> {
     let styled = known.apply_style(at(0, 9), at(0, 14), SpanStyle::char_style_patch(Some(&id)));
     let (xml, defined) = saved(&archive, &styled)?;
     let run = |rpr: &str, text: &str| {
-        format!(r#"<w:r w:rsidRPr="00AA11BB">{rpr}<w:t xml:space="preserve">{text}</w:t></w:r>"#)
+        /* A bare source `<w:t>` gains `xml:space` only where it needs it. */
+        let space = if text == text.trim() {
+            ""
+        } else {
+            r#" xml:space="preserve""#
+        };
+        format!(r#"<w:r w:rsidRPr="00AA11BB">{rpr}<w:t{space}>{text}</w:t></w:r>"#)
     };
     let split = [
         run("", "Read the "),

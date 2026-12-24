@@ -526,3 +526,38 @@ fn a_copy_keeps_the_look_of_a_character_style_the_target_does_not_know() {
     assert_eq!(p.style_at(2).char_style, None);
     assert!(styled.is_none());
 }
+
+/// Text in the character half of a linked style is in that paragraph style:
+/// another one applied to it takes its place, with the paragraph around it. A
+/// character style of its own stays, and so does a half the selection does not
+/// reach (a caret reaches no text).
+#[test]
+fn a_paragraph_style_replaces_the_half_of_another() {
+    let (doc, half) = DocumentTree::from_text("one two three four")
+        .with_character_half("Heading1")
+        .expect("a heading has a half");
+    let (doc, emphasis) = doc.with_char_style_for("Emphasis");
+    let named = |d: &DocumentTree, lo: u32, hi: u32, id: &str| {
+        d.apply_style(pos(lo), pos(hi), SpanStyle::char_style_patch(Some(id)))
+    };
+    let doc = named(&doc, 4, 7, &half);
+    let doc = named(&doc, 8, 13, &emphasis);
+    let doc = named(&doc, 14, 18, &half);
+    let styles = |d: &DocumentTree| -> Vec<Option<String>> {
+        let p = d.nth_paragraph(0).expect("a paragraph");
+        [5, 9, 15].map(|i| p.style_at(i).char_style).into()
+    };
+    let (h, e) = (Some(half), Some(emphasis));
+    assert_eq!(styles(&doc), [h.clone(), e.clone(), h.clone()]);
+    for (lo, hi, style, expected) in [
+        (4, 7, "Normal", [None, e.clone(), h.clone()]),
+        (0, 18, "Heading2", [None, e.clone(), None]),
+        (0, 18, "Heading1", [None, e.clone(), None]),
+        (5, 5, "Normal", [h.clone(), e.clone(), h.clone()]),
+    ] {
+        let styled = doc.set_paragraph_style(pos(lo), pos(hi), Some(style.into()));
+        assert_eq!(styles(&styled), expected, "{style} on {lo}..{hi}");
+        let p = styled.nth_paragraph(0).expect("a paragraph");
+        assert_eq!(p.style_id.as_deref(), Some(style));
+    }
+}

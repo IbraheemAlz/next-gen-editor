@@ -10335,7 +10335,10 @@ impl DocumentTree {
     /// the markers are re-stamped. Issue #747 — the paragraph's text
     /// takes the style: direct CHARACTER formatting covering most of it
     /// is removed, emphasis on part of it stays
-    /// ([`Paragraph::reset_direct_formatting_for_style`]).
+    /// ([`Paragraph::reset_direct_formatting_for_style`]). Issue #801 — text
+    /// of the range in the character half of a linked style ("Heading 1" on
+    /// a few words) is in that paragraph style: the new one takes its place.
+    /// A character style of its own (`Emphasis`) stays.
     pub fn set_paragraph_style(
         &self,
         start: LogicalPos,
@@ -10376,7 +10379,12 @@ impl DocumentTree {
             }
         }
         let cascade = self.style_cascade();
-        self.try_format_range_paragraphs(start, end, |para| {
+        let (start, end) = order_positions(start, end);
+        let targets = self.range_targets(&start, &end);
+        let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
+        let mut blocks = self.blocks.clone();
+        mutate_format_in_top(&mut blocks, &paths, |k, para| {
+            self.take_out_of_linked_halves(para, &targets[k]);
             /* Issue #747 — the text takes the style: direct character
             formatting covering most of the paragraph goes (Word). */
             *para = para.reset_direct_formatting_for_style();
@@ -10386,7 +10394,7 @@ impl DocumentTree {
         /* Issue #630 — a style that binds a list (`List Bullet`, a
         numbered heading) makes its paragraphs list items now: their
         markers are stamped with the rest of the document's. */
-        .map(|doc| doc.with_list_markers_refreshed())
+        .then(|| self.with_blocks(blocks).with_list_markers_refreshed())
     }
 
     /// Issue #21 — mutate an existing style definition in-place and

@@ -192,6 +192,12 @@ test('Heading 1 on a few words formats those words through its character half', 
         [null, 'the small print', ''],
     ]);
     expect(document, 'the paragraph keeps its style').not.toContain('<w:pStyle');
+
+    /* And back: Normal on the same words. */
+    await press(page, 'Control+Shift+KeyN');
+    await expect(trigger(page)).toHaveAccessibleName('Paragraph style: Normal');
+    expect(await pressed(page, 'Bold')).toBe('false');
+    expect((await save(page)).document).not.toContain('Heading1Char');
 });
 
 test('editing a character style restyles the text in it', async ({ page }) => {
