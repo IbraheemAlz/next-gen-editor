@@ -50,6 +50,8 @@ paths:
   a note anywhere else. Nothing stands below a note that goes on. One `FootnoteEntry` per note and column;
   whoever needs a note's place reads `origin.x` and `width`, never the page's text area. Notes of a section in
   one column take the older loops, bit for bit.
+- **How wide a note is says `Section::note_width`:** the layout asks it, and whoever puts a picture or a table into a
+  note (`story_page`, #1176).
 - **Notes of table rows (#131, #160; not measured in Word).** A note stands on the page that shows the line of its
   reference. How deep a row is cut is SEARCHED (`table_split::CutNotes`, over `cut_depths`): the deepest cut whose
   notes still fit; a row that must not be cut moves on whole. Only a page of the row's own may cut a note. The notes of

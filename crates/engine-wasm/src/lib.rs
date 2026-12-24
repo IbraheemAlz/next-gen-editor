@@ -5565,16 +5565,7 @@ type NoteTable = (
 /// Issue #722 — how wide the footnotes of `section` are laid out: as the
 /// columns they stand in.
 fn footnote_width(section: &engine::Section, scale: f32) -> f32 {
-    note_column_width(section, &section.footnote_columns(), scale)
-}
-
-/// The width of notes in `columns` of `section`. Columns of different widths
-/// hold notes of the narrowest one.
-fn note_column_width(section: &engine::Section, columns: &engine::ColumnSpec, scale: f32) -> f32 {
-    let text = section.page_geometry().content_width() * scale;
-    let columns = engine::ColumnLayout::resolve(columns, text, scale, section.bidi);
-    let widths = columns.bands().iter().map(|b| b.width);
-    widths.fold(text, f32::min)
+    section.note_width(engine::NoteKind::Footnote, scale)
 }
 
 /// Issue #929 — the footnotes of `section` in the columns it gives them.
@@ -16084,7 +16075,7 @@ impl Engine {
                     section.end_block,
                     &note_table_at(
                         &mut note_tables,
-                        note_column_width(section, &section.columns, scale),
+                        section.note_width(engine::NoteKind::Endnote, scale),
                         &doc,
                         &font_stack,
                         &cfg,
@@ -16116,7 +16107,7 @@ impl Engine {
         {
             let width = sections.last().map_or_else(
                 || engine::PageGeometry::a4().content_width() * scale,
-                |s| note_column_width(s, &s.columns, scale),
+                |s| s.note_width(engine::NoteKind::Endnote, scale),
             );
             let entries = endnote_entries_for(
                 &doc,

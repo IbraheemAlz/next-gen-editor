@@ -16,8 +16,8 @@ use std::collections::HashSet;
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::{
     Block, BlockPath, DocumentTree, HeaderFooterRefs, InlineKind, InlineObject, NoteAnchor,
-    NoteContainer, NoteKind, NoteType, PageGeometry, ParagraphStyle, PathStep, TextBoxStory,
-    block_at_descend, emu_to_pt, walk_block_note_refs,
+    NoteContainer, NoteKind, NotePosition, NoteType, PageGeometry, ParagraphStyle, PathStep,
+    TextBoxStory, block_at_descend, emu_to_pt, walk_block_note_refs,
 };
 
 /// The part of the document a story belongs to.
@@ -299,10 +299,10 @@ impl DocumentTree {
     }
 
     /// The page the story at `at` stands on, its side margins as far apart as
-    /// the story is wide: a header, a footer or a note spans the text area of
-    /// the (first) section that shows it, whatever that section's columns; a
-    /// text box is as wide as its frame leaves between its insets, as it is
-    /// laid out.
+    /// the story is wide: a header or a footer spans the text area of the
+    /// (first) section that shows it, whatever that section's columns; a note
+    /// one of the columns it stands in (issue #1176); a text box is as wide as
+    /// its frame leaves between its insets, as it is laid out.
     fn story_page(&self, at: &StoryRef) -> PageGeometry {
         let named = |refs: &HeaderFooterRefs, rid: &String| {
             [&refs.first, &refs.default, &refs.even]
@@ -323,12 +323,23 @@ impl DocumentTree {
             (StoryRoot::Note(kind, id), _) => self.block_with_note(*kind, *id),
             _ => None,
         };
-        let mut page = match (section, block) {
+        let last = || self.derive_section(&self.body_section, 0, 0);
+        let mut section = match (section, block) {
             (Some(props), _) => self.derive_section(props, 0, 0),
             (None, Some(n)) => self.section_for_block(n),
-            (None, None) => self.derive_section(&self.body_section, 0, 0),
+            (None, None) => last(),
+        };
+        let mut page = section.page_geometry();
+        if let StoryRoot::Note(kind, _) = at.root {
+            /* Endnotes stand behind the last section, unless this one keeps
+            its own. */
+            let props = self.resolved_note_props(kind, Some(&section));
+            if kind == NoteKind::Endnote && props.position != NotePosition::SectEnd {
+                section = last();
+                page = section.page_geometry();
+            }
+            page.width = page.margin_left + page.margin_right + section.note_width(kind, 1.0);
         }
-        .page_geometry();
         if let Some((width, story)) = self.text_box_of(at) {
             let insets = story.inset_left_emu.saturating_add(story.inset_right_emu);
             page.width = emu_to_pt(width.saturating_sub(insets)).max(1.0);

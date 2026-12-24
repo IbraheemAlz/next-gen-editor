@@ -315,8 +315,8 @@ fn a_story_edit_brings_back_what_it_added_to_the_document() {
 }
 
 /// Issue #809 — a table or a picture in a story has the room the story has:
-/// the text area of the section that shows it (its columns are the body's),
-/// or the width a text box leaves between its insets.
+/// the text area of the section that shows it (its columns are the body's and,
+/// issue #1176, its notes'), or the width a text box leaves between its insets.
 #[test]
 fn a_story_is_as_wide_as_it_is_shown() {
     let mut doc = every_story();
@@ -329,7 +329,7 @@ fn a_story_is_as_wide_as_it_is_shown() {
     if let Some(Block::Paragraph(p)) = doc.blocks.get_mut(0) {
         let first = p.section_end.as_deref_mut().expect("the first section");
         first.geometry = page(800.0);
-        first.columns.count = 2;
+        first.columns = crate::ColumnSpec::equal(2, 20.0);
     }
     doc.body_section.geometry = page(400.0);
     let room = |root: StoryRoot, boxes: &[u32]| {
@@ -344,7 +344,7 @@ fn a_story_is_as_wide_as_it_is_shown() {
     let note = |id| StoryRoot::Note(NoteKind::Footnote, id);
     let foot = || StoryRoot::Footer("f1".into());
     assert_eq!(room(header("h2"), &[]), Some(14_000));
-    assert_eq!(room(note(7), &[]), Some(14_000));
+    assert_eq!(room(note(7), &[]), Some(6_800));
     for last in [header("h1"), header("h0"), foot(), note(3), note(5)] {
         assert_eq!(room(last, &[]), Some(6_000));
     }
@@ -356,6 +356,51 @@ fn a_story_is_as_wide_as_it_is_shown() {
     ] {
         assert_eq!(room(root, boxes), Some(1_152), "{boxes:?}");
     }
+}
+
+/// Issue #1176 — a footnote is as wide as one of the columns its section gives
+/// its notes; an endnote as one of the text it stands behind, the document's
+/// or its section's.
+#[test]
+fn a_note_is_as_wide_as_the_column_it_stands_in() {
+    let page = PageGeometry {
+        width: 500.0,
+        margin_left: 50.0,
+        margin_right: 50.0,
+        ..PageGeometry::a4()
+    };
+    let mut first = anchored(
+        "one",
+        InlineKind::EndnoteRef {
+            id: 7,
+            custom_mark_follows: false,
+        },
+    );
+    if let Block::Paragraph(p) = &mut first {
+        p.section_end = Some(Box::new(SectionProps {
+            geometry: page,
+            columns: crate::ColumnSpec::equal(2, 20.0),
+            ..Default::default()
+        }));
+    }
+    let mut doc = DocumentTree::from_blocks([first, anchored("two", footnote_ref(3))])
+        .with_updated_note_story(NoteKind::Footnote, 3, vec![plain("foot")])
+        .with_updated_note_story(NoteKind::Endnote, 7, vec![plain("end")]);
+    doc.body_section.geometry = page;
+    doc.body_section.columns = crate::ColumnSpec::equal(3, 20.0);
+    let width = |doc: &DocumentTree, kind, id| {
+        let at = StoryRef::of(StoryRoot::Note(kind, id));
+        let tree = doc.story_tree_on_page(&at).expect("the note");
+        tree.text_area_at(&BlockPath::top(0)).width_twips()
+    };
+    for (own, twips) in [(0, 2_400), (2, 3_640), (1, 8_000)] {
+        doc.body_section.note_columns = own;
+        let footnote = width(&doc, NoteKind::Footnote, 3);
+        assert_eq!(footnote, Some(twips), "{own}");
+        assert_eq!(width(&doc, NoteKind::Endnote, 7), Some(2_400), "{own}");
+    }
+    doc.endnote_props.position = Some(NotePosition::SectEnd);
+    assert_eq!(width(&doc, NoteKind::Endnote, 7), Some(3_800));
 }
 
 /// The recorders work on a story's tree as on the body.

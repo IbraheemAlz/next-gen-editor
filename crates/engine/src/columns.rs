@@ -56,6 +56,20 @@ impl crate::Section {
             n => std::borrow::Cow::Owned(ColumnSpec::equal(n, NOTE_COLUMN_SPACE_PT)),
         }
     }
+
+    /// How wide the notes of `kind` that stand in this section are, at `scale`
+    /// units per point: as wide as a column, the narrowest of columns that
+    /// differ (issue #1078). An endnote stands in those of the text.
+    pub fn note_width(&self, kind: crate::NoteKind, scale: f32) -> f32 {
+        let columns = match kind {
+            crate::NoteKind::Footnote => self.footnote_columns(),
+            crate::NoteKind::Endnote => std::borrow::Cow::Borrowed(&self.columns),
+        };
+        let text = self.page_geometry().content_width() * scale;
+        let columns = ColumnLayout::resolve(&columns, text, scale, self.bidi);
+        let widths = columns.bands().iter().map(|b| b.width);
+        widths.fold(text, f32::min)
+    }
 }
 
 /// The `<w:cols w:space>` of a section that does not say: 720 twips, half
