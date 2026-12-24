@@ -287,11 +287,11 @@ export const ChartDataDialog: Component<ChartDataDialogProps> = (props) => {
             go(numbers.row, numbers.series + 1);
             return;
         }
-        const [k, l, t] = [kind(), legend(), title()];
+        const looks = { kind: kind(), title: title(), legend: legend() };
         const data: ChartData = {
-            ...(k === undefined ? {} : { kind: k }),
-            ...(t.trim() === '' ? {} : { title: t }),
-            ...(l === undefined ? {} : { legend: l }),
+            ...(looks.kind === undefined ? {} : { kind: looks.kind }),
+            ...(looks.title.trim() === '' ? {} : { title: looks.title }),
+            ...(looks.legend === undefined ? {} : { legend: looks.legend }),
             labels: labels(),
             ...numbers,
         };
