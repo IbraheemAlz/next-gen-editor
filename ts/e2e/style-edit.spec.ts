@@ -235,3 +235,20 @@ test('the dialog shows what a style has, and OK without a change writes nothing'
         OWN.replace(/<w:style [^>]*w:styleId="Chapter".*?<\/w:style>/s, ''),
     );
 });
+
+/* Issue #1349 - the style has it at once, as text from the ribbon does; the bar
+ * under the ribbon names it. */
+test('a style takes a font whose file does not come', async ({ page }) => {
+    await page.route('**/Cairo-Regular.ttf', (route) => route.abort());
+    await openThroughFileMenu(page, BOOK);
+    await expect(mirror(page)).toContainText('The first chapter');
+    await editStyle(page, 'Chapter', async (dialog) => {
+        const family = dialog.locator('[data-nge-font-slot="Latin"][data-nge-field="family"]');
+        await family.selectOption('cairo');
+    });
+    const styles = partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+    const chapter = /<w:style [^>]*w:styleId="Chapter".*?<\/w:style>/s.exec(styles)?.[0];
+    expect(chapter).toContain('w:ascii="Cairo"');
+    const notice = page.locator('.nge-recovery-banner__notice[data-kind="awaited-font"]');
+    await expect(notice).toContainText('The font “Cairo” could not be loaded');
+});

@@ -78,8 +78,9 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         }
         const { properties } = change;
         if (!properties) return props.onClose();
-        void answer.send(async () => {
-            for (const font of fontsPicked(opened, now)) await registry.ensureFont(font);
+        void answer.send(() => {
+            /* As from the ribbon: the file comes behind (issue #1349). */
+            for (const font of fontsPicked(opened, now)) void registry.bringFont(font);
             return cmd.modifyStyle(props.style.id, properties);
         });
     };

@@ -108,7 +108,7 @@ export type StyleAnswer =
     /** `undefined`: nothing was changed. */
     { properties: BridgeStyleProperties | undefined } | { error: string; box?: StyleBox };
 
-/** The fonts picked, to be loaded before the style names them. */
+/** The fonts picked, whose files the style needs. */
 export function fontsPicked(opened: StyleForm, form: StyleForm): string[] {
     return (['latin', 'complex_script'] as const).flatMap(
         (key) => slotPatch(opened[key], form[key]).fontFamily ?? [],
