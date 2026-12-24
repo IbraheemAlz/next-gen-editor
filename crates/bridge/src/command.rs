@@ -1423,7 +1423,9 @@ pub enum Command {
     /// every dependent paragraph (assignment stays `ApplyStyle`). Issue
     /// #801 — or a character style's (its run properties, name and parent;
     /// it has no paragraph properties); the two halves of a linked style
-    /// change together. Unknown `style_id` replies `Event::Error`.
+    /// change together. Issue #1262 — one of Word's own the document does not
+    /// define yet is defined with its change. Another unknown `style_id` replies
+    /// `Event::Error`.
     ModifyStyle {
         style_id: String,
         properties: BridgeStyleProperties,
@@ -2474,7 +2476,8 @@ pub enum Command {
     /// Issue #1348 — what the paragraph or character style `style_id` says,
     /// what it has from the styles it is based on included, for the dialog
     /// that edits it. A pure read; replies [`crate::Event::StyleProperties`],
-    /// an id that names no style of the document `NoSuchTarget`.
+    /// an id that names no style of the document and none of Word's own (which
+    /// answer with what they will look like, issue #1262) `NoSuchTarget`.
     GetStyleProperties {
         style_id: String,
     },

@@ -1,13 +1,18 @@
 //! What a style says, for the dialog that edits it (issue #1348): the look of
 //! its text and the settings of its paragraphs, with what it has from the
-//! styles it is based on and from the document (`engine::style_change`).
+//! styles it is based on and from the document (`engine::style_change`). One of
+//! Word's own that nothing is in yet says what it will look like (issue #1262).
 
 use super::*;
 
 impl Engine {
     /// `Command::GetStyleProperties`.
     pub(crate) fn do_get_style_properties(&self, style_id: &str) -> Event {
-        let doc = self.undo.current();
+        let defined = self.undo.current().with_style_defined(style_id);
+        let (doc, style_id) = match &defined {
+            Ok((doc, id)) => (doc, id.as_str()),
+            Err(_) => (self.undo.current(), style_id),
+        };
         let theme = doc.theme.as_deref();
         let paragraph = doc.styles.get(style_id).map(|s| (&s.name, &s.run));
         let own = paragraph.or_else(|| doc.char_styles.get(style_id).map(|s| (&s.name, &s.run)));

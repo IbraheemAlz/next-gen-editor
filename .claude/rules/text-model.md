@@ -54,6 +54,8 @@ paths:
   leaves a paragraph setting to the style beneath where that says the same. OK without a change writes nothing. The lines, the
   capitals, the height and the colour behind the text are there too (#1375; paragraph shading and lists not yet): a
   character style that says nothing of one leaves it to the paragraph (`StyleSilence`), and the form shows that as no choice.
+  One of Word's own that nothing is in yet is asked and changed the same way (#1262): `with_style_defined` brings its
+  definition, in the step of the change.
   - **What a paragraph command has a rule for, a style takes from it:** `edited_as_paragraph` lays the definition over what lies
     beneath it, as a paragraph lies over its style, and runs that rule (tab stops, borders). So what the style beneath gives is
     left to it, and what goes is said (`clear`, `none`). Never a second rule for styles.

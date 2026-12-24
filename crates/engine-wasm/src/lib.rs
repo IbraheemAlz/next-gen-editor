@@ -295,6 +295,9 @@ mod turned_lines;
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
+/// Issue #1262 — a style of Word's changed before anything is in it.
+#[cfg(test)]
+mod unused_style_tests;
 mod vertical_walk;
 mod visual_walk;
 use undo_burst::OpenBurst;
@@ -24606,12 +24609,18 @@ impl Engine {
     /// Issue #21 — mutate a style definition and re-cascade. Mirrors
     /// `do_apply_style`'s invalidation discipline.
     fn do_modify_style(&mut self, style_id: String, props: BridgeStyleProperties) -> Event {
+        /* Issue #1262 — one of Word's own that nothing is in yet is defined
+        with its change, in one undo step. */
+        let (doc, style_id) = match self.undo.current().with_style_defined(&style_id) {
+            Ok(defined) => defined,
+            Err(why) => return own_style_commands::refused("ModifyStyle", why),
+        };
         let para_patch = props.para_props.map(|p| {
             let direction = p.direction.map(|d| match d {
                 Direction::Ltr => engine::TextDirection::Ltr,
                 Direction::Rtl => engine::TextDirection::Rtl,
             });
-            let styled = || (self.undo.current().style_cascade()).direction(Some(&style_id));
+            let styled = || doc.style_cascade().direction(Some(&style_id));
             let rtl = direction.or_else(styled) == Some(engine::TextDirection::Rtl);
             let mut out = engine::ParaProperties {
                 alignment: p.alignment.map(|a| engine_align(a, rtl)),
@@ -24628,12 +24637,10 @@ impl Engine {
             }
             /* Issue #815 — a number switches an automatic gap the style
             has off (only then: the switch is spelled into the style). */
-            let auto = {
-                let doc = self.undo.current();
-                doc.style_cascade()
-                    .para(&doc.style_defaults, Some(&style_id))
-                    .auto_spacing
-            };
+            let auto = doc
+                .style_cascade()
+                .para(&doc.style_defaults, Some(&style_id))
+                .auto_spacing;
             if let Some(v) = p.space_before_pt {
                 out.set_space_before((v * 20.0).round() as i32);
                 out.auto_spacing.before = auto.before_on().then_some(false);
@@ -24684,7 +24691,7 @@ impl Engine {
             next: props.next,
             name: props.display_name,
         };
-        match self.undo.current().try_change_style(&style_id, change) {
+        match doc.try_change_style(&style_id, change) {
             Ok(changed) => self.commit_styles(changed, format!("Style {style_id} updated")),
             Err(why) => own_style_commands::refused("ModifyStyle", why),
         }
