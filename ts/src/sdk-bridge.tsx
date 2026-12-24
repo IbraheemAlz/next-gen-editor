@@ -22,6 +22,7 @@ import {
     TelemetryProvider,
     type EngineHandle,
     type FontRegistry,
+    type LogicalRange,
     type TelemetryConfig,
 } from '@nge/core';
 import {
@@ -59,6 +60,7 @@ import {
     SymbolPicker,
     HeaderFooterButtons,
     FieldButtons,
+    ReferencesMenu,
     LinkButton,
     LinkCard,
     NoteButtons,
@@ -99,6 +101,8 @@ export interface SdkShelfProps {
      *  just moved the selection onto a comment's text). The host owns the
      *  scrolling viewport. */
     onRevealCaret?: () => void;
+    /** Issue #866 — the place of the selected picture in the text. */
+    selectedPicture?: (() => LogicalRange | undefined) | undefined;
     /** Issue #850 — the page the user is looking at, 1-based, for the
      *  status bar's page counter (the host owns the scrolling viewport). */
     pageInView?: () => number | undefined;
@@ -149,6 +153,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <HorizontalLineButton />
                         <HeaderFooterButtons />
                         <FieldButtons />
+                        <ReferencesMenu selectedPicture={props.selectedPicture} />
                         <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />

@@ -43,11 +43,11 @@ use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
     BridgeDropCap, BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties,
-    BridgeTabKind, BridgeTabStop, Command, Direction, FieldKind, HeaderFooterArea, ImageBlob,
-    ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos, LogicalRange,
-    MoveDirection, PageBordersPatch, PageOrientation, PictureFraming, PictureOffset, PictureSize,
-    SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop,
-    UnderlineStyle,
+    BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
+    ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
+    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PictureFraming, PictureOffset,
+    PictureSize, SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch,
+    TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1811,6 +1811,62 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issue #866 — bookmarks (a few names, so adding, going to and deleting
+/// meet the same one; some are refused) and captions.
+fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
+    let name = |u: &mut Unstructured| {
+        let names = [
+            "One",
+            "one",
+            "Zwei_2",
+            "\u{641}\u{635}\u{644}",
+            "two words",
+            "_Ref7",
+            "",
+        ];
+        Some((*u.choose(&names).ok()?).to_string())
+    };
+    Some(match small(u, 9) {
+        8 => Command::InsertReference {
+            bookmark: Some(name(u)?),
+            at: None,
+            content: u.arbitrary().ok()?,
+            link: u.arbitrary().ok()?,
+        },
+        9 => Command::InsertReference {
+            bookmark: None,
+            at: Some(pos(u)),
+            content: u.arbitrary().ok()?,
+            link: u.arbitrary().ok()?,
+        },
+        4 => Command::GetCaptionContext { picture: None },
+        7 => Command::InsertTableOfFigures {
+            label: (*u
+                .choose(&["Figure", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
+                .ok()?)
+            .to_string(),
+            with_number: u.arbitrary().ok()?,
+        },
+        5 | 6 => Command::InsertCaption {
+            label: (*u
+                .choose(&["Figure", "Table", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
+                .ok()?)
+            .to_string(),
+            text: (*u.choose(&["", ": text", "text"]).ok()?).to_string(),
+            number: u.arbitrary().ok()?,
+            above: u.arbitrary().ok()?,
+            without_label: u.arbitrary().ok()?,
+            picture: None,
+        },
+        0 | 1 => Command::AddBookmark { name: name(u)? },
+        2 => Command::GoToPlace {
+            place: DocumentPlace::Bookmark { name: name(u)? },
+            select: u.arbitrary().ok()?,
+        },
+        _ => Command::DeleteBookmark { name: name(u)? },
+    })
+}
+
 /// Issue #80 notes — insert a footnote / endnote at a curated position
 /// (which ENTERS the new note story), or leave the story again. Paired so
 /// the story-aware selection / edit paths see real note stories, not just
@@ -1956,7 +2012,8 @@ fn story_chain(u: &mut Unstructured) -> Vec<TextBoxHop> {
 /// - ~5% images + wrap (`gen_image_command`, issue #82).
 /// - ~5% page / paragraph point commands (`gen_measure_command`, issue
 ///   #503): margins, tab stops, style paragraph patches at Word's bound.
-/// - ~28% blind `Command::arbitrary` — full wire-schema breadth, including
+/// - ~4% bookmarks and references (`gen_reference_command`, issue #866).
+/// - ~24% blind `Command::arbitrary` — full wire-schema breadth, including
 ///   variants the curated generator never touches (`LoadDocx`, `Recover`,
 ///   `SaveDocument`, viewport / zoom / IME commands, …) and out-of-range
 ///   addresses that stress the reject paths.
@@ -1998,6 +2055,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             62..=66 => gen_image_command(u),
             67..=71 => gen_measure_command(u),
             72..=76 => gen_table_command(u),
+            77..=80 => gen_reference_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2298,6 +2356,13 @@ classify_variants! {
     PasteFormatting => false,
     ChangeCase { .. } => false,
     FormatSelection { .. } => false,
+    GetCaptionContext { .. } => true,
+    InsertCaption { .. } => true,
+    InsertTableOfFigures { .. } => true, // gen_reference_command (#866)
+    GetReferenceTargets => false,
+    InsertReference { .. } => true, // gen_reference_command (#866)
+    AddBookmark { .. } => true,
+    DeleteBookmark { .. } => true,
     GoToPage { .. } => true, // gen_selection_command (#850)
     GetDocumentOutline => false,
     GetFindSeed => false,
@@ -2310,7 +2375,7 @@ classify_variants! {
     RemoveLink => false,
     GetLinkContext => false,
     ResolveLinkAtPoint { .. } => false,
-    GoToPlace { .. } => false,
+    GoToPlace { .. } => true, // gen_reference_command (#866)
     SetPageColor { .. } => false,
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
@@ -3116,7 +3181,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 151;
+        const EXPECTED_VARIANT_COUNT: usize = 160;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

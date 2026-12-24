@@ -39,6 +39,7 @@ export {
     emptyDocumentDefaults,
 } from './createEditorCommands';
 export type {
+    CaptionOptions,
     ColumnOptions,
     EditorCommands,
     PageSetupPatch,
@@ -336,6 +337,12 @@ export type {
     TableWidth,
     CellVerticalAlignment,
     StylePreview,
+    CaptionLabel,
+    CaptionNumber,
+    ReferenceContent,
+    ReferenceKind,
+    ReferenceTarget,
+    CaptionSubject,
     OutlineHeading,
     FindQuery,
     FindRow,

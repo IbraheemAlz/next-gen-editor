@@ -764,14 +764,27 @@ pub enum Event {
         character_styles: Vec<StyleGalleryEntry>,
     },
 
+    /// Issue #866 — reply to [`crate::Command::GetCaptionContext`].
+    CaptionContext {
+        subject: CaptionSubject,
+        /// The text there runs right to left: the Arabic labels fit.
+        rtl: bool,
+        /// The labels the document's captions use, in document order.
+        labels: Vec<CaptionLabel>,
+    },
+
+    /// Issue #866 — reply to [`crate::Command::GetReferenceTargets`].
+    ReferenceTargets {
+        targets: Vec<ReferenceTarget>,
+    },
+
     /// Issues #850 / #846 — reply to
     /// [`crate::Command::GetDocumentOutline`].
     DocumentOutline {
         /// Every heading of the body that has text, in document order.
         headings: Vec<OutlineHeading>,
-        /// Every bookmark that starts in the body, in document order. Word's
-        /// hidden ones (a name starting with `_`: `_Toc…`, `_Ref…`,
-        /// `_GoBack`) are left out, as in its own lists.
+        /// Every bookmark of the document: the body's in document order, then
+        /// those of headers, footers, notes and text boxes.
         bookmarks: Vec<OutlineBookmark>,
     },
 
@@ -1020,6 +1033,52 @@ macro_rules! error_kinds {
     };
 }
 
+/// Issue #866 — something a cross-reference can name.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct ReferenceTarget {
+    pub kind: ReferenceKind,
+    /// A caption's label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub label: Option<String>,
+    /// The paragraph, or the place of the note's mark in it.
+    pub at: crate::LogicalPos,
+    /// Its number and text, for a list to choose from.
+    pub text: String,
+    /// The level of a heading or a list item, from 1.
+    pub level: u8,
+}
+
+/// Issue #866 — the kind of a [`ReferenceTarget`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceKind {
+    NumberedItem,
+    Heading,
+    Footnote,
+    Endnote,
+    Caption,
+}
+
+/// Issue #866 — what a caption made now stands beside.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionSubject {
+    Picture,
+    Table,
+    /// The caret's paragraph.
+    Text,
+}
+
+/// Issue #866 — a label of [`Event::CaptionContext`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct CaptionLabel {
+    pub label: String,
+    /// The number a caption made above takes, spelled each way a
+    /// [`crate::CaptionNumber`] can, in its order.
+    pub above: Vec<String>,
+    /// The number of one made below.
+    pub below: Vec<String>,
+}
+
 /// Issues #846 / #149 — one link of the document.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct LinkInfo {
@@ -1141,8 +1200,16 @@ pub struct OutlineHeading {
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
 pub struct OutlineBookmark {
     pub name: String,
-    /// Where the bookmark starts.
+    /// Where the bookmark starts, in its story.
     pub at: LogicalPos,
+    /// Word's own (`_Toc…`, `_Ref…`, `_GoBack`): a list shows it only when
+    /// asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// The header, footer, note or text box it is in; absent for the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub area: Option<crate::HeaderFooterArea>,
 }
 
 /// Issue #845 — one row of the results list ([`Event::FindResults`]): the

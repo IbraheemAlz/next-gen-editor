@@ -58,6 +58,7 @@ mod ppr_splice;
 mod protection;
 mod reader_cascade;
 mod reader_hardening;
+mod references;
 mod regen;
 mod revision_ids;
 mod revisions;
@@ -533,6 +534,13 @@ fn run_default() -> Result<()> {
     /* Step 242 — issue #872: exact margins keep their sign beside another
     page-setup change. */
     page_setup::run_exact_margins_roundtrip()?;
+    /* Steps 235 – 239 — issue #866: bookmarks, captions, cross-references and
+    a table of figures. */
+    references::run_bookmark_roundtrip()?;
+    references::run_caption_roundtrip()?;
+    references::run_reference_roundtrip()?;
+    references::run_note_reference_roundtrip()?;
+    references::run_figures_roundtrip()?;
     /* Steps 247 - 249 — issue #801: a run names its character style,
     `styles.xml` changes only where one is first used or edited. */
     char_styles::run_character_styles_roundtrip()?;

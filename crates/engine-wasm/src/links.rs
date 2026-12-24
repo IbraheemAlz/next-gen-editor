@@ -1,11 +1,13 @@
 //! Links, and the places inside the document they point to (issues #846 /
 //! #149 / #850).
 
+use super::find_replace::{can_enter, story_area};
 use super::*;
+use engine::StoryRef;
 
 impl Engine {
-    /// `Command::GetDocumentOutline` — the body's headings and visible
-    /// bookmarks, in document order. Asks the model, not the layout: the
+    /// `Command::GetDocumentOutline` — the body's headings and the bookmarks
+    /// of every story, in document order. Asks the model, not the layout: the
     /// answer is complete whatever part of the document is laid out.
     pub(crate) fn do_get_document_outline(&self) -> Event {
         let doc = self.undo.current();
@@ -21,15 +23,13 @@ impl Engine {
                 })
                 .collect(),
             bookmarks: doc
-                .bookmark_places()
+                .all_bookmarks()
                 .into_iter()
-                .filter(|b| !engine::is_hidden_bookmark(&b.name))
-                .map(|b| bridge::OutlineBookmark {
-                    at: BridgeLogicalPos {
-                        path: engine_to_bridge_path(b.path),
-                        offset: b.offset,
-                    },
+                .map(|(story, b)| bridge::OutlineBookmark {
+                    hidden: engine::is_hidden_bookmark(&b.name),
+                    area: story_area(&story),
                     name: b.name,
+                    at: to_bridge_pos(b.start),
                 })
                 .collect(),
         }
@@ -246,13 +246,13 @@ fn link_place(
         bridge::DocumentPlace::Bookmark { name } => {
             /* The link says the name as the bookmark does: found here in any
             case, it must be found by every other reader of the file too. */
-            let (_, name) = doc.anchor(&name)?;
-            Some((doc, name.clone(), name))
+            let (_, mark) = doc.anchor_place(&name)?;
+            Some((doc, mark.name.clone(), mark.name))
         }
         bridge::DocumentPlace::Heading { path } => {
             let path = bridge_to_engine_path(path);
             let (doc, name) = doc.with_place_bookmark(&path)?;
-            let title = doc.place_title(&EnginePos { path, offset: 0 });
+            let title = doc.place_title(&StoryRef::body(), &EnginePos { path, offset: 0 });
             let title = title.unwrap_or_else(|| name.clone());
             Some((doc, name, title))
         }
@@ -280,9 +280,9 @@ impl Engine {
         let doc = self.undo.current();
         let destination = match link.address.strip_prefix('#') {
             Some(name) => match doc.anchor_place(name) {
-                Some(at) => To::Place {
+                Some((story, place)) => To::Place {
                     name: name.to_owned(),
-                    title: doc.place_title(&at),
+                    title: doc.place_title(&story, &place.start),
                 },
                 None => To::Missing,
             },
@@ -408,37 +408,82 @@ impl Engine {
         }))
     }
 
-    /// `Command::GoToPlace`.
-    pub(crate) fn do_go_to_place(&mut self, place: bridge::DocumentPlace) -> Event {
+    /// The story `place` is in, and what it covers.
+    fn place_range(
+        &self,
+        place: &bridge::DocumentPlace,
+    ) -> Option<(StoryRef, EnginePos, EnginePos)> {
         let doc = self.undo.current();
-        let at = match place {
-            bridge::DocumentPlace::Bookmark { name } => doc.anchor_place(&name),
+        match place {
+            bridge::DocumentPlace::Bookmark { name } => {
+                let (story, mark) = doc.anchor_place(name)?;
+                Some((story, mark.start, mark.end))
+            }
             bridge::DocumentPlace::Heading { path } => {
-                let path = bridge_to_engine_path(path);
-                let there = doc.paragraph_at_path(&path).is_some();
-                there.then_some(EnginePos { path, offset: 0 })
+                let path = bridge_to_engine_path(path.clone());
+                doc.paragraph_at_path(&path)?;
+                let at = EnginePos { path, offset: 0 };
+                Some((StoryRef::body(), at.clone(), at))
+            }
+        }
+    }
+
+    /// `Command::GoToPlace`. When there is no way to the place, nothing has
+    /// moved.
+    pub(crate) fn do_go_to_place(&mut self, place: bridge::DocumentPlace, select: bool) -> Event {
+        let laid_out = self.lazy_layout.min_target_y;
+        let mut flushed = false;
+        let (start, end, entry) = loop {
+            let Some((story, start, end)) = self.place_range(&place) else {
+                return no_such_place("GoToPlace");
+            };
+            if self.live_story() == story {
+                break (start, end, None);
+            }
+            let entry = if can_enter(&story) {
+                self.story_entry(&story)
+            } else {
+                Ok(None)
+            };
+            match entry {
+                Err(e) => return *e,
+                Ok(None) => {
+                    return Event::error_kind(
+                        bridge::ErrorKind::UnsupportedHere,
+                        "GoToPlace: no page shows the place, or the caret cannot be put there yet",
+                    );
+                }
+                /* Issue #728 — the composition commits in the story it is
+                in; the text it adds can move the place. */
+                Ok(Some(_)) if self.composition.is_some() && !flushed => {
+                    self.flush_composition_for_story_switch();
+                    flushed = true;
+                }
+                Ok(Some(entry)) => break (start, end, Some(entry)),
             }
         };
-        let Some(at) = at.map(to_bridge_pos) else {
-            return no_such_place("GoToPlace");
-        };
-        if self.story_active() {
-            self.flush_composition_for_story_switch();
-            self.exit_story_to_body();
-            self.announce(AnnouncementPriority::Polite, "Returned to document body");
+        let switched = entry.is_some();
+        if let Some(entry) = entry {
+            self.enter_story(entry);
         }
-        let here = BridgeLogicalRange {
-            start: at.clone(),
-            end: at.clone(),
+        /* The caret is the end that is revealed: where the place begins. */
+        let start = to_bridge_pos(start);
+        let range = BridgeLogicalRange {
+            end: if select {
+                to_bridge_pos(end)
+            } else {
+                start.clone()
+            },
+            start: start.clone(),
         };
-        let reply = self.do_set_selection(here, at.clone());
+        let reply = self.do_set_selection(range, start.clone());
         /* The rest of the way as an arrow key goes it
         ([`Self::do_move_caret_reaching`]): the place may be on a page that
         is not laid out yet. A hidden paragraph is on none (issue #857): the
         caret rests in the next one that shows. */
-        match self.lazy_nav_reach_pos(&self.settled_pos(&at)) {
-            Ok(false) => reply,
-            Ok(true) => match self.maybe_repaint_result() {
+        match self.lazy_nav_reach_pos(&self.settled_pos(&start)) {
+            Ok(false) if !switched && self.lazy_layout.min_target_y == laid_out => reply,
+            Ok(_) => match self.maybe_repaint_result() {
                 Ok(_) => self.selection_changed(),
                 Err(e) => *e,
             },

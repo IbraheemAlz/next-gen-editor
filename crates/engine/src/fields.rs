@@ -38,9 +38,11 @@
 //!    update is the same pass with a resolver that regenerates the
 //!    entry text.
 
+use crate::captions::sequence_name;
+use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BlockPath, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph, PathStep,
-    SourceMarkup, TextEdit,
+    SourceMarkup, StoryRef, TextEdit,
 };
 use im::Vector;
 
@@ -267,9 +269,18 @@ pub enum TypedField {
     },
 }
 
+/// Issue #866 — the captions a table of figures lists: `\c "Figure"`, or
+/// `\a "Figure"`, which leaves the label and the number out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TocCaptions {
+    /// The label, or the name of its `SEQ` fields.
+    pub label: String,
+    pub with_number: bool,
+}
+
 /// Issue #81 — the `TOC` switches the engine honours. TC-entry switches
-/// (`\f`, `\l`), SEQ captions (`\c`, `\a`) and bookmark scoping (`\b`)
-/// are out of scope and round-trip verbatim in the instruction.
+/// (`\f`, `\l`) and bookmark scoping (`\b`) are out of scope and
+/// round-trip verbatim in the instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocSwitches {
     /// `\o "a-b"` — heading outline levels, 1-based inclusive. `None`
@@ -287,6 +298,9 @@ pub struct TocSwitches {
     pub no_page_numbers: Option<(u8, u8)>,
     /// `\t "Style,level,Style,level"` — custom styles mapped to levels.
     pub custom_styles: Vec<(String, u8)>,
+    /// `\c` / `\a`: a table of figures. It lists these captions, no
+    /// headings.
+    pub captions: Option<TocCaptions>,
 }
 
 impl Default for TocSwitches {
@@ -299,6 +313,7 @@ impl Default for TocSwitches {
             use_outline_levels: true,
             no_page_numbers: None,
             custom_styles: Vec::new(),
+            captions: None,
         }
     }
 }
@@ -317,6 +332,16 @@ fn parse_level_range(arg: Option<&str>) -> Option<(u8, u8)> {
 }
 
 impl TocSwitches {
+    /// Word's Insert › Table of Figures: `TOC \h \z \c "Figure"`.
+    pub fn figures(captions: TocCaptions) -> Self {
+        Self {
+            outline_levels: None,
+            use_outline_levels: false,
+            captions: Some(captions),
+            ..Self::default()
+        }
+    }
+
     /// Read the TOC switches off a parsed instruction.
     pub fn from_instruction(ins: &FieldInstruction) -> Self {
         let outline_levels = if ins.has_switch("o") {
@@ -345,7 +370,14 @@ impl TocSwitches {
                 custom_styles.push((name.to_string(), lvl.clamp(1, 9)));
             }
         }
+        let captions = |switch: &str| {
+            ins.switch_arg(switch).map(|label| TocCaptions {
+                label: label.to_owned(),
+                with_number: switch == "c",
+            })
+        };
         Self {
+            captions: captions("c").or_else(|| captions("a")),
             outline_levels,
             hyperlinks: ins.has_switch("h"),
             hide_in_web: ins.has_switch("z"),
@@ -366,6 +398,11 @@ impl TocSwitches {
         }
         if self.hide_in_web {
             out.push_str(" \\z");
+        }
+        if let Some(c) = &self.captions {
+            let switch = if c.with_number { 'c' } else { 'a' };
+            let name = sequence_name(&c.label);
+            out.push_str(&format!(" \\{switch} \"{name}\""));
         }
         if let Some((a, b)) = self.no_page_numbers {
             out.push_str(&format!(" \\n \"{a}-{b}\""));
@@ -960,6 +997,15 @@ pub enum FieldStory<'a> {
     Footer(&'a str),
 }
 
+/// One field visited by [`DocumentTree::with_field_results`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StoryField<'a> {
+    pub story: &'a StoryRef,
+    pub path: &'a BlockPath,
+    pub index: usize,
+    pub field: &'a Field,
+}
+
 /// One field visited by [`DocumentTree::restamp_fields`].
 #[derive(Debug, Clone)]
 pub struct FieldSite<'a> {
@@ -1135,6 +1181,64 @@ impl DocumentTree {
             }
         }
         next
+    }
+
+    /// Issue #866 — the results `value` gives to the local fields of every
+    /// story, notes and text boxes included; `None` when each field already
+    /// shows its own. The fields that refer to each other (`SEQ`, `REF`)
+    /// update through it: a reference stands in a footnote as well.
+    pub(crate) fn with_field_results(
+        &self,
+        mut value: impl FnMut(StoryField<'_>) -> Option<String>,
+    ) -> Option<DocumentTree> {
+        let mut out: Option<DocumentTree> = None;
+        /* Backwards: a text box is addressed by its anchor's byte in the
+        host, which a new result in the host moves. */
+        for (story, blocks) in self.stories().into_iter().rev() {
+            let has_field = {
+                let mut found = false;
+                for_each_paragraph_nested(blocks.iter().copied(), &mut |_, p| {
+                    found |= !p.fields.is_empty();
+                });
+                found
+            };
+            if !has_field {
+                continue;
+            }
+            /* From the tree edited so far: a text box inside this story may
+            have changed. */
+            let base = out.as_ref().unwrap_or(self);
+            let Some(blocks) = base.story_blocks(&story) else {
+                continue;
+            };
+            let blocks: Vector<Block> = blocks.into_iter().collect();
+            let mut edits = Vec::new();
+            let Some(changed) = restamp_blocks(
+                &blocks,
+                &mut |path, index, field, _| {
+                    value(StoryField {
+                        story: &story,
+                        path,
+                        index,
+                        field,
+                    })
+                },
+                &mut edits,
+            ) else {
+                continue;
+            };
+            let Some(mut next) = base.with_story_blocks(&story, changed.into_iter().collect())
+            else {
+                continue;
+            };
+            if story.is_body() {
+                for (path, edit) in &edits {
+                    next.remap_text_edit_record(path, *edit);
+                }
+            }
+            out = Some(next);
+        }
+        out
     }
 
     /// Convenience: [`Self::restamp_fields`] with every non-page kind
@@ -1439,6 +1543,7 @@ mod tests {
                     use_outline_levels: false,
                     no_page_numbers: None,
                     custom_styles: vec![],
+                    captions: None,
                 }
             }
         );

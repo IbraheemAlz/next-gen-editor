@@ -77,6 +77,8 @@ import type {
     PageBorderPages,
     LineNumberingPatch,
     BridgeDropCap,
+    CaptionNumber,
+    ReferenceContent,
     FindQuery,
     MatchTarget,
     DocumentPlace,
@@ -229,6 +231,18 @@ export interface PictureAddress {
     readonly path: BlockPath;
     readonly at: number;
     readonly story?: TextBoxHop[];
+}
+
+/** Issue #866 — what `insertCaption` writes; unset parts take Word's
+ *  defaults (1, 2, 3; below; with the label). */
+export interface CaptionOptions {
+    label: string;
+    text?: string;
+    number?: CaptionNumber;
+    above?: boolean;
+    withoutLabel?: boolean;
+    /** The selected picture's place: a picture is selected in the host. */
+    picture?: LogicalPos | undefined;
 }
 
 export interface EditorCommands {
@@ -421,7 +435,8 @@ export interface EditorCommands {
     getPictureDetails(picture: PictureAddress, data?: boolean): Promise<Event>;
 
     /** Issues #850 / #846 — every heading of the document in order (path,
-     *  level, text, number) and every bookmark Word would list. Resolve the
+     *  level, text, number) and every bookmark, wherever it is (`hidden`:
+     *  Word's own, which a list leaves out). Resolve the
      *  `Event` and read `headings` / `bookmarks` when it is a
      *  `DOCUMENT_OUTLINE` reply; `setSelection` to a heading's
      *  `{ path, offset: 0 }` goes to it. A pure read that does not need the
@@ -466,9 +481,10 @@ export interface EditorCommands {
     /** Issue #149 — the link under a page-local device-px point, without
      *  moving the caret (`LINK_TARGET`). */
     resolveLinkAtPoint(page: number, at: Point): Promise<Event>;
-    /** Issues #149 / #850 — put the caret at a bookmark or heading and
-     *  reveal it, also on a page that is not laid out yet. */
-    goToPlace(place: DocumentPlace): Promise<Event>;
+    /** Issues #149 / #850 / #866 — put the caret at a bookmark or heading,
+     *  whatever story it is in, and reveal it, also on a page that is not
+     *  laid out yet. `select` selects what the bookmark covers. */
+    goToPlace(place: DocumentPlace, select?: boolean): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
      * `crates/bridge/src/command.rs`. Issue #175 — `tablePath` addresses a
@@ -634,6 +650,31 @@ export interface EditorCommands {
      *  regenerates them. Unset switches take Word's defaults
      *  (`TOC \o "1-3" \h \z \u`). */
     insertToc(switches?: Partial<TocSwitches>, at?: LogicalPos): Promise<Event>;
+    /** Issue #866 — mark the selection (or the place of the caret) as the
+     *  bookmark `name`; one of that name moves here. */
+    addBookmark(name: string): Promise<Event>;
+    /** Issue #866 — delete a bookmark; its text stays. */
+    deleteBookmark(name: string): Promise<Event>;
+    /** Issue #866 — what a caption made now would stand beside, and the
+     *  number each label in use takes there; replies `CAPTION_CONTEXT`.
+     *  `picture` is the selected picture's place. */
+    getCaptionContext(picture?: LogicalPos): Promise<Event>;
+    /** Issue #866 — Word's Insert Caption: a `Caption` paragraph with the
+     *  label, its next number (a `SEQ` field) and the text. */
+    insertCaption(caption: CaptionOptions): Promise<Event>;
+    /** Issue #866 — a table of figures at the caret: the captions of one
+     *  label with their pages. `updateFields()` (F9) rebuilds it. */
+    insertTableOfFigures(label: string, withNumber?: boolean): Promise<Event>;
+    /** Issue #866 — the headings, numbered items, captions and notes a
+     *  cross-reference can name; the bookmarks are in {@link getDocumentOutline}. */
+    getReferenceTargets(): Promise<Event>;
+    /** Issue #866 — a cross-reference over the selection: `content` of a
+     *  bookmark, or of a target of {@link getReferenceTargets}. */
+    insertReference(
+        to: { bookmark: string } | { at: LogicalPos },
+        content: ReferenceContent,
+        link?: boolean,
+    ): Promise<Event>;
     /** Issue #80 — author a footnote referenced at the caret (body
      *  paragraphs only; the engine rejects table cells and story
      *  carets with `Event::Error`). The engine splices the reference,
@@ -1126,7 +1167,7 @@ function build(
         removeLink: () => dispatch({ type: 'REMOVE_LINK' }),
         getLinkContext: () => dispatch({ type: 'GET_LINK_CONTEXT' }),
         resolveLinkAtPoint: (page, at) => dispatch({ type: 'RESOLVE_LINK_AT_POINT', page, at }),
-        goToPlace: (place) => dispatch({ type: 'GO_TO_PLACE', place }),
+        goToPlace: (place, select = false) => dispatch({ type: 'GO_TO_PLACE', place, select }),
 
         getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),
         find: (query, first_row, rows) => dispatch({ type: 'FIND', query, first_row, rows }),
@@ -1255,6 +1296,31 @@ function build(
                 type: 'INSERT_TOC',
                 at: at ?? currentCaret(),
                 switches: { ...DEFAULT_TOC_SWITCHES, ...switches },
+            }),
+        addBookmark: (name) => dispatch({ type: 'ADD_BOOKMARK', name }),
+        deleteBookmark: (name) => dispatch({ type: 'DELETE_BOOKMARK', name }),
+        getCaptionContext: (picture) =>
+            dispatch({ type: 'GET_CAPTION_CONTEXT', picture }),
+        insertTableOfFigures: (label, withNumber = true) =>
+            dispatch({ type: 'INSERT_TABLE_OF_FIGURES', label, with_number: withNumber }),
+        getReferenceTargets: () => dispatch({ type: 'GET_REFERENCE_TARGETS' }),
+        insertReference: (to, content, link = true) =>
+            dispatch({
+                type: 'INSERT_REFERENCE',
+                bookmark: 'bookmark' in to ? to.bookmark : undefined,
+                at: 'at' in to ? to.at : undefined,
+                content,
+                link,
+            }),
+        insertCaption: (c) =>
+            dispatch({
+                type: 'INSERT_CAPTION',
+                label: c.label,
+                text: c.text ?? '',
+                number: c.number ?? 'Arabic',
+                above: c.above ?? false,
+                without_label: c.withoutLabel ?? false,
+                picture: c.picture,
             }),
         insertFootnote: (at) =>
             dispatch({ type: 'INSERT_FOOTNOTE', at: at ?? currentCaret() }),
