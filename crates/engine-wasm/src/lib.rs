@@ -15333,7 +15333,7 @@ impl Engine {
                         if let (Some(mut c), Some(mut probe)) = (carry, drop_probe.clone()) {
                             /* The two are one on the page: a page break
                             before the paragraph is one before its cap. */
-                            c.frame.flow.page_break_before |= para.props.page_break_before;
+                            c.frame.flow.page_break_before |= para.props.page_break_before_on();
                             paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
                             cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
@@ -15391,7 +15391,7 @@ impl Engine {
                         footer, note and text-box paragraphs are laid
                         out elsewhere and ignore it, as Word does. */
                         para_box.flow.page_break_before =
-                            para.props.page_break_before && drop_probe.is_none();
+                            para.props.page_break_before_on() && drop_probe.is_none();
                         para_box.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                         /* Issue #328 — a drop-cap frame (`<w:framePr
                         w:dropCap>`) followed by a paragraph of the same
@@ -31933,7 +31933,7 @@ mod tests {
             .push_back(engine::Block::Paragraph(engine::Paragraph {
                 text: second.into(),
                 props: engine::ParaProperties {
-                    page_break_before: true,
+                    page_break_before: Some(true),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -31982,7 +31982,7 @@ mod tests {
     fn page_break_before_at_a_page_top_is_a_no_op() {
         let mut d = page_break_before_doc("alpha", "beta");
         if let engine::Block::Paragraph(p) = &mut d.blocks[0] {
-            p.props.page_break_before = true;
+            p.props.page_break_before = Some(true);
         }
         let engine = test_engine_with_doc(d);
         let (pages, _, _, _) = engine.build_pages(1.0, false, None).expect("pages");
@@ -31999,7 +31999,7 @@ mod tests {
         );
         assert_eq!(d.blocks.len(), 2, "the break splits the paragraph in two");
         if let engine::Block::Paragraph(p) = &mut d.blocks[1] {
-            p.props.page_break_before = true;
+            p.props.page_break_before = Some(true);
         }
         let engine = test_engine_with_doc(d);
         let (pages, _, _, _) = engine.build_pages(1.0, false, None).expect("pages");
@@ -38870,6 +38870,10 @@ mod live_place_tests;
 /// Issues #1024 / #903 — what every command does with a picture selected.
 #[cfg(test)]
 mod object_selection_tests;
+
+/// Issues #1143 / #1146 — "off" over a style that says "on".
+#[cfg(test)]
+mod style_off_tests;
 
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]

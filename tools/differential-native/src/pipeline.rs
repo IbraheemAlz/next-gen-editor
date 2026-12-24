@@ -84,7 +84,7 @@ pub fn build_pages(doc: &mut DocumentTree, fonts: &FontStack) -> BuiltDoc {
             /* Issue #75 mirror — `<w:pageBreakBefore/>` on a BODY
             paragraph (cell paragraphs ignore it, as in engine-wasm). */
             if let (Block::Paragraph(p), LayoutBlock::Paragraph(pb)) = (block, &mut lb) {
-                pb.flow.page_break_before = resolved_props(doc, p).page_break_before;
+                pb.flow.page_break_before = resolved_props(doc, p).page_break_before_on();
             }
             let (before, after) = block_spacing(block, doc);
             pag.push_block(lb, before, after);

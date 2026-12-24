@@ -597,7 +597,7 @@ fn the_cascade_puts_the_table_layer_between_defaults_and_the_paragraph_style() {
     assert_eq!(model.line_height, Some(LineHeight::Auto { twips: 259 }));
     /* An engine command that set a field on `props` alone (no shadow in
     `direct_overrides`) keeps it where the layer does not reach. */
-    para.props.page_break_before = true;
+    para.props.page_break_before = Some(true);
     let laid = cell
         .cell_props(&para, &para_defaults)
         .expect("the layer changes it");
@@ -607,7 +607,7 @@ fn the_cascade_puts_the_table_layer_between_defaults_and_the_paragraph_style() {
         Some(Alignment::End),
         "direct beats the layer"
     );
-    assert!(laid.page_break_before);
+    assert!(laid.page_break_before_on());
     assert!(plain.cell_props(&para, &para_defaults).is_none());
     /* `para` = defaults → layer → chain. */
     assert_eq!(

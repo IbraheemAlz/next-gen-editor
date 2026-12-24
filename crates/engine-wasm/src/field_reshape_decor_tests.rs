@@ -70,7 +70,7 @@ fn body_doc(cached: &str, break_before: bool) -> DocumentTree {
             }],
             keep_next: Some(true),
             keep_lines: Some(true),
-            page_break_before: break_before,
+            page_break_before: Some(break_before),
             ..Default::default()
         },
     );
@@ -165,7 +165,7 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
     /* Insert a page break before the PAGE paragraph. */
     let mut edited = engine.undo.current().clone();
     match edited.blocks.get_mut(1) {
-        Some(engine::Block::Paragraph(p)) => p.props.page_break_before = true,
+        Some(engine::Block::Paragraph(p)) => p.props.page_break_before = Some(true),
         _ => panic!("block 1 is the PAGE paragraph"),
     }
     engine.undo.push(edited);

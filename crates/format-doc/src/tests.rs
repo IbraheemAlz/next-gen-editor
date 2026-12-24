@@ -1409,11 +1409,31 @@ fn keep_page_break_widow_and_outline_sprms() {
     let p = &ps[0].props;
     assert_eq!(p.keep_lines, Some(true));
     assert_eq!(p.keep_next, Some(false), "direct OFF beats the style's ON");
-    assert!(p.page_break_before);
+    assert_eq!(p.page_break_before, Some(true));
     assert_eq!(p.widow_control, Some(false));
     assert_eq!(p.outline_level, Some(9), "held to body text");
     assert_eq!(ps[1].style_id.as_deref(), Some("Heading1"));
     assert_eq!(ps[1].props.keep_next, Some(true));
+}
+
+/// Issue #1143 — a style that opens a page, switched off by a paragraph and
+/// by a style made from it.
+#[test]
+fn a_page_break_before_is_switched_off_over_a_style() {
+    let mut spec = styled_sample();
+    let sheet = spec.styles.as_mut().expect("a style sheet");
+    let heading = sheet.styles[1].as_mut().expect("heading 1");
+    heading.papx.extend(sprm::page_break_before(true));
+    spec.paragraphs = vec![
+        Para::plain("on").styled(1),
+        Para::new(vec![run("off", Vec::new())], sprm::page_break_before(false)).styled(1),
+    ];
+    let doc = import(&spec).document;
+    let on = paragraphs(&doc)
+        .iter()
+        .map(|p| p.props.page_break_before_on())
+        .collect::<Vec<_>>();
+    assert_eq!(on, [true, false]);
 }
 
 /// A physical justification (sprmPJc80) is read against the direction

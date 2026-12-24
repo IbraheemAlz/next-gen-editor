@@ -1015,8 +1015,15 @@ fn ppr_children(
             },
         );
     }
-    if props.page_break_before {
-        ch.push(rank(b"w:pageBreakBefore"), "<w:pageBreakBefore/>".into());
+    if let Some(on) = props.page_break_before {
+        ch.push(
+            rank(b"w:pageBreakBefore"),
+            if on {
+                "<w:pageBreakBefore/>".into()
+            } else {
+                "<w:pageBreakBefore w:val=\"0\"/>".into()
+            },
+        );
     }
     /* Sprint 13 (#12) — `<w:numPr>` carries list membership. CT_PPrBase
     places numPr directly after pageBreakBefore (framePr/widowControl,
@@ -1666,7 +1673,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(line_height; direct.line_height.is_none());
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
-        omit!(page_break_before; !direct.page_break_before);
+        omit!(page_break_before; direct.page_break_before.is_none());
         p.tab_stops = own_tab_stops(&p.tab_stops, &direct.tab_stops, &inherited.tab_stops);
         omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
         omit!(borders, border_spelling; direct.borders.is_none());
@@ -8892,7 +8899,7 @@ mod tests {
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
             keep_lines: Some(false),
-            page_break_before: false,
+            page_break_before: None,
             borders: None,
             border_spelling: Default::default(),
             tab_stops: Vec::new(),
@@ -9002,7 +9009,7 @@ mod tests {
                 direction: Some(TextDirection::Rtl),
                 keep_next: Some(true),
                 keep_lines: Some(true),
-                page_break_before: true,
+                page_break_before: Some(true),
                 shading: Some([0xFF, 0xEE, 0xDD, 0xFF]),
                 ..Default::default()
             },

@@ -136,7 +136,7 @@ fn dressed() -> DocumentTree {
                 ..Default::default()
             },
             line_height: Some(LineHeight::Auto { twips: 480 }),
-            page_break_before: true,
+            page_break_before: Some(true),
             shading: Some([1, 2, 3, 255]),
             outline_level: Some(2),
             grab_bag: bag(&[b"<w:outlineLvl w:val=\"2\"/>", b"<w:contextualSpacing/>"]),

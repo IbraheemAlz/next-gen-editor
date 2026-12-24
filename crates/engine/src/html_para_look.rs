@@ -132,7 +132,7 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
     for (on, name, value) in [
         (shown.keep_next_on(), "page-break-after", "avoid"),
         (shown.keep_lines_on(), "page-break-inside", "avoid"),
-        (shown.page_break_before, "page-break-before", "always"),
+        (shown.page_break_before_on(), "page-break-before", "always"),
     ] {
         if on {
             css.push(name, value);
@@ -200,7 +200,7 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
         ("auto-after", auto(direct.auto_spacing.after)),
         ("keep-next", auto(direct.keep_next)),
         ("keep-lines", auto(direct.keep_lines)),
-        ("page-break", direct.page_break_before.then_some(1)),
+        ("page-break", auto(direct.page_break_before)),
     ] {
         if let Some(value) = value {
             list.push(name, &value.to_string());
@@ -327,7 +327,7 @@ fn own_properties(list: &str) -> ParaProperties {
             ("auto-after", _) => p.auto_spacing.after = flag,
             ("keep-next", _) => p.keep_next = flag,
             ("keep-lines", _) => p.keep_lines = flag,
-            ("page-break", _) => p.page_break_before = flag == Some(true),
+            ("page-break", _) => p.page_break_before = flag,
             ("line", _) => {
                 let (rule, twips) = v.split_once(' ').unwrap_or_default();
                 p.line_height = twips.parse().ok().and_then(|twips| match rule {
@@ -431,7 +431,7 @@ pub(crate) struct Declared {
     tabs: Rc<[TabStop]>,
     keep_next: Option<bool>,
     keep_lines: Option<bool>,
-    page_break: bool,
+    page_break: Option<bool>,
     /// Ours: what the paragraph itself has.
     own: Option<Rc<str>>,
 }
@@ -539,7 +539,7 @@ impl Declared {
         self.own = attr(body, OWN).map(|list| list.into());
         self.gaps = [None; 2];
         self.tabs = Rc::default();
-        (self.keep_next, self.keep_lines, self.page_break) = (None, None, false);
+        (self.keep_next, self.keep_lines, self.page_break) = (None, None, None);
         if matches!(name, "ul" | "ol" | "menu" | "dir" | "li") {
             /* How far in an item stands is the list's. */
             (self.sides, self.first_line) = ([None; 2], None);
@@ -580,7 +580,7 @@ impl Declared {
                 "tab-stops" => self.tabs = declared_tab_stops(v),
                 "page-break-after" | "break-after" => self.keep_next = is("avoid"),
                 "page-break-inside" | "break-inside" => self.keep_lines = is("avoid"),
-                "page-break-before" => self.page_break = is("always") == Some(true),
+                "page-break-before" => self.page_break = is("always"),
                 _ => {}
             }
         }
@@ -589,7 +589,7 @@ impl Declared {
             writes out every margin it does not have. */
             self.gaps = [None; 2];
             self.tabs = Rc::default();
-            (self.keep_next, self.keep_lines, self.page_break) = (None, None, false);
+            (self.keep_next, self.keep_lines, self.page_break) = (None, None, None);
             sides = sides.map(|twips| twips.filter(|t| *t > 0));
             self.first_line = self.first_line.filter(|t| *t > 0);
         } else if let Some(v) = line {
@@ -759,7 +759,9 @@ fn beyond(mut look: ParaProperties, given: &ParaProperties) -> ParaProperties {
     if look.keep_lines == Some(given.keep_lines_on()) {
         look.keep_lines = None;
     }
-    look.page_break_before &= !given.page_break_before;
+    if look.page_break_before == Some(given.page_break_before_on()) {
+        look.page_break_before = None;
+    }
     /* Stops add up (issue #1073): the ones the style does not give, and a
     `Clear` for each of its own that the look lacks. A look that names none
     says nothing about them. */

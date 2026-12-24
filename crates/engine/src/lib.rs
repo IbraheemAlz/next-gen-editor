@@ -169,6 +169,8 @@ mod change_case_tests;
 mod direct_borders;
 #[cfg(test)]
 mod direct_borders_tests;
+#[cfg(test)]
+mod direct_format_tests;
 pub mod fields;
 /// Issue #845 — THE text matcher and the search over a document.
 pub mod find;
@@ -4850,6 +4852,42 @@ pub enum TabKind {
     Bar,
 }
 
+/// Issue #1143 — how a snapshot spells [`ParaProperties::page_break_before`].
+/// It was a plain `bool`, and every paragraph of a snapshot from before holds
+/// `false` where nothing was said: that reads as `None`. "Switched off" is the
+/// number 0, which no older snapshot holds.
+mod page_break_flag {
+    use serde::de::{Deserializer, Error, Visitor};
+    use serde::ser::Serializer;
+
+    pub fn serialize<S: Serializer>(on: &Option<bool>, s: S) -> Result<S::Ok, S::Error> {
+        match on {
+            Some(false) => s.serialize_u8(0),
+            on => s.serialize_bool(*on == Some(true)),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+        struct Flag;
+        impl Visitor<'_> for Flag {
+            type Value = Option<bool>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("true, false or 0")
+            }
+
+            fn visit_bool<E: Error>(self, on: bool) -> Result<Self::Value, E> {
+                Ok(on.then_some(true))
+            }
+
+            fn visit_u64<E: Error>(self, on: u64) -> Result<Self::Value, E> {
+                Ok(Some(on != 0))
+            }
+        }
+        d.deserialize_any(Flag)
+    }
+}
+
 /// alignment / indent / spacing / direction / line-height subset.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
@@ -4888,7 +4926,10 @@ pub struct ParaProperties {
     /// Issue #178 — `<w:keepLines>`, same contract as [`Self::keep_next`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_lines: Option<bool>,
-    pub page_break_before: bool,
+    /// Issue #1143 — `<w:pageBreakBefore>`, same contract as
+    /// [`Self::keep_next`]. Its snapshot form is [`page_break_flag`]'s.
+    #[serde(with = "page_break_flag", skip_serializing_if = "Option::is_none")]
+    pub page_break_before: Option<bool>,
     /// Audit gap A.M4 — `<w:pPr><w:pBdr>` border strokes painted around
     /// the paragraph bounding rectangle. Mirror of the table-cell
     /// border model (top/left/bottom/right edges plus the unused
@@ -5021,6 +5062,12 @@ impl ParaProperties {
         self.keep_lines.unwrap_or(false)
     }
 
+    /// Issue #1143 — the effective `<w:pageBreakBefore>` (OOXML default:
+    /// off).
+    pub fn page_break_before_on(&self) -> bool {
+        self.page_break_before.unwrap_or(false)
+    }
+
     /// Issue #623 — set the space above the paragraph (`<w:spacing
     /// w:before>`) at this level, an explicit zero included.
     pub fn set_space_before(&mut self, twips: i32) {
@@ -5131,7 +5178,7 @@ impl ParaProperties {
             field at all, `Some(false)` included. */
             keep_next: patch.keep_next.or(self.keep_next),
             keep_lines: patch.keep_lines.or(self.keep_lines),
-            page_break_before: patch.page_break_before || self.page_break_before,
+            page_break_before: patch.page_break_before.or(self.page_break_before),
             /* Audit gap A.M4 / issue #395 — `<w:pBdr>` overlay, per edge:
             each edge the patch sets wins (an explicit `w:val="nil"` /
             `"none"` is a set edge — a `BorderStyle::None` stroke — so it
