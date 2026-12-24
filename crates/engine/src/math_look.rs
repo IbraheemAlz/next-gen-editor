@@ -10,6 +10,7 @@
 //! ([`MathFormula::in_look`]): a formula with a red letter in it.
 
 use crate::math::{MathFormat, MathFormula, MathKind};
+use crate::tracked_format::Look;
 use crate::{InlineKind, Paragraph, SpanStyle, clamp_font_size_pt};
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -128,6 +129,44 @@ impl Paragraph {
     pub(crate) fn is_beside(&self, at: u32, off: u32) -> bool {
         let next = self.text[at as usize..].chars().next();
         at == off || next.is_some_and(|c| at + c.len_utf8() as u32 == off)
+    }
+
+    /// `patch` set by hand on the text `[lo, hi)`, which looks like `look`
+    /// (`direct_format`). A size or a colour that a part of a formula says is
+    /// not in the look of the text: over such a formula the patch is said, also
+    /// where the text around shows the same.
+    pub(crate) fn set_by_hand(
+        &self,
+        (lo, hi): (u32, u32),
+        look: &Look<'_>,
+        patch: &SpanStyle,
+    ) -> Paragraph {
+        let formula = |at: u32| {
+            let objects = &self.inline_objects;
+            let i = objects.binary_search_by_key(&at, |o| o.at).ok()?;
+            match &objects[i].kind {
+                InlineKind::Math { formula } => Some(formula),
+                _ => None,
+            }
+        };
+        let object = '\u{FFFC}'.len_utf8() as u32;
+        let edges: Vec<u32> = (self.inline_objects.iter().map(|o| o.at))
+            .filter(|&at| (lo..hi).contains(&at) && self.is_formula(at))
+            .flat_map(|at| [at, at + object])
+            .collect();
+        self.restyle_pieces(lo, hi, &edges, |at, own| {
+            let mut out = look.set_by_hand(own, patch);
+            let Some(formula) = formula(at) else {
+                return out;
+            };
+            if patch.font_size.is_some() && formula.names_a_size() {
+                (out.font_size, out.font_size_cs) = (patch.font_size, patch.font_size_cs);
+            }
+            if patch.says_color() && formula.names_a_color() {
+                (out.color, out.color_theme) = (patch.color, patch.color_theme.clone());
+            }
+            out
+        })
     }
 
     /// Clearing and repainting reach into the formulas of `[lo, hi)`: a size

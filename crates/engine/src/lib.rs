@@ -10329,8 +10329,7 @@ impl DocumentTree {
             what a tracked change recorded for it is no longer changed. */
             let look = looks.at(&target.path, para.style_id.as_deref());
             if target.lo < target.hi {
-                *para =
-                    para.restyle_with(target.lo, target.hi, |own| look.set_by_hand(own, &patch));
+                *para = para.set_by_hand((target.lo, target.hi), &look, &patch);
                 let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
                 para.drop_restored_format_changes(lo, hi, &look);
             }

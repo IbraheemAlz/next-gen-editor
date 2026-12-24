@@ -159,7 +159,7 @@ impl DocumentTree {
             let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             if lo < hi {
                 para.record_format_change(lo, hi, author, date);
-                *para = para.restyle_with(lo, hi, |own| look.set_by_hand(own, &patch));
+                *para = para.set_by_hand((lo, hi), &look, &patch);
                 para.drop_restored_format_changes(lo, hi, &look);
             }
             if target.mark {
