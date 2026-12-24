@@ -8,12 +8,16 @@ use crate::tests::test_engine_with_doc;
 use crate::varied_documents::{Rng, With, varied_document};
 use lazy_nav::line_at_depth;
 
-/// The seeds of a test; `SEEDS=200` tries that many from there.
-fn more(seeds: std::ops::Range<u64>) -> std::ops::Range<u64> {
+/// The seeds of a test: `SEEDS=200` tries that many from the first of `seeds`
+/// on; else it is these, and those that `found` something once.
+fn more(seeds: std::ops::Range<u64>, found: &[u64]) -> Vec<u64> {
     let many = std::env::var("SEEDS")
         .ok()
         .and_then(|n| n.parse::<u64>().ok());
-    seeds.start..many.map_or(seeds.end, |n| seeds.start + n)
+    match many {
+        Some(many) => (seeds.start..seeds.start + many).collect(),
+        None => seeds.chain(found.iter().copied()).collect(),
+    }
 }
 
 /// A random document, laid out to its end.
@@ -45,7 +49,7 @@ fn all_of(line: Option<&LineGeom>) -> String {
 
 #[test]
 fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
-    for seed in more(0..2) {
+    for seed in more(0..2, &[]) {
         let (mut e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         for _ in 0..10 {
@@ -92,7 +96,7 @@ fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
 
 #[test]
 fn a_point_finds_the_same_place_in_its_pages_as_in_all() {
-    for seed in more(10..12) {
+    for seed in more(10..12, &[]) {
         let (e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         let depth = all.iter().fold(0.0_f32, |d, l| d.max(l.y_top)) + 400.0;
@@ -118,7 +122,7 @@ fn a_point_finds_the_same_place_in_its_pages_as_in_all() {
 
 #[test]
 fn a_selection_is_drawn_from_its_pages_as_from_all() {
-    for seed in more(20..22) {
+    for seed in more(20..22, &[71]) {
         let (e, mut rng) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         let mut comment_lines = None;
@@ -197,7 +201,7 @@ fn page_start_of_all(all: &[LineGeom], in_front: usize) -> Option<BridgeLogicalP
 
 #[test]
 fn a_page_starts_where_all_lines_say() {
-    for seed in more(26..27) {
+    for seed in more(26..27, &[35]) {
         let (e, _) = laid_out(seed, With::EVERYTHING);
         let all = e.document_geometry().expect("all lines");
         let pages = e

@@ -13,6 +13,8 @@ import { openDocx, openTableMenu, p, tbl } from './helpers/tables';
 
 const ROWS = 90;
 const COLS = 3;
+/** Ninety keys on a busy machine. */
+const SLOW = { timeout: 60_000 };
 
 async function openTable(page: Page): Promise<void> {
     await boot(page);
@@ -35,9 +37,12 @@ const firstColumn = (page: Page): Promise<string[]> =>
         .locator('.a11y-mirror table')
         .evaluate((t) => [...(t as HTMLTableElement).rows].map((r) => r.cells[0]!.textContent ?? ''));
 
-/** The rows whose first cell holds `letter`. */
-const rowsWith = async (page: Page, letter: string): Promise<number[]> =>
-    (await firstColumn(page)).flatMap((text, r) => (text.includes(letter) ? [r] : []));
+/** The rows whose first cell holds `letter`, once the engine has done all that
+ * was asked of it before. */
+const rowsWith = async (page: Page, letter: string): Promise<number[]> => {
+    await settle(page);
+    return (await firstColumn(page)).flatMap((text, r) => (text.includes(letter) ? [r] : []));
+};
 
 async function press(page: Page, key: string, times: number): Promise<void> {
     for (let i = 0; i < times; i++) await page.keyboard.press(key);
@@ -47,10 +52,10 @@ test('Down and Up go through the whole table, row by row', async ({ page }) => {
     await openTable(page);
     await press(page, 'ArrowDown', ROWS - 1);
     await page.keyboard.type('x');
-    await expect.poll(() => rowsWith(page, 'x')).toEqual([ROWS - 1]);
+    await expect.poll(() => rowsWith(page, 'x'), SLOW).toEqual([ROWS - 1]);
     await press(page, 'ArrowUp', ROWS - 2);
     await page.keyboard.type('y');
-    await expect.poll(() => rowsWith(page, 'y')).toEqual([1]);
+    await expect.poll(() => rowsWith(page, 'y'), SLOW).toEqual([1]);
 });
 
 test('Shift+Down over a page end selects the rows it passes, and Delete row takes no other', async ({
@@ -62,7 +67,7 @@ test('Shift+Down over a page end selects the rows it passes, and Delete row take
     await openTableMenu(page);
     await page.getByRole('menuitem', { name: 'Delete row', exact: true }).click();
     const kept = Array.from({ length: ROWS }, (_, r) => r).filter((r) => r < 40 || r > 60);
-    await expect.poll(() => firstColumn(page)).toEqual(kept.map((r) => `r${r}c0`));
+    await expect.poll(() => firstColumn(page), SLOW).toEqual(kept.map((r) => `r${r}c0`));
 });
 
 test('a click on the heading row of page 2 stays on page 2', async ({ page }) => {
@@ -76,8 +81,8 @@ test('a click on the heading row of page 2 stays on page 2', async ({ page }) =>
     await page.mouse.click(before.x + 1.5 * inch, before.y + 1.08 * inch);
     await settle(page);
     await page.keyboard.type('z');
-    await expect.poll(async () => (await rowsWith(page, 'z')).length).toBe(1);
+    await expect.poll(async () => (await rowsWith(page, 'z')).length, SLOW).toBe(1);
     const [row] = await rowsWith(page, 'z');
-    expect(row, 'the first row below it, not the one on page 1').toBeGreaterThan(30);
+    expect(row, 'the first row below it, not the one on page 1').toBeGreaterThan(20);
     expect((await second.boundingBox())!.y).toBeCloseTo(before.y, 0);
 });

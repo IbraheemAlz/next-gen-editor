@@ -22,7 +22,8 @@ use engine::VMergeRole;
 use crate::boxes::{GapRule, Point, TableCellBox, TableRowBox, stacked_height};
 use crate::table_border::grow_below;
 use crate::table_split::{
-    RowSplit, SplitRule, raised, restack_rows, split_cell_blocks, split_row_in_cells, top_aligned,
+    RowSplit, SplitRule, raised, restack_rows, shows, split_cell_blocks, split_row_in_cells,
+    top_aligned,
 };
 
 /// Rounding between a height that was made to hold a content and the sum of
@@ -220,11 +221,32 @@ pub(crate) fn part_merged_cells(rows: &mut [TableRowBox], cut: usize, gap: GapRu
     fit_merged_cells(&mut rows[cut..]);
 }
 
+/// Whether something of the rows above `cut` is there to read when a page
+/// break falls there: a row in front of the last one of a merge can be as low
+/// as its borders ([`fit_merged_cells`]).
+fn shows_above(rows: &[TableRowBox], cut: usize, gap: GapRule) -> bool {
+    let shown = |(r, row): (usize, &TableRowBox)| {
+        row.cells.iter().any(|c| {
+            if c.v_merge == VMergeRole::Continue || !shows(&c.content) {
+                return false;
+            }
+            if c.v_merge == VMergeRole::None || merge_end(rows, r, c.grid_col) <= cut {
+                return true;
+            }
+            let room = height_of(&rows[r..cut]) - c.padding_top - c.padding_bottom;
+            let content = top_aligned(&c.content);
+            shows(&split_cell_blocks(&content, room + ROUNDING, gap, false).0)
+        })
+    };
+    rows[..cut].iter().enumerate().any(shown)
+}
+
 /// [`split_row_in_cells`] for row `k` of `rows`, a group that vertical merges
 /// tie together: a merged cell that ends in the row counts with the text that
 /// reaches into it, one that goes on below asks for nothing. Neither part of
 /// the row holds a merged cell's text: [`part_merged_cells`] gives it to
-/// them.
+/// them. Under [`SplitRule::EveryCell`] the row could begin the next page
+/// instead: something of it stays here and something goes on.
 ///
 /// `<w:cantSplit/>` keeps the row's own text together; it does not bind a
 /// merged cell that merely ends in the row.
@@ -259,9 +281,7 @@ fn split_tied_row(
         }
     }
     let mut split = split_row_in_cells(&probe, avail, rule, gap)?;
-    if k > 0 {
-        /* The row could begin the next page instead: something of it stays
-        here and something goes on. */
+    if rule == SplitRule::EveryCell {
         split.tail.as_ref()?;
         let stays = |c: &TableCellBox| {
             c.v_merge != VMergeRole::Continue && stacked_height(&c.content) > 0.0
@@ -294,43 +314,52 @@ fn split_tied_row(
 
 /// Issues #91 / #1053 — cut the rows `group` of a table (one row, or those
 /// that vertical merges tie together), which no page holds, for a page of
-/// their own with `avail` left: whole rows as long as they fit, then the
-/// next one inside its cells. `rows` is changed in place (a row that goes on
-/// is two rows then); the answer is the first row of the next page. `None`:
-/// not one line of the first row has room.
+/// their own with `avail` left: whole rows as long as they fit
+/// ([`whole_rows`]), then the next one inside its cells. `rows` is changed in
+/// place (a row that goes on is two rows then); the answer is the first row of
+/// the next page. `None`: not one line of the rows has room. A page whose rows
+/// show nothing is none (issue #168), so rows that do count as the first ones.
 pub(crate) fn part_rows(
     rows: &mut Vec<TableRowBox>,
     group: Range<usize>,
     avail: f32,
     gap: GapRule,
 ) -> Option<usize> {
-    let mut used = 0.0_f32;
-    let mut cut = group.start;
-    for r in &rows[group.clone()] {
-        if used + r.size.height + r.closing_room() > avail {
-            break;
+    let tied = &rows[group.clone()];
+    let k = whole_rows(tied, avail);
+    let mut cut = group.start + k;
+    if cut < group.end {
+        let used = height_of(&tied[..k]);
+        let above = shows_above(tied, k, gap);
+        let rule = if above {
+            SplitRule::EveryCell
+        } else {
+            SplitRule::AnyCell
+        };
+        match split_tied_row(tied, k, avail - used, rule, gap) {
+            Some(split) => {
+                rows[cut] = split.head;
+                cut += 1;
+                if let Some(tail) = split.tail {
+                    rows.insert(cut, tail);
+                }
+            }
+            None if above => {}
+            None => return None,
         }
-        used += r.size.height;
-        cut += 1;
-    }
-    let k = cut - group.start;
-    let rule = if k == 0 {
-        SplitRule::AnyCell
-    } else {
-        SplitRule::EveryCell
-    };
-    if cut < group.end
-        && let Some(split) = split_tied_row(&rows[group.clone()], k, avail - used, rule, gap)
-    {
-        rows[cut] = split.head;
-        cut += 1;
-        if let Some(tail) = split.tail {
-            rows.insert(cut, tail);
-        }
-    }
-    if cut == group.start {
-        return None;
     }
     part_merged_cells(rows, cut, gap);
     Some(cut)
+}
+
+/// How many of `rows` fit into `avail` one below the other, the last one with
+/// the border that closes the page.
+pub(crate) fn whole_rows(rows: &[TableRowBox], avail: f32) -> usize {
+    let mut used = 0.0_f32;
+    let fits = |r: &&TableRowBox| {
+        let bottom = used + r.size.height;
+        used = bottom;
+        bottom + r.closing_room() <= avail
+    };
+    rows.iter().take_while(fits).count()
 }

@@ -65,6 +65,9 @@ fn stands_of(line: &LineGeom, x: f32) -> Vec<Stand> {
     out
 }
 
+/// A row of the document: the table's path and the row in it.
+type RowOf<'a> = (&'a [(u32, u32, u32)], u32);
+
 /// Epic #555 (cursor memo §4) — which lines a vertical step can land on. The
 /// step re-runs the click hit-test at the sticky column (`x` of a line, see
 /// [`vertical_target`]), and inside a table that resolves the cell under it
@@ -95,7 +98,7 @@ pub(super) fn reachable_at_x(geom: &[LineGeom], x: impl Fn(&LineGeom) -> f32) ->
             .then(a.3.cmp(&b.3))
     });
     rows.dedup();
-    let mut nearest: HashMap<(&[(u32, u32, u32)], u32), f32> = HashMap::new();
+    let mut nearest: HashMap<RowOf<'_>, f32> = HashMap::new();
     let mut offer = |table, row, off: f32| {
         let least = nearest.entry((table, row)).or_insert(f32::INFINITY);
         *least = least.min(off);

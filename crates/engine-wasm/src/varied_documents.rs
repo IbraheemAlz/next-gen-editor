@@ -147,8 +147,8 @@ struct Writer<'r> {
 }
 
 impl Writer<'_> {
-    /// The runs of a paragraph; `deep` leaves out what a table cell or a note
-    /// cannot have.
+    /// The runs of a paragraph; `deep` in a table cell, which has fewer notes
+    /// (a page has many cells) and no drawings.
     fn runs(&mut self, deep: bool) -> String {
         let arabic = self.rng.chance(15);
         let of: &[&str] = if arabic { &ARABIC } else { &LATIN };
@@ -172,18 +172,19 @@ impl Writer<'_> {
                 .pick(&["PAGE", "NUMPAGES", "SECTIONPAGES", "AUTHOR"]);
             out.push_str(&field(kind, "1"));
         }
-        if deep {
-            return out;
-        }
-        if self.with.notes && self.rng.chance(12) {
+        let (footnotes, endnotes) = if deep { (4, 2) } else { (12, 4) };
+        if self.with.notes && self.rng.chance(footnotes) {
             self.footnotes += 1;
             let id = self.footnotes;
             let _ = write!(out, r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#);
         }
-        if self.with.notes && self.rng.chance(4) {
+        if self.with.notes && self.rng.chance(endnotes) {
             self.endnotes += 1;
             let id = self.endnotes;
             let _ = write!(out, r#"<w:r><w:endnoteReference w:id="{id}"/></w:r>"#);
+        }
+        if deep {
+            return out;
         }
         if self.with.drawings && self.rng.chance(8) {
             self.drawings += 1;

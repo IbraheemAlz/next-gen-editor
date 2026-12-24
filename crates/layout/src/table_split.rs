@@ -26,6 +26,12 @@ use crate::boxes::{
 };
 use crate::para_border;
 
+/// Whether `blocks` place anything: a hidden paragraph's box does not (issue
+/// #857).
+pub(crate) fn shows(blocks: &[LayoutBlock]) -> bool {
+    blocks.iter().any(|b| !b.is_collapsed())
+}
+
 /// Deepest bottom edge of a cell's stacked content — where its text ends,
 /// the last paragraph's space-after left out ([`stacked_height`] counts
 /// it).
@@ -251,8 +257,6 @@ pub(crate) fn split_row_in_cells(
     let mut any_tail = false;
     let mut head_h = 0.0_f32;
     let mut tail_h = 0.0_f32;
-    /* Issue #857 — a hidden paragraph's box places nothing. */
-    let shows = |blocks: &[LayoutBlock]| blocks.iter().any(|b| !b.is_collapsed());
     for cell in &row.cells {
         if matches!(cell.v_merge, engine::VMergeRole::Continue) {
             head_cells.push(cell.clone());

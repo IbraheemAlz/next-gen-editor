@@ -30,7 +30,9 @@ use crate::note_separator::{NoteSeparator, NoteSeparators};
 use crate::page::Margins;
 use crate::para_border::{self, BorderJoin};
 use crate::table_border::close_last_row;
-use crate::table_merge::{part_merged_cells, part_rows, recompute_vmerge_spans, row_units};
+use crate::table_merge::{
+    part_merged_cells, part_rows, recompute_vmerge_spans, row_units, whole_rows,
+};
 use crate::table_split::{
     CutNotes, RowSplit, SplitRule, cut_depths, cut_with_notes, restack_rows, split_row_in_cells,
 };
@@ -3179,8 +3181,13 @@ impl<'r> Paginator<'r> {
             }
             return self.emit_table_fragments(table, cut, None, repeat, true, after);
         }
-        let row = &table.rows[s];
-        if lead_headers > 0 && row.size.height + row.closing_room() <= budget {
+        /* The first row that has no room; the ones in front of it, the low
+        rows of a merge, show nothing. */
+        let last = (s + whole_rows(&table.rows[s..e], avail)).min(e - 1);
+        let high = table.rows[s..=last]
+            .iter()
+            .fold(0.0, |h, r| h + r.size.height);
+        if lead_headers > 0 && high + table.rows[last].closing_room() <= budget {
             /* A `cantSplit` row that fits a page only without the headers:
             release rule — the headers stay here and the row gets a
             headerless fresh page. */
@@ -3196,10 +3203,9 @@ impl<'r> Paginator<'r> {
         the next page. */
         let page = self.cur_page_index();
         self.watchdog.note(DegradeReason::OversizeLine, page);
-        let head_h = header_h + row.size.height;
-        part_merged_cells(&mut table.rows, s + 1, self.gap_rule);
-        self.commit_forced_rows(&table.rows[..=s], head_h, budget);
-        self.emit_table_fragments(table, s + 1, None, repeat, true, after)
+        part_merged_cells(&mut table.rows, last + 1, self.gap_rule);
+        self.commit_forced_rows(&table.rows[..=last], header_h + high, budget);
+        self.emit_table_fragments(table, last + 1, None, repeat, true, after)
     }
 
     /// Issue #160 — how high the part of the rows `group` is that a fresh page
