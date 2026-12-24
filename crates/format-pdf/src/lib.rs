@@ -2809,17 +2809,27 @@ fn show_run(
     let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
-        let joined = letter_slots::of(run, &cluster, res.slots.get(&run.font), decodes);
-        let (own, actual) = match joined {
-            Some(_) => (&[][..], None),
-            None => (
-                &run.glyphs[cluster.glyphs.clone()],
-                text_map::actual_text(run, &cluster, decodes),
-            ),
+        let cut_up = letter_slots::of(run, &cluster, res.slots.get(&run.font), decodes);
+        let mut actual = None;
+        if cut_up.is_none() {
+            actual = text_map::actual_text(run, &cluster, decodes);
+        }
+        let pieces = cut_up.or_else(|| {
+            let face = face.filter(|_| actual.is_some())?;
+            moved_glyphs::joined(run, &cluster, face, fo, decodes)
+        });
+        let own = match pieces {
+            Some(_) => &[][..],
+            None => &run.glyphs[cluster.glyphs.clone()],
         };
+        let actual = actual.filter(|_| pieces.is_none());
         let mut span_open = false;
-        let cut_up = joined.iter().flatten().map(|(g, narrow)| (g, *narrow));
-        for (glyph, narrow) in own.iter().map(|g| (g, None)).chain(cut_up) {
+        let pieces = pieces.iter().flatten();
+        let all = own
+            .iter()
+            .map(|g| (g, None))
+            .chain(pieces.map(|p| (&p.glyph, Some(p))));
+        for (glyph, piece) in all {
             /* Issue #69 — a floating object's sentinel glyph reserves no
             width and shows nothing in the line (the object is positioned
             from `PageBox::floats`); issue #121 — an INLINE image's
@@ -2864,14 +2874,17 @@ fn show_run(
             }
             /* Issue #797 — a glyph drawn beside the pen is shown at the pen, as
             one that has the way there in it. */
-            let moved = face
-                .filter(|_| joined.is_none() || glyph.x_advance == 0.0)
-                .and_then(|face| moved_glyphs::code(run, glyph, face, fo));
+            let whole = piece.is_none() || glyph.x_advance == 0.0;
+            let moved = piece.and_then(|p| p.code).or_else(|| {
+                let face = face.filter(|_| whole)?;
+                moved_glyphs::code(run, glyph, face, fo)
+            });
             if moved.is_some() {
                 gx = start;
                 gy = page_h - (baseline - run.attrs.baseline_shift_px);
             }
             /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
+            let narrow = piece.and_then(|p| p.narrow);
             let wide = run.attrs.fx.x_scale * narrow.unwrap_or(1.0);
             content.set_text_matrix([wide, 0.0, shear * wide, 1.0, gx, gy]);
             /* Issue #327 — the subset's renumbered id, not the shaped one. */

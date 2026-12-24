@@ -3,7 +3,7 @@
 
 use super::font_program::{be16, be32, sfnt_table};
 use super::letter_slots_tests::{assert_widths_agree, codes};
-use super::test_support::{content_streams, inflated_streams, text_blocks};
+use super::test_support::{content_streams, inflated_streams, text_blocks, to_unicode_cmaps};
 use super::text_map_tests::{Para, export, page, stack};
 use super::*;
 use rustybuzz::ttf_parser::{Face, GlyphId, OutlineBuilder};
@@ -131,6 +131,52 @@ fn a_line_with_vowel_signs_stands_on_one_baseline() {
     }
 }
 
+/// Where the layout has the ink of each glyph, beside the place of its letter in
+/// the text.
+fn laid_out(page: &PageBox, face: &Face<'_>) -> Vec<(u32, Option<[f32; 4]>)> {
+    let mut out = Vec::new();
+    for block in &page.blocks {
+        let para = block.as_paragraph().expect("a paragraph");
+        for line in &para.lines {
+            let mut pen = 72.0 + para.origin.x + line.origin.x;
+            let y = 770.0 - para.origin.y - line.origin.y - line.baseline;
+            for run in &line.runs {
+                for g in &run.glyphs {
+                    if text_map::shows(g) {
+                        let at = [1.0, 0.0, 0.0, 1.0, pen + g.x_offset, y + g.y_offset];
+                        let ink = Ink::of(face, g.id, run.attrs.px_size, at);
+                        out.push((run.source_range.start + g.cluster, ink));
+                    }
+                    pen += g.x_advance;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The ink of each code of `pdf` is where `wanted` has it.
+fn assert_ink(pdf: &[u8], wanted: &[Option<[f32; 4]>], about: &str) {
+    let program = program(pdf);
+    let embedded = Face::parse(&program, 0).expect("it parses");
+    let found: Vec<_> = shown(pdf)
+        .into_iter()
+        .map(|(matrix, code)| Ink::of(&embedded, code, 20.0, matrix))
+        .collect();
+    assert_eq!(found.len(), wanted.len(), "{about}");
+    for (found, wanted) in found.iter().zip(wanted) {
+        let (Some(found), Some(wanted)) = (found, wanted) else {
+            assert_eq!(found, wanted, "{about}: a space draws nothing");
+            continue;
+        };
+        let off = found.iter().zip(wanted).map(|(a, b)| (a - b).abs());
+        assert!(
+            off.fold(0.0, f32::max) < 0.03,
+            "{about}: {found:?} {wanted:?}"
+        );
+    }
+}
+
 /// The page looks as before: every glyph's ink is where the layout has it.
 #[test]
 fn the_ink_stays_where_the_layout_has_it() {
@@ -139,43 +185,88 @@ fn the_ink_stays_where_the_layout_has_it() {
         let paras = [in_face(face, VERSE)];
         let page = page(&stack, &paras);
         let own = stack.face(face).expect("the face").face_rustybuzz();
-        let mut wanted = Vec::new();
-        for block in &page.blocks {
-            let para = block.as_paragraph().expect("a paragraph");
-            for line in &para.lines {
-                let mut pen = 72.0 + para.origin.x + line.origin.x;
-                let y = 770.0 - para.origin.y - line.origin.y - line.baseline;
-                for run in &line.runs {
-                    for g in &run.glyphs {
-                        if text_map::shows(g) {
-                            let at = [1.0, 0.0, 0.0, 1.0, pen + g.x_offset, y + g.y_offset];
-                            wanted.push(Ink::of(own, g.id, run.attrs.px_size, at));
-                        }
-                        pen += g.x_advance;
-                    }
+        let wanted: Vec<_> = laid_out(&page, own).into_iter().map(|w| w.1).collect();
+        let pdf = export(&page, &stack, &paras, PdfProfile::A2u);
+        assert_ink(&pdf, &wanted, face);
+    }
+}
+
+/// Lines whose letters are drawn with several glyphs, or with the glyph of
+/// another character: the lam of لك in Amiri, a letter that fills its line, a
+/// joiner, a no-break space.
+fn made_lines() -> Vec<Para<'static>> {
+    let filled = "والشكر لمن جعل السلام طريقا للتفاهم بين الأمم وجعل التسامح أساسا للتعايش";
+    let mut all = Vec::new();
+    for face in ["amiri", "noto-naskh"] {
+        all.push(in_face(face, "لكم الكتاب، ولكن ذلك للمملكة"));
+        all.push(in_face(face, "می\u{200C}خواهم کتاب\u{200C}ها را"));
+        all.push(in_face(face, "بيت\u{A0}كبير في بيت"));
+        all.push(Para {
+            justify: true,
+            width: 300.0,
+            ..in_face(face, filled)
+        });
+    }
+    all.push(in_face("amiri", "لَكُمُ الْكِتَابُ"));
+    all
+}
+
+/// Firefox does not read an `/ActualText`, and cuts the line where one begins:
+/// the pieces were copied in the wrong order. One code reads as such a letter.
+#[test]
+fn a_letter_of_several_glyphs_is_one_code() {
+    let stack = stack();
+    for para in made_lines() {
+        let about = format!("{} {}", para.face, para.text);
+        let paras = [para];
+        let page = page(&stack, &paras);
+        for profile in [PdfProfile::Plain, PdfProfile::A2u, PdfProfile::Ua1] {
+            let pdf = export(&page, &stack, &paras, profile);
+            let content = content_streams(&pdf).concat();
+            let content = String::from_utf8_lossy(&content).into_owned();
+            assert!(!content.contains("/ActualText"), "{about}");
+            let map = &to_unicode_cmaps(&pdf)[0];
+            let mut lines: Vec<(f32, String)> = Vec::new();
+            for (matrix, code) in shown(&pdf) {
+                match lines.last_mut() {
+                    Some((y, line)) if *y == matrix[5] => line.insert_str(0, &map[&code]),
+                    _ => lines.push((matrix[5], map[&code].clone())),
                 }
             }
-        }
-        let pdf = export(&page, &stack, &paras, PdfProfile::A2u);
-        let program = program(&pdf);
-        let embedded = Face::parse(&program, 0).expect("it parses");
-        let found: Vec<_> = shown(&pdf)
-            .into_iter()
-            .map(|(matrix, code)| Ink::of(&embedded, code, 20.0, matrix))
-            .collect();
-        assert_eq!(found.len(), wanted.len(), "{face}");
-        for (found, wanted) in found.iter().zip(&wanted) {
-            let (Some(found), Some(wanted)) = (found, wanted) else {
-                assert_eq!(found, wanted, "{face}: a space draws nothing");
-                continue;
-            };
-            let off = found.iter().zip(wanted).map(|(a, b)| (a - b).abs());
-            assert!(
-                off.fold(0.0, f32::max) < 0.03,
-                "{face}: {found:?} {wanted:?}"
-            );
+            let read: String = lines.into_iter().map(|l| l.1).collect();
+            assert!(text_map::same_text(&read, paras[0].text), "{about}: {read}");
+            assert_widths_agree(&pdf);
         }
     }
+}
+
+/// And looks as before: what its glyphs draw, together.
+#[test]
+fn a_letter_of_several_glyphs_keeps_its_ink() {
+    let stack = stack();
+    let mut of_several = 0;
+    for para in made_lines().into_iter().filter(|p| !p.text.contains('َ')) {
+        let paras = [para];
+        let page = page(&stack, &paras);
+        let own = stack.face(paras[0].face).expect("the face");
+        let mut wanted: Vec<(u32, Option<[f32; 4]>)> = Vec::new();
+        for (letter, ink) in laid_out(&page, own.face_rustybuzz()) {
+            match wanted.last_mut() {
+                Some((same, all)) if *same == letter => {
+                    of_several += 1;
+                    let (Some([a, b, c, d]), Some([e, f, g, h])) = (*all, ink) else {
+                        panic!("{}: a part without ink", paras[0].text);
+                    };
+                    *all = Some([a.min(e), b.min(f), c.max(g), d.max(h)]);
+                }
+                _ => wanted.push((letter, ink)),
+            }
+        }
+        let wanted: Vec<_> = wanted.into_iter().map(|w| w.1).collect();
+        let pdf = export(&page, &stack, &paras, PdfProfile::Plain);
+        assert_ink(&pdf, &wanted, paras[0].text);
+    }
+    assert!(of_several > 10, "letters of several glyphs: {of_several}");
 }
 
 /// From where to where the glyph with this code reaches, as `program` says in
@@ -212,6 +303,41 @@ fn a_sign_over_a_letter_is_as_high_as_the_letter_somewhere() {
             let (low, high) = (pair[0][0].max(pair[1][0]), pair[0][1].min(pair[1][1]));
             assert!(low < high, "{face}: {pair:?}");
         }
+    }
+}
+
+/// Every reader takes a gap between two letters for a space: spaced out words were
+/// not found, and Firefox had "وز ير", which Amiri draws with one.
+#[test]
+fn a_letter_has_the_room_behind_it() {
+    let stack = stack();
+    for (para, spaced) in [
+        (in_face("amiri", "وزير يطلب المزيد"), 0.0),
+        (in_face("amiri", "نص متباعد"), 4.0),
+        (in_face("noto-naskh", "نص متباعد لا غير"), 4.0),
+        (Para::ltr("Spaced out"), 4.0),
+    ] {
+        let paras = [para];
+        let mut page = page(&stack, &paras);
+        let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
+            unreachable!("one paragraph")
+        };
+        for run in &mut para.lines[0].runs {
+            for glyph in run.glyphs.iter_mut().filter(|g| g.x_advance > 0.0) {
+                glyph.x_advance += spaced;
+            }
+        }
+        let pdf = export(&page, &stack, &paras, PdfProfile::A2u);
+        let about = paras[0].text;
+        for pair in codes(&pdf).windows(2).filter(|pair| pair[0].2 != " ") {
+            let gap = pair[1].0 - pair[0].1;
+            assert!(gap.abs() < 1.0, "{about}: {pair:?}");
+        }
+        let own = stack.face(paras[0].face).expect("the face");
+        let wanted = laid_out(&page, own.face_rustybuzz());
+        let wanted: Vec<_> = wanted.into_iter().map(|w| w.1).collect();
+        assert_ink(&pdf, &wanted, about);
+        assert_widths_agree(&pdf);
     }
 }
 
