@@ -288,11 +288,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const equation = e.key === 'Escape' && equationForKeys();
         if (equation || (equation === undefined && !editingStoryForPointer())) {
             e.preventDefault();
-            void props.client.dispatch({
-                type: 'MOVE_CARET',
-                direction: 'OutOfEquation',
-                extend: false,
-            });
+            void post({ type: 'MOVE_CARET', direction: 'OutOfEquation', extend: false });
             return;
         }
 
