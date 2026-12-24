@@ -44,7 +44,6 @@ import {
 import {
     createEditorCommands,
     createEditorState,
-    interfaceLocale,
     useEngine,
     type BlockPath,
     type CommentSnapshot,
@@ -54,13 +53,14 @@ import {
 import { holdPlace } from './cardFocus';
 import { answerOf, answerTo, commentDraftsFor } from './commentDrafts';
 import { commentFocusFor } from './commentFocus';
+import { CommentText, createCommentEdit } from './CommentText';
 import { createDocumentRows, createKeptList, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { t } from './language';
-import { protectionGate, type ProtectionGate } from './protectionGate';
+import { protectionGate } from './protectionGate';
+import { reviewDate } from './reviewDate';
 import { signature } from './reviewer';
 import { reviewPaneFor } from './reviewPane';
-import { bodyReason } from './storyGate';
 import { activeCommentId, comparePos } from './commentConnector';
 import './CommentsRail.css';
 
@@ -84,14 +84,7 @@ interface CommentThread {
 }
 
 function fmtDate(iso: string): string {
-    if (!iso) return '–';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleDateString(interfaceLocale(), {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-    });
+    return reviewDate(iso, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function authorInitials(author: string): string {
@@ -166,16 +159,14 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const editorState = createEditorState();
     /* Issue #449 - replying, resolving and deleting are comment-class
        commands: admitted by comments-only and tracked-changes protection,
-       refused by read-only and forms. Issue #1166 - and in an open header
-       or note, for as long as the engine takes them in the body only. */
-    const closed = (gate: ProtectionGate, command: string) => () =>
-        gate.refusal()?.title ?? bodyReason(editorState, command);
-    const noReply = closed(protectionGate(editorState, 'replyToComment'), 'REPLY_TO_COMMENT');
-    const noResolve = closed(protectionGate(editorState, 'resolveComment'), 'RESOLVE_COMMENT');
-    const noDelete = closed(protectionGate(editorState, 'deleteComment'), 'DELETE_COMMENT');
+       refused by read-only and forms. */
+    const replyGate = protectionGate(editorState, 'replyToComment');
+    const resolveGate = protectionGate(editorState, 'resolveComment');
+    const deleteGate = protectionGate(editorState, 'deleteComment');
     /* Asked for behind a closed column too: the buttons of the Review tab and
        the highlight of the comment at the caret go by these places. */
     const { rows, error, refresh, stale } = createDocumentRows(engine, 'commentsSnapshot');
+    const edit = createCommentEdit(editorState, refresh);
     const drafts = commentDraftsFor(engine);
     createEffect(() => drafts.listed(rows() ?? []));
     const answer = (c: CommentSnapshot) => drafts.words(answerTo(c));
@@ -351,9 +342,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         <time class="nge-cm__date">{fmtDate(thread.root.date)}</time>
                                     </div>
                                 </div>
-                                <p class="nge-cm__text" dir="auto">
-                                    {thread.root.text}
-                                </p>
+                                <CommentText comment={thread.root} edit={edit} />
                                 <div class="nge-cm__loc">
                                     <button
                                         class="nge-cm__goto"
@@ -390,9 +379,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                             </time>
                                                         </div>
                                                     </div>
-                                                    <p class="nge-cm__text" dir="auto">
-                                                        {r.text}
-                                                    </p>
+                                                    <CommentText comment={r} edit={edit} />
                                                 </li>
                                             )}
                                         </For>
@@ -404,8 +391,8 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         type="button"
                                         aria-label={t('Reply to comment')}
                                         aria-expanded={answer(thread.root) !== undefined}
-                                        disabled={noReply() !== undefined}
-                                        title={noReply() ?? t('Reply')}
+                                        disabled={replyGate.locked()}
+                                        title={replyGate.title(t('Reply'))}
                                         onClick={() => openAnswer(thread.root)}
                                     >
                                         {t('Reply')}
@@ -414,8 +401,8 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         class="nge-btn nge-cm__action"
                                         type="button"
                                         aria-label={t(thread.root.resolved ? 'Reopen comment' : 'Resolve comment')}
-                                        disabled={noResolve() !== undefined}
-                                        title={noResolve() ?? t(thread.root.resolved ? 'Reopen' : 'Resolve')}
+                                        disabled={resolveGate.locked()}
+                                        title={resolveGate.title(t(thread.root.resolved ? 'Reopen' : 'Resolve'))}
                                         onClick={() => void toggleResolved(thread.root)}
                                     >
                                         {t(thread.root.resolved ? 'Reopen' : 'Resolve')}
@@ -424,8 +411,8 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         class="nge-btn nge-cm__action nge-cm__action--danger"
                                         type="button"
                                         aria-label={t('Delete comment')}
-                                        disabled={noDelete() !== undefined || deleting.has(thread.root.id)}
-                                        title={noDelete() ?? t('Delete comment (removes its replies too)')}
+                                        disabled={deleteGate.locked() || deleting.has(thread.root.id)}
+                                        title={deleteGate.title(t('Delete comment (removes its replies too)'))}
                                         onClick={() => void remove(thread.root.id)}
                                     >
                                         <Icon name="comment-delete" size={16} />
@@ -465,9 +452,8 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                 type="button"
                                                 disabled={
                                                     !answer(thread.root)?.trim() ||
-                                                    noReply() !== undefined
+                                                    replyGate.locked()
                                                 }
-                                                title={noReply()}
                                                 onClick={() => submitAnswer(thread.root)}
                                             >
                                                 {t('Reply')}

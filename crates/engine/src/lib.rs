@@ -86,6 +86,15 @@ pub use bookmarks::{
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 pub use captions::{Caption, CaptionLabel};
+/// Issue #692 — the number of a new comment, and where a comment goes
+/// whose paragraph is gone.
+#[cfg(test)]
+mod comment_place_tests;
+/// Issue #1180 — the text of a comment.
+mod comment_text;
+#[cfg(test)]
+mod comment_text_tests;
+pub use comment_text::{WordChange, comment_paragraphs};
 mod references;
 pub use references::{ReferenceContent, ReferenceEnv, ReferenceKind, ReferenceTarget};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
@@ -980,35 +989,27 @@ pub struct ParagraphStyle {
     pub link: Option<String>,
 }
 
-/// Phase 8a — author + date + body for one entry of `word/comments.xml`.
-/// Body is currently the joined plain text of every `<w:p>` inside the
-/// comment (rich formatting + reply threading deferred to Phase 8c).
+/// Phase 8a — author, date and text of one entry of `word/comments.xml`.
+/// The text is plain, one string per `<w:p>` (`comment_text`); the
+/// formatting a file's comment has stays in the part it came with.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct CommentDef {
     pub author: String,
     pub date: String,
     pub paragraphs: Vec<String>,
-    /// Sprint 9 — round-tripped through `word/commentsExtended.xml`.
-    /// The reader populates from `<w15:commentEx w15:done="1"/>`; the
-    /// writer regenerates `commentsExtended.xml` when ANY comment
-    /// carries `resolved = true`, otherwise the OPC passthrough keeps
-    /// the original part byte-identical.
+    /// The comment is resolved: `w15:done` of its row in
+    /// `word/commentsExtended.xml`.
     pub resolved: bool,
-    /// Sprint 9 — `w14:paraId` of this comment's first paragraph as
-    /// captured by the comments.xml reader. `<w15:commentEx>` keys its
-    /// entries by this id; without one, a synthesized comment cannot
-    /// round-trip its resolved bit. Engine-minted comments leave this
-    /// `None` until the comments.xml writer learns to mint paraIds —
-    /// tracked as Core Engine tech-debt.
-    pub first_para_id: Option<String>,
     /// Issue #27 — threaded replies. `Some(id)` marks this comment as
     /// a reply to the comment with that `w:id`; `None` marks a
-    /// top-level comment. Round-trips through
-    /// `word/commentsExtended.xml` `<w15:commentEx w15:paraIdParent>`
-    /// (the reader maps the parent paraId back to its comment id via
-    /// `first_para_id`).
+    /// top-level comment (`w15:paraIdParent` of its row).
     pub parent_id: Option<u32>,
+    /// Issue #1180 — the text was changed here, so a save writes it into
+    /// the comment the file has. Unset, the file's comment stays as it is,
+    /// byte for byte.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
 }
 
 /// Phase 8a — one `<w:commentRangeStart>` / `<w:commentRangeEnd>` overlay
@@ -10576,20 +10577,29 @@ impl DocumentTree {
     /// [`Self::deleted_comments`] tombstone (a deleted comment's source
     /// anchors may still sit in replayed bytes until the writer strips
     /// them; a reused id would let them stand in for the new comment's).
+    ///
+    /// Issue #692 — never one that is taken, and never above what a signed
+    /// 32-bit number holds, as other programs read an id: when a file has
+    /// used the numbers up to there, the lowest free one.
     pub fn next_comment_id(&self) -> u32 {
-        self.comment_defs
-            .keys()
-            .copied()
-            .chain(self.comment_ranges.iter().map(|r| r.id))
-            .chain(self.deleted_comments.iter().copied())
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1)
+        const HIGHEST: u32 = i32::MAX as u32;
+        let known = || {
+            let ranges = self.comment_ranges.iter().map(|r| r.id);
+            let defs = self.comment_defs.keys().copied();
+            defs.chain(ranges)
+                .chain(self.deleted_comments.iter().copied())
+        };
+        let next = known().filter(|id| *id <= HIGHEST).max().unwrap_or(0) + 1;
+        if next <= HIGHEST {
+            return next;
+        }
+        let taken: std::collections::BTreeSet<u32> = known().collect();
+        (1..).find(|id| !taken.contains(id)).unwrap_or(next)
     }
 
     /// Sprint 7 (UI Edition) — append a new comment anchored to a
     /// logical range. Picks a fresh `id` ([`Self::next_comment_id`]) and
-    /// installs both a `CommentDef` (with `paragraphs = [text]`)
+    /// installs both a `CommentDef` (a paragraph per line of `text`)
     /// and a matching `CommentRange`. Returns `(new_doc, id)`.
     pub fn insert_comment(
         &self,
@@ -10607,13 +10617,13 @@ impl DocumentTree {
             CommentDef {
                 author,
                 date,
-                paragraphs: vec![text],
+                paragraphs: comment_text::comment_paragraphs(&text),
                 resolved: false,
                 /* Engine-minted comments have no paraId yet — their
                 resolved state survives only in-memory until the
                 comments.xml writer learns to mint paraIds. */
-                first_para_id: None,
                 parent_id: None,
+                edited: false,
             },
         );
         let mut comment_ranges = self.comment_ranges.clone();
@@ -10689,12 +10699,12 @@ impl DocumentTree {
             CommentDef {
                 author,
                 date,
-                paragraphs: vec![text],
+                paragraphs: comment_text::comment_paragraphs(&text),
                 resolved: false,
                 /* Engine-minted replies have no paraId yet — the
                 comments.xml writer mints one at save time. */
-                first_para_id: None,
                 parent_id: Some(parent_id),
+                edited: false,
             },
         );
         let mut comment_ranges = self.comment_ranges.clone();
@@ -20676,7 +20686,6 @@ mod tests {
         assert_eq!(def.paragraphs, vec!["reply body".to_string()]);
         assert_eq!(def.author, "Bob");
         assert!(!def.resolved);
-        assert!(def.first_para_id.is_none());
         /* The reply's range is a clone of the parent's span. */
         let pr = doc
             .comment_ranges

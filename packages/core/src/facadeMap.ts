@@ -218,6 +218,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     DELETE_TABLE_SELECTION: 'deleteTableSelection',
     SORT_PARAGRAPHS: 'sortParagraphs',
     GET_TEXT_FIELDS: 'getTextFields',
+    EDIT_COMMENT: 'editComment',
     /* ---- Review: views and steps (#47 / #67) ---------------------------- */
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
@@ -361,6 +362,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         deleteComment: ['DELETE_COMMENT'],
         resolveComment: ['RESOLVE_COMMENT'],
         replyToComment: ['REPLY_TO_COMMENT'],
+        editComment: ['EDIT_COMMENT'],
         applyStyle: ['APPLY_STYLE'],
         applyCharacterStyle: ['APPLY_CHARACTER_STYLE'],
         modifyStyle: ['MODIFY_STYLE'],

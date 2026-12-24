@@ -36,6 +36,8 @@ pub mod parts;
 mod picture_framing_tests;
 pub mod reader;
 #[cfg(test)]
+mod reader_block_marks_tests;
+#[cfg(test)]
 mod reader_block_placement_tests;
 #[cfg(test)]
 mod reader_hardening_tests;

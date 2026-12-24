@@ -37,7 +37,6 @@ import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { nameReviewer, reviewerName, signature } from './reviewer';
 import { reviewPaneFor } from './reviewPane';
-import { bodyReason } from './storyGate';
 import './ReviewControls.css';
 
 /** Tells the engine who writes. No date: it stamps each change itself. */
@@ -166,7 +165,11 @@ export const NewCommentButton: Component = () => {
     /* Admitted by comments-only and tracked-changes protection, refused by
      * read-only and forms (issue #345). A comment stands in the body. */
     const gate = protectionGate(state, 'insertComment');
-    const blocked = () => gate.refusal()?.title ?? bodyReason(state, 'INSERT_COMMENT');
+    const blocked = () =>
+        gate.refusal()?.title ??
+        (state.editingStory() !== undefined
+            ? t('Not available while editing a header, footer, note or text box')
+            : undefined);
     let box: HTMLTextAreaElement | undefined;
     const draft = createPopover({
         onOpen: () => {
@@ -269,7 +272,6 @@ export const CommentTools: Component = () => {
     const state = createEditorState();
     const focus = commentFocusFor(useEngine());
     const gate = protectionGate(state, 'deleteComment');
-    const blocked = () => gate.refusal()?.title ?? bodyReason(state, 'DELETE_COMMENT');
     const threads = () => focus.list()?.threads() ?? [];
     /* Comments stand in the body (#264): a place in an open header or note is
        none of theirs. */
@@ -287,13 +289,12 @@ export const CommentTools: Component = () => {
                 class="nge-btn"
                 type="button"
                 aria-label={t('Delete this comment')}
-                title={
-                    blocked() ??
+                title={gate.title(
                     t(focus.activeId() === null
                         ? 'Put the caret into a commented text to delete its comment'
-                        : 'Delete the comment at the caret, with its replies')
-                }
-                disabled={focus.activeId() === null || blocked() !== undefined}
+                        : 'Delete the comment at the caret, with its replies'),
+                )}
+                disabled={focus.activeId() === null || gate.locked()}
                 onClick={() => {
                     const id = focus.activeId();
                     if (id !== null) focus.list()?.remove(id);

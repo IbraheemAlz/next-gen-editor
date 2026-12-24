@@ -1294,7 +1294,10 @@ pub enum Command {
         text: String,
         author: String,
     },
-    /// Sprint 7 (UI Edition) — delete a comment by id.
+    /// Sprint 7 (UI Edition) — delete a comment by id. Issue #1166 — what
+    /// names a comment by its id (this, resolving, replying, editing)
+    /// touches no text, so it works while a header, a note or a text box is
+    /// open.
     DeleteComment {
         id: u32,
     },
@@ -1971,6 +1974,16 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issue #1180 — replace the text of the comment or reply `id`: a line
+    /// of `text` is a paragraph of it. Its author, its date, its place in
+    /// the text and its thread stay. One undo step, none when it says that
+    /// already; an id that names no comment is `NoSuchTarget`. Admitted
+    /// where comments are, also while a header, a note or a text box is
+    /// open: it names its comment and touches no text of the story.
+    EditComment {
+        id: u32,
+        text: String,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

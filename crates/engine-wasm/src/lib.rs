@@ -66,6 +66,7 @@ mod change_bars;
 mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
+mod comment_edit;
 mod content_controls;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
@@ -2259,9 +2260,9 @@ fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
             let def = doc.comment_defs.get(&r.id).cloned().unwrap_or_default();
             CommentOut {
                 id: r.id,
+                text: def.text(),
                 author: def.author,
                 date: def.date,
-                text: def.paragraphs.join("\n"),
                 resolved: def.resolved,
                 parent_id: def.parent_id,
                 start_block: r.start.path.last_block_index().unwrap_or(0),
@@ -2553,44 +2554,47 @@ pub async fn detect_backend() -> String {
 const POC_BASELINE_X: f64 = 50.0;
 const POC_BASELINE_Y: f64 = 200.0;
 
-/// Issue #118 — the engine's single wall clock. ISO-8601 UTC with
-/// millisecond precision, byte-for-byte the shape of JavaScript's
-/// `Date.prototype.toISOString()`. In the browser it *is* `Date`; on a
-/// native target (unit tests, the D5.5 fuzz harness) it is `SystemTime`,
-/// so no handler ever calls a wasm-bindgen import off-wasm. Every
-/// timestamp the engine mints — tracked revisions, comments, replies —
-/// goes through `Engine::current_review_date`, which prefers the
-/// `SetReviewIdentity` override and falls back to this.
-fn now_iso8601() -> String {
+/// Issue #118 — the engine's single wall clock, for the date of a comment or
+/// a tracked change (`Engine::current_review_date`; a `SetReviewIdentity`
+/// with a date of its own goes before it). Issue #1201 — the clock its author
+/// looks at, to the second, with a "Z" behind it: that is what Word writes and
+/// how Word shows it, whatever the "Z" says. In the browser it is `Date`; on a
+/// native target (unit tests, the D5.5 fuzz harness) `SystemTime`, in UTC, so
+/// no handler ever calls a wasm-bindgen import off-wasm.
+fn review_clock() -> String {
     #[cfg(target_arch = "wasm32")]
     {
-        js_sys::Date::new_0()
-            .to_iso_string()
-            .as_string()
-            .unwrap_or_default()
+        let now = js_sys::Date::new_0();
+        let day = (
+            now.get_full_year() as i64,
+            now.get_month() + 1,
+            now.get_date(),
+        );
+        review_date(day, [now.get_hours(), now.get_minutes(), now.get_seconds()])
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let since_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        format_iso8601_utc(since_epoch.as_secs(), since_epoch.subsec_millis())
+        let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let (day, time) = civil_time(since_epoch.unwrap_or_default().as_secs());
+        review_date(day, time)
     }
 }
 
-/// `YYYY-MM-DDTHH:MM:SS.mmmZ` from seconds since the Unix epoch — the
+/// `YYYY-MM-DDTHH:MM:SSZ`.
+fn review_date((year, month, day): (i64, u32, u32), [hour, minute, second]: [u32; 3]) -> String {
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// Day and time of day, `secs` seconds after the Unix epoch — the
 /// proleptic-Gregorian days-to-civil conversion (Howard Hinnant's
 /// `civil_from_days`), so the native clock needs no date dependency.
 ///
-/// Pure and target-independent: the native `now_iso8601` is its only
-/// production caller (wasm reads `js_sys::Date`), but the unit tests exercise
-/// it on both targets — `wasm-pack test` compiles the whole test module for
-/// `wasm32`, so it must exist there too (CI "Run WASM tests" gate).
+/// Pure and target-independent: `wasm-pack test` compiles the whole test
+/// module for `wasm32`, so it must exist there too (CI "Run WASM tests" gate).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-fn format_iso8601_utc(secs: u64, millis: u32) -> String {
+fn civil_time(secs: u64) -> ((i64, u32, u32), [u32; 3]) {
     let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let (hh, mm, ss) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let rem = (secs % 86_400) as u32;
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -2598,10 +2602,10 @@ fn format_iso8601_utc(secs: u64, millis: u32) -> String {
     let y = yoe as i64 + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.{millis:03}Z")
+    ((y, m, d), [rem / 3600, (rem % 3600) / 60, rem % 60])
 }
 
 fn to_engine_pos(p: BridgeLogicalPos) -> EnginePos {
@@ -11347,7 +11351,7 @@ impl Engine {
     /// - `ExitsStory` — document loads / close tear the story's ground
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
-    /// - `BodyOnly` — everything else (comments, sections, page setup,
+    /// - `BodyOnly` — everything else (a new comment, sections, page setup,
     ///   notes, rich paste, …) is rejected loudly.
     ///   The UI disables these controls in story mode (Honest UX); this
     ///   is the engine-side backstop, never the primary affordance.
@@ -12284,6 +12288,7 @@ impl Engine {
                 header,
             } => self.do_sort_paragraphs(keys, separator, header),
             Command::GetTextFields { other } => self.do_get_text_fields(other),
+            Command::EditComment { id, text } => self.do_edit_comment(id, &text),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -23306,14 +23311,13 @@ impl Engine {
 
     /// Sprint 14 (#14) — best-effort current review date stamp.
     /// Prefers the explicit value `Command::SetReviewIdentity` set;
-    /// otherwise falls back to the engine clock (`now_iso8601`, issue
-    /// #118 — `Date` in the browser, `SystemTime` natively). The ONLY
-    /// timestamp source for every handler that stamps a date.
+    /// otherwise the engine clock ([`review_clock`]). The ONLY timestamp
+    /// source for every handler that stamps a date.
     fn current_review_date(&self) -> String {
         if !self.review_date.is_empty() {
             return self.review_date.clone();
         }
-        now_iso8601()
+        review_clock()
     }
 
     /// Sprint 14 (#14) — `Command::ToggleTrackChanges`. Flips the
@@ -25378,7 +25382,7 @@ impl Engine {
         });
         /* A fixed review date keeps fuzz runs deterministic. Not needed
         for safety any more: since issue #118 every timestamp goes
-        through `now_iso8601`, which is native-safe, so `Recover` (which
+        through `review_clock`, which is native-safe, so `Recover` (which
         resets this field) and the comment commands can all run here. */
         engine.review_date = "2026-01-01T00:00:00Z".to_string();
         engine
@@ -37493,6 +37497,10 @@ mod revision_address_tests;
 
 #[cfg(test)]
 mod list_comment_noop_tests;
+
+#[cfg(test)]
+mod comment_edit_tests;
+
 /// Issues #752 / #744 / #778 — Backspace at an item's start, Restart /
 /// Continue numbering, RTL list geometry.
 #[cfg(test)]
@@ -38541,23 +38549,19 @@ mod wire_validation_tests {
 
     // ---- #118 clock ---------------------------------------------------------------
 
+    /// Issue #1201 — as Word writes a date: to the second, "Z" behind it.
     #[test]
-    fn iso8601_formatting_matches_js_to_iso_string() {
-        assert_eq!(format_iso8601_utc(0, 0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(
-            format_iso8601_utc(951_782_400, 7),
-            "2000-02-29T00:00:00.007Z"
-        );
-        assert_eq!(
-            format_iso8601_utc(1_700_000_000, 123),
-            "2023-11-14T22:13:20.123Z"
-        );
-        assert_eq!(
-            format_iso8601_utc(4_102_444_799, 999),
-            "2099-12-31T23:59:59.999Z"
-        );
-        let now = now_iso8601();
-        assert_eq!(now.len(), 24, "{now}");
+    fn the_clock_reads_like_a_date_of_word() {
+        let at = |secs| {
+            let (day, time) = civil_time(secs);
+            review_date(day, time)
+        };
+        assert_eq!(at(0), "1970-01-01T00:00:00Z");
+        assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(at(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(at(4_102_444_799), "2099-12-31T23:59:59Z");
+        let now = review_clock();
+        assert_eq!(now.len(), 20, "{now}");
         assert!(now.ends_with('Z') && now.as_bytes()[10] == b'T', "{now}");
     }
 
@@ -38615,7 +38619,7 @@ mod wire_validation_tests {
         let defs = e.undo.current().comment_defs.clone();
         assert_eq!(defs.len(), 1);
         let date = &defs.values().next().unwrap().date;
-        assert_eq!(date.len(), 24, "{date}");
+        assert_eq!(date.len(), 20, "{date}");
         let evt = apply(
             &mut e,
             Command::ReplyToComment {
