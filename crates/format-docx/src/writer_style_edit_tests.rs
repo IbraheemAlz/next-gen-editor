@@ -122,25 +122,25 @@ fn typing_after_a_style_edit_changes_the_text_only() {
 #[test]
 fn a_change_of_the_paragraph_is_written_after_a_style_edit() {
     let (archive, xml) = open();
-    /* The quote's style is centred. The user centres the first heading
-    itself, and makes the quote's style left-aligned afterwards. */
+    /* The quote's style is centred. The user sends the paragraph to the
+    right by hand, and makes the quote's style left-aligned afterwards. */
     let doc = archive
         .document
         .set_paragraph_style(at(3, 0), at(3, 0), Some("Quoted".into()));
-    let doc = doc.set_alignment(at(3, 0), at(3, 0), Alignment::Center);
+    let doc = doc.set_alignment(at(3, 0), at(3, 0), Alignment::End);
     let left = ParaProperties {
         alignment: Some(Alignment::Start),
         ..Default::default()
     };
     let doc = doc.modify_style("Quoted", Some(left), None, None, None);
-    assert_eq!(props(&doc, 3).alignment, Some(Alignment::Center));
+    assert_eq!(props(&doc, 3).alignment, Some(Alignment::End));
     let (out, reopened) = save(&archive, &doc);
     assert_eq!(props(&reopened, 3), props(&doc, 3));
     assert_eq!(
         out,
         xml.replace(
             "<w:p><w:r><w:t>Plain",
-            "<w:p><w:pPr><w:pStyle w:val=\"Quoted\"/><w:jc w:val=\"center\"/></w:pPr>\
+            "<w:p><w:pPr><w:pStyle w:val=\"Quoted\"/><w:jc w:val=\"right\"/></w:pPr>\
              <w:r><w:t>Plain"
         )
     );

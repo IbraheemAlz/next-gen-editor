@@ -11197,6 +11197,9 @@ impl DocumentTree {
             }
         }
         let cascade = self.style_cascade();
+        /* No name at all takes the paragraph's own away, also the default
+        style's. */
+        let unnamed = style_id.is_none();
         let style_id = cascade.named_style(style_id);
         let (start, end) = order_positions(start, end);
         let targets = self.range_targets(&start, &end);
@@ -11207,7 +11210,7 @@ impl DocumentTree {
             /* Issue #747 — the text takes the style: direct character
             formatting covering most of the paragraph goes (Word). */
             *para = para.reset_direct_formatting_for_style();
-            if cascade.named_style(para.style_id.clone()) != style_id {
+            if unnamed || cascade.named_style(para.style_id.clone()) != style_id {
                 para.style_id = style_id.clone();
             }
             cascade.recompute(para, &self.style_defaults);
