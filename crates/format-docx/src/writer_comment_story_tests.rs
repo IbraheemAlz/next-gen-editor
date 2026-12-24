@@ -115,14 +115,17 @@ fn a_deleted_comment_leaves_no_mark_in_any_part() {
         let again = read_docx(&saved).unwrap().document;
         assert_eq!(again.to_plain_text(), archive.document.to_plain_text());
     }
-    /* Also when the part is written anew, and when there is no package. */
-    let (story, start, _) = archive.document.comment_place(1).unwrap();
-    let edited = typed_in(&archive.document, &story, LogicalPos::new(start.path, 0));
-    let doc = edited.delete_comment(1);
-    let saved = save(&archive, &doc);
-    assert_eq!((marks(&saved, 1), marks(&saved, 2)), (0, 0));
-    assert_eq!(marks(&saved, 8), 3);
-    assert!(part(&saved, "word/header1.xml").unwrap().contains("see "));
+    /* Also when the part is written anew, and the edit is in it. */
+    for id in [0, 1, 3, 4, 5] {
+        let (story, start, _) = archive.document.comment_place(id).unwrap();
+        let edited = typed_in(&archive.document, &story, LogicalPos::new(start.path, 0));
+        let saved = save(&archive, &edited.delete_comment(id));
+        assert_eq!(marks(&saved, id), 0, "comment {id}");
+        assert_eq!(marks(&saved, 8), 3, "comment {id}");
+        let parts = stories(&saved);
+        let typed = parts.iter().filter(|(_, xml)| xml.contains("see ")).count();
+        assert_eq!(typed, 1, "the text typed beside comment {id}");
+    }
 }
 
 #[test]

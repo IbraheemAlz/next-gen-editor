@@ -182,7 +182,8 @@ fn cells_and_text_boxes_of_a_story_are_searched_too() {
         rows: vec![TableRow {
             cells: vec![cell],
             ..TableRow::default()
-        }],
+        }]
+        .into(),
         ..Table::default()
     });
     let boxed = Block::Paragraph(Paragraph {

@@ -67,10 +67,13 @@ paths:
   `GoToPlace { Comment }`: it opens or leaves the story and lays out the page.
 - **A comment stands in a paragraph.** Its text deleted, it stays and its card
   says that it is on no text; its last paragraph deleted, it moves to the next
-  one, in a story it goes with it.
+  one, in a story it goes with it. Made with nothing selected it takes the word
+  at the caret (`words::text_at_caret`, #1229), between spaces the place.
 - **A date is the clock of its author** (`w:date` with "Z", as Word writes it),
   shown as it stands (`reviewDate.ts`); no date shows nothing (#1201 / #1211).
 - The card, the highlight and the line follow the caret, `[start, end)`; a click
   on the far half of the last letter counts too (`CommentFocus.pressedId`). The
   line begins at the side the paragraph does (`CommentHighlight.rtl`). A
   comment on a page nobody has reached yet has its card and no highlight.
+- A click on the card goes to its text, one on a control in it does not
+  (`onControl`: the icon of a button is an `Element`, no `HTMLElement`).

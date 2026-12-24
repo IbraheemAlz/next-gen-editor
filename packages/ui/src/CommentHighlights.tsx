@@ -20,7 +20,7 @@
  */
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Component } from 'solid-js';
 import { createEditorState, deviceRatioFor, useEngine, type CommentHighlight } from '@nge/core';
-import { commentFocusFor } from './commentFocus';
+import { commentFocusFor, onControl } from './commentFocus';
 import './CommentHighlights.css';
 
 export interface CommentHighlightsProps {
@@ -123,8 +123,7 @@ export const CommentHighlights: Component<CommentHighlightsProps> = (props) => {
             if (down && Math.hypot(p.x - down.x, p.y - down.y) > CLICK_SLOP_PX) return;
             /* Only clicks on the page itself (canvas / overlays), never on
                a control a host mounted inside the card. */
-            const t = e.target;
-            if (t instanceof HTMLElement && t.closest('button, input, select, textarea')) return;
+            if (onControl(e)) return;
             focus.press(hitAt(p.x, p.y)?.id ?? null);
         };
         page.addEventListener('pointermove', onMove);

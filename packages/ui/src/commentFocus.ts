@@ -41,6 +41,13 @@ export interface CommentFocus {
     setList: (list: CommentList | undefined) => void;
 }
 
+/** Whether a click was on a control, the icon in it included: an icon is no
+ *  `HTMLElement`. */
+export function onControl(e: MouseEvent): boolean {
+    const { target } = e;
+    return target instanceof Element && target.closest('a, button, input, select, textarea') !== null;
+}
+
 const focusStates = new WeakMap<EngineHandle, CommentFocus>();
 
 export function commentFocusFor(engine: EngineHandle): CommentFocus {

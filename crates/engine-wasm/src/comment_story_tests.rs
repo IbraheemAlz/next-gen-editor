@@ -32,8 +32,11 @@ fn selected(e: &Engine) -> (StoryRef, String) {
     (e.live_story(), text)
 }
 
+/// A story as a row names it: its kind, and the number of a note.
+type Story = (Area, Option<String>);
+
 /// The rows as the shell gets them.
-fn rows(e: &Engine) -> Vec<(u32, Option<(Area, Option<String>)>)> {
+fn rows(e: &Engine) -> Vec<(u32, Option<Story>)> {
     let rows = comment_rows(e.undo.current());
     let story = |r: CommentOut| (r.id, r.story.map(|s| (s.area, s.marker)));
     rows.into_iter().map(story).collect()
