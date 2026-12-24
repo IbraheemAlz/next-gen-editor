@@ -78,6 +78,39 @@ fn dir_of(part: &str) -> &str {
 }
 
 impl PartNames {
+    /// Every part, without the main part's relationships.
+    pub(crate) fn parts(&self) -> [&String; 12] {
+        let Self {
+            main,
+            main_rels: _,
+            styles,
+            numbering,
+            settings,
+            footnotes,
+            endnotes,
+            comments,
+            comments_extended,
+            comments_ids,
+            comments_extensible,
+            core_props,
+            theme,
+        } = self;
+        [
+            main,
+            styles,
+            numbering,
+            settings,
+            footnotes,
+            endnotes,
+            comments,
+            comments_extended,
+            comments_ids,
+            comments_extensible,
+            core_props,
+            theme,
+        ]
+    }
+
     /// The fixed-name layout around `main`: siblings sit next to the main
     /// part (for `word/document.xml` these are the historical constants).
     pub fn for_main(main: &str) -> Self {

@@ -542,6 +542,9 @@ mod media_sharing_tests;
 mod note_marks;
 #[cfg(test)]
 mod note_marks_tests;
+mod note_orphans;
+#[cfg(test)]
+mod note_orphans_tests;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -2003,6 +2006,10 @@ pub struct ResolvedNoteProps {
 pub struct NotesDirty {
     pub footnotes: bool,
     pub endnotes: bool,
+    /// Issue #1117 — the notes nothing referred to when the file was read.
+    /// Any other note without a reference was deleted in the editor.
+    #[serde(skip_serializing_if = "note_orphans::none")]
+    pub orphans: Shared<std::collections::HashSet<NoteAnchor>>,
 }
 
 impl NotesDirty {
@@ -9085,31 +9092,6 @@ impl DocumentTree {
             }
         }
         out
-    }
-
-    /// Issue #278 — every note any story of the document references,
-    /// painted or not: [`Self::note_references`] plus the references in
-    /// header / footer parts no painted role shows (an unreferenced part,
-    /// a `first` slot without `titlePg`) and the hidden ones (issue #857).
-    /// The writer's "referenced notes
-    /// only" filter keeps exactly these — a part that survives the save
-    /// must never lose the note it points at.
-    pub fn all_note_reference_anchors(&self) -> std::collections::HashSet<NoteAnchor> {
-        let mut out: Vec<NoteReference> = Vec::new();
-        for (idx, b) in self.blocks.iter().enumerate() {
-            walk_block_note_refs(b, idx as u32, NoteContainer::Body, None, &mut out);
-        }
-        for (parts, container) in [
-            (&self.headers, NoteContainer::Header),
-            (&self.footers, NoteContainer::Footer),
-        ] {
-            for blocks in parts.values() {
-                for b in blocks {
-                    walk_block_note_refs(b, 0, container, None, &mut out);
-                }
-            }
-        }
-        out.into_iter().map(|r| r.anchor).collect()
     }
 
     /// Resolved `<w:footnotePr>` / `<w:endnotePr>` for `kind`: the

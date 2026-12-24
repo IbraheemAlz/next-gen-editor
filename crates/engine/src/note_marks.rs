@@ -29,11 +29,9 @@ impl NoteKind {
 /// Where the marks of `kind` in `p` stand whose runs say nothing of how they
 /// look.
 fn plain_marks(p: &Paragraph, kind: NoteKind) -> Vec<u32> {
-    let is_mark = |o: &&InlineObject| match (&o.kind, kind) {
-        (InlineKind::FootnoteRef { .. }, NoteKind::Footnote)
-        | (InlineKind::EndnoteRef { .. }, NoteKind::Endnote) => true,
-        (InlineKind::NoteSelfRef { kind: of }, _) => *of == kind,
-        _ => false,
+    let is_mark = |o: &&InlineObject| match &o.kind {
+        InlineKind::NoteSelfRef { kind: of } => *of == kind,
+        other => other.note_reference().is_some_and(|note| note.kind == kind),
     };
     let says = |s: SpanStyle| s.char_style.is_some() || s.vert_align.is_some();
     let marks = p.inline_objects.iter().filter(is_mark).map(|o| o.at);

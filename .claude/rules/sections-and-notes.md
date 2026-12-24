@@ -1,11 +1,12 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,section_scope,page_setup,note_marks}*.rs"
+  - "crates/engine/src/{page_breaks,section_scope,page_setup,note_marks,note_orphans}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
   - "crates/layout/src/{column_balance,note_separator,note_columns_tests,shared_page_tests}*.rs"
   - "crates/layout/src/paginate/**"
   - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
+  - "crates/format-docx/src/{gone_parts,writer_note_tests}.rs"
   - "packages/ui/src/{LayoutControls,OrientationMenu,SizeMenu,pageSizes}*"
 ---
 
@@ -49,6 +50,12 @@ paths:
   What makes it small and raised is Word's character style, `NoteKind::mark_style`; every door that makes a mark puts it
   there, without the height of the text beside it. A mark whose run says nothing stands on the line. Never give marks a
   size of their own again.
+- **A note goes with its last reference (#1117), and that is decided by the SAVE.** The story stays in the model, so
+  that Undo is whole; `writer::written_notes` writes the notes something refers to
+  (`DocumentTree::all_note_reference_anchors`: struck and hidden text and a header no page shows count), and what only
+  a deleted one named leaves the package with it: picture, chart with its workbook, link rows, relationships part,
+  content type (`format-docx/src/gone_parts.rs`). A note the FILE had without a reference (`NotesDirty::orphans`) was
+  not deleted: its part stays byte for byte until something else writes it anew. Not measured in Word.
 - **A new header, footer or note opens in Word's style for it (#1069):** `DocumentTree::with_paragraph_styled`, the one
   place, at every door that makes one.
 - **From a reference to its note and back (#133): `note_nav.rs`, one command, `GoToNote`** (Ctrl+F8, a double-click on

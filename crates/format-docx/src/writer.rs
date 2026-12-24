@@ -5,6 +5,7 @@
 
 use crate::error::DocxError;
 use crate::error::WriteNote;
+use crate::gone_parts::{GoneParts, Rewritten};
 #[cfg(test)]
 use crate::opc::archive::{DOC_XML, RELS_XML};
 use crate::opc::archive::{DocxArchive, root_attributes};
@@ -5441,9 +5442,11 @@ fn write_docx_raw(
         let synth_settings = !settings_already_present && settings_bytes.is_some();
         /* Issue #80 — regenerate a note part when the engine touched a
         story (`notes_dirty` flips on add / edit / remove, `NoteStory::dirty`
-        per entry) OR when the engine holds referenced notes but the
-        archive never carried the part (a fresh document saved through
-        `build_minimal_docx`). Untouched parts ride the passthrough. */
+        per entry), when a note lost its last reference (issue #1117) OR when
+        the engine holds referenced notes but the archive never carried the
+        part (a fresh document saved through `build_minimal_docx`). Untouched
+        parts ride the passthrough. */
+        let referred_notes = doc.all_note_reference_anchors();
         /* Issues #72 / #285 — the rels files of the story parts (headers,
         footers, notes) that gain link rows: in-place replacements for the
         parts whose rels file exists (rows are only added, so foreign rows —
@@ -5460,10 +5463,13 @@ fn write_docx_raw(
             let any_normal = stories
                 .values()
                 .any(|s| s.note_type == engine::NoteType::Normal);
-            let regen = dirty || stories.values().any(|s| s.dirty) || (!present && any_normal);
+            let regen = dirty
+                || stories.values().any(|s| s.dirty)
+                || (!present && any_normal)
+                || doc.lost_a_note(kind, &referred_notes);
             /* Nothing of it is left to write (a note put in and taken back):
             a part there is keeps its bytes, and none is made. */
-            let written = written_notes(kind, doc);
+            let written = written_notes(kind, doc, &referred_notes);
             if !regen || !notes_differ(kind, existing.map(|(_, bytes)| &bytes[..]), &written) {
                 return Ok((present, None));
             }
@@ -5790,6 +5796,33 @@ fn write_docx_raw(
             revision_ids::finalize(&mut parts, &reserved);
         }
 
+        /* Issue #1117 — what a deleted note showed goes with it. */
+        let source_of = |part: &str| {
+            let mut entries = archive.other_entries.iter();
+            entries.find(|(n, _)| n == part).map(|(_, b)| b.as_slice())
+        };
+        let rewritten: Vec<Rewritten<'_>> = [
+            (&names.footnotes, &footnotes_bytes),
+            (&names.endnotes, &endnotes_bytes),
+        ]
+        .into_iter()
+        .filter_map(|(part, written)| {
+            Some(Rewritten {
+                part,
+                source: source_of(part)?,
+                written: written.as_deref()?,
+            })
+        })
+        .collect();
+        let gone = GoneParts::plan(
+            &archive.other_entries,
+            names,
+            &rewritten,
+            &media_plan,
+            &mut part_rels.replaced,
+            &|rels| media_rels_rows.contains_key(rels),
+        )?;
+
         /* Issue #636 — the main part's new relationships and the package's
         new content types, each spliced once through the ONE row helper
         (`opc::rows`), whatever the source calls the root. */
@@ -5851,6 +5884,9 @@ fn write_docx_raw(
         also receive additive splices when L1.2 synthesizes a new
         part on a fresh document. */
         for (name, bytes) in &archive.other_entries {
+            if gone.holds(name) {
+                continue;
+            }
             zip.start_file(name, opts)?;
             if name == names.comments_extended.as_str()
                 && let Some(new_bytes) = extended_bytes.as_deref()
@@ -5906,7 +5942,8 @@ fn write_docx_raw(
                 /* Issue #74 — patched-in-place settings.xml. */
                 zip.write_all(new_bytes)?;
             } else if name == CONTENT_TYPES_PART {
-                zip.write_all(&add_content_types(bytes, &type_rows)?)?;
+                let types = gone.content_types(bytes)?;
+                zip.write_all(&add_content_types(&types, &type_rows)?)?;
             } else if name == names.main_rels.as_str() {
                 zip.write_all(&main_rels)?;
             } else {
@@ -6333,23 +6370,19 @@ fn build_notes_xml(
 
 /// The notes of `kind` a regenerated note part holds, in ascending `w:id`
 /// order: the special separator stories, and every normal note something
-/// still refers to. Issue #278 — every story's references count (cells, text
-/// boxes, and every header / footer part — painted or not): a note referenced
-/// only from a header must survive the save its part survives.
-fn written_notes(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &engine::NoteStory)> {
-    let referenced: std::collections::HashSet<u32> = doc
-        .all_note_reference_anchors()
-        .into_iter()
-        .filter(|a| a.kind == kind)
-        .map(|a| a.id)
-        .collect();
+/// still refers to (`referred`: `DocumentTree::all_note_reference_anchors`).
+pub(crate) fn written_notes<'d>(
+    kind: engine::NoteKind,
+    doc: &'d DocumentTree,
+    referred: &std::collections::HashSet<engine::NoteAnchor>,
+) -> Vec<(i32, &'d engine::NoteStory)> {
     let mut notes: Vec<(i32, &engine::NoteStory)> = doc
         .note_stories(kind)
         .iter()
         .map(|(id, story)| (*id, story))
         .filter(|(id, story)| {
             story.note_type != engine::NoteType::Normal
-                || referenced.contains(&((*id).max(0) as u32))
+                || referred.contains(&engine::NoteAnchor::to_note(kind, *id))
         })
         .collect();
     notes.sort_unstable_by_key(|(id, _)| *id);
