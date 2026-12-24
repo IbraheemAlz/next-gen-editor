@@ -12009,11 +12009,10 @@ impl DocumentTree {
 
     /// Issue #83 — replace the story of the text box at `(host, at)` and
     /// mark it dirty for the writer. The HOST paragraph keeps its
-    /// passthrough bytes when it is a top-level paragraph: the writer
-    /// splices the regenerated container in through
+    /// passthrough bytes, and the table it stands in too (issue #162): the
+    /// writer splices the regenerated container in through
     /// [`TextBoxStory::host_range`], so a story edit never regenerates
-    /// the surrounding runs. (A host inside a table cell dirties the
-    /// table, like every cell mutation.) Section markers are stripped —
+    /// what is around the box. Section markers are stripped —
     /// a story is not the body. A no-op clone when nothing is there.
     pub fn with_updated_text_box(&self, host: &BlockPath, at: u32, body: Vec<Block>) -> Self {
         let body = strip_section_markers(body);
@@ -12028,11 +12027,7 @@ impl DocumentTree {
                 }
             }
         };
-        if host.steps.len() == 1 {
-            let _ = mutate_paragraph_keep_source(&mut blocks, host, update);
-        } else {
-            let _ = mutate_paragraph_in_top(&mut blocks, host, update);
-        }
+        let _ = mutate_paragraph_keep_source(&mut blocks, host, update);
         Self {
             blocks,
             ..self.clone()
@@ -15296,24 +15291,34 @@ fn strip_section_markers(mut blocks: Vec<Block>) -> Vec<Block> {
     blocks
 }
 
-/// Issue #83 — [`mutate_paragraph_in_top`] for a TOP-LEVEL paragraph
-/// that keeps its passthrough capture (`dirty` / `source_xml` untouched):
-/// the only caller is a text-box story edit, whose writer path splices
-/// the regenerated container into the host bytes.
+/// Issue #83 — [`mutate_paragraph_in_top`] for a paragraph that keeps its
+/// passthrough capture (`dirty` / `source_xml` untouched), and so do the
+/// tables around it (issue #162): the only caller is a text-box story edit,
+/// whose writer path splices the regenerated container into the host bytes.
 fn mutate_paragraph_keep_source<F>(top: &mut Vector<Block>, path: &BlockPath, f: F) -> Option<()>
 where
     F: FnOnce(&mut Paragraph),
 {
-    let [PathStep::Block(n)] = path.steps.as_slice() else {
+    let (PathStep::Block(n), mut steps) = path.steps.split_first()? else {
         return None;
     };
-    let n = *n as usize;
-    let mut block = top.get(n)?.clone();
-    let Block::Paragraph(ref mut p) = block else {
-        return None;
-    };
-    f(p);
-    top.set(n, block);
+    let mut block = top.get_mut(*n as usize)?;
+    while let [PathStep::Cell { row, col }, PathStep::Block(n), rest @ ..] = steps {
+        let Block::Table(t) = block else {
+            return None;
+        };
+        let cell = t
+            .rows
+            .get_mut(*row as usize)?
+            .cells
+            .get_mut(*col as usize)?;
+        block = cell.blocks.get_mut(*n as usize)?;
+        steps = rest;
+    }
+    match block {
+        Block::Paragraph(p) if steps.is_empty() => f(p),
+        _ => return None,
+    }
     Some(())
 }
 

@@ -32,7 +32,7 @@
 //! - a clean paragraph (or a clean table holding one) that a tree endpoint
 //!   lands in, with no verbatim byte carrying it (a comment added to an
 //!   untouched paragraph, a reply), gets the endpoint spliced INTO its
-//!   source bytes ([`needs_patch`] / [`table_needs_patch`], the splice in
+//!   source bytes ([`needs_patch`], the splice in
 //!   `writer::patch_clean_paragraph` via [`super::anchor_patch`]) — the
 //!   regenerate path runs in [`AnchorMode::Patch`] to say where;
 //! - a deleted comment ([`engine::DocumentTree::deleted_comments`]) has its
@@ -47,9 +47,7 @@
 //! `WRITE_INHERITED_PROPS` pattern — the paragraph serializer has no
 //! document in hand.
 
-use engine::{
-    Block, CommentAnchor, CommentAnchorKind, DocumentTree, Paragraph, PathStep, SourceMarker, Table,
-};
+use engine::{Block, CommentAnchor, CommentAnchorKind, DocumentTree, Paragraph, SourceMarker};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::cell::{Cell, RefCell};
@@ -86,10 +84,6 @@ pub struct CommentPlan {
     /// Issue #282 — tombstoned comments ([`DocumentTree::deleted_comments`]
     /// that are not live again): their anchors are stripped from the body.
     deleted: HashSet<u32>,
-    /// Issue #282 — clean tables (written from their source bytes) holding
-    /// a paragraph with an endpoint to splice in. Only the OUTERMOST clean
-    /// table on an endpoint's path: its bytes contain the inner ones.
-    patch_tables: HashSet<usize>,
     /// Issue #282 — the source `<w:document>` root attributes: a patched
     /// paragraph is re-read under them to verify the splice.
     root_attrs: Vec<(String, String)>,
@@ -97,27 +91,6 @@ pub struct CommentPlan {
 
 fn para_key(p: &Paragraph) -> usize {
     p as *const Paragraph as usize
-}
-
-fn table_key(t: &Table) -> usize {
-    t as *const Table as usize
-}
-
-/// The outermost table on `path` written from its source bytes (clean),
-/// if any.
-fn outermost_clean_table<'a>(doc: &'a DocumentTree, path: &engine::BlockPath) -> Option<&'a Table> {
-    let mut prefix = engine::BlockPath::root();
-    for step in &path.steps {
-        prefix = prefix.push(*step);
-        if let PathStep::Block(_) = step
-            && let Some(t) = doc.table_at_path(&prefix)
-            && !t.dirty
-            && t.source_xml.is_some()
-        {
-            return Some(t);
-        }
-    }
-    None
 }
 
 /// Every block of `blocks`, parents first. A table the writer re-emits
@@ -223,9 +196,6 @@ impl CommentPlan {
             root_attrs: root_attrs.to_vec(),
             ..Self::default()
         };
-        /* Issue #282 — endpoints inside a clean table, keyed by that
-        table: spliced into its bytes unless a verbatim byte carries them. */
-        let mut in_clean_tables: Vec<(usize, CommentAnchorKind, u32)> = Vec::new();
         for r in &doc.comment_ranges {
             plan.live.insert(r.id);
             plan.ranged.insert(r.id);
@@ -252,9 +222,6 @@ impl CommentPlan {
                             kind,
                             id: r.id,
                         });
-                    if let Some(t) = outermost_clean_table(doc, &pos.path) {
-                        in_clean_tables.push((table_key(t), kind, r.id));
-                    }
                 }
             }
         }
@@ -333,11 +300,6 @@ impl CommentPlan {
             &mut |bx| scan_passthrough(bx, &mut present.borrow_mut()),
         );
         plan.present = present.into_inner();
-        plan.patch_tables = in_clean_tables
-            .into_iter()
-            .filter(|(_, kind, id)| !plan.present.contains(&(*kind, *id)))
-            .map(|(t, _, _)| t)
-            .collect();
         plan
     }
 
@@ -421,16 +383,6 @@ pub fn needs_patch(p: &Paragraph) -> bool {
         c.borrow()
             .as_ref()
             .is_some_and(|plan| !plan.missing(p).is_empty())
-    })
-}
-
-/// Issue #282 — `true` when clean table `t` holds a paragraph that
-/// [`needs_patch`].
-pub fn table_needs_patch(t: &Table) -> bool {
-    WRITE_COMMENT_PLAN.with(|c| {
-        c.borrow()
-            .as_ref()
-            .is_some_and(|plan| plan.patch_tables.contains(&table_key(t)))
     })
 }
 

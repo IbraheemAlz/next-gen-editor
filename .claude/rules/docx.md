@@ -994,8 +994,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   re-applies exactly what `Patch` inserted to the source, aligned over
   XML tokens (a tag never matches part of another tag); the splice is
   verified by re-reading it and falls back to the regenerated paragraph
-  (anchors never lost, only respelled). A clean table splices its
-  patched cell paragraphs into its own bytes (`patch_clean_table`): each
+  (anchors never lost, only respelled). A clean table splices such
+  cell paragraphs, and those with a changed text box in them (#162), into its
+  own bytes (`patch_clean_table`): each
   is located by searching for its bytes — a prediction, verified by
   re-reading the table (issue #351: an unselected `mc:Choice` the reader
   skips can spell the same paragraph first); a mismatch regenerates the

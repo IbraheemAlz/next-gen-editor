@@ -883,9 +883,10 @@ pub enum Command {
         #[tsify(optional)]
         at: Option<LogicalPos>,
     },
-    /// Issue #83 — insert a floating text box anchored at `at` (a body
-    /// paragraph; rejected with `Event::Error` inside table cells and
-    /// while a story is being edited). `width_emu` × `height_emu` is the
+    /// Issue #83 — insert a floating text box anchored at `at` (a paragraph
+    /// of the body or of a table's cell; rejected with `Event::Error` in a
+    /// table inside a table and while a story is being edited).
+    /// `width_emu` × `height_emu` is the
     /// shape extent (914400 EMU per inch). The box gets Word's "Draw Text
     /// Box" defaults — white fill, 0.75 pt black outline, square wrap,
     /// column / paragraph-relative at zero offset — and the engine ENTERS

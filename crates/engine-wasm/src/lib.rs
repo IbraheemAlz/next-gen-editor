@@ -20689,8 +20689,8 @@ impl Engine {
 
     /// `Command::InsertTextBox` (issue #83) — splice a floating text box
     /// at `at`, then enter its story so typing lands in it. One undo step
-    /// (the insert); entering is caret state. Body paragraphs only — the
-    /// story gate rejects a story caret; table cells are a follow-up.
+    /// (the insert); entering is caret state. Paragraphs of the body and of
+    /// a table's cells only — the story gate rejects a story caret.
     fn do_insert_text_box(
         &mut self,
         at: BridgeLogicalPos,
@@ -20708,10 +20708,11 @@ impl Engine {
                 "Insert text box: text boxes can only be inserted from the document body",
             );
         }
-        if at.path.steps.len() != 1 {
+        /* What floats in a table inside a table is not laid out (#1100). */
+        if at.path.steps.len() > 3 {
             return Event::error_kind(
                 bridge::ErrorKind::InTableCell,
-                "Insert text box: text boxes inside table cells aren't supported yet",
+                "Insert text box: a table inside a table cannot hold one yet",
             );
         }
         if width_emu <= 0 || height_emu <= 0 || width_emu > MAX_EMU || height_emu > MAX_EMU {
@@ -37514,6 +37515,10 @@ mod text_box_fit_tests;
 /// wrapped, and the way between the box and its text.
 #[cfg(test)]
 mod text_box_object_tests;
+/// Issue #162 — a text box in a table's cell, a header and a footer: put in,
+/// entered, edited.
+#[cfg(test)]
+mod text_box_places_tests;
 /// Issue #804 — a picture inserted or deleted in review mode.
 #[cfg(test)]
 mod tracked_picture_tests;
