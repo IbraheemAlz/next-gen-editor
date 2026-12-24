@@ -330,6 +330,8 @@ fn on_characters() -> Vec<Value> {
         json!({"type": "FORMAT_SELECTION", "op": "FontLarger"}),
         json!({"type": "FORMAT_SELECTION", "op": "FontPointDown"}),
         json!({"type": "CLEAR_FORMATTING", "scope": "Character"}),
+        json!({"type": "NEW_STYLE", "name": "Own words", "kind": "Character"}),
+        json!({"type": "UPDATE_STYLE", "style_id": "Strong"}),
     ]
 }
 
@@ -348,6 +350,8 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "SET_TAB_STOPS", "stops": [
             {"position_pt": 72.0, "kind": "Left", "leader": null}]}),
         json!({"type": "APPLY_STYLE", "range": null, "style_id": "Heading1"}),
+        json!({"type": "NEW_STYLE", "name": "Own lines", "kind": "Paragraph"}),
+        json!({"type": "UPDATE_STYLE", "style_id": "Heading1"}),
         json!({"type": "TOGGLE_LIST", "kind": "Bullet"}),
         json!({"type": "TOGGLE_LIST", "kind": "Off"}),
         json!({"type": "SET_LIST_FORMAT", "format": {"type": "BULLET", "text": "*"}}),
@@ -364,6 +368,9 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "FORMAT_SELECTION", "op": "SpacingDouble"}),
         json!({"type": "SORT_PARAGRAPHS", "keys": [{"kind": "Text", "descending": true}],
                "separator": {"kind": "PARAGRAPH"}, "header": false}),
+        json!({"type": "SET_PARAGRAPH_PROPERTIES",
+               "patch": {"set": {"outline_level": 2}, "from_style": []}}),
+        json!({"type": "CONVERT_TEXT_TO_TABLE", "separator": {"kind": "COMMA"}, "columns": 2}),
     ];
     if at.cell.is_none() {
         out.push(json!({"type": "SUPPRESS_LINE_NUMBERS", "suppress": true}));
@@ -416,6 +423,7 @@ fn put_in(at: Place) -> Vec<Value> {
         json!({"type": "INSERT_EQUATION", "linear": "x", "replace": false}),
         json!({"type": "INSERT_FIELD", "kind": "Page"}),
         json!({"type": "INSERT_TABLE_AT_CARET", "rows": 2, "cols": 2}),
+        json!({"type": "INSERT_SHAPE", "shape": "ellipse", "width_emu": 914400, "height_emu": 457200}),
         json!({"type": "INSERT_REFERENCE", "bookmark": "Place", "content": "Text", "link": true}),
         json!({"type": "SET_LINK", "target": link, "text": null}),
         picture(),
@@ -465,6 +473,7 @@ fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
         json!({"type": "DELETE_COLUMN", "table_path": t, "col": col}),
         json!({"type": "DELETE_TABLE_SELECTION", "axis": "Rows"}),
         json!({"type": "DELETE_TABLE_SELECTION", "axis": "Columns"}),
+        json!({"type": "CONVERT_TABLE_TO_TEXT", "separator": {"kind": "TAB"}}),
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
                "to_row": row, "to_col": next_col}),
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
@@ -519,6 +528,7 @@ fn on_picture(at: Place) -> Vec<Value> {
         json!({"type": "SET_IMAGE_WRAP", "path": path, "at": at.from, "wrap": "square"}),
         json!({"type": "SET_IMAGE_FRAMING", "path": path, "at": at.from, "framing": framing}),
         json!({"type": "SET_IMAGE_ALT_TEXT", "path": path, "at": at.from, "text": "A picture"}),
+        json!({"type": "SET_SHAPE_LOOK", "path": path, "at": at.from, "look": {"fill": {"kind": "none"}}}),
     ]
 }
 
@@ -678,7 +688,10 @@ fn the_line_around_a_control_can_be_aligned_from_outside_it() {
             let evt = send(&mut e, &cmd);
             /* Clearing (#905) and painting are about the word at the caret too. */
             let of_the_word = cmd["scope"] == "All" || cmd["type"] == "PASTE_FORMATTING";
-            if locked(&evt) != (place.from == 6 && of_the_word) {
+            /* A style takes over the formatting of all text of its paragraph. */
+            let of_the_line =
+                ["NEW_STYLE", "UPDATE_STYLE"].contains(&cmd["type"].as_str().unwrap());
+            if locked(&evt) != (of_the_line || place.from == 6 && of_the_word) {
                 wrong.push(format!("{place:?}: {cmd}: {}", brief(&evt)));
             }
             assert_eq!(sdt_bytes(&saved(&mut e), RUN), before, "{cmd}");

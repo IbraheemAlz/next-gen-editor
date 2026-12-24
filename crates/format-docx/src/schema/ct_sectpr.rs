@@ -20,6 +20,8 @@ pub(crate) fn sect_pr_child_rank(name: &[u8]) -> u16 {
         b"w:lnNumType",
         b"w:pgNumType",
         b"w:cols",
+        /* [MS-DOCX], behind the columns as Word writes it. */
+        b"w15:footnoteColumns",
         b"w:formProt",
         b"w:vAlign",
         b"w:noEndnote",

@@ -7,7 +7,7 @@
  *
  * Usage:
  *   node run.mjs                 — profile every tests/perf/*.docx (report only)
- *   node run.mjs 50p             — profile just one document (any of: 50p 100p 250p 500p)
+ *   node run.mjs 50p             — profile just one document (any of: 50p 100p 250p 500p photos)
  *   node run.mjs 50p 250p        — profile a subset
  *   node run.mjs --budgets       — all docs, budget breach exits non-zero (CI contract)
  *   node run.mjs --lazy 50p      — measure the LAZY cold-open footprint instead
@@ -19,6 +19,13 @@
  * semantics ("whole document resident"). `--lazy` skips the expand and
  * measures the true cold-open footprint; the output labels which mode
  * produced each number.
+ *
+ * Issue #1179 — `photos` is a report of fifty photos from a telephone, made here
+ * (`photos.mjs`). Its third number is what the decoder of the browser held at
+ * most, from the opening to the last page: no heap shows it. Only a run that
+ * names it measures it, because it is over its budget: while a file is opened
+ * the engine's heap grows by four times its size (480 MiB for these 103 MiB, a
+ * development build, 2026-12-24; #410). Then it belongs to every run.
  *
  * Issue #470 — needs the Vite dev server (the `window.__dispatch` hooks) and
  * finds it the way `ts/playwright.config.ts` does (`tools/lib/port.mjs`): the
@@ -34,9 +41,11 @@
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { ensureDevServerOrExit } from '../lib/dev-server.mjs';
+import { PHOTOS, photoReport, watchBitmaps } from './photos.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PERF_DIR = join(HERE, '..', '..', 'tests', 'perf');
@@ -51,6 +60,7 @@ const BUDGETS = {
     '100p': { engine: 192 * MIB, jsHeap: 96 * MIB },
     '250p': { engine: 384 * MIB, jsHeap: 128 * MIB },
     '500p': { engine: 640 * MIB, jsHeap: 192 * MIB },
+    photos: { engine: 256 * MIB, jsHeap: 64 * MIB, bitmaps: 256 * MIB },
 };
 
 /* Issue #476 - regression pins, measured. The §5 budgets above are the
@@ -73,6 +83,7 @@ const PINS = {
     '100p': { engine: 128 * MIB, jsHeap: 20 * MIB },
     '250p': { engine: 160 * MIB, jsHeap: 24 * MIB },
     '500p': { engine: 216 * MIB, jsHeap: 36 * MIB },
+    photos: { engine: 256 * MIB, jsHeap: 20 * MIB, bitmaps: 72 * MIB },
 };
 
 /* Issue #476 - `Np.docx` must lay out to N pages (the budgets are per
@@ -82,7 +93,7 @@ const PINS = {
    document 3.3x larger. A page count further than this fraction from
    nominal fails `--budgets`. */
 const NOMINAL_PAGE_TOLERANCE = 0.1;
-const nominalPages = (label) => parseInt(label, 10);
+const nominalPages = (label) => (label === 'photos' ? PHOTOS : parseInt(label, 10));
 
 /* Issue #33 — the old hardcoded 1_800_000 ms stats race stalled an
    interrupted run for 30 minutes with zero output. */
@@ -101,7 +112,9 @@ for (const label of requested) {
         process.exit(2);
     }
 }
-const labels = requested.length ? requested : Object.keys(BUDGETS);
+const labels = requested.length
+    ? requested
+    : Object.keys(BUDGETS).filter((label) => label !== 'photos');
 
 const fmtMiB = (b) => `${(b / MIB).toFixed(1)} MiB`;
 
@@ -145,10 +158,23 @@ async function withHeartbeat(promise, timeoutMs, onTick, timeoutValue) {
     }
 }
 
+/** `bytes` at an address of their own. A page is closed when Playwright hands it
+ *  a file of 100 MB (`route.fulfill`, an argument of `evaluate`). */
+async function serve(bytes) {
+    const server = createServer((_, answer) => {
+        answer.setHeader('Access-Control-Allow-Origin', '*');
+        answer.end(bytes);
+    });
+    await new Promise((listening) => server.listen(0, '127.0.0.1', listening));
+    server.unref();
+    return { url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() };
+}
+
 /** Load one perf document and snapshot engine + JS heap after a forced GC. */
 async function profile(browser, label) {
     const docxPath = join(PERF_DIR, `${label}.docx`);
-    if (!existsSync(docxPath)) {
+    const photos = label === 'photos';
+    if (!photos && !existsSync(docxPath)) {
         console.warn(`[memory-profile] ${label}: ${docxPath} missing — skipped`);
         return null;
     }
@@ -161,25 +187,28 @@ async function profile(browser, label) {
         page.on('pageerror', (e) =>
             console.log(`[memory-profile] ${label} pageerror: ${e.message}`),
         );
+        const bitmaps = photos ? await watchBitmaps(page) : null;
         await page.goto(ORIGIN, { waitUntil: 'load', timeout: 60000 });
         await page.waitForFunction(() => window.__paintIdle === true, { timeout: 120000 });
         console.log(`[memory-profile] ${label}: page loaded ${Date.now() - t0}ms`);
 
-        const docxBytes = Array.from(readFileSync(docxPath));
+        const docxBytes = photos ? photoReport() : readFileSync(docxPath);
         console.log(
             `[memory-profile] ${label}: dispatching OPEN_DOCUMENT (lazy) (${docxBytes.length}B)`,
         );
+        const served = await serve(docxBytes);
         const loadStart = Date.now();
         const loaded = await withHeartbeat(
-            page.evaluate(async (bytes) => {
+            page.evaluate(async (url) => {
+                const file = await fetch(url);
                 const evt = await window.__dispatch({
                     type: 'OPEN_DOCUMENT',
-                    bytes: new Uint8Array(bytes),
+                    bytes: new Uint8Array(await file.arrayBuffer()),
                     format: 'docx',
                     name: undefined,
                 });
                 return evt.type === 'ERROR' ? evt.message : evt.type;
-            }, docxBytes),
+            }, served.url),
             300_000,
             (ms) =>
                 console.log(
@@ -187,6 +216,7 @@ async function profile(browser, label) {
                 ),
             'TIMEOUT_300S',
         );
+        served.close();
         console.log(
             `[memory-profile] ${label}: OPEN_DOCUMENT (lazy) -> ${loaded} in ${Date.now() - loadStart}ms`,
         );
@@ -232,6 +262,20 @@ async function profile(browser, label) {
             );
         }
 
+        /* Every page once, as somebody reads the report. */
+        if (photos) {
+            await page.evaluate(async () => {
+                const view = document.querySelector('.editor-viewport');
+                const painted = () => window.__engineClient.picturesPainted();
+                await painted();
+                for (let y = 0; y < view.scrollHeight; y += view.clientHeight) {
+                    view.scrollTop = y;
+                    await new Promise((resolve) => setTimeout(resolve, 100));
+                    await painted();
+                }
+            });
+        }
+
         /* Brief settle window, then GC. */
         await page.waitForTimeout(500);
         await page.evaluate(() => window.gc?.());
@@ -264,8 +308,11 @@ async function profile(browser, label) {
         const engine = stats.wasm_heap_bytes ?? 0;
         const budget = BUDGETS[label];
         const pin = PINS[label];
-        const withinBudget = engine < budget.engine && jsHeap < budget.jsHeap;
-        const withinPin = engine < pin.engine && jsHeap < pin.jsHeap;
+        const decoded = bitmaps ? (await bitmaps()).most : 0;
+        const within = (limit) =>
+            engine < limit.engine && jsHeap < limit.jsHeap && decoded <= (limit.bitmaps ?? 0);
+        const withinBudget = within(budget);
+        const withinPin = within(pin);
         /* Lazy mode lays out a culled band, so its page count says nothing. */
         const pagesOk =
             lazyMode ||
@@ -277,6 +324,10 @@ async function profile(browser, label) {
             `[memory-profile] ${label}: engine ${fmtMiB(engine)} / pin ${fmtMiB(pin.engine)} ` +
                 `(budget ${fmtMiB(budget.engine)}) · ` +
                 `jsHeap ${fmtMiB(jsHeap)} / pin ${fmtMiB(pin.jsHeap)} (budget ${fmtMiB(budget.jsHeap)}) · ` +
+                (bitmaps
+                    ? `bitmaps ${fmtMiB(decoded)} / pin ${fmtMiB(pin.bitmaps)} ` +
+                      `(budget ${fmtMiB(budget.bitmaps)}) · `
+                    : '') +
                 `tree ${fmtMiB(stats?.document_tree_bytes ?? 0)} · ` +
                 (lazyMode ? '' : `${pageCount ?? 'UNKNOWN'} pages (nominal ${nominalPages(label)}) · `) +
                 `${ok ? 'OK' : 'OVER BUDGET'}`,

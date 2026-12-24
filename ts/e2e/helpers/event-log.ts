@@ -1,5 +1,5 @@
 import { expect, type Page, type Worker } from '@playwright/test';
-import { boot, settle } from './editor';
+import { boot, ENGINE_START, settle } from './editor';
 
 /* A tab's event log: the database the next boot, or the recovery after a
  * crash, reads the session back from. The worker writes it in its own time,
@@ -90,7 +90,7 @@ export type Recovery = Record<string, any>;
 /** Crashes the engine for real, a wasm trap in its worker, and waits until the
  *  shell is back (`timeout`: a long document takes longer). Answers what the
  *  recovery reports. */
-export async function crash(page: Page, timeout = 30_000): Promise<Recovery> {
+export async function crash(page: Page, timeout = ENGINE_START): Promise<Recovery> {
     await page.evaluate(async () => {
         const w = window as any;
         w.__recovered = false;

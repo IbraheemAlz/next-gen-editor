@@ -33,8 +33,10 @@ use crate::html_list_read::{
 use crate::html_note::{self, NoteTexts};
 pub use crate::html_note::{CopiedNote, PastedNote};
 use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
+pub use crate::html_page::{PageLook, PagePlace, WrittenText, list_room};
 use crate::html_para::{Dir, MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
 use crate::html_para_look::{Standing, push_look};
+pub use crate::html_picture::{PicturePlace, picture_place};
 use crate::html_reader::{MAX_READ_AGAIN, Source, read_html};
 use crate::html_run::push_mark;
 pub use crate::html_run::{WrittenRun, push_run};
@@ -420,6 +422,7 @@ pub fn push_direction(
 /// an RTL paragraph's means the same edge after the paste) and
 /// `data-nge-style` (the paragraph style id, which [`from_html`] restores),
 /// with the style's name where the id does not say it.
+#[inline(never)]
 fn push_paragraph_attrs(p: &Paragraph, around: bool, w: &Writer<'_>, out: &mut String) {
     push_direction(p, w.source, around, out);
     if let Some(doc) = w.source {
@@ -459,7 +462,10 @@ fn paragraph_tag(p: &Paragraph, w: &Writer<'_>) -> &'static str {
         .unwrap_or("p")
 }
 
-/// Emit a paragraph as its element (`<p>` / `<hN>`).
+/// Emit a paragraph as its element (`<p>` / `<hN>`). Like all that writes a
+/// paragraph it stays out of [`emit_blocks_into`], which a nested table comes
+/// back to ([`push_table`]).
+#[inline(never)]
 fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let tag = paragraph_tag(p, w);
     out.push('<');
@@ -475,6 +481,7 @@ fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 /// What stands in a paragraph ([`push_inline`]), and what its mark looks like
 /// where a reader would take it for something else: Word's `<o:p>`. An empty
 /// paragraph has nothing but that, and a line for a browser to show.
+#[inline(never)]
 fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let (given, doc) = (w.cell.clone(), w.source);
     let heading = paragraph_tag(p, w) != "p" && p.list_item.is_none();
@@ -498,7 +505,7 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             WrittenRun {
                 look: &look,
                 own: named,
-                ink: None,
+                page: false,
                 theme: w.source.and_then(|doc| doc.theme.as_deref()),
             },
             blank,
@@ -593,7 +600,11 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
                 Some(f) => (f.width_px, f.height_px),
                 None => (emu_to_css_px(*width_emu), emu_to_css_px(*height_emu)),
             };
+            /* Issue #1089 — where it stands and its border: on the `<img>`,
+            around the frame of one that has a frame. */
+            let place = picture_place(obj, w.source);
             if let Some(f) = &framed {
+                out.push_str(&place.open_around());
                 out.push_str(&f.open);
             }
             /* Issue #579 — `src` carries the picture's bytes as a `data:`
@@ -627,24 +638,30 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
                 " data-width-emu=\"{width_emu}\" data-height-emu=\"{height_emu}\""
             ));
             out.push_str(&crate::FramedImg::data_attrs(framing));
+            out.push_str(&w.objects.picture(obj, &mut w.budget));
             out.push_str(&format!(" width=\"{w_px}\" height=\"{h_px}\""));
+            if let Some(align) = place.align.filter(|_| framed.is_none()) {
+                push_attr(out, "align", align);
+            }
             /* Issue #1097 — a browser turns a photo by itself; the frame
             around it is of the stored pixels. */
             let as_stored = w
                 .source
                 .and_then(|doc| doc.media.get(media_key.as_deref().unwrap_or(rel_id)))
                 .and_then(|blob| crate::browser_style(&blob.data));
-            let style: Vec<&str> = framed
-                .iter()
-                .map(|f| f.style.as_str())
-                .chain(as_stored)
-                .collect();
+            let own = match &framed {
+                Some(f) => f.style.as_str(),
+                None => place.css.as_str(),
+            };
+            let style = [own, as_stored.unwrap_or_default()];
+            let style: Vec<&str> = style.into_iter().filter(|css| !css.is_empty()).collect();
             if !style.is_empty() {
                 push_attr(out, "style", &style.join(";"));
             }
             out.push_str("/>");
             if let Some(f) = &framed {
                 out.push_str(f.close);
+                out.push_str(place.close_around());
             }
         }
         InlineKind::FootnoteRef { .. } | InlineKind::EndnoteRef { .. } => {
@@ -695,7 +712,7 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         }
         /* Issue #860 — a horizontal line is HTML's own; a watermark
         belongs to the pages, not to the text that is copied. */
-        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
+        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html(true)),
         InlineKind::Watermark(_) => {}
     }
     if carried {
@@ -793,24 +810,7 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
             out.push_str(&controls.end(b));
             continue;
         };
-        let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
-        let rtl = paragraph_direction(p, w.source) == Some(TextDirection::Rtl);
-        let mut attributes = |own: bool, out: &mut String| {
-            out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
-            w.push_list_id(item.num_id, out);
-            if own && let Some(doc) = w.source {
-                if tag == "ol" {
-                    out.push_str(&number_attributes(doc, p, item));
-                }
-                if let Some(level) = doc.numbering.level_for(item.num_id, item.ilvl) {
-                    push_level_look(level, out);
-                }
-            }
-        };
-        lists.next_item(item, tag, rtl, &mut attributes, out);
-        push_paragraph_attrs(p, lists.rtl(), w, out);
-        out.push('>');
-        emit_paragraph_content(p, w, out);
+        emit_list_item(p, item, &mut lists, w, out);
         let ended = controls.end(b);
         if !ended.is_empty() {
             lists.close(out);
@@ -819,6 +819,34 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
     }
     lists.close(out);
     out.push_str(&controls.end_all());
+}
+
+#[inline(never)]
+fn emit_list_item(
+    p: &Paragraph,
+    item: ListItem,
+    lists: &mut OpenLists,
+    w: &mut Writer<'_>,
+    out: &mut String,
+) {
+    let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
+    let rtl = paragraph_direction(p, w.source) == Some(TextDirection::Rtl);
+    let mut attributes = |own: bool, _: i32, out: &mut String| {
+        out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
+        w.push_list_id(item.num_id, out);
+        if own && let Some(doc) = w.source {
+            if tag == "ol" {
+                out.push_str(&number_attributes(doc, p, item));
+            }
+            if let Some(level) = doc.numbering.level_for(item.num_id, item.ilvl) {
+                push_level_look(level, out);
+            }
+        }
+    };
+    lists.next_item(item, tag, rtl, 0, &mut attributes, out);
+    push_paragraph_attrs(p, lists.rtl(), w, out);
+    out.push('>');
+    emit_paragraph_content(p, w, out);
 }
 
 /// Issue #579 — the clipboard's HTML flavour plus the picture blobs it
@@ -1166,7 +1194,7 @@ impl<'a> HtmlMedia<'a> {
     }
 
     /// The blob `key` names here.
-    fn blob(&self, key: &str) -> Option<&ImageBlob> {
+    pub(crate) fn blob(&self, key: &str) -> Option<&ImageBlob> {
         let added = self.added.iter().rev().find(|(k, _)| k == key);
         added
             .map(|(_, blob)| blob)
@@ -1259,6 +1287,8 @@ pub struct HtmlTarget<'a> {
     pub(crate) charts: Vec<(String, Arc<crate::chart::ChartSpec>)>,
     /// How many of them were read, forms included.
     pub(crate) carried: usize,
+    /// How many pictures came with their own markup (issue #1089).
+    pub(crate) carried_pictures: usize,
     /// Issue #858 — what reads a formula our own copy carries; `None`: its
     /// linear text is pasted.
     formulas: Option<crate::html_math::FormulaReader>,
@@ -1441,6 +1471,7 @@ impl<'a> HtmlTarget<'a> {
             objects: None,
             charts: Vec::new(),
             carried: 0,
+            carried_pictures: 0,
             formulas: None,
             doc: None,
             numbering: None,
@@ -1862,7 +1893,7 @@ pub(crate) fn parse_img(
         &extract_attr(body, "alt").unwrap_or_default(),
         extract_attr(body, "data-nge-decorative").is_some(),
     );
-    Some(picture)
+    Some(target.with_own_markup(body, picture))
 }
 
 /// Issue #716 — a CSS length (`pt`, `px`, `in`, `cm`, `mm`; a bare number

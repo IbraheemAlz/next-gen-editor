@@ -255,12 +255,13 @@ fn paint_and_pdf_follow_the_columns() {
     let pages = pages_of(&engine);
     let scene = render::scene::build_document_scene(&pages, 0.0);
     let black = Some([0u8, 0, 0, 255]);
+    /* One device pixel wide, on whole pixels (issue #1213). */
     let rules: Vec<f64> = scene
         .cmds
         .iter()
         .filter_map(|c| match c {
             render::scene::DisplayCmd::FillRect { rect, paint }
-                if paint.solid_rgba8() == black && (rect.x1 - rect.x0) < 1.0 =>
+                if paint.solid_rgba8() == black && rect.width() == 1.0 =>
             {
                 Some((rect.x0 + rect.x1) / 2.0)
             }
@@ -269,11 +270,11 @@ fn paint_and_pdf_follow_the_columns() {
         .collect();
     assert_eq!(rules.len(), 2, "{rules:?}");
     assert!(
-        (rules[0] - f64::from(MARGIN + 99.0)).abs() < 0.05,
+        (rules[0] - f64::from(MARGIN + 99.0)).abs() < 0.52,
         "{rules:?}"
     );
     assert!(
-        (rules[1] - f64::from(MARGIN + 297.0)).abs() < 0.05,
+        (rules[1] - f64::from(MARGIN + 297.0)).abs() < 0.52,
         "{rules:?}"
     );
 

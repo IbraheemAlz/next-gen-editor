@@ -15,12 +15,11 @@
  * queues an assertive `aria-live` announcement); the FileMenu's banner
  * skips these refusals so the user sees one message.
  *
- * Renders nothing for an unrestricted document. There is no "stop
- * protection" action: lifting a restriction (and verifying its password
- * hash) is not offered by the engine.
+ * Renders nothing for an unrestricted document. A click opens the box that
+ * ends the restriction (issue #447, `RestrictEditing.tsx`).
  */
 import { Show, type Component } from 'solid-js';
-import { createEditorState, type ProtectionMode } from '@nge/core';
+import { createEditorState, requestUi, useEngine, type ProtectionMode } from '@nge/core';
 import { Icon } from './icons';
 import { t } from './language';
 import './ProtectionBadge.css';
@@ -46,21 +45,25 @@ export const PROTECTION_LABELS: Record<ProtectionMode, { label: string; hint: st
 };
 
 export const ProtectionBadge: Component = () => {
+    const engine = useEngine();
     const state = createEditorState();
     return (
         <Show when={state.protection()}>
             {(mode) => (
-                <span
+                <button
                     class="nge-protection"
+                    type="button"
+                    aria-haspopup="dialog"
                     data-nge-protection={mode()}
-                    title={t(PROTECTION_LABELS[mode()].hint)}
+                    title={`${t(PROTECTION_LABELS[mode()].hint)} ${t('Click to stop the protection.')}`}
                     aria-label={t('Protected document: {how}', {
                         how: t(PROTECTION_LABELS[mode()].label),
                     })}
+                    onClick={() => requestUi(engine, 'restrict-editing')}
                 >
                     <Icon name="lock" size={14} />
                     {t(PROTECTION_LABELS[mode()].label)}
-                </span>
+                </button>
             )}
         </Show>
     );

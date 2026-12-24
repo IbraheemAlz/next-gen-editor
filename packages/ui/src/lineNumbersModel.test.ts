@@ -18,13 +18,18 @@ describe('the Line Numbers dialog (#865)', () => {
             countBy: 1,
             restart: 'EachPage',
         });
-        expect(lineNumbersPatch(draft)).toBeUndefined();
-        expect(lineNumbersPatch({ ...draft, on: true })).toEqual({
-            start_at: 1,
-            distance_pt: 0,
-            count_by: 1,
-            restart: 'EachPage',
-        });
+        expect(lineNumbersPatch(draft, draft)).toBeUndefined();
+        /* A section without numbers gets these defaults, another keeps its own. */
+        expect(lineNumbersPatch({ ...draft, on: true }, draft)).toEqual({});
+    });
+
+    it('sends what was changed and leaves the rest to each section', () => {
+        const opened = { ...lineNumbersDraft({}), on: true, countBy: 5 };
+        expect(lineNumbersPatch({ ...opened, countBy: 10 }, opened)).toEqual({ count_by: 10 });
+        expect(
+            lineNumbersPatch({ on: true, startAt: 3, fromText: 9, countBy: 5, restart: 'Continuous' }, opened),
+        ).toEqual({ start_at: 3, distance_pt: 9, restart: 'Continuous' });
+        expect(lineNumbersPatch({ ...opened, on: false }, opened)).toBeUndefined();
     });
 
     it('opens on what the section has', () => {

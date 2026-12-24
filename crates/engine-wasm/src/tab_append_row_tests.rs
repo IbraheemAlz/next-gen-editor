@@ -9,11 +9,11 @@ use super::story_tab_tests::{apply, engine_with, header_rid, header_table_engine
 use super::*;
 use engine::{DocumentProtection, ProtectionEdit, RevisionKind};
 
-const MODES: [ProtectionEdit; 4] = [
+/// The modes that refuse a new row.
+const MODES: [ProtectionEdit; 3] = [
     ProtectionEdit::ReadOnly,
     ProtectionEdit::Comments,
     ProtectionEdit::Forms,
-    ProtectionEdit::TrackedChanges,
 ];
 
 /// The two wire forms of the step: the key, and the motion it becomes.
@@ -186,6 +186,31 @@ fn tab_and_insert_row_are_refused_alike() {
             other => panic!("{mode:?}: {other:?}"),
         };
         assert_eq!(why(&by_key), why(&by_command), "{mode:?}");
+    }
+}
+
+/// A document for tracked changes takes the new row and records it, by the key
+/// as by the command (issue #814).
+#[test]
+fn a_document_for_tracked_changes_records_the_new_row() {
+    let row = Command::InsertRow {
+        table_path: BridgeBlockPath::top(1),
+        row: 0,
+        side: bridge::InsertSide::After,
+    };
+    for cmd in tab_forms().into_iter().chain([row]) {
+        let mut e = engine_with(table_doc());
+        protect(&mut e, ProtectionEdit::TrackedChanges);
+        /* Opening such a file turns it on. */
+        e.tracking_changes = true;
+        caret_at(&mut e, at(1, &[(0, 1, 0)]));
+        let evt = apply(&mut e, cmd.clone());
+        assert!(!matches!(evt, Event::Error { .. }), "{cmd:?}: {evt:?}");
+        assert_eq!(
+            row_kinds(&body_table(&e)),
+            [vec![], vec![RevisionKind::Insert]],
+            "{cmd:?} is recorded"
+        );
     }
 }
 

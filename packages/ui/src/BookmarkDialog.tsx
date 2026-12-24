@@ -20,7 +20,7 @@ import {
     type BookmarkSort,
 } from './bookmarkModel';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer, createQuestion } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
@@ -39,7 +39,11 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
     const [name, setName] = createSignal('');
     const [sort, setSort] = createSignal<BookmarkSort>('name');
     const [hidden, setHidden] = createSignal(false);
-    const [message, setMessage] = createSignal('');
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const { problem, say, send } = createAnswer(close);
     const addGate = protectionGate(state, 'addBookmark');
     const deleteGate = protectionGate(state, 'deleteBookmark');
 
@@ -53,46 +57,40 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
             (open) => {
                 if (!open) return;
                 setName('');
-                setMessage('');
-                void refresh();
+                say('');
             },
         ),
     );
+    createQuestion(() => props.open, refresh);
 
     const shown = () => shownBookmarks(all(), sort(), hidden());
     const chosen = () => bookmarkNamed(all(), name());
 
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
-
-    const add = async () => {
+    const add = () => {
         if (addGate.locked()) return;
         const wanted = name().trim();
-        const problem = nameProblem(wanted);
-        if (problem !== undefined) return setMessage(problem);
-        const evt = await cmd.addBookmark(wanted);
-        if (evt.type === 'ERROR') setMessage(refusalText(evt));
-        else close();
+        const wrong = nameProblem(wanted);
+        if (wrong !== undefined) say(wrong);
+        else void send(() => cmd.addBookmark(wanted));
     };
 
-    const goTo = async () => {
+    const goTo = () => {
         const target = chosen();
         if (!target) return;
-        const evt = await cmd.goToPlace({ type: 'BOOKMARK', name: target.name }, true);
-        if (evt.type === 'ERROR') setMessage(refusalText(evt));
-        else close();
+        void send(() => cmd.goToPlace({ type: 'BOOKMARK', name: target.name }, true));
     };
 
-    const remove = async () => {
+    /** The dialog stays: the list is one shorter. */
+    const remove = () => {
         const target = chosen();
         if (!target || deleteGate.locked()) return;
-        const evt = await cmd.deleteBookmark(target.name);
-        if (evt.type === 'ERROR') return setMessage(refusalText(evt));
-        setName('');
-        setMessage('');
-        await refresh();
+        void send(async () => {
+            const evt = await cmd.deleteBookmark(target.name);
+            if (evt.type === 'ERROR') return evt;
+            setName('');
+            await refresh();
+            return false;
+        });
     };
 
     return (
@@ -108,7 +106,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                         type="button"
                         disabled={!chosen() || deleteGate.locked()}
                         title={deleteGate.title(t('Delete this bookmark; its text stays'))}
-                        onClick={() => void remove()}
+                        onClick={remove}
                     >
                         {t('Delete')}
                     </button>
@@ -117,7 +115,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                         type="button"
                         disabled={!chosen()}
                         title={t('Select what this bookmark marks')}
-                        onClick={() => void goTo()}
+                        onClick={goTo}
                     >
                         {t('Go to')}
                     </button>
@@ -141,7 +139,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                 noValidate
                 onSubmit={(e) => {
                     e.preventDefault();
-                    void add();
+                    add();
                 }}
             >
                 <label class="nge-refs__field">
@@ -157,7 +155,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                         aria-describedby={`${id}-message`}
                         onInput={(e) => {
                             setName(e.currentTarget.value);
-                            setMessage('');
+                            say('');
                         }}
                     />
                 </label>
@@ -168,9 +166,9 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                         size={8}
                         onChange={(e) => {
                             setName(e.currentTarget.value);
-                            setMessage('');
+                            say('');
                         }}
-                        onDblClick={() => void goTo()}
+                        onDblClick={goTo}
                     >
                         <For each={shown()}>
                             {(b) => (
@@ -208,7 +206,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                     {t('Hidden bookmarks')}
                 </label>
                 <p class="nge-form__message" id={`${id}-message`} role="alert">
-                    {message()}
+                    {problem()}
                 </p>
             </form>
         </Dialog>

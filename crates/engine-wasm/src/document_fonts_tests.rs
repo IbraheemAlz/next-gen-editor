@@ -176,6 +176,7 @@ fn a_recovery_has_them_before_the_first_layout() {
             seq: None,
             detach_package: Some(true),
             known_package_hash: None,
+            detach_parts: None,
         },
     );
     let Event::Snapshot {

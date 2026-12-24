@@ -17,7 +17,7 @@ import {
 } from 'solid-js';
 import { useEngine } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import { measureLabel, type FieldUnit } from './measure';
@@ -55,12 +55,11 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
        the engine reports later does not take the user's draft away. */
     const [picture, setPicture] = createSignal<ToolPicture | undefined>(undefined);
     const [draft, setDraft] = createSignal<PictureSizeDraft | undefined>(undefined);
-    const [message, setMessage] = createSignal('');
-    const [busy, setBusy] = createSignal(false);
-    /* An entry refused by the very key or press that also means OK keeps the
-       dialog open: the user has not seen yet that the value went back. */
-    let refused = false;
-    const newPress = () => (refused = false);
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const { problem, say, refuse, newPress, busy, send } = createAnswer(close);
 
     createEffect(
         on(
@@ -70,8 +69,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                 const p = tools.picture();
                 setPicture(p);
                 setDraft(p && draftOf(p));
-                setMessage('');
-                newPress();
+                say('');
             },
         ),
     );
@@ -80,33 +78,17 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
        the box was drawn left the keys with the document. */
     const shown = createMemo(() => props.open && draft() !== undefined);
 
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
     const edit = (next: PictureSizeDraft) => {
         setDraft(next);
-        setMessage('');
-    };
-    const refuse = (text: string) => {
-        refused = true;
-        setMessage(text);
+        say('');
     };
     const range = (wanted: string, min: number, max: number, unit: FieldUnit) => () =>
         refuse(t(wanted, { min: measureLabel(min, unit), max: measureLabel(max, unit) }));
 
-    const apply = async () => {
+    const apply = () => {
         const p = picture();
         const d = draft();
-        if (refused || busy() || !p || !d) return;
-        setBusy(true);
-        try {
-            const evt = await tools.change(changeOf(p, d));
-            if (evt?.type === 'ERROR') setMessage(refusalText(evt));
-            else close();
-        } finally {
-            setBusy(false);
-        }
+        if (p && d) void send(() => tools.change(changeOf(p, d)));
     };
 
     return (
@@ -142,7 +124,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                         onKeyDown={newPress}
                         onSubmit={(e) => {
                             e.preventDefault();
-                            void apply();
+                            apply();
                         }}
                     >
                         <fieldset class="nge-picture-size">
@@ -298,7 +280,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                             </fieldset>
                         </Show>
                         <p class="nge-form__message" role="alert">
-                            <bdi>{message()}</bdi>
+                            <bdi>{problem()}</bdi>
                         </p>
                     </form>
                 )}

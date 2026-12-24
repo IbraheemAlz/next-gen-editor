@@ -107,7 +107,9 @@ fn a_document_without_fonts_and_a_damaged_table_bring_none() {
     let table = r#"<w:font w:name="Arial"><w:charset w:val="00"/></w:font>"#;
     assert_eq!(embedded_fonts(&package(table, "", &[])), none(&["Arial"]));
     let mut broken = package(table, "", &[]);
-    broken.entries[0].data = b"<w:fonts><w:font w:name='A'><w:embedRegular r:id=".to_vec();
+    broken.entries[0].data = b"<w:fonts><w:font w:name='A'><w:embedRegular r:id="
+        .to_vec()
+        .into();
     assert_eq!(embedded_fonts(&broken), none(&["A"]));
 }
 

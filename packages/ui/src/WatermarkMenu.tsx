@@ -75,6 +75,7 @@ export const WatermarkMenu: Component = () => {
     const [color, setColor] = createSignal('#c0c0c0');
     const [semitransparent, setSemitransparent] = createSignal(true);
     const [diagonal, setDiagonal] = createSignal(true);
+    const form = createUniqueId();
     const layoutName = createUniqueId();
     const [ofPicture, setOfPicture] = createSignal(false);
     const kindName = createUniqueId();
@@ -166,11 +167,6 @@ export const WatermarkMenu: Component = () => {
                     autofocus
                     value={text()}
                     onInput={(e) => setText(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                        if (e.key !== 'Enter') return;
-                        e.preventDefault();
-                        applyDialog();
-                    }}
                 />
             </label>
             <label class="nge-page-marks__field">
@@ -301,16 +297,23 @@ export const WatermarkMenu: Component = () => {
                         </button>
                         <button
                             class="nge-btn nge-btn--primary"
-                            type="button"
+                            type="submit"
+                            form={form}
                             disabled={!canApply()}
-                            onClick={applyDialog}
                         >
                             {t('OK')}
                         </button>
                     </>
                 }
             >
-                <div class="nge-page-marks__form">
+                <form
+                    id={form}
+                    class="nge-page-marks__form"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        applyDialog();
+                    }}
+                >
                     <fieldset class="nge-page-marks__layout">
                         <legend>{t('Kind')}</legend>
                         <label class="nge-page-marks__check">
@@ -383,7 +386,7 @@ export const WatermarkMenu: Component = () => {
                             <span>{t('Washout')}</span>
                         </label>
                     </Show>
-                </div>
+                </form>
             </Dialog>
         </div>
     );

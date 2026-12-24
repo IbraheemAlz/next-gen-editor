@@ -595,6 +595,37 @@ pub struct ParagraphDecor {
     pub bars: Vec<DecorEdge>,
 }
 
+impl ParagraphDecor {
+    /// Its box moved between `top` and `bottom` ([`crate::seen_in_cell`]), at
+    /// most by what the painter's `units` rounded: the line that stood out
+    /// moves in, and the side lines and the shading end there.
+    pub fn seen_between(&mut self, [top, bottom]: [f32; 2], units: BorderUnits) {
+        for (side, sign, limit, k) in [
+            (BorderSide::Top, -1.0, top, 1),
+            (BorderSide::Bottom, 1.0, bottom, 3),
+        ] {
+            let Some(e) = self.edges.iter().find(|e| e.side == side) else {
+                continue;
+            };
+            let at = e.line[k];
+            let half = border_thickness(&e.stroke, units) as f32 / 2.0;
+            let out = (at + sign * half - limit) * sign;
+            if out > 0.0 && out <= half + 1.0 {
+                let lines = self.edges.iter_mut().map(|e| &mut e.line);
+                let fills = self.fills.iter_mut().map(|(area, _)| area);
+                for y in lines.chain(fills).flat_map(|l| {
+                    let [_, y0, _, y1] = l;
+                    [y0, y1]
+                }) {
+                    if *y == at {
+                        *y -= sign * out;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The decorations of `blocks[i]`: its shading and, when it opens a border
 /// box, the box of the whole run of blocks joined to it with every
 /// member's shading; the lines of its bar tab stops (issue #880). Empty for a

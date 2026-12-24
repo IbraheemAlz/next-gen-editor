@@ -40,10 +40,13 @@ pub(crate) struct ReviewPage {
     /// [`Engine::shown_image_count`]).
     changes: RefCell<ChangeTally>,
     pictures: RefCell<BlockTally>,
+    pub(crate) taken: crate::taken_away::LastTaken,
     /// Where the reviewer is among the changes (`review_nav.rs`), and what the
     /// last decision was about.
     pub(crate) at_hand: Option<crate::review_nav::ChangeAtHand>,
     pub(crate) decided: Option<Vec<u32>>,
+    /// What time the running command records at.
+    pub(crate) clock: crate::command_clock::CommandClock,
 }
 
 impl Default for ReviewPage {
@@ -55,14 +58,16 @@ impl Default for ReviewPage {
             viewing: None,
             changes: RefCell::default(),
             pictures: RefCell::new(BlockTally::of_pictures()),
+            taken: RefCell::default(),
             at_hand: None,
             decided: None,
+            clock: Default::default(),
         }
     }
 }
 
 /// A state of the stored document: the undo step, and the revision in it.
-type StateKey = (Option<u64>, u64);
+pub(crate) type StateKey = (Option<u64>, u64);
 /// And the view its changes are shown in: Simple Markup and No Markup show the
 /// same text, but only one of them knows which of its lines changed (issue
 /// #1126).
@@ -324,7 +329,7 @@ impl Engine {
         }
     }
 
-    fn state_key(&self) -> StateKey {
+    pub(crate) fn state_key(&self) -> StateKey {
         (self.undo.current_step(), self.undo.stored_revision())
     }
 

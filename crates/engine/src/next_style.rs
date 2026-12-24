@@ -20,6 +20,7 @@
 //! goes on as it was, formatting and all, and so do both halves of a split
 //! anywhere but at the end.
 
+use crate::hidden_text::VisibleText;
 use crate::{DocumentTree, LogicalPos, ParaProperties, Paragraph, SpanStyle, StyleCascade};
 
 impl DocumentTree {
@@ -30,7 +31,18 @@ impl DocumentTree {
     pub fn next_style_at(&self, at: &LogicalPos) -> Option<String> {
         let p = self.paragraph_at_path(&at.path)?;
         let seen = self.hidden_text().visible_at(self, &at.path, p);
-        if seen.past_hidden_tail(p.snap_offset(at.offset)) as usize != p.text.len() {
+        self.next_style_in(p, &seen, at.offset)
+    }
+
+    /// [`Self::next_style_at`] of byte `offset` in `p`, whose reader sees
+    /// `seen`.
+    pub(crate) fn next_style_in(
+        &self,
+        p: &Paragraph,
+        seen: &VisibleText,
+        offset: u32,
+    ) -> Option<String> {
+        if seen.past_hidden_tail(p.snap_offset(offset)) as usize != p.text.len() {
             return None;
         }
         self.next_style_after(p.style_id.as_deref())

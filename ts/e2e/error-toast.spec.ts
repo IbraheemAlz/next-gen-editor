@@ -123,7 +123,11 @@ test('Backspace across a table in review mode is recorded, not refused - no toas
             }),
         )
         .toEqual([['delete', 0]]);
-    expect(await documentText(page)).toBe(before);
+    const mirror = page.locator('.a11y-mirror');
+    await expect(mirror).toContainText('before');
+    await expect(mirror).toContainText('after');
+    /* A copy holds what stays (#1102). */
+    expect(await documentText(page)).toBe('beter');
     /* Absence is asserted behind the answers to the Backspace's commands
        (issue #699), an `Event::Error` among them. */
     await expectNoMessage(toast.locator('.nge-toast__message'));
@@ -141,6 +145,8 @@ test('a typed refusal shows the toast, and it auto-dismisses (#364)', async ({ p
 
     await stopClock(page);
     await deliverRefusal(page);
+    /* A dialog that asked says it itself: the toast lets it go first. */
+    await page.clock.runFor(1);
     await expect(toast).toContainText('could not be tracked');
     await expect(toast).toContainText('turn off Track Changes');
     /* The toast lives in a persistent `role="status"` live region
@@ -199,6 +205,7 @@ test('InsertFootnote inside a header shows a typed toast (#427)', async ({ page 
     });
     expect(reply.type).toBe('ERROR');
     expect(reply.kind).toBe('InStory');
+    await page.clock.runFor(1);
     const toast = page.locator('.nge-toast');
     await expect(toast).toContainText('not available while editing a note');
     await expectToastFor4s(page);

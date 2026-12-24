@@ -297,6 +297,12 @@ pub enum Event {
         #[serde(default, with = "serde_bytes")]
         #[tsify(type = "Uint8Array", optional)]
         package: Option<Vec<u8>>,
+        /// Issue #1150 — with `Command::Snapshot.detach_parts`: the names of
+        /// the pictures and the larger package parts that stand beside
+        /// `bytes`, all of them, the stored ones too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        parts: Vec<String>,
     },
 
     /* Document */
@@ -1631,6 +1637,7 @@ error_kinds! {
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
 /// `w:edit`, spelled as in OOXML on the wire).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "camelCase")]
 pub enum ProtectionMode {
     /// No edits at all.
