@@ -9,6 +9,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { setInterfaceLanguage, tEngine } from '@nge/core';
 import { ARABIC, ENGINE_ARABIC, type ArabicPlural } from '../../packages/core/src/arabic';
 import { wordsOf } from './interface-words';
 
@@ -172,6 +173,39 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         );
         expect(said.length).toBeGreaterThan(10);
         expect(said.filter((text) => !(text in ENGINE_ARABIC))).toEqual([]);
+    });
+
+    it('knows the Arabic for what the caret meets', () => {
+        const source = readFileSync(`${ROOT}crates/engine-wasm/src/caret_reading.rs`, 'utf8');
+        const [names, rest] = [source.slice(source.indexOf('fn haraka(')), source];
+        const words = [
+            ...[...names.matchAll(/=> "([^"]+)"/g)],
+            ...[...rest.matchAll(/(?:words\(|=> )"([^"{}]+)"/g)],
+        ].map((found) => found[1]!);
+        expect(new Set(words).size).toBeGreaterThan(90);
+        expect(words.filter((text) => !(text in ENGINE_ARABIC))).toEqual([]);
+        setInterfaceLanguage('ar');
+        const said = [
+            'table with 1 row and 12 columns',
+            'row 2, column 3',
+            'heading 2',
+            'capital A',
+            '4 cells selected',
+            '1 word selected',
+            '120 words selected',
+            '2 words',
+        ].map(tEngine);
+        setInterfaceLanguage('en');
+        expect(said).toEqual([
+            'جدول من صف واحد و12 عمودًا',
+            'الصف 2، العمود 3',
+            'عنوان 2',
+            'حرف كبير \u2068A\u2069',
+            'تم تحديد 4 خلايا',
+            'تم تحديد كلمة واحدة',
+            'تم تحديد 120 كلمة',
+            'كلمتان',
+        ]);
     });
 
     it('lists no exception that is gone', () => {

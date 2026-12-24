@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, settle, sizeDocument } from './helpers/editor';
 import { pixels } from './helpers/images';
 
 /* Issue #1213 - the line under a text covers whole pixels: under every line of
@@ -12,6 +12,8 @@ import { pixels } from './helpers/images';
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 const LINES = 10;
+/** The size of the text, in points. */
+const SIZE = 12;
 
 /** The caret, in device pixels of page 0. */
 async function caret(page: Page): Promise<{ x: number; y: number; h: number }> {
@@ -37,6 +39,7 @@ test('the line under a text is thin and black under every line, at every zoom', 
 }) => {
     test.setTimeout(120_000);
     await boot(page);
+    await sizeDocument(page, SIZE);
     await page.locator(INPUT).focus();
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('ControlOrMeta+u');
@@ -69,7 +72,7 @@ test('the line under a text is thin and black under every line, at every zoom', 
             else if (level === 0) lines.push(1);
             above = level === 0;
         }
-        const thick = Math.max(1, Math.round(12 * 0.06 * s));
+        const thick = Math.max(1, Math.round(SIZE * 0.06 * s));
         expect(lines, `the lines at ${zoom}`).toEqual(Array(LINES).fill(thick));
     }
 });

@@ -1442,7 +1442,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   baseline: what is drawn beside it (a vowel sign, a lifted letter, the alef of
   لا) is a composite glyph with the way in it (`moved_glyphs.rs`, TrueType only),
   with a thousandth of an em of room (pdf.js) and one point down among the letters
-  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, and
+  (PDFium in a heading; the first letter of محمد, high in Amiri, gets one too); (3) an `/ActualText` is turned round with its line too, and
   pdf.js cuts the line there, so right-to-left text must do without: the harvest
   gives signs to the glyphs without room, the order of the signs of one letter does
   not count (`text_map::same_text`), and what several glyphs draw for ONE letter (the
