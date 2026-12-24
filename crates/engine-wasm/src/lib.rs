@@ -106,6 +106,8 @@ mod page_marks;
 mod paragraph_cache;
 mod paragraph_cache_key;
 mod paragraph_decor;
+/// Issues #1214 / #1215 — the Paragraph dialog, and hyphenation.
+mod paragraph_dialog;
 mod paragraph_gap;
 mod pdf_semantics;
 /// Issue #853 — crop, turn, mirror, size and place of a picture.
@@ -3237,13 +3239,24 @@ fn bridge_align(a: Alignment) -> BridgeAlignment {
 /// The RPC `bridge::Alignment` → `engine::Alignment` for text of that
 /// direction: a side of the page (issue #1200) is its start or its end.
 fn engine_align(a: BridgeAlignment, rtl: bool) -> EngineAlignment {
+    engine_side(a).in_paragraph(rtl)
+}
+
+fn engine_side(a: BridgeAlignment) -> engine::AlignTo {
     match a {
-        BridgeAlignment::Start => EngineAlignment::Start,
-        BridgeAlignment::End => EngineAlignment::End,
-        BridgeAlignment::Center => EngineAlignment::Center,
-        BridgeAlignment::Justify => EngineAlignment::Justify,
-        BridgeAlignment::Left => engine::AlignTo::Left.in_paragraph(rtl),
-        BridgeAlignment::Right => engine::AlignTo::Right.in_paragraph(rtl),
+        BridgeAlignment::Start => engine::AlignTo::Start,
+        BridgeAlignment::End => engine::AlignTo::End,
+        BridgeAlignment::Center => engine::AlignTo::Center,
+        BridgeAlignment::Justify => engine::AlignTo::Justify,
+        BridgeAlignment::Left => engine::AlignTo::Left,
+        BridgeAlignment::Right => engine::AlignTo::Right,
+    }
+}
+
+fn engine_direction(d: Direction) -> engine::TextDirection {
+    match d {
+        Direction::Ltr => engine::TextDirection::Ltr,
+        Direction::Rtl => engine::TextDirection::Rtl,
     }
 }
 
@@ -12376,6 +12389,11 @@ impl Engine {
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
             Command::GoToNote => self.do_go_to_note(),
+            Command::GetParagraphProperties => self.do_get_paragraph_properties(),
+            Command::SetParagraphProperties { range, patch } => {
+                self.over_selection(range, |e, r| e.do_set_paragraph_properties(r, patch))
+            }
+            Command::SetAutoHyphenation { on } => self.do_set_auto_hyphenation(on),
             Command::ResolveSelectedChanges { accept, changes } => {
                 self.do_resolve_selected_changes(accept, changes)
             }
@@ -18766,6 +18784,7 @@ impl Engine {
             /* Issue #345 — the body document's enforced restriction. */
             protection: self.protection_mode().map(bridge_protection_mode),
             page_marks: self.page_marks_state(),
+            auto_hyphenation: self.undo.current().settings.auto_hyphenation,
             /* Issue #387 — `apply` stamps the command's classification. */
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
@@ -19382,55 +19401,6 @@ impl Engine {
                     Kind::Number => bridge::ListKind::Number,
                 })
         })
-    }
-
-    /// Issue #815 — the space before / after the paragraphs the range
-    /// reaches (the ones a paragraph command over it changes: a cell
-    /// rectangle's, any depth), their line spacing, indents and side of the
-    /// page — each `None` where they differ.
-    fn paragraph_spacing_over(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-    ) -> bridge::BridgeParagraphSpacing {
-        let doc = &self.selection_doc();
-        let paths = self.formatted_paragraphs_in(doc, start, end);
-        let pt = |twips: i32| Some(twips as f32 / 20.0);
-        let mut each = doc
-            .paragraph_measures(&paths)
-            .map(|shown| bridge::BridgeParagraphSpacing {
-                before_pt: pt(shown.gaps.before_twips),
-                after_pt: pt(shown.gaps.after_twips),
-                line: shown.line.map(|twips| twips as f32 / 240.0),
-                start_pt: pt(shown.indent.start_twips),
-                end_pt: pt(shown.indent.end_twips),
-                align: Some(match shown.align {
-                    engine::AlignTo::Left => BridgeAlignment::Left,
-                    engine::AlignTo::Center => BridgeAlignment::Center,
-                    engine::AlignTo::Right => BridgeAlignment::Right,
-                    engine::AlignTo::Justify => BridgeAlignment::Justify,
-                }),
-                left_pt: pt(shown.left),
-                right_pt: pt(shown.right),
-            });
-        let mut shared = each.next().unwrap_or_default();
-        for next in each {
-            let same = |a: Option<f32>, b: Option<f32>| a.filter(|_| a == b);
-            shared = bridge::BridgeParagraphSpacing {
-                before_pt: same(shared.before_pt, next.before_pt),
-                after_pt: same(shared.after_pt, next.after_pt),
-                line: same(shared.line, next.line),
-                start_pt: same(shared.start_pt, next.start_pt),
-                end_pt: same(shared.end_pt, next.end_pt),
-                align: shared.align.filter(|_| shared.align == next.align),
-                left_pt: same(shared.left_pt, next.left_pt),
-                right_pt: same(shared.right_pt, next.right_pt),
-            };
-            if shared == bridge::BridgeParagraphSpacing::default() {
-                break;
-            }
-        }
-        shared
     }
 
     /// Issue #657 — the edges a border dialog over the selection shows as
@@ -23360,10 +23330,7 @@ impl Engine {
         range: BridgeLogicalRange,
         direction: Direction,
     ) -> Event {
-        let engine_dir = match direction {
-            Direction::Ltr => engine::TextDirection::Ltr,
-            Direction::Rtl => engine::TextDirection::Rtl,
-        };
+        let engine_dir = engine_direction(direction);
         let (start, end) = ordered(range.start, range.end);
         let edit = |d: &DocumentTree, s, e| d.try_set_direction(s, e, engine_dir);
         if self.story_active() {
@@ -37105,6 +37072,10 @@ mod page_marks_command_tests;
 mod ribbon_command_tests;
 
 /// Issue #1200 — "Align right" for Arabic and English together.
+#[cfg(test)]
+mod hyphenation_command_tests;
+#[cfg(test)]
+mod paragraph_dialog_tests;
 #[cfg(test)]
 mod paragraph_side_tests;
 

@@ -91,27 +91,32 @@ impl FontSizeStep {
     }
 }
 
-/// Where Ctrl+L / E / R / J put the lines, as seen on the page.
+/// Where the lines of a paragraph go: Ctrl+L / E / R / J say it as seen on
+/// the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlignTo {
     Left,
     Center,
     Right,
     Justify,
+    /// The side the text of the paragraph starts on ...
+    Start,
+    /// ... and the other one.
+    End,
 }
 
 impl AlignTo {
     /// The logical alignment this is in a paragraph of that direction.
     pub fn in_paragraph(self, rtl: bool) -> Alignment {
         match (self, rtl) {
-            (Self::Left, false) | (Self::Right, true) => Alignment::Start,
-            (Self::Right, false) | (Self::Left, true) => Alignment::End,
+            (Self::Start, _) | (Self::Left, false) | (Self::Right, true) => Alignment::Start,
+            (Self::End, _) | (Self::Right, false) | (Self::Left, true) => Alignment::End,
             (Self::Center, _) => Alignment::Center,
             (Self::Justify, _) => Alignment::Justify,
         }
     }
 
-    /// Where the lines of a paragraph aligned so stand.
+    /// The side of the page the lines of a paragraph aligned so stand at.
     pub(crate) fn of(align: Alignment, rtl: bool) -> Self {
         match (align, rtl) {
             (Alignment::Start, false) | (Alignment::End, true) => Self::Left,
@@ -186,12 +191,11 @@ impl DocumentTree {
         end: LogicalPos,
         multiple: f32,
     ) -> Option<Self> {
-        let single = LineHeight::Auto { twips: 240 };
         let wanted = LineHeight::Auto {
             twips: (multiple * 240.0).round() as i32,
         };
         self.try_format_shown(start, end, |para, shown, _| {
-            if shown.line_height.unwrap_or(single) != wanted {
+            if shown.line_height.unwrap_or(LineHeight::SINGLE) != wanted {
                 para.props.line_height = Some(wanted);
                 para.direct_overrides.line_height = Some(wanted);
             }

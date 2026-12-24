@@ -600,6 +600,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         page_marks: Option<BridgePageMarks>,
+        /// Issue #1215 — the document divides words at the ends of its lines
+        /// (`<w:autoHyphenation/>`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        auto_hyphenation: bool,
         /// Issue #387 — the command this event answers moved the caret
         /// by keyboard or programmatically (navigation, typing, an edit,
         /// undo / redo — `bridge::CommandMeta::reveals_caret`), so the
@@ -897,6 +902,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         fields: Option<crate::TextFieldsReport>,
+    },
+    /// Issue #1214 — reply to [`crate::Command::GetParagraphProperties`].
+    ParagraphProperties {
+        /// What the selected paragraphs show.
+        values: crate::ParagraphValues,
+        /// What they would show without values of their own: their style's
+        /// (the indents of a list item: its list's).
+        style: crate::ParagraphValues,
     },
     /// Issue #864 — reply to [`crate::Command::GetTableStyleGallery`].
     TableStyleGallery {

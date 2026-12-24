@@ -135,17 +135,18 @@ pub use columns::{
 mod paragraph_run;
 pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 /// Issue #815 — setting / reading a paragraph's space before / after.
-mod paragraph_spacing;
-pub use paragraph_spacing::ParagraphMeasures;
+mod paragraph_settings;
+pub use paragraph_settings::{Ask, BODY_TEXT_LEVEL, ParagraphPatch, ParagraphSettings};
 mod point_bounds;
 /// A paragraph as it lays out, for every paragraph tool.
 mod shown_paragraph;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,
-    MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,
-    column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
-    fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    margins_leave_text_area, page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
+    MIN_LINE_HEIGHT_PT, MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT,
+    TextAreaAxis, column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
+    fit_margins_to_text_area, indent_in_bound, line_height_in_bound,
+    line_spacing_multiple_in_bound, margin_in_bound, margins_leave_text_area, page_side_in_bound,
+    paragraph_spacing_in_bound, tab_position_in_bound,
 };
 /// Issue #503 (residue) - Word's 2..=96 eighth-point border stroke width.
 mod border_bounds;
@@ -4624,6 +4625,21 @@ impl Indent {
         self.zero.first_line = twips == 0;
     }
 
+    /// How much further in the first line starts than the others; below 0,
+    /// further out.
+    pub fn first_line(&self) -> i32 {
+        self.first_line_twips.saturating_sub(self.hanging_twips)
+    }
+
+    /// Start the first line `twips` further in, or (below 0) out.
+    pub fn set_first_line_to(&mut self, twips: i32) {
+        if twips < 0 {
+            self.set_hanging(twips.saturating_neg());
+        } else {
+            self.set_first_line(twips);
+        }
+    }
+
     /// This level says something about the leading indent (a value, or an
     /// explicit zero).
     pub fn names_start(&self) -> bool {
@@ -4775,6 +4791,11 @@ pub enum LineHeight {
     AtLeast { twips: i32 },
 }
 
+impl LineHeight {
+    /// What a paragraph has that says nothing.
+    pub const SINGLE: Self = Self::Auto { twips: 240 };
+}
+
 /// Paragraph-level properties parsed from `<w:pPr>`. Holds every field the
 /// engine needs to round-trip a Word paragraph; layout consumes the
 /// Audit gap A.M3 — one `<w:pPr><w:tabs><w:tab/>` entry. `position`
@@ -4868,42 +4889,6 @@ pub enum TabKind {
     Bar,
 }
 
-/// Issue #1143 — how a snapshot spells [`ParaProperties::page_break_before`].
-/// It was a plain `bool`, and every paragraph of a snapshot from before holds
-/// `false` where nothing was said: that reads as `None`. "Switched off" is the
-/// number 0, which no older snapshot holds.
-mod page_break_flag {
-    use serde::de::{Deserializer, Error, Visitor};
-    use serde::ser::Serializer;
-
-    pub fn serialize<S: Serializer>(on: &Option<bool>, s: S) -> Result<S::Ok, S::Error> {
-        match on {
-            Some(false) => s.serialize_u8(0),
-            on => s.serialize_bool(*on == Some(true)),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
-        struct Flag;
-        impl Visitor<'_> for Flag {
-            type Value = Option<bool>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("true, false or 0")
-            }
-
-            fn visit_bool<E: Error>(self, on: bool) -> Result<Self::Value, E> {
-                Ok(on.then_some(true))
-            }
-
-            fn visit_u64<E: Error>(self, on: u64) -> Result<Self::Value, E> {
-                Ok(Some(on != 0))
-            }
-        }
-        d.deserialize_any(Flag)
-    }
-}
-
 /// alignment / indent / spacing / direction / line-height subset.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
@@ -4942,9 +4927,12 @@ pub struct ParaProperties {
     /// Issue #178 — `<w:keepLines>`, same contract as [`Self::keep_next`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_lines: Option<bool>,
-    /// Issue #1143 — `<w:pageBreakBefore>`, same contract as
-    /// [`Self::keep_next`]. Its snapshot form is [`page_break_flag`]'s.
-    #[serde(with = "page_break_flag", skip_serializing_if = "Option::is_none")]
+    /// `<w:pageBreakBefore>`, same contract as [`Self::keep_next`] (issue
+    /// #1143).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "crate::snapshot::late_toggle"
+    )]
     pub page_break_before: Option<bool>,
     /// Audit gap A.M4 — `<w:pPr><w:pBdr>` border strokes painted around
     /// the paragraph bounding rectangle. Mirror of the table-cell
@@ -5078,8 +5066,7 @@ impl ParaProperties {
         self.keep_lines.unwrap_or(false)
     }
 
-    /// Issue #1143 — the effective `<w:pageBreakBefore>` (OOXML default:
-    /// off).
+    /// Issue #1143 — the effective `<w:pageBreakBefore>` (OOXML default: off).
     pub fn page_break_before_on(&self) -> bool {
         self.page_break_before.unwrap_or(false)
     }
@@ -10997,10 +10984,8 @@ impl DocumentTree {
         if let Some(pt) = patch.end_pt {
             want.set_end(twips(pt));
         }
-        match patch.first_line_pt {
-            Some(pt) if pt >= 0.0 => want.set_first_line(twips(pt)),
-            Some(pt) => want.set_hanging(twips(-pt)),
-            None => {}
+        if let Some(pt) = patch.first_line_pt {
+            want.set_first_line_to(twips(pt));
         }
         let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {

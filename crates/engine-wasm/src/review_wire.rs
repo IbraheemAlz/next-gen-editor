@@ -209,6 +209,7 @@ impl Engine {
             | Event::TableStyleGallery { .. }
             | Event::TextFields { .. }
             | Event::ThemeColors { .. }
+            | Event::ParagraphProperties { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }
             | Event::ChangeBars { .. }

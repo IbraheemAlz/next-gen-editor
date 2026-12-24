@@ -744,6 +744,27 @@ fn query_cases() -> Vec<Case> {
             Command::GetTableProperties,
         ),
         case(
+            "paragraph: properties",
+            text_doc,
+            vec![],
+            Command::GetParagraphProperties,
+        ),
+        case(
+            "paragraph: the dialog with nothing touched",
+            text_doc,
+            vec![],
+            Command::SetParagraphProperties {
+                range: None,
+                patch: bridge::ParagraphPropertiesPatch::default(),
+            },
+        ),
+        case(
+            "hyphenation: it is off already",
+            text_doc,
+            vec![],
+            Command::SetAutoHyphenation { on: false },
+        ),
+        case(
             "table: style gallery",
             text_doc,
             vec![],

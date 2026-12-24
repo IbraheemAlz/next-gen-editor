@@ -607,7 +607,7 @@ fn the_cascade_puts_the_table_layer_between_defaults_and_the_paragraph_style() {
         Some(Alignment::End),
         "direct beats the layer"
     );
-    assert!(laid.page_break_before_on());
+    assert_eq!(laid.page_break_before, Some(true));
     assert!(plain.cell_props(&para, &para_defaults).is_none());
     /* `para` = defaults → layer → chain. */
     assert_eq!(

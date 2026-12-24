@@ -1004,35 +1004,15 @@ fn ppr_children(
     /* Issue #178 — tri-state: `Some(false)` must round-trip as an
     explicit `w:val="0"`, not silent omission (omission means "inherit",
     which a style cascade can resolve to ON). */
-    if let Some(on) = props.keep_next {
-        ch.push(
-            rank(b"w:keepNext"),
-            if on {
-                "<w:keepNext/>".into()
-            } else {
-                "<w:keepNext w:val=\"0\"/>".into()
-            },
-        );
-    }
-    if let Some(on) = props.keep_lines {
-        ch.push(
-            rank(b"w:keepLines"),
-            if on {
-                "<w:keepLines/>".into()
-            } else {
-                "<w:keepLines w:val=\"0\"/>".into()
-            },
-        );
-    }
-    if let Some(on) = props.page_break_before {
-        ch.push(
-            rank(b"w:pageBreakBefore"),
-            if on {
-                "<w:pageBreakBefore/>".into()
-            } else {
-                "<w:pageBreakBefore w:val=\"0\"/>".into()
-            },
-        );
+    for (name, said) in [
+        ("w:keepNext", props.keep_next),
+        ("w:keepLines", props.keep_lines),
+        ("w:pageBreakBefore", props.page_break_before),
+    ] {
+        if let Some(on) = said {
+            let off = if on { "" } else { " w:val=\"0\"" };
+            ch.push(rank(name.as_bytes()), format!("<{name}{off}/>"));
+        }
     }
     /* Sprint 13 (#12) — `<w:numPr>` carries list membership. CT_PPrBase
     places numPr directly after pageBreakBefore (framePr/widowControl,

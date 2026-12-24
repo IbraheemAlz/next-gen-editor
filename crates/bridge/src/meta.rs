@@ -798,6 +798,11 @@ command_meta! {
     // Issue #938 - the palettes, and run formatting like ApplyFormatting.
     GetThemeColors => M::QUERY ; (),
     SetTextThemeColor { .. } => M::FORMAT.protection(P::Formatting) ; (),
+    // Issue #1214 - the Paragraph dialog: read, and set over the selection.
+    GetParagraphProperties => M::QUERY ; (),
+    SetParagraphProperties { .. } => M::FORMAT ; (),
+    // Issue #1215 - a setting of the document, like the page colour.
+    SetAutoHyphenation { .. } => M::FORMAT ; (),
 }
 
 impl CommandKind {
@@ -1088,7 +1093,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 176;
+    const EXPECTED_VARIANT_COUNT: usize = 179;
 
     #[test]
     fn command_meta_is_exhaustive() {

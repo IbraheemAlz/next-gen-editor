@@ -77,7 +77,9 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         });
         if let Some(part) = &part {
             fill_absent(&mut doc.settings, part);
+            /* A build of that time knew no command for hyphenation either. */
             doc.settings.display_background |= !knows_color && part.display_background;
+            doc.settings.auto_hyphenation |= !knows_color && part.auto_hyphenation;
         }
         if !knows_color && doc.settings.page_color.is_none() {
             doc.settings.page_color =
@@ -135,7 +137,6 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         no_html_auto_spacing,
         gutter_at_top,
         compatibility_mode,
-        auto_hyphenation,
         hyphenation_zone,
         consecutive_hyphen_limit,
         do_not_hyphenate_caps,
@@ -146,6 +147,7 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         track_revisions: _,
         mirror_margins: _,
         display_background: _,
+        auto_hyphenation: _,
         /* Kept in the model outside `DocumentSettings`. */
         footnote_props: _,
         endnote_props: _,
@@ -159,7 +161,6 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     s.no_html_auto_spacing |= no_html_auto_spacing;
     s.gutter_at_top |= gutter_at_top;
     s.compatibility_mode = s.compatibility_mode.or(*compatibility_mode);
-    s.auto_hyphenation |= auto_hyphenation;
     s.hyphenation_zone = s.hyphenation_zone.or(*hyphenation_zone);
     s.consecutive_hyphen_limit = s.consecutive_hyphen_limit.or(*consecutive_hyphen_limit);
     s.do_not_hyphenate_caps |= do_not_hyphenate_caps;
