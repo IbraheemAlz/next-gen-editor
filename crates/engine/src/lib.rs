@@ -254,6 +254,7 @@ mod direct_format_tests;
 /// Issues #1131 / #1132 — a field's result somebody corrected.
 mod field_result;
 pub mod fields;
+pub mod file_record;
 pub use field_result::{ResultEdge, Struck, correcting_part};
 /// Issue #845 — THE text matcher and the search over a document.
 pub mod find;
@@ -840,8 +841,9 @@ pub mod word_defaults;
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
 pub use fields::{
-    FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch, PageContext,
-    PageTexts, TocCaptions, TocMarked, TocSwitches, TypedField, render_date_time_picture,
+    DateOf, FieldCodeRefusal, FieldEnv, FieldInstruction, FieldSite, FieldStory, FieldSwitch,
+    FileTimes, PageContext, PageTexts, TocCaptions, TocMarked, TocSwitches, TypedField,
+    render_date_time_picture,
 };
 pub use package::{MediaRef, PackageEntry, SourcePackage};
 pub use page_labels::PageLabels;

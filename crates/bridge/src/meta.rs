@@ -624,7 +624,7 @@ command_meta! {
     SaveDocument { .. } => M::QUERY.reads_clock().stored() ; (),
     ExportPdf { .. } => M::QUERY.reads_clock() ; (),
     // Issue #338 — back to the seeded empty document.
-    CloseDocument { .. } => M::EDIT.new_document().exits_story() ; (),
+    CloseDocument { .. } => M::EDIT.new_document().exits_story().reads_clock() ; (),
     DeleteRange { .. } => M::EDIT.body_only().protection(P::Text).reach(R::Text) ; (),
     ReplaceRange { .. } => M::EDIT.body_only().protection(P::Text).reach(R::Text) ; (text: T::Body),
     ApplyFormatting { .. } => M::FORMAT.protection(P::Formatting).reach(R::Characters).journal_named() ; (attrs: T::Nested),
@@ -1565,6 +1565,7 @@ mod tests {
                 K::OpenDocument,
                 K::SaveDocument,
                 K::ExportPdf,
+                K::CloseDocument,
                 K::InsertField,
                 K::UpdateFields,
             ],

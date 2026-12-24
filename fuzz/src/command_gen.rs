@@ -612,6 +612,7 @@ impl Scenario {
                 hour: None,
                 minute: None,
                 second: None,
+                utc_offset: None,
             }],
             Scenario::TextRangeCharBoundaryDeleteRange => vec![
                 // "ببب" — 3 Arabic BEH letters, 2 bytes each (char
@@ -1377,6 +1378,20 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                 } else {
                     small(u, 59)
                 })
+            } else {
+                None
+            },
+            /* Issue #127 — behind every older field for the same reason. */
+            utc_offset: if u.ratio(1, 2).unwrap_or(false) {
+                *u.choose(&[
+                    Some(0),
+                    Some(180),
+                    Some(-300),
+                    Some(1440),
+                    Some(i32::MIN),
+                    None,
+                ])
+                .ok()?
             } else {
                 None
             },
@@ -3539,7 +3554,7 @@ mod tests {
         assert!(
             bad_date.iter().any(|c| matches!(
                 c,
-                Command::SetRenderDate { year, month, day, hour, minute, second }
+                Command::SetRenderDate { year, month, day, hour, minute, second, .. }
                     if engine::validate_render_date(*year, *month, *day, *hour, *minute, *second)
                         .is_err()
             )),
@@ -3769,6 +3784,7 @@ mod tests {
                 hour: None,
                 minute: None,
                 second: None,
+                utc_offset: None,
             })
             .curated
         );

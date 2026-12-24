@@ -2151,6 +2151,17 @@ Moved to `.claude/rules/doc-import.md`.
 - roundtrip steps 235 (bookmarks), 236 (captions), 237 / 238 (references), 239
   (table of figures).
 
+## What a file says of itself (issue #127)
+
+- `docProps/core.xml` has one writer, `parts::core_props`: a file made here gets
+  the part and its two rows, an opened one keeps its own with the values the
+  save changed put in place (`modified`, `lastModifiedBy`, `revision`), and one
+  without the part gets none. `Engine::saving` (`engine-wasm/src/file_says.rs`) decides that a
+  save has something new; without a change since the last one, or with a clock
+  that does not say its `utc_offset`, nothing is written.
+- The name is the one given for comments and changes, never "You": nobody named
+  is written as nobody, also over the name of whoever saved it before.
+
 ## Don't add scope you can't preserve
 - Phase 1 doesn't preserve formatting runs. Adding partial run support without proper preservation will fail the round-trip diff bound on existing fixtures.
 - Phase 2+ will introduce `Run` model with bold/italic/font/size. Add corresponding XML emission only when the parser reads them too.

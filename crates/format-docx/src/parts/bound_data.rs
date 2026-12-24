@@ -13,6 +13,7 @@ use crate::opc::limits::{PackageLimits, has_too_many_attributes};
 use crate::opc::part_names::target_candidates;
 use crate::opc::relationships::{TargetMode, parse_relationships};
 use crate::opc::word_file::source_of;
+use crate::parts::core_props::{CP, DCTERMS};
 use crate::parts::document::strip_utf8_bom;
 use crate::writer::{push_escaped, push_escaped_attr};
 use engine::SourcePackage;
@@ -645,11 +646,21 @@ fn with_value(xml: &[u8], place: &BoundPlace, value: &str) -> Option<Vec<u8>> {
             at
         }
         Found::NotThere { at, name, declare } if grows(place) && !value.is_empty() => {
+            let namespace = &place.steps.last()?.namespace;
             text.push_str(&format!("<{name}"));
             if declare {
                 text.push_str(" xmlns:ns0=\"");
-                push_escaped_attr(&place.steps.last()?.namespace, &mut text);
+                push_escaped_attr(namespace, &mut text);
                 text.push('"');
+            }
+            /* A date of the core properties says how it is written, by a name
+            of its own namespace (ECMA-376 Part 2 §11.1). */
+            if namespace == DCTERMS {
+                text.push_str(&format!(
+                    " xmlns:dcterms=\"{DCTERMS}\" \
+                     xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+                     xsi:type=\"dcterms:W3CDTF\""
+                ));
             }
             text.push('>');
             push_escaped(value, &mut text);
@@ -666,6 +677,33 @@ fn with_value(xml: &[u8], place: &BoundPlace, value: &str) -> Option<Vec<u8>> {
         out.drain(bom + nil.start..bom + nil.end);
     }
     Some(out)
+}
+
+/// The part with the core properties in a package, as the package names it.
+pub(crate) fn core_part_name(entries: &[(String, Vec<u8>)]) -> Option<String> {
+    let parts: Parts<'_> = entries.iter().map(|(n, d)| (&**n, &**d)).collect();
+    part_of(&parts, CORE_STORE)
+}
+
+/// The core properties `xml` with `value` in the element `name`. `None`: it is
+/// there already, or the part is none this editor writes into.
+pub(crate) fn with_core_value(
+    xml: &[u8],
+    namespace: &str,
+    name: &str,
+    value: &str,
+) -> Option<Vec<u8>> {
+    let step = |(namespace, name): (&str, &str)| BoundStep {
+        namespace: namespace.to_owned(),
+        name: name.to_owned(),
+        index: 1,
+    };
+    let place = BoundPlace {
+        store: CORE_STORE.to_owned(),
+        steps: [(CP, "coreProperties"), (namespace, name)].map(step).into(),
+        attribute: None,
+    };
+    with_value(xml, &place, value)
 }
 
 /// The document's core properties (`docProps/core.xml`), with the values the

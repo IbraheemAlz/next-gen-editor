@@ -348,6 +348,8 @@ test('embedded-font document: snapshots stay small, the package is stored once, 
     await boot(page);
     /* The idle snapshots come at once. */
     await hurryWorker(page);
+    /* A file says when it was saved (issue #127): both saves are of one time. */
+    await page.clock.setFixedTime(new Date(2026, 11, 24, 21, 30));
 
     const result = await page.evaluate(async (b64: string) => {
         const w = window as any;
@@ -496,6 +498,8 @@ test('a missing package row: recovery prefers an older snapshot that still has i
     await boot(page);
     /* The idle snapshots come at once. */
     await hurryWorker(page);
+    /* A file says when it was saved (issue #127): both saves are of one time. */
+    await page.clock.setFixedTime(new Date(2026, 11, 24, 21, 30));
 
     const result = await page.evaluate(
         async ([a64, b64]: [string, string]) => {
@@ -668,6 +672,8 @@ test('a failed package write never leaves a snapshot naming a missing package (#
     );
     await boot(page);
     await hurryWorker(page);
+    /* A file says when it was saved (issue #127): both saves are of one time. */
+    await page.clock.setFixedTime(new Date(2026, 11, 24, 21, 30));
 
     /* The mock: count `packages` puts; the first one's transaction is
        held open (chained no-op requests) until the next snapshot write has

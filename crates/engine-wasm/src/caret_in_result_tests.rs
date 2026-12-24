@@ -47,6 +47,7 @@ pub(crate) fn today() -> Command {
         hour: Some(9),
         minute: Some(5),
         second: Some(7),
+        utc_offset: None,
     }
 }
 
@@ -61,6 +62,7 @@ fn tomorrow() -> Command {
         hour: None,
         minute: None,
         second: None,
+        utc_offset: None,
     }
 }
 
@@ -539,6 +541,7 @@ fn a_date_of_an_earlier_day_in_a_header_and_in_a_note() {
                 hour: None,
                 minute: None,
                 second: None,
+                utc_offset: None,
             },
         );
         let kind = bridge::FieldKind::Date;
