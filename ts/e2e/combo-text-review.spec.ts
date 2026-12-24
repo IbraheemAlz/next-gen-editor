@@ -110,7 +110,7 @@ for (const what of ['Accept', 'Reject'] as const) {
                 'P(pStyle=Heading1): "Annual sales report"',
                 'P: "first "<i iCs>"year "<>"was good."',
                 'P(pStyle=ListParagraph numPr(ilvl=0 numId=2)): "Buy"',
-                'P(pStyle=ListParagraph ind=start:1440): "Sell"',
+                'P(pStyle=ListParagraph ind=left:1440): "Sell"',
                 'P(bidi jc=center rPr(rtl)): <rtl>"النتائج جيدة جدا"',
                 'ROW',
                 '  CELL',
@@ -196,8 +196,8 @@ test('changes in the body, the header, a note and a cell are undone in the order
             '    P: "now in the cell"',
             ...before.document!.slice(8),
         ],
-        footnotes: ['P: <vertAlign=superscript>"{number}"<>" see page 2"'],
-        header1: ['P: "Draft"'],
+        footnotes: ['P(pStyle=FootnoteText): <vertAlign=superscript>"{number}"<>" see page 2"'],
+        header1: ['P(pStyle=Header): "Draft"'],
     });
 });
 

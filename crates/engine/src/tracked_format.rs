@@ -230,6 +230,24 @@ impl Paragraph {
         }
     }
 
+    /// Issue #1110 — the mark looks like `look` from now on, a change by
+    /// `stamp`'s author; one that has the recorded look again is no change.
+    pub(crate) fn give_mark_look(
+        &mut self,
+        look: Option<Box<SpanStyle>>,
+        stamp: crate::ReviewStamp<'_>,
+    ) {
+        let now = look.as_deref().cloned().unwrap_or_default();
+        if self.mark_style.as_deref().cloned().unwrap_or_default() != now {
+            self.record_mark_format_change(stamp.author, stamp.date);
+        }
+        self.mark_style = look;
+        self.mark_revisions.retain(|r| {
+            r.kind != RevisionKind::FormatChange || r.prev_attrs.clone().unwrap_or_default() != now
+        });
+        self.dirty = true;
+    }
+
     /// Issue #372 — reject the mark formatting change `rev`: the mark
     /// takes its recorded formatting back (modeled fields only — the
     /// mark's unmodeled children ride the pPr grab bag, issue #293).

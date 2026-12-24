@@ -265,6 +265,45 @@ impl DocumentTree {
         true
     }
 
+    /// Issue #1110 — `stamp`'s author deletes the mark of paragraph `i` of
+    /// `container`, an insertion of their own: it goes for good, and the
+    /// joined paragraph ends as it does without review mode
+    /// ([`Paragraph::concat`]), with the look given to the deleted mark since
+    /// the Enter. The mark that stays has that recorded as a change of its
+    /// look, against the one [`Self::take_back_mark`] leaves it: what a
+    /// rejection gives back.
+    pub(crate) fn delete_own_mark(
+        &mut self,
+        container: &[PathStep],
+        i: u32,
+        stamp: ReviewStamp<'_>,
+    ) -> bool {
+        let mut path = BlockPath {
+            steps: container.to_vec(),
+        };
+        path.steps.push(PathStep::Block(i));
+        let paragraph = |path: &BlockPath| self.block_at(path).and_then(Block::as_paragraph);
+        let next = crate::bump_last_block_index(&path);
+        let (Some(head), Some(tail)) = (paragraph(&path), paragraph(&next)) else {
+            return false;
+        };
+        let restyled = |p: &Paragraph| {
+            let mut kinds = p.mark_revisions.iter().map(|r| r.kind);
+            kinds.any(|kind| kind == RevisionKind::FormatChange)
+        };
+        let look = (!head.text.is_empty() && (restyled(head) || restyled(tail)))
+            .then(|| head.mark_style.clone());
+        if !self.take_back_mark(container, i) {
+            return false;
+        }
+        if let Some(look) = look {
+            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
+                p.give_mark_look(look, stamp);
+            });
+        }
+        true
+    }
+
     /// Change the section the top-level block `block` is in; one `f` leaves
     /// as it was keeps its source bytes.
     pub(crate) fn change_section_at(&mut self, block: u32, f: impl FnMut(&mut SectionProps)) {
