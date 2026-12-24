@@ -352,11 +352,12 @@ pub(super) fn patch_settings_xml(xml: &[u8], settings: &DocumentSettings) -> Opt
 }
 
 /// Issue #354 — a minimal `settings.xml` for a package that has none,
-/// carrying every owned toggle that is on and the document's own
-/// `<w:defaultTabStop>` (issue #639: a document whose package was lost in a
-/// crash recovery still lays out by it), in schema order; `None` when there
-/// is neither (no part is minted). Transitional spelling: the caller maps
-/// it to the write's namespace family.
+/// carrying every owned toggle that is on and what the document's tab stops
+/// go by: its own `<w:defaultTabStop>` and `<w:decimalSymbol>` (issues #639 /
+/// #881: a document whose package was lost in a crash recovery still lays out
+/// by them), in schema order; `None` when there is nothing to say (no part is
+/// minted). Transitional spelling: the caller maps it to the write's
+/// namespace family.
 pub(super) fn build_settings_xml(settings: &DocumentSettings) -> Option<String> {
     let mut children: Vec<(&str, String)> = TOGGLES
         .iter()
@@ -366,8 +367,14 @@ pub(super) fn build_settings_xml(settings: &DocumentSettings) -> Option<String> 
     if let Some(grid) = settings.default_tab_stop {
         let qname = "w:defaultTabStop";
         children.push((qname, format!("<{qname} w:val=\"{grid}\"/>")));
-        children.sort_by_key(|(qname, _)| rank(qname.as_bytes()));
     }
+    if let Some(sign) = settings.decimal_symbol {
+        let qname = "w:decimalSymbol";
+        let mut val = String::new();
+        super::push_escaped_attr(&sign.to_string(), &mut val);
+        children.push((qname, format!("<{qname} w:val=\"{val}\"/>")));
+    }
+    children.sort_by_key(|(qname, _)| rank(qname.as_bytes()));
     (!children.is_empty()).then(|| {
         let children: String = children.into_iter().map(|(_, xml)| xml).collect();
         format!(

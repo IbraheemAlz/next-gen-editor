@@ -3348,7 +3348,7 @@ mod tests {
                 (5, 10.0),
             ],
         );
-        let stops = [(100.0_f32, TabKind::Decimal, None)];
+        let stops = [(100.0_f32, TabKind::DECIMAL_POINT, None)];
         apply_tabs_unbounded(&mut line, "X\t12.5", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
@@ -3360,7 +3360,7 @@ mod tests {
 
     #[test]
     fn tab_kind_decimal_falls_back_to_right_when_no_separator() {
-        /* text = "X\thello"; no '.' / ',' so Decimal falls back to
+        /* text = "X\thello"; no number, so Decimal falls back to
         Right. tab.x_advance = 100 - 10 - 50 = 40. */
         let mut line = line_with_glyphs(
             "X\thello",
@@ -3374,7 +3374,7 @@ mod tests {
                 (6, 10.0),
             ],
         );
-        let stops = [(100.0_f32, TabKind::Decimal, None)];
+        let stops = [(100.0_f32, TabKind::DECIMAL_POINT, None)];
         apply_tabs_unbounded(&mut line, "X\thello", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
@@ -3481,7 +3481,7 @@ mod tests {
         apply_tabs_unbounded(
             &mut line,
             "س\t3.5",
-            &[(stop, TabKind::Decimal, None)],
+            &[(stop, TabKind::DECIMAL_POINT, None)],
             0.0,
             ShapingDirection::Rtl,
         );

@@ -15,6 +15,9 @@ pub struct SettingsPart {
     /// `<w:defaultTabStop w:val="N"/>` — twips. `None` when absent. Laid
     /// out through `DocumentSettings::default_tab_stop_twips` (issue #639).
     pub default_tab_stop_twips: Option<u32>,
+    /// Issue #881 — `<w:decimalSymbol w:val=","/>`: the character in front of
+    /// the document's decimals. `None` when absent or no single mark.
+    pub decimal_symbol: Option<char>,
     /// `<w:evenAndOddHeaders/>` — Phase 2 audit. Toggle element; when
     /// `true`, even pages should render the `Even` header / footer
     /// slot instead of the `Default`. The paginator consumes this
@@ -144,6 +147,14 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
                     crate::schema::measure::TWIPS,
                 )
                 .and_then(|t| u32::try_from(t).ok());
+            }
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:decimalSymbol" => {
+                out.decimal_symbol = e
+                    .attributes()
+                    .flatten()
+                    .find(|a| a.key.as_ref() == b"w:val")
+                    .and_then(|a| a.unescape_value().ok())
+                    .and_then(|v| engine::decimal_sign::decimal_symbol_from(&v));
             }
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:documentProtection" => {
                 out.protection = Some(document_protection(e.attributes()));

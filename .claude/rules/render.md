@@ -91,7 +91,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   space hangs). (6) Automatic hyphenation offers the WHOLE word's points
   (#761): the word starts where its letters do — before `seg_from` when an
   earlier line hyphenated it — and only points past `seg_from` qualify.
-- **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808).**
+- **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808 /
+  #881 / #884).**
   The filler resolves each tab WHILE it fills the line (`TabRules::reach`,
   from the line's own frame `LineWidths::frame(i)`) and records it
   (`PlacedTab`); the tab pass (`apply_placed_tabs`) only turns the records
@@ -108,7 +109,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   and the word behind it (#884): a word that does not fit takes the tab
   along, however long it is, and is cut behind a tab that opens its line;
   the text in front of the tab stays. (5) An aligned tab gives way to its
-  text; only text behind the last tab is justified. ECMA-376 defines (1);
+  text; only text behind the last tab is justified. (6) A decimal stop
+  aligns the first number's decimal sign, `1,234.50` at the point (#881,
+  `integer_end`): the sign is `DocumentSettings::decimal_sign`
+  (`<w:decimalSymbol>`, else the default text language's), asked through
+  `StyleContext::decimal_sign` and carried by `TabKind::Decimal`; never
+  compare with a literal `.` or `,`. ECMA-376 defines (1);
   the rest is Word's print rendering, pinned by `word_tabs_docx` in
   `tab_layout_tests` and `word_tab_wraps_docx` in `tab_detail_tests`. The
   grid is `DocumentSettings::default_tab_stop_twips`

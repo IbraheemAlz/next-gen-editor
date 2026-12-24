@@ -844,6 +844,8 @@ fn read_docx_scoped(
         document.settings.do_not_hyphenate_caps = settings.do_not_hyphenate_caps;
         /* Issue #639 — the automatic tab grid (read-only too). */
         document.settings.default_tab_stop = settings.default_tab_stop_twips;
+        /* Issue #881 — what its decimal tab stops align (read-only). */
+        document.settings.decimal_symbol = settings.decimal_symbol;
         /* Issue #345 — the editing restriction the engine enforces (the
         part's bytes still pass through verbatim). */
         document.settings.protection = settings.protection.clone();

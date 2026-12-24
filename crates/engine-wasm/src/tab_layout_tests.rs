@@ -112,7 +112,7 @@ fn tabbed(text: &str) -> engine::Block {
     })
 }
 
-fn one_cell_table(text: &str) -> engine::Block {
+pub(super) fn one_cell_table(text: &str) -> engine::Block {
     engine::Block::Table(engine::Table {
         grid: vec![4000],
         rows: vec![engine::TableRow {

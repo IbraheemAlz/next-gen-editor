@@ -1,12 +1,13 @@
-//! Issue #884 — the details of tab stops Word was measured at, one page per
-//! group: what a tab takes along to the next line, and where a word longer
-//! than a line is cut behind it ([`word_tab_wraps_docx`]). The engine tests
-//! (`tab_detail_tests`) carry the positions read off Word's print rendering
-//! of the same page (Word for the web, Reading View, 2026-12-24).
+//! Issues #884 / #881 — the details of tab stops Word was measured at, one
+//! page per group: what a tab takes along to the next line, and where a word
+//! longer than a line is cut behind it ([`word_tab_wraps_docx`]); numbers with
+//! grouped thousands behind a decimal stop ([`decimal_tabs_docx`]). The engine
+//! tests (`tab_detail_tests`) carry the positions read off Word's print
+//! rendering (Word for the web, Reading View, 2026-12-24).
 //!
 //! Arial 10 pt throughout: Liberation Sans has its advances.
 
-use super::settings::{package_with_settings, tabbed_para, word_settings};
+use super::settings::{A4_SECT_PR, package_with_settings, tabbed_para, word_settings};
 
 /// The run properties of every page of this file.
 const ARIAL_10: &str = "<w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/>\
@@ -68,4 +69,23 @@ pub fn word_tab_wraps_docx() -> Vec<u8> {
                    <w:pgMar w:top=\"400\" w:right=\"400\" w:bottom=\"400\" w:left=\"400\" \
                    w:header=\"200\" w:footer=\"200\" w:gutter=\"0\"/></w:sectPr>";
     package_with_settings(&body, sect_pr, &word_settings("", "", 720))
+}
+
+/// The decimal stop of [`decimal_tabs_docx`], twips.
+pub const DECIMAL_TAB_TWIPS: u32 = 3000;
+
+/// Issue #881 — two numbers behind a decimal stop in a document whose
+/// `<w:decimalSymbol>` is `sign`: `1,234.50` above `12.50`, or `1.234,50`
+/// above `12,50`.
+pub fn decimal_tabs_docx(sign: char) -> Vec<u8> {
+    let group = if sign == ',' { '.' } else { ',' };
+    let body: String = [format!("\t1{group}234{sign}50"), format!("\t12{sign}50")]
+        .iter()
+        .map(|text| tabbed_para(&one_stop("decimal", DECIMAL_TAB_TWIPS), ARIAL_10, text))
+        .collect();
+    let settings = word_settings("", "", 720).replace(
+        "<w:decimalSymbol w:val=\".\"/>",
+        &format!("<w:decimalSymbol w:val=\"{sign}\"/>"),
+    );
+    package_with_settings(&body, A4_SECT_PR, &settings)
 }

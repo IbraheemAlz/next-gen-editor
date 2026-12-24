@@ -39,11 +39,15 @@
 //! 5. **An aligned tab** (center / right / decimal) gives way to its text:
 //!    it is as wide as the alignment asks, never less than nothing, and
 //!    never pushes the text past the end of the line.
+//! 6. **A decimal stop** has the text's first number end its integer part
+//!    there: at the document's decimal sign, else behind the last digit; a
+//!    text without a digit ends there. Numbers run left to right in every
+//!    script, so "end" is their right end in a right-to-left line too.
 //!
 //! The standard defines (1) and, for a positional tab (`<w:ptab>`,
 //! §17.3.3.23), that a location behind the tab is taken on the next line;
 //! it says nothing about a plain tab past the last stop or a word that does
-//! not fit behind one. (2) to (5) are what Word was measured to do
+//! not fit behind one. (2) to (6) are what Word was measured to do
 //! (compatibility mode 15); two pages of it, printed by Word, are the
 //! fixtures `format_docx::test_fixtures::word_tabs_docx` and
 //! `word_tab_wraps_docx`, compared with ours in engine-wasm's
@@ -71,10 +75,18 @@ pub enum TabKind {
     Center,
     /// Following text's right edge lands at the stop.
     Right,
-    /// Following text's decimal separator (`.` or `,`) lands at the
-    /// stop. Falls back to `Right` semantics when the segment contains
-    /// no separator.
-    Decimal,
+    /// The decimal sign of the following text's number lands at the stop,
+    /// or the end of a number without one (rule 6 of the module docs).
+    Decimal {
+        /// Issue #881 — the document's decimal sign (`1,234.50` or
+        /// `1.234,50`). U+066B is one in every document.
+        sign: char,
+    },
+}
+
+impl TabKind {
+    /// A decimal stop of a document that writes `3.14`.
+    pub const DECIMAL_POINT: TabKind = TabKind::Decimal { sign: '.' };
 }
 
 /// One custom tab stop at the layout boundary: position (layout px from the
@@ -406,16 +418,58 @@ fn advance_of(line: &LineBox, g: &GlyphAt) -> f32 {
     line.runs[g.run].glyphs[g.glyph].x_advance
 }
 
+/// Where the integer part of a number ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IntegerEnd {
+    /// In front of the decimal sign, this character.
+    Sign(usize),
+    /// Behind this character, the number's last digit: it has no decimals.
+    Digit(usize),
+}
+
+/// Issue #881 — the first number in `chars` (reading order) and where its
+/// integer part ends, in a document whose decimal sign is `sign`. The number
+/// starts at a digit or at a sign with a digit behind it (`.5`), and goes on
+/// over digits and over the marks that group them (`1,234`, `1 234` with a
+/// no-break space); `None` without a digit.
+fn integer_end(chars: &[char], sign: char) -> Option<IntegerEnd> {
+    let is_sign = |c: char| c == sign || c == '\u{066B}';
+    let is_digit =
+        |c: char| matches!(c, '0'..='9' | '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}');
+    let groups = |c: char| {
+        matches!(
+            c,
+            '.' | ',' | '\'' | '\u{2019}' | '\u{00A0}' | '\u{202F}' | '\u{066C}'
+        )
+    };
+    let digit_at = |i: usize| chars.get(i).is_some_and(|&c| is_digit(c));
+    let start =
+        (0..chars.len()).find(|&i| digit_at(i) || (is_sign(chars[i]) && digit_at(i + 1)))?;
+    let mut end = IntegerEnd::Digit(start);
+    for (i, &c) in chars.iter().enumerate().skip(start) {
+        if is_sign(c) {
+            return Some(IntegerEnd::Sign(i));
+        }
+        if is_digit(c) {
+            end = IntegerEnd::Digit(i);
+        } else if !(groups(c) && digit_at(i + 1)) {
+            break;
+        }
+    }
+    Some(end)
+}
+
 /// Measure `glyphs` (reading order, a contiguous stretch of `line`) as the
 /// text behind a stop of kind `kind`. White space from `ink_end` on ends the
 /// line; where it `hangs` (a wrapped line) it takes no part in the
 /// alignment.
 ///
 /// `Right` puts the text's end on the stop, `Center` its middle, `Decimal`
-/// its first `.` / `,` (without one: its end). The decimal separator is an
-/// INTERIOR point, so its distance is measured in visual order and mirrored
-/// for a right-to-left paragraph: in `3.5` inside Arabic text the digits
-/// visually left of the point come logically first (issue #20).
+/// the end of its number's integer part ([`integer_end`]). That one is an
+/// INTERIOR point of a number that runs left to right whatever the line does
+/// (issue #20: in `3.5` inside Arabic text the digits visually left of the
+/// point come logically first), so it is measured from the text's left edge
+/// and mirrored for a right-to-left paragraph.
 fn tab_text(
     line: &LineBox,
     glyphs: &[GlyphAt],
@@ -442,23 +496,24 @@ fn tab_text(
         TabKind::Left => 0.0,
         TabKind::Center => width / 2.0,
         TabKind::Right => width,
-        TabKind::Decimal => {
-            let separator = aligned
+        TabKind::Decimal { sign } => {
+            let visual = |g: &GlyphAt| (g.run, g.glyph);
+            let left_of = |on: &dyn Fn(&GlyphAt) -> bool| {
+                let left = aligned.iter().filter(|&g| on(g));
+                left.map(|g| advance_of(line, g)).sum::<f32>()
+            };
+            let chars: Vec<char> = aligned
                 .iter()
-                .find(|g| matches!(text.as_bytes().get(g.at), Some(b'.' | b',')));
-            match separator {
+                .filter_map(|g| text.get(g.at..)?.chars().next())
+                .collect();
+            let left = match integer_end(&chars, sign) {
+                Some(IntegerEnd::Sign(i)) => left_of(&|g| visual(g) < visual(&aligned[i])),
+                Some(IntegerEnd::Digit(i)) => left_of(&|g| visual(g) <= visual(&aligned[i])),
                 None => width,
-                Some(dot) => {
-                    let before: f32 = aligned
-                        .iter()
-                        .filter(|g| (g.run, g.glyph) < (dot.run, dot.glyph))
-                        .map(|g| advance_of(line, g))
-                        .sum();
-                    match base {
-                        ShapingDirection::Ltr => before,
-                        ShapingDirection::Rtl => width - before,
-                    }
-                }
+            };
+            match base {
+                ShapingDirection::Ltr => left,
+                ShapingDirection::Rtl => width - left,
             }
         }
     };

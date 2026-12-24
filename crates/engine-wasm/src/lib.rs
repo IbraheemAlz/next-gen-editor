@@ -3779,6 +3779,20 @@ impl<'a> StyleContext<'a> {
         twips_to_layout_px(self.default_tab_twips() as i32, scale)
     }
 
+    /// Issue #881 — the document's decimal sign, which its decimal tab stops
+    /// align ([`engine::DocumentSettings::decimal_sign`]): its own setting,
+    /// else that of the language its text is in by default.
+    fn decimal_sign(&self) -> char {
+        let text = self.run_defaults.lang.as_deref();
+        let language = text
+            .and_then(|l| l.val.as_deref())
+            .or_else(|| self.theme?.font_lang.latin.as_deref());
+        match self.settings {
+            Some(settings) => settings.decimal_sign(language),
+            None => engine::decimal_sign::decimal_sign_of_language(language),
+        }
+    }
+
     /// Issue #355 — the layout font ids for a cascade-merged run style:
     /// `(Latin slot, complex-script slot)`, theme bindings resolved
     /// through the document theme (`SpanStyle::resolve_font`). The Latin
@@ -4642,7 +4656,7 @@ fn layout_note_paragraph_with_composition(
         marker_text: para.resolved_marker.clone(),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: None,
@@ -5323,7 +5337,7 @@ fn lay_out_header_footer_box(
                     marker_text: para.resolved_marker.clone(),
                     px_size_for_marker: cfg.px_size * scale,
                     inline_objects: &inline_infos,
-                    tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+                    tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
                     default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
@@ -5773,11 +5787,13 @@ fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, 
 /// (pt at scale=1) into `(device-px, layout::paragraph::TabKind)`
 /// pairs the layout pass consumes. `Clear` and `Bar` kinds drop here:
 /// neither is a stop (clear-of-inherited only matters for the cascade
-/// resolver; a bar is a rule a tab passes, issue #808). Sorted ascending
-/// by position.
+/// resolver; a bar is a rule a tab passes, issue #808). A decimal stop
+/// takes the document's sign along (issue #881). Sorted ascending by
+/// position.
 fn tab_stops_to_layout_px(
     stops: &[engine::TabStop],
     scale: f32,
+    sctx: StyleContext,
 ) -> Vec<layout::paragraph::TabStopPx> {
     let mut out: Vec<layout::paragraph::TabStopPx> = stops
         .iter()
@@ -5786,7 +5802,9 @@ fn tab_stops_to_layout_px(
                 engine::TabKind::Left => layout::paragraph::TabKind::Left,
                 engine::TabKind::Center => layout::paragraph::TabKind::Center,
                 engine::TabKind::Right => layout::paragraph::TabKind::Right,
-                engine::TabKind::Decimal => layout::paragraph::TabKind::Decimal,
+                engine::TabKind::Decimal => layout::paragraph::TabKind::Decimal {
+                    sign: sctx.decimal_sign(),
+                },
                 engine::TabKind::Clear | engine::TabKind::Bar => return None,
             };
             /* Issue #81 — the stop's leader rides to the renderer. */
@@ -7209,7 +7227,7 @@ fn with_paragraph_config<R>(
         marker_text: para.resolved_marker.clone(),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &inline_infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
@@ -14005,7 +14023,8 @@ impl Engine {
                                 composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, scale);
-                            let tab_stops_px = tab_stops_to_layout_px(&para.props.tab_stops, scale);
+                            let tab_stops_px =
+                                tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx);
                             let (lh_px, lh_exact, font_line) = paragraph_line_rule(
                                 para,
                                 &cfg,

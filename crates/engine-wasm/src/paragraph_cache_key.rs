@@ -352,6 +352,11 @@ pub(crate) fn paragraph_layout_key(
         position_pt.to_bits().hash(&mut h);
         hash_disc(kind, &mut h);
         leader.hash(&mut h);
+        /* Issue #881 — the setting (or the document's language) says where
+        the numbers behind a decimal stop align. */
+        if *kind == engine::TabKind::Decimal {
+            sctx.decimal_sign().hash(&mut h);
+        }
     }
 
     /* Issue #50 — the marker text and the numbering level's indent are
@@ -388,8 +393,9 @@ pub(crate) fn paragraph_layout_key(
         theme: _,
         theme_key,
         note_self_mark,
-        // The two settings a paragraph lays out with, hashed below: the
-        // automatic tab grid (#639) and automatic hyphenation (#326).
+        // The settings a paragraph lays out with: the automatic tab grid
+        // (#639) and automatic hyphenation (#326), hashed below, and the
+        // decimal sign (#881), hashed with the stops that align by it.
         settings: _,
         // Issue #356 — read only by the table layout, which lays out a
         // cell paragraph with its layered properties

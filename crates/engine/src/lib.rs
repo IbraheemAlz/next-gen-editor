@@ -259,6 +259,8 @@ pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
+/* Issue #881 — which character a document writes in front of its decimals. */
+pub mod decimal_sign;
 pub use date_language::{ArabicMonths, DateLanguage};
 pub mod html;
 /// Issue #617 — a table's own formatting across the HTML clipboard.
@@ -1438,6 +1440,13 @@ pub struct DocumentSettings {
     /// part passes through); absent from snapshots while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_tab_stop: Option<u32>,
+    /// Issue #881 — `<w:decimalSymbol w:val>` (§17.15.1.23): the character
+    /// in front of the document's decimals, which a decimal tab stop aligns.
+    /// `None` = the element is absent (or names no single mark). Read it
+    /// through [`Self::decimal_sign`], never raw. Read-only ingest (the part
+    /// passes through); absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimal_symbol: Option<char>,
     /// Issue #610 — `<w:gutterAtTop/>` (§17.15.1.49): the sections' gutter
     /// is at the top of the page. Read-only ingest like
     /// [`Self::mirror_margins`]; [`Self::gutter_on_top`] is the rule.
@@ -1497,6 +1506,7 @@ impl Default for DocumentSettings {
             track_revisions: false,
             mirror_margins: false,
             default_tab_stop: None,
+            decimal_symbol: None,
             gutter_at_top: false,
         }
     }

@@ -1269,6 +1269,21 @@ mod tests {
         assert_eq!(old.payload.settings.default_tab_stop, None);
     }
 
+    /// Issue #881 — so does its decimal sign.
+    #[test]
+    fn the_decimal_symbol_round_trips_and_stays_absent_when_unset() {
+        let key = b"decimal_symbol";
+        let has_key = |bytes: &[u8]| bytes.windows(key.len()).any(|w| w == key);
+        let plain = DocumentTree::from_text("a\t1,5");
+        assert!(!has_key(&encode(&plain).unwrap()));
+        let mut own = plain.clone();
+        own.settings.decimal_symbol = Some(',');
+        let bytes = encode(&own).unwrap();
+        let back: Decoded<DocumentTree> = decode(&bytes).unwrap();
+        assert_eq!(back.payload.settings.decimal_symbol, Some(','));
+        assert_eq!(encode(&back.payload).unwrap(), bytes, "byte-stable");
+    }
+
     /// Issue #79 — the `<w:bidiVisual>` flag survives crash recovery.
     #[test]
     fn table_bidi_visual_round_trips() {

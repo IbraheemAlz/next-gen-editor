@@ -1236,7 +1236,8 @@ Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
 `<w:defaultTabStop>` (#639) is no toggle: it is read into
 `DocumentSettings::default_tab_stop` and passes through with the part
 (`default_tab_stop.docx`); only a part minted for a package that has none
-writes it. A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
+writes it. So does `<w:decimalSymbol>` (#881,
+`DocumentSettings::decimal_symbol`: one mark, else unset). A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
 never a stop.
 
 ## `styles.xml` is patched, not regenerated (issue #371)
