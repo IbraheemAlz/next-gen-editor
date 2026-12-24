@@ -268,6 +268,7 @@ export function previousSessionNotice(
     if (list.length > 1) {
         /* Issue #653 - nobody is left to wonder where the fourth one is. */
         const gone = list.reduce((sum, s) => sum + (s.gaveWay ?? 0), 0);
+        const waiting = newest.waiting ?? 0;
         return [
             {
                 kind: 'previous-session',
@@ -275,6 +276,10 @@ export function previousSessionNotice(
                 detail:
                     `${list.length} earlier documents were kept aside ` +
                     `(the newest: last edit around ${when}).` +
+                    (waiting > 0
+                        ? ` ${waiting === 1 ? 'An older one is' : `${waiting} older ones are`} kept, ` +
+                          'too, and offered when you have decided on one of these.'
+                        : '') +
                     (gone > 0
                         ? ` ${gone === 1 ? 'An older one is' : `${gone} older ones are`} gone: ` +
                           'only the latest are kept.'

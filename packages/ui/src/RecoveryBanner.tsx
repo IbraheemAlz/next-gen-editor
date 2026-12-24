@@ -72,7 +72,8 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
        (the session stays archived: the next boot offers it again). Issue
        #1022 - a document set aside after that is a new offer. */
     const [previousDismissed, setPreviousDismissed] = createSignal(0);
-    const newestPrevious = () => state.previousSessions()[0]?.archivedAt ?? 0;
+    const newestPrevious = () =>
+        Math.max(0, ...state.previousSessions().map((entry) => entry.archivedAt));
     const [busy, setBusy] = createSignal(false);
     /* Issue #649 - a Recover / Discard that failed says why (Recover refuses
        when the current session's unsaved edits cannot be set aside). */

@@ -9,6 +9,9 @@ import type { Command, Event } from '../../../crates/engine-wasm/pkg/engine_wasm
 
 vi.mock('./tab-session', () => ({
     claimTabSession: async () => ({ token: 't', db: 'engine-log', sweptArchives: 0 }),
+    keepSweeping: () => ({ look: async () => undefined, stop: () => undefined }),
+    makeRoom: async () => undefined,
+    waitingSessions: async () => 0,
 }));
 
 import { EngineClient, VELLO_TRAP_LIMIT, type RecoveryInfo } from './engine-client';

@@ -191,10 +191,11 @@ afterEach(() => {
 
 describe('isTabGone (the one liveness rule)', () => {
     const now = 1_000_000;
-    const beat = (age: number, left = false) => ({
+    const beat = (age: number, left = false, lock = false) => ({
         at: now - age,
         instance: 'i',
         ...(left ? { left: true } : {}),
+        ...(lock ? { lock: true } : {}),
     });
 
     it('a held liveness lock is a running page, however stale its beat (#645)', () => {
@@ -213,6 +214,13 @@ describe('isTabGone (the one liveness rule)', () => {
         expect(tabs.isTabGone(beat(tabs.TAB_STALE_MS - 1), now, false)).toBe(false);
         expect(tabs.isTabGone(beat(tabs.TAB_STALE_MS + 1), now, false)).toBe(true);
         expect(tabs.isTabGone(undefined, now, false)).toBe(true);
+    });
+
+    it('a page that held a lock is gone as soon as nobody holds it, but for a reload (#443)', () => {
+        expect(tabs.isTabGone(beat(0, false, true), now, false)).toBe(true);
+        expect(tabs.isTabGone(beat(0, true, true), now, false)).toBe(false);
+        /* Whether it is held cannot be asked: the beat decides alone. */
+        expect(tabs.isTabGone(beat(0, false, true), now)).toBe(false);
     });
 
     it('without Web Locks the beat is stale only past the throttled-timer bound', () => {
@@ -263,14 +271,13 @@ describe('claimTabSession with Web Locks (#645)', () => {
         expect(await log.listArchive()).toEqual([]);
     });
 
-    it("a tab whose page died is gone once its beat is stale: its unsaved log is archived and its database deleted", async () => {
+    it("a tab whose page died is gone at once: its unsaved log is archived and its database deleted", async () => {
         const a = newPage();
         await claim(a);
         const b = newPage();
         const sb = await claim(b);
         await unsavedLog(sb.db, 'orphaned');
         kill(b, sb);
-        vi.setSystemTime(Date.now() + tabs.TAB_STALE_MS + 1);
 
         const c = newPage();
         const sc = await claim(c);
@@ -279,18 +286,45 @@ describe('claimTabSession with Web Locks (#645)', () => {
         expect(await log.listArchive()).toHaveLength(1);
     });
 
-    it('a dead page whose last beat is still fresh is not swept yet (a page holding no lock looks the same)', async () => {
+    it('a page that holds no lock (a build before #645) is live while its beat is fresh', async () => {
         const a = newPage();
         await claim(a);
         const b = newPage();
         const sb = await claim(b);
         await unsavedLog(sb.db);
         kill(b, sb);
+        localStore.setItem(
+            `nge.tab-hb.${sb.token}`,
+            JSON.stringify({ at: Date.now(), instance: 'an older build' }),
+        );
         vi.setSystemTime(Date.now() + tabs.TAB_STALE_MS - 1);
 
         const sc = await claim(newPage());
         expect(sc.sweptArchives).toBe(0);
         expect(await dbNames()).toContain(sb.db);
+    });
+
+    it('a tab that crashed and is loaded again at once is the same tab, on its own log (#443)', async () => {
+        const a = newPage();
+        const sa = await claim(a);
+        await unsavedLog(log.PRIMARY_DB, 'typed before the crash');
+        kill(a, sa);
+
+        const again = await claim(newPage({ session: a.session }));
+        expect(again.token).toBe(sa.token);
+        expect(again.db).toBe(log.PRIMARY_DB);
+        expect(await log.inspectActiveLog(log.PRIMARY_DB)).toMatchObject({
+            clean: false,
+            hasContent: true,
+        });
+    });
+
+    it('a tab opened right behind a crash takes over the log that is left (#443)', async () => {
+        const a = newPage();
+        const sa = await claim(a);
+        await unsavedLog(log.PRIMARY_DB, 'typed before the crash');
+        kill(a, sa);
+        expect((await claim(newPage())).db).toBe(log.PRIMARY_DB);
     });
 
     it('a duplicated tab gets a fresh token while the original runs, even with a stale beat', async () => {
@@ -352,5 +386,221 @@ describe('claimTabSession without Web Locks (heartbeat fallback)', () => {
         const sc = await claim(newPage({ locks: false }));
         expect(sc.db).toBe(log.PRIMARY_DB);
         expect(localStore.getItem('nge.log-owner')).toBe(sc.token);
+    });
+});
+
+describe('planSweep (#443)', () => {
+    const closed = (...at: number[]) => at.map((closedAt) => ({ name: `t${closedAt}`, closedAt }));
+    const names = (plan: Array<{ name: string }>): string => plan.map((l) => l.name).join(' ');
+
+    it('offers the latest closed, the last one last', () => {
+        expect(names(tabs.planSweep(closed(5, 1, 4, 2, 3), []))).toBe('t3 t4 t5');
+        expect(names(tabs.planSweep(closed(1, 2), []))).toBe('t1 t2');
+        expect(names(tabs.planSweep([], [1, 2, 3]))).toBe('');
+    });
+
+    it('an older one than what is offered waits, a later one does not', () => {
+        expect(names(tabs.planSweep(closed(1, 2), [7, 8, 9]))).toBe('');
+        expect(names(tabs.planSweep(closed(1, 2), [8, 9]))).toBe('t2');
+        expect(names(tabs.planSweep(closed(1, 10), [7, 8, 9]))).toBe('t10');
+        expect(names(tabs.planSweep(closed(7), [7, 8, 9])), 'no change without need').toBe('');
+    });
+});
+
+describe('closed tabs, seen by one that runs (#443)', () => {
+    /** What the entries of the ring were typed as, the newest first. */
+    const offered = async (): Promise<string[]> => {
+        const list = await log.listArchive();
+        log.setActiveLogDb('engine-log-reader');
+        const texts: string[] = [];
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const open = indexedDB.open(log.PRIMARY_DB);
+            open.onsuccess = () => resolve(open.result);
+            open.onerror = () => reject(open.error);
+        });
+        for (const { id } of list) {
+            const row = await new Promise<{ commands: Array<{ cmd: { text: string } }> }>((resolve) => {
+                const get = db.transaction('archive').objectStore('archive').get(id);
+                get.onsuccess = () => resolve(get.result);
+            });
+            texts.push(row.commands.map((c) => c.cmd.text).join(''));
+        }
+        db.close();
+        return texts;
+    };
+
+    /** Tabs that typed their names and were closed one after the other. */
+    async function closedTabs(...names: string[]): Promise<string[]> {
+        const dbs: string[] = [];
+        for (const name of names) {
+            const page = newPage();
+            const s = await claim(page);
+            await unsavedLog(s.db, name);
+            kill(page, s);
+            localStore.setItem(
+                `nge.tab-hb.${s.token}`,
+                JSON.stringify({ at: Date.now(), instance: name, left: true, lock: true }),
+            );
+            dbs.push(s.db);
+            vi.setSystemTime(Date.now() + 1000);
+        }
+        return dbs;
+    }
+
+    /** One look of `self`, as its timer does it. */
+    async function look(self: { token: string; db: string }): Promise<number> {
+        let offers = 0;
+        const sweeper = tabs.keepSweeping(self, () => void (offers += 1));
+        sweeper.stop();
+        await sweeper.look();
+        return offers;
+    }
+
+    it('nothing is lost by closing five tabs: three are offered, the others follow', async () => {
+        const self = await claim(newPage());
+        await closedTabs('one', 'two', 'three', 'four', 'five');
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['five', 'four', 'three']);
+        expect(await tabs.waitingSessions(self)).toBe(2);
+        expect(await look(self), 'no news').toBe(0);
+
+        await log.discardArchive((await log.listArchive())[0]!.id);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['four', 'three', 'two']);
+        await log.discardArchive((await log.listArchive())[2]!.id);
+        await look(self);
+        expect(await offered()).toEqual(['four', 'three', 'one']);
+        expect(await tabs.waitingSessions(self)).toBe(0);
+        expect((await log.listArchive()).every((a) => a.gaveWay === undefined)).toBe(true);
+    });
+
+    it('offers nobody has decided on stand back for a tab closed later, they are not lost', async () => {
+        for (const text of ['old 1', 'old 2', 'old 3']) {
+            await unsavedLog(log.PRIMARY_DB, text);
+            await log.archiveLog();
+            vi.setSystemTime(Date.now() + 1000);
+        }
+        await log.markArchiveSeen((await log.listArchive()).map((a) => a.id));
+        const self = await claim(newPage());
+        await closedTabs('just now');
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['just now', 'old 3', 'old 2']);
+        expect(await tabs.waitingSessions(self)).toBe(1);
+        expect(await look(self), 'and it stays like that').toBe(0);
+        await log.discardArchive((await log.listArchive())[0]!.id);
+        await look(self);
+        expect(await offered()).toEqual(['old 3', 'old 2', 'old 1']);
+        expect(await tabs.waitingSessions(self)).toBe(0);
+    });
+
+    it('makeRoom: the session of this very tab pushes nobody out either', async () => {
+        for (const text of ['old 1', 'old 2', 'old 3', 'mine']) {
+            await unsavedLog(log.PRIMARY_DB, text);
+            await tabs.makeRoom();
+            await log.archiveLog();
+            vi.setSystemTime(Date.now() + 1000);
+        }
+        expect(await offered()).toEqual(['mine', 'old 3', 'old 2']);
+        const self = { token: 'me', db: log.PRIMARY_DB };
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        expect(await tabs.waitingSessions(self)).toBe(1);
+    });
+
+    it('beyond the limit the longest closed go, and the banner says how many', async () => {
+        const gaveWay = async (): Promise<number> =>
+            (await log.listArchive()).reduce((sum, a) => sum + (a.gaveWay ?? 0), 0);
+        const self = await claim(newPage());
+        const names = Array.from({ length: tabs.TAB_DBS_MAX + 3 }, (_, i) => `tab ${i}`);
+        await closedTabs(...names);
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        await look(self);
+        expect(await offered()).toEqual(names.slice(-3).reverse());
+        expect(await tabs.waitingSessions(self)).toBe(tabs.TAB_DBS_MAX);
+        expect(await gaveWay()).toBe(0);
+
+        await closedTabs('one more', 'and another');
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        await look(self);
+        expect(await offered()).toEqual(['and another', 'one more', names.at(-1)]);
+        expect(await tabs.waitingSessions(self)).toBe(tabs.TAB_DBS_MAX);
+        expect(await gaveWay()).toBe(2);
+        /* The two that went were the first two. */
+        for (const { id } of await log.listArchive()) await log.discardArchive(id);
+        for (let i = 0; i < 3; i++) await look(self);
+        for (const { id } of await log.listArchive()) await log.discardArchive(id);
+        await look(self);
+        for (const { id } of await log.listArchive()) await log.discardArchive(id);
+        await look(self);
+        expect(await offered()).toEqual(['tab 3', 'tab 2']);
+    });
+
+    it('many tabs closed at one stroke: the same', async () => {
+        const self = await claim(newPage());
+        const pages = Array.from({ length: tabs.TAB_DBS_MAX + 5 }, () => newPage());
+        const opened = [];
+        for (const page of pages) opened.push(await claim(page));
+        for (const [i, s] of opened.entries()) {
+            await unsavedLog(s.db, `tab ${i}`);
+            vi.setSystemTime(Date.now() + 1);
+            kill(pages[i]!, s);
+        }
+        await look(self);
+        const last = opened.length - 1;
+        expect(await tabs.waitingSessions(self)).toBe(tabs.TAB_DBS_MAX);
+        expect(await log.listArchive()).toHaveLength(3);
+        const gaveWay = (await log.listArchive()).map((a) => a.gaveWay ?? 0);
+        expect(gaveWay.reduce((sum, n) => sum + n, 0)).toBe(last + 1 - 3 - tabs.TAB_DBS_MAX);
+    });
+
+    it('what was saved is not offered, its database goes', async () => {
+        const self = await claim(newPage());
+        const [db] = await closedTabs('saved');
+        log.setActiveLogDb(db!);
+        await log.writeCleanMarker(true);
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        expect(await look(self)).toBe(0);
+        expect(await dbNames()).not.toContain(db);
+        expect(await log.listArchive()).toEqual([]);
+    });
+
+    it('the log of the main database is offered by a tab beside it, once', async () => {
+        const first = newPage();
+        const s1 = await claim(first);
+        const self = await claim(newPage());
+        expect([s1.db, self.db]).toEqual([log.PRIMARY_DB, expect.stringMatching(/^engine-log-/)]);
+        await unsavedLog(log.PRIMARY_DB, 'first tab');
+        expect(await look(self), 'it runs').toBe(0);
+        kill(first, s1);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['first tab']);
+        /* The next tab finds an empty log there. */
+        expect(await log.inspectActiveLog(log.PRIMARY_DB)).toMatchObject({
+            clean: true,
+            hasContent: false,
+        });
+        expect(await look(self)).toBe(0);
+        expect((await claim(newPage())).db).toBe(log.PRIMARY_DB);
+    });
+
+    it('a tab in the background leaves it to the one somebody looks at', async () => {
+        const self = await claim(newPage());
+        await closedTabs('closed by mistake');
+        const page = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
+        vi.stubGlobal('document', page);
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const found = vi.fn();
+        const sweeper = tabs.keepSweeping(self, found);
+        await vi.advanceTimersByTimeAsync(3 * tabs.TAB_SWEEP_MS);
+        expect(await log.listArchive()).toEqual([]);
+
+        page.visibilityState = 'visible';
+        page.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(tabs.TAB_FIRST_SWEEP_MS);
+        await vi.waitFor(() => expect(found).toHaveBeenCalledTimes(1));
+        sweeper.stop();
+        vi.stubGlobal('document', undefined);
+        expect(await offered()).toEqual(['closed by mistake']);
     });
 });
