@@ -23,6 +23,8 @@ export interface Img {
     /** The picture's display extent (`<wp:extent>`), EMU. */
     width_emu: number;
     height_emu: number;
+    /** A text box is listed with the pictures (issue #167). */
+    text_box?: boolean;
 }
 
 export const dispatch = (page: Page, cmd: unknown): Promise<any> =>
