@@ -26,7 +26,8 @@
         "tab-stops-decimal-kind-ltr",
         "tab-stops-right-kind-ltr",
         "table-merges",
-        "theme-fonts"
+        "theme-fonts",
+        "visible-text"
     ],
     "vello": [
         "a4-justified-mixed",

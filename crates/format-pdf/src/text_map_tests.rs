@@ -7,7 +7,8 @@
 //! issue #681 / #711 export notes.
 
 use super::test_support::{
-    content_streams, decode_codes, extracted_pieces, extracted_text, text_blocks, to_unicode_cmaps,
+    content_streams, decode_codes, extracted_pieces, extracted_text, searchable_text, text_blocks,
+    to_unicode_cmaps,
 };
 use super::*;
 use layout::{Margins, ParagraphConfig, Size, StyleSpan, layout_paragraph};
@@ -366,6 +367,71 @@ pub(super) fn text_layer_fixture() -> (FontStack, PageBox, Vec<&'static str>) {
     let page = page(&stack, &paras);
     let texts = paras.iter().map(|p| p.text).collect();
     (stack, page, texts)
+}
+
+/* ================================================================
+Issue #861 — colour emoji: pictures on the page, text in the layer.
+================================================================ */
+
+const EMOJI: &str = "Hi \u{1F600} \u{1F44D}\u{1F3FD} \u{2764}\u{FE0F} \
+    \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} 1\u{FE0F}\u{20E3}!";
+
+/// The `tools/pdf-validate --native` emoji document: one line, and its text.
+pub(super) fn emoji_fixture() -> (FontStack, PageBox, Vec<&'static str>) {
+    let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
+    for (id, file) in [
+        ("liberation", "../../ts/fonts/LiberationSans-Regular.ttf"),
+        ("noto-emoji", "../../ts/public/fonts/NotoColorEmoji.ttf"),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        let face = LoadedFont::parse(id.into(), std::fs::read(path).expect("font file"));
+        faces.insert(id.into(), Arc::new(face.expect("parse font")));
+    }
+    let stack = FontStack::from_faces(faces, "liberation");
+    let page = page(&stack, &[Para::ltr(EMOJI)]);
+    (stack, page, vec![EMOJI])
+}
+
+#[test]
+fn emoji_are_pictures_that_read_as_their_text() {
+    let (stack, page, texts) = emoji_fixture();
+    for profile in [
+        PdfProfile::Plain,
+        PdfProfile::A1b,
+        PdfProfile::A2u,
+        PdfProfile::X3,
+        PdfProfile::Ua1,
+    ] {
+        let mut pdf = Vec::new();
+        let report = export_pdf_with_media(
+            std::slice::from_ref(&page),
+            &stack,
+            &texts,
+            &HashMap::new(),
+            profile,
+            &mut pdf,
+        )
+        .expect("export");
+        assert_eq!(report, PdfExportReport::default(), "{profile:?}");
+        assert_eq!(extracted_text(&pdf)[0], format!("{EMOJI}\n"), "{profile:?}");
+        let content = content_streams(&pdf).concat();
+        let painted = |name: &str| {
+            let op = format!("/{name} Do");
+            content
+                .windows(op.len())
+                .filter(|w| *w == op.as_bytes())
+                .count()
+        };
+        for i in 0..5 {
+            assert_eq!(painted(&format!("Em{i}")), 1, "{profile:?}: Em{i}");
+        }
+        /* The megabytes of the face stay out; PDF/A-1 and X-3 have no
+        transparency. */
+        assert!(pdf.len() < 200_000, "{profile:?}: {} bytes", pdf.len());
+        let masks = searchable_text(&pdf).matches("/SMask").count();
+        let opaque = matches!(profile, PdfProfile::A1b | PdfProfile::X3);
+        assert_eq!(masks, if opaque { 0 } else { 5 }, "{profile:?}");
+    }
 }
 
 /* ================================================================

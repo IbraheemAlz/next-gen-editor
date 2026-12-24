@@ -1,0 +1,215 @@
+//! Issue #861 — colour emoji in a PDF.
+//!
+//! A glyph of a colour-bitmap face (Noto Color Emoji) is a PNG: no embedded
+//! PDF font can hold it, and the face itself is megabytes. Each glyph shown is
+//! one image XObject, painted where the canvas paints it ([`paint`]).
+//!
+//! `Do` is not allowed inside a text object, so the emoji's TEXT is a layer of
+//! its own ([`show_text`]): an invisible space in the run's own face, as wide as
+//! the picture, inside a `/Span << /ActualText (…) >>` sequence. A reader finds,
+//! selects and copies the emoji there. In a tagged export that span is the
+//! paragraph's content and the picture is an artifact.
+
+use crate::text_map::{self, RunSource, UnicodeMap};
+use crate::{Res, for_each_paragraph, run_advance};
+use layout::{PageBox, ParagraphBox, VisualRun};
+use pdf_writer::types::TextRenderingMode;
+use pdf_writer::{Content, Name, Str, TextStr};
+use std::collections::HashMap;
+use text_pipeline::{FontStack, LoadedFont};
+
+/// A colour face's id and one of its glyphs.
+pub(crate) type ColorKey = (String, u16);
+
+/// Every glyph run `page` paints, markers and line numbers included.
+pub(crate) fn for_each_run(page: &PageBox, f: &mut impl FnMut(&VisualRun)) {
+    let mut collect = |para: &ParagraphBox| {
+        if let Some(marker) = &para.marker {
+            f(&marker.run);
+        }
+        for run in para.lines.iter().flat_map(|l| &l.runs) {
+            f(run);
+        }
+    };
+    for_each_paragraph(&page.blocks, &mut collect);
+    for hf in [&page.header, &page.footer].into_iter().flatten() {
+        for_each_paragraph(&hf.blocks, &mut collect);
+    }
+    page.footnotes.for_each_paragraph(&mut collect);
+    page.endnotes.for_each_paragraph(&mut collect);
+    for tb in page.floats.iter().filter_map(|f| f.text_box.as_deref()) {
+        tb.for_each_story_blocks(&mut |blocks| for_each_paragraph(blocks, &mut collect));
+    }
+    for n in &page.decor.line_numbers {
+        f(&n.run);
+    }
+}
+
+fn color_face<'s>(run: &VisualRun, fonts: &'s FontStack) -> Option<&'s LoadedFont> {
+    fonts.face(&run.font).filter(|f| f.is_color())
+}
+
+/// The font a run's text layer is in, the one to embed: its own; for a colour
+/// face the text face its line metrics come from (else any), `None` when no
+/// text face is loaded.
+pub(crate) fn text_font<'a>(run: &'a VisualRun, fonts: &'a FontStack) -> Option<&'a str> {
+    if color_face(run, fonts).is_none() {
+        return Some(&run.font);
+    }
+    let any = || {
+        fonts
+            .resolve_covering(' ')
+            .filter(|(_, face)| !face.is_color())
+            .map(|(id, _)| id)
+    };
+    run.metrics_font
+        .as_ref()
+        .filter(|id| fonts.face(id).is_some_and(|f| !f.is_color()))
+        .or_else(any)
+        .map(String::as_str)
+}
+
+/// The colour glyphs `page` shows, in paint order.
+pub(crate) fn used(page: &PageBox, fonts: &FontStack) -> Vec<ColorKey> {
+    let mut keys: Vec<ColorKey> = Vec::new();
+    for_each_run(page, &mut |run| {
+        if color_face(run, fonts).is_some() {
+            for g in run.glyphs.iter().filter(|g| text_map::shows(g)) {
+                let key = (run.font.clone(), g.id);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+    });
+    keys
+}
+
+/// The `/ToUnicode` entry of the space [`show_text`] shows.
+pub(crate) fn add_mappings(
+    run: &VisualRun,
+    fonts: &FontStack,
+    maps: &mut HashMap<String, UnicodeMap>,
+) {
+    if color_face(run, fonts).is_some()
+        && let Some(font) = text_font(run, fonts)
+        && let Some(space) = fonts.face(font).and_then(|f| f.glyph_id(' '))
+    {
+        maps.entry(font.to_string())
+            .or_default()
+            .entry(space)
+            .or_insert_with(|| vec![' ']);
+    }
+}
+
+/// [`crate::show_run`] for a run in a colour face: its text layer. `None` for
+/// any other run; else the run's advance.
+pub(crate) fn show_text(
+    content: &mut Content,
+    page_h: f32,
+    run: &VisualRun,
+    src: &RunSource<'_>,
+    [run_x, baseline]: [f32; 2],
+    res: &Res<'_>,
+) -> Option<f32> {
+    color_face(run, res.stack)?;
+    let layer = text_font(run, res.stack).and_then(|font| {
+        let face = res.stack.face(font)?;
+        let space = face.glyph_id(' ')?;
+        let width = face.glyph_metrics(' ', run.attrs.px_size).ok()?;
+        let width = width.advance_width;
+        let (_, fo) = res.fonts.iter().find(|(id, _)| id == font)?;
+        (width > 0.0).then_some((fo, space, width))
+    });
+    if let Some((fo, _, _)) = layer {
+        content.set_font(Name(fo.resource.as_bytes()), run.attrs.px_size);
+        content.set_text_rendering_mode(TextRenderingMode::Invisible);
+    }
+    let y = page_h - (baseline - run.attrs.baseline_shift_px);
+    let mut pen = 0.0_f32;
+    for cluster in text_map::run_clusters(run, src) {
+        let glyphs = &run.glyphs[cluster.glyphs.clone()];
+        let x = run_x + pen;
+        let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+        pen += advance;
+        let mut shown = glyphs.iter().filter(|g| text_map::shows(g)).peekable();
+        let Some(first) = shown.peek().copied() else {
+            continue;
+        };
+        if !shown.any(|g| res.color.contains_key(&(run.font.clone(), g.id))) {
+            res.notes.borrow_mut().missing_glyphs += 1;
+        }
+        let (Some((fo, space, width)), Some(text)) = (layer, cluster.source_text()) else {
+            continue;
+        };
+        if !(x.is_finite() && y.is_finite() && advance.is_finite()) {
+            res.notes.borrow_mut().non_finite += 1;
+            continue;
+        }
+        if let Some(sem) = res.sem {
+            sem.glyph(content, run.source_range.start + first.cluster);
+        }
+        content
+            .begin_marked_content_with_properties(Name(b"Span"))
+            .properties()
+            .actual_text(TextStr(text));
+        content.set_text_matrix([advance / width, 0.0, 0.0, 1.0, x, y]);
+        content.show(Str(&fo.show_code(space).to_be_bytes()));
+        content.end_marked_content();
+    }
+    if layer.is_some() {
+        content.set_text_rendering_mode(TextRenderingMode::Fill);
+    }
+    Some(pen)
+}
+
+/// Paint the pictures of `para`'s colour runs, `para_x` / `para_y` its
+/// absolute origin in layout space.
+pub(crate) fn paint(
+    content: &mut Content,
+    page_h: f32,
+    para: &ParagraphBox,
+    [para_x, para_y]: [f32; 2],
+    res: &Res<'_>,
+) {
+    if res.color.is_empty() {
+        return;
+    }
+    let mut paint_run = |run: &VisualRun, x: f32, baseline: f32| {
+        let Some(face) = color_face(run, res.stack) else {
+            return;
+        };
+        let mut pen = x;
+        for g in &run.glyphs {
+            let at = pen + g.x_offset;
+            pen += g.x_advance;
+            let name = res.color.get(&(run.font.clone(), g.id));
+            let (true, Some(name), Some(glyph)) =
+                (text_map::shows(g), name, face.color_glyph(g.id))
+            else {
+                continue;
+            };
+            let y = baseline - g.y_offset - run.attrs.baseline_shift_px;
+            let [x, top, w, h] = glyph.rect_at(at, y, run.attrs.px_size);
+            if !(w > 0.0 && h > 0.0 && [x, top, w, h].iter().all(|v| v.is_finite())) {
+                continue;
+            }
+            content.save_state();
+            content.transform([w, 0.0, 0.0, h, x, page_h - (top + h)]);
+            content.x_object(Name(name.as_bytes()));
+            content.restore_state();
+        }
+    };
+    if let Some(m) = &para.marker {
+        let baseline = para_y + m.origin.y + m.baseline;
+        paint_run(&m.run, para_x + m.origin.x, baseline);
+    }
+    for line in &para.lines {
+        let baseline = para_y + line.origin.y + line.baseline;
+        let mut x = para_x + line.origin.x;
+        for run in &line.runs {
+            paint_run(run, x, baseline);
+            x += run_advance(run);
+        }
+    }
+}

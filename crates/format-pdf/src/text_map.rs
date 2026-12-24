@@ -518,6 +518,11 @@ pub(crate) fn harvest(
             h.run(&n.run, &RunSource::marker(n));
         }
     }
+    for page in pages {
+        crate::color_glyphs::for_each_run(page, &mut |run| {
+            crate::color_glyphs::add_mappings(run, fonts, &mut h.maps);
+        });
+    }
     h.finish(fonts)
 }
 

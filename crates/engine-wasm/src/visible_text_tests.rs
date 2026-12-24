@@ -279,3 +279,112 @@ fn dingbat_bullets_paint_once_the_symbols_face_is_loaded() {
     let boxed = glyph_of(&e, "test-latin", engine::run_content::UNKNOWN_SYMBOL);
     assert!(!drawn.contains(&("test-latin".to_string(), boxed)));
 }
+
+fn load_emoji(e: &mut Engine) {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../ts/public/fonts/NotoColorEmoji.ttf"
+    );
+    ok(
+        e,
+        Command::LoadFont {
+            id: "noto-emoji".into(),
+            bytes: std::fs::read(path).expect("font file"),
+        },
+    );
+}
+
+/// The colour pictures the page paints.
+fn pictures(e: &Engine) -> usize {
+    let face = &e.fonts["noto-emoji"];
+    painted(e)
+        .iter()
+        .filter(|(font, id)| font == "noto-emoji" && face.color_glyph(*id).is_some())
+        .count()
+}
+
+/// Acceptance (#861 item 3): an emoji is named to the shell as one, and once
+/// the colour face is there every sequence is ONE picture, one caret stop
+/// each way and one Backspace, on a line as tall as before.
+#[test]
+fn an_emoji_sequence_is_one_picture_one_stop_and_one_backspace() {
+    let height = |e: &Engine| {
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        pages[0].blocks[0].size().height
+    };
+    let line = height(&engine_typed("ab"));
+    for emoji in [
+        "\u{1F600}",
+        "\u{2705}",
+        "\u{2764}\u{FE0F}",
+        "\u{1F44D}\u{1F3FD}",
+        FAMILY,
+        "\u{1F1F8}\u{1F1E6}",
+        "1\u{FE0F}\u{20E3}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    ] {
+        let mut e = engine_typed(&format!("a{emoji}b"));
+        let (text, named) = reported(&mut e).expect("a report");
+        assert_eq!(text, "", "{emoji}: not asked for as text");
+        assert!(!named.is_empty(), "{emoji}");
+        load_emoji(&mut e);
+        assert_eq!(pictures(&e), 1, "{emoji}");
+        assert_eq!(reported(&mut e), None, "{emoji}");
+        assert_eq!(height(&e), line, "{emoji}");
+
+        let end = 1 + emoji.len() as u32;
+        for (direction, stop) in [
+            (MoveDirection::Left, end),
+            (MoveDirection::Left, 1),
+            (MoveDirection::Right, end),
+        ] {
+            ok(
+                &mut e,
+                Command::MoveCaret {
+                    direction,
+                    extend: false,
+                },
+            );
+            assert_eq!(caret(&e), stop, "{emoji}");
+        }
+        ok(
+            &mut e,
+            Command::DeleteAtCaret {
+                forward: false,
+                by_word: false,
+            },
+        );
+        assert_eq!(body_text(&e), "ab", "{emoji}");
+    }
+}
+
+/// A text symbol stays text: black, from the symbols face, also with the
+/// colour face loaded; U+FE0E keeps an emoji that way. And digits never come
+/// from the colour face, which maps them for its keycaps and draws nothing.
+#[test]
+fn text_symbols_and_digits_do_not_become_pictures() {
+    let mut e = engine_typed("12 \u{2714} \u{2600} \u{231A}\u{FE0E} \u{A9}");
+    assert_eq!(
+        reported(&mut e),
+        Some(("\u{231A}\u{2600}\u{2714}".into(), String::new()))
+    );
+    load_symbols(&mut e);
+    load_emoji(&mut e);
+    assert!(painted(&e).iter().all(|(font, _)| font != "noto-emoji"));
+    assert_eq!(reported(&mut e), None);
+    type_text(&mut e, "\u{231A}");
+    assert_eq!(pictures(&e), 1, "the same watch, as an emoji");
+    ok(&mut e, Command::SelectAll);
+    ok(
+        &mut e,
+        Command::ApplyFormatting {
+            range: None,
+            attrs: TextAttrsPatch {
+                font_family: Some("Noto Color Emoji".into()),
+                ..super::mutation_signal_tests::no_attrs()
+            },
+        },
+    );
+    let digit = ("test-latin".to_string(), glyph_of(&e, "test-latin", '1'));
+    assert!(painted(&e).contains(&digit));
+}

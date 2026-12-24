@@ -246,6 +246,8 @@ pub struct LoadedFont {
     /// every shaped piece.
     weight: u16,
     italic: bool,
+    /// Issue #861 — the glyphs are colour pictures ([`Self::is_color`]).
+    color: bool,
 }
 
 /// Issue #329 — identifies the face (id, units per em, family names);
@@ -280,6 +282,12 @@ impl LoadedFont {
         let family_names = name_table_families(&rb_face);
         let line_metrics = word_line_metrics(&rb_face);
         let attributes = face.attributes();
+        let color = [b"CBDT", b"sbix"].into_iter().any(|tag| {
+            rb_face
+                .raw_face()
+                .table(rustybuzz::ttf_parser::Tag::from_bytes(tag))
+                .is_some()
+        });
         Ok(Self {
             id,
             data,
@@ -289,7 +297,17 @@ impl LoadedFont {
             line_metrics,
             weight: attributes.weight().0,
             italic: !matches!(attributes.style(), swash::Style::Normal),
+            color,
         })
+    }
+
+    /// Issue #861 — a colour-bitmap face (Noto Color Emoji): its glyphs are
+    /// pictures ([`Self::color_glyph`]), drawn without the text's colour,
+    /// weight or slant. The stack offers it for emoji
+    /// ([`FontStack::resolve_color_cluster`]) and, for other text, only when
+    /// no other face has the character.
+    pub fn is_color(&self) -> bool {
+        self.color
     }
 
     /// Issue #329 — the family names the face's `name` table declares
@@ -557,6 +575,9 @@ pub struct Synthesis {
 impl Synthesis {
     /// The requested weight / slant `face` does not have.
     fn lacking(face: &LoadedFont, bold: bool, italic: bool) -> Self {
+        if face.is_color() {
+            return Self::default();
+        }
         Self {
             faux_bold: bold && !face.is_bold(),
             faux_italic: italic && !face.is_italic(),
@@ -628,7 +649,9 @@ impl FontStack {
         fallback_chain.extend(others);
         /* Issue #329 — the family-name index. */
         let mut by_family: HashMap<String, Vec<FontId>> = HashMap::new();
-        for (id, face) in &faces {
+        /* Issue #861 — never a colour face: it maps digits and spaces too,
+        for its keycaps, and draws nothing for them. */
+        for (id, face) in faces.iter().filter(|(_, face)| !face.is_color()) {
             let keys = std::iter::once(family_key(id))
                 .chain(face.family_names().iter().map(|n| family_key(n)));
             for key in keys.filter(|k| !k.is_empty()) {
@@ -757,6 +780,7 @@ impl FontStack {
         let probe = script_probe(script);
         if let Some((id, face)) = self.faces.get_key_value(family)
             && probe.is_none_or(|c| face.covers(c))
+            && !face.is_color()
         {
             let (id, face) = closest_style(
                 self.family_members(id, script),
@@ -894,8 +918,20 @@ impl FontStack {
     /// The walk behind [`Self::default_face`] and [`Self::resolve_cluster`],
     /// over the faces `fits` accepts: the family of the first face of
     /// [`Self::walk_order`] with an upright, regular-weight member (else the
-    /// first face's), then that family's closest weight / slant.
+    /// first face's), then that family's closest weight / slant. Colour faces
+    /// come after every other (issue #861).
     fn walk_families(
+        &self,
+        script: Script,
+        bold: bool,
+        italic: bool,
+        fits: impl Fn(&LoadedFont) -> bool,
+    ) -> Option<(&FontId, &LoadedFont)> {
+        self.walk_families_of(script, bold, italic, |f| !f.is_color() && fits(f))
+            .or_else(|| self.walk_families_of(script, bold, italic, |f| f.is_color() && fits(f)))
+    }
+
+    fn walk_families_of(
         &self,
         script: Script,
         bold: bool,
@@ -948,6 +984,24 @@ impl FontStack {
             id,
             face,
             synthesis: Synthesis::lacking(face, bold, italic),
+            matched: None,
+            metrics_id: None,
+        })
+    }
+
+    /// Issue #861 — the loaded colour face that has all of an emoji cluster
+    /// ([`crate::emoji_presentation`]).
+    pub fn resolve_color_cluster(&self, cluster: &str) -> Option<Resolved<'_>> {
+        let (id, face) = self
+            .walk_order(Script::Common)
+            .filter_map(|id| self.faces.get_key_value(id))
+            .find(|(_, face)| {
+                face.is_color() && cluster.chars().all(|c| !needs_glyph(c) || face.covers(c))
+            })?;
+        Some(Resolved {
+            id,
+            face,
+            synthesis: Synthesis::default(),
             matched: None,
             metrics_id: None,
         })
@@ -1050,9 +1104,15 @@ impl FontStack {
     /// used to walk the id-sorted chain alone, so a bullet could come from
     /// Amiri beside Liberation text.
     pub fn resolve_covering(&self, ch: char) -> Option<(&FontId, &LoadedFont)> {
-        self.walk_order(script_of(ch))
-            .filter_map(|id| self.faces.get_key_value(id))
-            .find(|(_, face)| face.covers(ch))
+        let find = |color: bool| {
+            self.walk_order(script_of(ch))
+                .filter_map(|id| self.faces.get_key_value(id))
+                .find(|(_, face)| face.is_color() == color && face.covers(ch))
+        };
+        /* Issue #861 — a list marker takes the text's colour while any face
+        can draw it that way. */
+        find(false)
+            .or_else(|| find(true))
             .map(|(key, face)| (key, face.as_ref()))
     }
 }

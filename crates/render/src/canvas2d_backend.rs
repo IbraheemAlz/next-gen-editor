@@ -185,6 +185,10 @@ pub fn render_canvas2d(
                 let Some(font) = resolve_font(&run.font) else {
                     continue;
                 };
+                if font.is_color() {
+                    crate::color_canvas::paint_run(ctx, &font, run)?;
+                    continue;
+                }
                 let rgb = paint_rgb(&run.paint);
                 let crop = if transform_depth == 0 {
                     push_clips.last().copied()
@@ -345,7 +349,13 @@ fn run_bbox(run: &GlyphRun) -> Option<Rect> {
         y1 = y1.max(g.y);
     }
     let pad = f64::from(run.px_size);
-    Some(Rect::new(x0 - pad, y0 - 2.0 * pad, x1 + pad, y1 + pad))
+    /* To the right the last glyph itself: an emoji is 1.25 em wide. */
+    Some(Rect::new(
+        x0 - pad,
+        y0 - 2.0 * pad,
+        x1 + 1.5 * pad,
+        y1 + pad,
+    ))
 }
 
 /// Solid-paint channels as `[r, g, b, a]` u8. Non-solid brushes fall back to

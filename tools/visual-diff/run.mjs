@@ -95,6 +95,7 @@ const VIEWPORTS = {
     'list-bullet-numbered': { width: 595, height: 842 },
     'rich-text-caps': { width: 595, height: 842 },
     'rich-text-cs-size': { width: 595, height: 842 },
+    'visible-text': { width: 595, height: 420 },
     'page-borders': { width: 595, height: 842 },
     'line-numbers': { width: 595, height: 842 },
     'drop-cap': { width: 595, height: 842 },

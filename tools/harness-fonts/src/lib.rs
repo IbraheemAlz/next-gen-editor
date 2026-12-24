@@ -372,10 +372,10 @@ mod tests {
     }
 
     /// Issue #763 - the characters Word's bullet gallery and people use come
-    /// from the symbols faces once they are loaded; what the boot faces draw
-    /// does not change with them.
+    /// from the symbols faces once they are loaded (not from the emoji face,
+    /// issue #861); what the boot faces draw does not change with them.
     #[test]
-    fn the_symbols_faces_add_dingbats_and_move_nothing() {
+    fn the_on_demand_faces_add_dingbats_and_move_nothing() {
         let boot = harness_stack_with_substitutes();
         let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
         for (id, bytes) in editor_faces() {
@@ -385,6 +385,7 @@ mod tests {
         for (id, file) in [
             ("noto-symbols2", "fonts/NotoSansSymbols2-Regular.ttf"),
             ("noto-symbols", "fonts/NotoSansSymbols-Regular.ttf"),
+            ("noto-emoji", "fonts/NotoColorEmoji.ttf"),
         ] {
             let face = LoadedFont::parse(id.to_string(), shipped_file(file)).expect("parse");
             faces.insert(id.to_string(), Arc::new(face));
@@ -398,7 +399,8 @@ mod tests {
         };
         for c in "✔✓✗✘➢❖❑➔◻◆★☆☐☑☒☎✉❤♻⚙⚠".chars() {
             assert_eq!(drawn_by(&boot, c), None, "{c} already drawn at boot");
-            assert!(drawn_by(&full, c).is_some(), "{c} still missing");
+            let now = drawn_by(&full, c);
+            assert!(now.is_some_and(|id| id.contains("symbols")), "{c}");
         }
         for c in ('\u{21}'..'\u{3000}').filter(|&c| text_pipeline::needs_glyph(c)) {
             /* Of the boot faces only an Arabic one happens to draw `␣`. */

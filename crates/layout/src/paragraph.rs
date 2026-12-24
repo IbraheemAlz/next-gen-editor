@@ -14,7 +14,7 @@ use crate::boxes::{
     LineBox, LineHyphen, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size,
     SpanFace, StyleSpan, TabLeaderKind, TextAttrs, VisualRun,
 };
-use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, has_gap};
+use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::hyphen::{append_break_hyphen, break_hyphen_advance, ends_at_soft_hyphen};
 use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
@@ -2523,9 +2523,15 @@ fn shape_stretch<'f, 'o>(
             }
             None => {}
             Some((range, _)) if range.is_empty() => {}
-            /* Issues #861 / #790 — characters the face does not map: the
-            piece is cut there and every cluster gets a visible glyph. */
-            Some((range, glyphs)) if has_gap(&glyphs) => {
+            /* Issues #861 / #790 — characters the face does not map, and
+            emoji: the piece is cut there and every cluster gets a visible
+            glyph. */
+            Some((range, glyphs))
+                if needs_filling(
+                    &stretch[(range.start - abs) as usize..(range.end - abs) as usize],
+                    &glyphs,
+                ) =>
+            {
                 let sf = piece.span.face_for(piece.complex);
                 let ctx = GapContext {
                     fonts,

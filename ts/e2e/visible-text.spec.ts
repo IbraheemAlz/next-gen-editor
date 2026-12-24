@@ -91,6 +91,58 @@ test('a typed check mark brings the symbols face and paints', async ({ page }) =
     expect(await documentText(page)).toBe('ok \u2714 and \u2717 \u27a2');
 });
 
+test('emoji are painted in colour; a family is one arrow press and one Backspace', async ({
+    page,
+}) => {
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    const fonts = watchFonts(page);
+    await boot(page);
+    await emptyPage(page);
+    await page.keyboard.insertText('ok ');
+    const from = (await caretBox(page))!.x;
+    await page.keyboard.insertText('\u{1F600}');
+    await expect.poll(() => fonts.includes('NotoColorEmoji.ttf')).toBe(true);
+    await fontsSettled(page);
+    const smile = await glyphFrom(page, from);
+    expect(smile.coloured, 'a yellow face').toBeGreaterThan(100);
+    expect(fonts.filter((f) => f.includes('Symbols')), 'no other face for it').toEqual([]);
+
+    await page.keyboard.insertText(`${family}!`);
+    await settle(page);
+    const end = (await caretBox(page))!.x;
+    await page.keyboard.press('ArrowLeft');
+    const after = (await caretBox(page))!.x;
+    await page.keyboard.press('ArrowLeft');
+    const before = (await caretBox(page))!.x;
+    await page.keyboard.press('ArrowRight');
+    expect((await caretBox(page))!.x, 'one press each way').toBe(after);
+    expect(after).toBeLessThan(end);
+    /* Noto draws a family as black silhouettes. */
+    expect((await glyphFrom(page, before)).ink).toBeGreaterThan(100);
+
+    /* Saved and opened again: the same characters, the same picture. */
+    const saved = await page.evaluate(async () => {
+        const w = window as any;
+        const out = await w.__dispatch({ type: 'SAVE_DOCUMENT', format: 'docx' });
+        return w.__dispatch({
+            type: 'OPEN_DOCUMENT',
+            bytes: out.bytes,
+            format: 'docx',
+            name: 'emoji.docx',
+        });
+    });
+    expect(saved.type).toBe('DOCUMENT_LOADED');
+    await settle(page);
+    expect(await documentText(page)).toBe(`ok \u{1F600}${family}!`);
+    await page.locator('.editor-canvas').first().click({ position: { x: 300, y: 120 } });
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.press('ArrowLeft');
+    expect((await glyphFrom(page, before)).ink).toBeGreaterThan(100);
+    await page.keyboard.press('Backspace');
+    expect((await glyphFrom(page, from)).coloured).toBeGreaterThan(100);
+    expect(await documentText(page)).toBe('ok \u{1F600}!');
+});
+
 test('the face comes back after a crash, for the restored document', async ({ page }) => {
     await boot(page);
     await emptyPage(page);

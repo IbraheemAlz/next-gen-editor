@@ -28,6 +28,12 @@
 //!    the rule symbols (#357), symbol-font codes and list markers (#730)
 //!    follow), one per cluster, at the run's size.
 //!
+//! A cluster meant as a colour EMOJI ([`text_pipeline::emoji_presentation`])
+//! asks before all of that, also when the piece's face does draw it (a text
+//! face has a plain `⌚`): a loaded colour face with all of it draws it
+//! ([`FontStack::resolve_color_cluster`], issue #861). Without one it is
+//! named for the shell and drawn by the rules above until the face arrives.
+//!
 //! What stays exactly as it was:
 //!
 //! * the TEXT: every glyph keeps its cluster's source bytes, so carets,
@@ -40,17 +46,18 @@
 //!   open;
 //! * a character that is not meant to be seen
 //!   ([`text_pipeline::needs_glyph`]): it keeps its glyph 0;
-//! * a piece with no gap, glyph for glyph — the nominal path never enters
-//!   this module.
+//! * a piece with no gap and no emoji, glyph for glyph — the nominal path
+//!   never enters this module.
 
-use crate::missing_text::note_text;
+use crate::missing_text::{note_emoji, note_text};
 use crate::paragraph::transform_for_shape;
 use engine::run_content::UNKNOWN_SYMBOL;
 use std::borrow::Cow;
 use std::ops::Range;
 use text_pipeline::{
     FontStack, LoadedFont, Resolved, ShapeContext, ShapedGlyph, ShapingDirection, Synthesis,
-    grapheme_boundaries, needs_glyph, shape_text, shape_text_in_context,
+    emoji_presentation, grapheme_boundaries, may_hold_emoji, needs_glyph, shape_text,
+    shape_text_in_context,
 };
 
 /// A share of a shaped text piece that ONE face draws.
@@ -77,22 +84,33 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) caps: bool,
 }
 
-/// Whether [`fill_gaps`] has anything to look at: some glyph is `.notdef`.
-pub(crate) fn has_gap(glyphs: &[ShapedGlyph]) -> bool {
+/// Whether [`fill_gaps`] has anything to look at in `source`: some glyph is
+/// `.notdef`, or there may be an emoji.
+pub(crate) fn needs_filling(source: &str, glyphs: &[ShapedGlyph]) -> bool {
+    has_gap(glyphs) || may_hold_emoji(source)
+}
+
+fn has_gap(glyphs: &[ShapedGlyph]) -> bool {
     glyphs.iter().any(|g| g.glyph_id == 0)
 }
 
 /// Cut `text` where its face draws nothing for a character that is meant to
-/// be seen and give those clusters a glyph (module docs). Logical order;
-/// the ranges partition `text.range`. `text` itself comes back when nothing
-/// visible is missing.
-pub(crate) fn fill_gaps<'f>(
+/// be seen, and at every emoji, and give those clusters a glyph (module
+/// docs). Logical order; the ranges partition `text.range`. `text` itself
+/// comes back when nothing visible is missing.
+pub(crate) fn fill_gaps<'f>(ctx: &GapContext<'f, '_>, text: ShapedText<'f>) -> Vec<ShapedText<'f>> {
+    fill(ctx, text, true)
+}
+
+/// [`fill_gaps`]; without `emoji`, of a buffer whose face was chosen for it.
+fn fill<'f>(
     ctx: &GapContext<'f, '_>,
     mut text: ShapedText<'f>,
+    emoji: bool,
 ) -> Vec<ShapedText<'f>> {
     let source =
         &ctx.stretch[(text.range.start - ctx.abs) as usize..(text.range.end - ctx.abs) as usize];
-    let gaps = find_gaps(source, &text.glyphs, |c| {
+    let gaps = find_gaps(source, &text.glyphs, emoji && may_hold_emoji(source), |c| {
         draws(text.resolved.face, c, ctx.caps)
     });
     if gaps.is_empty() {
@@ -166,7 +184,7 @@ pub(crate) fn fill_gaps<'f>(
                 };
                 /* A face taken for a cluster's base only: its marks. */
                 if has_gap(&shaped.glyphs) {
-                    fill_gaps(ctx, shaped)
+                    fill(ctx, shaped, false)
                 } else {
                     vec![shaped]
                 }
@@ -245,19 +263,28 @@ fn draws(face: &LoadedFont, c: char, caps: bool) -> bool {
     }
 }
 
-/// One grapheme cluster holding a character its face does not draw.
+/// One grapheme cluster holding a character its face does not draw, or an
+/// emoji.
 struct Gap {
     /// Bytes of the piece.
     cluster: Range<usize>,
     /// The end of what the face does draw of it: `cluster.start` when the
-    /// base itself is missing.
+    /// base itself is missing, `cluster.end` when nothing is.
     drawn_end: usize,
+    /// Meant as a colour emoji.
+    emoji: bool,
 }
 
 /// The gaps of a shaped piece, ascending: the grapheme clusters of `source`
 /// that overlap a shaped cluster holding a `.notdef` AND have a character
-/// that is meant to be seen and `draws` denies.
-fn find_gaps(source: &str, glyphs: &[ShapedGlyph], draws: impl Fn(char) -> bool) -> Vec<Gap> {
+/// that is meant to be seen and `draws` denies; with `emoji`, every emoji
+/// too.
+fn find_gaps(
+    source: &str,
+    glyphs: &[ShapedGlyph],
+    emoji: bool,
+    draws: impl Fn(char) -> bool,
+) -> Vec<Gap> {
     /* The shaped clusters that came back with a `.notdef`, as bytes. */
     let mut starts: Vec<usize> = glyphs.iter().map(|g| g.cluster as usize).collect();
     starts.sort_unstable();
@@ -282,21 +309,24 @@ fn find_gaps(source: &str, glyphs: &[ShapedGlyph], draws: impl Fn(char) -> bool)
         while hits.get(hit).is_some_and(|r| r.end <= start) {
             hit += 1;
         }
-        if hits.get(hit).is_none_or(|r| r.start >= end) {
+        let emoji = emoji && emoji_presentation(&source[start..end]);
+        let holed = hits.get(hit).is_some_and(|r| r.start < end);
+        if !holed && !emoji {
             continue;
         }
         let missing = source[start..end]
             .char_indices()
             .find(|&(_, c)| needs_glyph(c) && !draws(c));
-        let Some((at, _)) = missing else { continue };
-        let at = start + at;
+        let drawn_end = match missing {
+            Some((at, _)) if source[start..start + at].chars().any(needs_glyph) => start + at,
+            Some(_) => start,
+            None if emoji => end,
+            None => continue,
+        };
         gaps.push(Gap {
             cluster: start..end,
-            drawn_end: if source[start..at].chars().any(needs_glyph) {
-                at
-            } else {
-                start
-            },
+            drawn_end,
+            emoji,
         });
     }
     gaps
@@ -351,12 +381,25 @@ fn plan<'f>(
     };
     for gap in gaps {
         let whole = ctx.shaped_form(&source[gap.cluster.clone()]);
+        if gap.emoji {
+            if let Some(face) = ctx.fonts.resolve_color_cluster(&whole) {
+                cut(&mut own_from, gap.cluster.clone(), Painter::Face(face));
+                continue;
+            }
+            /* The shell may have a colour face (issue #861). */
+            note_emoji(&whole);
+            if gap.drawn_end == gap.cluster.end {
+                continue;
+            }
+        }
         if let Some(face) = ctx.fonts.resolve_cluster(&whole, ctx.bold, ctx.italic) {
             cut(&mut own_from, gap.cluster.clone(), Painter::Face(face));
             continue;
         }
-        /* The shell may have a face for what is missing (issue #763). */
-        note_text(&whole, |c| own.covers(c));
+        if !gap.emoji {
+            /* The shell may have a face for what is missing (issue #763). */
+            note_text(&whole, |c| own.covers(c));
+        }
         if gap.drawn_end > gap.cluster.start {
             cut(
                 &mut own_from,
