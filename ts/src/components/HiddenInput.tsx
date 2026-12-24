@@ -271,7 +271,7 @@ export function HiddenInput(props: {
         const direction = directionKeys.up(e);
         if (!direction || onApple()) return;
         const bothWays =
-            writesFromTheRight(navigator.languages) ||
+            writesFromTheRight() ||
             document.querySelector('.a11y-mirror [dir="rtl"]') !== null;
         if (bothWays) {
             void post({ type: 'SET_PARAGRAPH_DIRECTION', range: undefined, direction });

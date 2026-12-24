@@ -69,7 +69,7 @@ export type {
     KeyChord,
 } from './formatShortcuts';
 /* Issue #1267 - Ctrl and a Shift key turn the paragraph. */
-export { DirectionKeys, withDirectionKey, writesFromTheRight } from './directionKeys';
+export { DIRECTION_KEYS, DirectionKeys, withDirectionKey, writesFromTheRight } from './directionKeys';
 export type { DirectionKeyEvent } from './directionKeys';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';

@@ -1250,8 +1250,6 @@ export const ARABIC: Words = {
     'Align end': 'محاذاة إلى النهاية',
     'Left to right': 'من اليسار إلى اليمين',
     'Right to left': 'من اليمين إلى اليسار',
-    '{title} (Ctrl+Left Shift)': '{title} (Ctrl+Shift الأيسر)',
-    '{title} (Ctrl+Right Shift)': '{title} (Ctrl+Shift الأيمن)',
     'Paragraph alignment': 'محاذاة الفقرة',
     'Paragraph direction': 'اتجاه الفقرة',
     'Decrease indent': 'إنقاص المسافة البادئة',

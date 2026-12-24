@@ -100,8 +100,7 @@ export const DirectionButtons: Component = () => {
     const state = createEditorState();
     const gate = protectionGate(state, 'setParagraphDirection');
     /* The keys are there only for somebody who writes from right to left. */
-    const keys = () =>
-        writesFromTheRight(navigator.languages) || state.paragraphDirection() === 'Rtl';
+    const keys = () => writesFromTheRight() || state.paragraphDirection() === 'Rtl';
     const title = (label: string, to: Direction): string =>
         gate.title(keys() ? withDirectionKey(label, to) : label);
 

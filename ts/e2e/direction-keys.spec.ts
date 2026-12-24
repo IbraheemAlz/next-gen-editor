@@ -1,6 +1,8 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { blank, keys, oneStep, spoken, type } from './helpers/arabic';
+import { blank, keys, oneStep, open, spoken, type } from './helpers/arabic';
+import { documentXml, protectionSettingsXml, storedDocx } from './helpers/docx';
 import { openTab, settle } from './helpers/editor';
+import { toast } from './helpers/messages';
 
 /* Issue #1267: Ctrl and a Shift key, pressed and let go, turn the paragraph. */
 
@@ -34,6 +36,10 @@ test('Ctrl and the right Shift key: right to left, the left one: left to right, 
         'title',
         'Left to right (Ctrl+Left Shift)',
     );
+    await keys(page, 'F1');
+    const row = page.getByRole('dialog').getByRole('row').filter({ hasText: 'Right to left' });
+    await expect(row.locator('kbd')).toHaveText('Ctrl+Right Shift');
+    await page.keyboard.press('Escape');
 
     /* Another key in between takes the two for itself. */
     await chord(page, 'ShiftLeft', 'ArrowRight');
@@ -61,4 +67,15 @@ test('nothing for somebody who does not write from right to left, and no step fo
     expect((await spoken(page))[0]).toMatch(/^ltr/);
     await openTab(page, 'Home');
     await expect(button(page, 'Right to left')).toHaveAttribute('title', 'Right to left');
+});
+
+test('a protected document is not turned, and says why', async ({ page }) => {
+    await blank(page);
+    const text = '<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r></w:p>';
+    await open(page, storedDocx(documentXml(text), undefined, protectionSettingsXml('readOnly')));
+    await expect.poll(() => spoken(page)).toEqual(['rtl: مرحبا']);
+    await keys(page, 'End');
+    await chord(page, 'ShiftLeft');
+    await expect(toast(page)).toContainText('This document is protected (read-only)');
+    expect(await spoken(page)).toEqual(['rtl: مرحبا']);
 });

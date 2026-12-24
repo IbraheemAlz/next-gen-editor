@@ -8,8 +8,8 @@
  * Word they are there only for somebody who writes from right to left, or a
  * chord that was given up halfway would turn a paragraph for everybody else.
  */
-import { onApple } from './formatShortcuts';
-import { t } from './i18n';
+import { chordLabel, onApple, type KeyChord } from './formatShortcuts';
+import { interfaceLanguage, t } from './i18n';
 import type { Direction } from './types';
 
 /** The subset of `KeyboardEvent` the rule reads. */
@@ -62,15 +62,23 @@ export class DirectionKeys {
 
 const FROM_THE_RIGHT = /^(ar|arc|ckb|dv|fa|he|iw|ks|nqo|ps|sd|syr|ug|ur|yi)(-|$)/i;
 
-/** Whether one of a reader's languages is written from right to left. */
-export const writesFromTheRight = (languages: readonly string[]): boolean =>
+const ofTheReader = (): readonly string[] => [
+    interfaceLanguage(),
+    ...(globalThis.navigator?.languages ?? []),
+];
+
+/** Whether one of a reader's languages, the interface's or the browser's, is
+ *  written from right to left. */
+export const writesFromTheRight = (languages = ofTheReader()): boolean =>
     languages.some((language) => FROM_THE_RIGHT.test(language));
+
+/** The keys as a list or a tooltip names them. */
+export const DIRECTION_KEYS: Readonly<Record<Direction, KeyChord>> = {
+    Rtl: ['ctrl', 'ShiftRight'],
+    Ltr: ['ctrl', 'ShiftLeft'],
+};
 
 /** `title` with the key behind it: `Right to left (Ctrl+Right Shift)`. A Mac
  *  has none. */
-export function withDirectionKey(title: string, to: Direction, apple = onApple()): string {
-    if (apple) return title;
-    return to === 'Rtl'
-        ? t('{title} (Ctrl+Right Shift)', { title })
-        : t('{title} (Ctrl+Left Shift)', { title });
-}
+export const withDirectionKey = (title: string, to: Direction, apple = onApple()): string =>
+    apple ? title : t('{what} ({keys})', { what: title, keys: chordLabel(DIRECTION_KEYS[to], apple) });
