@@ -2941,19 +2941,12 @@ fn emit_table_shading(
             let Some([r, g, b, _]) = cell.shading else {
                 continue;
             };
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
-            /* Layout-top-left → PDF-bottom-left: the rect's PDF y is
-            the bottom of the cell band in PDF space, i.e.
-            `page_h - (cell_y + cell.size.height)`. The rect grows
-            upward by `cell.size.height`. */
-            let pdf_y = page_h - (cell_y + cell.size.height);
             content.set_fill_rgb(
                 f32::from(r) / 255.0,
                 f32::from(g) / 255.0,
                 f32::from(b) / 255.0,
             );
-            content.rect(cell_x, pdf_y, cell.size.width, cell.size.height);
+            cell_rect(content, page_h, cell, row_x, row_y);
             content.fill_nonzero();
         }
     }
@@ -2974,25 +2967,17 @@ fn emit_table_shading(
             render/scene.rs paint_table. */
             let content_x = cell_x + cell.padding_left;
             let content_y = cell_y + cell.padding_top;
-            with_cell_clip(
-                content,
-                page_h,
-                row,
-                cell,
-                cell_x,
-                cell_y,
-                |content, i, _| {
-                    emit_block_shading(
-                        content,
-                        page_h,
-                        content_x,
-                        content_y,
-                        &cell.content,
-                        i,
-                        cell.decor_clip(),
-                    );
-                },
-            );
+            with_cell_clip(content, page_h, row, cell, row_x, row_y, |content, i, _| {
+                emit_block_shading(
+                    content,
+                    page_h,
+                    content_x,
+                    content_y,
+                    &cell.content,
+                    i,
+                    cell.decor_clip(),
+                );
+            });
         }
     }
 }
@@ -3033,8 +3018,8 @@ fn emit_table_text(
                 page_h,
                 row,
                 cell,
-                cell_x,
-                cell_y,
+                row_x,
+                row_y,
                 |content, _, inner| match inner {
                     LayoutBlock::Paragraph(p) => {
                         emit_paragraph_text(content, page_h, content_x, content_y, p, res);
@@ -3073,14 +3058,15 @@ fn repeats_a_row(row: &layout::TableRowBox, sem: &semantic::SemCtx<'_>) -> bool 
 /// are dropped (`LayoutBlock::clip_lines_at`, the same cut the renderer
 /// makes) and the straddling line is cut by the clip path. Rows that grow
 /// to fit pass straight through, byte-identical to the unclipped path.
-/// `emit` also gets the block's index in `cell.content`.
+/// `emit` also gets the block's index in `cell.content`; the row stands at
+/// `(row_x, row_y)`.
 fn with_cell_clip(
     content: &mut Content,
     page_h: f32,
     row: &layout::TableRowBox,
     cell: &layout::TableCellBox,
-    cell_x: f32,
-    cell_y: f32,
+    row_x: f32,
+    row_y: f32,
     mut emit: impl FnMut(&mut Content, usize, &LayoutBlock),
 ) {
     if !row.exact_height {
@@ -3090,15 +3076,10 @@ fn with_cell_clip(
         return;
     }
     content.save_state();
-    content.rect(
-        cell_x,
-        page_h - (cell_y + cell.size.height),
-        cell.size.width,
-        cell.size.height,
-    );
+    cell_rect(content, page_h, cell, row_x, row_y);
     content.clip_nonzero();
     content.end_path();
-    let limit = cell.size.height - cell.padding_top;
+    let limit = cell.content_limit();
     for (i, inner) in cell.content.iter().enumerate() {
         match inner.clip_lines_at(limit) {
             Some(clipped) => emit(content, i, &clipped),
@@ -3107,6 +3088,21 @@ fn with_cell_clip(
         }
     }
     content.restore_state();
+}
+
+/// The path of a cell's own box, what its fill and its clip cover
+/// (`TableCellBox::frame`): y-down in the layout, its lower left corner first
+/// in the PDF.
+fn cell_rect(
+    content: &mut Content,
+    page_h: f32,
+    cell: &layout::TableCellBox,
+    row_x: f32,
+    row_y: f32,
+) {
+    let (at, size) = cell.frame();
+    let y = page_h - (row_y + at.y + size.height);
+    content.rect(row_x + at.x, y, size.width, size.height);
 }
 
 /// Pass 3 — every cell edge + the outer-table perimeter as PDF strokes.
@@ -3134,25 +3130,17 @@ fn emit_table_borders(
             borders. Same padded content origins as `emit_table_text`. */
             let content_x = cell_x + cell.padding_left;
             let content_y = cell_y + cell.padding_top;
-            with_cell_clip(
-                content,
-                page_h,
-                row,
-                cell,
-                cell_x,
-                cell_y,
-                |content, i, _| {
-                    emit_block_borders(
-                        content,
-                        page_h,
-                        content_x,
-                        content_y,
-                        &cell.content,
-                        i,
-                        cell.decor_clip(),
-                    );
-                },
-            );
+            with_cell_clip(content, page_h, row, cell, row_x, row_y, |content, i, _| {
+                emit_block_borders(
+                    content,
+                    page_h,
+                    content_x,
+                    content_y,
+                    &cell.content,
+                    i,
+                    cell.decor_clip(),
+                );
+            });
         }
     }
     /* The table's own lines over what its cells hold, as the scene does. */

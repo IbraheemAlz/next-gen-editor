@@ -310,6 +310,8 @@ mod table_props_tests;
 mod table_sort;
 pub use table_sort::{SortKey, SortKind, SortRefusal};
 #[cfg(test)]
+mod table_look_tests;
+#[cfg(test)]
 mod table_sort_tests;
 /// Issue #356 — table styles and their conditional formatting.
 mod table_style;
@@ -6822,6 +6824,10 @@ pub struct RowProperties {
     /// Issue #986 — `<w:wAfter>`: of those skipped behind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width_after: Option<CellWidth>,
+    /// Issue #877 — `<w:tblCellSpacing>` of the row: over the table's
+    /// ([`TableProperties::cell_spacing`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_spacing: Option<CellWidth>,
 }
 
 impl TableRow {
@@ -6910,6 +6916,11 @@ pub struct TableProperties {
     pub row_band_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub col_band_size: Option<u32>,
+    /// Issue #877 — `<w:tblCellSpacing>`: the space every cell keeps around
+    /// its own box (its fill and its four lines), so two cells stand twice
+    /// that apart. A row may say otherwise ([`RowProperties::cell_spacing`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_spacing: Option<CellWidth>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]

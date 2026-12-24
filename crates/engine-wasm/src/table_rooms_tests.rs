@@ -319,7 +319,8 @@ fn a_long_table_breaks_where_its_borders_leave_room() {
 
 /// A page part of a table opens with the room of the line drawn there: under
 /// a repeated header row the header's, when that is the thicker one (as in
-/// the style "Grid Table 1 Light"), else the row's own.
+/// the style "Grid Table 1 Light"), else the row's own; under nothing the
+/// table's top border (issue #923).
 #[test]
 fn a_page_part_opens_with_the_room_of_its_first_line() {
     use engine::{RowHeight, VerticalAlign};
@@ -368,8 +369,8 @@ fn a_page_part_opens_with_the_room_of_its_first_line() {
     }
     /* No header row: the thick line stayed with the row above the break. */
     for t in &parts(0, None, VerticalAlign::Top)[1..] {
-        assert_eq!(heights(t)[..2], [12.0, 15.0]);
-        near(text_at(t, 0, 0).1, 0.0, "at the top of the page");
+        assert_eq!(heights(t)[..2], [12.5, 15.0]);
+        near(text_at(t, 0, 0).1, 0.5, "under the table's top border");
     }
 }
 

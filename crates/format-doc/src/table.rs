@@ -592,6 +592,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             look: None,
             row_band_size: None,
             col_band_size: None,
+            cell_spacing: None,
         },
         rows: out_rows,
         /* Built by the importer: no source bytes to replay. */

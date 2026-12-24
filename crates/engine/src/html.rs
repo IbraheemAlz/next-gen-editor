@@ -19,7 +19,7 @@ use crate::html_char_style::{self, CharStyleSpan};
 use crate::html_hidden::{Hiding, displayed, tag_hides};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
 use crate::html_table;
-pub use crate::html_table::push_skipped_columns;
+pub use crate::html_table::{push_skipped_columns, table_lines_css};
 use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
     media_fingerprint, mint_media_key,
@@ -905,7 +905,7 @@ pub(crate) fn twips_to_css_pt(tw: i32) -> String {
 fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
     let painted = w.source.map(|d| html_table::PaintedTable::new(t, d));
     out.push_str("<table");
-    html_table::push_table_attrs(t, w.source, out);
+    html_table::push_table_attrs(t, w.source, painted.as_ref(), out);
     out.push('>');
     if !t.grid.is_empty() {
         out.push_str("<colgroup>");

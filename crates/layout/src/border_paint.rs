@@ -64,7 +64,7 @@
 //! table) or has a non-finite end paints as one solid line instead: the
 //! border degrades, it never disappears.
 
-use engine::{BorderGap, BorderLine, BorderStroke};
+use engine::{BorderGap, BorderLine, BorderStroke, CellBorders};
 
 use crate::pattern::pattern_tile_bound;
 
@@ -541,6 +541,34 @@ pub fn border_pieces(edge: BorderEdge<'_>, units: BorderUnits, emit: &mut dyn Fn
             .as_ref()
             .map_or(hi, |m| hi - m.total / 2.0 + m.outside_in(after, k).1);
         p.emit_line(i, horizontal, at - p.total / 2.0, (a, b), units, emit);
+    }
+}
+
+/// Lower the four `edges` of the box whose lines are centred on
+/// `[x0, y0, x1, y1]`, closed at its corners.
+pub(crate) fn box_pieces(
+    [x0, y0, x1, y1]: [f32; 4],
+    edges: &CellBorders,
+    units: BorderUnits,
+    emit: &mut dyn FnMut(BorderPiece),
+) {
+    let across = [edges.left.as_ref(), edges.right.as_ref()];
+    let down = [edges.top.as_ref(), edges.bottom.as_ref()];
+    for (stroke, side, line, meets) in [
+        (&edges.top, BorderSide::Top, [x0, y0, x1, y0], across),
+        (&edges.left, BorderSide::Left, [x0, y0, x0, y1], down),
+        (&edges.right, BorderSide::Right, [x1, y0, x1, y1], down),
+        (&edges.bottom, BorderSide::Bottom, [x0, y1, x1, y1], across),
+    ] {
+        if let Some(stroke) = stroke {
+            let edge = BorderEdge {
+                stroke,
+                side,
+                line,
+                meets,
+            };
+            border_pieces(edge, units, emit);
+        }
     }
 }
 

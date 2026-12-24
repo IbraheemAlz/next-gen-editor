@@ -160,17 +160,41 @@ fn read_line(b: &mut CellBorders, key: &str, token: &str) {
 
 /* ---- writing ----------------------------------------------------------- */
 
+/// How the lines of a table's cells meet: they abut without doubling,
+/// Word's default. Cells that stand apart (issue #877) are what CSS calls
+/// separate; two of them have the space of both between them.
+pub fn table_lines_css(p: &TableProperties) -> String {
+    match p.cell_spacing {
+        Some(CellWidth::Dxa(s)) if s > 0 => format!(
+            "border-collapse:separate;border-spacing:{};",
+            twips_to_css_pt(s.saturating_mul(2))
+        ),
+        _ => String::from("border-collapse:collapse;"),
+    }
+}
+
 /// The attributes of `t`'s `<table>` tag, `dir` first: the direction the
 /// table HAS in `source`, its style's included (issue #786).
-pub(crate) fn push_table_attrs(t: &Table, source: Option<&DocumentTree>, out: &mut String) {
+pub(crate) fn push_table_attrs(
+    t: &Table,
+    source: Option<&DocumentTree>,
+    painted: Option<&PaintedTable>,
+    out: &mut String,
+) {
     let p = &t.props;
     let rtl = source.map_or(p.bidi_visual, |d| d.table_is_bidi_visual(t));
     if rtl {
         out.push_str(" dir=\"rtl\"");
     }
-    /* Collapsed borders: cell borders abut without doubling, Word's
-    default. */
-    let mut css = String::from("border-collapse:collapse;");
+    let mut css = table_lines_css(p);
+    /* The cells' own lines carry the table's where they share them. */
+    if let Some(format) = painted.map(|t| &t.painted).filter(|f| f.is_spaced()) {
+        for name in ["top", "left", "bottom", "right"] {
+            if let Some(stroke) = edge(&format.frame, name) {
+                css.push_str(&format!("border-{name}:{};", border_css(stroke)));
+            }
+        }
+    }
     match p.width {
         Some(CellWidth::Dxa(w)) => css.push_str(&format!("width:{};", twips_to_css_pt(w))),
         Some(CellWidth::Pct(w)) => css.push_str(&format!("width:{}%;", f32::from(w) / 50.0)),
@@ -219,6 +243,9 @@ pub(crate) fn push_table_attrs(t: &Table, source: Option<&DocumentTree>, out: &m
     if p.cell_margins != CellMargins::default() {
         list.push_margins(&p.cell_margins);
     }
+    if let Some(s) = p.cell_spacing {
+        list.push("spacing", &width_value(s));
+    }
     if let Some(b) = &p.borders {
         for name in TABLE_EDGES {
             if let Some(stroke) = edge(b, name) {
@@ -249,6 +276,9 @@ pub(crate) fn push_row_attrs(p: &RowProperties, out: &mut String) {
     }
     if p.cant_split {
         list.push("cant-split", "1");
+    }
+    if let Some(s) = p.cell_spacing {
+        list.push("spacing", &width_value(s));
     }
     list.write("data-nge-row", out);
 }
@@ -439,6 +469,7 @@ pub(crate) fn read_table_attrs(
             "layout" if value == "fixed" => props.layout = TableLayout::Fixed,
             "bidi" if value == "off" => props.bidi_visual_off = !props.bidi_visual,
             "margins" => props.cell_margins = read_margins(value),
+            "spacing" => props.cell_spacing = read_width(value),
             _ => match key.strip_prefix("border-") {
                 Some(name) if TABLE_EDGES.contains(&name) => {
                     *edge_mut(&mut borders, name) = parse_border_shorthand(value).or_else(off);
@@ -479,6 +510,7 @@ pub(crate) fn read_row_attrs(list: Option<&str>) -> RowProperties {
             }
             "header" => props.header = value == "1",
             "cant-split" => props.cant_split = value == "1",
+            "spacing" => props.cell_spacing = read_width(value),
             _ => {}
         }
     }

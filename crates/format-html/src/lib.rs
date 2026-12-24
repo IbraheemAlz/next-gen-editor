@@ -691,7 +691,9 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
     if t.props.is_bidi_visual(media.table_styles) {
         out.push_str(" dir=\"rtl\"");
     }
-    out.push_str(" style=\"border-collapse:collapse;\">");
+    out.push_str(" style=\"");
+    out.push_str(&engine::html::table_lines_css(&t.props));
+    out.push_str("\">");
     /* Issue #716 — the rows every cell spans, through the ONE reading of
     a vertical merge ([`engine::Table::row_spans`], by grid column): `0`
     for a cell a merge above covers (HTML writes none there). */

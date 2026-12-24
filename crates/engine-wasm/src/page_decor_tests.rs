@@ -964,14 +964,12 @@ fn a_double_table_border_paints_two_lines_per_edge() {
             .inspect(|s| assert_eq!(s.style.line(), engine::BorderLine::Double))
             .count()
     };
-    let edges = painted(&table.outer_borders)
-        + table
-            .rows
-            .iter()
-            .flat_map(|r| r.cells.iter())
-            .map(|c| painted(&c.borders))
-            .sum::<usize>();
-    assert_eq!(table.outer_borders, engine::CellBorders::default());
+    let edges = table
+        .rows
+        .iter()
+        .flat_map(|r| r.cells.iter())
+        .map(|c| painted(&c.borders))
+        .sum::<usize>();
     assert_eq!(edges, 4, "the box's four edges, each painted once");
     let cell = &table.rows[0].cells[0];
     let text: f32 = cell.content.iter().map(|b| b.size().height).sum();

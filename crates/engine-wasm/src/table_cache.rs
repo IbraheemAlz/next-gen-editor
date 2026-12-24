@@ -387,6 +387,7 @@ pub(crate) fn table_content_key(
         look,
         row_band_size,
         col_band_size,
+        cell_spacing,
     } = props;
     /* Issue #356 — the style the id resolves to (folded `basedOn`
     chain, the default table style when it names none): a change to the
@@ -406,6 +407,7 @@ pub(crate) fn table_content_key(
     hash_debug(width, &mut h);
     row_band_size.hash(&mut h);
     col_band_size.hash(&mut h);
+    hash_debug(cell_spacing, &mut h);
     grid.hash(&mut h);
     matches!(layout, engine::TableLayout::Fixed).hash(&mut h);
     hash_debug(cell_margins, &mut h);
@@ -429,6 +431,7 @@ pub(crate) fn table_content_key(
                     grid_after,
                     width_before,
                     width_after,
+                    cell_spacing,
                 },
             cells,
             source_markup: _,
@@ -437,6 +440,7 @@ pub(crate) fn table_content_key(
         (grid_before, grid_after).hash(&mut h);
         hash_debug(width_before, &mut h);
         hash_debug(width_after, &mut h);
+        hash_debug(cell_spacing, &mut h);
         /* Tracked row insertions / deletions (#365) draw nothing today;
         hashed anyway (almost always empty) so a future tracked-row
         rendering cannot be served a stale box. */
@@ -715,6 +719,8 @@ pub(crate) fn cached_table_tree_is_consistent(
             || row_box.cant_split != cant_split
             || row_box.exact_height != exact
             || row_box.border_below.to_bits() != styled.rooms.below(ri).to_bits()
+            || [row_box.border_opening, row_box.border_closing] != styled.rooms.part(ri)
+            || row_box.spaced != styled.format.is_spaced()
         {
             return false;
         }

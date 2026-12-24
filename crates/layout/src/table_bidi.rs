@@ -40,6 +40,7 @@ pub fn mirror_bidi_visual(table: &mut TableBox) {
         for cell in &mut row.cells {
             cell.origin.x = width - cell.origin.x - cell.size.width;
             std::mem::swap(&mut cell.padding_left, &mut cell.padding_right);
+            std::mem::swap(&mut cell.gap.left, &mut cell.gap.right);
             std::mem::swap(&mut cell.borders.left, &mut cell.borders.right);
         }
     }

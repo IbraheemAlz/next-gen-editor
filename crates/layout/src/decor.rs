@@ -4,9 +4,7 @@
 //! once per page after pagination and the renderer / PDF exporter paint
 //! the result ([`crate::PageDecor`]).
 
-use crate::border_paint::{
-    BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
-};
+use crate::border_paint::{BorderPiece, BorderUnits, border_thickness, box_pieces};
 use crate::boxes::{
     LayoutBlock, MarkerBox, PageBorderBox, PageBox, Point, PositionedGlyph, Size, TextAttrs,
     VisualRun,
@@ -79,25 +77,7 @@ impl PageBorderBox {
     pub fn pieces(&self, page_top: f32, units: BorderUnits, emit: &mut dyn FnMut(BorderPiece)) {
         let (x0, y0) = (self.origin.x, page_top + self.origin.y);
         let (x1, y1) = (x0 + self.size.width, y0 + self.size.height);
-        let e = &self.edges;
-        let across = [e.left.as_ref(), e.right.as_ref()];
-        let down = [e.top.as_ref(), e.bottom.as_ref()];
-        for (stroke, side, line, meets) in [
-            (&e.top, BorderSide::Top, [x0, y0, x1, y0], across),
-            (&e.left, BorderSide::Left, [x0, y0, x0, y1], down),
-            (&e.right, BorderSide::Right, [x1, y0, x1, y1], down),
-            (&e.bottom, BorderSide::Bottom, [x0, y1, x1, y1], across),
-        ] {
-            if let Some(stroke) = stroke {
-                let edge = BorderEdge {
-                    stroke,
-                    side,
-                    line,
-                    meets,
-                };
-                border_pieces(edge, units, emit);
-            }
-        }
+        box_pieces([x0, y0, x1, y1], &self.edges, units, emit);
     }
 }
 

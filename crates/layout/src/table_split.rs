@@ -391,14 +391,31 @@ pub(crate) fn split_row_in_cells(
 /// each into an empty `Restart` stub so the merged region still paints
 /// its frame (borders / shading) on the new page. The stub carries no
 /// content: the model cell is a `Continue`, and nothing may hit-test or
-/// type into it.
-pub(crate) fn restub_continuation(row: &mut TableRowBox) {
+/// type into it. It looks like the cell that starts the merge in the rows
+/// `above`: the whole region has that one's fill and lines.
+pub(crate) fn restub_continuation(row: &mut TableRowBox, above: &[TableRowBox]) {
     for c in row.cells.iter_mut() {
         if matches!(c.v_merge, engine::VMergeRole::Continue) {
             c.v_merge = engine::VMergeRole::Restart;
             c.content.clear();
+            if let Some((r, i)) = merge_start(above, c.grid_col) {
+                let start = &above[r].cells[i];
+                c.borders.clone_from(&start.borders);
+                c.table_lines = start.table_lines;
+                c.shading = start.shading;
+            }
         }
     }
+}
+
+/// Which cell (row, cell index) of the rows `above` starts the vertical
+/// merge that goes on below them at `grid_col`.
+pub(crate) fn merge_start(above: &[TableRowBox], grid_col: u32) -> Option<(usize, usize)> {
+    above.iter().enumerate().rev().find_map(|(r, row)| {
+        let i = row.cells.iter().position(|a| a.grid_col == grid_col)?;
+        let goes_on = matches!(row.cells[i].v_merge, engine::VMergeRole::Continue);
+        (!goes_on).then_some((r, i))
+    })
 }
 
 /// Derive every `Restart` cell's height from the rows it spans inside this

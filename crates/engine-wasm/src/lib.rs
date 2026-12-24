@@ -6574,6 +6574,8 @@ fn layout_table_box_uncached(
                 padding_right: pad.end,
                 padding_bottom: pad.bottom,
                 content_offset: 0,
+                gap: pad.gap,
+                table_lines: styled.map(|f| f.table_lines).unwrap_or_default(),
             });
             x += cell_width;
         }
@@ -6581,18 +6583,17 @@ fn layout_table_box_uncached(
         content height; `exact` (issue #169) IS the row height — the
         content is clipped to it at paint time (`exact_height`). A
         non-positive exact value has no height to honour and keeps the
-        content height (nothing clipped away to zero). Issue #875 — as in
-        Word, `atLeast` counts the row without its top border and `exact`
-        with it. */
+        content height (nothing clipped away to zero). What of the row's
+        borders either counts is `TableRooms::beside_height`'s. */
         let mut exact_height = false;
         if let Some(rh) = row.props.height {
             match rh {
                 engine::RowHeight::AtLeast { twips } => {
-                    let floor = rooms.above(ri) + twips_to_layout_px(twips, scale);
+                    let floor = rooms.beside_height(ri, false) + twips_to_layout_px(twips, scale);
                     row_height = row_height.max(floor);
                 }
                 engine::RowHeight::Exact { twips } if twips > 0 => {
-                    row_height = twips_to_layout_px(twips, scale);
+                    row_height = rooms.beside_height(ri, true) + twips_to_layout_px(twips, scale);
                     exact_height = true;
                 }
                 engine::RowHeight::Exact { .. } | engine::RowHeight::Auto => {}
@@ -6632,6 +6633,7 @@ fn layout_table_box_uncached(
             }
         }
         let row_width = cells_out.iter().map(|c| c.size.width).sum::<f32>();
+        let [border_opening, border_closing] = rooms.part(ri);
         rows_out.push(TableRowBox {
             origin: Point { x: 0.0, y },
             size: Size {
@@ -6648,7 +6650,10 @@ fn layout_table_box_uncached(
             exact_height,
             border_above: rooms.above(ri),
             border_below: rooms.below(ri),
+            border_opening,
+            border_closing,
             closed: false,
+            spaced: format.is_spaced(),
         });
         y += row_height;
     }
@@ -6659,7 +6664,12 @@ fn layout_table_box_uncached(
     layout::recompute_vmerge_spans(&mut rows_out);
     /* Issue #875 — nothing follows the last row: its bottom border gets
     its room there. */
-    layout::close_last_row(&mut rows_out);
+    let outer_borders = engine::CellBorders {
+        inside_h: None,
+        inside_v: None,
+        ..format.frame.clone()
+    };
+    layout::close_last_row(&mut rows_out, &outer_borders);
     if let Some(last) = rows_out.last() {
         y = last.origin.y + last.size.height;
     }
@@ -6672,10 +6682,7 @@ fn layout_table_box_uncached(
         },
         columns,
         rows: rows_out,
-        /* Issue #356 — the table perimeter is folded into the perimeter
-        cells (`engine::resolve_table_format`), so a region's or a cell's
-        own edge beats the table border there; nothing paints over them. */
-        outer_borders: engine::CellBorders::default(),
+        outer_borders,
         placement_dx: 0.0,
     };
     /* Issue #79 — `<w:bidiVisual>`: everything above is the LTR layout
@@ -14902,6 +14909,16 @@ impl Engine {
                         pilcrow, stamped by the ONE helper every
                         paragraph path shares (issue #455). */
                         paragraph_decor::stamp_paragraph_decor(&mut para_box, para, scale);
+                        /* In columns of different widths the next paragraph
+                        may turn out another box. */
+                        if !section.columns.has_explicit_widths() {
+                            let below = (block_idx + 1..section.end_block)
+                                .find(|&i| !is_collapsed(i))
+                                .and_then(|i| doc.blocks.get(i as usize));
+                            let direction =
+                                |p: &engine::Paragraph| resolve_base_direction(p, &cfg, sctx);
+                            paragraph_decor::note_follower(&mut para_box, below, direction, scale);
+                        }
                         /* Issue #95 / #178 / #179 — pagination
                         constraints from the resolved (style-cascaded)
                         properties. keepNext/keepLines are tri-state
@@ -37135,6 +37152,10 @@ mod table_rooms_tests;
 /// Where tables, columns and cells stand (`.claude/rules/tables.md`).
 #[cfg(test)]
 mod table_geometry_tests;
+
+/// The lines and fills of tables as painted (`.claude/rules/tables.md`).
+#[cfg(test)]
+mod table_lines_tests;
 
 /// Issue #558 — the default character style formats runs naming none
 /// (spans, the paragraph mark, the caret read-back, layout).

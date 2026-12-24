@@ -58,8 +58,8 @@ pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 pub use boxes::{
-    COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
-    FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
+    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef,
+    FloatBox, FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
     HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox,
     NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point,
     PositionedGlyph, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,

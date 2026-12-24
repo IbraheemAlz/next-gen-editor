@@ -15,7 +15,7 @@ fn stroke(token: &str, sz: u16, rgb: [u8; 3]) -> Option<BorderStroke> {
 }
 
 /// A `rows` x `cols` table, every cell `W` x `H` plus its top border, the
-/// perimeter `outer` and the lines inside `inner`.
+/// table's perimeter `outer` and its lines inside `inner`.
 fn grid(
     rows: usize,
     cols: usize,
@@ -57,6 +57,7 @@ fn grid(
                 padding_top: above,
                 padding_right: 0.0,
                 padding_bottom: 0.0,
+                table_lines: [true; 2],
                 ..Default::default()
             })
             .collect();
@@ -73,11 +74,20 @@ fn grid(
             exact_height: false,
             border_above: above,
             border_below: border_room(&edge(r + 1 == rows), 1.0),
+            border_opening: border_room(outer, 1.0),
+            border_closing: border_room(outer, 1.0),
             ..Default::default()
         });
         y += height;
     }
-    close_last_row(&mut out);
+    let outer_borders = CellBorders {
+        top: outer.clone(),
+        left: outer.clone(),
+        bottom: outer.clone(),
+        right: outer.clone(),
+        ..Default::default()
+    };
+    close_last_row(&mut out, &outer_borders);
     let height = y + out.last().map_or(0.0, TableRowBox::closing);
     TableBox {
         origin: Point::default(),
@@ -87,7 +97,7 @@ fn grid(
         },
         columns: vec![W; cols],
         rows: out,
-        outer_borders: CellBorders::default(),
+        outer_borders,
         placement_dx: 0.0,
     }
 }
@@ -126,8 +136,89 @@ fn a_bottom_border_has_room_only_where_the_table_ends() {
     assert_eq!(t.rows[2].cells[0].padding_bottom, 3.0);
     /* Closing twice changes nothing. */
     let mut rows = t.rows.clone();
-    close_last_row(&mut rows);
+    close_last_row(&mut rows, &t.outer_borders);
     assert_eq!(rows[2].size.height, H + 6.0);
+}
+
+/// Issue #923 — cut by a page, the part above closes with the table's bottom
+/// border and the part below opens with its top border, each with the room of
+/// it; a cell's own border stays its own.
+#[test]
+fn a_page_break_shows_the_tables_outer_borders() {
+    let (red, blue) = (stroke("single", 24, RED), stroke("single", 8, BLUE));
+    let own = stroke("single", 16, [0, 128, 0]);
+    let t = grid(4, 2, &red, &blue);
+    let mut rows = t.rows.clone();
+    rows[1].cells[1].borders.bottom = own.clone();
+    rows[1].cells[1].table_lines[1] = false;
+    let mut below = rows.split_off(2);
+    close_last_row(&mut rows, &t.outer_borders);
+    assert_eq!(rows[1].cells[0].borders.bottom, red);
+    assert_eq!(rows[1].cells[1].borders.bottom, own);
+    assert_eq!(rows[1].size.height, H + 1.0 + 3.0);
+    assert_eq!(rows[0].cells[0].borders.bottom, blue, "only at the cut");
+
+    let sizes = |r: &TableRowBox| [r.size.height, r.border_above, r.cells[0].padding_top];
+    assert_eq!(sizes(&below[0]), [H + 1.0, 1.0, 1.0]);
+    let continued = below[0].clone();
+    below[0].open(&t.outer_borders);
+    assert_eq!(below[0].cells[0].borders.top, red);
+    assert_eq!(sizes(&below[0]), [H + 3.0, 3.0, 3.0]);
+    /* Under a repeated header row the line between two rows stays. */
+    let mut under = continued;
+    under.stand_under(&t.rows[0], 1.0);
+    assert_eq!(under.cells[0].borders.top, blue);
+    assert_eq!(sizes(&under), [H + 1.0, 1.0, 1.0]);
+}
+
+/// Issue #877 — cells that stand apart: the frame is centred on the outer
+/// grid lines at the sides and inside the table's height, every cell has its
+/// own four lines inside its box.
+#[test]
+fn cells_that_stand_apart_have_boxes_of_their_own() {
+    let mut t = grid(1, 2, &stroke("single", 16, RED), &None);
+    t.size.height = 40.0;
+    t.rows[0].spaced = true;
+    t.rows[0].size.height = 40.0;
+    for (i, c) in t.rows[0].cells.iter_mut().enumerate() {
+        c.size.height = 40.0;
+        c.gap = crate::boxes::CellGap {
+            left: [5.0, 2.0][i],
+            top: 6.0,
+            right: [2.0, 5.0][i],
+            bottom: 6.0,
+        };
+        c.borders = CellBorders {
+            top: stroke("single", 8, BLUE),
+            left: stroke("single", 8, BLUE),
+            bottom: stroke("single", 8, BLUE),
+            right: stroke("single", 8, BLUE),
+            ..Default::default()
+        };
+    }
+    let ink = painted(&t);
+    let of = |colour: [u8; 3]| -> Vec<[f32; 4]> {
+        ink.iter().filter(|i| i.1 == colour).map(|i| i.0).collect()
+    };
+    assert_eq!(
+        of(RED),
+        vec![
+            [-1.0, 0.0, 201.0, 2.0],
+            [-1.0, 0.0, 1.0, 40.0],
+            [199.0, 0.0, 201.0, 40.0],
+            [-1.0, 38.0, 201.0, 40.0],
+        ]
+    );
+    assert_eq!(
+        of(BLUE)[..4],
+        [
+            [5.0, 6.0, 98.0, 7.0],
+            [5.0, 6.0, 6.0, 34.0],
+            [97.0, 6.0, 98.0, 34.0],
+            [5.0, 33.0, 98.0, 34.0],
+        ]
+    );
+    assert_eq!(of(BLUE)[4], [102.0, 6.0, 195.0, 7.0]);
 }
 
 #[test]
@@ -144,7 +235,7 @@ fn a_merged_cell_that_ends_with_the_table_closes_with_it() {
     rows[1].cells[0].v_merge = VMergeRole::Restart;
     rows[1].cells[0].size.height = 2.0 * (H + 3.0);
     rows[2].cells[0].v_merge = VMergeRole::Continue;
-    close_last_row(&mut rows);
+    close_last_row(&mut rows, &t.outer_borders);
     assert_eq!(rows[1].cells[0].size.height, 2.0 * (H + 3.0) + 3.0);
     assert_eq!(rows[1].cells[0].padding_bottom, 3.0);
     assert_eq!(rows[1].cells[1].size.height, H + 3.0);
@@ -162,10 +253,14 @@ fn a_row_takes_the_room_of_the_line_above_it_on_its_page() {
         let c = &r.cells[1];
         [r.border_above, r.size.height, c.size.height, c.padding_top]
     };
-    row.stand_under(Some(&header), 1.0);
+    row.stand_under(&header, 1.0);
     assert_eq!(sizes(&row), [3.0, H + 3.0, H + 3.0, 3.0]);
-    row.stand_under(None, 1.0);
-    assert_eq!(sizes(&row), [1.0, H + 1.0, H + 1.0, 1.0], "its own line");
+    row.open(&t.outer_borders);
+    assert_eq!(
+        sizes(&row),
+        [1.0, H + 1.0, H + 1.0, 1.0],
+        "the table's line"
+    );
     /* An exact height holds its border. Text at the row's bottom stays. */
     row.exact_height = true;
     for (lead, want) in [(0.0, 0.0), (0.5, 0.0), (5.0, 3.0)] {
@@ -174,7 +269,7 @@ fn a_row_takes_the_room_of_the_line_above_it_on_its_page() {
             crate::boxes::ParagraphBox::collapsed(W, text_pipeline::ShapingDirection::Ltr);
         text.origin.y = lead;
         row.cells[1].content = vec![crate::boxes::LayoutBlock::Paragraph(text)];
-        row.stand_under(Some(&header), 1.0);
+        row.stand_under(&header, 1.0);
         assert_eq!(sizes(&row), [3.0, H + 1.0, H + 1.0, 3.0]);
         assert_eq!(row.cells[1].content[0].origin().y, want, "from {lead}");
     }

@@ -634,3 +634,39 @@ fn text_over_a_fill_carries_its_colour() {
     behind.retain(|b| b.is_some());
     assert_eq!(behind, [Some(CELL), Some(PARA), Some(MARKER)]);
 }
+
+/// Issue #923 — a boxed paragraph whose box goes on in the next one stays on
+/// the page its last line has room on; the closing line is drawn, and has its
+/// room, only where the box ends.
+#[test]
+fn a_box_that_goes_on_keeps_its_last_line_on_the_page() {
+    /* The height of the page's content area, a line's and a border's room. */
+    let probe = tests::test_engine_with_doc(doc_of(vec![para("a", Some(red_box()))]));
+    let page = &pages_at(&probe, 1.0)[0];
+    let content = page.size.height - page.margins.top - page.margins.bottom;
+    let room = 5.0;
+    let line = page.blocks[0].size().height - 2.0 * room;
+    /* What a paragraph of `n` lines leaves of the page below its text is
+    less than the closing line needs. */
+    let n = ((content - room) / line).floor() as usize - 1;
+    let gap = content - room - n as f32 * line - 2.0;
+    let pages = |next: Option<engine::CellBorders>| -> Vec<Vec<usize>> {
+        let mut first = para(&vec!["x"; n].join("\u{2028}"), Some(red_box()));
+        if let engine::Block::Paragraph(p) = &mut first {
+            p.props.spacing.before_twips = (gap * 20.0) as i32;
+            p.props.widow_control = Some(false);
+        }
+        let engine = tests::test_engine_with_doc(doc_of(vec![first, para("next", next)]));
+        let lines = |b: &LayoutBlock| b.as_paragraph().unwrap().lines.len();
+        pages_at(&engine, 1.0)
+            .iter()
+            .map(|p| p.blocks.iter().map(lines).collect())
+            .collect()
+    };
+    assert_eq!(pages(Some(red_box())), [vec![n], vec![1]]);
+    assert_eq!(pages(None), [vec![n - 1], vec![1, 1]]);
+    /* Another box begins: the first one closes above it. */
+    let mut other = red_box();
+    other.top = stroke(16, 4);
+    assert_eq!(pages(Some(other)), [vec![n - 1], vec![1, 1]]);
+}

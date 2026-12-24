@@ -4008,7 +4008,8 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         || props.bidi_visual
         || props.bidi_visual_off
         || has_margins
-        || has_layout_override;
+        || has_layout_override
+        || props.cell_spacing.is_some();
     if !has_content {
         return;
     }
@@ -4043,6 +4044,11 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         let mut s = String::new();
         emit_w_width("w:tblW", w, &mut s);
         ch.push(rank(b"w:tblW"), s);
+    }
+    if let Some(w) = props.cell_spacing {
+        let mut s = String::new();
+        emit_w_width("w:tblCellSpacing", w, &mut s);
+        ch.push(rank(b"w:tblCellSpacing"), s);
     }
     if props.indent_twips != 0 {
         ch.push(
@@ -4137,7 +4143,8 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
         || props.grid_before > 0
         || props.grid_after > 0
         || props.width_before.is_some()
-        || props.width_after.is_some();
+        || props.width_after.is_some()
+        || props.cell_spacing.is_some();
     if !has {
         return;
     }
@@ -4162,6 +4169,7 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
     for (tag, width) in [
         ("w:wBefore", props.width_before),
         ("w:wAfter", props.width_after),
+        ("w:tblCellSpacing", props.cell_spacing),
     ] {
         if let Some(width) = width {
             let mut child = String::new();

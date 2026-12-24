@@ -52,9 +52,13 @@
 //!   order rule (`render::scene`: a later cell's top / left over the
 //!   earlier cell's bottom / right). The table perimeter is folded into
 //!   the cells, so the paint pass needs no separate outer border.
+//! - Cells that stand apart (`<w:tblCellSpacing>`, issue #877; measured on
+//!   Word's page) share no edge: each has four lines of its own, for which
+//!   the table's `insideH` / `insideV` stand on every side, and the table's
+//!   perimeter is a frame around them all ([`TableFormat::frame`]).
 
 use crate::{
-    BlockPath, BorderStroke, BorderStyle, CellBorders, DocumentTree, MAX_STYLE_CHAIN,
+    BlockPath, BorderStroke, BorderStyle, CellBorders, CellWidth, DocumentTree, MAX_STYLE_CHAIN,
     ParaProperties, PathStep, SpanStyle, Table, TableProperties, TableRow, VMergeRole,
     merged_borders,
 };
@@ -447,6 +451,11 @@ pub struct CellFormat {
     /// The four edges the cell paints (logical: `left` = start), table
     /// perimeter included; `inside_h` / `inside_v` are always `None`.
     pub borders: CellBorders,
+    /// Issue #923 — whether the top / the bottom one is a line of the table
+    /// (`<w:tblBorders>`) and no border of a region or of the cell itself:
+    /// where a page break begins or ends the table at the cell, such an edge
+    /// is the table's outer border ([`TableFormat::frame`]).
+    pub table_lines: [bool; 2],
     layer: usize,
 }
 
@@ -457,11 +466,29 @@ pub struct CellFormat {
 pub struct TableFormat {
     pub rows: Vec<Vec<CellFormat>>,
     layers: Vec<TableCellLayer>,
+    /// The table's own `<w:tblBorders>` over its style's. The cells have
+    /// folded in what of them is theirs; the four outer ones are the frame
+    /// of a table whose cells stand apart.
+    pub frame: CellBorders,
+    /// Per row, [`Self::spacing`]; empty where the cells share their lines.
+    spacing: Vec<i32>,
 }
 
 impl TableFormat {
     pub fn cell(&self, row: usize, cell: usize) -> Option<&CellFormat> {
         self.rows.get(row)?.get(cell)
+    }
+
+    /// Issue #877 — whether the table's cells stand apart: each paints its
+    /// own four lines and [`Self::frame`] goes around them all.
+    pub fn is_spaced(&self) -> bool {
+        !self.spacing.is_empty()
+    }
+
+    /// Issue #877 — the space, in twips, a cell of `row` keeps around its
+    /// box on every side.
+    pub fn spacing(&self, row: usize) -> i32 {
+        self.spacing.get(row).copied().unwrap_or(0)
     }
 
     /// The paragraph / run layer of cell `(row, cell)`; `None` when the
@@ -568,6 +595,18 @@ struct TableStyleScope {
     style: Option<FoldedTableStyle>,
     look: TableLook,
     grid: Grid,
+    /// [`TableFormat::spacing`].
+    spacing: Vec<i32>,
+}
+
+/// Issue #877 — what a `<w:tblCellSpacing>` says, in twips. `pct` and
+/// `auto` say nothing (ECMA-376 §17.4.45).
+fn spacing_twips(w: Option<CellWidth>) -> Option<i32> {
+    match w? {
+        CellWidth::Dxa(t) => Some(t.max(0)),
+        CellWidth::Nil => Some(0),
+        CellWidth::Pct(_) | CellWidth::Auto => None,
+    }
 }
 
 impl TableStyleScope {
@@ -604,7 +643,25 @@ impl TableStyleScope {
             col_band: band(table.props.col_band_size, styled_col_band),
             col_band_from: usize::from(look.first_column && first_col_defined),
         };
-        Self { style, look, grid }
+        let of_table = spacing_twips(table.props.cell_spacing);
+        let mut spacing: Vec<i32> = table
+            .rows
+            .iter()
+            .map(|r| {
+                spacing_twips(r.props.cell_spacing)
+                    .or(of_table)
+                    .unwrap_or(0)
+            })
+            .collect();
+        if spacing.iter().all(|&s| s == 0) {
+            spacing.clear();
+        }
+        Self {
+            style,
+            look,
+            grid,
+            spacing,
+        }
     }
 
     fn parts(&self) -> Option<&BTreeMap<TableRegion, TableStylePart>> {
@@ -618,6 +675,23 @@ impl TableStyleScope {
             table.props.borders.clone(),
         )
         .unwrap_or_default()
+    }
+
+    /// What `table_borders` give the cells: the perimeter to those at the
+    /// table's sides, the lines between cells to the others. A cell that
+    /// stands apart is at no side: it has the inside lines all around.
+    fn borders_for_cells(&self, table_borders: &CellBorders) -> CellBorders {
+        let b = table_borders.clone();
+        if self.spacing.is_empty() {
+            return b;
+        }
+        CellBorders {
+            top: b.inside_h.clone(),
+            left: b.inside_v.clone(),
+            bottom: b.inside_h.clone(),
+            right: b.inside_v.clone(),
+            ..b
+        }
     }
 
     /// The paragraph / run layer of a cell in `regions`.
@@ -696,7 +770,7 @@ pub fn resolve_cell_borders(
     };
     let scope = TableStyleScope::new(table, styles);
     let regions = cell_regions(&scope.grid, &scope.look, pos);
-    let table_borders = scope.table_borders(table);
+    let table_borders = scope.borders_for_cells(&scope.table_borders(table));
     let empty = BTreeMap::new();
     let parts = scope.parts().unwrap_or(&empty);
     let edges = |own: Option<&CellBorders>| {
@@ -748,7 +822,11 @@ pub fn resolve_table_layers(table: &Table, styles: &HashMap<String, TableStyle>)
         }
         rows.push(out);
     }
-    TableFormat { rows, layers }
+    TableFormat {
+        rows,
+        layers,
+        ..TableFormat::default()
+    }
 }
 
 /// Issue #356 — the ONE table-style resolver: `table` under `styles`.
@@ -794,7 +872,8 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
         positions.push(out);
     }
 
-    let table_borders = scope.table_borders(table);
+    let frame = scope.table_borders(table);
+    let table_borders = scope.borders_for_cells(&frame);
     let empty = BTreeMap::new();
     let parts = scope.parts().unwrap_or(&empty);
 
@@ -829,8 +908,8 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
             out.push(CellFormat {
                 regions,
                 shading,
-                borders: CellBorders::default(),
                 layer,
+                ..CellFormat::default()
             });
         }
         rows.push(out);
@@ -838,10 +917,13 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
     }
     let continues =
         |r: usize, c: usize| table.rows[r].cells[c].props.v_merge == VMergeRole::Continue;
-    cell_border_beats_table_border(&CellMap::new(&positions, &continues), &mut edges);
+    if scope.spacing.is_empty() {
+        cell_border_beats_table_border(&CellMap::new(&positions, &continues), &mut edges);
+    }
     for (ri, row) in rows.iter_mut().enumerate() {
         for (ci, format) in row.iter_mut().enumerate() {
             let [top, left, bottom, right] = std::mem::take(&mut edges[ri][ci]);
+            format.table_lines = [&top, &bottom].map(|e| e.source == EdgeSource::Table);
             format.borders = CellBorders {
                 top: top.stroke,
                 left: left.stroke,
@@ -852,7 +934,12 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
             };
         }
     }
-    TableFormat { rows, layers }
+    TableFormat {
+        rows,
+        layers,
+        frame,
+        spacing: scope.spacing,
+    }
 }
 
 /// The conditions a cell at `pos` meets under `look`.

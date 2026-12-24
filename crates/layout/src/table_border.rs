@@ -17,6 +17,14 @@
 //!   whichever is further in ([`cell_inset`]).
 //! * What stands outside the grid is half of the outermost lines:
 //!   [`crate::place_table`] measures the table's place from there.
+//! * A page break closes the part above it with the table's bottom border
+//!   and opens the one below it with its top border (issue #923); an edge
+//!   that is the cell's own stays.
+//! * Cells that stand apart (`<w:tblCellSpacing>`, issue #877) share no
+//!   line. Each has a box inside its place in the grid with four lines of
+//!   its own, inside the box at their full thickness; the table's outer
+//!   borders are a frame around them, centred on the outer grid lines at
+//!   the sides.
 //!
 //! The room at the top and the insets are part of the cells' `padding_*`,
 //! so whatever reads a cell's content origin — paint, PDF, caret and hit
@@ -36,9 +44,10 @@
 //! the middle one of three runs through as one connected grid — and so do
 //! the gaps between them.
 
-use crate::border_paint::{BorderPiece, BorderUnits, Profile, border_thickness};
-use crate::boxes::{Point, TableBox, TableRowBox};
-use engine::{BorderStroke, VMergeRole};
+use crate::border_paint::{BorderPiece, BorderUnits, Profile, border_thickness, box_pieces};
+use crate::boxes::{Point, TableBox, TableCellBox, TableRowBox};
+use crate::table_split::merge_start;
+use engine::{BorderStroke, CellBorders, VMergeRole};
 use std::cmp::Ordering;
 
 /// The room `edge` takes across itself, in layout units at `scale` units
@@ -72,53 +81,83 @@ fn outranks(new: &BorderStroke, old: &BorderStroke) -> bool {
     }
 }
 
+/// Make room for `more` below the content of `c`.
+fn grow_below(c: &mut TableCellBox, more: f32, spaced: bool) {
+    c.size.height += more;
+    c.padding_bottom += more;
+    if spaced {
+        c.gap.bottom += more;
+    }
+}
+
 impl TableRowBox {
-    /// How much of the row's height its bottom border takes: nothing unless
+    /// How much of the row's height the line below it takes: nothing unless
     /// the row closes a table (part).
     pub fn closing(&self) -> f32 {
-        if self.closed { self.border_below } else { 0.0 }
+        if self.closed {
+            self.border_closing
+        } else {
+            0.0
+        }
     }
 
     /// The room the row still needs when nothing follows it.
     pub(crate) fn closing_room(&self) -> f32 {
-        self.border_below - self.closing()
+        self.border_closing - self.closing()
     }
 
-    /// Give the row the room of its bottom border.
+    /// Give the row the room of the line that closes a table part.
     pub(crate) fn close(&mut self) {
         let room = self.closing_room();
         self.closed = true;
         if room > 0.0 {
             self.size.height += room;
             for c in &mut self.cells {
-                c.size.height += room;
-                c.padding_bottom += room;
+                grow_below(c, room, self.spaced);
             }
         }
     }
 
-    /// A page break put the row under `above`, a repeated header row, or
-    /// under nothing: give it the room of the line that is drawn there, not
-    /// of the one it was laid out with. An `exact` height holds its border,
-    /// so only the text moves, unless `vAlign` put it that much lower
-    /// already.
-    pub(crate) fn stand_under(&mut self, above: Option<&TableRowBox>, scale: f32) {
-        let line = self
-            .cells
-            .iter()
-            .filter(|c| !matches!(c.v_merge, VMergeRole::Continue))
-            .map(|c| border_room(&c.borders.top, scale))
-            .fold(above.map_or(0.0, |r| r.border_below), f32::max);
+    /// A page break put nothing above the row: the table's `outer` top
+    /// border opens the part there (issue #923).
+    pub(crate) fn open(&mut self, outer: &CellBorders) {
+        self.swap_lines(TOP, &outer.top);
+        self.set_line_above(self.border_opening);
+    }
+
+    /// A page break put the row under `above`, a repeated header row.
+    pub(crate) fn stand_under(&mut self, above: &TableRowBox, scale: f32) {
+        let line = if self.spaced {
+            0.0
+        } else {
+            self.cells
+                .iter()
+                .filter(|c| !matches!(c.v_merge, VMergeRole::Continue))
+                .map(|c| border_room(&c.borders.top, scale))
+                .fold(above.border_below, f32::max)
+        };
+        self.set_line_above(line);
+    }
+
+    /// Give the row the room of the line that is drawn above it, not of the
+    /// one it was laid out with. An `exact` height holds its border, so only
+    /// the text moves, unless `vAlign` put it that much lower already.
+    fn set_line_above(&mut self, line: f32) {
         let more = line - self.border_above;
         self.border_above = line;
         if more == 0.0 {
             return;
         }
-        let grows = if self.exact_height { 0.0 } else { more };
+        let holds = self.exact_height && !self.spaced;
+        let grows = if holds { 0.0 } else { more };
         self.size.height += grows;
         for c in &mut self.cells {
             c.size.height += grows;
             c.padding_top += more;
+            if self.spaced {
+                c.gap.top += more;
+                continue;
+            }
             let lead = c
                 .content
                 .first()
@@ -132,34 +171,57 @@ impl TableRowBox {
             }
         }
     }
+
+    /// Issue #923 — the cells whose edge `side` is a line of the table show
+    /// `outer` there. Cells that stand apart never do.
+    fn swap_lines(&mut self, side: usize, outer: &Option<BorderStroke>) {
+        if self.spaced {
+            return;
+        }
+        for c in &mut self.cells {
+            swap_line(c, side, outer);
+        }
+    }
 }
 
-/// Nothing follows the last of `rows`: it (and every merged cell that ends
-/// in it) takes the room of its bottom border.
-pub fn close_last_row(rows: &mut [TableRowBox]) {
+/// The sides of [`TableCellBox::table_lines`].
+const TOP: usize = 0;
+const BOTTOM: usize = 1;
+
+fn swap_line(c: &mut TableCellBox, side: usize, outer: &Option<BorderStroke>) {
+    if c.table_lines[side] {
+        let edge = if side == TOP {
+            &mut c.borders.top
+        } else {
+            &mut c.borders.bottom
+        };
+        edge.clone_from(outer);
+    }
+}
+
+/// Nothing follows the last of `rows` on its page: the table's `outer`
+/// bottom border closes it there (issue #923), and it takes the room of that
+/// line, like every merged cell that ends in it.
+pub fn close_last_row(rows: &mut [TableRowBox], outer: &CellBorders) {
     let Some((last, above)) = rows.split_last_mut() else {
         return;
     };
     let room = last.closing_room();
+    last.swap_lines(BOTTOM, &outer.bottom);
     last.close();
-    if room <= 0.0 {
-        return;
-    }
+    let spaced = last.spaced;
     for c in &last.cells {
         if !matches!(c.v_merge, VMergeRole::Continue) {
             continue;
         }
-        /* The merge starts at the nearest cell at the same place that is
-        not a continuation itself. */
-        let start = above.iter_mut().rev().find_map(|r| {
-            r.cells
-                .iter_mut()
-                .find(|a| (a.origin.x - c.origin.x).abs() < SAME_LINE)
-                .filter(|a| !matches!(a.v_merge, VMergeRole::Continue))
-        });
-        if let Some(a) = start {
-            a.size.height += room;
-            a.padding_bottom += room;
+        if let Some((r, i)) = merge_start(above, c.grid_col) {
+            let a = &mut above[r].cells[i];
+            if !spaced {
+                swap_line(a, BOTTOM, &outer.bottom);
+            }
+            if room > 0.0 {
+                grow_below(a, room, spaced);
+            }
         }
     }
 }
@@ -461,6 +523,42 @@ impl<'a> Grid<'a> {
     }
 }
 
+/// The pieces of a table whose cells stand apart: the frame, then the box
+/// of every cell.
+fn spaced_border_pieces(
+    t: &TableBox,
+    [x, y]: [f32; 2],
+    units: BorderUnits,
+    emit: &mut dyn FnMut(BorderPiece),
+) {
+    let half = |edge: &Option<BorderStroke>| border_room(edge, units.per_pt as f32) / 2.0;
+    let outer = &t.outer_borders;
+    let frame = [
+        x,
+        y + half(&outer.top),
+        x + t.size.width,
+        y + t.size.height - half(&outer.bottom),
+    ];
+    box_pieces(frame, outer, units, emit);
+    for r in &t.rows {
+        for c in &r.cells {
+            if matches!(c.v_merge, VMergeRole::Continue) {
+                continue;
+            }
+            let (at, size) = c.frame();
+            let (x0, y0) = (x + r.origin.x + at.x, y + r.origin.y + at.y);
+            let b = &c.borders;
+            let lines = [
+                x0 + half(&b.left),
+                y0 + half(&b.top),
+                x0 + size.width - half(&b.right),
+                y0 + size.height - half(&b.bottom),
+            ];
+            box_pieces(lines, b, units, emit);
+        }
+    }
+}
+
 /// Paint every line of `t`, whose top-left corner is at `[x, y]`: the
 /// vertical ones, then the horizontal ones over them.
 pub fn table_border_pieces(
@@ -469,6 +567,9 @@ pub fn table_border_pieces(
     units: BorderUnits,
     emit: &mut dyn FnMut(BorderPiece),
 ) {
+    if t.rows.first().is_some_and(|r| r.spaced) {
+        return spaced_border_pieces(t, [x, y], units, emit);
+    }
     let Some(mut grid) = Grid::new(t, units) else {
         return;
     };

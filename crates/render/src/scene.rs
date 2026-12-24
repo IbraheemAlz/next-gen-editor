@@ -743,12 +743,9 @@ fn paint_table(
             }
             let cell_x = row_x + cell.origin.x;
             let cell_y = row_y + cell.origin.y;
-            let rect = rect_of([
-                cell_x,
-                cell_y,
-                cell_x + cell.size.width,
-                cell_y + cell.size.height,
-            ]);
+            let (at, size) = cell.frame();
+            let (x0, y0) = (row_x + at.x, row_y + at.y);
+            let rect = rect_of([x0, y0, x0 + size.width, y0 + size.height]);
             /* Shading first — behind content. */
             if let Some([r, g, b, a]) = cell.shading {
                 cmds.push(DisplayCmd::FillRect {
@@ -776,7 +773,7 @@ fn paint_table(
                 the cell bottom are dropped outright; the Canvas2D
                 backend crops the straddling line's glyph blits to the
                 clip, Vello / PDF clip exactly. */
-                host.limit = Some(cell.size.height - cell.padding_top);
+                host.limit = Some(cell.content_limit());
                 cmds.push(DisplayCmd::PushClip { rect });
                 paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
                 cmds.push(DisplayCmd::PopClip);

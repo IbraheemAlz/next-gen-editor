@@ -1533,6 +1533,7 @@ fn handle_property_inner(
             b"w:gridAfter" => row.props.grid_after = skipped_columns(e),
             b"w:wBefore" => row.props.width_before = parse_cell_width(e),
             b"w:wAfter" => row.props.width_after = parse_cell_width(e),
+            b"w:tblCellSpacing" => row.props.cell_spacing = parse_cell_width(e),
             /* Issue #365 — a tracked row insertion / deletion. */
             b"w:ins" | b"w:del" => {
                 let kind = if name == b"w:ins" {
@@ -1552,6 +1553,7 @@ fn handle_property_inner(
     if parent == b"w:tblPr" {
         match name {
             b"w:tblW" => props.width = parse_cell_width(e),
+            b"w:tblCellSpacing" => props.cell_spacing = parse_cell_width(e),
             b"w:tblInd" => {
                 /* Issue #349 — signed (a table may hang into the margin). */
                 if let Some(v) = attr_measure_twips(e, b"w:w", SIGNED_TWIPS) {

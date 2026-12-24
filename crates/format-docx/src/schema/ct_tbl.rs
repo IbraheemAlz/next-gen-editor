@@ -18,6 +18,7 @@ pub fn tbl_pr_child_is_modeled(name: &[u8]) -> bool {
             | b"w:bidiVisual"
             | b"w:tblW"
             | b"w:jc"
+            | b"w:tblCellSpacing"
             | b"w:tblInd"
             | b"w:tblBorders"
             | b"w:tblLayout"
@@ -63,6 +64,7 @@ pub fn tr_pr_child_is_modeled(name: &[u8]) -> bool {
             | b"w:gridAfter"
             | b"w:wBefore"
             | b"w:wAfter"
+            | b"w:tblCellSpacing"
             | b"w:ins"
             | b"w:del"
     )

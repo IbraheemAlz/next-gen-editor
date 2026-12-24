@@ -399,12 +399,13 @@ impl Engine {
             &mut self.layout_cache.borrow_mut(),
         );
         let twips = |px: f32| (px / scale * 20.0).round() as i32;
-        let height = |r: &TableRowBox| {
-            let above = if r.exact_height { 0.0 } else { r.border_above };
-            twips(r.size.height - r.closing() - above)
+        let rooms = table_rooms::StyledTable::new(table, &doc.table_styles, scale).rooms;
+        let height = |(ri, r): (usize, &TableRowBox)| {
+            let beside = rooms.beside_height(ri, r.exact_height);
+            twips(r.size.height - r.closing() - beside)
         };
         Some((
-            laid.rows.iter().map(height).collect(),
+            laid.rows.iter().enumerate().map(height).collect(),
             laid.columns.iter().map(|&w| twips(w)).collect(),
         ))
     }

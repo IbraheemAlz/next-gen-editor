@@ -79,3 +79,25 @@ pub(crate) fn run_skipped_columns_roundtrip() -> Result<()> {
     println!("[roundtrip] step 280 OK — skipped columns are kept, and follow a deleted column");
     Ok(())
 }
+
+/// Step 281, issue #877: cells that stand apart (`<w:tblCellSpacing>`), in
+/// the table's properties and in a row's.
+pub(crate) fn run_cell_spacing_roundtrip() -> Result<()> {
+    let own = r#"<w:trPr><w:tblCellSpacing w:w="60" w:type="dxa"/></w:trPr>"#;
+    let body = spaced_cells_body("", 3).replacen("<w:tr>", &format!("<w:tr>{own}"), 1);
+    let (source, archive) = open(&body, "")?;
+    untouched_and_typed_in(&source, &archive, (1, 0), "a2").context("step 281a")?;
+    let doc = archive.document.delete_column(BlockPath::top(0), 1);
+    let (xml, back) = save(&archive, &doc)?;
+    let of_table = r#"<w:tblCellSpacing w:w="40" w:type="dxa"/>"#;
+    ensure!(
+        xml.matches(own).count() == 1 && xml.matches(of_table).count() == 1,
+        "step 281b: {xml}"
+    );
+    ensure!(
+        table(&back)?.props.cell_spacing == Some(engine::CellWidth::Dxa(40)),
+        "step 281b: the spacing is lost"
+    );
+    println!("[roundtrip] step 281 OK — cell spacing is kept, also beside a deleted column");
+    Ok(())
+}

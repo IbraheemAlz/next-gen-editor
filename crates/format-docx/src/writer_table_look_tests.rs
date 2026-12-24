@@ -98,3 +98,43 @@ fn skipped_columns_the_grid_has_no_room_for_are_ignored() {
     let again = write_docx(&archive, &archive.document).expect("saves");
     assert_eq!(document_xml_of(&again), source);
 }
+
+/// Issue #877 — `<w:tblCellSpacing>` of a table and of a row.
+#[test]
+fn cell_spacing_is_read_kept_and_written_where_it_changes() {
+    let row = "<w:trPr><w:cantSplit/><w:tblCellSpacing w:w=\"60\" w:type=\"dxa\"/></w:trPr>";
+    let body = spaced_cells_body("", 2).replacen("<w:tr>", &format!("<w:tr>{row}"), 1);
+    let (source, archive) = open(&body);
+    let t = table(&archive.document);
+    assert_eq!(t.props.cell_spacing, Some(CellWidth::Dxa(40)));
+    assert_eq!(t.rows[0].props.cell_spacing, Some(CellWidth::Dxa(60)));
+    assert_eq!(t.rows[1].props.cell_spacing, None);
+    let again = write_docx(&archive, &archive.document).expect("saves");
+    assert_eq!(document_xml_of(&again), source);
+
+    /* Another property of the table and of the row. */
+    let xml = saved(&archive, |t| {
+        t.props.indent_twips = 300;
+        t.rows[0].props.header = true;
+    });
+    let spacing = "<w:tblCellSpacing w:w=\"40\" w:type=\"dxa\"/>";
+    let in_row = "<w:tblCellSpacing w:w=\"60\" w:type=\"dxa\"/>";
+    let want = source
+        .replacen(
+            spacing,
+            &format!("{spacing}<w:tblInd w:w=\"300\" w:type=\"dxa\"/>"),
+            1,
+        )
+        .replacen(in_row, &format!("<w:tblHeader/>{in_row}"), 1);
+    assert_eq!(xml, want);
+
+    /* The spacing itself. */
+    let xml = saved(&archive, |t| {
+        t.props.cell_spacing = None;
+        t.rows[0].props.cell_spacing = Some(CellWidth::Dxa(80));
+    });
+    let want = source
+        .replacen(spacing, "", 1)
+        .replacen("w:w=\"60\"", "w:w=\"80\"", 1);
+    assert_eq!(xml, want);
+}

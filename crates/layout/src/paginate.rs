@@ -1033,7 +1033,9 @@ impl<'r> Paginator<'r> {
     /// arrangement `overflow`. A block opening a column is never moved on
     /// (so a block taller than `limit_h` stands alone). Issue #648 — the
     /// `blocks` come with closed border boxes; one stacked under the
-    /// block whose box it continues is measured with the joined room.
+    /// block whose box it continues is measured with the joined room, and
+    /// one whose box goes on in the next block needs no room to close it
+    /// (issue #923).
     fn plan_balance(
         &self,
         blocks: &[LayoutBlock],
@@ -1045,9 +1047,10 @@ impl<'r> Paginator<'r> {
         let n = self.columns.count();
         /* Block `j`'s height in column `col`, and — when it goes under
         block `j - 1` there — its join and what the join saves: of the room
-        below the upper block, of its own height. */
+        below the upper block, of its own height. Last the part of the
+        height block `j + 1` saves, wherever that one stands. */
         let mut measure = |j: usize, col: usize, stacked: bool| {
-            if let Some(row) = refits.get_mut(j) {
+            for (j, row) in refits.iter_mut().enumerate().skip(j).take(2) {
                 row[col].get_or_insert_with(|| self.refit_for_column(&blocks[j], col));
             }
             let laid = |j: usize| {
@@ -1056,6 +1059,10 @@ impl<'r> Paginator<'r> {
                     .and_then(|row| row[col].as_ref()?.as_ref())
                     .unwrap_or(&blocks[j])
             };
+            let open = blocks.get(j + 1).map_or(0.0, |_| {
+                let join = para_border::border_join(laid(j), laid(j + 1));
+                para_border::reclaimed_room(laid(j), join)
+            });
             let h = laid(j).size().height;
             let join = if j > 0 {
                 para_border::border_join(laid(j - 1), laid(j))
@@ -1066,10 +1073,10 @@ impl<'r> Paginator<'r> {
             either: the box goes on over the break. */
             let h = h - para_border::joined_saving(laid(j), join);
             if !stacked {
-                return (h, BorderJoin::None, 0.0);
+                return (h, BorderJoin::None, 0.0, open);
             }
             let above = para_border::reclaimed_room(laid(j.max(1) - 1), join);
-            (h, join, above)
+            (h, join, above, open)
         };
         let mut plan = BalancePlan {
             slots: Vec::with_capacity(blocks.len()),
@@ -1084,14 +1091,14 @@ impl<'r> Paginator<'r> {
         let mut y_in_col = 0.0_f32;
         let mut prev_after = 0.0_f32;
         for (j, &(before, after)) in gaps.iter().enumerate() {
-            let (mut h, mut join, reclaimed) = measure(j, col, y_in_col > 0.0);
+            let (mut h, mut join, reclaimed, open) = measure(j, col, y_in_col > 0.0);
             let mut top = if y_in_col > 0.0 {
                 y_in_col + self.gap_rule.between(prev_after, before) - reclaimed
             } else {
                 0.0
             };
-            if y_in_col > 0.0 && top + h > limit_h {
-                plan.next_height = plan.next_height.min(top + h);
+            if y_in_col > 0.0 && top + h - open > limit_h {
+                plan.next_height = plan.next_height.min(top + h - open);
                 if col + 1 < n {
                     /* Issue #823 — the box that goes on in the next column
                     has no bottom line in this one. */
@@ -1099,7 +1106,7 @@ impl<'r> Paginator<'r> {
                     tails[col] -= reclaimed;
                     col += 1;
                     top = 0.0;
-                    (h, join, _) = measure(j, col, false);
+                    (h, join, ..) = measure(j, col, false);
                 } else if bound_last {
                     plan.overflow = true;
                 }
@@ -3200,10 +3207,18 @@ impl<'r> Paginator<'r> {
             self.watchdog.note(DegradeReason::HeaderRepeatDropped, page);
             repeat.clear();
         }
+        let first_body = repeat.len();
+        let mut tail_rows = repeat;
+        tail_rows.reserve(rest.len() + 1);
+        tail_rows.extend(cut_tail);
+        tail_rows.extend(rest);
         if cut_in_group {
+            if let Some(first) = tail_rows.get_mut(first_body) {
+                restub_continuation(first, &head_rows);
+            }
             recompute_vmerge_spans(&mut head_rows);
         }
-        close_last_row(&mut head_rows);
+        close_last_row(&mut head_rows, &outer_borders);
         let head_h = restack_rows(&mut head_rows);
         /* Issue #173 — every page part keeps the table's resolved
         horizontal placement (the tail re-enters the flow, whose placement
@@ -3228,17 +3243,12 @@ impl<'r> Paginator<'r> {
             self.advance_past(0.0, after);
             return None;
         }
-        let first_body = repeat.len();
-        let mut tail_rows = repeat;
-        tail_rows.reserve(rest.len() + 1);
-        tail_rows.extend(cut_tail);
-        tail_rows.extend(rest);
         let (headers, body) = tail_rows.split_at_mut(first_body);
         if let Some(first) = body.first_mut() {
-            if cut_in_group {
-                restub_continuation(first);
+            match headers.last() {
+                Some(header) => first.stand_under(header, self.scale),
+                None => first.open(&outer_borders),
             }
-            first.stand_under(headers.last(), self.scale);
         }
         if cut_in_group {
             recompute_vmerge_spans(&mut tail_rows);
@@ -3851,9 +3861,14 @@ fn split_table_rows_at(t: &TableBox, n: usize) -> (Option<TableBox>, Option<Tabl
     if n >= t.rows.len() {
         return (Some(t.clone()), None);
     }
-    let build = |rows: &[TableRowBox]| {
+    let build = |rows: &[TableRowBox], continues: bool| {
         let mut rows = rows.to_vec();
-        close_last_row(&mut rows);
+        if let Some(first) = rows.first_mut().filter(|_| continues) {
+            restub_continuation(first, &t.rows[..n]);
+            first.open(&t.outer_borders);
+        }
+        recompute_vmerge_spans(&mut rows);
+        close_last_row(&mut rows, &t.outer_borders);
         let y = restack_rows(&mut rows);
         TableBox {
             origin: Point {
@@ -3870,7 +3885,10 @@ fn split_table_rows_at(t: &TableBox, n: usize) -> (Option<TableBox>, Option<Tabl
             placement_dx: t.placement_dx,
         }
     };
-    (Some(build(&t.rows[..n])), Some(build(&t.rows[n..])))
+    (
+        Some(build(&t.rows[..n], false)),
+        Some(build(&t.rows[n..], true)),
+    )
 }
 
 /// Issue #129 — per-page ordinals for footnotes whose numbering restarts

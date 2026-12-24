@@ -85,3 +85,43 @@ pub fn skipped_columns_body(tbl_pr: &str) -> String {
         ],
     )
 }
+
+/// Issue #877 — `rows` rows of two 75 pt columns whose cells keep 2 pt from
+/// every edge of their place in the grid (`<w:tblCellSpacing w:w="40"/>`):
+/// 1 pt red outer borders, blue inner ones, margins of 5.4 pt at the sides.
+pub fn spaced_cells_body(tbl_pr: &str, rows: usize) -> String {
+    let rows: Vec<String> = (1..=rows)
+        .map(|n| look_row("", &[look_cell("", &format!("a{n}")), look_cell("", "b")]))
+        .collect();
+    let tbl_pr = format!(
+        "{tbl_pr}<w:tblCellSpacing w:w=\"40\" w:type=\"dxa\"/>{}{LOOK_MARGINS}",
+        look_borders(8, 8)
+    );
+    look_table(&tbl_pr, &[1500, 1500], &rows)
+}
+
+/// `<w:tblBorders>` with single lines: the outer ones `outer` eighths of a
+/// point thick and red, the inner ones `inner` and blue; none for 0.
+pub fn look_borders(outer: u16, inner: u16) -> String {
+    let edge = |name: &str, sz: u16, color: &str| match sz {
+        0 => String::new(),
+        _ => {
+            format!("<w:{name} w:val=\"single\" w:sz=\"{sz}\" w:space=\"0\" w:color=\"{color}\"/>")
+        }
+    };
+    let outer = |name| edge(name, outer, "FF0000");
+    let inner = |name| edge(name, inner, "0000FF");
+    format!(
+        "<w:tblBorders>{}{}{}{}{}{}</w:tblBorders>",
+        outer("top"),
+        outer("left"),
+        outer("bottom"),
+        outer("right"),
+        inner("insideH"),
+        inner("insideV")
+    )
+}
+
+/// The cell margins Word gives a table it inserts: 5.4 pt at the sides.
+pub const LOOK_MARGINS: &str = "<w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/>\
+     <w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar>";

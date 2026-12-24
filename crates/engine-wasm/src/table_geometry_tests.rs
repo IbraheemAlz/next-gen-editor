@@ -121,3 +121,106 @@ fn a_tagged_pdf_has_a_cell_for_skipped_columns() {
     assert_eq!(pdf.matches("/S /TR").count(), 3);
     assert_eq!(pdf.matches("/S /TD").count(), 9, "3 columns in 3 rows");
 }
+
+fn heights(t: &TableBox) -> Vec<f32> {
+    t.rows.iter().map(|r| r.size.height).collect()
+}
+
+/// `[x0, y0, x1, y1]` of every cell's own box, from the table's corner.
+fn frames(t: &TableBox) -> Vec<Vec<[f32; 4]>> {
+    let round = |v: f32| (v * 100.0).round() / 100.0;
+    let frame = |r: &TableRowBox, c: &TableCellBox| {
+        let (at, size) = c.frame();
+        let (x, y) = (r.origin.x + at.x, r.origin.y + at.y);
+        [x, y, x + size.width, y + size.height].map(round)
+    };
+    t.rows
+        .iter()
+        .map(|r| r.cells.iter().map(|c| frame(r, c)).collect())
+        .collect()
+}
+
+/// Where the text of a cell begins, from the table's corner.
+fn text_at(t: &TableBox, row: usize, cell: usize) -> [f32; 2] {
+    let (r, c) = (&t.rows[row], &t.rows[row].cells[cell]);
+    let p = c.content[0].as_paragraph().expect("a paragraph");
+    let line = p.origin.y + p.lines[0].origin.y;
+    [
+        r.origin.x + c.origin.x + c.padding_left + p.origin.x,
+        r.origin.y + c.origin.y + c.padding_top + line,
+    ]
+    .map(|v| (v * 100.0).round() / 100.0)
+}
+
+/// Issue #877 — cells that stand apart, in Word's measures (probe
+/// `nge-14-table-geometry` G15): every cell keeps the 2 pt from the edges of
+/// its place in the grid and 4 pt from the frame, whose side lines are
+/// centred on the outer grid lines; a cell's line stands inside its box.
+#[test]
+fn cells_stand_apart_by_the_cell_spacing() {
+    let t = table(&spaced_cells_body(FIXED, 3));
+    assert_eq!(t.placement_dx, 0.5, "the frame's outer edge at the margin");
+    assert_eq!(heights(&t), [21.0, 18.0, 21.0]);
+    assert_eq!(t.size.height, 60.0);
+    let row = |y: f32| vec![[4.5, y, 73.0, y + 14.0], [77.0, y, 145.5, y + 14.0]];
+    assert_eq!(frames(&t), [row(5.0), row(23.0), row(41.0)]);
+    assert_eq!(text_at(&t, 0, 0), [9.9, 6.0]);
+    assert_eq!(text_at(&t, 1, 1), [82.4, 24.0]);
+    /* Right to left the same, mirrored. */
+    let rtl = table(&spaced_cells_body(&format!("<w:bidiVisual/>{FIXED}"), 3));
+    let mirrored = |y: f32| vec![[77.0, y, 145.5, y + 14.0], [4.5, y, 73.0, y + 14.0]];
+    assert_eq!(
+        frames(&rtl),
+        [mirrored(5.0), mirrored(23.0), mirrored(41.0)]
+    );
+}
+
+/// The spacing is part of the table's layout key: a table laid out again
+/// with another one does not come out of the cache.
+#[test]
+fn the_cell_spacing_is_a_layout_input() {
+    let mut e = open(&table_look_docx(&spaced_cells_body(FIXED, 3), "", 15));
+    let height = |e: &Engine| tables(&pages_at(e, 1.0))[0].size.height;
+    assert_eq!([height(&e), height(&e)], [60.0; 2]);
+    let mut set = |spacing: Option<i32>, row: Option<i32>| {
+        let mut doc = e.undo.current().clone();
+        let engine::Block::Table(t) = doc.blocks.get_mut(0).unwrap() else {
+            panic!("a table");
+        };
+        t.props.cell_spacing = spacing.map(engine::CellWidth::Dxa);
+        t.rows[1].props.cell_spacing = row.map(engine::CellWidth::Dxa);
+        t.dirty = true;
+        e.undo.push(doc);
+        height(&e)
+    };
+    assert_eq!(set(Some(80), None), 2.0 + 3.0 * 14.0 + 8.0 * 4.0);
+    /* A row can ask for a spacing of its own, also when its table has none:
+    its cells stand apart then, like the others at no distance. */
+    assert_eq!(set(None, Some(40)), 14.0 + 18.0 + 14.0 + 2.0);
+    assert_eq!(set(None, None), 3.0 * 13.0 + 1.0, "shared lines again");
+}
+
+/// A page break between such rows closes the frame above it and opens it
+/// below; a repeated header row stands under the frame with the next row
+/// right behind it.
+#[test]
+fn the_frame_closes_and_opens_at_a_page_break() {
+    let parts = |header: &str| -> Vec<Vec<f32>> {
+        let body = spaced_cells_body(FIXED, 60).replacen("<w:tr>", &format!("<w:tr>{header}"), 1);
+        let e = open(&table_look_docx(&body, "", 15));
+        tables(&pages_at(&e, 1.0))
+            .into_iter()
+            .map(heights)
+            .collect()
+    };
+    for header in ["", "<w:trPr><w:tblHeader/></w:trPr>"] {
+        let parts = parts(header);
+        assert_eq!(parts.len(), 2);
+        for rows in &parts {
+            let (first, rest) = rows.split_first().unwrap();
+            let (last, inner) = rest.split_last().unwrap();
+            assert_eq!([*first, *last], [21.0; 2], "the frame's room");
+            assert!(inner.iter().all(|h| *h == 18.0));
+        }
+    }
+}

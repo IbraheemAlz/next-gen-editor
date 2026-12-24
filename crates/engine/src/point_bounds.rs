@@ -388,10 +388,14 @@ fn scan_table(t: &Table) -> Option<String> {
     }
     if let Some(why) = scan_width("table", t.props.width)
         .or_else(|| scan_cell_margins("table cell", &t.props.cell_margins))
+        .or_else(|| scan_width("table cell spacing", t.props.cell_spacing))
     {
         return Some(why);
     }
     for row in &t.rows {
+        if let Some(why) = scan_width("row cell spacing", row.props.cell_spacing) {
+            return Some(why);
+        }
         if let Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) = row.props.height
             && !unsigned_twips_in_bound(twips)
         {

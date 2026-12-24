@@ -514,8 +514,9 @@ fn run_default() -> Result<()> {
     page_decor::run_drop_cap_roundtrip()?;
     /* Issue #864 — the table tools (step 185). */
     table_tools::run_table_tools_roundtrip()?;
-    /* Steps 280 - 284 — how a table looks: skipped columns, … */
+    /* Steps 280 - 284 — how a table looks. */
     table_look::run_skipped_columns_roundtrip()?;
+    table_look::run_cell_spacing_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups and VML are written from their
     bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;

@@ -675,6 +675,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 look: _,
                 row_band_size: _,
                 col_band_size: _,
+                cell_spacing,
             },
         rows,
         dirty: _,
@@ -690,6 +691,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
     n += repair_width(width);
     n += clamp_i32(indent_twips, -MAX_TWIPS, MAX_TWIPS);
     n += repair_cell_margins(cell_margins);
+    n += repair_width(cell_spacing);
     for TableRow {
         props:
             RowProperties {
@@ -703,6 +705,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                 grid_after,
                 width_before,
                 width_after,
+                cell_spacing,
             },
         cells,
         source_markup: _,
@@ -717,6 +720,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
         }
         n += repair_width(width_before);
         n += repair_width(width_after);
+        n += repair_width(cell_spacing);
         if let Some(RowHeight::AtLeast { twips } | RowHeight::Exact { twips }) = height.as_mut() {
             n += clamp_i32(twips, 0, MAX_TWIPS);
         }
