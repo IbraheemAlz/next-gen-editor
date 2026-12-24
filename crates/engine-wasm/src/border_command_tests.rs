@@ -356,10 +356,11 @@ fn every_story_takes_them() {
             },
         ));
     };
-    let stories: [(&str, &dyn Fn(&mut Engine)); 3] = [
-        ("word/header", &into_header),
-        ("word/footnotes", &into_note),
-        ("word/document", &into_box),
+    type Enter = fn(&mut Engine);
+    let stories: [(&str, Enter); 3] = [
+        ("word/header", into_header),
+        ("word/footnotes", into_note),
+        ("word/document", into_box),
     ];
     for (part, enter) in stories {
         let mut e = open(&source);
