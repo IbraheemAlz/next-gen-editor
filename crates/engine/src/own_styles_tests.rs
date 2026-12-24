@@ -803,6 +803,47 @@ fn the_level_of_a_list_names_the_style_that_stands_on_it() {
     assert!(!plain.numbering.dirty);
 }
 
+/// Issue #1398 — Word writes an item it has moved within the list of its style
+/// as a level alone (`<w:numPr><w:ilvl/></w:numPr>`), and so does a style made
+/// from it.
+#[test]
+fn a_style_that_says_only_its_level_stands_on_it() {
+    let mut d = doc(&["item", "deeper"]);
+    let store = std::sync::Arc::make_mut(&mut d.numbering);
+    let num_id = store.start_new_list(numbering::ListSynthesisKind::Number);
+    store.dirty = false;
+    let listed = ParagraphStyle {
+        id: "Listed".into(),
+        name: "Listed".into(),
+        based_on: Some("Normal".into()),
+        para: ParaProperties {
+            list_item: Some(ListItem { num_id, ilvl: 0 }.into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    d.styles.insert("Listed".into(), listed);
+    for block in 0..2 {
+        let mut p = paragraph(&d, block).clone();
+        p.style_id = Some("Listed".into());
+        d.blocks.set(block as usize, Block::Paragraph(p));
+    }
+    let level = NumPr {
+        num_id: None,
+        ilvl: Some(1),
+    };
+    let d = with_props(&d.with_styles_applied(), 1, |p| p.list_item = Some(level));
+    let item = Some(ListItem { num_id, ilvl: 1 });
+    assert_eq!(paragraph(&d, 1).list_item, item);
+
+    let made = make(&d, &[whole(&d, 1)], "Deeper");
+    assert_eq!(made.styles["Deeper"].para.list_item, Some(level));
+    assert_eq!(paragraph(&made, 1).list_item, item);
+    let of = |ilvl| made.numbering.level_for(num_id, ilvl).unwrap();
+    assert_eq!(of(1).style.as_deref(), Some("Deeper"));
+    assert!(made.numbering.dirty, "the file says it");
+}
+
 /// Issue #1398 — a heading has its number from its style. One made from it over
 /// another base counts for itself; the heading goes on where it counted.
 #[test]

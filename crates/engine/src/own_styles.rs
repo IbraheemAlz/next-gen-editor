@@ -773,11 +773,12 @@ impl DocumentTree {
     ///
     /// [`NumberingDefinitions::give_level`]: crate::numbering::NumberingDefinitions::give_level
     fn claim_list_level(&mut self, id: &str) {
+        /* One that says only its level has the list of the style beneath it. */
         let own = self.styles.get(id).and_then(|s| s.para.list_item);
-        let Some(num) = own.and_then(|own| own.num_id).filter(|&num| num != 0) else {
+        let item = own.and_then(|_| self.list_of_style(id));
+        let Some(ListItem { num_id: num, ilvl }) = item else {
             return;
         };
-        let ilvl = own.and_then(|own| own.ilvl).unwrap_or(0);
         let num_id = self.numbering_mut().give_level(num, ilvl, id);
         if num_id != num
             && let Some(style) = self.styles.get_mut(id)
