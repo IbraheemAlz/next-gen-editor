@@ -1284,7 +1284,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   semantics of a deletion / insertion; `Revision::move_name` = the
   enclosing range's `w:name`, which joins the two halves to one change;
   a table and each paragraph of its cells are read on their own, so the
-  walks hand each other the open ranges, `MoveRanges`, #1312)
+  walks hand each other the open ranges, `MoveRanges`, #1312; a paragraph
+  mark is in the range open at its `</w:p>`, else in that of the text in
+  front of it, where LibreOffice closes it)
   regenerated like `<w:ins>` / `<w:del>`
   (moveFrom content keeps `<w:t>`); two wrappers over the same range
   nest in source order. The `move*RangeStart/End` markers stay

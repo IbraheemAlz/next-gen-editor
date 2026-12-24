@@ -123,9 +123,10 @@ paths:
   a control leaves the control's end where it is without review mode, not
   behind the new empty line (#1373, `keep_ends_with_text`).
 - **A change keeps its id** while others that are alike are decided (#383,
-  `decided_revision_ids`): a click that comes late decides nothing else. The
-  marks of a move between two paragraphs go with the decision
-  (`engine/src/move_marks.rs`).
+  `decided_revision_ids`): a click that comes late decides nothing else.
+- **A move is one change at two places (#302, #1312):** a decision about either
+  half takes both, with the paragraph marks and the marks of the move itself,
+  between blocks, rows and cells too (`engine/src/move_marks.rs`).
 - **One harness checks every recorded command**, `review_record_tests::check`:
   Reject All = the package before, byte for byte; Accept All = the command
   without review mode; the same after a reopen; one undo step.
