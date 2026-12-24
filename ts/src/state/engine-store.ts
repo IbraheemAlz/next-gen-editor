@@ -35,7 +35,7 @@ import {
     type ActiveStory,
 } from '../input/image-keys';
 import { ObjectSelection, type SelectedObject } from './object-selection';
-import { onFrame } from '../input/picture-frame';
+import { boxPart, onFrame } from '../input/picture-frame';
 import {
     applyCaretAtOnce,
     createCaretFrameScheduler,
@@ -295,6 +295,9 @@ export interface ImageRectCss {
     rtl: boolean;
     /** Issue #896 — Word's horizontal line: a size and nothing else. */
     line: boolean;
+    /** Issue #167 — a text box: its border takes hold of it, a press inside
+     *  it is for its text. */
+    textBox: boolean;
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -358,24 +361,29 @@ export const sameImageAddr = (a: ImageAddr, b: ImageAddr): boolean =>
 /** The picture under a document-absolute CSS point that a click may select
  *  while the engine edits `active` (`pictureHittable`, issue #573: only
  *  the active story's drawings when a header / footer is edited, never a
- *  header / footer picture otherwise), if any. No side effect. Nested
- *  pictures are listed after their box's, so the innermost hit wins. `only`
- *  narrows the candidates further. */
+ *  header / footer picture otherwise), if any. No side effect. The list is in
+ *  the order of painting, what stands in a box behind the box, so the last hit
+ *  is on top. Issue #167 — a text box is hit by its border; its inside is its
+ *  text's, whatever lies under it. `only` narrows the candidates further. */
 export function imageAtPoint(
     cssX: number,
     cssY: number,
     active: ActiveStory | undefined,
     only: (im: ImageRectCss) => boolean = () => true,
 ): ImageRectCss | undefined {
-    const hits = imageRectsSig().filter(
-        (im) =>
+    let hit: ImageRectCss | undefined;
+    for (const im of imageRectsSig()) {
+        if (!pictureHittable(im, active) || !only(im)) continue;
+        if (im.textBox) {
+            const part = boxPart(im.rect, cssX, cssY);
+            if (part) hit = part === 'border' ? im : undefined;
+        } else if (onFrame(im.rect, im.rotationDeg, cssX, cssY)) {
             /* Issue #191 — on the turned picture itself: a press beside it, in
                its bounding box, belongs to the text. */
-            onFrame(im.rect, im.rotationDeg, cssX, cssY) &&
-            pictureHittable(im, active) &&
-            only(im),
-    );
-    return hits[hits.length - 1];
+            hit = im;
+        }
+    }
+    return hit;
 }
 
 /** Select `im` as an object, for the next command and on the page (handles, no
@@ -678,6 +686,7 @@ export function createEngineStore(client: EngineClient) {
                 storyArea: im.story_area,
                 rtl: im.rtl ?? false,
                 line: im.line ?? false,
+                textBox: im.text_box ?? false,
             }));
             batch(() => {
                 setImageRectsSig(rects);

@@ -26,6 +26,7 @@ import {
     selectImage,
     selectionViewForPointer,
 } from '../state/engine-store';
+import { grabSelected } from '../state/object-grab';
 import { storyMatches, storyOfImage } from './image-keys';
 import { attachLinkFollow } from './link-follow';
 
@@ -198,7 +199,10 @@ export function attachPointer(
        be addressed (positions are story-rooted). Posted synchronously, so a
        key fired right after the click is queued behind the entry;
        `noteStoryEntry` lets the key path count the entry as done
-       meanwhile. */
+       meanwhile.
+       Issue #167 — a text box is an object by its border alone, from its own
+       text too, and what floats goes along with the pointer that pressed
+       it. */
     const pressPicture = (e: PointerEvent): boolean => {
         const dpr = deviceRatio();
         const gCss = toGlobal(e);
@@ -219,7 +223,17 @@ export function attachPointer(
             });
         }
         void selectImage(client, hit);
+        if (hit.floating && e.button === 0) grabSelected(pageIdx, e);
         return true;
+    };
+
+    /* Issue #167 — the pointer says where a press takes hold of a text box
+       instead of going into its text. */
+    const showBorder = (e: PointerEvent): void => {
+        const dpr = deviceRatio();
+        const g = toGlobal(e);
+        const on = imageAtPoint(g.x / dpr, g.y / dpr, activeStoryForKeys());
+        canvas.classList.toggle('editor-canvas--border', on?.textBox === true);
     };
 
     const onPointerDown = (e: PointerEvent): void => {
@@ -343,7 +357,10 @@ export function attachPointer(
     };
 
     const onPointerMove = (e: PointerEvent): void => {
-        if (!dragging) return;
+        if (!dragging) {
+            if (e.buttons === 0) showBorder(e);
+            return;
+        }
         if (unitGesture) {
             selectUnits(unitGesture.unit, unitGesture.from, toLocal(e));
             return;

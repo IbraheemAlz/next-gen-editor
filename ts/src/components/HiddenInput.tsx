@@ -284,9 +284,14 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            Dialog.tsx's own Escape handler doesn't stopPropagation — a
            global listener would double-fire when a dialog closes while
            a story is active. */
-        if (e.key === 'Escape' && editingStoryForPointer()) {
+        const story = e.key === 'Escape' ? editingStoryForPointer() : undefined;
+        if (story) {
             e.preventDefault();
-            void props.client.dispatch({ type: 'EXIT_HEADER_FOOTER' });
+            /* Issue #167 — out of a text box by one step: the text, the box,
+               the text around it. */
+            void props.client.dispatch({
+                type: story.area === 'TextBox' ? 'STEP_OUT' : 'EXIT_HEADER_FOOTER',
+            });
             return;
         }
 
