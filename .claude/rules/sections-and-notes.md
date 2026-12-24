@@ -1,7 +1,7 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_options,note_orphans}*.rs"
+  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_options,note_orphans,note_separators}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
   - "crates/layout/src/{column_balance,column_refill_tests,note_separator,note_columns_tests,band_note_tests,shared_page}*.rs"
   - "crates/layout/src/paginate/**"
@@ -66,6 +66,8 @@ paths:
 - **The separator over the notes is a paragraph of the document (#928, `note_separators.rs`):** its formatting
   is the room, the side and the indent of the line. 2 inches long, a fixed way above the baseline of its paragraph
   (`layout::note_rule_rise`). The space in front of the first note counts whole, below the separator's own (#931).
+- **A file's own separator counts only when `settings.xml` names it (#1263, measured);** else the page shows ours,
+  `DocumentTree::own_separator`, and that is what a save writes and names.
 - **Endnotes stand below the text of their section, `paginate/endnote_bands.rs` (#1183).** Text in columns above them is
   evened out first, whatever break follows (measured), and a page laid out only so far there is provisional. Where
   sections share a page a band opens wherever text stands above the next note: one `NoteBand`, the later separators in

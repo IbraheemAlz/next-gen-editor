@@ -37691,6 +37691,10 @@ mod note_column_count_tests;
 #[cfg(test)]
 mod note_separator_tests;
 
+/// Issue #1263 — which separators show.
+#[cfg(test)]
+mod separator_side_tests;
+
 /// Issue #455 — decorations on paragraphs inside table cells.
 #[cfg(test)]
 mod cell_paragraph_decor_tests;

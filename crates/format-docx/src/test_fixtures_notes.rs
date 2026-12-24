@@ -35,8 +35,37 @@ pub fn note_separators(part: &str, ppr: &str) -> String {
 
 /// A package of `body` (with its last `<w:sectPr>`), the content of its
 /// footnotes and endnotes parts, `normal_ppr` for the style "Normal" and
-/// `settings` (`<w:settings>` children).
+/// `settings` (`<w:settings>` children). The settings name the separators of
+/// the parts, as in Word's files.
 pub fn notes_docx(
+    body: &str,
+    footnotes: &str,
+    endnotes: &str,
+    normal_ppr: &str,
+    settings: &str,
+) -> Vec<u8> {
+    let settings = naming("endnote", endnotes, settings);
+    let settings = naming("footnote", footnotes, &settings);
+    unnamed_notes_docx(body, footnotes, endnotes, normal_ppr, &settings)
+}
+
+/// `settings` with the [`note_separators`] that `notes` begins with in its
+/// `<w:footnotePr>` or `<w:endnotePr>`.
+fn naming(part: &str, notes: &str, settings: &str) -> String {
+    if !notes.contains("w:type=\"") {
+        return settings.to_owned();
+    }
+    let names = format!("<w:{part} w:id=\"-1\"/><w:{part} w:id=\"0\"/>");
+    let end = format!("</w:{part}Pr>");
+    if settings.contains(&end) {
+        return settings.replace(&end, &(names + &end));
+    }
+    format!("<w:{part}Pr>{names}{end}{settings}")
+}
+
+/// [`notes_docx`] with the `settings` as they are: they name no separator of
+/// their own accord.
+pub fn unnamed_notes_docx(
     body: &str,
     footnotes: &str,
     endnotes: &str,

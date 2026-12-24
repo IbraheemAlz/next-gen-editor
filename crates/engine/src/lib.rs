@@ -744,6 +744,8 @@ mod note_options_tests;
 mod note_orphans;
 #[cfg(test)]
 mod note_orphans_tests;
+mod note_separators;
+pub use note_separators::SeparatorSettings;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -2019,6 +2021,14 @@ pub struct DocumentSettings {
     /// while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility_mode: Option<u32>,
+    /// Issues #1263 / #1269 — the separators over the footnotes; read them
+    /// through [`Self::separators`]. No command sets them. Absent from
+    /// snapshots while they say nothing.
+    #[serde(skip_serializing_if = "SeparatorSettings::says_nothing")]
+    pub footnote_separators: SeparatorSettings,
+    /// The same over the endnotes.
+    #[serde(skip_serializing_if = "SeparatorSettings::says_nothing")]
+    pub endnote_separators: SeparatorSettings,
     /// Issue #1190 — what editing did to the data parts behind the content
     /// controls: no setting, but undone, recovered and handed to a story's
     /// tree like one. Nothing of it is on a page. Absent from snapshots of a
@@ -2118,6 +2128,8 @@ impl Default for DocumentSettings {
             page_color: None,
             page_color_theme: None,
             compatibility_mode: None,
+            footnote_separators: SeparatorSettings::default(),
+            endnote_separators: SeparatorSettings::default(),
             bound: Shared::default(),
         }
     }
@@ -9465,18 +9477,6 @@ impl DocumentTree {
     /// Word tolerates those; the paginator simply paints no note).
     pub fn note_story(&self, anchor: NoteAnchor) -> Option<&NoteStory> {
         self.note_stories(anchor.kind).get(&(anchor.id as i32))
-    }
-
-    /// The document's special story of `note_type` for `kind` (separator,
-    /// continuation separator, continuation notice), if the part ships one.
-    pub fn special_note(&self, kind: NoteKind, note_type: NoteType) -> Option<&NoteStory> {
-        let mut found: Option<&NoteStory> = None;
-        for s in self.note_stories(kind).values() {
-            if s.note_type == note_type && found.is_none_or(|f| s.id < f.id) {
-                found = Some(s);
-            }
-        }
-        found
     }
 
     /// Every note reference in document order — the single walk the
