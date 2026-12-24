@@ -41,6 +41,8 @@ struct OpenList {
     num_id: u32,
     ilvl: u8,
     rtl: bool,
+    /// How far in its items stand.
+    start: i32,
 }
 
 /// The list elements open while paragraphs are written in order, for the
@@ -69,16 +71,23 @@ impl OpenLists {
         self.open.last().map_or(self.around, |top| top.rtl)
     }
 
+    /// How far in the innermost list puts its items.
+    pub fn start(&self) -> i32 {
+        self.open.last().map_or(0, |top| top.start)
+    }
+
     /// Everything up to and with the `<li` of `item`, an item of a `tag`
-    /// ([`list_tag`]) that runs from the right (`rtl`) or not. `attributes`
-    /// adds to each list element it opens, told whether that is the item's
-    /// own.
+    /// ([`list_tag`]) that runs from the right (`rtl`) or not and whose text
+    /// stands `start` in. `attributes` adds to each list element it opens,
+    /// told whether that is the item's own and how much further in than the
+    /// one around it that puts its items.
     pub fn next_item(
         &mut self,
         item: ListItem,
         tag: &'static str,
         rtl: bool,
-        attributes: &mut dyn FnMut(bool, &mut String),
+        start: i32,
+        attributes: &mut dyn FnMut(bool, i32, &mut String),
         out: &mut String,
     ) {
         let ilvl = item.ilvl.min(8);
@@ -98,13 +107,16 @@ impl OpenLists {
                 if rtl != self.rtl() {
                     out.push_str(if rtl { " dir=\"rtl\"" } else { " dir=\"ltr\"" });
                 }
-                attributes(lvl == ilvl, out);
+                let around = self.start();
+                let start = if lvl == ilvl { start.max(around) } else { around };
+                attributes(lvl == ilvl, start - around, out);
                 out.push('>');
                 self.open.push(OpenList {
                     tag,
                     num_id: item.num_id,
                     ilvl: lvl,
                     rtl,
+                    start,
                 });
                 if lvl < ilvl {
                     out.push_str("<li style=\"list-style-type:none\">");

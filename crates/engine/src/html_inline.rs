@@ -4,6 +4,7 @@
 //! ([`InlineWriter`]).
 
 use crate::html::push_attr;
+use crate::html_page::WrittenText;
 use crate::html_run::{WrittenRun, push_run};
 use crate::{
     DocumentTree, Field, InlineObject, Paragraph, ParagraphLink, SpanStyle, UnderlineStyle,
@@ -28,9 +29,10 @@ pub trait InlineWriter {
         None
     }
 
-    /// The colour to write for text of this `look` that names none (issue
-    /// #1019); `None`: the reader's own.
-    fn ink(&self, _look: &SpanStyle) -> Option<[u8; 4]> {
+    /// What is left for the runs to say, where the element of their paragraph
+    /// says how its text looks (issue #1173). `None`: each says all it shows
+    /// beyond the paragraph's style, and which of it is its own.
+    fn text(&mut self) -> Option<WrittenText> {
         None
     }
 
@@ -58,15 +60,17 @@ pub fn push_inline(
 ) {
     let len = p.text.len();
     let snap = |o: u32| p.snap_offset(o) as usize;
+    let left = writer.text();
     /* Issue #801 — a run says only the NAME of its character style. */
-    let looks: Vec<Cow<'_, SpanStyle>> = p
-        .spans
-        .iter()
-        .map(|run| match doc {
-            Some(doc) => doc.run_look(p.style_id.as_deref(), &run.style),
-            None => Cow::Borrowed(&run.style),
-        })
-        .collect();
+    let looks: Vec<Cow<'_, SpanStyle>> = match (&left, doc) {
+        (Some(left), _) => left.runs.iter().map(Cow::Borrowed).collect(),
+        (None, Some(doc)) => {
+            let style = p.style_id.as_deref();
+            let look = |run| doc.run_look(style, run);
+            p.spans.iter().map(|r| look(&r.style)).collect()
+        }
+        (None, None) => p.spans.iter().map(|r| Cow::Borrowed(&r.style)).collect(),
+    };
     let elements = elements(p, &looks, writer);
     let mut cuts = vec![0, len];
     cuts.extend(p.spans.iter().flat_map(|r| [snap(r.start), snap(r.end)]));
@@ -74,7 +78,8 @@ pub fn push_inline(
     cuts.sort_unstable();
     cuts.dedup();
     let mut elements = elements.into_iter().peekable();
-    let plain = SpanStyle::default();
+    let plain = left.as_ref().map(|left| left.plain.clone());
+    let plain = plain.unwrap_or_default();
     let mut objects = p.inline_objects.iter().peekable();
     let mut run = 0;
     let mut open: Vec<(usize, &'static str)> = Vec::new();
@@ -105,7 +110,7 @@ pub fn push_inline(
             own: covering
                 .map(|r| &r.style)
                 .filter(|_| matches!(looks[run], Cow::Owned(_))),
-            ink: writer.ink(look),
+            page: left.is_some(),
             theme: doc.and_then(|doc| doc.theme.as_deref()),
         };
         let in_link = open.iter().any(|(_, close)| *close == "</a>");
@@ -134,6 +139,7 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
         found.insert(key, e);
     };
     let mut behind = 0;
+    let mut run = 0;
     for link in p.links() {
         let (lo, hi) = (snap(link.start), snap(link.end));
         /* No `<a>` in an `<a>`. */
@@ -145,7 +151,7 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
         };
         behind = hi;
         open.insert_str(0, "<a");
-        push_link_look(p, looks, (lo, hi), &mut open);
+        push_link_look(p, looks, (lo, hi), &mut run, &mut open);
         open.push('>');
         add(Around {
             lo,
@@ -205,18 +211,24 @@ fn elements(p: &Paragraph, looks: &[Cow<'_, SpanStyle>], writer: &dyn InlineWrit
 }
 
 /// What an `<a>` has to say so that its text looks as it does here: a link
-/// that is not dressed as one would be blue and underlined elsewhere.
+/// that is not dressed as one would be blue and underlined elsewhere. `run`:
+/// the first one that can be in it. Links come in order, like the runs, so
+/// each run is looked at once and not once per link.
 fn push_link_look(
     p: &Paragraph,
     looks: &[Cow<'_, SpanStyle>],
     (lo, hi): (usize, usize),
+    run: &mut usize,
     out: &mut String,
 ) {
     let (mut coloured, mut underlined, mut covered) = (true, true, lo);
-    for (run, look) in p.spans.iter().zip(looks) {
+    while p.spans.get(*run).is_some_and(|r| r.end as usize <= lo) {
+        *run += 1;
+    }
+    for (run, look) in p.spans.iter().zip(looks).skip(*run) {
         let (start, end) = (run.start as usize, run.end as usize);
-        if end <= lo || start >= hi {
-            continue;
+        if start >= hi {
+            break;
         }
         if start > covered {
             (coloured, underlined) = (false, false);

@@ -25,9 +25,9 @@ use crate::{DocumentTheme, FontFamily, SpanStyle, UnderlineStyle, VertAlign, htm
 pub struct WrittenRun<'a> {
     pub look: &'a SpanStyle,
     pub own: Option<&'a SpanStyle>,
-    /// The colour of its text where `look` names none (issue #1019), when a
-    /// reader would not find it by itself.
-    pub ink: Option<[u8; 4]>,
+    /// Only browsers read it: with a kind of font for a reader who has not
+    /// the one it names.
+    pub page: bool,
     /// Issue #1060 — the theme its colours name.
     pub theme: Option<&'a DocumentTheme>,
 }
@@ -47,22 +47,62 @@ impl Css {
 
 /// A family as a CSS value: the faces we ship by their safe names, any other
 /// (an author's string) as a quoted string. The whole list is
-/// attribute-escaped where it is written.
-fn family_css(family: &FontFamily) -> String {
+/// attribute-escaped where it is written. `page`: [`WrittenRun::page`].
+fn family_css(family: &FontFamily, page: bool) -> String {
     let name = family.display_name();
-    if !matches!(family, FontFamily::Custom { .. }) {
-        return name.to_owned();
-    }
     let mut out = String::with_capacity(name.len() + 2);
-    out.push('"');
-    for c in name.chars() {
-        if matches!(c, '"' | '\\') {
-            out.push('\\');
+    if matches!(family, FontFamily::Custom { .. }) {
+        out.push('"');
+        for c in name.chars() {
+            if matches!(c, '"' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
         }
-        out.push(c);
+        out.push('"');
+    } else {
+        out.push_str(name);
     }
-    out.push('"');
+    if page {
+        out.push(',');
+        out.push_str(kind_of_font(name));
+    }
     out
+}
+
+/// CSS's name for the kind of font `name` is, as far as the name tells.
+fn kind_of_font(name: &str) -> &'static str {
+    const WITH_SERIFS: [&str; 20] = [
+        "times",
+        "cambria",
+        "georgia",
+        "garamond",
+        "palatino",
+        "antiqua",
+        "bookman",
+        "schoolbook",
+        "baskerville",
+        "constantia",
+        "bodoni",
+        "caslon",
+        "serif",
+        "roman",
+        "amiri",
+        "naskh",
+        "traditional arabic",
+        "simplified arabic",
+        "typesetting",
+        "scheherazade",
+    ];
+    let name = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    if has(&["courier", "consolas", "mono", "typewriter"]) {
+        "monospace"
+    } else if has(&WITH_SERIFS) && !has(&["sans"]) {
+        "serif"
+    } else {
+        "sans-serif"
+    }
 }
 
 /// Whether most letters of `text` are of a complex script: they show the
@@ -132,7 +172,7 @@ fn markup(run: WrittenRun<'_>, text: &str) -> (String, Vec<(&'static str, String
         || s.italic != s.italic_cs
         || s.font_family != s.font_family_cs;
     let complex = differs && is_complex(text);
-    if let Some(c) = s.resolve_color(run.theme).or(run.ink) {
+    if let Some(c) = s.resolve_color(run.theme) {
         css.push("color", &color_to_hex(c));
     } else if s.color.is_some() {
         /* Issue #1070 — automatic, whatever the style says: Word's word. */
@@ -157,10 +197,10 @@ fn markup(run: WrittenRun<'_>, text: &str) -> (String, Vec<(&'static str, String
         (&latin, &s.font_family_cs)
     };
     if let Some(f) = family {
-        css.push("font-family", &family_css(f));
+        css.push("font-family", &family_css(f, run.page));
     }
     if let Some(f) = other.as_ref().filter(|f| family.as_ref() != Some(f)) {
-        let f = family_css(f);
+        let f = family_css(f, run.page);
         if complex {
             css.push("mso-ascii-font-family", &f);
             css.push("mso-hansi-font-family", &f);
@@ -255,10 +295,26 @@ fn underline_words(line: UnderlineStyle) -> Option<(&'static str, &'static str)>
 pub(crate) fn css_look(s: &SpanStyle, text: &str, theme: Option<&DocumentTheme>) -> String {
     let run = WrittenRun {
         look: s,
-        ink: None,
         own: None,
+        page: false,
         theme,
     };
+    declared_look(run, text)
+}
+
+/// [`css_look`] for a page only browsers read: `s` says the same for every
+/// text.
+pub(crate) fn page_look(s: &SpanStyle, theme: Option<&DocumentTheme>) -> String {
+    let run = WrittenRun {
+        look: s,
+        own: None,
+        page: true,
+        theme,
+    };
+    declared_look(run, "")
+}
+
+fn declared_look(run: WrittenRun<'_>, text: &str) -> String {
     let (css, tags) = markup(run, text);
     let mut css = Css(css);
     let has = |name| tags.iter().any(|(tag, _)| *tag == name);

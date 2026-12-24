@@ -42,14 +42,13 @@
 //!   formatting, images and nested boxes).
 
 use engine::html::{
-    CellContent, CellText, InlineWriter, OpenLists, TableHtml, color_to_hex, escape_attr_into,
-    escape_text_into, list_tag, number_attributes, paragraph_direction, push_attr, push_direction,
-    push_in_cell, push_inline, push_table, push_text, safe_link_target,
+    CellContent, CellText, InlineWriter, OpenLists, PageLook, PagePlace, TableHtml, WrittenText,
+    escape_attr_into, escape_text_into, list_room, list_tag, number_attributes,
+    paragraph_direction, push_attr, push_inline, push_table, push_text, safe_link_target,
 };
-use engine::text_ground::automatic_text_color;
 use engine::{
     Block, BlockPath, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, PathStep,
-    SpanStyle, Table, TextDirection,
+    Table, TextDirection,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -77,13 +76,24 @@ pub fn to_html_with_note_markers(
     doc: &DocumentTree,
     note_markers: &HashMap<engine::NoteAnchor, String>,
 ) -> String {
-    let mut out = String::with_capacity(1024);
-    let rtl = doc.style_cascade().direction(None) == Some(TextDirection::Rtl);
+    let mut out = String::with_capacity(4096);
+    let page = PageLook::new(doc);
+    let rtl = page.is_rtl();
+    let dir = if rtl { " dir=\"rtl\"" } else { " dir=\"ltr\"" };
+    out.push_str("<!DOCTYPE html>\n<html");
+    if let Some(language) = page.language() {
+        push_attr(&mut out, "lang", &language);
+    }
+    out.push_str(dir);
     out.push_str(
-        "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\
-         <title>Document</title></head><body dir=\"",
+        "><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>Document</title><style>\n",
     );
-    out.push_str(if rtl { "rtl\">" } else { "ltr\">" });
+    out.push_str(&page.sheet());
+    out.push_str("</style></head><body");
+    out.push_str(dir);
+    out.push('>');
     emit_document_body(doc, note_markers, rtl, &mut out);
     out.push_str("</body></html>");
     out
@@ -143,6 +153,8 @@ struct Media<'a> {
     /// Issue #801 — a run names its character style; what it looks like is
     /// in the document's style table.
     doc: &'a DocumentTree,
+    /// Issue #1173 — how its paragraphs look.
+    page: PageLook<'a>,
     headings: engine::toc::HeadingLevels<'a>,
     blobs: &'a HashMap<String, engine::ImageBlob>,
     markers: &'a HashMap<engine::NoteAnchor, String>,
@@ -150,7 +162,7 @@ struct Media<'a> {
     rtl: Cell<bool>,
     /// They stand in a link, and HTML has none in another.
     in_link: Cell<bool>,
-    /// Issue #1019 — the shading of the cell they stand in.
+    /// Issue #1019 — the colour of the cell they stand in, or of the page.
     ground: Cell<Option<[u8; 4]>>,
     /// What the table around them gives the text (issue #836).
     cell: RefCell<Option<CellText>>,
@@ -175,14 +187,17 @@ impl<'a> Media<'a> {
         markers: &'a HashMap<engine::NoteAnchor, String>,
         rtl: bool,
     ) -> Self {
+        let page = PageLook::new(doc);
+        let ground = Cell::new(page.ground());
         Self {
             doc,
+            page,
             headings: engine::toc::HeadingLevels::of(doc),
             blobs: &doc.media,
             markers,
             rtl: Cell::new(rtl),
             in_link: Cell::new(false),
-            ground: Cell::new(None),
+            ground,
             cell: RefCell::default(),
             places: RefCell::default(),
             named: RefCell::default(),
@@ -208,13 +223,6 @@ impl<'a> Media<'a> {
         self.places.borrow_mut().at.push(step);
         write();
         self.places.borrow_mut().at.pop();
-    }
-
-    /// Issue #1019 — the colour text without one has on `fill`, where it is
-    /// another than around it.
-    fn ink_on(&self, fill: Option<[u8; 4]>) -> Option<[u8; 4]> {
-        let ink = automatic_text_color(fill.or(self.ground.get()));
-        (ink != automatic_text_color(self.ground.get())).then_some(ink)
     }
 }
 
@@ -340,8 +348,9 @@ fn push_note_marker(marker: &str, out: &mut String) {
 fn emit_blocks(blocks: &[Block], media: &Media<'_>, out: &mut String) {
     let mut lists = OpenLists::new(media.rtl.get());
     for (i, b) in blocks.iter().enumerate() {
+        let around = [i.checked_sub(1).and_then(|i| blocks.get(i)), blocks.get(i + 1)];
         media.within(PathStep::Block(i as u32), || match b {
-            Block::Paragraph(p) => emit_paragraph(p, &mut lists, media, out),
+            Block::Paragraph(p) => emit_paragraph(p, around, &mut lists, media, out),
             Block::Table(t) => {
                 lists.close(out);
                 emit_table(t, media, out);
@@ -358,10 +367,9 @@ fn emit_blocks(blocks: &[Block], media: &Media<'_>, out: &mut String) {
 /// A list item shows the marker the page shows: the `<ol>` says where it
 /// starts for a reader that counts by itself, and the item its exact
 /// marker (`2.1`, `(أ)`), which no counter style of CSS spells.
-fn push_marker_style(marker: &str, out: &mut String) {
+fn marker_css(marker: &str) -> String {
     if marker.is_empty() {
-        out.push_str(" style=\"list-style-type:none\"");
-        return;
+        return "list-style-type:none".to_owned();
     }
     let mut css = String::from("list-style-type:'");
     for c in marker.chars().filter(|c| !c.is_control()) {
@@ -371,14 +379,31 @@ fn push_marker_style(marker: &str, out: &mut String) {
         css.push(c);
     }
     css.push_str(" '");
-    out.push_str(" style=\"");
-    escape_attr_into(&css, out);
-    out.push('"');
+    css
+}
+
+/// Whether a browser would end a `<p>` in front of what is written for
+/// `object`: it is no part of a line there.
+fn is_block(object: &InlineObject) -> bool {
+    match &object.kind {
+        InlineKind::TextBox { .. } | InlineKind::HorizontalLine(_) => true,
+        InlineKind::Image { .. } => object.stories().next().is_some(),
+        _ => false,
+    }
 }
 
 /// Issue #977 — a heading is `<h1>`…`<h6>`, its number (as Word's own HTML
 /// has it) the first of its text; a list item is an `<li>` of nested lists.
-fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: &mut String) {
+/// Issue #1173 — its element says how it looks ([`PageLook`]). A paragraph
+/// that holds a block is a `<div>`: a `<p>` would end there, and the text
+/// behind the block would be in no paragraph.
+fn emit_paragraph(
+    p: &Paragraph,
+    around: [Option<&Block>; 2],
+    lists: &mut OpenLists,
+    media: &Media<'_>,
+    out: &mut String,
+) {
     const HEADINGS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
     let heading = media
         .headings
@@ -387,35 +412,72 @@ fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: 
     let marker = p.resolved_marker.as_deref().unwrap_or_default();
     let item = p.list_item.filter(|_| heading.is_none());
     let mut element = heading.unwrap_or("p");
-    let rtl = paragraph_direction(p, Some(media.doc)) == Some(TextDirection::Rtl);
+    let direction = paragraph_direction(p, Some(media.doc));
+    let rtl = direction == Some(TextDirection::Rtl);
     if let Some(item) = item {
         let tag = list_tag(Some(media.doc), item.num_id, item.ilvl.min(8));
-        let mut attributes = |own: bool, out: &mut String| {
+        let mut attributes = |own: bool, room: i32, out: &mut String| {
             if own && tag == "ol" {
                 out.push_str(&number_attributes(media.doc, p, item));
             }
+            if room > 0 {
+                push_attr(out, "style", &list_room(room));
+            }
         };
-        lists.next_item(item, tag, rtl, &mut attributes, out);
+        let start = p.shown_indent().start_twips;
+        lists.next_item(item, tag, rtl, start, &mut attributes, out);
         element = "";
     } else {
         lists.close(out);
-        out.push('<');
-        out.push_str(element);
+        if element == "p" && p.inline_objects.iter().any(is_block) {
+            element = "div";
+            out.push_str("<div role=\"paragraph\" class=\"p\"");
+        } else {
+            out.push('<');
+            out.push_str(element);
+        }
     }
-    push_direction(p, Some(media.doc), lists.rtl(), out);
+    match direction {
+        Some(TextDirection::Rtl) => out.push_str(" dir=\"rtl\""),
+        Some(TextDirection::Ltr) => out.push_str(" dir=\"ltr\""),
+        None if lists.rtl() => out.push_str(" dir=\"ltr\""),
+        None => {}
+    }
+    let cell = media.cell.borrow().clone();
+    let place = PagePlace {
+        around,
+        cell: cell.as_ref(),
+        ground: media.ground.get(),
+        rtl,
+        item: item.map(|_| lists.start()),
+    };
+    let look = media.page.paragraph(p, place);
+    let mut css = String::new();
     if item.is_some() {
-        push_marker_style(marker, out);
+        css = marker_css(marker);
+        if !look.css.is_empty() {
+            css.push(';');
+        }
+    }
+    css.push_str(&look.css);
+    if !css.is_empty() {
+        push_attr(out, "style", &css);
     }
     out.push('>');
     if heading.is_some() && !marker.is_empty() {
         escape_text_into(marker, out);
         out.push(' ');
     }
-    let given = media.cell.borrow().clone();
-    let given = given.as_ref().filter(|_| !p.text.is_empty());
-    push_in_cell(given, p, Some(media.doc), false, out, |out| {
-        push_inline(p, Some(media.doc), &mut Inline(media), out);
-    });
+    if p.text.is_empty() {
+        /* An empty line of the page is one here. */
+        out.push_str("<br>");
+    }
+    let mut inside = Inline {
+        media,
+        rtl,
+        text: Some(look.text),
+    };
+    push_inline(p, Some(media.doc), &mut inside, out);
     /* `OpenLists` closes an item: a deeper list goes inside it. */
     if !element.is_empty() {
         out.push_str("</");
@@ -424,21 +486,33 @@ fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: 
     }
 }
 
-/// What the exported file writes for what is not text.
-struct Inline<'m, 'd>(&'m Media<'d>);
+/// What the exported file writes for a paragraph's runs and for what is not
+/// text in it.
+struct Inline<'m, 'd> {
+    media: &'m Media<'d>,
+    /// The paragraph runs from the right.
+    rtl: bool,
+    text: Option<WrittenText>,
+}
 
 impl InlineWriter for Inline<'_, '_> {
     fn object(&mut self, object: &InlineObject, in_link: bool, out: &mut String) {
-        let around = &self.0.in_link;
-        let outer = around.replace(in_link || around.get());
-        emit_inline_object(object, self.0, out);
-        around.set(outer);
+        let media = self.media;
+        let outer = media.in_link.replace(in_link || media.in_link.get());
+        let around = media.rtl.replace(self.rtl);
+        emit_inline_object(object, media, out);
+        media.rtl.set(around);
+        media.in_link.set(outer);
+    }
+
+    fn text(&mut self) -> Option<WrittenText> {
+        self.text.take()
     }
 
     /// Issue #918 — a link goes where it goes in the document: the web, or a
     /// place of this file ([`Self::places`]).
     fn link(&self, link: &ParagraphLink) -> Option<String> {
-        if self.0.in_link.get() {
+        if self.media.in_link.get() {
             return None;
         }
         let mut attributes = String::new();
@@ -449,20 +523,15 @@ impl InlineWriter for Inline<'_, '_> {
         Some(attributes)
     }
 
-    fn ink(&self, look: &SpanStyle) -> Option<[u8; 4]> {
-        let theme = self.0.doc.theme.as_deref();
-        let named = look.resolve_color(theme);
-        named.map_or_else(|| self.0.ink_on(look.fill(theme)), |_| None)
-    }
-
+    /// A `<span>`: an `<a>` would end the link it stands in.
     fn places(&self, _: &Paragraph) -> Vec<(u32, String)> {
         let place = |(at, name): &(u32, String)| {
-            let mut open = String::from("<a");
+            let mut open = String::from("<span");
             push_attr(&mut open, "id", name);
-            open.push_str("></a>");
+            open.push_str("></span>");
             (*at, open)
         };
-        let places = self.0.places.borrow();
+        let places = self.media.places.borrow();
         let steps = places.at.clone();
         let here = places.names.get(&BlockPath { steps });
         here.into_iter().flatten().map(place).collect()
@@ -686,10 +755,6 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
     let mut content = |cell: CellContent<'_>, out: &mut String| {
         media.rtl.set(cell.rtl);
         media.cell.replace(cell.text);
-        let ink = media.ink_on(cell.shading);
-        if let Some(ink) = ink {
-            out.push_str(&format!("<div style=\"color:{}\">", color_to_hex(ink)));
-        }
         let outside = media.ground.get();
         media.ground.set(cell.shading.or(outside));
         let (row, col) = (cell.at.0 as u32, cell.at.1 as u32);
@@ -697,9 +762,6 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
             emit_blocks(cell.blocks, media, out);
         });
         media.ground.set(outside);
-        if ink.is_some() {
-            out.push_str("</div>");
-        }
     };
     push_table(t, how, &mut content, out);
     media.rtl.set(around.0);
@@ -740,6 +802,8 @@ impl DocBlocksSlice for DocumentTree {
 
 #[cfg(test)]
 mod link_tests;
+#[cfg(test)]
+mod look_tests;
 
 #[cfg(test)]
 mod tests {
@@ -795,7 +859,8 @@ mod tests {
         assert_eq!(
             html,
             format!(
-                "<ol>{}<ol type=\"a\">{}</li></ol></li>{}</li></ol>",
+                "<ol style=\"padding-inline-start:36pt\">{}\
+                 <ol type=\"a\" style=\"padding-inline-start:18pt\">{}</li></ol></li>{}</li></ol>",
                 li("1.", "one"),
                 li("a.", "two"),
                 li("2.", "three")
@@ -820,7 +885,9 @@ mod tests {
         }
         let html = to_html_fragment(&d);
         assert!(
-            html.starts_with("<ol dir=\"rtl\"><li dir=\"rtl\" style="),
+            html.starts_with(
+                "<ol dir=\"rtl\" style=\"padding-inline-start:36pt\"><li dir=\"rtl\" style="
+            ),
             "{html}"
         );
     }
@@ -834,7 +901,8 @@ mod tests {
             p.style_id = Some("Heading2".into());
         }
         let html = to_html_fragment(&d);
-        assert!(html.starts_with("<h2>1. Aim</h2><p"), "{html}");
+        let heading = "<h2 style=\"margin-left:36pt;text-indent:-18pt;\">1. Aim</h2><p";
+        assert!(html.starts_with(heading), "{html}");
     }
 
     /* ---- mixed-style paragraph ----------------------------------------- */
@@ -1027,7 +1095,7 @@ mod tests {
         assert_eq!(html.matches("<table dir=\"rtl\" ").count(), 1, "{html}");
         /* Nothing gives the paragraph a direction: it runs from the left. */
         assert!(
-            html.contains("<p dir=\"ltr\" data-nge-no-dir=\"1\">inner</p>"),
+            html.contains("<p dir=\"ltr\">inner</p>"),
             "{html}"
         );
     }
@@ -1300,8 +1368,8 @@ mod tests {
             Block::Paragraph(resolved),
             Block::Paragraph(raw),
         ]));
-        assert!(html.contains("font-family:Amiri;"));
-        assert!(html.contains("font-family:&quot;Cambria&quot;;"));
+        assert!(html.contains("font-family:Amiri,serif;"));
+        assert!(html.contains("font-family:&quot;Cambria&quot;,serif;"));
     }
 
     /* Issue #23 — a Custom (string-backed) face emits its display name QUOTED +
@@ -1344,9 +1412,9 @@ mod tests {
             Block::Paragraph(nasty),
         ]));
         /* No quote closes the attribute: not CSS's own, not the name's. */
-        let family = "font-family:&quot;Times New Roman&quot;;";
+        let family = "font-family:&quot;Times New Roman&quot;,serif;";
         assert!(html.contains(family), "{html}");
-        let family = "font-family:&quot;Ev\\&quot;il&quot;;";
+        let family = "font-family:&quot;Ev\\&quot;il&quot;,sans-serif;";
         assert!(html.contains(family), "{html}");
     }
 
@@ -1709,8 +1777,8 @@ mod tests {
             cell(None, vec![text(filled(dark))]),
         ])]));
         for part in [
-            "<div style=\"color:#ffffff\">",
-            "<div style=\"color:#000000\">",
+            "<p style=\"color:#ffffff;\">",
+            "<p>x</p>",
             "color:#000000;background-color:#ffffff;",
             "color:#ffffff;background-color:#000000;",
         ] {

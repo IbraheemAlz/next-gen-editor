@@ -588,6 +588,8 @@ mod html_list_read;
 pub mod html_math;
 mod html_note;
 pub mod html_object;
+/// Issue #1173 — how the paragraphs of an exported page look.
+mod html_page;
 mod html_para;
 mod html_para_look;
 /// The one reader of pasted HTML and `.html` files.

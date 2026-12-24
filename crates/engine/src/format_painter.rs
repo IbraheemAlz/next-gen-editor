@@ -114,7 +114,7 @@ struct CopiedParagraph {
 /// property as off, no underline, the baseline, the automatic colour, no
 /// highlight. Only the formatting: no character style, language or unmodeled
 /// child.
-fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
+pub(crate) fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     let mut s = style;
     s.font_size = s.font_size.or(defaults.font_size);
     s.font_size_cs = s.font_size_cs.or(defaults.font_size_cs);

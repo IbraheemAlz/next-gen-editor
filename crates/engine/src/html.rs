@@ -32,6 +32,7 @@ use crate::html_note::{self, NoteTexts};
 pub use crate::html_note::{CopiedNote, PastedNote};
 use crate::html_object::{self, ObjectReader, ObjectWriter, Objects};
 use crate::html_para::{MsoList, PStyle, STYLE_NAME, declared_direction, implied_mark};
+pub use crate::html_page::{PageLook, PagePlace, WrittenText, list_room};
 use crate::html_para_look::{Standing, push_look};
 use crate::html_reader::{Source, read_html};
 use crate::html_run::push_mark;
@@ -496,7 +497,7 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             WrittenRun {
                 look: &look,
                 own: named,
-                ink: None,
+                page: false,
                 theme: w.source.and_then(|doc| doc.theme.as_deref()),
             },
             blank,
@@ -781,7 +782,7 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
         };
         let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
         let rtl = paragraph_direction(p, w.source) == Some(TextDirection::Rtl);
-        let mut attributes = |own: bool, out: &mut String| {
+        let mut attributes = |own: bool, _: i32, out: &mut String| {
             out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
             w.push_list_id(item.num_id, out);
             if own && let Some(doc) = w.source {
@@ -793,7 +794,7 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
                 }
             }
         };
-        lists.next_item(item, tag, rtl, &mut attributes, out);
+        lists.next_item(item, tag, rtl, 0, &mut attributes, out);
         push_paragraph_attrs(p, lists.rtl(), w, out);
         out.push('>');
         emit_paragraph_content(p, w, out);
