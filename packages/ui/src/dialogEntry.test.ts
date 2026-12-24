@@ -1,12 +1,12 @@
 /* Issue #1164 — which presses in a dialog count as an entry, so that a slip beside
  * it does not throw them away. */
 import { describe, expect, it } from 'vitest';
-import { choosesSomething } from './dialogEntry';
+import { choosesSomething, type Pressed } from './dialogEntry';
 
 /** An element that is, or stands in, what these selectors name. */
-const within = (...names: string[]): Pick<Element, 'closest'> => ({
+const within = (...names: string[]): Pressed => ({
     closest: (selector: string) =>
-        selector.split(', ').some((part) => names.includes(part)) ? ({} as Element) : null,
+        selector.split(', ').some((part) => names.includes(part)) ? {} : null,
 });
 
 describe('choosesSomething', () => {

@@ -7,5 +7,10 @@
 const CHOICE = 'button, [role="option"], [role="radio"]';
 const ONLY_SHOWS = '[role="tab"], [aria-haspopup], [aria-expanded]';
 
-export const choosesSomething = (pressed: Pick<Element, 'closest'>): boolean =>
+/** As much of an element as is asked. */
+export interface Pressed {
+    closest(selector: string): unknown;
+}
+
+export const choosesSomething = (pressed: Pressed): boolean =>
     pressed.closest(CHOICE) !== null && pressed.closest(ONLY_SHOWS) === null;
