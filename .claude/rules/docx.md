@@ -1852,6 +1852,13 @@ Moved to `.claude/rules/doc-import.md`.
   loses the rest of its marks; an end exactly at the edge of a deletion stays;
   what a file brought half stays half. In a table cell such a field is two runs
   of markup (`keep_open_fields`), which the same rule reads.
+- **Of two ends at one place the first in `Paragraph::fields` comes first**
+  (#1171): a list may begin where another one ends, and an empty field has both
+  its ends there. Read them with `field_ends`, sort with `sort_fields`, never by
+  `start`. Text and Enter go behind the ends and in front of the first beginning
+  (`slot_for_text`); `split_beside_end` parts a paragraph between two of them.
+- A new table builds only itself (`regenerate_tocs_at`); the others wait for F9,
+  as in Word (#1218).
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions
