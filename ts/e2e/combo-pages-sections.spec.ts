@@ -111,13 +111,16 @@ test('the ruler stands over the page one works on: a tab clicked in it is where 
     await clickedTab('landscape', 1);
     await keys(page, 'ArrowDown');
     await clickedTab('landscape, right to left', -1);
-    /* The paper changes under the ruler; a page wider than the window. */
+    /* The paper changes under the ruler. */
     await keys(page, 'Control+z', 'Control+z');
     await choose(page, 'Layout', 'Orientation', 'Portrait');
     await clickedTab('turned upright', -1);
     await keys(page, 'Control+z', 'Control+z', 'Control+z');
+    /* The page is wider than the window, and an Arabic line starts at its
+       far side: the zoom keeps it in the window (#1149). */
     await choose(page, 'View', 'Zoom', '200%');
-    await keys(page, 'Control+Home', 'Control+End');
+    const window = (await page.locator('.editor-viewport').boundingBox())!;
+    expect(await left('.editor-page .caret')).toBeLessThan(window.x + window.width);
     await clickedTab('200 %', -1);
 });
 
