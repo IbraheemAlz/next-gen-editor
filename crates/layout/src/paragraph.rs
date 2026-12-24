@@ -118,11 +118,6 @@ pub enum InlineObjectInfoKind {
     Math(std::sync::Arc<crate::math::MathBox>),
 }
 
-/// Issue #80 — note markers shape at this fraction of the span size…
-pub const NOTE_MARK_SCALE: f32 = 0.65;
-/// …raised by this fraction of the span size above the baseline (the
-/// same superscript geometry `<w:vertAlign w:val="superscript"/>` uses).
-pub const NOTE_MARK_RAISE: f32 = 0.33;
 /// UTF-8 length of the U+FFFC anchor sentinel.
 pub(crate) const SENTINEL_LEN: u32 = 3;
 
@@ -2563,8 +2558,10 @@ pub(crate) fn build_line(
     }
 }
 
-/// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one superscript
-/// [`VisualRun`] standing in for its U+FFFC anchor. Every glyph maps to
+/// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one
+/// [`VisualRun`] standing in for its U+FFFC anchor. Its size and its height
+/// above the line are the run's, like any text's (issue #1115: Word raises it
+/// through the character style "Footnote Reference"). Every glyph maps to
 /// cluster 0 (the sentinel's byte); the first carries the marker metadata
 /// and the rest are `synthetic` so caret / hit-test slot emission sees
 /// ONE stop for the whole mark (exactly the Kashida rule). An empty
@@ -2585,13 +2582,11 @@ fn shape_note_marker(
     faux_italic: bool,
     source_range: std::ops::Range<u32>,
 ) -> VisualRun {
-    let px_size = (sf.px_size * NOTE_MARK_SCALE).max(1.0);
-    let raise = sf.px_size * NOTE_MARK_RAISE;
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
     if !drawn.is_empty() {
         /* Digits and letters are direction-neutral; shape them LTR so
         "12" never comes out as "21" inside an RTL run. */
-        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, px_size);
+        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, sf.px_size);
         for g in &shaped.glyphs {
             glyphs.push(PositionedGlyph {
                 id: g.glyph_id as u16,
@@ -2637,14 +2632,14 @@ fn shape_note_marker(
         direction,
         source_range,
         attrs: TextAttrs {
-            px_size,
+            px_size: sf.px_size,
             color: span.color,
             faux_bold,
             faux_italic,
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px + raise + span.fx.raise_px,
+            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
             fx: span.fx.only_raised(),
         },
         metrics_font: None,
@@ -2781,16 +2776,6 @@ fn shape_form_text(
     }
 }
 
-/// Issue #80 — advance a note marker contributes to a line, measured the
-/// way [`shape_note_marker`] will shape it.
-fn measure_note_marker(face: &text_pipeline::LoadedFont, text: &str, px_size: f32) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let px = (px_size * NOTE_MARK_SCALE).max(1.0);
-    shape_text(face, text, ShapingDirection::Ltr, px).total_advance
-}
-
 /// Sum of every glyph advance across a line's runs.
 pub(crate) fn line_advance(runs: &[VisualRun]) -> f32 {
     runs.iter()
@@ -2901,11 +2886,6 @@ pub(crate) fn measure_text(
                     continue;
                 }
                 total += match piece.marker.map(|m| &m.kind) {
-                    Some(InlineObjectInfoKind::NoteMarker { text: mark, .. }) => {
-                        let (_, mark_face, drawn) =
-                            symbol_face(fonts, mark, (resolved.id, resolved.face));
-                        measure_note_marker(mark_face, &drawn, sf.px_size)
-                    }
                     Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
                         form_box_measure(*size_px, sf.px_size).1
                     }
@@ -2922,7 +2902,10 @@ pub(crate) fn measure_text(
                     {
                         character_box('\u{2610}', sf.px_size).1.1
                     }
-                    Some(InlineObjectInfoKind::Symbol { text: sym }) => {
+                    Some(
+                        InlineObjectInfoKind::NoteMarker { text: sym, .. }
+                        | InlineObjectInfoKind::Symbol { text: sym },
+                    ) => {
                         let (_, sym_face, sym_text) =
                             symbol_face(fonts, sym, (resolved.id, resolved.face));
                         shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)

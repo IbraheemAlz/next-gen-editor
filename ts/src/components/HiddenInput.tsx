@@ -13,6 +13,7 @@ import {
     onUiRequest,
     requestUi,
     shortcutChord,
+    t,
     type EngineHandle,
 } from '@nge/core';
 import { linkDialogFor, pictureToolsFor } from '@nge/ui';
@@ -517,6 +518,7 @@ export function HiddenInput(props: {
                 break;
             case 'font-dialog':
             case 'formatting-marks':
+            case 'new-comment':
                 requestUi(props.client, shortcut);
                 break;
             default:
@@ -567,9 +569,10 @@ export function HiddenInput(props: {
                must not be blamed on clipboard permissions. */
             props.store.setUiError(
                 err instanceof ClipboardWriteError
-                    ? 'Copy failed — the browser blocked clipboard access. ' +
-                          'Click the document and try again.'
-                    : 'Copy failed — the editor could not read the selection.',
+                    ? t(
+                          'Copy failed — the browser blocked clipboard access. Click the document and try again.',
+                      )
+                    : t('Copy failed — the editor could not read the selection.'),
             );
         });
     };
@@ -585,12 +588,14 @@ export function HiddenInput(props: {
                AFTER a successful write — stay vague. */
             props.store.setUiError(
                 err instanceof ClipboardWriteError
-                    ? 'Cut failed — the browser blocked clipboard access. ' +
-                          'Nothing was deleted; click the document and try again.'
+                    ? t(
+                          'Cut failed — the browser blocked clipboard access. Nothing was deleted; click the document and try again.',
+                      )
                     : err instanceof CutNotDeletedError
-                      ? 'Cut only copied — the selection changed before the cut text ' +
-                        'could be removed. It is on the clipboard and still in the document.'
-                      : 'Cut failed — an editor error occurred.',
+                      ? t(
+                            'Cut only copied — the selection changed before the cut text could be removed. It is on the clipboard and still in the document.',
+                        )
+                      : t('Cut failed — an editor error occurred.'),
             );
         };
         /* Issue #57 — cache hit: the synchronous write already succeeded
@@ -604,7 +609,7 @@ export function HiddenInput(props: {
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })
                 .catch(() => {
-                    props.store.setUiError('Cut failed — an editor error occurred.');
+                    props.store.setUiError(t('Cut failed — an editor error occurred.'));
                 });
             return;
         }
@@ -635,7 +640,7 @@ export function HiddenInput(props: {
             ...opts,
             onUnformatted: () =>
                 props.store.setUiError(
-                    'Only the text was pasted — the copy is too large to keep its formatting.',
+                    t('Only the text was pasted — the copy is too large to keep its formatting.'),
                 ),
             beforePicture: () =>
                 void place.run(async () => {
@@ -663,11 +668,16 @@ export function HiddenInput(props: {
             .catch((err: unknown) => {
                 props.store.setUiError(
                     err instanceof ClipboardReadError
-                        ? 'Paste failed — the browser did not let the page read the clipboard. ' +
-                              `Allow it, or press ${onApple() ? '⌘V' : 'Ctrl+V'} in the document.`
-                        : err instanceof PasteTooLargeError
-                          ? 'Paste failed — the copy is too large. Copy it in smaller parts.'
-                          : 'Paste failed — an editor error occurred.',
+                        ? t(
+                              'Paste failed — the browser did not let the page read the clipboard. ' +
+                                  'Allow it, or press {keys} in the document.',
+                              { keys: onApple() ? '⌘V' : 'Ctrl+V' },
+                          )
+                        : t(
+                              err instanceof PasteTooLargeError
+                                  ? 'Paste failed — the copy is too large. Copy it in smaller parts.'
+                                  : 'Paste failed — an editor error occurred.',
+                          ),
                 );
             })
             .finally(() => place.leave());
@@ -716,7 +726,7 @@ export function HiddenInput(props: {
                component rendered separately, not this one-shot input
                buffer (cleared on every keystroke). `aria-label` gives
                AT a one-word identifier instead of "edit, blank". */
-            aria-label="editor input"
+            aria-label={t('editor input')}
             /* Focus hand-back hook — `@nge/ui`'s focusEditorInput()
                (Ruler drag-end, Dialog close, comment-draft close) targets
                `textarea[data-nge-hidden-input]` to return typing focus to

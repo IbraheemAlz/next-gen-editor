@@ -22,6 +22,7 @@ import { AltTextDialog } from './AltTextDialog';
 import { createMenu, type MenuController } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick, type IconName } from './icons';
+import { t } from './language';
 import { framingOf, mirrored, resetSize, turnedBy, type Framing } from './pictureModel';
 import { PictureSizeDialog } from './PictureSizeDialog';
 import { pictureToolsFor, type ToolPicture } from './pictureToolsState';
@@ -80,7 +81,7 @@ const WRAP_MODES: readonly { mode: ImageWrapMode; label: string; icon: IconName;
 /** Why the object has to stay in the line of text; `undefined` when it need
  *  not. */
 const staysInLine = (p: ToolPicture | undefined): string | undefined =>
-    !p || p.canFloat ? undefined : 'In a footnote or endnote it stays in line with the text';
+    !p || p.canFloat ? undefined : t('In a footnote or endnote it stays in line with the text');
 
 /** The rows of Word's Wrap Text menu. */
 const WrapChoices: Component<{ menu: MenuController }> = (props) => {
@@ -109,7 +110,7 @@ const WrapChoices: Component<{ menu: MenuController }> = (props) => {
                                 class="nge-menu__item"
                                 type="button"
                                 data-nge-command="SET_IMAGE_WRAP"
-                                title={staysInLine(tools.picture()) ?? m.hint}
+                                title={staysInLine(tools.picture()) ?? t(m.hint)}
                                 disabled={
                                     now() !== m.mode && staysInLine(tools.picture()) !== undefined
                                 }
@@ -117,7 +118,7 @@ const WrapChoices: Component<{ menu: MenuController }> = (props) => {
                             >
                                 <Tick on={now() === m.mode} />
                                 <Icon name={m.icon} />
-                                {m.label}
+                                {t(m.label)}
                             </button>
                         </li>
                     )}
@@ -137,12 +138,12 @@ export const WrapTextMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title('How the text runs around it')}
+                title={gate.title(t('How the text runs around it'))}
                 disabled={!tools.picture() || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="wrap-square" />
-                <span class="nge-btn__word">Wrap Text</span>
+                <span class="nge-btn__word">{t('Wrap Text')}</span>
                 <Chevron />
             </button>
             <WrapChoices menu={menu} />
@@ -168,8 +169,8 @@ export const LayoutOptionsButton: Component = () => {
                 <button
                     class="nge-btn nge-btn--icon"
                     type="button"
-                    aria-label="Layout options"
-                    title="Layout options: how the text runs around it"
+                    aria-label={t('Layout options')}
+                    title={t('Layout options: how the text runs around it')}
                     {...menu.trigger}
                 >
                     <Icon name="wrap-square" />
@@ -195,7 +196,7 @@ export const CropButton: Component = () => {
             data-nge-command="SET_IMAGE_FRAMING"
             data-nge-crop
             title={gate.title(
-                'Drag the black handles inward. Enter, Escape or a click outside the picture finishes.',
+                t('Drag the black handles inward. Enter, Escape or a click outside the picture finishes.'),
             )}
             disabled={!tools.picture()?.hasFile || gate.locked()}
             onClick={() => {
@@ -205,7 +206,7 @@ export const CropButton: Component = () => {
             }}
         >
             <Icon name="crop" />
-            <span class="nge-btn__word">Crop</span>
+            <span class="nge-btn__word">{t('Crop')}</span>
         </button>
     );
 };
@@ -220,9 +221,11 @@ const TURNS: readonly { label: string; icon: IconName; next: (f: Framing) => Fra
 /** Why the object stays upright; `undefined` when it need not. */
 const staysUpright = (p: ToolPicture | undefined): string | undefined => {
     if (!p || p.canTurn) return undefined;
-    return p.textBox
-        ? 'A text box stays upright for now: its text cannot be turned yet'
-        : 'This cannot be turned';
+    return t(
+        p.textBox
+            ? 'A text box stays upright for now: its text cannot be turned yet'
+            : 'This cannot be turned',
+    );
 };
 
 export const RotateMenu: Component = () => {
@@ -242,28 +245,28 @@ export const RotateMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(staysUpright(tools.picture()) ?? 'Turn or mirror it')}
+                title={gate.title(staysUpright(tools.picture()) ?? t('Turn or mirror it'))}
                 disabled={!tools.picture()?.canTurn || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="rotate-right" />
-                <span class="nge-btn__word">Rotate</span>
+                <span class="nge-btn__word">{t('Rotate')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-menu" {...menu.list}>
                     <For each={TURNS}>
-                        {(t) => (
+                        {(way) => (
                             <li role="none">
                                 <button
                                     role="menuitem"
                                     class="nge-menu__item"
                                     type="button"
                                     data-nge-command="SET_IMAGE_FRAMING"
-                                    onClick={() => turn(t.next)}
+                                    onClick={() => turn(way.next)}
                                 >
-                                    <Icon name={t.icon} />
-                                    {t.label}
+                                    <Icon name={way.icon} />
+                                    {t(way.label)}
                                 </button>
                             </li>
                         )}
@@ -294,27 +297,27 @@ export const PictureSizeBoxes: Component = () => {
         if (p.hasFile) size[other] = Math.round((p.size[other] * size[side]) / p.size[side]);
         await cmd.resizeImage(p.path, p.at, size.width_emu, size.height_emu, p.story);
     };
-    const title = (side: string, other: string) =>
-        gate.title(tools.picture()?.hasFile ? `${side}; the ${other} follows` : side);
+    const title = (alone: string, both: string) =>
+        gate.title(tools.picture()?.hasFile ? both : alone);
     const common = { unit: 'in', step: 0.1, min: 3.6, max: 1584 } as const;
     return (
         <>
             <ToolbarNumber
                 {...common}
-                face="Height"
+                face={t('Height')}
                 data-nge-command="RESIZE_IMAGE"
-                label="Height (inches)"
-                title={title('Height', 'width')}
+                label={t('Height (inches)')}
+                title={title(t('Height'), t('Height; the width follows'))}
                 value={points('height_emu')}
                 disabled={locked()}
                 onCommit={(pt) => resize('height_emu', pt)}
             />
             <ToolbarNumber
                 {...common}
-                face="Width"
+                face={t('Width')}
                 data-nge-command="RESIZE_IMAGE"
-                label="Width (inches)"
-                title={title('Width', 'height')}
+                label={t('Width (inches)')}
+                title={title(t('Width'), t('Width; the height follows'))}
                 value={points('width_emu')}
                 disabled={locked()}
                 onCommit={(pt) => resize('width_emu', pt)}
@@ -334,7 +337,7 @@ export const PictureSizeButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title('The size, the angle and the place in numbers')}
+                title={gate.title(t('The size, the angle and the place in numbers'))}
                 disabled={!tools.picture() || gate.locked()}
                 onClick={() => {
                     tools.finishCrop();
@@ -342,7 +345,7 @@ export const PictureSizeButton: Component = () => {
                 }}
             >
                 <Icon name="picture-size" />
-                <span class="nge-btn__word">Size and Position…</span>
+                <span class="nge-btn__word">{t('Size and Position…')}</span>
             </button>
             <PictureSizeDialog open={open()} onClose={() => setOpen(false)} />
         </>
@@ -373,12 +376,12 @@ export const ResetPictureButton: Component = () => {
             class="nge-btn"
             type="button"
             data-nge-command="SET_IMAGE_FRAMING"
-            title={gate.title('The whole picture again, upright and in its own size')}
+            title={gate.title(t('The whole picture again, upright and in its own size'))}
             disabled={!tools.picture()?.hasFile || gate.locked()}
             onClick={() => void reset()}
         >
             <Icon name="picture-reset" />
-            <span class="nge-btn__word">Reset Picture</span>
+            <span class="nge-btn__word">{t('Reset Picture')}</span>
         </button>
     );
 };
@@ -395,7 +398,7 @@ export const AltTextButton: Component = () => {
                 class="nge-btn"
                 type="button"
                 data-nge-command="SET_IMAGE_ALT_TEXT"
-                title={gate.title('What somebody who cannot see it is told about it')}
+                title={gate.title(t('What somebody who cannot see it is told about it'))}
                 disabled={!tools.picture() || gate.locked()}
                 onClick={() => {
                     tools.finishCrop();
@@ -403,7 +406,7 @@ export const AltTextButton: Component = () => {
                 }}
             >
                 <Icon name="alt-text" />
-                <span class="nge-btn__word">Alt Text</span>
+                <span class="nge-btn__word">{t('Alt Text')}</span>
             </button>
             <AltTextDialog open={open()} onClose={() => setOpen(false)} />
         </>

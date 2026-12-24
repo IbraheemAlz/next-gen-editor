@@ -58,6 +58,7 @@ import {
     createEditorState,
     missingFontNotice,
     exportNotices,
+    interfaceLocale,
     openElsewhereNotice,
     pasteNotices,
     previousSessionNotice,
@@ -75,11 +76,15 @@ import {
     type SaveNote,
 } from '@nge/core';
 import { KeptDocument } from './KeptDocument';
+import { t } from './language';
 import { openFilesFor } from './openFiles';
 import './RecoveryBanner.css';
 
 function localTime(ms: number): string {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return new Date(ms).toLocaleTimeString(interfaceLocale(), {
+        hour: '2-digit',
+        minute: '2-digit',
+    });
 }
 
 export interface RecoveryBannerProps {
@@ -116,8 +121,12 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             console.error(`[recovery] previous session ${action} failed`, e);
             setDecisionError(
                 e instanceof Error && e.message
-                    ? e.message
-                    : `The previous session could not be ${action === 'recover' ? 'recovered' : 'discarded'}.`,
+                    ? t(e.message)
+                    : t(
+                          action === 'recover'
+                              ? 'The previous session could not be recovered.'
+                              : 'The previous session could not be discarded.',
+                      ),
             );
         } finally {
             setBusy(false);
@@ -257,7 +266,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                             type="button"
                                             onClick={() => void cmd.retryGpuRenderer()}
                                         >
-                                            Retry
+                                            {t('Retry')}
                                         </button>
                                     </div>
                                 </Show>
@@ -288,7 +297,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                                     disabled={busy()}
                                                     onClick={() => void decide('recover', entry.id)}
                                                 >
-                                                    Recover
+                                                    {t('Recover')}
                                                 </button>
                                                 <button
                                                     class="nge-btn nge-recovery-banner__discard"
@@ -296,7 +305,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                                     disabled={busy()}
                                                     onClick={() => void decide('discard', entry.id)}
                                                 >
-                                                    Discard
+                                                    {t('Discard')}
                                                 </button>
                                             </div>
                                         )}
@@ -316,7 +325,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                 <button
                     class="nge-btn nge-recovery-banner__dismiss"
                     type="button"
-                    aria-label="Dismiss recovery notice"
+                    aria-label={t('Dismiss recovery notice')}
                     onClick={() => {
                         setDismissed(() => state.lastRecovery());
                         setRendererDismissed(() => state.rendererChoice());
@@ -331,7 +340,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         void engine.dismissPreviousSessions?.();
                     }}
                 >
-                    Dismiss
+                    {t('Dismiss')}
                 </button>
             </div>
         </Show>

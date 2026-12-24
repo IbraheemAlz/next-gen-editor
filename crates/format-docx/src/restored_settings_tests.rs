@@ -248,3 +248,30 @@ fn the_settings_part_is_found_by_its_relationship() {
     assert_eq!(PartNames::settings_name(&|_| None), "word/settings.xml");
     assert_eq!(PartNames::numbering_name(&get), "doc/numbering.xml");
 }
+
+/// Issue #1115 — older builds drew every mark of a note small and raised, and
+/// said so nowhere: their marks get Word's style, in a file and without one.
+/// Since then such a mark stands on the line.
+#[test]
+fn an_older_sessions_note_marks_stay_small() {
+    let at = LogicalPos {
+        path: BlockPath::top(0),
+        offset: 0,
+    };
+    let file = settings_docx("<w:p><w:r><w:t>word</w:t></w:r></w:p>", "", "", "");
+    let file = read_docx(&file).expect("read").document;
+    for doc in [file, DocumentTree::from_text("word")] {
+        let (doc, _) = doc.insert_note_at(at.clone(), engine::NoteKind::Footnote);
+        let mut plain = doc.nth_paragraph(0).expect("the text").clone();
+        plain.spans.clear();
+        for (format, raised) in [(5, true), (engine::snapshot::FORMAT_VERSION, false)] {
+            let mut older = doc.clone();
+            older.blocks.set(0, engine::Block::Paragraph(plain.clone()));
+            let mut history = vec![older];
+            complete_restored_settings(&mut history, format);
+            let mark = history[0].nth_paragraph(0).expect("the text").style_at(0);
+            let style = raised.then_some("FootnoteReference");
+            assert_eq!(mark.char_style.as_deref(), style, "format {format}");
+        }
+    }
+}

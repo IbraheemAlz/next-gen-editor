@@ -5,6 +5,7 @@
  * (`createThemeColors`); here they get their names.
  */
 import type { Color, ThemeColor, ThemeSwatch } from '@nge/core';
+import { t } from './language';
 
 export interface PaletteColor {
     /** `#rrggbb`, lower case. */
@@ -56,6 +57,17 @@ export function themePalette(swatches: readonly ThemeSwatch[]): PaletteColor[] {
         const change = shade === 0 ? '' : `, ${shade > 0 ? 'Lighter' : 'Darker'} ${Math.abs(shade)}%`;
         return { hex: toHex(color), name: `${colorWord(itself)}, ${place}${change}`, theme };
     });
+}
+
+/** The name in the language of the interface. */
+export function swatchName({ name, theme }: PaletteColor): string {
+    const [word = name] = name.split(', ');
+    const shade = theme?.shade ?? 0;
+    const said = [t(word)];
+    if (theme) said.push(t(theme.slot.replace(/\d$/, ' $&')));
+    if (shade > 0) said.push(t('Lighter {n}%', { n: shade }));
+    if (shade < 0) said.push(t('Darker {n}%', { n: -shade }));
+    return said.join(t(', '));
 }
 
 export const STANDARD_COLORS: readonly PaletteColor[] = [

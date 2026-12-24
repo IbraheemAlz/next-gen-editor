@@ -5,7 +5,7 @@
  *     Solid, so the golden screenshot is the bare engine canvas.
  *   - otherwise → mount the Solid editor app on #root. */
 import { render } from 'solid-js/web';
-import { startFormattingMarks, startRuler, startTheme } from '@nge/ui';
+import { startFormattingMarks, startLanguage, startRuler, startTheme } from '@nge/ui';
 import { App } from './App';
 import type { FontRegistry } from '@nge/core';
 import type { Command, Event } from './engine/types';
@@ -66,6 +66,7 @@ if (testCase === '') {
     if (!root) throw new Error('#root mount point missing');
     /* Issue #863 — before the first picture, so nothing flickers. */
     startTheme();
+    startLanguage();
     startRuler();
     startFormattingMarks();
     render(() => <App />, root);

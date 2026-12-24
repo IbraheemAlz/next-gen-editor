@@ -15,6 +15,7 @@ export { Ribbon, RibbonGroup, RibbonTab } from './Ribbon';
 export type { RibbonGroupProps, RibbonProps, RibbonTabProps } from './Ribbon';
 export { Chevron, Icon, ICON_NAMES, Tick } from './icons';
 export type { IconName, IconProps } from './icons';
+export { chooseLanguage, startLanguage } from './language';
 export { chooseTheme, startTheme, themeChoice } from './theme';
 export type { ThemeChoice } from './theme';
 export { createPopover } from './createPopover';
@@ -42,7 +43,7 @@ export {
     startRuler,
     ThemeMenu,
 } from './ViewControls';
-export { BREAK_NAMES, formattingMarksShown, startFormattingMarks } from './formattingMarks';
+export { breakNames, formattingMarksShown, startFormattingMarks } from './formattingMarks';
 export { WordCountButton } from './WordCountButton';
 export { ClipboardButton } from './ClipboardButton';
 
@@ -171,6 +172,7 @@ export {
     CommentTools,
     EditingModeMenu,
     NewCommentButton,
+    NewCommentKey,
     ReviewIdentity,
     ShowCommentsButton,
     TrackChangesButton,

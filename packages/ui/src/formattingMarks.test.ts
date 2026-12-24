@@ -1,9 +1,11 @@
 /* Issue #1261 - the switch of the formatting marks: what the browser keeps of it
  * and what the engine is told. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setInterfaceLanguage } from '@nge/core';
 import {
-    BREAK_NAMES,
+    breakNames,
     formattingMarksShown,
+    nameBreaksAgain,
     startFormattingMarks,
     turnFormattingMarks,
 } from './formattingMarks';
@@ -30,20 +32,23 @@ describe('the switch of the formatting marks', () => {
         setFormattingMarks.mockReset().mockResolvedValue({ type: 'PONG' });
         startFormattingMarks();
     });
-    afterEach(() => vi.unstubAllGlobals());
+    afterEach(() => {
+        setInterfaceLanguage('en');
+        vi.unstubAllGlobals();
+    });
 
     it('is off at first, and as it was left at the next visit', async () => {
         expect(formattingMarksShown()).toBe(false);
         await turnFormattingMarks(cmd);
         expect(formattingMarksShown()).toBe(true);
-        expect(setFormattingMarks).toHaveBeenLastCalledWith(true, BREAK_NAMES);
+        expect(setFormattingMarks).toHaveBeenLastCalledWith(true, breakNames());
         expect([...held]).toEqual([[KEY, 'on']]);
         startFormattingMarks();
         expect(formattingMarksShown()).toBe(true);
 
         await turnFormattingMarks(cmd);
         expect(formattingMarksShown()).toBe(false);
-        expect(setFormattingMarks).toHaveBeenLastCalledWith(false, BREAK_NAMES);
+        expect(setFormattingMarks).toHaveBeenLastCalledWith(false, breakNames());
         expect(held.size).toBe(0);
     });
 
@@ -54,8 +59,21 @@ describe('the switch of the formatting marks', () => {
     });
 
     it('names every break', () => {
-        const names = Object.values(BREAK_NAMES);
+        const names = Object.values(breakNames());
         expect(names.every((name) => name.length > 0)).toBe(true);
         expect(new Set(names).size).toBe(6);
+    });
+
+    it('names them again when the interface changes its language', async () => {
+        await nameBreaksAgain(cmd);
+        expect(setFormattingMarks).not.toHaveBeenCalled();
+        await turnFormattingMarks(cmd);
+        setInterfaceLanguage('ar');
+        await nameBreaksAgain(cmd);
+        expect(setFormattingMarks).toHaveBeenCalledTimes(2);
+        expect(setFormattingMarks).toHaveBeenLastCalledWith(
+            true,
+            expect.objectContaining({ page: 'فاصل صفحات', column: 'فاصل أعمدة' }),
+        );
     });
 });

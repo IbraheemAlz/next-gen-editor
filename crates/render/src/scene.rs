@@ -367,7 +367,7 @@ fn paint_note_band(
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let band_top = page_top + band.y;
-    if let Some((x, y, w, h)) = band.separator_rule(page) {
+    for (x, y, w, h) in band.separator_rules(page) {
         cmds.push(DisplayCmd::FillRect {
             rect: Rect::new(
                 x as f64,
@@ -978,10 +978,10 @@ fn paint_line(
         /* Phase 7 — in-line pictures and drawings are emitted in
         line with the run loop so the pen stays in sync, ahead of
         the run's own glyphs (collected apart below). */
-        /* Issue #80 — note markers are real superscript glyphs
-        now (shaped by `layout::paragraph::shape_note_marker`
-        into their own run with a raised baseline), so they
-        paint through the ordinary glyph path below. */
+        /* Issue #80 — note markers are real glyphs now (shaped by
+        `layout::paragraph::shape_note_marker` into a run of
+        their own), so they paint through the ordinary glyph
+        path below. */
         for glyph in &run.glyphs {
             /* Issue #69 — a FLOATING object's sentinel reserves no
             width and paints nothing in the line: the object itself
@@ -1099,7 +1099,8 @@ fn paint_line(
         /* Decoration strokes — thin `FillRect`s drawn over the glyphs.
         Y positions are px-size-relative approximations (Backlog #1):
         the underline sits just below the baseline, the strikethrough
-        is centred ~one quarter em above it (≈ x-height / 2). */
+        is centred ~one quarter em above the run's own (≈ x-height / 2),
+        so it goes through raised letters too (issue #1208). */
         let underline_visible = run.attrs.underline.is_visible();
         if (underline_visible || run.attrs.strike) && run_x1 > run_x0 {
             let thickness = |px: f64| (px * 0.06).max(1.0);
@@ -1131,7 +1132,7 @@ fn paint_line(
                 under(cmds, run_x0, run_x1, baseline + px * 0.10, px);
             }
             if run.attrs.strike {
-                through(cmds, run_x0, run_x1, baseline - px * 0.25, px);
+                through(cmds, run_x0, run_x1, run_baseline - px * 0.25, px);
             }
         }
     }

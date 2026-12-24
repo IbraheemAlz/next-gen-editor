@@ -37,6 +37,7 @@ use layout::{
     paginate::{PageGeometry as PaginatorGeometry, Paginator},
 };
 use lru::LruCache;
+use note_numbers::{NoteNumbers, NumberedByPage};
 use paragraph_gap::Place;
 use render::atlas::GlyphAtlas;
 use render::canvas2d_backend::render_canvas2d;
@@ -45,6 +46,7 @@ use render::vello_backend::VelloRenderer;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::rc::Rc;
 use std::sync::Arc;
 use table_cache::LayoutCache;
 use table_rooms::StyledTable;
@@ -110,6 +112,7 @@ mod media_registry;
 mod missing_glyphs;
 mod mixed_look;
 mod note_nav;
+mod note_numbers;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
@@ -860,6 +863,8 @@ struct LazyLayoutInfo {
     /// with body text. `None` — every page is final (up to the usual
     /// partial last page).
     open_from_page: Option<usize>,
+    /// The numbers of the notes, where only the pages say them (issue #319).
+    note_numbers: Option<Rc<NoteNumbers>>,
     /// Issue #1055 — values the pages ask for and do not show: the document
     /// is laid out again with them ([`Engine::settle_live_fields`]).
     wanted: Vec<live_fields::Wanted>,
@@ -2222,6 +2227,13 @@ impl Engine {
         self.page_revision() as f64
     }
 
+    /// Issue #237 — whether pages laid out since the last accessibility delta
+    /// number their notes another way than the mirror says. `page_text_seq`
+    /// stays then, so the worker asks after a repaint.
+    pub fn note_numbers_moved(&mut self) -> bool {
+        self.mirror_shows_other_note_numbers()
+    }
+
     /// Issue #231 — the engine's own "a repaint just produced fresh page
     /// geometry" signal (see the `paint_geometry_seq` field): a monotonic
     /// counter bumped once per completed `render_document` call,
@@ -2302,7 +2314,8 @@ impl Engine {
     /// `Delete`), author, and date. The TS shell uses this to render
     /// hover tooltips over revision-marked text in the canvas.
     pub fn revisions_snapshot(&self) -> Result<JsValue, JsValue> {
-        let rows = revision_rows(self.undo.current());
+        let doc = self.undo.current();
+        let rows = revision_rows_as(doc, &|| self.painted_note_markers(doc));
         serde_wasm_bindgen::to_value(&rows)
             .map_err(|e| JsValue::from_str(&format!("encode revisions: {e}")))
     }
@@ -2498,16 +2511,18 @@ fn is_zero_u32(v: &u32) -> bool {
 /// nesting depth included (they used to be dropped: only top-level
 /// paragraphs and rows were listed), each with its full `path` and `depth`;
 /// `block` is the top-level block the change sits in.
-fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
+///
+/// A row in a note names it by the number `notes` gives it.
+fn revision_rows_as(doc: &DocumentTree, notes: engine::NoteLabels) -> Vec<RevisionOut> {
     let entries = doc.revision_entries();
     let in_note =
         |e: &engine::RevisionEntry<'_>| matches!(e.at.story.root, engine::StoryRoot::Note(..));
     let markers = if entries.iter().any(in_note) {
-        doc.note_markers()
+        notes()
     } else {
         HashMap::new()
     };
-    let words = doc.change_words(&entries);
+    let words = doc.change_words(&entries, notes);
     let mut said: Vec<_> = entries.into_iter().zip(words).collect();
     engine::sort::by_key(&mut said, |(_, words)| words.place);
     said.into_iter()
@@ -2569,6 +2584,12 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
             })
         })
         .collect()
+}
+
+/// [`revision_rows_as`] without a layout.
+#[cfg(test)]
+fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
+    revision_rows_as(doc, &|| doc.note_markers())
 }
 
 /// The `revisions_snapshot()` wire label of a revision kind.
@@ -3774,7 +3795,7 @@ fn build_inline_object_infos(
                 }
             }
             /* Issue #80 — note references shape their document-order
-            marker (`"1"`, `"iv"`, …) as real superscript glyphs at
+            marker (`"1"`, `"iv"`, …) as real glyphs of their run at
             layout time (`layout::paragraph::shape_note_marker`); the
             anchor rides the first glyph so the paginator can reserve
             the note's band space when the line is placed. Width /
@@ -5487,26 +5508,6 @@ fn build_note_bodies(
     (bodies, notice)
 }
 
-/// Issue #129 — the note labels a settled layout calls for: `base` (the
-/// document-order labels) with every footnote of an `eachPage` section
-/// (`rules`: anchor → `(numStart, numFmt)`) relabelled by its ordinal on
-/// the page carrying its head entry. A footnote not laid out (a culled
-/// band) keeps its `base` label.
-fn page_restart_note_markers(
-    base: &HashMap<engine::NoteAnchor, String>,
-    rules: &HashMap<engine::NoteAnchor, (u32, engine::PageNumFormat)>,
-    language: engine::DateLanguage,
-    pages: &[PageBox],
-) -> HashMap<engine::NoteAnchor, String> {
-    let mut out = base.clone();
-    for (anchor, n) in layout::page_note_ordinals(pages, |a| rules.get(&a).map(|r| r.0)) {
-        if let Some((_, fmt)) = rules.get(&anchor) {
-            out.insert(anchor, fmt.render(n, language));
-        }
-    }
-    out
-}
-
 /// Issue #130 — one note table: the referenced note bodies laid out at
 /// one content width, plus the continuation notice at that width.
 type NoteTable = (
@@ -5546,7 +5547,7 @@ fn note_table_at<'t>(
 }
 
 /// Issue #80 — the endnotes referenced by top-level blocks in
-/// `[start, end)`, in reference order (deduped), paired with their laid
+/// `[start, end)`, in the order they count (each once), paired with their laid
 /// out bodies — the paginator's trailing-band input. Issue #278 — a
 /// reference in a cell or a text box counts at its host block, one in a
 /// header / footer part at the start block of the first section painting
@@ -5558,11 +5559,11 @@ fn endnote_entries_for(
     start: u32,
     end: u32,
     bodies: &HashMap<engine::NoteAnchor, layout::NoteBody>,
-    markers: &HashMap<engine::NoteAnchor, String>,
+    numbers: &NoteNumbers,
     placed: &mut std::collections::HashSet<engine::NoteAnchor>,
 ) -> Vec<(engine::NoteAnchor, String, layout::NoteBody)> {
     let mut out = Vec::new();
-    for r in doc.note_references_under(hidden) {
+    for r in doc.notes_in_order(hidden, &numbers.order) {
         if r.anchor.kind != engine::NoteKind::Endnote
             || r.top_block < start
             || r.top_block >= end
@@ -5574,7 +5575,8 @@ fn endnote_entries_for(
             continue;
         };
         placed.insert(r.anchor);
-        let mark = markers
+        let mark = numbers
+            .markers
             .get(&r.anchor)
             .cloned()
             .unwrap_or_else(|| r.anchor.id.to_string());
@@ -11219,21 +11221,6 @@ fn a11y_note_kind(kind: engine::NoteKind) -> bridge::A11yNoteKind {
     }
 }
 
-/// Issue #203 — the note anchor a reference inline object names.
-fn note_ref_anchor(kind: &engine::InlineKind) -> Option<engine::NoteAnchor> {
-    match kind {
-        engine::InlineKind::FootnoteRef { id, .. } => Some(engine::NoteAnchor {
-            kind: engine::NoteKind::Footnote,
-            id: *id,
-        }),
-        engine::InlineKind::EndnoteRef { id, .. } => Some(engine::NoteAnchor {
-            kind: engine::NoteKind::Endnote,
-            id: *id,
-        }),
-        _ => None,
-    }
-}
-
 /// Issue #203 / #215 — the sentinel marks of `p` in `scope`: a note
 /// reference mark / self-mark when the walk carries a note context (only
 /// then — see [`A11yNotes`]), and (unconditionally, any scope) an inline
@@ -11340,16 +11327,18 @@ fn a11y_inline_marks(
             }),
             _ => {
                 if let Some(notes) = scope.notes
-                    && let Some(anchor) = note_ref_anchor(&io.kind)
+                    && let Some(anchor) = io.kind.note_reference()
                 {
-                    let note_ref = notes.doc.note_story(anchor).map(|_| bridge::A11yNoteRef {
-                        kind: a11y_note_kind(anchor.kind),
-                        id: a11y_note_id(anchor),
-                    });
+                    /* Issue #319 — a header no page shows leads to no note. */
+                    let marker = notes.markers.get(&anchor);
+                    let story = marker.and_then(|_| notes.doc.note_story(anchor));
                     marks.push(A11ySentinelMark {
                         at: io.at,
-                        text: notes.markers.get(&anchor).cloned().unwrap_or_default(),
-                        note_ref,
+                        text: marker.cloned().unwrap_or_default(),
+                        note_ref: story.map(|_| bridge::A11yNoteRef {
+                            kind: a11y_note_kind(anchor.kind),
+                            id: a11y_note_id(anchor),
+                        }),
                         object: None,
                     });
                 } else if let Some(marker) = scope.self_marker
@@ -11567,20 +11556,20 @@ fn push_a11y_paragraph(
         let mut refs: Vec<(u32, engine::NoteAnchor)> = p
             .inline_objects
             .iter()
-            .filter_map(|io| note_ref_anchor(&io.kind).map(|a| (io.at, a)))
+            .filter_map(|io| io.kind.note_reference().map(|a| (io.at, a)))
             .filter(|(_, a)| a.kind == engine::NoteKind::Footnote)
             .filter(|(at, _)| !in_ranges(&gone, *at))
             .collect();
         engine::sort::by_key(&mut refs, |(at, _)| *at);
         for (_, anchor) in refs {
+            let Some(marker) = notes.markers.get(&anchor) else {
+                continue;
+            };
             if notes.doc.note_story(anchor).is_none() || !notes.emitted.borrow_mut().insert(anchor)
             {
                 continue;
             }
-            let marker = notes.markers.get(&anchor).cloned().unwrap_or_default();
-            if let Some(node) = build_a11y_note(notes.doc, anchor, &marker, dirs) {
-                out.push(node);
-            }
+            out.extend(build_a11y_note(notes.doc, anchor, marker, dirs));
         }
     }
 }
@@ -14936,9 +14925,9 @@ impl Engine {
         mut reuse: Option<&mut incremental_layout::Reuse>,
     ) -> Result<incremental_layout::Built, Box<Event>> {
         let doc = &live.stored;
-        /* One full wrap-converged layout with `markers` (None = the
-        document-order note markers). */
-        let mut wrap_converged = |markers: Option<&HashMap<engine::NoteAnchor, String>>| {
+        /* One full wrap-converged layout with `numbers` (None = the ones the
+        text says). */
+        let mut wrap_converged = |numbers: Option<&NoteNumbers>| {
             let mut plan = layout::WrapPlan::new();
             let mut built = self.build_pages_pass(
                 live,
@@ -14948,7 +14937,7 @@ impl Engine {
                 mode,
                 bands,
                 &plan,
-                markers,
+                numbers,
                 reuse.as_deref_mut(),
             )?;
             let slab = self
@@ -14979,7 +14968,7 @@ impl Engine {
                             mode,
                             bands,
                             &plan,
-                            markers,
+                            numbers,
                             reuse.as_deref_mut(),
                         )?;
                     }
@@ -14991,73 +14980,21 @@ impl Engine {
                 .extend(conv.take_notes().into_iter().map(bridge_degradation));
             Ok::<_, Box<Event>>(built)
         };
-        /* Issue #129 — `<w:numRestart w:val="eachPage"/>`: the page a
-        footnote reference lands on is only known once pagination has
-        settled, so the labels are a post-pass. Lay out with the
-        document-order labels, read the per-page ordinals off the pages
-        (`layout::page_note_ordinals`), and — when they differ — lay out
-        again with them (they re-shape every reference mark and note
-        self-mark through the marker-aware paragraph cache key). A
-        narrower label can move a reference across a page break, so the
-        observation is re-checked: one re-run under the bounded fixed
-        point (`layout::converge_stamped`), then the last pass is kept
-        with a `NoteRestartCap` note. Documents without the rule (the
-        default) take the single-pass path untouched. */
-        let restart_rules = doc.each_page_note_numbering();
-        let mut built = if restart_rules.is_empty() {
-            let built = wrap_converged(None)?;
-            if reuse.as_ref().is_some_and(|r| r.is_lost()) {
-                return Ok(built);
+        /* Issues #129 / #319 — numbers only the pages can say are guessed and
+        checked. Every other document takes the single pass. */
+        let mut built = match NumberedByPage::of(doc) {
+            Some(numbering) => {
+                self.lay_out_numbered(&numbering, |numbers| wrap_converged(Some(numbers)))?
             }
-            built
-        } else {
-            let base = doc.note_markers();
-            let mut last = None;
-            let mut failure = None;
-            let conv = layout::converge_stamped(
-                base.clone(),
-                1,
-                layout::DegradeReason::NoteRestartCap,
-                |stamp| match wrap_converged(Some(stamp)) {
-                    Ok(b) => {
-                        let observed = page_restart_note_markers(
-                            &base,
-                            &restart_rules,
-                            doc.text_language(),
-                            &b.0,
-                        );
-                        last = Some(b);
-                        observed
-                    }
-                    Err(e) => {
-                        /* Echo the stamp: the fixed point ends the loop. */
-                        failure = Some(e);
-                        stamp.clone()
-                    }
-                },
-            );
-            if let Some(e) = failure {
-                return Err(e);
-            }
-            let mut b = last.expect("converge_stamped lays out at least once");
-            b.3.degradations
-                .extend(conv.degraded.into_iter().map(bridge_degradation));
-            b
+            None => wrap_converged(None)?,
         };
-        /* Issue #278 — the labels the pages were painted with (the
-        document-order markers, relabelled per page under `eachPage`):
-        a reference mark inside a text box story shapes the same label
-        its band entry shows. */
-        let frame_markers = if restart_rules.is_empty() {
-            doc.note_markers()
-        } else {
-            page_restart_note_markers(
-                &doc.note_markers(),
-                &restart_rules,
-                doc.text_language(),
-                &built.0,
-            )
-        };
+        if reuse.as_ref().is_some_and(|r| r.is_lost()) {
+            return Ok(built);
+        }
+        /* Issue #278 — a reference mark inside a text box story shapes the
+        number its band entry shows. */
+        let painted = built.3.note_numbers.clone();
+        let painted = painted.unwrap_or_else(|| Rc::new(NoteNumbers::of_text(doc)));
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
         let total = built.0.len();
@@ -15070,7 +15007,7 @@ impl Engine {
             doc,
             scale,
             with_composition,
-            &frame_markers,
+            &painted.markers,
         );
         if let Some(r) = reuse {
             nested_notes = r.frame_notes(total, nested_notes);
@@ -15205,7 +15142,7 @@ impl Engine {
     /// One layout pass of [`Self::build_pages_of`] against the wrap
     /// `plan` (cutouts keyed by `ParagraphBox::source_paragraph_id`, the
     /// walk-order id this pass assigns; empty ⇒ nothing is cut), with the
-    /// note labels `markers` (issue #129; `None` = document order).
+    /// note numbers `numbers` (issue #129; `None` = the ones the text says).
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn build_pages_pass(
         &self,
@@ -15216,7 +15153,7 @@ impl Engine {
         mode: FieldMode,
         bands: BandScope,
         plan: &layout::WrapPlan,
-        markers: Option<&HashMap<engine::NoteAnchor, String>>,
+        numbers: Option<&NoteNumbers>,
         mut reuse: Option<&mut incremental_layout::Reuse>,
     ) -> Result<incremental_layout::Built, Box<Event>> {
         /* Issue #1055 — the flow is that of the live text; from the finished
@@ -15246,17 +15183,17 @@ impl Engine {
 
         /* Per-script font stack; the cached `font_id` is the fallback root. */
         let font_stack = self.font_stack(&cfg.font_id);
-        /* Issue #80 — document-order note markers are a layout input
-        (shaped into every reference and self-mark); issue #129 — the
-        per-page relabelling pass hands its own table in. */
-        let doc_markers;
-        let note_markers: &HashMap<engine::NoteAnchor, String> = match markers {
-            Some(m) => m,
+        /* Issue #80 — the numbers of the notes are a layout input (shaped
+        into every reference and self-mark). */
+        let of_text;
+        let note_numbers = match numbers {
+            Some(n) => n,
             None => {
-                doc_markers = doc.note_markers();
-                &doc_markers
+                of_text = NoteNumbers::of_text(&doc);
+                &of_text
             }
         };
+        let note_markers = &note_numbers.markers;
         let sctx = StyleContext::of(&doc).with_note_markers(note_markers);
         let mut cache = self.layout_cache.borrow_mut();
         let composition = if with_composition {
@@ -15290,6 +15227,7 @@ impl Engine {
                 .map(|id| (engine::NoteAnchor { kind: *kind, id }, c)),
             _ => None,
         };
+        let notes_once = Arc::new(doc.notes_asked_for_again(sctx.hidden));
         let separators =
             note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
         /* The width of the table the live paginator draws from. */
@@ -15631,14 +15569,19 @@ impl Engine {
                 /* Issue #647 — the pages carry the layout scale: border
                 widths and separator rules follow the zoom / DPR. */
                 .with_scale(scale)
-                /* Issue #278 — a header / footer note an earlier
-                section's pages already carry is not placed again. */
-                .with_placed_band_notes(emitted_pages.iter().flat_map(|p| {
-                    p.footnotes.entries.iter().map(|e| engine::NoteAnchor {
-                        kind: e.kind,
-                        id: e.id,
-                    })
-                }))
+                /* Issues #278 / #319 — a note several places ask for that an
+                earlier section's pages carry is not placed again. */
+                .with_notes_once(Arc::clone(&notes_once))
+                .with_placed_band_notes(
+                    emitted_pages
+                        .iter()
+                        .flat_map(|p| &p.footnotes.entries)
+                        .map(|e| engine::NoteAnchor {
+                            kind: e.kind,
+                            id: e.id,
+                        })
+                        .filter(|note| notes_once.contains(note)),
+                )
                 .with_note_separators(separators)
                 .with_note_bodies(note_bodies)
                 .with_continuation_notice(continuation_notice)
@@ -15723,9 +15666,10 @@ impl Engine {
                         /* Issue #93 — stopping inside a multi-column
                         section that a continuous section follows leaves
                         its balance pass pending: the in-progress page is
-                        provisional. */
+                        provisional. So do endnotes below it (#1183). */
                         let balance_pending = section.columns.is_multi()
-                            && section_start::shares_page(&sections, sect_idx + 1);
+                            && (section_start::shares_page(&sections, sect_idx + 1)
+                                || !doc.endnote_stories.is_empty());
                         /* Issue #181 — stopping while a footnote cut on
                         the in-progress page still waits for its
                         continuation: `finish` drains it onto notes-only
@@ -16101,7 +16045,7 @@ impl Engine {
                         note_comp,
                     )
                     .0,
-                    note_markers,
+                    note_numbers,
                     &mut endnotes_placed,
                 );
                 pag.push_trailing_notes(entries);
@@ -16143,7 +16087,7 @@ impl Engine {
                     note_comp,
                 )
                 .0,
-                note_markers,
+                note_numbers,
                 &mut endnotes_placed,
             );
             pag.push_trailing_notes(entries);
@@ -16164,6 +16108,7 @@ impl Engine {
                 remaining_blocks: total_blocks,
                 degradations: drain_layout_notes(),
                 open_from_page: None,
+                note_numbers: None,
                 wanted: Vec::new(),
             };
             return Ok((Vec::new(), font_stack, Vec::new(), info));
@@ -16273,6 +16218,7 @@ impl Engine {
             degradations: notes.all(),
             wanted,
             open_from_page,
+            note_numbers: None,
         };
         Ok((emitted_pages, font_stack, emitted_paths, info))
     }
@@ -22969,6 +22915,7 @@ impl Engine {
                 } else {
                     para.next_offset(at)
                 };
+                let (at, to) = para.step_beside_own_number(at, to, true)?;
                 Some((on(at, SeamSide::After), on(to, SeamSide::Before)))
             } else if let Some((next_path, _)) = doc_paragraph_neighbor(doc, &engine_path, true) {
                 Some((
@@ -22992,6 +22939,7 @@ impl Engine {
                 over the whole cluster). */
                 para.backspace_offset(at)
             };
+            let (from, at) = para.step_beside_own_number(from, at, false)?;
             Some((on(from, SeamSide::After), on(at, SeamSide::Before)))
         } else if let Some((prev_path, prev_para)) =
             doc_paragraph_neighbor(doc, &engine_path, false)
@@ -23405,37 +23353,6 @@ impl Engine {
                 undo_depth: self.undo.depth(),
             },
         }
-    }
-
-    /// Issue #129 — the note labels as PAINTED: the document-order
-    /// markers, with every `eachPage` footnote relabelled from the head
-    /// entry of the current layout snapshot (the label its band entry and
-    /// reference mark were shaped with). Without a snapshot of the current
-    /// revision — or for a footnote beyond a culled band — the
-    /// document-order label stands.
-    fn painted_note_markers(&self, doc: &DocumentTree) -> HashMap<engine::NoteAnchor, String> {
-        let mut markers = doc.note_markers();
-        let rules = doc.each_page_note_numbering();
-        if rules.is_empty() {
-            return markers;
-        }
-        let snap = self.layout_snapshot.borrow();
-        let Some(snap) = snap
-            .as_ref()
-            .filter(|s| s.doc_revision == self.undo.revision() && !s.code_view)
-        else {
-            return markers;
-        };
-        for entry in snap.pages.iter().flat_map(|p| p.footnotes.entries.iter()) {
-            let anchor = engine::NoteAnchor {
-                kind: entry.kind,
-                id: entry.id,
-            };
-            if !entry.continued_from_previous && rules.contains_key(&anchor) {
-                markers.insert(anchor, entry.marker.clone());
-            }
-        }
-        markers
     }
 
     /// `Command::GetSelectionAsClipboard` — snapshot the selection as the
@@ -24923,20 +24840,16 @@ impl Engine {
     /// blob via `format_html::to_html_with_note_markers`. `String::
     /// into_bytes()` consumes the buffer in place — no extra copy
     /// crossing the wasm bridge; the resulting `Vec<u8>` flows back to TS
-    /// as a single `Uint8Array`. Issue #226 — footnote/endnote labels use
-    /// the PAINTED per-page markers when a live layout snapshot exists
-    /// (`painted_note_markers`, the same source `build_a11y_nodes` reads),
-    /// so an each-page-restart numbering scheme exports the number the
-    /// page actually shows; without a snapshot this falls back to the
-    /// plain document-order labels, exactly `format_html::to_html`.
+    /// as a single `Uint8Array`. Issue #226 — the notes have the numbers and
+    /// the order the pages show ([`Self::painted_note_numbers`]).
     fn save_html_bytes(&mut self) -> Event {
         self.in_view(|e| e.html_file())
     }
 
     fn html_file(&self) -> Event {
         let doc = self.undo.current();
-        let markers = self.painted_note_markers(doc);
-        let html = format_html::to_html_with_note_markers(doc, &markers);
+        let notes = self.painted_note_numbers(doc);
+        let html = format_html::to_html_with_note_markers(doc, &notes.markers, &notes.order);
         let bytes = html.into_bytes();
         let size = bytes.len() as u32;
         Event::DocumentSaved {
@@ -37784,6 +37697,14 @@ mod note_container_tests;
 #[cfg(test)]
 mod cell_note_tests;
 
+/// Issue #1115 — the size and the height of the marks of notes.
+#[cfg(test)]
+mod note_mark_tests;
+
+/// Issue #1117 — a deleted note is gone from the saved file.
+#[cfg(test)]
+mod note_delete_tests;
+
 /// Issue #930 — page breaks in headers, footers, notes and text boxes.
 #[cfg(test)]
 mod story_break_tests;
@@ -37791,6 +37712,18 @@ mod story_break_tests;
 /// Issue #238 — a copy and an export number the notes as the page does.
 #[cfg(test)]
 mod note_label_tests;
+
+/// Issue #319 — the notes count as a reader meets them.
+#[cfg(test)]
+mod note_order_tests;
+
+/// Issue #1183 — the endnotes of sections that share a page.
+#[cfg(test)]
+mod section_endnote_tests;
+
+/// Issue #1208 — the line through text goes through its letters.
+#[cfg(test)]
+mod strike_line_tests;
 
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]

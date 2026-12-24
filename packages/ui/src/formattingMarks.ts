@@ -7,6 +7,7 @@
 import { createSignal } from 'solid-js';
 import type { EditorCommands, FormattingMarkNames } from '@nge/core';
 import { keep, kept } from './browserStore';
+import { t } from './language';
 
 const KEPT = 'nge.formatting-marks';
 const [shown, setShown] = createSignal(false);
@@ -19,23 +20,33 @@ export function startFormattingMarks(): void {
     setShown(kept('local', KEPT) === 'on');
 }
 
-/** What the page writes on the line of a break: the words of the Breaks menu. */
-export const BREAK_NAMES: FormattingMarkNames = {
-    page: 'Page Break',
-    column: 'Column Break',
-    section_next_page: 'Section Break (Next Page)',
-    section_continuous: 'Section Break (Continuous)',
-    section_even_page: 'Section Break (Even Page)',
-    section_odd_page: 'Section Break (Odd Page)',
+/** What the page writes on the line of a break: the words of the Breaks menu,
+ *  in the language of the interface. */
+export const breakNames = (): FormattingMarkNames => ({
+    page: t('Page Break'),
+    column: t('Column Break'),
+    section_next_page: t('Section Break (Next Page)'),
+    section_continuous: t('Section Break (Continuous)'),
+    section_even_page: t('Section Break (Even Page)'),
+    section_odd_page: t('Section Break (Odd Page)'),
+});
+
+type Engine = Pick<EditorCommands, 'setFormattingMarks'>;
+
+/* An engine that is gone is followed by one that is told at its start. */
+const tell = async (cmd: Engine): Promise<void> => {
+    await cmd.setFormattingMarks(shown(), breakNames()).catch(() => undefined);
 };
 
 /** The other way round, on the pages and for the next visit. */
-export async function turnFormattingMarks(
-    cmd: Pick<EditorCommands, 'setFormattingMarks'>,
-): Promise<void> {
+export async function turnFormattingMarks(cmd: Engine): Promise<void> {
     const on = !shown();
     setShown(on);
     keep('local', KEPT, on ? 'on' : undefined);
-    /* An engine that is gone is followed by one that is told at its start. */
-    await cmd.setFormattingMarks(on, BREAK_NAMES).catch(() => undefined);
+    await tell(cmd);
+}
+
+/** The interface has changed its language: so do the names on the pages. */
+export async function nameBreaksAgain(cmd: Engine): Promise<void> {
+    if (shown()) await tell(cmd);
 }

@@ -24,6 +24,7 @@ import {
 import { placeNote } from './commentPlace';
 import { createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate, type ProtectionGate } from './protectionGate';
 import './CommentText.css';
 
@@ -116,7 +117,7 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
     let button: HTMLButtonElement | undefined;
     const draft = () => props.edit.draft(props.comment.id);
     const open = createMemo(() => draft() !== undefined);
-    const name = () => (props.comment.parent_id == null ? 'Edit comment' : 'Edit reply');
+    const name = () => t(props.comment.parent_id == null ? 'Edit comment' : 'Edit reply');
     const keep = () => void props.edit.keep(props.comment);
     /* A press of the mouse has given the focus to the document by now. */
     createEffect(() => {
@@ -144,7 +145,7 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
                             class="nge-btn nge-cm__edit"
                             type="button"
                             aria-label={name()}
-                            title={props.edit.gate.title('Edit')}
+                            title={props.edit.gate.title(t('Edit'))}
                             disabled={props.edit.gate.locked()}
                             onClick={() => props.edit.open(props.comment)}
                         >
@@ -177,19 +178,21 @@ export const CommentText: Component<{ comment: CommentSnapshot; edit: CommentEdi
                         <button
                             class="nge-btn nge-cm__action"
                             type="button"
-                            title="Cancel (Esc)"
+                            title={t('Cancel (Esc)')}
                             onClick={() => props.edit.close(props.comment.id)}
                         >
-                            Cancel
+                            {t('Cancel')}
                         </button>
                         <button
                             class="nge-btn nge-btn--primary nge-cm__action"
                             type="button"
-                            title={props.edit.gate.title(`Save (${onApple() ? '⌘' : 'Ctrl+'}Enter)`)}
+                            title={props.edit.gate.title(
+                                t('Save ({keys})', { keys: onApple() ? '⌘Enter' : 'Ctrl+Enter' }),
+                            )}
                             disabled={(draft() ?? '').trim() === '' || props.edit.gate.locked()}
                             onClick={keep}
                         >
-                            Save
+                            {t('Save')}
                         </button>
                     </div>
                 </div>

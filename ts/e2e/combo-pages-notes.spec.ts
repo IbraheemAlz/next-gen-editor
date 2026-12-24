@@ -54,7 +54,7 @@ test('footnotes of a landscape page: they follow a page break, and the second be
     await sameAfterReopening(page);
 });
 
-test.fixme('the text of a deleted footnote is not in the saved file (#1117)', async ({ page }) => {
+test('the text of a deleted footnote is not in the saved file', async ({ page }) => {
     await start(page, book([{ body: para('one') + para('two') }]));
     await keys(page, 'End');
     await footnote(page, 'Kept');

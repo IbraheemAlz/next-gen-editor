@@ -3,12 +3,13 @@
  * the colours of the controls around the document. The zoom is `ZoomControls`,
  * the headings are `NavigationPane`.
  */
-import { createSignal, For, onCleanup, Show, type Component } from 'solid-js';
+import { createEffect, createSignal, For, on, onCleanup, Show, type Component } from 'solid-js';
 import { createEditorCommands, onUiRequest, useEngine, withShortcut } from '@nge/core';
 import { keep, kept } from './browserStore';
 import { createMenu } from './createMenu';
-import { formattingMarksShown, turnFormattingMarks } from './formattingMarks';
+import { formattingMarksShown, nameBreaksAgain, turnFormattingMarks } from './formattingMarks';
 import { Chevron, Icon, Tick, type IconName } from './icons';
+import { interfaceLanguage, t } from './language';
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme';
 
 const RULER = 'nge.ruler';
@@ -26,7 +27,7 @@ export const RulerButton: Component = () => (
     <button
         class="nge-btn"
         type="button"
-        title="The ruler above the page: indents and tab stops"
+        title={t('The ruler above the page: indents and tab stops')}
         aria-pressed={ruler()}
         data-active={ruler()}
         onClick={() => {
@@ -35,7 +36,7 @@ export const RulerButton: Component = () => (
         }}
     >
         <Icon name="ruler" />
-        <span class="nge-btn__word">Ruler</span>
+        <span class="nge-btn__word">{t('Ruler')}</span>
     </button>
 );
 
@@ -44,12 +45,14 @@ export const FormattingMarksButton: Component = () => {
     const cmd = createEditorCommands();
     const turn = (): void => void turnFormattingMarks(cmd);
     onCleanup(onUiRequest(useEngine(), 'formatting-marks', turn));
+    /* The names of the breaks stand on the page. */
+    createEffect(on(interfaceLanguage, () => void nameBreaksAgain(cmd), { defer: true }));
     return (
         <button
             class="nge-btn"
             type="button"
             title={withShortcut(
-                'Breaks, spaces, tabs and paragraph ends on the page; never printed',
+                t('Breaks, spaces, tabs and paragraph ends on the page; never printed'),
                 'formatting-marks',
             )}
             aria-pressed={formattingMarksShown()}
@@ -57,7 +60,7 @@ export const FormattingMarksButton: Component = () => {
             onClick={turn}
         >
             <Icon name="formatting-marks" />
-            <span class="nge-btn__word">Formatting Marks</span>
+            <span class="nge-btn__word">{t('Formatting Marks')}</span>
         </button>
     );
 };
@@ -75,11 +78,11 @@ export const ThemeMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title="Light or dark controls; the page stays white"
+                title={t('Light or dark controls; the page stays white')}
                 {...menu.trigger}
             >
                 <Icon name="dark-mode" />
-                <span class="nge-btn__word">Dark Mode</span>
+                <span class="nge-btn__word">{t('Dark Mode')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -99,7 +102,7 @@ export const ThemeMenu: Component = () => {
                                 >
                                     <Tick on={themeChoice() === theme.choice} />
                                     <Icon name={theme.icon} />
-                                    {theme.word}
+                                    {t(theme.word)}
                                 </button>
                             </li>
                         )}

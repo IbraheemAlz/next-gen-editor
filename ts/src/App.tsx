@@ -17,7 +17,7 @@ import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
 import {
-    BREAK_NAMES,
+    breakNames,
     ChangeBars,
     CommentHighlights,
     ContentControls,
@@ -53,6 +53,7 @@ import {
     createFontRegistry,
     createTelemetryConfig,
     formatPainterFor,
+    t,
     type FontRegistry,
 } from '@nge/core';
 import type { Command, Event } from './engine/types';
@@ -152,7 +153,7 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<s
         await client.dispatch({
             type: 'SET_FORMATTING_MARKS',
             enabled: true,
-            names: BREAK_NAMES,
+            names: breakNames(),
         });
     }
     if (client.lastRecovery?.layoutRestored) {
@@ -240,7 +241,7 @@ function UiErrorBanner(props: { store: EngineStore }) {
     return (
         <Show when={props.store.uiError()}>
             <div class="ui-error-banner" role="alert" dir="auto">
-                {props.store.uiError()}
+                {t(props.store.uiError() ?? '')}
             </div>
         </Show>
     );
@@ -661,14 +662,16 @@ export function App() {
             <Show when={booting() && !failure()}>
                 <div class="boot-overlay" role="status" dir="auto">
                     <p>
-                        {restarting()
-                            ? 'Restoring your document… You can go on typing.'
-                            : 'Loading editor…'}
+                        {t(
+                            restarting()
+                                ? 'Restoring your document… You can go on typing.'
+                                : 'Loading editor…',
+                        )}
                     </p>
                     <Show when={slow()}>
-                        <p>This is taking longer than usual. Check your internet connection.</p>
+                        <p>{t('This is taking longer than usual. Check your internet connection.')}</p>
                         <button type="button" onClick={startAgain}>
-                            Try again
+                            {t('Try again')}
                         </button>
                     </Show>
                 </div>
@@ -676,18 +679,20 @@ export function App() {
             <Show when={failure()}>
                 {(failed) => (
                     <div class="boot-overlay boot-overlay--failed" role="alert" dir="auto">
-                        <p>The editor could not be loaded. Check your internet connection and try again.</p>
+                        <p>{t('The editor could not be loaded. Check your internet connection and try again.')}</p>
                         <p>
-                            {client.holdsDocument
-                                ? 'Your document is kept.'
-                                : 'Text you had not saved is kept and will be offered to you.'}
+                            {t(
+                                client.holdsDocument
+                                    ? 'Your document is kept.'
+                                    : 'Text you had not saved is kept and will be offered to you.',
+                            )}
                         </p>
                         <button
                             type="button"
                             ref={(el) => queueMicrotask(() => el.focus())}
                             onClick={() => failed().again()}
                         >
-                            Try again
+                            {t('Try again')}
                         </button>
                     </div>
                 )}

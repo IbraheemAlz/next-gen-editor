@@ -105,8 +105,13 @@ The names in `packages/ui/src/emoji.json` (issue #863: what Insert > Emoji
 offers and what its search finds) are those of the Unicode Consortium's
 `emoji-test.txt` (UTS #51 data files,
 <https://unicode.org/Public/emoji/latest/emoji-test.txt>), under the Unicode
-License V3 printed in the next section. Which emoji are offered, their groups
-and the further search words are this project's own.
+License V3 printed in the next section. Their Arabic names (issue #454) are the
+short names (`tts`) of Unicode CLDR 48,
+`cldr-json/cldr-annotations-full/annotations/ar/annotations.json` and
+`cldr-json/cldr-annotations-derived-full/annotationsDerived/ar/annotations.json`
+of <https://github.com/unicode-org/cldr-json> (tag `48.0.0`), under the same
+license, except for thumbs up, thumbs down and star. Which emoji are offered,
+their groups and the further search words are this project's own.
 
 ## Unicode CLDR: month and weekday names, numbers in words
 
