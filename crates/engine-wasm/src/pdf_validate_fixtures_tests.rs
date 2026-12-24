@@ -181,7 +181,7 @@ fn images_fixture_doc() -> DocumentTree {
             EnginePos::new(path.clone(), text_len),
             engine::ImageBlob {
                 content_type: mime.to_string(),
-                data: bytes,
+                data: bytes.into(),
             },
             width_emu,
             height_emu,

@@ -203,7 +203,7 @@ pub(crate) fn run_alt_text_roundtrip() -> Result<()> {
     /* d. */
     let blob = engine::ImageBlob {
         content_type: "image/png".into(),
-        data: format_docx::test_fixtures::flag_png(),
+        data: format_docx::test_fixtures::flag_png().into(),
     };
     for floating in [false, true] {
         let mut made = DocumentTree::from_paragraphs(["made here".to_string()])

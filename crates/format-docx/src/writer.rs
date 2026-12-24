@@ -5947,7 +5947,7 @@ pub(crate) fn build_fragment_docx(
     for rel_id in rel_ids {
         let blob = &doc.media[rel_id];
         let filename = media_filename(rel_id, &blob.content_type);
-        other_entries.push((format!("word/media/{filename}"), blob.data.clone()));
+        other_entries.push((format!("word/media/{filename}"), blob.data.to_vec()));
     }
     let archive = DocxArchive {
         other_entries,
@@ -9626,7 +9626,7 @@ mod tests {
             "rId7".into(),
             ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+                data: vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].into(),
             },
         );
         /* Replace the synth paragraph with one that anchors the image
@@ -9738,7 +9738,7 @@ mod tests {
             "rId7".into(),
             engine::ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+                data: vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].into(),
             },
         );
         let anchor = engine::FloatAnchor {
@@ -11469,7 +11469,7 @@ mod tests {
             },
             engine::ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0x89, b'P', b'N', b'G'],
+                data: vec![0x89, b'P', b'N', b'G'].into(),
             },
             914_400,
             457_200,

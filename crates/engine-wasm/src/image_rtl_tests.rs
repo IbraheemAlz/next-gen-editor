@@ -10,7 +10,7 @@ use super::*;
 fn blob() -> engine::ImageBlob {
     engine::ImageBlob {
         content_type: "image/png".to_string(),
-        data: vec![0x89, b'P', b'N', b'G'],
+        data: vec![0x89, b'P', b'N', b'G'].into(),
     }
 }
 

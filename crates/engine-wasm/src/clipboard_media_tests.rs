@@ -76,7 +76,7 @@ fn pictures(e: &Engine) -> Vec<(String, Option<Vec<u8>>)> {
     for p in doc.blocks.iter().filter_map(engine::Block::as_paragraph) {
         for o in &p.inline_objects {
             if let Some(key) = o.kind.image_media_key() {
-                out.push((key.to_string(), doc.media.get(key).map(|b| b.data.clone())));
+                out.push((key.to_string(), doc.media.get(key).map(|b| b.data.to_vec())));
             }
         }
     }

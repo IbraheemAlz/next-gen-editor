@@ -1426,7 +1426,7 @@ pub fn check_inserted_picture(archive: &format_docx::DocxArchive) -> bool {
         engine::LogicalPos::new(engine::BlockPath::top(0), 0),
         engine::ImageBlob {
             content_type: "image/png".into(),
-            data: PICTURE.to_vec(),
+            data: PICTURE.to_vec().into(),
         },
         914_400,
         914_400,

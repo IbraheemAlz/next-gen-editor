@@ -50,7 +50,7 @@ mod tests {
     fn blob(bytes: &[u8]) -> ImageBlob {
         ImageBlob {
             content_type: "image/png".to_string(),
-            data: bytes.to_vec(),
+            data: bytes.to_vec().into(),
         }
     }
 

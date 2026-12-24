@@ -53,7 +53,7 @@ fn picture_paragraph(kind: RevisionKind) -> DocumentTree {
             pos(0, 4),
             ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0x89, b'P', b'N', b'G'],
+                data: vec![0x89, b'P', b'N', b'G'].into(),
             },
             9525,
             9525,

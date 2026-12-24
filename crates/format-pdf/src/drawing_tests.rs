@@ -649,7 +649,7 @@ pub(crate) fn every_paint(profile: PdfProfile) -> Vec<u8> {
         "k".to_string(),
         engine::ImageBlob {
             content_type: "image/png".into(),
-            data: image::test_images::png(2, 2, png::ColorType::Rgba, &[90u8; 16]),
+            data: image::test_images::png(2, 2, png::ColorType::Rgba, &[90u8; 16]).into(),
         },
     )]);
     let sem = PdfSemantics {
@@ -761,7 +761,7 @@ fn a_picture_in_a_drawing_is_embedded_and_placed() {
         "k".to_string(),
         engine::ImageBlob {
             content_type: "image/png".into(),
-            data: png,
+            data: png.into(),
         },
     )]);
     let picture = DrawingItem::Image(DrawingImage {

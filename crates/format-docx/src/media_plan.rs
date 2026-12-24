@@ -251,7 +251,7 @@ pub(crate) fn plan_new_media(
             target,
             extension,
             default_content_type,
-            data: blob.data.clone(),
+            data: blob.data.to_vec(),
             parts,
         });
     }
@@ -341,7 +341,7 @@ mod tests {
                 (*id).to_string(),
                 ImageBlob {
                     content_type: "image/png".into(),
-                    data: vec![1, 2, 3],
+                    data: vec![1, 2, 3].into(),
                 },
             );
             doc = with_image(&doc, id);
@@ -436,7 +436,7 @@ mod tests {
             "word/media/image2.png".into(),
             ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0],
+                data: vec![0].into(),
             },
         );
         let mut blocks: Vec<Block> = doc.blocks.iter().cloned().collect();
@@ -466,7 +466,7 @@ mod tests {
             "nge_img_1".into(),
             ImageBlob {
                 content_type: "image/gif".into(),
-                data: vec![0],
+                data: vec![0].into(),
             },
         );
         assert!(plan_new_media(&[], &doc, &PartNames::default()).is_empty());

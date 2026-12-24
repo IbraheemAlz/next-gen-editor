@@ -4236,7 +4236,7 @@ mod tests {
     /// A document holding `media` (the clipboard writer's source).
     fn doc_with_media(media: HashMap<String, ImageBlob>) -> crate::DocumentTree {
         let mut d = crate::DocumentTree::from_blocks(Vec::new());
-        d.media = media;
+        d.media = media.into();
         d
     }
 
@@ -4245,7 +4245,7 @@ mod tests {
         data.extend([fill; 24]);
         ImageBlob {
             content_type: "image/png".into(),
-            data,
+            data: data.into(),
         }
     }
 
@@ -4289,7 +4289,7 @@ mod tests {
             "nge_img_1".to_string(),
             ImageBlob {
                 content_type: "image/x-emf".into(),
-                data: vec![1, 2, 3],
+                data: vec![1, 2, 3].into(),
             },
         )]);
         let unsupported = to_clipboard_html(&blocks, &doc_with_media(emf.clone()));

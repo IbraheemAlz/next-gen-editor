@@ -837,7 +837,7 @@ mod tests {
         assert!(in_step(d.nth_paragraph(0).unwrap()));
         let blob = ImageBlob {
             content_type: "image/png".into(),
-            data: vec![0],
+            data: vec![0].into(),
         };
         let d = with_markup(doc()).insert_inline_image_at(pos(0, 0), blob, 10, 10);
         assert_eq!(covered(&d), "beta");

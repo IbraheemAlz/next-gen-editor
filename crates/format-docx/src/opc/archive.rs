@@ -802,7 +802,7 @@ fn read_docx_scoped(
     if !undefined.is_empty() {
         document.numbering_mut().undefined_nums.extend(undefined);
     }
-    document.media = media;
+    document.media = media.into();
     // Phase 8a — parse comments.xml if present, attach to the document.
     // The XML part still rides other_entries verbatim so the passthrough
     // writer round-trips it byte-identical.
@@ -1301,7 +1301,7 @@ fn register_part_media(
                 entry.clone(),
                 ImageBlob {
                     content_type: guess_image_mime(&entry).to_string(),
-                    data: bytes,
+                    data: bytes.into(),
                 },
             );
         }

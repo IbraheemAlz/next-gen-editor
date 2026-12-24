@@ -468,7 +468,7 @@ fn tagged_doc() -> DocumentTree {
         EnginePos::new(path.clone(), body_text.len() as u32),
         engine::ImageBlob {
             content_type: "image/png".into(),
-            data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]),
+            data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
         },
         457_200,
         457_200,
@@ -599,7 +599,7 @@ fn repeated_header_rows_are_tagged_once() {
         EnginePos::new(picture, 0),
         engine::ImageBlob {
             content_type: "image/png".into(),
-            data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]),
+            data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
         },
         127_000,
         127_000,

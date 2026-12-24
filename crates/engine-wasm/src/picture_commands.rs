@@ -158,7 +158,7 @@ impl Engine {
                 .and_then(|key| media.get(key))
                 .map(|blob| bridge::PictureData {
                     mime: blob.content_type.clone(),
-                    bytes: blob.data.clone(),
+                    bytes: blob.data.to_vec(),
                 }),
             decorative: alt.as_ref().and_then(|a| a.decorative),
             description: alt.map(|a| a.text),

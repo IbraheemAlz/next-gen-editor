@@ -402,6 +402,8 @@ mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
+#[cfg(test)]
+mod media_sharing_tests;
 pub mod numbering;
 pub mod package;
 pub mod page_decor;
@@ -558,8 +560,7 @@ pub struct DocumentTree {
     /// relationship id, which is scoped per part. Engine-inserted blobs
     /// (and pre-#188 snapshots) are keyed by their `rel_id`. Pictures
     /// look up through [`InlineKind::image_media_key`].
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub media: std::collections::HashMap<String, ImageBlob>,
+    pub media: media::MediaMap,
     /// Issue #80 — `word/footnotes.xml` note stories keyed by the OOXML
     /// `w:id` (an `i32`: Word's separator sentinels are `-1` / `0`). Every
     /// entry the part carries lands here — the special separator /
@@ -4228,8 +4229,7 @@ pub struct Revision {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ImageBlob {
     pub content_type: String,
-    #[serde(with = "serde_bytes")]
-    pub data: Vec<u8>,
+    pub data: media::SharedBytes,
 }
 
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
@@ -8120,7 +8120,7 @@ impl DocumentTree {
             body_section: SectionProps::default(),
             headers: std::collections::HashMap::new(),
             footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
+            media: Default::default(),
             footnote_stories: std::collections::HashMap::new(),
             endnote_stories: std::collections::HashMap::new(),
             footnote_props: NoteProps::default(),
@@ -8181,7 +8181,7 @@ impl DocumentTree {
             body_section: SectionProps::default(),
             headers: std::collections::HashMap::new(),
             footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
+            media: Default::default(),
             footnote_stories: std::collections::HashMap::new(),
             endnote_stories: std::collections::HashMap::new(),
             footnote_props: NoteProps::default(),
@@ -8244,7 +8244,7 @@ impl DocumentTree {
             body_section: SectionProps::default(),
             headers: std::collections::HashMap::new(),
             footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
+            media: Default::default(),
             footnote_stories: std::collections::HashMap::new(),
             endnote_stories: std::collections::HashMap::new(),
             footnote_props: NoteProps::default(),
@@ -8287,7 +8287,7 @@ impl DocumentTree {
             body_section: SectionProps::default(),
             headers: std::collections::HashMap::new(),
             footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
+            media: Default::default(),
             footnote_stories: std::collections::HashMap::new(),
             endnote_stories: std::collections::HashMap::new(),
             footnote_props: NoteProps::default(),
@@ -8330,7 +8330,7 @@ impl DocumentTree {
             body_section: SectionProps::default(),
             headers: std::collections::HashMap::new(),
             footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
+            media: Default::default(),
             footnote_stories: std::collections::HashMap::new(),
             endnote_stories: std::collections::HashMap::new(),
             footnote_props: NoteProps::default(),
@@ -8426,7 +8426,7 @@ impl DocumentTree {
             body_section,
             headers: std::collections::HashMap::new(),
             footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
+            media: Default::default(),
             footnote_stories: std::collections::HashMap::new(),
             endnote_stories: std::collections::HashMap::new(),
             footnote_props: NoteProps::default(),
@@ -17920,7 +17920,7 @@ mod tests {
     fn split_at_keeps_each_inline_object_with_its_sentinel() {
         let img = |rel: &str| ImageBlob {
             content_type: "image/png".into(),
-            data: rel.as_bytes().to_vec(),
+            data: rel.as_bytes().to_vec().into(),
         };
         let at = |off: u32| LogicalPos::new(BlockPath::top(0), off);
         let d = DocumentTree::from_text("abcd")
@@ -20252,7 +20252,7 @@ mod tests {
             body_section: SectionProps::default(),
             headers: std::collections::HashMap::new(),
             footers: std::collections::HashMap::new(),
-            media: std::collections::HashMap::new(),
+            media: Default::default(),
             footnote_stories: std::collections::HashMap::new(),
             endnote_stories: std::collections::HashMap::new(),
             footnote_props: NoteProps::default(),

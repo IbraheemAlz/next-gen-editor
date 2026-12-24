@@ -331,7 +331,7 @@ impl DocumentTree {
     /// for both directions of a story edit: out to the story's own tree
     /// ([`Self::rooted_in`]), and back with what the edit added to it
     /// ([`Self::with_story_edit`]): the style of the table it inserted, the
-    /// list definition it made. A part that is missing on one of the two ways
+    /// list definition it made, the picture it put in. A part that is missing on one of the two ways
     /// is lost for the whole document, so the list is exhaustive: a new field
     /// of the document does not compile until it says where it belongs.
     fn take_shared(&mut self, from: &DocumentTree) {
@@ -348,12 +348,12 @@ impl DocumentTree {
             theme,
             charts,
             settings,
+            media,
             /* The document's own; a story edit does not touch it. */
             blocks: _,
             body_section: _,
             headers: _,
             footers: _,
-            media: _,
             footnote_stories: _,
             endnote_stories: _,
             footnote_props: _,
@@ -382,6 +382,7 @@ impl DocumentTree {
         self.theme = theme.clone();
         self.charts = charts.clone();
         self.settings = settings.clone();
+        self.media = media.clone();
     }
 
     /// "Link to Previous" off: this document with a header (or footer) of its

@@ -4316,7 +4316,7 @@ fn run_package_media_insert() -> Result<()> {
         },
         ImageBlob {
             content_type: "image/gif".into(),
-            data: gif.to_vec(),
+            data: gif.to_vec().into(),
         },
         914_400,
         914_400,

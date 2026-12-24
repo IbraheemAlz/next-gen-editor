@@ -30,7 +30,7 @@ pub(crate) fn apply(e: &mut Engine, cmd: Command) -> Event {
 fn blob() -> engine::ImageBlob {
     engine::ImageBlob {
         content_type: "image/png".into(),
-        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]),
+        data: format_pdf::test_images::png_rgba(2, 2, &[200; 16]).into(),
     }
 }
 
@@ -498,7 +498,7 @@ fn details_carry_the_file_only_when_asked() {
     let details = ask(&mut e, im.at, true).expect("a picture");
     let data = details.data.expect("its file");
     assert_eq!(data.mime, "image/png");
-    assert_eq!(data.bytes, blob().data);
+    assert_eq!(blob().data, data.bytes);
     let details = ask(&mut e, im.at, false).expect("a picture");
     assert!(details.data.is_none());
     assert!(ask(&mut e, im.at + 1, true).is_none());

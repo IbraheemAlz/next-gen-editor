@@ -1795,7 +1795,7 @@ impl Engine {
             .map(|(rid, blob)| MediaEntryOut {
                 rel_id: rid.clone(),
                 mime: blob.content_type.clone(),
-                bytes: blob.data.clone(),
+                bytes: blob.data.to_vec(),
             })
             .collect();
         serde_wasm_bindgen::to_value(&entries)
@@ -1822,7 +1822,7 @@ impl Engine {
                 doc.media.get(key).map(|blob| MediaEntryOut {
                     rel_id: key.to_string(),
                     mime: blob.content_type.clone(),
-                    bytes: blob.data.clone(),
+                    bytes: blob.data.to_vec(),
                 })
             })
             .collect();
@@ -15980,9 +15980,9 @@ impl Engine {
 
     /// Build the synthetic story-rooted tree the existing pure
     /// `DocumentTree` mutators + text lookups run against
-    /// (`DocumentTree::story_tree`: styles, defaults and numbering ride
-    /// along; media / footnotes / comments stay empty — cheap + irrelevant,
-    /// story commands touching them are gated).
+    /// (`DocumentTree::story_tree`: styles, defaults, numbering and the
+    /// pictures ride along; footnotes / comments stay empty — cheap +
+    /// irrelevant, story commands touching them are gated).
     fn story_doc(&self) -> Option<DocumentTree> {
         self.undo.current().story_tree(&self.active_story.part()?)
     }
@@ -22744,7 +22744,7 @@ impl Engine {
             .map(|(key, blob)| bridge::ClipboardMedia {
                 key,
                 content_type: blob.content_type,
-                data: blob.data,
+                data: blob.data.to_vec(),
             })
             .collect();
         /* Issue #57 — the shell's prefetch skips the ZIP build. Issue
@@ -24460,7 +24460,7 @@ impl Engine {
         let (w_emu, h_emu) = engine::fit_extent_within_bound(w_emu, h_emu);
         let engine_blob = engine::ImageBlob {
             content_type: image.mime,
-            data: image.bytes,
+            data: image.bytes.into(),
         };
         /* Issue #804 — with review mode on the picture is a tracked
         insertion, like any other inserted content. */
@@ -29889,7 +29889,7 @@ mod tests {
         }
         let blob = |content_type: &str, data: Vec<u8>| engine::ImageBlob {
             content_type: content_type.to_string(),
-            data,
+            data: data.into(),
         };
         doc.media.insert(
             "rIdPng".into(),
@@ -30519,7 +30519,7 @@ mod tests {
             "rIdBoxPic".into(),
             engine::ImageBlob {
                 content_type: "image/jpeg".to_string(),
-                data: format_pdf::test_images::jpeg(24, 16, 3),
+                data: format_pdf::test_images::jpeg(24, 16, 3).into(),
             },
         );
         doc

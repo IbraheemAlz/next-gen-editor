@@ -926,7 +926,7 @@ mod tests {
             "rId9".into(),
             ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0x89, b'P', b'N', b'G', 0, 1, 2, 255],
+                data: vec![0x89, b'P', b'N', b'G', 0, 1, 2, 255].into(),
             },
         );
         doc.footnote_stories.insert(

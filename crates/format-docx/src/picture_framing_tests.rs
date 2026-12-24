@@ -387,7 +387,7 @@ fn a_package_less_document_keeps_its_framing() {
         "nge_img_1".into(),
         engine::ImageBlob {
             content_type: "image/png".into(),
-            data: crate::test_fixtures::flag_png(),
+            data: crate::test_fixtures::flag_png().into(),
         },
     );
     let saved = save_docx(&doc).expect("save");

@@ -47,7 +47,7 @@ fn with_inserted_picture(doc: &DocumentTree, mime: &str, bytes: &[u8]) -> Docume
         },
         ImageBlob {
             content_type: mime.into(),
-            data: bytes.to_vec(),
+            data: bytes.to_vec().into(),
         },
         914_400,
         914_400,

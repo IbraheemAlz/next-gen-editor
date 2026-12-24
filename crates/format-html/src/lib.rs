@@ -1162,7 +1162,7 @@ mod tests {
             "rId7".into(),
             engine::ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0, 1, 2, 3],
+                data: vec![0, 1, 2, 3].into(),
             },
         );
         let p = Paragraph {
@@ -1183,7 +1183,7 @@ mod tests {
             ..Default::default()
         };
         let mut doc = doc_with(vec![Block::Paragraph(p)]);
-        doc.media = media;
+        doc.media = media.into();
         let html = to_html_fragment(&doc);
         assert!(
             html.contains("src=\"data:image/png;base64,AAECAw==\""),
