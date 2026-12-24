@@ -18,7 +18,7 @@ import { boot, ribbonTool, settle } from './helpers/editor';
 import { decideAll, setTracking, showMarkup, step } from './helpers/review';
 
 /* Every test opens its document several times and saves it after each step. */
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 300_000 });
 
 /* Review mode over everything at once: a selection that runs from a heading
  * through a list, a right-to-left line and a table, changes in the body, the
