@@ -157,7 +157,7 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
     assert_eq!(before.len(), 1, "everything fits page 1");
     let on_page_1 = page_para(&before[0], 1).clone();
     assert_eq!(
-        on_page_1.shading.map(|f| f.rgba),
+        on_page_1.shading.map(|f| f.shade.rgba),
         Some(YELLOW),
         "first pass stamps the fill"
     );
@@ -182,7 +182,7 @@ fn a_page_paragraph_keeps_its_decorations_through_the_reshape() {
     assert_ne!(glyph_ids(restamped), glyph_ids(&on_page_1));
 
     /* Decorations, stamped from the model by the ONE helper. */
-    assert_eq!(restamped.shading.map(|f| f.rgba), Some(YELLOW));
+    assert_eq!(restamped.shading.map(|f| f.shade.rgba), Some(YELLOW));
     assert_eq!(strokes(restamped), Some(bottom_rule()));
     assert_eq!(restamped.borders, twin.borders, "with their room");
     assert_eq!(restamped.pilcrow(), Some(REVISION_INSERT_COLOR));
@@ -293,7 +293,12 @@ fn a_header_page_paragraph_keeps_its_shading_on_every_page() {
             "page {}: the band was re-laid with its number",
             i + 1
         );
-        assert_eq!(p.shading.map(|f| f.rgba), Some(PALE_BLUE), "page {}", i + 1);
+        assert_eq!(
+            p.shading.map(|f| f.shade.rgba),
+            Some(PALE_BLUE),
+            "page {}",
+            i + 1
+        );
         assert_eq!(strokes(p), Some(bottom_rule()), "page {}", i + 1);
         let x0 = page.margins.left + p.origin.x;
         let y0 = top + page.header_band_top() + p.origin.y;
@@ -370,7 +375,12 @@ fn a_reshaped_band_keeps_its_decorated_table_cached() {
         let LayoutBlock::Paragraph(cp) = &t.rows[0].cells[0].content[0] else {
             panic!("page {}: the cell opens with a paragraph", i + 1);
         };
-        assert_eq!(cp.shading.map(|f| f.rgba), Some(YELLOW), "page {}", i + 1);
+        assert_eq!(
+            cp.shading.map(|f| f.shade.rgba),
+            Some(YELLOW),
+            "page {}",
+            i + 1
+        );
     }
     let scene = render::scene::build_document_scene(&pages, 0.0);
     assert_eq!(fills_of(&scene, YELLOW).len(), 2, "one cell fill per page");

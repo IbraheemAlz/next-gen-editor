@@ -439,6 +439,7 @@ fn cell(
             width,
             borders: (borders != CellBorders::default()).then_some(borders),
             shading: def.shading.flatten(),
+            shading_pattern: None,
             v_align: match def.v_align {
                 1 => VerticalAlign::Center,
                 2 => VerticalAlign::Bottom,

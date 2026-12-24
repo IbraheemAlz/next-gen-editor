@@ -62,9 +62,10 @@
 
 use crate::table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
 use crate::{
-    BlockPath, BorderStroke, BorderStyle, CellBorders, CellMargins, CellWidth, DocumentTree,
-    MAX_STYLE_CHAIN, ParaProperties, PathStep, ResolvedCellMargins, SpanStyle, Table, TableCell,
-    TableLayout, TableProperties, TableRow, VMergeRole, VerticalAlign, merged_borders,
+    BlockPath, BorderStroke, BorderStyle, CellBorders, CellMargins, CellWidth, DocumentTheme,
+    DocumentTree, MAX_STYLE_CHAIN, ParaProperties, PathStep, ResolvedCellMargins, Shade,
+    ShadeLines, ShadingPattern, Shared, SpanStyle, Table, TableCell, TableLayout, TableProperties,
+    TableRow, VMergeRole, VerticalAlign, merged_borders, shading,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -271,6 +272,9 @@ pub struct TableStylePart {
     pub run: SpanStyle,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<[u8; 4]>,
+    /// Issue #1060 — the rest of that `<w:shd>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shading_pattern: Option<Box<ShadingPattern>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub borders: Option<CellBorders>,
     /// Issue #726 — `<w:tcMar>` (or the part's own `<w:tblCellMar>`).
@@ -299,7 +303,10 @@ impl TableStylePart {
         };
         for p in &parts {
             out.run = out.run.merged_with(p.run.clone());
-            out.shading = p.shading.or(out.shading);
+            (out.shading, out.shading_pattern) = shading::merged(
+                (out.shading, out.shading_pattern.take()),
+                (p.shading, p.shading_pattern.clone()),
+            );
             out.borders = merged_borders(out.borders.take(), p.borders.clone());
             out.cell_margins = match (p.cell_margins, out.cell_margins) {
                 (Some(m), Some(base)) => Some(m.over(base)),
@@ -491,9 +498,11 @@ impl TableCellLayer {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CellFormat {
     pub regions: RegionSet,
-    /// The shading the cell paints: its own `<w:shd>` fill, else its
-    /// regions'.
+    /// The colour the cell paints: its own `<w:shd>`'s, else its regions'
+    /// ([`Shade`], of lines the average); `None` where it paints none.
     pub shading: Option<[u8; 4]>,
+    /// Issue #1060 — the lines it is drawn with, where it is drawn with lines.
+    pub shade_lines: Option<ShadeLines>,
     /// The four edges the cell paints (logical: `left` = start), table
     /// perimeter included, and the lines across it; `inside_h` / `inside_v`
     /// are always `None`.
@@ -581,7 +590,7 @@ impl DocumentTree {
     /// Issue #356 — the table-style formatting of `table` under this
     /// document's table styles ([`resolve_table_format`]).
     pub fn table_format(&self, table: &Table) -> TableFormat {
-        resolve_table_format(table, &self.table_styles)
+        resolve_table_format(table, self)
     }
 
     /// Issue #726 — the margins of the cell `table.rows[row].cells[cell]`
@@ -672,9 +681,40 @@ struct Grid {
     col_band_from: usize,
 }
 
+/// What tables are formatted with: the document's table styles, and the theme
+/// their colours name (issue #1060). A bare style table has no theme; whoever
+/// has the document hands that over.
+#[derive(Clone, Copy)]
+pub struct TableStyles<'a> {
+    pub by_id: &'a HashMap<String, TableStyle>,
+    pub theme: Option<&'a DocumentTheme>,
+}
+
+impl<'a> From<&'a HashMap<String, TableStyle>> for TableStyles<'a> {
+    fn from(by_id: &'a HashMap<String, TableStyle>) -> Self {
+        Self { by_id, theme: None }
+    }
+}
+
+impl<'a> From<&'a Shared<HashMap<String, TableStyle>>> for TableStyles<'a> {
+    fn from(by_id: &'a Shared<HashMap<String, TableStyle>>) -> Self {
+        Self::from(&**by_id)
+    }
+}
+
+impl<'a> From<&'a DocumentTree> for TableStyles<'a> {
+    fn from(doc: &'a DocumentTree) -> Self {
+        Self {
+            by_id: &doc.table_styles,
+            theme: doc.theme.as_deref(),
+        }
+    }
+}
+
 /// What every query about one table's style reads, built once per table:
 /// the folded style, the `<w:tblLook>` switches and the grid geometry.
-struct TableStyleScope {
+struct TableStyleScope<'a> {
+    theme: Option<&'a DocumentTheme>,
     style: Option<FoldedTableStyle>,
     look: TableLook,
     grid: Grid,
@@ -694,9 +734,10 @@ fn spacing_twips(w: Option<CellWidth>) -> Option<i32> {
     }
 }
 
-impl TableStyleScope {
-    fn new(table: &Table, styles: &HashMap<String, TableStyle>) -> Self {
-        let style = fold_table_style(styles, table.props.table_style_id.as_deref());
+impl<'a> TableStyleScope<'a> {
+    fn new(table: &Table, styles: impl Into<TableStyles<'a>>) -> Self {
+        let TableStyles { by_id, theme } = styles.into();
+        let style = fold_table_style(by_id, table.props.table_style_id.as_deref());
         let look = table.props.effective_look();
         let nrows = table.rows.len();
         let span_cols = table
@@ -746,6 +787,7 @@ impl TableStyleScope {
             spacing.clear();
         }
         Self {
+            theme,
             style,
             look,
             grid,
@@ -778,6 +820,13 @@ impl TableStyleScope {
             sides: row_sides(model),
         };
         Some(cell_regions(&self.grid, &self.look, pos))
+    }
+
+    /// What the regions' `<w:shd>` say, the last one that says something.
+    fn styled_shade(&self, regions: RegionSet) -> Option<Shade> {
+        self.parts_in(regions)
+            .filter_map(|p| p.shade(self.theme))
+            .last()
     }
 
     /// Issue #726 — the margins of `cell` in `regions`.
@@ -914,19 +963,31 @@ pub(crate) fn row_style(
 
 /// Issue #1019 — the shading ONE cell paints, `table.rows[row].cells[cell]`,
 /// by the rule of [`resolve_table_format`].
-pub fn resolve_cell_shading(
+pub fn resolve_cell_shading<'a>(
     table: &Table,
     row: usize,
     cell: usize,
-    styles: &HashMap<String, TableStyle>,
+    styles: impl Into<TableStyles<'a>>,
 ) -> Option<[u8; 4]> {
-    let c = table.rows.get(row)?.cells.get(cell)?;
-    if c.props.shading.is_some() {
-        return c.props.shading;
-    }
+    let styles = styles.into();
+    let own = table.rows.get(row)?.cells.get(cell)?;
+    let shade = own
+        .props
+        .own_shade(styles.theme)
+        .or_else(|| cell_style_shade(table, row, cell, styles));
+    Shade::painted(shade).map(|s| s.rgba)
+}
+
+/// Issue #955 — what the cell `table.rows[row].cells[cell]` is painted with
+/// where it says nothing itself.
+pub(crate) fn cell_style_shade<'a>(
+    table: &Table,
+    row: usize,
+    cell: usize,
+    styles: impl Into<TableStyles<'a>>,
+) -> Option<Shade> {
     let scope = TableStyleScope::new(table, styles);
-    let regions = scope.regions_at(table, row, cell)?;
-    scope.parts_in(regions).filter_map(|p| p.shading).last()
+    scope.styled_shade(scope.regions_at(table, row, cell)?)
 }
 
 /// Issue #726 — how the style of `table` aligns the text of the cell
@@ -946,11 +1007,11 @@ pub(crate) fn cell_style_v_align(
 /// the rules of [`resolve_table_format`]: as the cell shows them, and as it
 /// would without its own `<w:tcBorders>`. An edge on which a neighbour's
 /// border wins is still reported as this cell's.
-pub fn resolve_cell_borders(
+pub fn resolve_cell_borders<'a>(
     table: &Table,
     row: usize,
     cell: usize,
-    styles: &HashMap<String, TableStyle>,
+    styles: impl Into<TableStyles<'a>>,
 ) -> Option<(CellBorders, CellBorders)> {
     let model = table.rows.get(row)?;
     let own = model.cells.get(cell)?.props.borders.as_ref();
@@ -977,7 +1038,9 @@ pub fn resolve_cell_borders(
             right: right.stroke,
             ..CellBorders::default()
         };
-        scope.with_diagonals(regions, own, edges)
+        scope
+            .with_diagonals(regions, own, edges)
+            .in_theme(scope.theme)
     };
     Some((edges(own), edges(None)))
 }
@@ -1027,7 +1090,7 @@ pub fn resolve_table_layers(table: &Table, styles: &HashMap<String, TableStyle>)
 /// A table that names no style takes the default table style (when the
 /// document has one); without any style the cells still get their
 /// borders folded from the table's own `<w:tblBorders>`.
-pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>) -> TableFormat {
+pub fn resolve_table_format<'a>(table: &Table, styles: impl Into<TableStyles<'a>>) -> TableFormat {
     let scope = TableStyleScope::new(table, styles);
     let (grid, look) = (&scope.grid, &scope.look);
     let nrows = table.rows.len();
@@ -1085,10 +1148,11 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
                 layers.len() - 1
             });
             let styled = || scope.parts_in(regions);
-            let shading = cell
+            let shade = cell
                 .props
-                .shading
-                .or_else(|| styled().filter_map(|p| p.shading).last());
+                .own_shade(scope.theme)
+                .or_else(|| scope.styled_shade(regions));
+            let shade = Shade::painted(shade);
             let v_align = cell
                 .props
                 .own_v_align()
@@ -1103,7 +1167,8 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
             ));
             out.push(CellFormat {
                 regions,
-                shading,
+                shading: shade.map(|s| s.rgba),
+                shade_lines: shade.and_then(|s| s.lines),
                 layer,
                 margins: scope.margins(regions, cell),
                 v_align: v_align.unwrap_or_default(),
@@ -1130,7 +1195,9 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
                 ..CellBorders::default()
             };
             let own = table.rows[ri].cells[ci].props.borders.as_ref();
-            format.borders = scope.with_diagonals(format.regions, own, edges);
+            format.borders = scope
+                .with_diagonals(format.regions, own, edges)
+                .in_theme(scope.theme);
         }
     }
     let row_formats = table
@@ -1142,7 +1209,7 @@ pub fn resolve_table_format(table: &Table, styles: &HashMap<String, TableStyle>)
     TableFormat {
         rows,
         layers,
-        frame,
+        frame: frame.in_theme(scope.theme),
         row_formats,
         props: scope.props,
         spacing: scope.spacing,

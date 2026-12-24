@@ -13,8 +13,8 @@
 //! rule over what the table and its style draw ([`cell_borders_showing`]).
 
 use crate::{
-    BorderSpelling, BorderStroke, BorderStyle, CellBorders, ParaProperties, Paragraph,
-    StyleCascade, TextDirection,
+    BorderSpelling, BorderStroke, BorderStyle, CellBorders, DocumentTheme, ParaProperties,
+    Paragraph, StyleCascade, TextDirection,
 };
 
 /// The outer edges the border command carries, as (get, set) on
@@ -80,16 +80,20 @@ fn removal() -> BorderStroke {
 /// The direct edge that makes one edge look like `want`: `own` is what it
 /// says now, `shown` how it looks, `inherited` how it would look without a
 /// direct edge. `new_space`: the `w:space` of an edge drawn where none was.
+/// The command names colours as they are seen in `theme`; a restyled line
+/// whose colour stays keeps the colour of the theme it names (issue #1060).
 fn direct_edge(
     want: &Option<BorderStroke>,
     own: &Option<BorderStroke>,
     shown: &Option<BorderStroke>,
     inherited: &Option<BorderStroke>,
     new_space: Option<u16>,
+    theme: Option<&DocumentTheme>,
 ) -> Option<BorderStroke> {
-    if same_look(want, shown) {
+    let seen = |edge: &Option<BorderStroke>| edge.clone().map(|s| s.in_theme(theme));
+    if same_look(want, &seen(shown)) {
         own.clone()
-    } else if same_look(want, inherited) {
+    } else if same_look(want, &seen(inherited)) {
         None
     } else if is_drawn(want) {
         /* The command carries no `w:space`: a restyled edge keeps the one
@@ -99,9 +103,17 @@ fn direct_edge(
         } else {
             new_space
         };
-        want.clone().map(|s| BorderStroke {
-            space_pt: s.space_pt.or(space),
-            ..s
+        want.clone().map(|s| {
+            let names_it = |had: &&BorderStroke| {
+                had.color_theme.is_some() && (*had).clone().in_theme(theme).color == s.color
+            };
+            let named = own.iter().chain(shown).find(names_it);
+            BorderStroke {
+                space_pt: s.space_pt.or(space),
+                color: named.map_or(s.color, |had| had.color),
+                color_theme: named.and_then(|had| had.color_theme.clone()),
+                ..s
+            }
         })
     } else {
         Some(removal())
@@ -118,11 +130,19 @@ pub(crate) fn cell_borders_showing(
     own: Option<&CellBorders>,
     shown: &CellBorders,
     inherited: &CellBorders,
+    theme: Option<&DocumentTheme>,
 ) -> Option<CellBorders> {
     let had = own.cloned().unwrap_or_default();
     let mut next = had.clone();
     for (get, set, _) in OUTER_EDGES {
-        *set(&mut next) = direct_edge(get(want), get(&had), get(shown), get(inherited), None);
+        *set(&mut next) = direct_edge(
+            get(want),
+            get(&had),
+            get(shown),
+            get(inherited),
+            None,
+            theme,
+        );
     }
     if next == had {
         return own.cloned();
@@ -157,6 +177,7 @@ impl StyleCascade<'_> {
         para: &mut Paragraph,
         style_defaults: &ParaProperties,
         visible: Option<&CellBorders>,
+        theme: Option<&DocumentTheme>,
     ) {
         let style_id = para.style_id.as_deref();
         /* Borders never move the direction: the final one is known. */
@@ -191,6 +212,7 @@ impl StyleCascade<'_> {
                 get(&shown),
                 get(&inherited),
                 Some(default_space),
+                theme,
             );
         }
         /* A logical `<w:start>` / `<w:end>` spelling is kept on a side that

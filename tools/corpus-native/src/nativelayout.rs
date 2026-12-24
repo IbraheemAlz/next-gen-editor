@@ -157,7 +157,7 @@ fn style_span(start: u32, end: u32, style: &engine::SpanStyle) -> StyleSpan {
         italic: style.italic.unwrap_or(false),
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.shading(),
+        bg_color: style.shading(None),
         /* Explicit font-family requests are not resolved to a loaded face
         id here (that mapping — `FontFamily` -> loaded font id — lives in
         `engine-wasm`'s crate-private `font_family_id`). `FontStack::resolve`

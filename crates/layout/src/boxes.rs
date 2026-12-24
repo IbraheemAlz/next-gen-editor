@@ -1400,7 +1400,11 @@ pub struct TableCellBox {
     pub grid_span: u8,
     pub v_merge: engine::VMergeRole,
     pub borders: engine::CellBorders,
+    /// The colour behind the cell: what its text stands on.
     pub shading: Option<[u8; 4]>,
+    /// Issue #1060 — the lines of its shading's pattern; `shading` is then
+    /// what they add up to ([`Self::shade`]).
+    pub shade_lines: Option<engine::ShadeLines>,
     /// Recursive content — paragraphs and nested tables. Phase 5 PR 2
     /// recursion bound: practical 8 levels (matches Word). Deeper
     /// nesting silently truncates with a placeholder.
@@ -1470,6 +1474,14 @@ impl TableCellBox {
                 height: (self.size.height - g.top - g.bottom).max(0.0),
             },
         )
+    }
+
+    /// What the cell is painted with.
+    pub fn shade(&self) -> Option<engine::Shade> {
+        self.shading.map(|rgba| engine::Shade {
+            rgba,
+            lines: self.shade_lines,
+        })
     }
 
     /// Issue #648 — the horizontal extent the cell's paragraph borders may

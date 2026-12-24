@@ -18,6 +18,7 @@ use crate::parts::styles::set_border_edge;
 use crate::schema::block_envelope::{BlockEnvelopes, PassthroughSlot};
 use crate::schema::ct_ppr::parse_jc;
 use crate::schema::ct_rpr::{attr_val, parse_hex_color, toggle_on};
+use crate::schema::ct_shd::read_shd;
 use crate::schema::ct_tbl;
 use crate::schema::grab_bag::{
     NamespaceScope, bound_by_root, capture_subtree, slice_element, slice_fragment, stash,
@@ -1493,7 +1494,9 @@ fn handle_property_inner(
                 cell.props.v_align_top = cell.props.v_align == VerticalAlign::Top;
             }
             b"w:shd" => {
-                cell.props.shading = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
+                let (fill, pattern) = read_shd(e);
+                cell.props.shading = fill;
+                cell.props.shading_pattern = pattern.map(Box::new);
             }
             b"w:tcW" => {
                 cell.props.width = parse_cell_width(e);

@@ -122,6 +122,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         underline: _,
         strike: _,
         bg_color: _,
+        bg_pattern: _,
         highlight: _,
         font_family: _,
         font_family_cs: _,
@@ -790,6 +791,7 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
                     width,
                     borders,
                     shading: _,
+                    shading_pattern: _,
                     v_align: _,
                     v_align_top: _,
                     cell_margins,
@@ -847,8 +849,9 @@ fn repair_table_style(style: &mut TableStyle) -> u32 {
     for TableStylePart {
         para,
         run,
-        /* A colour. */
+        /* Colours. */
         shading: _,
+        shading_pattern: _,
         borders,
         cell_margins,
         v_align: _,

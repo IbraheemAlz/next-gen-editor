@@ -109,11 +109,20 @@ pub fn rfonts_bindings(e: &BytesStart, cs_modeled: bool) -> Option<Box<RunFontBi
 /// `Some` whenever `w:themeColor` is present (`none` included, so it
 /// round-trips).
 pub fn theme_color_ref(e: &BytesStart) -> Option<Box<ThemeColorRef>> {
+    theme_ref(e, [b"w:themeColor", b"w:themeTint", b"w:themeShade"])
+}
+
+/// The colour of the theme that three attributes of `e` name: which one, its
+/// tint and its shade.
+pub(crate) fn theme_ref(
+    e: &BytesStart,
+    [color, tint, shade]: [&[u8]; 3],
+) -> Option<Box<ThemeColorRef>> {
     let w_attr = |key: &[u8]| crate::schema::ct_rpr::attr_val(e, key);
     Some(Box::new(ThemeColorRef {
-        color: w_attr(b"w:themeColor")?,
-        tint: w_attr(b"w:themeTint"),
-        shade: w_attr(b"w:themeShade"),
+        color: w_attr(color)?,
+        tint: w_attr(tint),
+        shade: w_attr(shade),
     }))
 }
 

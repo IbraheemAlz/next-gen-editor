@@ -180,8 +180,8 @@ pub fn is_inline_marker(qname: &[u8]) -> bool {
 
 /// Issue #419 — the modeled attributes of a border edge beyond its style,
 /// size and colour: `w:space` (points), `w:shadow`, `w:frame` (on/off,
-/// `true` / `1` / `on`). Every other field default — the caller fills
-/// those.
+/// `true` / `1` / `on`), and the colour of the theme (issue #1060). Every
+/// other field default — the caller fills those.
 pub fn border_extras(e: &BytesStart) -> engine::BorderStroke {
     let attr = |name: &[u8]| crate::schema::ct_rpr::attr_val(e, name);
     let on = |name: &[u8]| attr(name).is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
@@ -189,6 +189,7 @@ pub fn border_extras(e: &BytesStart) -> engine::BorderStroke {
         space_pt: attr(b"w:space").and_then(|v| v.trim().parse().ok()),
         shadow: on(b"w:shadow"),
         frame: on(b"w:frame"),
+        color_theme: crate::parts::theme::theme_color_ref(e),
         ..engine::BorderStroke::default()
     }
 }
@@ -1418,9 +1419,8 @@ fn element_name(xml: &str) -> Option<&str> {
 /// Issue #988 — `xml`, a regenerated child with children of its own
 /// (`<w:tcBorders>`, `<w:tcMar>`), beside its source twin: the twin's bytes
 /// when both say the same, else each child the edit left alone in its
-/// source bytes. A child it did change keeps the theme colour it names as
-/// long as the colour is the same. `None` where `fold` reads nothing from the
-/// twin: the child is none of the model's.
+/// source bytes. `None` where `fold` reads nothing from the twin: the child
+/// is none of the model's.
 fn adopt_container<T: PartialEq + Default>(
     xml: &str,
     twin: &[u8],
@@ -1441,70 +1441,22 @@ fn adopt_container<T: PartialEq + Default>(
         fold(&whole)
     };
     let nothing = alone(b"")?;
-    let twins: Vec<(Child, T)> = top_level_children(twin)
+    let twins: Vec<(Vec<u8>, T)> = top_level_children(twin)
         .into_iter()
-        .filter_map(|c| alone(&c.2).filter(|read| *read != nothing).map(|r| (c, r)))
+        .filter_map(|(_, _, raw, _)| {
+            alone(&raw)
+                .filter(|read| *read != nothing)
+                .map(|read| (raw, read))
+        })
         .collect();
     let mut out = format!("<{name}>");
-    for (child, attrs, raw, _) in top_level_children(xml.as_bytes()) {
+    for (_, _, raw, _) in top_level_children(xml.as_bytes()) {
         let read = alone(&raw)?;
-        let kept = twins.iter().find(|(_, r)| *r == read).map(|(t, _)| &t.2);
-        let bytes = kept.unwrap_or(&raw);
-        let twin = twins
-            .iter()
-            .map(|(t, _)| t)
-            .find(|t| same_edge(&t.0, &child));
-        match twin
-            .filter(|_| kept.is_none())
-            .map(|t| theme_colour(&attrs, &t.1))
-        {
-            Some(theme) if !theme.is_empty() => {
-                let mut open = String::from_utf8(bytes.strip_suffix(b"/>")?.to_vec()).ok()?;
-                for (k, v) in theme {
-                    open.push_str(&format!(
-                        " {}=\"{}\"",
-                        std::str::from_utf8(k).ok()?,
-                        std::str::from_utf8(v).ok()?
-                    ));
-                }
-                out.push_str(&open);
-                out.push_str("/>");
-            }
-            _ => out.push_str(std::str::from_utf8(bytes).ok()?),
-        }
+        let kept = twins.iter().find(|(_, r)| *r == read).map(|(t, _)| t);
+        out.push_str(std::str::from_utf8(kept.unwrap_or(&raw)).ok()?);
     }
     out.push_str(&format!("</{name}>"));
     Some(out)
-}
-
-/// Whether two children of a set of borders or margins are the same side:
-/// `w:start` / `w:end` are the newer names of `w:left` / `w:right`.
-fn same_edge(a: &[u8], b: &[u8]) -> bool {
-    let side = |n: &[u8]| -> Vec<u8> {
-        match n {
-            b"w:start" => b"w:left".to_vec(),
-            b"w:end" => b"w:right".to_vec(),
-            _ => n.to_vec(),
-        }
-    };
-    side(a) == side(b)
-}
-
-/// The attributes of `source` that name the theme colour behind its
-/// `w:color`, when `attrs` has that very colour.
-fn theme_colour<'s>(attrs: &RawAttrs, source: &'s RawAttrs) -> Vec<(&'s [u8], &'s [u8])> {
-    let color = |attrs: &RawAttrs| {
-        let (_, v) = attrs.iter().find(|(k, _)| k == b"w:color")?;
-        Some(v.to_ascii_uppercase())
-    };
-    if color(attrs).is_none() || color(attrs) != color(source) {
-        return Vec::new();
-    }
-    source
-        .iter()
-        .filter(|(k, _)| k.starts_with(b"w:theme"))
-        .map(|(k, v)| (k.as_slice(), v.as_slice()))
-        .collect()
 }
 
 /// Issue #183 — the bytes of the `name` child of `source` (a raw
@@ -1782,11 +1734,21 @@ mod tests {
         );
         assert_eq!(ch[0].1, regen, "an at-least row never turns exact");
         let tc = |xml: &[u8]| crate::parts::table::fold_property_child(b"w:tcPr", xml);
-        let mut ch = children(&[r#"<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>"#]);
+        let regen = r#"<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>"#;
+        let mut ch = children(&[regen]);
+        let spelled = r#"<w:shd w:fill="ff0000" w:val="clear" w:color="auto"/>"#;
+        adopt_source_children(
+            &mut ch,
+            format!("<w:tcPr>{spelled}</w:tcPr>").as_bytes(),
+            tc,
+        );
+        assert_eq!(ch[0].1, spelled, "reads the same");
+        /* Issue #1060 — a colour of the theme is a value, no spelling. */
         let themed =
             r#"<w:shd w:val="clear" w:color="auto" w:fill="FF0000" w:themeFill="accent1"/>"#;
+        let mut ch = children(&[regen]);
         adopt_source_children(&mut ch, format!("<w:tcPr>{themed}</w:tcPr>").as_bytes(), tc);
-        assert_eq!(ch[0].1, themed, "an unread theme binding survives");
+        assert_eq!(ch[0].1, regen, "the theme's colour is not the picked one");
     }
 
     /// Issue #249 — rPr adoption is semantic: equal values keep the source

@@ -386,7 +386,8 @@ fn lines_across_a_cell_stay_beside_an_edit_of_it() {
     );
     let xml = saved(&archive, |t| {
         edges(t, &|b| {
-            b.tl2br.as_mut().unwrap().color = Some([0, 0, 0, 255])
+            let line = b.tl2br.as_mut().unwrap();
+            (line.color, line.color_theme) = (Some([0, 0, 0, 255]), None);
         })
     });
     let theme = " w:color=\"FF0000\" w:themeColor=\"accent2\" w:themeTint=\"99\"";

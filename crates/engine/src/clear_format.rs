@@ -159,6 +159,7 @@ fn with_look(
 pub(crate) fn cleared_run(style: &SpanStyle) -> SpanStyle {
     SpanStyle {
         bg_color: style.bg_color,
+        bg_pattern: style.bg_pattern.clone(),
         highlight: style.highlight,
         lang: style.lang.clone(),
         rtl: style.rtl,

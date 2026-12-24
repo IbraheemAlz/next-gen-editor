@@ -12,9 +12,9 @@
 
 use crate::table_style::{CellFormat, TableFormat, TableStyle, fold_table_style};
 use crate::{
-    Alignment, BorderStroke, BorderStyle, CellMargins, CellProperties, CellWidth, DocumentSettings,
-    DocumentTree, ResolvedCellMargins, RowHeight, RowProperties, Table, TableLayout,
-    TableProperties, VerticalAlign,
+    Alignment, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties, CellWidth,
+    DocumentSettings, DocumentTree, ResolvedCellMargins, RowHeight, RowProperties, Table,
+    TableLayout, TableProperties, VerticalAlign,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -278,8 +278,21 @@ impl TableStyle {
             part.cell_margins = part.cell_margins.or(from.cell_margins);
             part.v_align = part.v_align.or(from.v_align);
             part.row = part.row.over(from.row);
+            if part.shading_pattern.is_none() && part.shading == from.shading {
+                part.shading_pattern.clone_from(&from.shading_pattern);
+            }
+            complete_lines(&mut part.borders, &from.borders);
         }
+        complete_lines(&mut self.table_borders, &read.table_borders);
         self.parts.retain(|_, part| !part.is_empty());
+    }
+}
+
+/// Issue #1060 — the colours of the theme `lines` name, from the same lines
+/// as this build reads them.
+fn complete_lines(lines: &mut Option<CellBorders>, read: &Option<CellBorders>) {
+    if *lines == read.clone().map(|b| b.in_theme(None)) {
+        lines.clone_from(read);
     }
 }
 

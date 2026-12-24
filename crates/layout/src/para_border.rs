@@ -55,7 +55,7 @@ use crate::border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 use crate::boxes::{LayoutBlock, ParagraphBox};
-use engine::{BorderStroke, CellBorders};
+use engine::{BorderStroke, CellBorders, Shade};
 use text_pipeline::ShapingDirection;
 
 /// The largest `w:space` of a border, in points (ECMA-376 `ST_PointMeasure`
@@ -71,7 +71,7 @@ const FILL_OUTSET_PT: f32 = 1.5;
 /// right one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParagraphFill {
-    pub rgba: [u8; 4],
+    pub shade: Shade,
     /// How far inside the paragraph box's left / right side the text area
     /// starts, in layout units ([`text_inset`]).
     pub inset: [f32; 2],
@@ -85,13 +85,13 @@ impl ParagraphFill {
     /// The fill of a paragraph laid out in `direction` with `indents`
     /// ([`text_inset`]).
     pub fn around_indents(
-        rgba: [u8; 4],
+        shade: impl Into<Shade>,
         direction: ShapingDirection,
         indents: [f32; 4],
         scale: f32,
     ) -> Self {
         ParagraphFill {
-            rgba,
+            shade: shade.into(),
             inset: text_inset(direction, indents),
             lines: line_insets(direction, indents),
             scale,
@@ -581,8 +581,9 @@ impl DecorEdge {
 /// What a paragraph paints around its text.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParagraphDecor {
-    /// `<w:shd>` fills, `([x0, y0, x1, y1], rgba)`, under the edges.
-    pub fills: Vec<([f32; 4], [u8; 4])>,
+    /// `<w:shd>` fills under the edges, each over its `[x0, y0, x1, y1]`
+    /// ([`crate::shade_fill`]).
+    pub fills: Vec<([f32; 4], Shade)>,
     pub edges: Vec<DecorEdge>,
     /// Issue #880 — the lines of the paragraph's bar tab stops, over the
     /// fills and under the text.
@@ -624,7 +625,7 @@ fn box_decor(
     };
     let Some(b) = &head.borders else {
         if let (Some(f), Some(rect)) = (head.shading, lone_fill(blocks, i, clip)) {
-            Steps::of(&[head], f.scale).fill(rect, f.rgba, &mut out.fills);
+            Steps::of(&[head], f.scale).fill(rect, f.shade, &mut out.fills);
         }
         return out;
     };
@@ -705,12 +706,12 @@ fn box_decor(
 
     let steps = Steps::of(&members, b.scale);
     for (k, p) in members.iter().enumerate() {
-        let Some(ParagraphFill { rgba, .. }) = p.shading else {
+        let Some(ParagraphFill { shade, .. }) = p.shading else {
             continue;
         };
         let y0 = if k == 0 { y_t } else { p.origin.y };
         let y1 = members.get(k + 1).map_or(y_b, |n| n.origin.y);
-        steps.fill([x_l, y0, x_r, y1], rgba, &mut out.fills);
+        steps.fill([x_l, y0, x_r, y1], shade, &mut out.fills);
     }
 
     let mut push = |s: &BorderStroke, side, line, meets: [&Option<BorderStroke>; 2]| {
@@ -837,9 +838,9 @@ impl Steps {
     }
 
     /// `rect`, following the steps.
-    fn fill(&self, [x0, y0, x1, y1]: [f32; 4], rgba: [u8; 4], out: &mut Vec<([f32; 4], [u8; 4])>) {
+    fn fill(&self, [x0, y0, x1, y1]: [f32; 4], shade: Shade, out: &mut Vec<([f32; 4], Shade)>) {
         if self.0.is_empty() {
-            out.push(([x0, y0, x1, y1], rgba));
+            out.push(([x0, y0, x1, y1], shade));
             return;
         }
         for (k, (top, cut)) in self.0.iter().enumerate() {
@@ -847,7 +848,7 @@ impl Steps {
             let to = self.0.get(k + 1).map_or(y1, |n| n.0.min(y1));
             if to > from {
                 let (l, r) = (cut[0].unwrap_or(x0), cut[1].unwrap_or(x1));
-                out.push(([l, from, r, to], rgba));
+                out.push(([l, from, r, to], shade));
             }
         }
     }

@@ -477,6 +477,7 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
                 look: &look,
                 own: named,
                 ink: None,
+                theme: w.source.and_then(|doc| doc.theme.as_deref()),
             },
             blank,
             out,

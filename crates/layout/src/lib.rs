@@ -50,6 +50,7 @@ mod picture_line_tests;
 mod probe;
 #[cfg(test)]
 mod probe_tests;
+pub mod shade;
 pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]
@@ -110,6 +111,7 @@ pub use paragraph::{
     wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
+pub use shade::{ShadeFill, shade_fill};
 pub use table_bidi::mirror_bidi_visual;
 pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_merge::{align_cells, fit_merged_cells, recompute_vmerge_spans};

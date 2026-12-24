@@ -166,6 +166,11 @@ impl VectorPath {
         self.segs.is_empty()
     }
 
+    /// Whether nothing was left out for being past [`MAX_PATH_SEGMENTS`].
+    pub fn is_whole(&self) -> bool {
+        self.segs.len() < MAX_PATH_SEGMENTS
+    }
+
     /// The pen position: the end of the last segment.
     pub fn pen(&self) -> Point {
         self.pen

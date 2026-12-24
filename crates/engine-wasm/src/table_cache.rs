@@ -350,6 +350,8 @@ pub(crate) fn table_content_key(
     (tl.sctx.gap_rule() as u8).hash(&mut h);
     /* Issue #1019 — what shows through a cell without shading. */
     automatic_text_color(tl.sctx.ground).hash(&mut h);
+    /* Issue #1060 — the colours of the theme: of fills and lines. */
+    tl.sctx.theme_key.hash(&mut h);
     /* Issue #183 — so is what its tables stand by. */
     table_rooms::stands_by_text(&tl.sctx).hash(&mut h);
     font_id.hash(&mut h);
@@ -466,6 +468,7 @@ pub(crate) fn table_content_key(
                         width: cell_width,
                         borders,
                         shading,
+                        shading_pattern,
                         v_align,
                         v_align_top,
                         cell_margins,
@@ -478,7 +481,7 @@ pub(crate) fn table_content_key(
             hash_debug(v_merge, &mut h);
             hash_debug(cell_width, &mut h);
             hash_debug(borders, &mut h);
-            shading.hash(&mut h);
+            (shading, shading_pattern).hash(&mut h);
             hash_debug(v_align, &mut h);
             v_align_top.hash(&mut h);
             hash_debug(cell_margins, &mut h);
@@ -823,7 +826,7 @@ fn cell_content_is_consistent(
         let sctx = sctx.in_cell(layer);
         let p = sctx.cell_paragraph(p);
         cached_paragraph_is_consistent(pb, &p, paragraph_width)
-            && paragraph_decor::decor_matches(pb, &p, scale)
+            && paragraph_decor::decor_matches(pb, &p, sctx.theme, scale)
             && field_layout::fields_match(pb, &p)
             && (pb.flow.space_before, pb.flow.space_after)
                 == paragraph_gap::gaps_px(&p, place, scale, sctx)

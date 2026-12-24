@@ -78,7 +78,7 @@ impl StyledTable {
         depth: u32,
         scale: f32,
     ) -> StyledTable {
-        let format = engine::resolve_table_format(table, sctx.table_styles);
+        let format = engine::resolve_table_format(table, sctx.table_styles());
         let mut rooms = TableRooms::new(table, &format, scale);
         if depth == 0 && stands_by_text(sctx) {
             let reach = format.text_reach();

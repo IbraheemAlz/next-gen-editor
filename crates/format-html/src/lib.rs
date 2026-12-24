@@ -414,8 +414,9 @@ impl InlineWriter for Inline<'_, '_> {
     }
 
     fn ink(&self, look: &SpanStyle) -> Option<[u8; 4]> {
-        let named = look.resolve_color(self.0.doc.theme.as_deref());
-        named.map_or_else(|| self.0.ink_on(look.fill()), |_| None)
+        let theme = self.0.doc.theme.as_deref();
+        let named = look.resolve_color(theme);
+        named.map_or_else(|| self.0.ink_on(look.fill(theme)), |_| None)
     }
 
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {

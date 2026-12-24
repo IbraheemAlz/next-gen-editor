@@ -70,6 +70,7 @@ mod run_content;
 mod section_changes;
 mod sections_and_notes;
 mod settings_toggles;
+mod shading;
 mod shapes;
 mod styles_patch;
 mod table_look;
@@ -535,6 +536,7 @@ fn run_default() -> Result<()> {
     table_look::run_table_place_roundtrip()?;
     table_look::run_styled_table_roundtrip()?;
     table_look::run_crossed_cells_roundtrip()?;
+    shading::run_shading_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups and VML are written from their
     bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;
@@ -5604,6 +5606,18 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             name: "table_lines.docx",
             bytes: format_docx::test_fixtures::table_lines_docx(),
             entry: page_decor_fixture_entry(vec![String::new(); 7]),
+        },
+        /* Issues #1060 / #955 — the page of the visual-diff `shading` golden:
+        colours of the theme, patterns, "no color". Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "shading.docx",
+            bytes: format_docx::test_fixtures::shading_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::SHADING_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
         },
         /* Issue #556 — `Normal` (the default paragraph style) carries
         `<w:bidi/>`, spacing and a run font: every unstyled paragraph —

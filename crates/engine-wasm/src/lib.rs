@@ -4213,6 +4213,14 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// The table styles, and the theme their colours are in.
+    fn table_styles(&self) -> engine::TableStyles<'a> {
+        engine::TableStyles {
+            by_id: self.table_styles,
+            theme: self.theme,
+        }
+    }
+
     /// Issue #1019 — this context for what stands on `fill`; `None` and a
     /// transparent colour let what is behind through.
     fn on(self, fill: Option<[u8; 4]>) -> Self {
@@ -4223,10 +4231,15 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// This context for the text of `para`: on its shading, where it has one.
+    fn on_paragraph(self, para: &engine::Paragraph) -> Self {
+        self.on(para.props.shade(self.theme).map(|s| s.rgba))
+    }
+
     /// Issue #1019 — the colour of `para`'s text where a run names none and
     /// has no shading of its own (list markers too).
     fn automatic_color(&self, para: &engine::Paragraph) -> [u8; 4] {
-        automatic_text_color(self.on(para.props.shading).ground)
+        automatic_text_color(self.on_paragraph(para).ground)
     }
 
     /// Issue #826 — how two neighbouring paragraphs' spacing combines in
@@ -4492,7 +4505,7 @@ fn materialize_span(
     /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
-    let ground = sctx.on(style.fill()).ground;
+    let ground = sctx.on(style.fill(sctx.theme)).ground;
     let span = StyleSpan {
         start,
         end,
@@ -4502,7 +4515,7 @@ fn materialize_span(
         italic: face.italic,
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.shading(),
+        bg_color: style.shading(sctx.theme),
         font_family: face.family,
         caps_transform: false,
         baseline_shift_px: raw_base_px * shift_factor,
@@ -4526,7 +4539,7 @@ fn build_style_spans(
     default_size: f32,
     scale: f32,
 ) -> Vec<StyleSpan> {
-    let sctx = sctx.on(para.props.shading);
+    let sctx = sctx.on_paragraph(para);
     let len = para.text.len() as u32;
     let mut spans: Vec<StyleSpan> = Vec::new();
     let mut cursor = 0_u32;
@@ -5076,7 +5089,7 @@ fn layout_story_blocks_cut(
                 } else {
                     field_layout::layout_fields(para, sctx)
                 };
-                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, sctx.theme, scale);
                 /* Issue #722 — asked where a note is cut between columns. */
                 p.flow.widow_control = sctx.widow_control(para);
                 LayoutBlock::Paragraph(p)
@@ -5552,7 +5565,8 @@ fn apply_page_decor(
         let borders = page_sect
             .and_then(|s| sections[s].page_borders.as_ref())
             .filter(|b| b.shows_on(page_in_section))
-            .and_then(|b| layout::decor::page_border_box(b, page.size, page.margins, scale));
+            .map(|b| b.clone().in_theme(sctx.theme))
+            .and_then(|b| layout::decor::page_border_box(&b, page.size, page.margins, scale));
         if page.decor.borders != borders {
             page.decor.borders = borders;
             changed.push(pi);
@@ -5748,6 +5762,7 @@ fn transplant_reshaped_paragraph(
     placed: &mut ParagraphBox,
     fresh: ParagraphBox,
     source: &engine::Paragraph,
+    theme: Option<&engine::DocumentTheme>,
     scale: f32,
 ) {
     let ParagraphBox {
@@ -5778,7 +5793,7 @@ fn transplant_reshaped_paragraph(
     placed.direction = direction;
     placed.marker = marker;
     placed.set_borders(borders);
-    paragraph_decor::stamp_fill_and_marks(placed, source, scale);
+    paragraph_decor::stamp_fill_and_marks(placed, source, theme, scale);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5947,7 +5962,7 @@ fn lay_out_header_footer_box(
                 loop never stamped them, so a bordered / shaded header or
                 footer paragraph painted bare; the #43 field reshape
                 re-lays a band through here, so its restamp is covered. */
-                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, sctx.theme, scale);
                 LayoutBlock::Paragraph(p)
             }
             /* Issue #72 — `<w:tbl>` inside a part rides the SAME table
@@ -6786,6 +6801,9 @@ fn layout_table_box_uncached(
                 v_merge: cell.props.v_merge,
                 borders: styled.map(|f| f.borders.clone()).unwrap_or_default(),
                 shading: row_tint.or(styled.and_then(|f| f.shading)),
+                shade_lines: styled
+                    .filter(|_| row_tint.is_none())
+                    .and_then(|f| f.shade_lines),
                 content: inner_blocks,
                 padding_left: pad.start,
                 padding_top: pad.top,
@@ -7858,7 +7876,7 @@ fn layout_cell_blocks(
             sctx,
             tl.cache,
         );
-        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
+        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, sctx.theme, tl.scale);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
         pb.flow.widow_control = sctx.widow_control(&p);
@@ -11234,6 +11252,7 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         underline: attrs.underline.map(bridge_to_engine_underline),
         strike: attrs.strike,
         bg_color: None,
+        bg_pattern: None,
         highlight: None,
         font_family: attrs.font_family.as_deref().and_then(parse_font_family),
         /* Audit gap A.H3 — closed: `TextAttrsPatch` now carries
@@ -15267,7 +15286,9 @@ impl Engine {
                             /* The two are one on the page: a page break
                             before the paragraph is one before its cap. */
                             c.frame.flow.page_break_before |= para.props.page_break_before;
-                            paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
+                            paragraph_decor::stamp_paragraph_decor(
+                                &mut probe, para, sctx.theme, scale,
+                            );
                             cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
@@ -15296,7 +15317,12 @@ impl Engine {
                         strokes, `<w:shd>` shading and the tracked-mark
                         pilcrow, stamped by the ONE helper every
                         paragraph path shares (issue #455). */
-                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para, scale);
+                        paragraph_decor::stamp_paragraph_decor(
+                            &mut para_box,
+                            para,
+                            sctx.theme,
+                            scale,
+                        );
                         /* In columns of different widths the next paragraph
                         may turn out another box. */
                         if !section.columns.has_explicit_widths() {
@@ -15305,7 +15331,13 @@ impl Engine {
                                 .and_then(|i| doc.blocks.get(i as usize));
                             let direction =
                                 |p: &engine::Paragraph| resolve_base_direction(p, &cfg, sctx);
-                            paragraph_decor::note_follower(&mut para_box, below, direction, scale);
+                            paragraph_decor::note_follower(
+                                &mut para_box,
+                                below,
+                                sctx.theme,
+                                direction,
+                                scale,
+                            );
                         }
                         /* Issue #95 / #178 / #179 — pagination
                         constraints from the resolved (style-cascaded)
@@ -18949,14 +18981,14 @@ impl Engine {
         };
         self.with_selection_doc(|d| {
             let table = d.table_at_path(&bridge_to_engine_path(table_path.clone()))?;
-            let cell = table.rows.get(row as usize)?.cells.get(col as usize)?;
             let region = table.cell_region(row, col)?;
-            /* Issue #864 — the edges the cell shows, the ones its table and
-            table style draw included: `SetCellBorders` takes them back. */
-            let (shown, _) =
-                engine::resolve_cell_borders(table, row as usize, col as usize, &d.table_styles)?;
+            /* Issues #864 / #955 — the edges and the fill the cell shows, the
+            ones its table and table style give it included: `SetCellBorders`
+            and `SetCellShading` take them back. */
+            let (r, c) = (row as usize, col as usize);
+            let (shown, _) = engine::resolve_cell_borders(table, r, c, d)?;
             Some(BridgeCellProperties {
-                shading: cell.props.shading.map(rgba_to_bridge_color),
+                shading: engine::resolve_cell_shading(table, r, c, d).map(rgba_to_bridge_color),
                 borders: engine_borders_to_bridge(Some(&painted_borders(&shown))),
                 table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
@@ -18983,8 +19015,9 @@ impl Engine {
             let para = d.paragraph_at_path(&engine_path)?;
             para.props
                 .borders
-                .as_ref()
-                .map(|b| engine_borders_to_bridge(Some(&painted_borders(b))))
+                .clone()
+                .map(|b| painted_borders(&b.in_theme(d.theme.as_deref())))
+                .map(|b| engine_borders_to_bridge(Some(&b)))
         })
     }
 
@@ -19503,7 +19536,7 @@ impl Engine {
             .active_story
             .part()
             .map_or((None, None), |at| doc.text_box_look(&at));
-        let ground = full.fill().or(around).or(box_ground);
+        let ground = full.fill(doc.theme.as_deref()).or(around).or(box_ground);
         let automatic_color =
             box_color.unwrap_or_else(|| automatic_text_color(ground.or_else(|| page_ground(doc))));
         CaretStyle {
@@ -19526,6 +19559,7 @@ impl Engine {
         };
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
         let [r, g, b, a] = style.color.unwrap_or(caret.automatic_color);
+        let theme = self.undo.current().theme.as_deref();
         let underline =
             engine_to_bridge_underline(style.underline.unwrap_or(engine::UnderlineStyle::None));
         TextAttrs {
@@ -19543,7 +19577,9 @@ impl Engine {
                 .unwrap_or_default(),
             font_size: style.font_size.unwrap_or(default_size),
             color: Color { r, g, b, a },
-            bg_color: style.shading().map(|[r, g, b, a]| Color { r, g, b, a }),
+            bg_color: style
+                .shading(theme)
+                .map(|[r, g, b, a]| Color { r, g, b, a }),
             /* Map the engine's `VertAlign` (Baseline / Superscript /
             Subscript) to the bridge's `VerticalScript`
             (Normal / Superscript / Subscript). Hardcoding `Normal`
@@ -23712,6 +23748,7 @@ impl Engine {
                 font_size: r.font_size,
                 color: r.color.map(|c| [c.r, c.g, c.b, c.a]),
                 bg_color: None,
+                bg_pattern: None,
                 highlight: None,
                 font_family: r
                     .font_family
@@ -37257,6 +37294,10 @@ mod table_geometry_tests;
 /// The lines and fills of tables as painted (`.claude/rules/tables.md`).
 #[cfg(test)]
 mod table_lines_tests;
+
+/// Issues #1060 / #955 — shading: the theme, patterns, "no color".
+#[cfg(test)]
+mod shading_tests;
 
 /// Where tables stand beside the text (`.claude/rules/tables.md`).
 #[cfg(test)]

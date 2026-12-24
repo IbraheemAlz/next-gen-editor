@@ -50,9 +50,12 @@ fn the_highlight_lies_on_the_shading_and_each_says_none_for_itself() {
     };
     let green = [0, 255, 0, 255];
     let both = style(Some(green), Some(YELLOW));
-    assert_eq!((both.shading(), both.fill()), (Some(green), Some(YELLOW)));
+    assert_eq!(
+        (both.shading(None), both.fill(None)),
+        (Some(green), Some(YELLOW))
+    );
     /* A run's "none" over what its style gives. */
-    let over = |run: SpanStyle| both.clone().merged_with(run).shading();
+    let over = |run: SpanStyle| both.clone().merged_with(run).shading(None);
     assert_eq!(over(style(Some(NO_COLOR), None)), Some(YELLOW));
     assert_eq!(over(style(None, Some(NO_COLOR))), Some(green));
     assert_eq!(over(style(Some(NO_COLOR), Some(NO_COLOR))), None);
@@ -78,8 +81,8 @@ fn the_highlight_tool_writes_a_highlight_when_word_has_the_colour() {
     );
     /* Yellow, then peach, then nothing: each replaces the one before. */
     let steps = with(Some(YELLOW)).merged_with(peach);
-    assert_eq!(steps.shading(), Some(PEACH));
-    assert_eq!(steps.merged_with(none).shading(), None);
+    assert_eq!(steps.shading(None), Some(PEACH));
+    assert_eq!(steps.merged_with(none).shading(None), None);
 }
 
 fn cell(blocks: Vec<Block>, shading: Option<[u8; 4]>) -> TableCell {

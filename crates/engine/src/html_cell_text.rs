@@ -66,7 +66,7 @@ pub fn push_in_cell(
 ) {
     let css = given
         .zip(doc)
-        .map(|(given, doc)| css_look(&given.adds(p, doc), &p.text))
+        .map(|(given, doc)| css_look(&given.adds(p, doc), &p.text, doc.theme.as_deref()))
         .unwrap_or_default();
     if css.is_empty() {
         return inside(out);

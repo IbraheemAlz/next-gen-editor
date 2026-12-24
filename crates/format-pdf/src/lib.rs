@@ -2301,14 +2301,9 @@ fn emit_block_shading(
     /* `<w:pPr><w:shd>` — the rects `render/scene.rs` fills, borders and
     glyphs drawn on top in the later passes. */
     let decor = layout::paragraph_decor(blocks, i, units, clip);
-    for ([x0, y0, x1, y1], [r, g, b, _]) in decor.fills {
-        content.set_fill_rgb(
-            f32::from(r) / 255.0,
-            f32::from(g) / 255.0,
-            f32::from(b) / 255.0,
-        );
-        content.rect(origin_x + x0, page_h - (origin_y + y1), x1 - x0, y1 - y0);
-        content.fill_nonzero();
+    for ([x0, y0, x1, y1], shade) in decor.fills {
+        let area = [origin_x + x0, origin_y + y0, origin_x + x1, origin_y + y1];
+        drawing::emit_shade(content, page_h, area, shade, units);
     }
     /* Issue #880 — the lines of bar tab stops belong to this pass: the text
     runs over them. */
@@ -3108,16 +3103,13 @@ fn emit_table_shading(
             if matches!(cell.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
-            let Some([r, g, b, _]) = cell.shading else {
+            let Some(shade) = cell.shade() else {
                 continue;
             };
-            content.set_fill_rgb(
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-            );
-            cell_rect(content, page_h, cell, row_x, row_y);
-            content.fill_nonzero();
+            let (at, size) = cell.frame();
+            let (x0, y0) = (row_x + at.x, row_y + at.y);
+            let area = [x0, y0, x0 + size.width, y0 + size.height];
+            drawing::emit_shade(content, page_h, area, shade, units);
         }
     }
     /* Recurse — cell paragraphs + nested tables carry their own shading.
@@ -5554,7 +5546,7 @@ mod tests {
             unreachable!("fixture emits one paragraph block");
         };
         para.shading = Some(layout::ParagraphFill {
-            rgba: [0xE8, 0xF0, 0xFF, 0xFF],
+            shade: [0xE8, 0xF0, 0xFF, 0xFF].into(),
             inset: [0.0; 2],
             lines: [[0.0; 2]; 2],
             scale: 1.0,
