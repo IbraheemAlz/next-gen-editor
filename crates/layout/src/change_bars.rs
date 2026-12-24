@@ -13,9 +13,11 @@
 
 use crate::boxes::{FloatBox, LayoutBlock, PageBox, ParagraphBox, TableBox, TableCellBox};
 
-/// How far from the text a bar stands, in points: further out than line
-/// numbers, which stand 18 pt from it.
+/// How far from the text a bar stands, in points.
 const DISTANCE_PT: f32 = 24.0;
+
+/// How far a bar keeps from line numbers, in points.
+const CLEAR_PT: f32 = 6.0;
 
 /// The bars of one page.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -94,7 +96,8 @@ fn flows(page: &PageBox) -> Vec<(engine::ColumnBand, Lines)> {
 }
 
 /// Where the bar of `band` begins: [`DISTANCE_PT`] from its text, but no
-/// further than half the way to the next column or to the page's edge.
+/// further than half the way to the next column or to the page's edge. Where
+/// line numbers stand it is outside of them.
 fn beside(page: &PageBox, band: engine::ColumnBand, right: bool, width: f32) -> f32 {
     let left = page.margins.left;
     let (from, to) = (left + band.x, left + band.right());
@@ -107,7 +110,16 @@ fn beside(page: &PageBox, band: engine::ColumnBand, right: bool, width: f32) -> 
         let others = columns.map(|c| left + c.right()).filter(|&x| x <= from);
         from - others.fold(0.0, f32::max)
     };
-    let away = (DISTANCE_PT * page.scale).min(room / 2.0);
+    let numbers = page.decor.line_numbers.iter();
+    let reach = numbers
+        .map(|n| match right {
+            true => n.origin.x + n.width - to,
+            false => from - n.origin.x,
+        })
+        .filter(|reach| (0.0..=room).contains(reach))
+        .map(|reach| reach + CLEAR_PT * page.scale)
+        .fold(0.0, f32::max);
+    let away = (DISTANCE_PT * page.scale).min(room / 2.0).max(reach);
     let middle = if right { to + away } else { from - away };
     (middle - width / 2.0).clamp(0.0, (page.size.width - width).max(0.0))
 }

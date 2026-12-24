@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::boxes::{
-    ColumnRegion, LineBox, LineHyphen, Point, ReviewMarks, Size, TableCellBox, TableRowBox,
+    ColumnRegion, LineBox, LineHyphen, MarkerBox, Point, ReviewMarks, Size, TableCellBox,
+    TableRowBox, TextAttrs, VisualRun,
 };
 use crate::page::Margins;
 use crate::paginate::{HeaderRole, split_paragraph_owned};
@@ -211,4 +212,55 @@ fn a_bar_stands_beside_its_column_and_on_the_side_asked_for() {
     /* 24 from the text, or in the middle of a gap of 20 (290..310). */
     assert_eq!(at(&mut page, false), [26.0, 300.0]);
     assert_eq!(at(&mut page, true), [300.0, 574.0]);
+}
+
+fn blank_run() -> VisualRun {
+    VisualRun {
+        glyphs: Vec::new(),
+        font: "none".into(),
+        direction: text_pipeline::ShapingDirection::Ltr,
+        source_range: 0..0,
+        attrs: TextAttrs {
+            px_size: 10.0,
+            color: [0, 0, 0, 255],
+            bg_color: None,
+            underline: engine::UnderlineStyle::None,
+            strike: false,
+            faux_bold: false,
+            faux_italic: false,
+            baseline_shift_px: 0.0,
+            fx: Default::default(),
+        },
+        metrics_font: None,
+        reads_as: None,
+        math: None,
+    }
+}
+
+#[test]
+fn a_bar_stands_outside_of_line_numbers() {
+    /* A number whose outer edge is `reach` from the text, which runs from 50
+    to 550. */
+    let bar_at = |reach: f32, right: bool| {
+        let mut page = page(vec![LayoutBlock::Paragraph(para(0.0, 1, &[(0, 5)]))]);
+        let width = 12.0;
+        let x = if right {
+            550.0 + reach - width
+        } else {
+            50.0 - reach
+        };
+        page.decor.line_numbers = vec![MarkerBox {
+            origin: Point { x, y: 50.0 },
+            baseline: 8.0,
+            run: blank_run(),
+            width,
+            text: "10".into(),
+        }];
+        mark_changed_lines(&mut page, ChangeBarStyle { right, ..STYLE });
+        page.decor.change_bars.bars[0].0 + 1.0
+    };
+    assert_eq!(bar_at(16.0, false), 26.0, "nothing in its way");
+    assert_eq!(bar_at(30.0, false), 14.0);
+    assert_eq!(bar_at(30.0, true), 586.0);
+    assert_eq!(bar_at(48.0, false), 1.0, "still on the page");
 }

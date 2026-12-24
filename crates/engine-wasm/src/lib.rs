@@ -20340,6 +20340,7 @@ impl Engine {
             Err(e) => return *e,
         };
         let (new_doc, id) = doc.insert_note_at(to_engine_pos(at.clone()), kind);
+        let new_doc = self.recorded_insertion(new_doc, doc, &at, OBJECT_LEN);
         let new_doc = hidden_view::shown_insertion(new_doc, &at, OBJECT_LEN);
         self.undo.push(new_doc);
         self.invalidate_layout_snapshot();
@@ -20687,6 +20688,7 @@ impl Engine {
             path: at.path.clone(),
             offset: box_at,
         };
+        let new_doc = self.recorded_insertion(new_doc, doc, &anchor, OBJECT_LEN);
         let new_doc = hidden_view::shown_insertion(new_doc, &anchor, OBJECT_LEN);
         self.undo.push(new_doc);
         self.invalidate_layout_snapshot();
@@ -21454,6 +21456,7 @@ impl Engine {
         cannot wrap. */
         if let Some(temp) = story {
             let new_doc = temp.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
+            let new_doc = self.recorded_insertion(new_doc, &temp, &at, cached.len());
             let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
             let caret = BridgeLogicalPos {
                 path: at.path,
@@ -21461,10 +21464,9 @@ impl Engine {
             };
             return self.commit_story_edit(&new_doc, caret);
         }
-        let new_doc =
-            self.undo
-                .current()
-                .insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
+        let doc = self.undo.current();
+        let new_doc = doc.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
+        let new_doc = self.recorded_insertion(new_doc, doc, &at, cached.len());
         let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
         let caret = BridgeLogicalPos {
             path: at.path,
@@ -21472,6 +21474,25 @@ impl Engine {
         };
         self.invalidate_layout_snapshot();
         self.commit_edit(new_doc, caret)
+    }
+
+    /// `after`, in which `len` bytes were put in at `at` of `before`, with them
+    /// recorded as an insertion while review mode is on (issue #830).
+    fn recorded_insertion(
+        &self,
+        after: DocumentTree,
+        before: &DocumentTree,
+        at: &BridgeLogicalPos,
+        len: usize,
+    ) -> DocumentTree {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        match self.review_stamp(date.as_deref()) {
+            Some(review) => {
+                let at = to_engine_pos(at.clone());
+                after.insertion_recorded(before, &at, len as u32, review)
+            }
+            None => after,
+        }
     }
 
     /// Issue #72 — the generic story transaction: run a pure
@@ -38811,3 +38832,7 @@ mod undo_story_tests;
 /// Issue #964 — commands that name no place, over a click and a selection.
 #[cfg(test)]
 mod live_place_tests;
+
+/// What review mode records of a command, and what a decision makes of it.
+#[cfg(test)]
+mod review_record_tests;
