@@ -38,12 +38,12 @@ pub fn element(kind: RevisionKind) -> &'static str {
 }
 
 /// The start tag of a change, without its end, as the writer makes it of
-/// what the model holds.
+/// what the model holds. CT_TrackChange requires the author (ECMA-376 Part 1
+/// §17.13.5), so a change nobody signed has an empty one.
 pub fn made(kind: RevisionKind, id: &str, author: &str, date: &str) -> String {
     let mut out = format!("<{} w:id=\"{id}\"", element(kind));
-    let named = kind == RevisionKind::FormatChange || !author.is_empty();
     for (name, value, there) in [
-        ("w:author", author, named),
+        ("w:author", author, true),
         ("w:date", date, !date.is_empty()),
     ] {
         if there {
@@ -80,4 +80,24 @@ pub fn kept(tag: &[u8], ns: &NamespaceScope) -> Option<SourceChange> {
         date,
         tag: head.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_nobody_signed_still_has_an_author() {
+        for kind in [
+            RevisionKind::Insert,
+            RevisionKind::Delete,
+            RevisionKind::MoveFrom,
+            RevisionKind::MoveTo,
+            RevisionKind::FormatChange,
+        ] {
+            let name = element(kind);
+            let tag = made(kind, "7", "", "");
+            assert_eq!(tag, format!("<{name} w:id=\"7\" w:author=\"\""));
+        }
+    }
 }

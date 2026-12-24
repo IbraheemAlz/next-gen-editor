@@ -4536,11 +4536,10 @@ fn empty_track_change(rev: &Revision, tag: &[u8]) -> String {
     s.push_str(&revision_ids::token(rev.id));
     s.push('"');
     let (author, date) = signature_of(rev);
-    if !author.is_empty() {
-        s.push_str(" w:author=\"");
-        push_escaped_attr(author, &mut s);
-        s.push('"');
-    }
+    /* Required, also of a change nobody signed. */
+    s.push_str(" w:author=\"");
+    push_escaped_attr(author, &mut s);
+    s.push('"');
     if !date.is_empty() {
         s.push_str(" w:date=\"");
         push_escaped_attr(date, &mut s);
@@ -9131,10 +9130,10 @@ mod tests {
         };
         let doc = DocumentTree::from_rich_paragraphs([para]);
         let xml = build_document_xml(&doc, &HashMap::new());
-        /* Fallback ids start at 1; an attribute-less revision still gets
-        the bare `w:id="1"` attribute. */
+        /* Fallback ids start at 1; a revision that says nothing still gets
+        the two attributes the schema requires. */
         assert!(
-            xml.contains("<w:ins w:id=\"1\">"),
+            xml.contains("<w:ins w:id=\"1\" w:author=\"\">"),
             "fallback id missing: {xml}"
         );
     }
