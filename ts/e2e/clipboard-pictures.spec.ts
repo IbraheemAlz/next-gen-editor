@@ -61,7 +61,7 @@ test('a picture keeps its border, its shadow and its place in another document',
         for (const kept of ['wp:wrapSquare', '1F4E79', 'a:outerShdw', 'descr="A red field"']) {
             expect(xml, kept).toContain(kept);
         }
-        expect(count(xml, '<w:drawing>')).toBe(time + 1);
+        expect(count(xml, '<w:drawing')).toBe(time + 1);
         /* And a second one of it in the same document. */
         if (time === 0) {
             await b.keyboard.press('Control+End');
