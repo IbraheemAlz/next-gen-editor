@@ -128,10 +128,17 @@
     gap: var(--nge-space-2);
 }
 
+/* Two number boxes side by side, the first in line with the controls of the
+ * rows above it (`.nge-form__row`). */
 .nge-form__grid-4 {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: 120px 1fr 68px 1fr;
+    align-items: center;
     gap: var(--nge-space-2) var(--nge-space-3);
+}
+
+.nge-form__grid-4 > .nge-form__inline {
+    display: contents;
 }
 
 .nge-form__label {
@@ -160,7 +167,8 @@
     width: 100%;
 }
 
-.nge-form__input:focus-visible {
+.nge-form__input:focus-visible,
+.nge-form__select:focus-visible {
     outline: 2px solid var(--nge-color-primary);
     outline-offset: 1px;
     border-color: var(--nge-color-primary);
@@ -193,9 +201,9 @@
     border: 1px solid var(--nge-color-border);
     border-radius: var(--nge-radius-md);
     background: var(--nge-color-surface);
+    color: var(--nge-color-text);
     cursor: pointer;
-    font-size: var(--nge-font-size-sm);
-    font-weight: 500;
+    font: 500 var(--nge-font-size-sm)/1.2 var(--nge-font-ui);
     transition: border-color var(--nge-transition-fast),
                 background var(--nge-transition-fast);
 }

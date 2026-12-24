@@ -266,5 +266,23 @@ describe('stylesheets never set text or fill from a decor-only token (issue #684
             }
             expect(offenders, `${file} sets text / fill from a decor-only token`).toEqual([]);
         });
+
+        /* Issue #863 — in the other look one of the two would change and the
+           other stay. */
+        it(`${file}: text and what it stands on are both the theme's, or neither`, () => {
+            const css = stripComments(readFileSync(`${DIR}${file}`, 'utf8'));
+            const fixed = /#[0-9a-f]{3,8}\b|\brgba?\(/i;
+            const offenders = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => {
+                const of = (prop: string) =>
+                    new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+)`).exec(body!)?.[1] ?? '';
+                const [text, ground] = [of('color'), of('background(?:-color)?')];
+                const themed = (value: string) => value.includes('var(--nge-color-');
+                return (
+                    (themed(ground) && !themed(text) && fixed.test(text)) ||
+                    (themed(text) && !themed(ground) && fixed.test(ground))
+                );
+            });
+            expect(offenders.map(([, selector]) => selector!.trim())).toEqual([]);
+        });
     }
 });

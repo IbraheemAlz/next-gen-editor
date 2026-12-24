@@ -21,13 +21,13 @@ describe('anchorPoint', () => {
         { x: 20, y: 60, w: 80, h: 20 },
     ];
     it('is the first rect leading edge, LTR', () => {
-        expect(anchorPoint(rects, false)).toEqual({ x: 100, y: 50 });
+        expect(anchorPoint(rects, false)).toEqual({ x: 100, y: 60 });
     });
     it('is the right edge of the first rect for RTL', () => {
-        expect(anchorPoint(rects, true)).toEqual({ x: 150, y: 50 });
+        expect(anchorPoint(rects, true)).toEqual({ x: 150, y: 60 });
     });
     it('uses the marker of a point comment', () => {
-        expect(anchorPoint([{ x: 10, y: 0, w: 3, h: 10 }], false)).toEqual({ x: 10, y: 5 });
+        expect(anchorPoint([{ x: 10, y: 0, w: 3, h: 10 }], false)).toEqual({ x: 10, y: 10 });
     });
     it('is undefined without rects', () => {
         expect(anchorPoint([], false)).toBeUndefined();

@@ -24,6 +24,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    useDebugSurfaces,
     useEngine,
     type RevisionSnapshot,
 } from '@nge/core';
@@ -50,6 +51,8 @@ function fmtDate(iso: string): string {
 
 export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) => {
     const engine = useEngine();
+    /* Blocks and bytes: nothing a writer reads. */
+    const debugSurfaces = useDebugSurfaces();
     const cmd = createEditorCommands();
     /* Issue #449 - accepting / rejecting a revision is refused by every
        protection mode (the "Accept all" / "Reject all" buttons of
@@ -168,7 +171,9 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                     <Show when={storyLabel(rev)}>
                                         {(label) => <span class="nge-tc__story">{label()}</span>}
                                     </Show>
-                                    <span class="nge-tc__loc">{locationLabel(rev)}</span>
+                                    <Show when={debugSurfaces}>
+                                        <span class="nge-tc__loc">{locationLabel(rev)}</span>
+                                    </Show>
                                 </div>
                                 <div class="nge-tc__actions">
                                     <button

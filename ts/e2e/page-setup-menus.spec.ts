@@ -798,9 +798,10 @@ test('Page Setup: Mirror margins turns the even pages around, and the file says 
     const dialog = pageSetup(page);
     const multiple = dialog.getByLabel('Multiple pages');
     const labels = () =>
-        dialog.locator('.nge-form__grid-4 label').evaluateAll((els) =>
-            els.map((el) => el.textContent!.trim()),
-        );
+        dialog
+            .getByRole('group', { name: 'Margins' })
+            .locator('label')
+            .evaluateAll((els) => els.map((el) => el.textContent!.trim()));
     await page.getByRole('button', { name: 'Page setup' }).click();
     await expect(multiple).toHaveValue('mirror');
     expect(await labels()).toEqual(['Top', 'Bottom', 'Inside', 'Outside']);

@@ -1,9 +1,3 @@
-/* Recording is a state one must not overlook. */
-.nge-ribbon .nge-review__btn--track[data-active="true"] {
-    background: var(--nge-color-warning-solid);
-    border-color: var(--nge-color-warning-solid);
-    color: var(--nge-color-on-primary);
-}
 
 /* The two hints read in one glance each. */
 .nge-review__modes .nge-menu__hint {

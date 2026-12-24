@@ -197,6 +197,7 @@
     z-index: var(--nge-z-popover);
     display: none;
     flex-wrap: wrap;
+    box-sizing: border-box;
     width: max-content;
     max-width: min(420px, calc(100vw - 2 * var(--nge-space-2)));
     padding: var(--nge-space-2);
@@ -225,7 +226,9 @@
 
 .nge-ribbon__group[data-fit='fold'] .nge-ribbon__items,
 .nge-ribbon__group[data-fit='fold'] .nge-ribbon__more {
+    flex: 0 1 auto;
     flex-wrap: wrap;
+    min-width: 0;
 }
 
 .nge-ribbon__row[data-measuring] .nge-ribbon__items,
@@ -352,6 +355,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--nge-space-1);
+    margin-inline: var(--nge-space-1);
     color: var(--nge-color-text-muted);
     white-space: nowrap;
 }

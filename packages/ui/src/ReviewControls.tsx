@@ -232,6 +232,7 @@ export const NewCommentButton: Component = () => {
                     <textarea
                         ref={box}
                         class="nge-review__textarea"
+                        dir={text() === '' ? undefined : 'auto'}
                         aria-label="Comment text"
                         placeholder="Comment text…"
                         value={text()}

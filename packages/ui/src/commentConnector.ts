@@ -18,14 +18,15 @@ export interface Pt {
 }
 
 /** The point a connector leaves from: the leading edge of the comment's
- *  FIRST rect in reading direction (left for LTR, right for RTL), at the
- *  rect's vertical middle. A point comment's 3 pt marker is its own first
- *  rect, so its leading edge is the marker. `undefined` when the comment
- *  has no rect (its anchor is beyond the laid-out band). */
+ *  FIRST rect in reading direction (left for LTR, right for RTL), at its
+ *  foot: through the middle of the line it struck the words out. A point
+ *  comment's 3 pt marker is its own first rect, so its leading edge is the
+ *  marker. `undefined` when the comment has no rect (its anchor is beyond the
+ *  laid-out band). */
 export function anchorPoint(rects: readonly BoxRect[], rtl: boolean): Pt | undefined {
     const r = rects[0];
     if (!r) return undefined;
-    return { x: rtl ? r.x + r.w : r.x, y: r.y + r.h / 2 };
+    return { x: rtl ? r.x + r.w : r.x, y: r.y + r.h };
 }
 
 /** Dotted leader: a horizontal run from the anchor to `elbowX` (the

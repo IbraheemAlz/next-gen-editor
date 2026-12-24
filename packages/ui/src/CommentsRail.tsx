@@ -355,7 +355,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         <time class="nge-cm__date">{fmtDate(t.root.date)}</time>
                                     </div>
                                 </div>
-                                <p class="nge-cm__text">{t.root.text}</p>
+                                <p class="nge-cm__text" dir="auto">
+                                    {t.root.text}
+                                </p>
                                 <div class="nge-cm__loc">
                                     <button
                                         class="nge-cm__goto"
@@ -392,7 +394,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                             </time>
                                                         </div>
                                                     </div>
-                                                    <p class="nge-cm__text">{r.text}</p>
+                                                    <p class="nge-cm__text" dir="auto">
+                                                        {r.text}
+                                                    </p>
                                                 </li>
                                             )}
                                         </For>
@@ -441,6 +445,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         <textarea
                                             ref={(el) => (replyTextareaEl = el)}
                                             class="nge-cm__reply-textarea"
+                                            dir={replyText() === '' ? undefined : 'auto'}
                                             placeholder="Reply…"
                                             rows={2}
                                             value={replyText()}

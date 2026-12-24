@@ -356,7 +356,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                     </select>
                 </div>
 
-                <div>
+                <div role="group" aria-label="Margins">
                     <div class="nge-form__sublabel">Margins ({unit()})</div>
                     <div class="nge-form__grid-4">
                         <For each={SIDES}>
