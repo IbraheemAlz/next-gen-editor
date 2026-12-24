@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
+import { crash } from './helpers/event-log';
 
 /* Issue #98 - nobody stops typing because the engine crashed.
  *
@@ -74,4 +75,22 @@ test('when it takes long the crash dialog comes, and what was typed until then s
     await expect(input(page), 'the dialog hands the keyboard back').toBeFocused();
     await page.keyboard.type(' three');
     expect(await documentText(page)).toBe('One two three');
+});
+
+/* The box of the answer goes with the engine, and the text the comment is about is
+ * selected: the rest of the answer was typed over it. */
+test('an answer to a comment does not go on in the document', async ({ page }) => {
+    await boot(page);
+    await page.locator('.editor-page').first().click({ position: { x: 300, y: 400 } });
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('The price is 100');
+    await page.keyboard.press('ControlOrMeta+a');
+    await (await ribbonTool(page, 'Review', 'New comment')).click();
+    await page.getByPlaceholder('Comment text…').fill('Check');
+    await page.getByRole('button', { name: 'Comment', exact: true }).click();
+    await page.getByRole('button', { name: 'Reply to comment' }).click();
+    await page.getByPlaceholder('Reply…').pressSequentially('Are you ');
+    await crash(page);
+    await page.keyboard.type('sure?');
+    expect(await documentText(page)).toBe('The price is 100');
 });

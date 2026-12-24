@@ -279,11 +279,18 @@ export function App() {
     let firstReady = true;
     let viewportEl: HTMLDivElement | undefined;
 
+    /* Issue #98 — a crash closes the box of an answer to a comment. The rest of
+       the answer is not for the document: it went over the text the comment is
+       about, which is still selected. */
+    let answering = false;
+
     /* EngineClient.onTrap calls this after rejecting in-flight requests.
        Bumping the generation remounts EditorCanvas → fresh canvas → recover(). */
     const onCrash = (cause: RecoveryCause): void => {
         if (cause !== 'trap') diedStarting = 0;
         else diedStarting = booting() ? diedStarting + 1 : 1;
+        answering ||=
+            document.activeElement?.matches('textarea:not([data-nge-hidden-input])') ?? false;
         /* Issue #98 — in one step: a shell that is `inert` for a moment has
            lost the focus of whoever is typing. */
         batch(() => {
@@ -441,9 +448,9 @@ export function App() {
         setBooting(false);
         /* The hidden input could not take the focus while the shell was
            inert behind the loading screen. */
-        if (!document.activeElement || document.activeElement === document.body) {
-            focusEditorInput();
-        }
+        const nowhere = !document.activeElement || document.activeElement === document.body;
+        if (nowhere && !answering) focusEditorInput();
+        answering = false;
         /* Issue #54 — the boot paint presents while the opaque
            `.boot-overlay` still covers the canvas, and WebGPU may
            legitimately drop an occluded frame (wgpu documents
