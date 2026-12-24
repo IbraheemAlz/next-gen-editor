@@ -65,6 +65,7 @@ import { Chevron, Icon } from './icons';
 import { interfaceLanguage, t } from './language';
 import { staysInWindow } from './keepInWindow';
 import { addLandmark, goRound } from './landmarks';
+import { numberKeys } from './numberKeys';
 import { PopupHost } from './popupHost';
 import {
     fitGroups,
@@ -429,6 +430,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             class="nge-ribbon"
             data-folded={row().folded ? '' : undefined}
             onKeyDown={onRootKey}
+            onBeforeInput={numberKeys}
         >
             <div
                 ref={strip}
