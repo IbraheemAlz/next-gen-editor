@@ -11,10 +11,12 @@ import type { PictureTools, ToolPicture } from '@nge/ui/picture-tools';
 import { cropOf, cropResult, windowFrame, type Crop, type CropBox } from '../input/picture-crop';
 import { offsetAfter, type FrameRect } from '../input/picture-frame';
 
-/** Where a picture stands on the page (document CSS px, before it is turned)
- *  and how much of the document a pixel is there. */
+/** Where a picture stands on the page (document CSS px, before it is turned),
+ *  how far it is turned there (in turned text that is more than its own turn)
+ *  and how much of the document a pixel is. */
 export interface PicturePlace {
     frame: FrameRect;
+    degrees: number;
     emuPerPx: number;
 }
 
@@ -77,7 +79,7 @@ export function createCropMode(deps: CropDeps): CropMode {
         const place = (): PicturePlace | undefined => (closing() ? last() : deps.place(key));
         const mine: CropSession = {
             picture,
-            degrees: picture.framing.rotation / DEGREE,
+            degrees: deps.place(key)?.degrees ?? picture.framing.rotation / DEGREE,
             crop,
             setCrop,
             place,

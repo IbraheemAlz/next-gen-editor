@@ -63,6 +63,7 @@ impl OnPages {
             scale: self.scale,
             cache: &mut cache,
             live: &self.live,
+            note: None,
             wanted: Vec::new(),
         };
         without_layout_notes(|| {

@@ -1,25 +1,29 @@
 /**
  * TableLayoutButton — issue #864: "Table layout": repeat header rows, row
- * breaks, distribute, AutoFit, the nine-button cell alignment, Sort, Convert
- * to Text (issue #920) and Table Properties, for the table the selection is in.
- * `TableCellButtons` — issue #863: rows and columns in and out, merge, split.
+ * breaks, distribute, AutoFit, the nine-button cell alignment, Sort, Split
+ * Table (issue #1356), Convert to Text (issue #920) and Table Properties, for
+ * the table the selection is in.
+ * `TableCellButtons` — issue #863: rows and columns in and out, merge, split
+ * (issue #1355).
  */
 import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    withShortcut,
     type Alignment,
     type CellVerticalAlignment,
     type TablePropertiesReport,
 } from '@nge/core';
 import { createMenu } from './createMenu';
-import { createTableTools } from './createTableTools';
+import { createTableTools, type TableCells } from './createTableTools';
 import { Chevron, Icon, Tick, type IconName } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import { SortDialog } from './SortDialog';
 import type { SortTarget } from './sortForm';
+import { SplitCellsDialog } from './SplitCellsDialog';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import { TableToTextDialog } from './TableToTextDialog';
 import './TableLayoutButton.css';
@@ -53,10 +57,10 @@ export const TableLayoutButton: Component = () => {
         'autoFitTable',
         'sortTable',
     );
-    /* Issue #920 — nothing records a table made into text, so a document for
-       tracked changes takes everything here but that. */
-    const convertGate = protectionGate(state, 'convertTableToText');
-    const notConverted = () => convertGate.refusal()?.title ?? untrackedReason(state);
+    /* Issues #1356 / #920 — nothing records a table made into two or into
+       text, so a document for tracked changes takes everything here but that. */
+    const unrecordedGate = protectionGate(state, 'splitTable', 'convertTableToText');
+    const unrecorded = () => unrecordedGate.refusal()?.title ?? untrackedReason(state);
     const table = () => state.tableProperties();
 
     /* The menu shows the table's values: ask when it opens. */
@@ -207,10 +211,22 @@ export const TableLayoutButton: Component = () => {
                         }
                     />
                     <Item
-                        label={t('Convert to Text…')}
-                        disabled={notConverted() !== undefined}
+                        label={t('Split Table')}
+                        disabled={unrecorded() !== undefined}
                         title={
-                            notConverted() ??
+                            unrecorded() ??
+                            withShortcut(
+                                t('Make a table of its own of the rows from this one on'),
+                                'column-break',
+                            )
+                        }
+                        onPick={() => run(async () => void (await cmd.splitTable()))}
+                    />
+                    <Item
+                        label={t('Convert to Text…')}
+                        disabled={unrecorded() !== undefined}
+                        title={
+                            unrecorded() ??
                             t('Turn the selected rows, or the whole table, into text')
                         }
                         onPick={() => {
@@ -236,8 +252,9 @@ export const TableCellButtons: Component = () => {
     const gate = protectionGate(state, 'insertRow', 'deleteTableSelection', 'deleteTable');
     /* Issue #488 — columns, merged and split cells cannot be tracked, so a
        document for tracked changes keeps them closed too. */
-    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCell');
+    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCells');
     const shapeClosed = () => shapeGate.refusal()?.title ?? untrackedReason(state);
+    const [splitting, setSplitting] = createSignal<TableCells>();
     const run = (action: () => Promise<void>) => {
         menu.close();
         void action();
@@ -348,14 +365,16 @@ export const TableCellButtons: Component = () => {
                 onPick={tools.merge}
             />
             <Button
-                label={t('Split cell')}
-                word={t('Split Cell')}
-                title={t(tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')}
+                label={t('Split cells')}
+                word={t('Split Cells')}
+                title={t('Split the cell, or the selected cells, into columns and rows')}
                 icon="split-cell"
-                disabled={!tools.canSplit()}
                 closed={shapeClosed()}
-                onPick={tools.split}
+                onPick={async () => {
+                    setSplitting(await tools.askCells());
+                }}
             />
+            <SplitCellsDialog cells={splitting()} onClose={() => setSplitting(undefined)} />
         </>
     );
 };

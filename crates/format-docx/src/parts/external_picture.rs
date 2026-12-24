@@ -5,10 +5,8 @@
 //! An address in a document somebody sent is looked at as text and never
 //! opened: a picture on a server says to it who reads the document, and when.
 
-use crate::media_plan::{IMAGE_REL_TYPE, Package};
+use crate::media_plan::{Package, is_linked_picture};
 use crate::opc::part_names::percent_decode;
-use crate::opc::relationships::TargetMode;
-use crate::schema::family::same_uri;
 use engine::drawing::MAX_FILE_NAME;
 use std::collections::HashMap;
 
@@ -19,11 +17,9 @@ pub(crate) type ExternalPictures = HashMap<String, Option<String>>;
 /// many pictures name it.
 pub(crate) fn external_pictures(package: &Package<'_>, source_part: &str) -> ExternalPictures {
     let rows = package.rows_of(source_part).into_iter();
-    rows.filter(|(row, _)| {
-        row.target_mode == TargetMode::External && same_uri(&row.rel_type, IMAGE_REL_TYPE)
-    })
-    .map(|(row, _)| (row.id, file_name(&row.target)))
-    .collect()
+    rows.filter(|(row, _)| is_linked_picture(row))
+        .map(|(row, _)| (row.id, file_name(&row.target)))
+        .collect()
 }
 
 /// `photo.png` of `file:///C:\Users\a\photo.png`, of
