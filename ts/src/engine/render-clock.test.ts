@@ -19,7 +19,16 @@ describe('renderClock', () => {
             hour: 21,
             minute: 5,
             second: 7,
+            utc_offset: 0 - NOW.getTimezoneOffset(),
         });
+    });
+
+    it('says how far the clock is ahead of UTC', () => {
+        const at = (minutes: number): Date =>
+            Object.assign(new Date(NOW), { getTimezoneOffset: () => minutes });
+        expect(renderClock(at(-180)).utc_offset).toBe(180);
+        expect(renderClock(at(0)).utc_offset).toBe(0);
+        expect(renderClock(at(300)).utc_offset).toBe(-300);
     });
 });
 
@@ -32,6 +41,7 @@ describe('clockFor', () => {
             'SAVE_DOCUMENT',
             'EXPORT_PDF',
             'OPEN_DOCUMENT',
+            'CLOSE_DOCUMENT',
         ]) {
             expect(clockFor(cmd(type), () => NOW), type).toEqual(renderClock(NOW));
         }

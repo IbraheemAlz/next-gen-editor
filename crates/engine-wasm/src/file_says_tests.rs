@@ -1,0 +1,372 @@
+//! Issue #127 — what a saved file says of itself.
+
+use super::*;
+use engine::file_record::{FileRecord, Moment};
+use format_docx::parts::core_props::{CoreProps, parse_core_props_xml};
+use format_docx::test_fixtures::bound::{bound_docx, core_xml};
+use format_docx::test_fixtures::{docx_with_body, zip_entries};
+use std::collections::BTreeMap;
+use std::io::Read;
+
+const CORE: &str = "docProps/core.xml";
+const ROOT_RELS: &str = "_rels/.rels";
+const TYPES: &str = "[Content_Types].xml";
+const TEXT: &str = "word/document.xml";
+
+/// `hour`:30 in the evening of 24 December 2026, in Riyadh.
+fn clock(hour: u32) -> Command {
+    Command::SetRenderDate {
+        year: 2026,
+        month: 12,
+        day: 24,
+        hour: Some(hour),
+        minute: Some(30),
+        second: Some(5),
+        utc_offset: Some(180),
+    }
+}
+
+fn apply(e: &mut Engine, cmd: Command) -> Event {
+    block_on(e.apply(cmd))
+}
+
+fn ok(e: &mut Engine, cmd: Command) -> Event {
+    let name = cmd.kind().name();
+    let reply = apply(e, cmd);
+    assert!(!matches!(reply, Event::Error { .. }), "{name}: {reply:?}");
+    reply
+}
+
+fn called(e: &mut Engine, name: &str) {
+    let named = Command::SetReviewIdentity {
+        author: name.into(),
+        date: String::new(),
+        next_only: false,
+    };
+    ok(e, named);
+}
+
+fn typed(e: &mut Engine, text: &str) {
+    let insert = Command::InsertText {
+        at: None,
+        text: text.into(),
+    };
+    ok(e, insert);
+}
+
+/// A new document, made at 7:30:05 PM.
+fn new_document() -> Engine {
+    let mut e = tests::test_engine_with_doc(DocumentTree::from_text(""));
+    ok(&mut e, clock(19));
+    ok(&mut e, Command::CloseDocument { defaults: None });
+    e
+}
+
+fn save(e: &mut Engine) -> Vec<u8> {
+    let format = DocFormat::Docx;
+    match ok(e, Command::SaveDocument { format }) {
+        Event::DocumentSaved { bytes, .. } => bytes,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Opened at 9:30:05 PM.
+fn open(bytes: &[u8]) -> Engine {
+    let mut e = tests::test_engine_with_doc(DocumentTree::from_text(""));
+    ok(&mut e, clock(21));
+    let open = Command::OpenDocument {
+        bytes: bytes.to_vec(),
+        format: DocFormat::Docx,
+        name: None,
+        defaults: None,
+        limits: None,
+        password: None,
+    };
+    ok(&mut e, open);
+    e
+}
+
+/// The parts of a package our own reader opens, by name; each is there once.
+fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    format_docx::read_docx(bytes).expect("our reader opens it");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip");
+    let mut parts = BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).expect("an entry");
+        let (name, mut data) = (entry.name().to_owned(), Vec::new());
+        entry.read_to_end(&mut data).expect("bytes");
+        assert!(parts.insert(name.clone(), data).is_none(), "{name} twice");
+    }
+    parts
+}
+
+fn said(bytes: &[u8]) -> CoreProps {
+    let parts = parts(bytes);
+    let part = parts.get(CORE).expect("the file says something");
+    parse_core_props_xml(part).expect("readable")
+}
+
+fn count(bytes: &[u8], part: &str, text: &str) -> usize {
+    let xml = String::from_utf8(parts(bytes)[part].clone()).expect("UTF-8");
+    xml.matches(text).count()
+}
+
+fn at(text: &str) -> Option<Moment> {
+    Some(Moment::parse(text).expect("a time"))
+}
+
+/// `source` with the core properties `xml`.
+fn with_core(source: &[u8], xml: &str) -> Vec<u8> {
+    let mut parts = parts(source);
+    let row = "<Relationship Id=\"rId70\" Type=\"http://schemas.openxmlformats.org/package/2006/\
+               relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>";
+    let rels = String::from_utf8(parts[ROOT_RELS].clone()).expect("UTF-8");
+    let rels = rels.replace("</Relationships>", &format!("{row}</Relationships>"));
+    parts.insert(ROOT_RELS.into(), rels.into_bytes());
+    parts.insert(CORE.into(), xml.as_bytes().to_vec());
+    let entries = parts.iter().map(|(name, data)| (&**name, &**data));
+    zip_entries(entries.collect())
+}
+
+fn core(bytes: &[u8]) -> String {
+    String::from_utf8(parts(bytes)[CORE].clone()).expect("UTF-8")
+}
+
+/// The package names the part once in each of its two tables.
+fn assert_named_once(bytes: &[u8]) {
+    let rel = "/metadata/core-properties\"";
+    assert_eq!(count(bytes, ROOT_RELS, rel), 1, "relationships");
+    assert_eq!(count(bytes, TYPES, "\"/docProps/core.xml\""), 1, "types");
+}
+
+#[test]
+fn a_document_made_here_says_who_made_it_when_and_how_often_it_was_saved() {
+    let mut e = new_document();
+    called(&mut e, "Test Writer");
+    typed(&mut e, "words");
+    ok(&mut e, clock(20));
+    let first = save(&mut e);
+    assert_named_once(&first);
+    let one = said(&first);
+    assert_eq!(one.creator.as_deref(), Some("Test Writer"));
+    assert_eq!(one.title, None);
+    let record = FileRecord {
+        author: None,
+        created: at("2026-12-24T16:30:05Z"),
+        saved: at("2026-12-24T17:30:05Z"),
+        saved_by: Some("Test Writer".into()),
+        printed: None,
+        revision: Some(1),
+    };
+    assert_eq!(one.record, record);
+
+    /* Saved again as it is: the same file, whatever the time. */
+    ok(&mut e, clock(21));
+    assert_eq!(parts(&save(&mut e)), parts(&first));
+
+    typed(&mut e, " more");
+    ok(&mut e, clock(22));
+    let second = save(&mut e);
+    assert_named_once(&second);
+    let more = FileRecord {
+        saved: at("2026-12-24T19:30:05Z"),
+        revision: Some(2),
+        ..record
+    };
+    assert_eq!(said(&second).record, more);
+
+    /* What it says is there when it is opened, and stays. */
+    let mut again = open(&second);
+    assert_eq!(again.field_env().author.as_deref(), Some("Test Writer"));
+    assert_eq!(parts(&save(&mut again)), parts(&second));
+}
+
+/// "You" is what the engine signs with until somebody says who they are.
+#[test]
+fn as_long_as_nobody_gave_a_name_the_file_has_none() {
+    let mut e = new_document();
+    typed(&mut e, "words");
+    let bytes = save(&mut e);
+    let xml = core(&bytes);
+    assert!(
+        !xml.contains("creator") && !xml.contains("lastModifiedBy"),
+        "{xml}"
+    );
+    assert_eq!(said(&bytes).record.revision, Some(1));
+    assert_eq!(e.field_env().author, None);
+    called(&mut e, "You");
+    assert_eq!(e.field_env().author, None);
+}
+
+/// Every other byte of the part, and every other part, is the file's.
+#[test]
+fn an_opened_file_keeps_its_own_part_and_gets_what_the_save_changed() {
+    let body = "<w:p><w:r><w:t>text</w:t></w:r></w:p>";
+    let source = bound_docx(body, "A &amp; B");
+    let before = parts(&source);
+    let mut e = open(&source);
+    called(&mut e, "Test Writer");
+    ok(&mut e, clock(22));
+    assert_eq!(parts(&save(&mut e)), before, "nothing was changed");
+
+    typed(&mut e, "new ");
+    let bytes = save(&mut e);
+    let old = core_xml("A &amp; B");
+    let new = old
+        .replace("<cp:revision>3<", "<cp:revision>4<")
+        .replace("2026-12-24T10:00:00Z", "2026-12-24T19:30:05Z")
+        .replace(
+            "</cp:coreProperties>",
+            "<cp:lastModifiedBy>Test Writer</cp:lastModifiedBy></cp:coreProperties>",
+        );
+    assert_eq!(core(&bytes), new);
+    let changed: Vec<_> = parts(&bytes)
+        .into_iter()
+        .filter(|(name, data)| before.get(name) != Some(data))
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(changed, [CORE, TEXT]);
+    assert_eq!(e.field_env().author.as_deref(), Some("Test Author"));
+}
+
+/// Whoever saved it before did not save this, and when it was made stays
+/// spelled as it was.
+#[test]
+fn a_save_by_nobody_known_is_not_signed_with_the_name_before() {
+    let source = docx_with_body("<w:p><w:r><w:t>text</w:t></w:r></w:p>");
+    let made = "<dcterms:created xsi:type=\"dcterms:W3CDTF\">2026-01-01T03:00:00.0+03:00</dcterms:created>";
+    let own = core_xml("T").replace(
+        "<cp:revision>",
+        &format!("<cp:lastModifiedBy>Somebody Else</cp:lastModifiedBy>{made}<cp:revision>"),
+    );
+    let mut e = open(&with_core(&source, &own));
+    typed(&mut e, "new ");
+    let bytes = save(&mut e);
+    let xml = core(&bytes);
+    assert!(
+        xml.contains("<cp:lastModifiedBy></cp:lastModifiedBy>"),
+        "{xml}"
+    );
+    assert!(xml.contains(made), "{xml}");
+    let record = said(&bytes).record;
+    assert_eq!(record.created, at("2026-01-01T00:00:00Z"));
+    assert_eq!((record.revision, record.saved_by), (Some(4), None));
+}
+
+/// An edit adds no part and no row to somebody's package.
+#[test]
+fn a_file_that_says_nothing_of_itself_goes_on_saying_nothing() {
+    let source = docx_with_body("<w:p><w:r><w:t>text</w:t></w:r></w:p>");
+    let mut before = parts(&source);
+    let mut e = open(&source);
+    typed(&mut e, "new ");
+    let mut after = parts(&save(&mut e));
+    assert_ne!(before.remove(TEXT), after.remove(TEXT));
+    assert_eq!(after, before);
+}
+
+/// A file counts in UTC: a clock that does not say how far it is from it is
+/// none for a file.
+#[test]
+fn a_clock_without_its_distance_from_utc_dates_nothing() {
+    let set = |utc_offset| Command::SetRenderDate {
+        year: 2026,
+        month: 12,
+        day: 24,
+        hour: Some(9),
+        minute: Some(0),
+        second: None,
+        utc_offset,
+    };
+    let mut e = tests::test_engine_with_doc(DocumentTree::from_text("words"));
+    ok(&mut e, set(None));
+    assert!(!parts(&save(&mut e)).contains_key(CORE));
+    for wrong in [1440, -1440, i32::MIN, i32::MAX] {
+        let reply = apply(&mut e, set(Some(wrong)));
+        assert!(matches!(reply, Event::Error { .. }), "{wrong}: {reply:?}");
+    }
+    ok(&mut e, set(Some(-300)));
+    let record = said(&save(&mut e)).record;
+    assert_eq!(record.saved, at("2026-12-24T14:00:00Z"));
+    assert_eq!(record.created, record.saved);
+}
+
+#[test]
+fn a_template_and_a_macro_document_say_it_too() {
+    for format in [DocFormat::Dotx, DocFormat::Docm, DocFormat::Dotm] {
+        let mut e = new_document();
+        let Event::DocumentSaved { bytes, .. } = ok(&mut e, Command::SaveDocument { format })
+        else {
+            panic!("saved");
+        };
+        assert_named_once(&bytes);
+        assert_eq!(said(&bytes).record.revision, Some(1));
+    }
+}
+
+/// `<w:removePersonalInformation/>`: no name of anybody who worked on it.
+#[test]
+fn a_file_that_keeps_no_names_gets_none() {
+    let settings = "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:removePersonalInformation/></w:settings>";
+    let source = format_docx::test_fixtures::run_content::package_with_body(
+        "<w:p><w:r><w:t>text</w:t></w:r></w:p>",
+        Some(settings),
+    );
+    let mut e = open(&with_core(&source, &core_xml("T")));
+    called(&mut e, "Test Writer");
+    typed(&mut e, "new ");
+    let xml = core(&save(&mut e));
+    assert!(!xml.contains("Test Writer"), "{xml}");
+    assert!(xml.contains("<cp:revision>4</cp:revision>"), "{xml}");
+}
+
+#[test]
+fn a_crash_loses_nothing_of_it() {
+    let mut e = new_document();
+    called(&mut e, "Test Writer");
+    typed(&mut e, "words");
+    save(&mut e);
+    let crash = |e: &Engine| {
+        let mut again = tests::test_engine_with_doc(DocumentTree::from_text(""));
+        let bytes = e.snapshot_bytes().expect("a snapshot");
+        again.restore_from_bytes(&bytes).expect("restores");
+        ok(&mut again, clock(22));
+        again
+    };
+    /* Saved, and nothing since: the same file. */
+    assert_eq!(parts(&save(&mut crash(&e))), parts(&save(&mut e)));
+    typed(&mut e, " more");
+    let record = said(&save(&mut crash(&e))).record;
+    assert_eq!(record.created, at("2026-12-24T16:30:05Z"));
+    assert_eq!(record.saved, at("2026-12-24T19:30:05Z"));
+    assert_eq!(record.revision, Some(2));
+}
+
+#[test]
+fn author_is_the_name_given_on_the_page_and_in_a_pdf() {
+    let mut e = new_document();
+    called(&mut e, "First Name");
+    let kind = bridge::FieldKind::Author;
+    ok(&mut e, Command::InsertField { at: None, kind });
+    let text = |e: &Engine| {
+        e.undo
+            .current()
+            .nth_paragraph(0)
+            .expect("text")
+            .text
+            .clone()
+    };
+    assert_eq!(text(&e), "First Name");
+    /* Until it was saved it is whoever writes; then the file has its author. */
+    called(&mut e, "Second Name");
+    assert_eq!(e.field_env().author.as_deref(), Some("Second Name"));
+    save(&mut e);
+    called(&mut e, "Third Name");
+    assert_eq!(e.field_env().author.as_deref(), Some("Second Name"));
+    let pdf = e.pdf_metadata(e.undo.current());
+    assert_eq!(pdf.author.as_deref(), Some("Second Name"));
+    typed(&mut e, "!");
+    let last = said(&save(&mut e));
+    assert_eq!(last.creator.as_deref(), Some("Second Name"));
+    assert_eq!(last.record.saved_by.as_deref(), Some("Third Name"));
+}

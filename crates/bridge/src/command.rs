@@ -947,7 +947,9 @@ pub enum Command {
     /// Issue #695 — `second` (0–59, additive) feeds the `s` / `ss`
     /// picture items; it rides the clock (ignored without `hour` +
     /// `minute`), and a picture that needs it keeps its cached result
-    /// when it is absent.
+    /// when it is absent. Issue #127 — `utc_offset` (additive): how many
+    /// minutes this clock is ahead of UTC, in which a file writes when it
+    /// was made and saved; without it a save writes neither.
     SetRenderDate {
         year: i32,
         month: u32,
@@ -961,6 +963,9 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         second: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        utc_offset: Option<i32>,
     },
     /// Issue #77 — F9: re-resolve every field in the document (body +
     /// every header/footer part) and stamp the live values into the

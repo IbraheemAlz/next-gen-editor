@@ -42,6 +42,7 @@ use crate::schema::source_markup::{
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
+use engine::file_record::FileRecord;
 use engine::tab_stops;
 use engine::text_ground::highlight_name;
 use engine::{
@@ -6316,7 +6317,7 @@ pub fn save_word_file_with_notes(
 ) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
     match save_as_signed(doc, kind)? {
         Some(as_it_was) => Ok(as_it_was),
-        None => save_unsigned(doc, kind),
+        None => save_unsigned(doc, kind, None),
     }
 }
 
@@ -6331,18 +6332,21 @@ pub fn save_as_signed(doc: &DocumentTree, kind: WordFile) -> Result<Option<Writt
     let Some(read) = package.and_then(|p| p.signed_as.as_ref()) else {
         return Ok(None);
     };
-    let saved = save_package(doc, kind, false)?;
+    let saved = save_package(doc, kind, false, None)?;
     let same = signature::digest_of(&saved.0)? == *read;
     Ok(same.then_some(saved))
 }
 
 /// The file of a document that is not, or no longer, the one somebody signed:
 /// without their signature, and [`WriteNote::SignatureRemoved`] says so.
+/// `record` is what this save says of the file (issue #127); without one the
+/// file says what it said.
 pub fn save_unsigned(
     doc: &DocumentTree,
     kind: WordFile,
+    record: Option<&FileRecord>,
 ) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
-    let (bytes, mut notes) = save_package(doc, kind, true)?;
+    let (bytes, mut notes) = save_package(doc, kind, true, record)?;
     let count = doc.settings.bound.dropped;
     notes.extend((count > 0).then_some(WriteNote::BindingsRemoved { count }));
     Ok((bytes, notes))
@@ -6352,9 +6356,10 @@ fn save_package(
     doc: &DocumentTree,
     kind: WordFile,
     unsigned: bool,
+    record: Option<&FileRecord>,
 ) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
     let Some(package) = doc.source_package.as_deref() else {
-        return run_collecting_notes(|| build_fragment_docx(doc, None, kind));
+        return run_collecting_notes(|| build_package(doc, None, kind, record));
     };
     let mut other_entries: Vec<(String, Vec<u8>)> = package
         .entries
@@ -6370,6 +6375,15 @@ fn save_package(
     let signature_left_out = unsigned && signature::leave_out(&mut other_entries)?;
     let macros_left_out = word_file::make(&mut other_entries, &part_names.main, kind)?;
     crate::parts::bound_data::write_into(&mut other_entries, &doc.settings.bound.changed);
+    if let Some(record) = record {
+        let settings = other_entries
+            .iter()
+            .find(|(n, _)| *n == part_names.settings);
+        let settings =
+            settings.and_then(|(_, xml)| crate::parts::settings::parse_settings_xml(xml).ok());
+        let _names_kept = settings.as_ref().map(personal_info::publish);
+        crate::parts::core_props::write_into(&mut other_entries, record);
+    }
     let archive = DocxArchive {
         other_entries,
         /* `write_docx` writes `doc`, never `archive.document`. */
@@ -6400,12 +6414,27 @@ pub(crate) fn build_fragment_docx(
     cut_from: Option<(&engine::SourcePackage, &Brought)>,
     kind: WordFile,
 ) -> Result<Vec<u8>, DocxError> {
+    build_package(doc, cut_from, kind, None)
+}
+
+/// [`build_fragment_docx`]; a whole document says of itself what `record`
+/// knows (issue #127).
+fn build_package(
+    doc: &DocumentTree,
+    cut_from: Option<(&engine::SourcePackage, &Brought)>,
+    kind: WordFile,
+    record: Option<&FileRecord>,
+) -> Result<Vec<u8>, DocxError> {
     /* The pictures are new to this package like one put into an opened
     document: `media_plan` gives each its part and its rows. */
     let mut other_entries = empty_package();
     word_file::make(&mut other_entries, DOC_XML, kind)?;
     if let Some((_, along)) = cut_from {
         along.put_into(&mut other_entries, "word/_rels/document.xml.rels")?;
+    }
+    if let Some(record) = record {
+        crate::parts::core_props::add_part(&mut other_entries)?;
+        crate::parts::core_props::write_into(&mut other_entries, record);
     }
     let archive = DocxArchive {
         other_entries,

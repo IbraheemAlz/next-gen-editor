@@ -128,6 +128,7 @@ fn open(bytes: &[u8]) -> Engine {
         hour: Some(9),
         minute: Some(5),
         second: Some(0),
+        utc_offset: None,
     };
     ok(&mut e, today);
     e

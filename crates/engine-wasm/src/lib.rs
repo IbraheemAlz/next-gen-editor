@@ -111,6 +111,8 @@ mod export_report;
 mod field_layout;
 /// Issue #445 — the password of the open document's file.
 mod file_password;
+
+mod file_says;
 /// Issue #1105 — floating objects between letters that are deleted.
 mod floating_delete;
 /* Issue #185 — tables beside which text runs. */
@@ -615,6 +617,10 @@ struct EngineSnapshotV1 {
     /// where the live one did. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
+    /// Issue #127 — what the file says of itself ([`file_says`]). Absent when
+    /// it says nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_says: Option<file_says::FileSays>,
     /// Issue #1150 — the pictures the documents name and the larger parts of
     /// the package, by their names; empty where the caller keeps them
     /// (`Command::Snapshot.detach_parts`). See `engine::snapshot_parts`.
@@ -1832,6 +1838,9 @@ pub struct Engine {
     /// (issue #695) its seconds when the shell sent them. `None` keeps
     /// cached TIME text.
     render_clock: Option<(u32, u32, Option<u32>)>,
+    /// Issue #127 — what the file says of itself, and the distance of the
+    /// clock above from UTC, in which it says it ([`file_says`]).
+    file_says: file_says::FileSays,
     /// Issue #77 — the document's file name as opened
     /// (`OpenDocument.name`, directory components stripped); what a
     /// FILENAME field resolves to. `None` (a document never opened from
@@ -2097,6 +2106,7 @@ fn assemble_engine(
         stashed_body_selection: None,
         find_memo: RefCell::new(None),
         render_date: None,
+        file_says: Default::default(),
         render_clock: None,
         document_name: None,
         field_code_view: false,
@@ -12326,6 +12336,7 @@ impl Engine {
         self.undo = stack;
         self.mutation_seq += 1;
         self.file_password = Default::default();
+        self.read_file_says();
         self.take_document_fonts();
     }
 
@@ -12473,7 +12484,7 @@ impl Engine {
 
             Command::LoadDocx { bytes } => self.load_docx_bytes(&bytes, "LoadDocx", None),
 
-            Command::SaveDocx => self.save_docx_bytes("SaveDocx"),
+            Command::SaveDocx => self.saving(|e| e.save_docx_bytes("SaveDocx")),
 
             // ===============================================================
             // Phase 2 schema stubs — PHASE_2_BRIDGE_MEMORY.md §4.
@@ -12587,14 +12598,14 @@ impl Engine {
                 ),
             },
             Command::SaveDocument { format } => match format {
-                DocFormat::Docx => self.save_docx_bytes("SaveDocument"),
-                DocFormat::Dotx => self.save_word_file("SaveDocument", format, WordFile::Template),
-                DocFormat::Docm => {
-                    self.save_word_file("SaveDocument", format, WordFile::MacroDocument)
+                DocFormat::Docx => self.saving(|e| e.save_docx_bytes("SaveDocument")),
+                DocFormat::Dotx => {
+                    self.saving(|e| e.save_word_file("SaveDocument", format, WordFile::Template))
                 }
-                DocFormat::Dotm => {
-                    self.save_word_file("SaveDocument", format, WordFile::MacroTemplate)
-                }
+                DocFormat::Docm => self
+                    .saving(|e| e.save_word_file("SaveDocument", format, WordFile::MacroDocument)),
+                DocFormat::Dotm => self
+                    .saving(|e| e.save_word_file("SaveDocument", format, WordFile::MacroTemplate)),
                 DocFormat::Pdf => Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
                     "SaveDocument: use ExportPdf for PDF output",
@@ -13093,7 +13104,10 @@ impl Engine {
                 hour,
                 minute,
                 second,
-            } => self.do_set_render_date(year, month, day, hour, minute, second),
+                utc_offset,
+            } => self.with_utc_offset(utc_offset, |e| {
+                e.do_set_render_date(year, month, day, hour, minute, second)
+            }),
             Command::UpdateFields => self.do_update_fields(),
             Command::SetFieldCodeView { enabled } => self.do_set_field_code_view(enabled),
             Command::SetFormattingMarks { enabled, names } => {
@@ -14111,6 +14125,7 @@ impl Engine {
         self.field_code_view = false;
         self.reset_view(engine::ReviewView::default());
         self.render_clock = None;
+        self.file_says = file_says::FileSays::default();
         self.document_name = None;
     }
 
@@ -14387,6 +14402,7 @@ impl Engine {
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
+            file_says: self.file_says.captured(self.mutation_seq),
             parts: Default::default(),
         }
     }
@@ -14602,6 +14618,7 @@ impl Engine {
         self.review_date = s.review_date;
         self.document_name = s.document_name;
         self.file_password = file_password::FilePassword::of_snapshot(s.file_has_password);
+        self.restore_file_says(s.file_says, s.undo_cursor > 0);
         self.composition = None;
         self.composition_flushed = false;
         /* The fresh stack restarts its revision counter at 0 — every
@@ -16547,7 +16564,7 @@ impl Engine {
         hyperlinks + bookmarks → link annotations) is indexed like
         `para_texts`: every story below joins both. */
         let mut semantics = format_pdf::PdfSemantics {
-            metadata: pdf_semantics::document_metadata(doc),
+            metadata: self.pdf_metadata(doc),
             ..Default::default()
         };
         let hidden = doc.hidden_text();
@@ -17155,7 +17172,7 @@ impl Engine {
             clock: self.render_clock.map(|(h, m, _)| (h, m)),
             second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
-            author: self.undo.current().settings.author.clone(),
+            author: self.document_author(),
             /* The document's, for a page number in words (issue #889); a
             date field has its own: `FieldEnv::with_language` (#782). */
             language: self.undo.current().text_language(),
@@ -24021,8 +24038,17 @@ impl Engine {
     /// stamp `Date.now()` per-mutation; empty `author` keeps the
     /// existing author.
     fn do_set_review_identity(&mut self, author: String, date: String, next_only: bool) -> Event {
+        let made_by = self.document_author();
         if !author.is_empty() {
             self.review_author = author;
+        }
+        /* Issue #127 — AUTHOR on the page of a document made here. */
+        if self.document_author() != made_by && self.undo.current().has_any_fields() {
+            self.invalidate_layout_snapshot();
+            self.dirty.invalidate(full_page_rect(self.scale()));
+            if let Err(e) = self.maybe_repaint_result() {
+                return *e;
+            }
         }
         if next_only {
             self.review.clock.set_next(date);
@@ -24886,6 +24912,7 @@ impl Engine {
         if let Err(e) = self.install_new_document(doc) {
             return *e;
         }
+        self.note_made();
         /* The start of the program is this command too, sent before
         anything can be painted: no document was closed then, and an error
         for the caret's missing place would greet every user. */
@@ -25082,7 +25109,7 @@ impl Engine {
         retained source package (`write_docx`: every sibling part
         byte-identical); an engine-authored one through the minimal-package
         writer. */
-        format_docx::save_unsigned(&doc, kind)
+        format_docx::save_unsigned(&doc, kind, self.file_says.to_write())
     }
 
     /// Sprint 9 — serialize the current document to a standalone HTML5
@@ -26560,6 +26587,7 @@ mod tests {
             stashed_body_selection: None,
             find_memo: RefCell::new(None),
             render_date: None,
+            file_says: Default::default(),
             render_clock: None,
             document_name: None,
             field_code_view: false,
@@ -27434,6 +27462,7 @@ mod tests {
             stashed_body_selection: None,
             find_memo: RefCell::new(None),
             render_date: None,
+            file_says: Default::default(),
             render_clock: None,
             document_name: None,
             field_code_view: false,
@@ -27519,6 +27548,7 @@ mod tests {
             stashed_body_selection: None,
             find_memo: RefCell::new(None),
             render_date: None,
+            file_says: Default::default(),
             render_clock: None,
             document_name: None,
             field_code_view: false,
@@ -27595,6 +27625,7 @@ mod tests {
             stashed_body_selection: None,
             find_memo: RefCell::new(None),
             render_date: None,
+            file_says: Default::default(),
             render_clock: None,
             document_name: None,
             field_code_view: false,
@@ -27759,6 +27790,7 @@ mod tests {
             stashed_body_selection: None,
             find_memo: RefCell::new(None),
             render_date: None,
+            file_says: Default::default(),
             render_clock: None,
             document_name: None,
             field_code_view: false,
@@ -28504,6 +28536,7 @@ mod tests {
                 stashed_body_selection: None,
                 find_memo: RefCell::new(None),
                 render_date: None,
+                file_says: Default::default(),
                 render_clock: None,
                 document_name: None,
                 field_code_view: false,
@@ -32350,6 +32383,7 @@ mod tests {
             stashed_body_selection: None,
             find_memo: RefCell::new(None),
             render_date: None,
+            file_says: Default::default(),
             render_clock: None,
             document_name: None,
             field_code_view: false,
@@ -38528,6 +38562,9 @@ mod document_protection_tests;
 /// Issue #445 — a document opened with a password is saved with it.
 #[cfg(test)]
 mod file_password_tests;
+/// Issue #127 — what a saved file says of itself.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod file_says_tests;
 
 /// Issue #491 — a damaged package answers the typed `DocumentUnreadable`
 /// with the open document untouched (the dispatcher path needs `fuzz-native`).

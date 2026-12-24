@@ -16,6 +16,7 @@ fn clock(day: u32) -> Command {
         hour: Some(9),
         minute: Some(5),
         second: Some(0),
+        utc_offset: None,
     }
 }
 

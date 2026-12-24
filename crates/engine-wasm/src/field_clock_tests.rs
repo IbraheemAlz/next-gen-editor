@@ -18,6 +18,7 @@ fn clock(hour: u32, minute: u32) -> Command {
         hour: Some(hour),
         minute: Some(minute),
         second: Some(7),
+        utc_offset: None,
     }
 }
 

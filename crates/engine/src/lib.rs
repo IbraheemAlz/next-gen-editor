@@ -253,6 +253,7 @@ mod direct_format_tests;
 /// Issues #1131 / #1132 — a field's result somebody corrected.
 mod field_result;
 pub mod fields;
+pub mod file_record;
 pub use field_result::{ResultEdge, Struck, correcting_part};
 /// Issue #845 — THE text matcher and the search over a document.
 pub mod find;
