@@ -172,9 +172,11 @@ const rowsOf = ({ cmd, clock, passwordId }: SentCommand, recorded?: string): Row
         row === clock || passwordId === undefined ? { cmd: row } : { cmd: row, passwordId },
     );
 
-/** Issue #1370 - what is left of a command that a note cannot take: its place. */
-export const withoutContent = ({ cmd }: SentCommand): SentCommand => ({
+/** Issue #1370 - what is left of a command that a note cannot take: its place, and
+ *  the clock that makes it two rows (`countRan`). */
+export const withoutContent = ({ cmd, clock }: SentCommand): SentCommand => ({
     cmd: { type: cmd.type } as Command,
+    ...(clock === undefined ? {} : { clock }),
     moved: true,
 });
 
@@ -186,12 +188,14 @@ function resumable(queue: readonly SentCommand[]): { run: SentCommand[]; lost: n
     let lost = 0;
     for (const [i, sent] of queue.entries()) {
         const { journal, new_document } = commandMeta(sent.cmd.type);
-        if (journal === 'resolved' || new_document || namesPictures(sent.cmd)) {
+        /* Of what is gone there is nothing left to look into (`withoutContent`). */
+        const gone = sent.moved === true;
+        if (journal === 'resolved' || new_document || (!gone && namesPictures(sent.cmd))) {
             return { run, lost: lost + queue.slice(i).filter(changesDocument).length };
         }
-        /* A picture whose bytes the dead worker took. What is typed behind it goes
-           where the caret is without it, too. */
-        if (sent.moved === true) lost += changesDocument(sent) ? 1 : 0;
+        /* A picture whose bytes the dead worker took, a paste too large for a note.
+           What is typed behind it goes where the caret is without it, too. */
+        if (gone) lost += changesDocument(sent) ? 1 : 0;
         else if (isJournalled(sent.cmd)) run.push(sent);
     }
     return { run, lost };
