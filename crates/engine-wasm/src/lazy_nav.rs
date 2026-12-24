@@ -156,7 +156,8 @@ pub(crate) fn reachable_line_at_depth(
     ideal: f32,
     down: bool,
 ) -> Option<&LineGeom> {
-    nearest_at_depth(geom, &reachable_at_x(geom, ideal), y, from, ideal, down)
+    let among = reachable_at_x(geom, |_| ideal);
+    nearest_at_depth(geom, &among, y, from, ideal, down)
 }
 
 fn nearest_at_depth<'a>(

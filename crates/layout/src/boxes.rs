@@ -1468,6 +1468,15 @@ pub struct TableCellBox {
     pub table_lines: [bool; 2],
 }
 
+impl TableBox {
+    /// The rows without the copies of heading rows a page repeats. Word locks
+    /// those (a heading row is changed on the first page of its table), so no
+    /// caret, click or selection knows them (issue #1072).
+    pub fn own_rows(&self) -> impl DoubleEndedIterator<Item = &TableRowBox> + Clone {
+        self.rows.iter().filter(|r| !r.repeated)
+    }
+}
+
 impl TableRowBox {
     /// The model cell (row, cell index) whose content the box of the row's
     /// cell `index` shows.
@@ -1692,6 +1701,17 @@ impl PageBox {
                 x: 0.0,
                 width: self.size.width - self.margins.left - self.margins.right,
             },
+        }
+    }
+
+    /// Issue #1072 — which section on the page block `block_idx` is in, and
+    /// which column of it: the order the page's text flows in.
+    pub fn flow_column_of(&self, block_idx: usize) -> (usize, usize) {
+        let regions = &self.decor.columns;
+        let section = regions.partition_point(|r| r.first_block <= block_idx);
+        match (self.region_of(block_idx), self.blocks.get(block_idx)) {
+            (Some(region), Some(block)) => (section, block.column_in(&region.layout)),
+            _ => (0, 0),
         }
     }
 

@@ -114,14 +114,16 @@ impl Engine {
             },
             |lines| {
                 let cur = caret_line(lines, caret, hint)?;
-                let to = vertical_target(lines, cur, ideal, going_up)?;
-                /* The way out of a table looks at both sides. */
-                let dy = if going_up {
-                    from - to.y_top
+                let (to, _) = vertical_target(lines, cur, ideal, going_up)?;
+                let (dy, on) = if going_up {
+                    (from - to.y_top, to.part.order < cur.part.order)
                 } else {
-                    to.y_top - from
+                    (to.y_top - from, to.part.order > cur.part.order)
                 };
-                (dy > 0.0).then_some(dy)
+                /* The next column begins higher up, and no other page has a
+                line in front of it. The way out of a table looks at both
+                sides. */
+                (on || dy > 0.0).then_some(dy.max(0.0))
             },
         )
     }
@@ -285,17 +287,17 @@ impl Engine {
         for (i, page) in snap.pages.iter().enumerate().take(pages.end) {
             if i >= pages.start {
                 let paths = snap.page_paths.get(i).map_or(&[][..], Vec::as_slice);
-                self.page_lines(page, paths, page_top, &mut lines);
+                self.page_lines((i, page), paths, page_top, &mut lines);
             }
             page_top += page.size.height + gap;
         }
         Ok(lines)
     }
 
-    /// The body lines of `page`, whose top edge is at `page_top`.
+    /// The body lines of `page`, the `number`th, whose top edge is at `page_top`.
     fn page_lines(
         &self,
-        page: &PageBox,
+        (number, page): (usize, &PageBox),
         paths: &[EngineBlockPath],
         page_top: f32,
         out: &mut Vec<LineGeom>,
@@ -305,6 +307,12 @@ impl Engine {
         /* Issue #572 — the spacing each block owns (memo §2). */
         let claims = block_hit_claims(&page.blocks, None);
         for (i, (layout_block, path)) in page.blocks.iter().zip(paths).enumerate() {
+            let band = page.column_band_of(i);
+            let (section, column) = page.flow_column_of(i);
+            let part = FlowPart {
+                order: (number, section, column),
+                left: content_x + band.x,
+            };
             match layout_block {
                 LayoutBlock::Paragraph(para_box) => {
                     /* The hit rectangle is the paragraph's COLUMN —
@@ -316,16 +324,17 @@ impl Engine {
                     rectangle the first-emitted column took every
                     click (memo §2: the column by x, split at the
                     middle of the gap). */
-                    let band = page.column_band_of(i);
                     collect_paragraph_line_geom(
                         para_box,
                         &LineFrame {
+                            part,
                             x: content_x,
                             y: content_y,
                             left: content_x + band.x,
                             width: band.width,
                             claim: claims.get(i).copied().unwrap_or(NO_CLAIM),
                             cells: &[],
+                            blanks: &[],
                         },
                         &engine_to_bridge_path(path.clone()),
                         &self.fonts,
@@ -336,9 +345,11 @@ impl Engine {
                     collect_table_line_geom(
                         table_box,
                         path.last_block_index().unwrap_or(0),
-                        content_x + table_box.origin.x,
-                        content_y + table_box.origin.y,
-                        &self.fonts,
+                        (
+                            content_x + table_box.origin.x,
+                            content_y + table_box.origin.y,
+                        ),
+                        TableLines::of(part, &self.fonts),
                         out,
                     );
                 }
