@@ -921,7 +921,15 @@ fn a_picture_in_locked_content_is_not_changed() {
         }
         let after = saved(&mut e);
         assert_ne!(after, source, "{id}");
-        assert_eq!(sdt_bytes(&after, id), sdt_bytes(&source, id), "{id}");
+        /* The number of its file aside: it moves up when that of a picture in
+        front of it goes. */
+        let kept = |xml: &str| {
+            let control = sdt_bytes(xml, id).expect("the control");
+            let (before, file) = control.split_once("r:embed=\"").expect("the picture");
+            let (_, behind) = file.split_once('"').expect("its file");
+            format!("{before}{behind}")
+        };
+        assert_eq!(kept(&after), kept(&source), "{id}");
     }
 }
 
