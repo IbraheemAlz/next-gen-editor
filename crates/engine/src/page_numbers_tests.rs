@@ -1,6 +1,7 @@
 //! Issue #863 — page numbers in the header or footer of a section.
 
 use super::*;
+use crate::{BodyFragment, BodyPassthrough};
 use crate::{Section, SectionType, SpanStyle};
 
 const CENTER: PageNumbers = PageNumbers {

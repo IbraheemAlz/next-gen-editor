@@ -128,8 +128,10 @@ impl SourceMarker {
 /// new text, so it is inside a bookmark it was typed at the start of and
 /// outside one it was typed at the end of. Two of them move: one behind the
 /// end of a content control or a form field, which the text goes in front
-/// of, and `_GoBack`, Word's mark of the last edit.
-pub(crate) fn make_room(markers: &mut [SourceMarker], off: u32, len: u32) {
+/// of, and `_GoBack`, Word's mark of the last edit. The first `stay` markers
+/// do not move whatever they are: the text goes in behind them (issue #862,
+/// `content_control::markers_before_insertion`).
+pub(crate) fn make_room(markers: &mut [SourceMarker], stay: usize, off: u32, len: u32) {
     let last_edit = markers
         .iter()
         .any(|m| m.at == off && m.is_bookmark_end())
@@ -147,8 +149,11 @@ pub(crate) fn make_room(markers: &mut [SourceMarker], off: u32, len: u32) {
         tags(&m.xml).iter().any(of_last_edit)
     };
     let mut behind = false;
-    for m in markers {
+    for (i, m) in markers.iter_mut().enumerate() {
         if m.at == off {
+            if i < stay {
+                continue;
+            }
             behind |= !m.role.is_verbatim();
             if !behind && m.is_bookmark_end() && !follows_the_typing(m) {
                 continue;
@@ -834,6 +839,7 @@ fn passthrough_without(
     let next = BodyPassthrough {
         before: side(&around.before),
         after: side(&around.after),
+        placeholders: around.placeholders.clone(),
     };
     changed.then(|| (!next.is_empty()).then(|| Box::new(next)))
 }

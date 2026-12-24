@@ -7,10 +7,11 @@
 //! a title page has for itself (`<w:titlePg/>`) gets none, as in Word: that
 //! is what "Different first page" is for.
 
+use crate::envelope::remove_handing_over;
 use crate::fields::TypedField;
 use crate::{
-    Alignment, Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, HeaderFooterRole,
-    LogicalPos, Paragraph, TextDirection, resolve_hf_inheritance,
+    Alignment, Block, BlockPath, DocumentTree, HeaderFooterRole, LogicalPos, Paragraph,
+    TextDirection, resolve_hf_inheritance,
 };
 
 /// The side of the PAGE the number stands on, whatever the text's direction.
@@ -93,57 +94,6 @@ fn take_numbers(p: &mut Paragraph) -> bool {
     bare
 }
 
-/// Take block `i` out of a band. What stood around it in the file and is not
-/// its own (half of a content control, a bookmark) goes to its neighbours.
-fn remove_block(blocks: &mut Vec<Block>, i: usize) {
-    let Some(BodyPassthrough { before, after }) =
-        blocks.remove(i).body_xml_mut().take().map(|m| *m)
-    else {
-        return;
-    };
-    /* A content control around this block alone (Word wraps the numbers it
-    puts in) goes with it. */
-    let opened: Vec<u32> = before
-        .iter()
-        .filter_map(|f| match f {
-            BodyFragment::Open { id, .. } => Some(*id),
-            _ => None,
-        })
-        .collect();
-    let closed: Vec<u32> = after
-        .iter()
-        .filter_map(|f| match f {
-            BodyFragment::Close { id } => Some(*id),
-            _ => None,
-        })
-        .collect();
-    let stays = |f: &BodyFragment| match f {
-        BodyFragment::Open { id, .. } => !closed.contains(id),
-        BodyFragment::Close { id } => !opened.contains(id),
-        BodyFragment::Verbatim { xml } => !xml.iter().all(u8::is_ascii_whitespace),
-    };
-    let mut before: Vec<BodyFragment> = before.into_iter().filter(stays).collect();
-    let mut after: Vec<BodyFragment> = after.into_iter().filter(stays).collect();
-    match blocks.get_mut(i) {
-        Some(next) if !before.is_empty() => {
-            let markup = next.body_xml_mut().get_or_insert_default();
-            before.append(&mut markup.before);
-            markup.before = before;
-        }
-        Some(_) => {}
-        None => {
-            before.append(&mut after);
-            after = before;
-        }
-    }
-    if let Some(previous) = i.checked_sub(1).and_then(|i| blocks.get_mut(i))
-        && !after.is_empty()
-    {
-        let markup = previous.body_xml_mut().get_or_insert_default();
-        markup.after.append(&mut after);
-    }
-}
-
 /// Take every page number out of a band. A paragraph that was nothing else
 /// goes too, unless its container would be left without one.
 fn clear_numbers(blocks: &mut Vec<Block>) {
@@ -163,7 +113,7 @@ fn clear_numbers(blocks: &mut Vec<Block>) {
         /* A table needs a paragraph behind it. */
         let another = i + 1 < blocks.len() || i > 0 && blocks[i - 1].as_paragraph().is_some();
         if bare && another {
-            remove_block(blocks, i);
+            remove_handing_over(blocks, i);
         } else {
             i += 1;
         }

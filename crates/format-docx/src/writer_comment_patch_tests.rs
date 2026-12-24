@@ -288,8 +288,18 @@ fn a_deleted_comment_leaves_untouched_paragraphs_and_the_comment_parts() {
     assert!(!out.contains(r#"w:id="1""#), "{out}");
 }
 
-/// Issues #244 / #245 — an anchor riding an always-kept span (a legacy
-/// form field's content span) is stripped when its comment is deleted,
+/// The bytes of the paragraph's legacy form fields (#275).
+fn field_xml(p: &engine::Paragraph) -> Vec<String> {
+    p.inline_objects
+        .iter()
+        .filter(|o| matches!(o.kind, engine::InlineKind::FormField { .. }))
+        .filter_map(|o| o.source_xml.as_deref())
+        .map(|x| String::from_utf8_lossy(x).into_owned())
+        .collect()
+}
+
+/// Issues #244 / #245 — an anchor riding always-kept bytes (a legacy
+/// form field's runs) is stripped when its comment is deleted,
 /// whether the paragraph replays or regenerates.
 #[test]
 fn a_deleted_comment_leaves_always_kept_spans() {
@@ -305,14 +315,10 @@ fn a_deleted_comment_leaves_always_kept_spans() {
     let (xml, archive) = package(body, Some(COMMENTS));
     let p = archive.document.nth_paragraph(0).unwrap();
     assert!(
-        p.source_markup
-            .as_deref()
-            .unwrap()
-            .markers
+        field_xml(p)
             .iter()
-            .any(|mk| mk.role == engine::MarkerRole::Content
-                && String::from_utf8_lossy(&mk.xml).contains("commentRangeStart")),
-        "the start rides the content span"
+            .any(|xml| xml.contains("commentRangeStart")),
+        "the start rides the field's bytes"
     );
     let deleted = archive.document.delete_comment(0);
     for (what, doc) in [
