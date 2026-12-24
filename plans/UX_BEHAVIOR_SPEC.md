@@ -361,7 +361,7 @@ One pane at the start of the document, "Navigation", with three tabs (Headings |
 
 `F3` works from the document too, with the pane closed as well (it opens on the last search). `Shift+F3` there is Word's Change Case (§IX).
 
-Under the box: "Result 2 of 5", then one row per match with its line and the match in bold, the current one outlined; a row in a header, footer, note or text box says so. A click goes there. In the document every match is highlighted and the current one is the real selection. After an edit, an undo or a replace the count, the rows and the highlights are those of the document as it is.
+Under the box: "Result 2 of 5", then one row per match with its line and the match in bold, the current one outlined; a row in a header, footer, note or text box says so. A click goes there. In the document every match is highlighted and the current one is the real selection; where the selection covers more, a whole field with two matches in it, the one meant is framed (issue #1040). After an edit, an undo or a replace the count, the rows and the highlights are those of the document as it is.
 
 **Fast typing ends where slow typing does** `[INVARIANT]`: a step first sends the text that is still waiting, and only the newest text is searched for while a search is on its way.
 
@@ -385,7 +385,7 @@ A line break inside a paragraph equals a space. A picture, a page break and a li
 
 ### VI.3 — Replacing
 
-**Replace** replaces the current match, if one is selected, and goes to the next; one undo step each. **Replace All** is ONE undo step over the whole document, every story included; then "All done!" and "'zcat' was replaced with 'zdog' in 2 places.", and nothing is highlighted any more.
+**Replace** replaces the current match, if one is selected, and goes to the next; one undo step each. **Replace All** is ONE undo step over the whole document, every story included; then "All done!" and "'zcat' was replaced with 'zdog' in 2 places.", and nothing is highlighted any more. Ctrl+Z in the pane right after either takes the replacement back and Ctrl+Y makes it again; once something is typed in a box, both keys are that box's own.
 
 1. The new text takes the formatting of the first character it replaces. A link, a comment and a form field around the text stay.
 2. With Match case off it follows the match: `zcat` → `zdog`, `ZCAT` → `ZDOG`, `Zcat` → `Zdog`.
