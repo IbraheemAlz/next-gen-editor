@@ -243,7 +243,7 @@ fn elsewhere_the_items_keep_their_list() {
     /* A list of another document is a list of its own here (#970). */
     let mut other = opened("body", bridge::ListKind::Number);
     let last = other.undo.current().numbering.num_instances.len();
-    let foreign = "<ol data-nge-list=\"1\" data-nge-list-id=\"1 2\"><li>x</li></ol><p></p>";
+    let foreign = "<ol data-nge-list=\"1\" data-nge-list-id=\"1 2\"><li>x</li><li>y</li></ol>";
     paste(&mut other, (B_TWO, 0), foreign);
     let pasted = lines(&other)[B_TWO].list_item.expect("an item").num_id;
     assert_ne!(

@@ -29,7 +29,15 @@ impl DocumentTree {
             let other = theirs.num_id != place.num_id;
             (other && had.num_instances.contains_key(&theirs.num_id)).then_some(theirs)
         };
-        let theirs = pasted.iter().filter_map(Block::as_paragraph);
+        /* A copy that ends at the start of the next line says so with an empty
+        paragraph: it is the text behind the paste, not one more item. */
+        let whole = match &*pasted {
+            [lines @ .., Block::Paragraph(end)] if end.text.is_empty() && !lines.is_empty() => {
+                lines
+            }
+            all => all,
+        };
+        let theirs = whole.iter().filter_map(Block::as_paragraph);
         let Some(outermost) = theirs.filter_map(joins).map(|item| item.ilvl).min() else {
             return;
         };
@@ -38,7 +46,8 @@ impl DocumentTree {
             let Some(theirs) = joins(p) else {
                 continue;
             };
-            let level = place.ilvl.saturating_add(theirs.ilvl - outermost);
+            let deeper = theirs.ilvl.saturating_sub(outermost);
+            let level = place.ilvl.saturating_add(deeper);
             let ListItem { num_id, ilvl } = place;
             let has = |l: &u8| self.numbering.level_for(num_id, *l).is_some();
             let ilvl = (ilvl..=level).rev().find(has).unwrap_or(ilvl);
