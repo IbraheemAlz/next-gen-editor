@@ -74,6 +74,7 @@ mod read_report;
 /// outcome of each tail command).
 mod replay_journal;
 mod save_report;
+mod shape_layout;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=48` eighths of a point, Word's 1/4 pt ..= 6 pt).
@@ -3182,11 +3183,26 @@ fn inline_picture_bounds(size: layout::Size, framing: &engine::ImageFraming) -> 
 /// and the renderer's image-paint command.
 fn build_inline_object_infos(
     para: &engine::Paragraph,
+    fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
+    max_width: f32,
     sctx: StyleContext,
 ) -> Vec<layout::paragraph::InlineObjectInfo> {
-    let _ = cfg;
+    /* Issue #856 — an object that is no picture but shapes. */
+    let drawing_of = |obj: &engine::InlineObject, width_emu: i64, height_emu: i64| {
+        let (start, end, ..) = effective_layout_indents(para, scale);
+        obj.drawing.as_deref().map(|d| {
+            let shapes = shape_layout::ShapeContext {
+                fonts,
+                cfg,
+                scale,
+                sctx,
+                line_width: max_width - start - end,
+            };
+            Arc::new(shapes.drawing(d, width_emu, height_emu))
+        })
+    };
     para.inline_objects
         .iter()
         .map(|obj| match &obj.kind {
@@ -3214,11 +3230,20 @@ fn build_inline_object_infos(
                 Issue #191 — of a turned picture, the line reserves the
                 bounding box of its frame (`<wp:effectExtent>`: "the
                 appropriate line height for inline objects"). */
-                let picture = layout::InlinePicture::new(
-                    kind.image_media_key().unwrap_or_default().to_string(),
-                    size,
-                    *framing,
-                );
+                let drawing = drawing_of(obj, *width_emu, *height_emu);
+                /* A drawing reserves its extent whatever it is turned by: its
+                shapes hold their own turn. */
+                let (size, framing) = drawing
+                    .as_ref()
+                    .map_or((size, *framing), |d| (d.size, Default::default()));
+                let picture = match drawing {
+                    Some(d) => layout::InlinePicture::Drawing(d),
+                    None => layout::InlinePicture::new(
+                        kind.image_media_key().unwrap_or_default().to_string(),
+                        size,
+                        framing,
+                    ),
+                };
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
                         size,
@@ -3229,7 +3254,7 @@ fn build_inline_object_infos(
                         },
                     ),
                     None => (
-                        inline_picture_bounds(size, framing),
+                        inline_picture_bounds(size, &framing),
                         layout::paragraph::InlineObjectInfoKind::Image { picture },
                     ),
                 };
@@ -3295,7 +3320,7 @@ fn build_inline_object_infos(
                 height_emu,
                 story,
             } => {
-                let glyph = text_box_glyph(
+                let mut glyph = text_box_glyph(
                     story,
                     *width_emu,
                     *height_emu,
@@ -3303,6 +3328,21 @@ fn build_inline_object_infos(
                     scale,
                     sctx,
                 );
+                /* Issue #856 — a shape with text that is no plain rectangle:
+                its own outline, and the text inside the rectangle that
+                outline leaves for it. */
+                let drawing = drawing_of(obj, *width_emu, *height_emu);
+                if drawing.is_some()
+                    && let Some([shape]) = obj.drawing.as_ref().map(|d| d.shapes.as_slice())
+                {
+                    shape_layout::fit_text_box(
+                        &mut glyph,
+                        shape,
+                        *width_emu,
+                        *height_emu,
+                        scale,
+                    );
+                }
                 let (spec, wrap) = match obj.anchor.as_deref() {
                     Some(anchor) => (
                         float_spec_from_anchor(anchor, scale),
@@ -3330,7 +3370,7 @@ fn build_inline_object_infos(
                         spec,
                         wrap,
                         text_box: Box::new(glyph),
-                        drawing: None,
+                        drawing,
                     },
                 }
             }
@@ -3506,6 +3546,11 @@ fn lay_text_box_frame(
     let inner_w = (width - l - r).max(1.0);
     let inner_h = (height - t - b).max(0.0);
     let story = Arc::clone(&tb.source.story);
+    let defaults = shape_layout::text_defaults(ctx.sctx, tb.source.text_color);
+    let sctx = StyleContext {
+        run_defaults: defaults.as_ref().unwrap_or(ctx.sctx.run_defaults),
+        ..ctx.sctx
+    };
     let lay = |plan: &layout::WrapPlan, cache: &mut LayoutCache| {
         layout_story_blocks_cut(
             &story.body,
@@ -3513,7 +3558,7 @@ fn lay_text_box_frame(
             ctx.fonts,
             ctx.cfg,
             ctx.scale,
-            ctx.sctx,
+            sctx,
             cache,
             comp,
             plan,
@@ -3614,13 +3659,24 @@ fn lay_text_box_frame(
 /// (`base` = the table's length before `texts`), in the same walk order;
 /// then every nested box, depth-first.
 fn stamp_text_box_texts(tb: &mut layout::TextBoxFrame, base: usize, texts: &mut Vec<String>) {
-    let mut next = (base + texts.len()) as u32;
+    let next = (base + texts.len()) as u32;
     let mut story_texts: Vec<&str> = Vec::new();
     for b in &tb.source.story.body {
         walk_block_texts(b, &mut story_texts);
     }
     texts.extend(story_texts.into_iter().map(str::to_string));
-    for lb in tb.blocks.iter_mut() {
+    stamp_block_texts(&mut tb.blocks, next);
+    for f in tb.floats.iter_mut() {
+        if let Some(inner) = f.text_box.as_deref_mut() {
+            stamp_text_box_texts(inner, base, texts);
+        }
+    }
+}
+
+/// Number the laid-out paragraphs of a story (cells included) from `next`
+/// on, in the order [`walk_block_texts`] lists their texts.
+fn stamp_block_texts(blocks: &mut [LayoutBlock], mut next: u32) {
+    for lb in blocks {
         match lb {
             LayoutBlock::Paragraph(p) => {
                 p.source_paragraph_id = next;
@@ -3642,11 +3698,6 @@ fn stamp_text_box_texts(tb: &mut layout::TextBoxFrame, base: usize, texts: &mut 
                     }
                 }
             }
-        }
-    }
-    for f in tb.floats.iter_mut() {
-        if let Some(inner) = f.text_box.as_deref_mut() {
-            stamp_text_box_texts(inner, base, texts);
         }
     }
 }
@@ -3681,6 +3732,7 @@ fn text_box_glyph(
         outline: story.outline.map(|o| (o.color, px(o.width_emu).max(0.0))),
         inline,
         note_anchors: text_box_note_anchors(story, sctx),
+        text_color: None,
     }
 }
 
@@ -4597,7 +4649,7 @@ fn layout_note_paragraph_with_composition(
         scale,
     );
     let (text, spans) = (preview.text, preview.spans);
-    let mut infos = build_inline_object_infos(&preview.base, cfg, scale, sctx);
+    let mut infos = build_inline_object_infos(&preview.base, fonts, cfg, scale, max_width, sctx);
     for info in &mut infos {
         if info.at >= off {
             info.at += ins;
@@ -5277,8 +5329,10 @@ fn lay_out_header_footer_box(
                 time. A composition preview shifts the anchors after it. */
                 let mut inline_infos = build_inline_object_infos(
                     preview.as_ref().map_or(para, |p| &p.base),
+                    fonts,
                     cfg,
                     scale,
+                    content_width,
                     sctx,
                 );
                 if let Some(c) = comp {
@@ -7150,7 +7204,7 @@ fn with_paragraph_config<R>(
 ) -> R {
     let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
-    let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
+    let inline_infos = build_inline_object_infos(para, fonts, cfg, scale, max_width, sctx);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
     let (spans, mark_lh) =

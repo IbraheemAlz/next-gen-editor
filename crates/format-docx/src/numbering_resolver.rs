@@ -27,7 +27,7 @@
 //! hasn't been seen yet (and has no `start`) format as `0` defensively.
 
 use crate::parts::numbering::{NumFmt, NumberingDefinitions};
-use engine::{Block, InlineKind, ListItem, Paragraph};
+use engine::{Block, ListItem, Paragraph};
 use std::collections::HashMap;
 
 /// Render every list paragraph's marker, writing it into

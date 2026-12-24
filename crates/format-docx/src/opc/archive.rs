@@ -858,6 +858,15 @@ fn read_docx_scoped(
     )
     .map(std::sync::Arc::new);
 
+    lower_shapes(
+        &mut document,
+        &other_entries,
+        &part_names,
+        &rels,
+        &resolver,
+        &numbering,
+    );
+
     /* Issue #77 — `docProps/core.xml` rides `other_entries` verbatim;
     the typed read lifts `<dc:creator>` so `AUTHOR` fields resolve. */
     if let Some(bytes) = other_entries
@@ -1094,6 +1103,88 @@ pub(crate) fn resolve_part_relative_target(source_part: &str, target: &str) -> S
         }
     }
     segs.join("/")
+}
+
+/// Issue #856 — lower every drawing that is no picture (`parts::shape`),
+/// part by part: the body, each header and footer, the notes. Last, because
+/// a shape is painted with the theme and with its part's pictures.
+fn lower_shapes(
+    document: &mut DocumentTree,
+    entries: &[(String, Vec<u8>)],
+    part_names: &PartNames,
+    rels: &HashMap<String, String>,
+    resolver: &StyleResolver<'_>,
+    numbering: &NumberingDefinitions,
+) {
+    use crate::parts::shape::{DiagramPart, PartScope, lower_part};
+    let bytes_of = |name: &str| {
+        entries
+            .iter()
+            .find_map(|(n, b)| (n == name).then_some(b.as_slice()))
+    };
+    let rels_of = |part: &str| -> HashMap<String, String> {
+        bytes_of(&part_rels_entry_name(part))
+            .and_then(|b| parse_rels_xml(b).ok())
+            .unwrap_or_default()
+    };
+    let theme = crate::parts::shape_color::ShapeTheme::read(
+        document.theme.as_deref(),
+        bytes_of(&part_names.theme),
+    );
+    let mut media = std::mem::take(&mut document.media);
+    let mut lower = |blocks: &mut [engine::Block],
+                     part: &str,
+                     rels: &HashMap<String, String>| {
+        let keys = register_part_media(entries, part, rels, &mut media);
+        let extra = std::cell::RefCell::new(&mut media);
+        /* The data model of a diagram names the drawing Word saved for it
+        by a relationship of the part the diagram is IN. */
+        let diagram = |rid: &str| -> Option<DiagramPart> {
+            let data = bytes_of(&resolve_in_package(entries, part, rels.get(rid)?))?;
+            let drawing = crate::parts::shape::diagram_drawing(data)?;
+            let entry = resolve_in_package(entries, part, rels.get(&drawing)?);
+            let xml = bytes_of(&entry)?.to_vec();
+            let media = register_part_media(entries, &entry, &rels_of(&entry), *extra.borrow_mut());
+            Some(DiagramPart { xml, media })
+        };
+        lower_part(
+            blocks,
+            &PartScope {
+                resolver,
+                theme: &theme,
+                numbering,
+                media: &keys,
+                diagram: &diagram,
+            },
+        );
+    };
+    let mut blocks: Vec<engine::Block> = document.blocks.iter().cloned().collect();
+    lower(&mut blocks, &part_names.main, rels);
+    document.blocks = blocks.into_iter().collect();
+    let (mut headers, mut footers) = (
+        std::mem::take(&mut document.headers),
+        std::mem::take(&mut document.footers),
+    );
+    for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
+        if let Some(target) = rels.get(rid.as_str()) {
+            let part = resolve_in_package(entries, &part_names.main, target);
+            lower(blocks, &part, &rels_of(&part));
+        }
+    }
+    (document.headers, document.footers) = (headers, footers);
+    for (part, stories) in [
+        (&part_names.footnotes, &mut document.footnote_stories),
+        (&part_names.endnotes, &mut document.endnote_stories),
+    ] {
+        if stories.is_empty() {
+            continue;
+        }
+        let rels = rels_of(part);
+        for story in stories.values_mut() {
+            lower(&mut story.body, part, &rels);
+        }
+    }
+    document.media = media;
 }
 
 /// Issue #188 — register every picture relationship of ONE part (`rels`

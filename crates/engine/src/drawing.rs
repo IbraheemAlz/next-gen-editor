@@ -102,6 +102,11 @@ pub struct Shape {
     pub line: Option<ShapeLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<Box<ShapeText>>,
+    /// What text in the shape is drawn in where neither its run nor a style
+    /// names a colour (`<a:fontRef>` of the shape's style: white on a blue
+    /// box). Set for a text box too, whose text is not in [`Self::text`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<[u8; 4]>,
 }
 
 /// Where a shape stands: a box, mirrored and then turned about its centre.
@@ -167,7 +172,7 @@ pub enum ShapeGeometry {
         adjust: Vec<(String, i64)>,
     },
     /// `<a:custGeom>` or a VML `path`, in the line notation of
-    /// `layout::geometry` (the preset table is written in it too).
+    /// `layout::shape_geometry` (the preset table is written in it too).
     Custom(String),
 }
 
@@ -390,6 +395,7 @@ impl Drawing {
                 fill,
                 line,
                 text,
+                text_color: _,
             } = shape;
             n += repair_frame(frame) + repair_fill(fill);
             if let Some(ShapeLine {

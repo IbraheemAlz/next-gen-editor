@@ -32,6 +32,8 @@ pub mod table_place;
 mod table_split;
 #[cfg(test)]
 mod table_split_tests;
+pub mod shape;
+pub mod shape_geometry;
 pub mod vector;
 pub mod watchdog;
 pub mod wrap;

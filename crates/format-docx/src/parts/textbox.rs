@@ -415,21 +415,9 @@ pub(crate) fn parse_vml(
     }
     let body = story_blocks?;
     let style = shape_style?;
-    let props: Vec<(String, String)> = style
-        .split(';')
-        .filter_map(|kv| {
-            let (k, v) = kv.split_once(':')?;
-            Some((k.trim().to_ascii_lowercase(), v.trim().to_string()))
-        })
-        .collect();
-    let get = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    /* Issue #407 — each `style` length is reported as `v:shape/@style
-    width` when unusable or clamped. */
-    let style_len = |k: &str, spec: MeasureSpec| {
-        get(k).and_then(|v| vml_len_emu(v, spec, || format!("{shape_name}/@style {k}")))
-    };
-    let width_emu = style_len("width", EMU_EXTENT).unwrap_or(914_400).max(1);
-    let height_emu = style_len("height", EMU_EXTENT).unwrap_or(457_200).max(1);
+    let style = VmlStyle::parse(style, &shape_name);
+    let width_emu = style.len("width", EMU_EXTENT).unwrap_or(914_400).max(1);
+    let height_emu = style.len("height", EMU_EXTENT).unwrap_or(457_200).max(1);
 
     let mut story = TextBoxStory {
         body,
@@ -438,27 +426,90 @@ pub(crate) fn parse_vml(
             color: stroke_color,
             width_emu: stroke_w,
         }),
-        v_align: match get("v-text-anchor") {
-            Some("middle") | Some("middle-center") => TextBoxVAlign::Center,
-            Some("bottom") => TextBoxVAlign::Bottom,
-            _ => TextBoxVAlign::Top,
-        },
+        v_align: style.v_align(),
         ..TextBoxStory::default()
     };
     if let Some(ins) = inset {
-        let parts: Vec<Option<i64>> = ins
-            .split(',')
-            .map(|v| vml_len_emu(v, EMU_COORD, || "v:textbox/@inset".to_string()))
-            .collect();
-        let pick = |i: usize, d: i64| parts.get(i).copied().flatten().unwrap_or(d);
-        story.inset_left_emu = pick(0, story.inset_left_emu);
-        story.inset_top_emu = pick(1, story.inset_top_emu);
-        story.inset_right_emu = pick(2, story.inset_right_emu);
-        story.inset_bottom_emu = pick(3, story.inset_bottom_emu);
+        apply_vml_inset(&ins, &mut story);
+    }
+    let anchor = style.anchor(wrap.as_deref());
+    Some(VmlTextBox {
+        width_emu,
+        height_emu,
+        anchor,
+        story,
+    })
+}
+
+/// `v:textbox/@inset`: `left,top,right,bottom`, each one optional.
+pub(crate) fn apply_vml_inset(inset: &str, story: &mut TextBoxStory) {
+    let parts: Vec<Option<i64>> = inset
+        .split(',')
+        .map(|v| vml_len_emu(v, EMU_COORD, || "v:textbox/@inset".to_string()))
+        .collect();
+    let pick = |i: usize, d: i64| parts.get(i).copied().flatten().unwrap_or(d);
+    story.inset_left_emu = pick(0, story.inset_left_emu);
+    story.inset_top_emu = pick(1, story.inset_top_emu);
+    story.inset_right_emu = pick(2, story.inset_right_emu);
+    story.inset_bottom_emu = pick(3, story.inset_bottom_emu);
+}
+
+/// The `style` attribute of a VML shape.
+pub(crate) struct VmlStyle {
+    props: Vec<(String, String)>,
+    /// The element it was read from, for the reader report.
+    element: String,
+}
+
+impl VmlStyle {
+    pub fn parse(style: String, element: &str) -> Self {
+        VmlStyle {
+            props: style
+                .split(';')
+                .filter_map(|kv| {
+                    let (k, v) = kv.split_once(':')?;
+                    Some((k.trim().to_ascii_lowercase(), v.trim().to_string()))
+                })
+                .collect(),
+            element: element.to_string(),
+        }
     }
 
-    let anchor = (get("position") == Some("absolute")).then(|| {
-        let h_align = match get("mso-position-horizontal") {
+    pub fn get(&self, k: &str) -> Option<&str> {
+        self.props
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Issue #407 — each `style` length is reported as `v:shape/@style
+    /// width` when unusable or clamped.
+    pub fn len(&self, k: &str, spec: MeasureSpec) -> Option<i64> {
+        self.get(k)
+            .and_then(|v| vml_len_emu(v, spec, || format!("{}/@style {k}", self.element)))
+    }
+
+    pub fn rotation(&self) -> i32 {
+        self.get("rotation").map_or(0, |v| {
+            crate::schema::measure::vml_angle(v, || format!("{}/@style rotation", self.element))
+        })
+    }
+
+    pub fn v_align(&self) -> TextBoxVAlign {
+        match self.get("v-text-anchor") {
+            Some("middle") | Some("middle-center") => TextBoxVAlign::Center,
+            Some("bottom") => TextBoxVAlign::Bottom,
+            _ => TextBoxVAlign::Top,
+        }
+    }
+
+    /// Where the shape floats (`position:absolute`); `wrap` is its
+    /// `<w10:wrap type>`.
+    pub fn anchor(&self, wrap: Option<&str>) -> Option<Box<FloatAnchor>> {
+        if self.get("position") != Some("absolute") {
+            return None;
+        }
+        let h_align = match self.get("mso-position-horizontal") {
             Some("left") => Some(FloatAlign::Left),
             Some("center") => Some(FloatAlign::Center),
             Some("right") => Some(FloatAlign::Right),
@@ -466,7 +517,7 @@ pub(crate) fn parse_vml(
             Some("outside") => Some(FloatAlign::Outside),
             _ => None,
         };
-        let v_align = match get("mso-position-vertical") {
+        let v_align = match self.get("mso-position-vertical") {
             Some("top") => Some(FloatAlign::Top),
             Some("center") => Some(FloatAlign::Center),
             Some("bottom") => Some(FloatAlign::Bottom),
@@ -474,7 +525,7 @@ pub(crate) fn parse_vml(
             Some("outside") => Some(FloatAlign::Outside),
             _ => None,
         };
-        let h_rel = match get("mso-position-horizontal-relative") {
+        let h_rel = match self.get("mso-position-horizontal-relative") {
             Some("page") => HRelativeFrom::Page,
             Some("margin") => HRelativeFrom::Margin,
             Some("left-margin-area") => HRelativeFrom::LeftMargin,
@@ -484,7 +535,7 @@ pub(crate) fn parse_vml(
             Some("char") => HRelativeFrom::Character,
             _ => HRelativeFrom::Column,
         };
-        let v_rel = match get("mso-position-vertical-relative") {
+        let v_rel = match self.get("mso-position-vertical-relative") {
             Some("page") => VRelativeFrom::Page,
             Some("margin") => VRelativeFrom::Margin,
             Some("top-margin-area") => VRelativeFrom::TopMargin,
@@ -494,9 +545,9 @@ pub(crate) fn parse_vml(
             Some("line") => VRelativeFrom::Line,
             _ => VRelativeFrom::Paragraph,
         };
-        let off = |k: &str| style_len(k, EMU_COORD).unwrap_or(0);
-        let z: i64 = get("z-index").and_then(|z| z.parse().ok()).unwrap_or(0);
-        Box::new(FloatAnchor {
+        let off = |k: &str| self.len(k, EMU_COORD).unwrap_or(0);
+        let z: i64 = self.get("z-index").and_then(|z| z.parse().ok()).unwrap_or(0);
+        Some(Box::new(FloatAnchor {
             position_h: HPosition {
                 relative_from: h_rel,
                 offset: h_align.map_or(FloatOffset::Emu(off("margin-left")), FloatOffset::Align),
@@ -507,7 +558,7 @@ pub(crate) fn parse_vml(
             },
             relative_height: z.unsigned_abs().min(u32::MAX as u64) as u32,
             behind_doc: z < 0,
-            wrap: match wrap.as_deref() {
+            wrap: match wrap {
                 Some("square") => WrapKind::Square,
                 Some("tight") => WrapKind::Tight,
                 Some("through") => WrapKind::Through,
@@ -515,14 +566,8 @@ pub(crate) fn parse_vml(
                 _ => WrapKind::None,
             },
             ..FloatAnchor::default()
-        })
-    });
-    Some(VmlTextBox {
-        width_emu,
-        height_emu,
-        anchor,
-        story,
-    })
+        }))
+    }
 }
 
 /* ------------------------------------------------------------------ */
