@@ -64,6 +64,7 @@ const UNRECORDED: (keyof EditorCommands)[] = [
     'setDropCap',
     'sortParagraphs',
     'modifyStyle',
+    'deleteStyle',
     'setImageFraming',
     'addBookmark',
     'setEvenOddHeaders',

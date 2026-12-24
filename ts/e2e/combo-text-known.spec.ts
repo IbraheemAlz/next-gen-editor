@@ -227,7 +227,10 @@ test('the first number of an inserted date corrected by hand is not doubled by t
     await keys('Backspace', 'Backspace', '"23')(page);
     await settle(page);
     const shown = await documentText(page);
-    expect(shown).toMatch(/^Riyadh, 23\/\d\d\/\d{4}$/);
+    /* Issue #1350: the month and the year are the ones the page showed. */
+    const now = new Date();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    expect(shown).toBe(`Riyadh, 23/${month}/${now.getFullYear()}`);
     const zip = await savedPackage(page);
     const date = shown.slice('Riyadh, '.length);
     expect(describe(zip).document).toEqual([`P: "Riyadh, {DATE \\@ "dd/MM/yyyy"|${date}}"`]);

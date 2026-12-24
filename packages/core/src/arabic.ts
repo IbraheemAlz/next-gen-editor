@@ -253,6 +253,8 @@ export const ARABIC: Words = {
     'Page numbering': 'ترقيم الصفحات',
     'Continue from previous section': 'متابعة من المقطع السابق',
     'First page number': 'رقم الصفحة الأولى',
+    'The number of the last Heading {n} goes in front. Where that heading has none, the page number stands alone.':
+        'يوضع رقم آخر «عنوان {n}» قبل رقم الصفحة. وإذا لم يكن للعنوان رقم، يظهر رقم الصفحة وحده.',
     'i, ii, iii, …': 'i, ii, iii, …',
     'I, II, III, …': 'I, II, III, …',
     'As in this document ({current})': 'كما في هذا المستند ({current})',
@@ -1916,6 +1918,9 @@ export const ARABIC: Words = {
     'The whole picture again, upright and in its own size':
         'الصورة كاملة من جديد، مستقيمة وبحجمها الأصلي',
     'Reset Picture': 'إعادة تعيين الصورة',
+    'Change Picture': 'تغيير الصورة',
+    'Change picture…': 'تغيير الصورة…',
+    'Put another picture file in its place': 'وضع ملف صورة آخر في مكانها',
     'What somebody who cannot see it is told about it': 'الوصف الذي يُقدَّم لمن لا يستطيع رؤيتها',
 
     /* The groups of symbols.json and emoji.json */
@@ -2133,6 +2138,9 @@ export const ARABIC: Words = {
     'The style takes the look of the selected text, and all text in it follows':
         'يأخذ النمط شكل النص المحدد، ويتبعه كل نص منسّق به',
     'Edit style…': 'تعديل النمط…',
+    'Delete {name}': 'حذف {name}',
+    'Its text goes to the style it is based on': 'ينتقل نصه إلى النمط الذي يستند إليه',
+    '(no style)': '(بلا نمط)',
     'Create a style…': 'إنشاء نمط…',
     'Create a style': 'إنشاء نمط',
     'A new style with the look of the selected text': 'نمط جديد بشكل النص المحدد',
@@ -2306,28 +2314,17 @@ export const ARABIC: Words = {
     'Position must be between 0 and {max} pt.': 'يجب أن يكون الموضع بين 0 و{max} نقطة.',
 
     /* The style dialog */
-    'Leave unchanged': 'ترك دون تغيير',
-    'Leave unchanged (on)': 'ترك دون تغيير (مفعّل)',
-    'Leave unchanged (off)': 'ترك دون تغيير (غير مفعّل)',
     On: 'مفعّل',
     Off: 'غير مفعّل',
-    'Reset {field} to "Leave unchanged"': 'إعادة {field} إلى «ترك دون تغيير»',
-    'Reset to "Leave unchanged"': 'إعادة إلى «ترك دون تغيير»',
-    'spacing before': 'التباعد قبل الفقرة',
-    'spacing after': 'التباعد بعد الفقرة',
-    bold: 'الغامق',
-    italic: 'المائل',
-    hidden: 'المخفي',
-    'font size': 'حجم الخط',
-    'text colour': 'لون الخط',
-    'Font size must be between {min} and {max} pt.': 'يجب أن يكون حجم الخط بين {min} و{max} نقطة.',
     'Edit style — {name}': 'تعديل النمط: {name}',
-    'Blank fields are left unchanged. Applied changes show wherever the document uses this style.':
-        'تُترك الحقول الفارغة دون تغيير. وتظهر التغييرات المطبّقة حيثما استُخدم هذا النمط في المستند.',
+    'Changes show wherever the document uses this style.':
+        'تظهر التغييرات حيثما استُخدم هذا النمط في المستند.',
+    'Changes show wherever the document uses this style. An empty box means that the text has it from its paragraph.':
+        'تظهر التغييرات حيثما استُخدم هذا النمط في المستند. ويعني المربع الفارغ أن النص يأخذ هذه القيمة من فقرته.',
+    'As in the paragraph': 'كما في الفقرة',
+    'Type a name for the style.': 'اكتب اسمًا للنمط.',
     'Modify the "{name}" definition': 'تعديل تعريف «{name}»',
     'Display name': 'الاسم المعروض',
-    'Single (1.0)': 'مفرد (1.0)',
-    'Double (2.0)': 'مزدوج (2.0)',
     '{keys}+click to follow': 'اضغط {keys} وانقر لفتح الارتباط',
     'Notes inside table cells aren’t supported yet': 'لا يمكن بعد إدراج الحواشي داخل خلايا الجدول',
 
@@ -2429,13 +2426,6 @@ export const ARABIC: Words = {
     'Text direction: place the cursor in a table first': 'اتجاه النص: ضع المؤشر في جدول أولًا',
     'Text Direction': 'اتجاه النص',
 
-    /* Scripts of a style */
-    'For text in': 'للنص بالكتابة',
-    'Bold, italic and the size are kept apart for Latin text and for the complex scripts':
-        'يُحفظ الغامق والمائل والحجم للنص اللاتيني على حدة، وللكتابات المعقدة على حدة',
-    'All scripts': 'كل الكتابات',
-    'Latin script': 'الكتابة اللاتينية',
-    'Complex scripts (Arabic, Hebrew, …)': 'الكتابات المعقدة (العربية والعبرية وغيرهما)',
     'Not available: this table is in a control whose content is locked':
         'غير متوفر: هذا الجدول داخل عنصر تحكم محتواه مقفل',
 
@@ -2920,6 +2910,7 @@ export const ENGINE_ARABIC: Words = {
     'Applied style {style}': 'تم تطبيق النمط {style}',
     'Style {style} updated': 'تم تحديث النمط {style}',
     'Style {style} created': 'تم إنشاء النمط {style}',
+    'Style {style} deleted': 'تم حذف النمط {style}',
     'Style updated to match the selection': 'تم تحديث النمط لمطابقة التحديد',
     'Drop cap added': 'تمت إضافة الحرف الاستهلالي',
     'Drop cap removed': 'تمت إزالة الحرف الاستهلالي',
@@ -2995,6 +2986,7 @@ export const ENGINE_ARABIC: Words = {
     'No markup shown': 'لا تظهر الآن أي علامات',
     'Original shown': 'يظهر الآن الأصل',
     'Picture inserted': 'تم إدراج الصورة',
+    'Picture changed': 'تم تغيير الصورة',
     'Chart inserted': 'تم إدراج المخطط',
     '{n} pictures inserted': {
         two: 'تم إدراج صورتين',

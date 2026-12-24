@@ -54,6 +54,7 @@ export { SuperSubButtons } from './SuperSubButtons';
 
 export { InsertImageButton } from './InsertImageButton';
 export type { InsertImageButtonProps } from './InsertImageButton';
+export { ChangePictureButton } from './ChangePicture';
 
 export {
     AltTextButton,

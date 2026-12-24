@@ -3,12 +3,24 @@ import { firstNumber, numberFormats, numberingDraft } from './pageNumbersModel';
 
 describe('the page number settings (#1050)', () => {
     it('open on what the section has', () => {
-        expect(numberingDraft(undefined)).toEqual({ format: 'decimal', restarts: false, start: '1' });
+        const alone = { inChapter: false, chapter: { level: 1, separator: 'Hyphen' } };
+        expect(numberingDraft(undefined)).toEqual({
+            format: 'decimal',
+            restarts: false,
+            start: '1',
+            ...alone,
+        });
         expect(numberingDraft({ page_number_format: 'upperRoman', page_number_start: 0 })).toEqual({
             format: 'upperRoman',
             restarts: true,
             start: '0',
+            ...alone,
         });
+        /* Issue #1194 */
+        const chapter = { level: 2, separator: 'EmDash' } as const;
+        expect(
+            numberingDraft({ page_number_format: 'decimal', page_number_chapter: chapter }),
+        ).toMatchObject({ inChapter: true, chapter });
     });
 
     it('keep a format the list does not have', () => {
@@ -19,7 +31,7 @@ describe('the page number settings (#1050)', () => {
 
     it('read the first number, in Arabic digits too', () => {
         const first = (start: string, restarts = true) =>
-            firstNumber({ format: 'decimal', restarts, start });
+            firstNumber({ restarts, start });
         expect(first('7')).toEqual({ startAt: 7 });
         expect(first('٣٢')).toEqual({ startAt: 32 });
         expect(first('0')).toEqual({ startAt: 0 });

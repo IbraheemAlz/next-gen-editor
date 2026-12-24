@@ -941,6 +941,7 @@ fn read_entries_scoped(
     )
     .map(std::sync::Arc::new);
     crate::page_background::refer_to_theme(&mut document);
+    document.settings.page_fill = crate::page_background::read_fill(&document, &body_media_keys);
 
     /* Issue #859 — the charts the objects name, each part parsed once with
     the theme's colours and fonts decided. */
@@ -1337,6 +1338,19 @@ pub(crate) fn media_entry(
     package-relative without its leading slash still resolves. */
     let legacy = resolve_target(target);
     if exists(&legacy) { legacy } else { entry }
+}
+
+/// The map [`register_part_media`] returns, for a document whose media are there
+/// already.
+pub(crate) fn part_media_keys(package: &Package<'_>, part: &str) -> HashMap<String, String> {
+    let pictures = package
+        .rows_of(part)
+        .into_iter()
+        .filter_map(|(row, entry)| {
+            let entry = entry.filter(|e| package.holds(e))?;
+            same_uri(&row.rel_type, IMAGE_REL_TYPE).then_some((row.id, entry))
+        });
+    pictures.collect()
 }
 
 /// Issue #188 — register every picture `source_part` relates to into `media`,

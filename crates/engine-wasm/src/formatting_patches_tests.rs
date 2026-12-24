@@ -143,7 +143,7 @@ fn it_is_refused_as_a_whole() {
             patch(FontSlot::Latin, None, 20.0),
             patch(FontSlot::ComplexScript, None, size),
         ];
-        let evt = e.apply_sync(Command::ApplyFormattingPatches { patches });
+        let evt = apply(&mut e, Command::ApplyFormattingPatches { patches });
         let Event::Error {
             kind: said,
             message,

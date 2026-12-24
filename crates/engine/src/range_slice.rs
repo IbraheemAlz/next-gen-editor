@@ -37,8 +37,8 @@ use crate::html_note::CopiedNote;
 use crate::{
     Block, BlockPath, CellWidth, DocumentTree, HiddenText, InlineKind, InlineObject, LogicalPos,
     Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, TrackedProps,
-    VMergeRole, VisibleText, control_copy, for_each_image_mut, row_extents, strip_section_marker,
-    whole_fields,
+    VMergeRole, VisibleText, comment_copy, control_copy, for_each_image_mut, row_extents,
+    strip_section_marker, whole_fields,
 };
 use std::collections::HashMap;
 
@@ -463,9 +463,10 @@ impl DocumentTree {
         if matches!(blocks.last(), Some(Block::Table(_))) {
             blocks.push(Block::Paragraph(self.new_paragraph()));
         }
-        control_copy::name_no_parts(&mut blocks);
-        for note in &mut notes {
-            control_copy::name_no_parts(&mut note.body);
+        let bodies = notes.iter_mut().map(|note| &mut note.body[..]);
+        for blocks in std::iter::once(&mut blocks[..]).chain(bodies) {
+            control_copy::name_no_parts(blocks);
+            comment_copy::name_no_comments(blocks);
         }
         let mut media = HashMap::new();
         let mut bring = |kind: &mut InlineKind| {

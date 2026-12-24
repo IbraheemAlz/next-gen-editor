@@ -371,6 +371,8 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "FORMAT_SELECTION", "op": "SpacingDouble"}),
         json!({"type": "SORT_PARAGRAPHS", "keys": [{"kind": "Text", "descending": true}],
                "separator": {"kind": "PARAGRAPH"}, "header": false}),
+        json!({"type": "MOVE_PARAGRAPHS", "up": true}),
+        json!({"type": "MOVE_PARAGRAPHS", "up": false}),
         json!({"type": "SET_PARAGRAPH_PROPERTIES",
                "patch": {"set": {"outline_level": 2}, "from_style": []}}),
         json!({"type": "CONVERT_TEXT_TO_TABLE", "separator": {"kind": "COMMA"}, "columns": 2}),
@@ -531,12 +533,19 @@ fn on_picture(at: Place) -> Vec<Value> {
         ..Default::default()
     })
     .expect("a framing");
+    let another_picture = json!({
+        "bytes": format_pdf::test_images::png_rgba(2, 2, &[9; 16]),
+        "mime": "image/png",
+        "width": 2,
+        "height": 2,
+    });
     vec![
         json!({"type": "RESIZE_IMAGE", "path": path, "at": at.from, "width_emu": 99999, "height_emu": 99999}),
         json!({"type": "MOVE_IMAGE", "path": path, "at": at.from, "offset_h_emu": 9, "offset_v_emu": 9}),
         json!({"type": "SET_IMAGE_WRAP", "path": path, "at": at.from, "wrap": "square"}),
         json!({"type": "SET_IMAGE_FRAMING", "path": path, "at": at.from, "framing": framing}),
         json!({"type": "SET_IMAGE_ALT_TEXT", "path": path, "at": at.from, "text": "A picture"}),
+        json!({"type": "REPLACE_PICTURE", "path": path, "at": at.from, "image": another_picture}),
         json!({"type": "SET_SHAPE_LOOK", "path": path, "at": at.from, "look": {"fill": {"kind": "none"}}}),
         json!({"type": "SET_CHART", "path": path, "at": at.from, "data": {"categories": [], "series": []}}),
     ]
@@ -912,7 +921,15 @@ fn a_picture_in_locked_content_is_not_changed() {
         }
         let after = saved(&mut e);
         assert_ne!(after, source, "{id}");
-        assert_eq!(sdt_bytes(&after, id), sdt_bytes(&source, id), "{id}");
+        /* The number of its file aside: it moves up when that of a picture in
+        front of it goes. */
+        let kept = |xml: &str| {
+            let control = sdt_bytes(xml, id).expect("the control");
+            let (before, file) = control.split_once("r:embed=\"").expect("the picture");
+            let (_, behind) = file.split_once('"').expect("its file");
+            format!("{before}{behind}")
+        };
+        assert_eq!(kept(&after), kept(&source), "{id}");
     }
 }
 

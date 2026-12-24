@@ -76,14 +76,15 @@ import './FontDialog.css';
 
 type SlotKey = 'latin' | 'complex_script';
 
-interface SlotSeed extends SlotDraft {
+export interface SlotSeed extends SlotDraft {
     /** Display name of the resolved family (the placeholder's label). */
     name: string;
     /** The resolved family comes from the document theme. */
     fromTheme: boolean;
 }
 
-const SLOTS: ReadonlyArray<{
+/** The two sets of a run; the style dialog has them too (issue #1348). */
+export const SLOTS: ReadonlyArray<{
     key: SlotKey;
     slot: FontSlot;
     legend: string;
@@ -250,6 +251,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                                 hint={s.hint}
                                 id={s.id}
                                 slot={s.slot}
+                                data-nge-command="APPLY_FORMATTING_PATCHES"
                                 draft={drafts[s.key]}
                                 placeholder={!inRegistry(seeds()[s.key].family)}
                                 seed={seeds()[s.key]}
@@ -275,12 +277,15 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     );
 };
 
-const SlotSection: Component<{
+export const SlotSection: Component<{
     legend: string;
     style: string;
     hint: string;
     id: string;
     slot: FontSlot;
+    /** What the fields are sent with: a literal where the section is used,
+     *  `tools/parity` reads it there. */
+    'data-nge-command': 'APPLY_FORMATTING_PATCHES' | 'MODIFY_STYLE';
     draft: SlotDraft;
     seed: SlotSeed;
     /** The seed family is not a registry font: offer it as a disabled
@@ -323,7 +328,7 @@ const SlotSection: Component<{
                         ref={familyEl}
                         id={`${props.id}-family`}
                         class="nge-form__select"
-                        data-nge-command="APPLY_FORMATTING_PATCHES"
+                        {...{ 'data-nge-command': props['data-nge-command'] }}
                         data-nge-font-slot={props.slot}
                         data-nge-field="family"
                         onChange={(e) => props.onFamily(e.currentTarget.value)}
@@ -356,7 +361,7 @@ const SlotSection: Component<{
                     max={MAX_PT}
                     step="0.5"
                     value={props.draft.size}
-                    data-nge-command="APPLY_FORMATTING_PATCHES"
+                    {...{ 'data-nge-command': props['data-nge-command'] }}
                     data-nge-font-slot={props.slot}
                     data-nge-field="size"
                     onNumber={(pt) => props.onSize(roundPt(pt))}
@@ -366,7 +371,7 @@ const SlotSection: Component<{
                 <label class="nge-font-dialog__check">
                     <TriCheckbox
                         value={props.draft.bold}
-                        data-nge-command="APPLY_FORMATTING_PATCHES"
+                        {...{ 'data-nge-command': props['data-nge-command'] }}
                         data-nge-font-slot={props.slot}
                         data-nge-field="bold"
                         onValue={props.onBold}
@@ -378,7 +383,7 @@ const SlotSection: Component<{
                 <label class="nge-font-dialog__check">
                     <TriCheckbox
                         value={props.draft.italic}
-                        data-nge-command="APPLY_FORMATTING_PATCHES"
+                        {...{ 'data-nge-command': props['data-nge-command'] }}
                         data-nge-font-slot={props.slot}
                         data-nge-field="italic"
                         onValue={props.onItalic}

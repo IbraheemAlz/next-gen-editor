@@ -224,6 +224,25 @@ pub(crate) fn make_room(markers: &mut [SourceMarker], stay: usize, off: u32, len
     }
 }
 
+/// The `len` bytes at `off` stand for those in front of them from now on (the
+/// new mark of a note, issue #1340): a bookmark that ends between the two, a
+/// cross-reference's among them, reaches over both.
+pub(crate) fn reach_over(markers: &mut [SourceMarker], off: u32, len: u32) {
+    let ids = |m: &SourceMarker| tags(&m.xml).into_iter().map(|(_, tag)| tag.id().to_owned());
+    let here = markers.iter().filter(|m| m.at == off);
+    let begun: Vec<String> = here
+        .filter(|m| m.xml.starts_with(START))
+        .flat_map(ids)
+        .collect();
+    for m in markers.iter_mut().filter(|m| m.at == off) {
+        let ends = m.is_bookmark_end() && m.xml.starts_with(END);
+        if ends && !ids(m).any(|id| begun.contains(&id)) {
+            m.at += len;
+        }
+    }
+    crate::sort::by_key(markers, |m| m.at);
+}
+
 /// Every bookmark element in `xml` with the bytes it takes, in order.
 fn tags(xml: &[u8]) -> Vec<(Range<usize>, Tag)> {
     let find = |from: usize, what: &[u8]| {
