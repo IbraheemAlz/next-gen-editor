@@ -29,7 +29,7 @@ impl Engine {
                     hidden: engine::is_hidden_bookmark(&b.name),
                     area: story_area(&story),
                     name: b.name,
-                    at: to_bridge_pos(b.start),
+                    at: self.stored_place(&story, &to_bridge_pos(b.start), engine::Reach::Start),
                 })
                 .collect(),
         }
@@ -331,11 +331,17 @@ impl Engine {
         /* Read the story under the point through the geometry every other
         lookup uses; nothing is entered. */
         let under = self.story_under(page, at);
+        let story = under.part().unwrap_or_default();
         let active = std::mem::replace(&mut self.active_story, under);
         let link = self.link_under(page, at);
         self.active_story = active;
         match link {
-            Ok(link) => Event::LinkTarget { link },
+            Ok(mut link) => {
+                if let Some(link) = &mut link {
+                    self.link_out(&story, link);
+                }
+                Event::LinkTarget { link }
+            }
             Err(e) => *e,
         }
     }

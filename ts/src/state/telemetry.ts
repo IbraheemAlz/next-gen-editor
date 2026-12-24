@@ -42,6 +42,7 @@ export const ERROR_KIND_SAMPLING: Record<ErrorKind, 'sampled' | 'not-sampled'> =
     PackageTooLarge: 'sampled',
     TrackedDeletionRefused: 'sampled',
     CannotTrackChange: 'sampled',
+    OriginalView: 'sampled',
     EncryptedDocument: 'sampled',
     Protected: 'sampled',
     WrongPassword: 'sampled',

@@ -93,6 +93,11 @@ mod references;
 /// layout (the resolved selection session, the layout audit, the replay
 /// outcome of each tail command).
 mod replay_journal;
+/// Issues #47 / #67 — the page through a review view (All Markup, Simple
+/// Markup, No Markup, Original).
+mod review_nav;
+mod review_view;
+mod review_wire;
 mod save_report;
 mod section_start;
 mod shape_layout;
@@ -441,6 +446,10 @@ struct EngineSnapshotV1 {
     /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undo_carets: Vec<Option<UndoCarets>>,
+    /// Issue #47 — how the page shows tracked changes: a replayed Backspace
+    /// takes the character the user saw. Absent while all are shown.
+    #[serde(skip_serializing_if = "bridge::MarkupView::is_default")]
+    markup_view: bridge::MarkupView,
 }
 
 /// Issue #212 — the cached detached package (see `Engine::detached_package`).
@@ -1665,10 +1674,13 @@ pub struct Engine {
     /// same story and document revision; never persisted (a restored
     /// session extends from its snapped ends).
     placed_ends: Option<PlacedEnds>,
+    /// Issues #47 / #67 — how the page shows tracked changes
+    /// ([`review_view`]). A view: no history, nothing a save writes.
+    review: review_view::ReviewPage,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct PlacedEnds {
     /// The stored (snapped) selection, anchor and caret, they produced.
     shown: (BridgeLogicalPos, BridgeLogicalPos),
@@ -1741,6 +1753,7 @@ fn assemble_engine(
         mark_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
+        review: Default::default(),
     }
 }
 
@@ -1953,7 +1966,7 @@ impl Engine {
             page_tops: dims.page_tops,
             page_heights: dims.page_heights,
             page_widths: dims.page_widths,
-            image_count: self.undo.current().count_inline_images(),
+            image_count: self.shown_image_count(),
             page_margin_tops: dims.page_margin_tops,
             page_margin_bottoms: dims.page_margin_bottoms,
             page_content_tops: dims.page_content_tops,
@@ -2011,7 +2024,7 @@ impl Engine {
     /// answering one (`OpenDocument` answers `DocumentLoaded`): the shell's
     /// caret / selection mirror would otherwise keep drawing the PREVIOUS
     /// document's rects until the next selection move.
-    pub fn selection_event(&self) -> Result<JsValue, JsValue> {
+    pub fn selection_event(&mut self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(&self.selection_changed())
             .map_err(|e| JsValue::from_str(&format!("encode selection: {e}")))
     }
@@ -2069,7 +2082,7 @@ impl Engine {
     /// range), or `undefined` when the document has no comments. The
     /// worker calls this whenever the document or its painted geometry
     /// moved and posts the event on the subscribe path.
-    pub fn comment_highlights(&self) -> Result<JsValue, JsValue> {
+    pub fn comment_highlights(&mut self) -> Result<JsValue, JsValue> {
         match self.comment_highlights_event() {
             Some(evt) => serde_wasm_bindgen::to_value(&evt)
                 .map_err(|e| JsValue::from_str(&format!("encode comment highlights: {e}"))),
@@ -11314,7 +11327,20 @@ impl Engine {
     /// lists — and any Tab with no selection — stays a `TabKey`, which
     /// `apply_command` answers as a no-op. Every other command is returned
     /// unchanged.
-    fn resolve_tab_key(&self, cmd: Command) -> Command {
+    fn resolve_tab_key(&mut self, cmd: Command) -> Command {
+        if !matches!(cmd, Command::TabKey { .. }) {
+            return cmd;
+        }
+        /* Issue #47 — by what the page shows; the command it becomes edits
+        the stored document. */
+        self.decide_on_page(
+            |e| e.tab_key_command(cmd),
+            |_, way, cmd| way.level_command(cmd),
+        )
+    }
+
+    /// [`Self::resolve_tab_key`] in the document in front.
+    fn tab_key_command(&self, cmd: Command) -> Command {
         let Command::TabKey { shift } = cmd else {
             return cmd;
         };
@@ -11444,7 +11470,7 @@ impl Engine {
         self.undo.end_coalesce();
         /* Issue #857 — a caret never stays in a paragraph that takes no
         line (the reply already says where it is). */
-        self.selection = self.settled_selection();
+        self.settle_selection();
         if matches!(evt, Event::Error { .. }) {
             /* A refused command leaves the caret where it was drawn. */
             self.caret_line_hint = hint_before;
@@ -11483,11 +11509,13 @@ impl Engine {
         shell should scroll the caret it reports into view. */
         if let Event::SelectionChanged {
             document_revision,
+            page_revision,
             reveal_caret,
             ..
         } = &mut evt
         {
             *document_revision = self.mutation_seq;
+            *page_revision = self.page_revision();
             *reveal_caret = reveals_caret;
         }
         evt
@@ -11640,6 +11668,20 @@ impl Engine {
         } else if matches!(cmd, Command::PastePlain { .. } | Command::PasteHtml { .. }) {
             self.expect_far_glyphs();
         }
+        /* Issue #47 — what reads the page runs on what the page shows. */
+        let on_page = cmd.meta().reads_page && self.enter_view();
+        if on_page {
+            self.command_in(&mut cmd);
+        }
+        let mut evt = self.run_command(cmd).await;
+        if on_page {
+            self.leave_view(Some(&mut evt));
+        }
+        evt
+    }
+
+    /// The handler of `cmd`, past every gate.
+    async fn run_command(&mut self, cmd: Command) -> Event {
         match cmd {
             Command::Ping => Event::Pong,
             /* Issue #664 — answered above, before the gates. */
@@ -12118,6 +12160,11 @@ impl Engine {
             Command::SetPageColor { color } => self.do_set_page_color(color),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
+            Command::SetMarkupView { view } => self.do_set_markup_view(view),
+            Command::GoToChange { to } => self.do_go_to_change(to),
+            Command::ResolveSelectedChanges { accept, changes } => {
+                self.do_resolve_selected_changes(accept, changes)
+            }
             Command::InsertField { at, kind } => self.do_insert_field(at, kind),
             Command::InsertToc { at, switches } => self.do_insert_toc(at, switches),
             Command::InsertFootnote { at } => self.do_insert_note(at, engine::NoteKind::Footnote),
@@ -12680,19 +12727,20 @@ impl Engine {
                 "ToggleFormatting: no active selection",
             );
         };
-        let (start, end) = ordered(sel.anchor, sel.caret);
-        let collapsed = start == end;
-        let current = self.attrs_at(start.clone(), collapsed);
-        let mixed = self.attrs_mixed_over(&start, &end);
-        /* Issue #509 — a range's target state comes from EVERY character
-        it reaches (all on -> off, else on), cells and rectangles
-        included; a caret, or a range with nothing to read, keeps the
-        first-character rule. */
-        let flags = if collapsed {
-            None
-        } else {
-            self.range_flags(&start, &end)
-        };
+        /* Issue #47 — whether it is on is what the page shows. */
+        let (current, mixed, flags) = self.in_view(|e| {
+            let sel = e.selection.clone().unwrap_or(sel);
+            let (start, end) = ordered(sel.anchor, sel.caret);
+            let collapsed = start == end;
+            let current = e.attrs_at(start.clone(), collapsed);
+            let mixed = e.attrs_mixed_over(&start, &end);
+            /* Issue #509 — a range's target state comes from EVERY character
+            it reaches (all on -> off, else on), cells and rectangles
+            included; a caret, or a range with nothing to read, keeps the
+            first-character rule. */
+            let flags = (!collapsed).then(|| e.range_flags(&start, &end)).flatten();
+            (current, mixed, flags)
+        });
         let mut patch = TextAttrsPatch {
             bold: None,
             italic: None,
@@ -13079,6 +13127,7 @@ impl Engine {
         part of the session: the worker re-injects the clock, the
         snapshot carries the document name, the view resets. */
         self.field_code_view = false;
+        self.reset_view(engine::ReviewView::default());
         self.render_clock = None;
         self.document_name = None;
     }
@@ -13414,6 +13463,7 @@ impl Engine {
             theme,
             mark_selection: self.live_mark_selection().cloned(),
             undo_carets,
+            markup_view: self.markup_view(),
         }
     }
 
@@ -13686,6 +13736,7 @@ impl Engine {
         self.placed_ends = None;
         self.caret_affinity = s.caret_affinity;
         self.tracking_changes = s.tracking_changes;
+        self.reset_view(review_view::view_from_wire(s.markup_view));
         self.review_author = s.review_author;
         self.review_date = s.review_date;
         self.document_name = s.document_name;
@@ -15253,7 +15304,12 @@ impl Engine {
         Ok((page, fonts, p0))
     }
 
+    /// Paint what the page shows (issue #47: through the review view).
     fn render_document(&mut self, clip: Option<Rect>) -> Result<RenderStats, Box<Event>> {
+        self.in_view(|e| e.paint_document(clip))
+    }
+
+    fn paint_document(&mut self, clip: Option<Rect>) -> Result<RenderStats, Box<Event>> {
         /* Issue #708 — painting is display, never a command's effect. */
         let _display = self.display_scope();
         /* Issue #86 — D5.7 real telemetry. Covers layout-if-stale (the
@@ -15788,7 +15844,7 @@ impl Engine {
             page_tops: dims.page_tops,
             page_heights: dims.page_heights,
             page_widths: dims.page_widths,
-            image_count: self.undo.current().count_inline_images(),
+            image_count: self.shown_image_count(),
             page_margin_tops: dims.page_margin_tops,
             page_margin_bottoms: dims.page_margin_bottoms,
             page_content_tops: dims.page_content_tops,
@@ -16029,7 +16085,10 @@ impl Engine {
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
     ) -> Vec<(EnginePos, EnginePos)> {
-        let linear = || vec![(to_engine_pos(start.clone()), to_engine_pos(end.clone()))];
+        let linear = || {
+            let (start, end) = self.whole_on_page(start, end);
+            vec![(to_engine_pos(start), to_engine_pos(end))]
+        };
         let Some(CellRect { table, rows, cols }) = self.cell_rect_for(start, end) else {
             return linear();
         };
@@ -16975,7 +17034,11 @@ impl Engine {
     /// their root's range and are skipped. A collapsed (point) comment
     /// gets one narrow marker at its anchor; an anchor past the laid-out
     /// band gets no rects until layout reaches it.
-    fn comment_highlights_event(&self) -> Option<Event> {
+    fn comment_highlights_event(&mut self) -> Option<Event> {
+        self.in_view(|e| e.comment_highlights_on_page())
+    }
+
+    fn comment_highlights_on_page(&self) -> Option<Event> {
         let doc = self.undo.current();
         if doc.comment_ranges.is_empty() {
             return None;
@@ -18009,16 +18072,8 @@ impl Engine {
                         review mode it is an inserted row, like
                         `InsertRow`'s. (An enforced protection refused
                         the step already, issue #745.) */
-                        let grown = row_inserted(
-                            &doc,
-                            bridge_to_engine_path(table_path.clone()),
-                            at_row,
-                            self.row_insert_stamp().as_ref(),
-                        );
-                        if grown
-                            .paragraph_at_path(&bridge_to_engine_path(caret.path.clone()))
-                            .is_none()
-                        {
+                        let (table, at) = self.stored_row_behind(&table_path, at_row);
+                        if !self.on_stored(|e| e.append_row(table, at)) {
                             return self.selection_changed();
                         }
                         let mut fresh = table_path;
@@ -18027,15 +18082,7 @@ impl Engine {
                             col: 0,
                         });
                         tab_cell = Some(fresh);
-                        if self.story_active() {
-                            /* One undo step, in the active part only;
-                            the fresh row is empty, so the collapsed
-                            caret IS its first cell's content span. */
-                            return self.story_mutate(move |_| grown, caret, false);
-                        }
-                        self.undo.push(grown);
-                        /* Paint the new row (the story adapter does
-                        the same inside `story_mutate`). */
+                        /* Paint the new row. */
                         self.dirty.invalidate(full_page_rect(self.scale()));
                         if let Err(e) = self.maybe_repaint_result() {
                             return *e;
@@ -18181,6 +18228,31 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// Tab past the last cell: a row at `at` in the table at `table` of the
+    /// story being edited, one undo step. `false`: there is no such table
+    /// any more, nothing changed.
+    fn append_row(&mut self, table: BridgeBlockPath, at: usize) -> bool {
+        let doc = self.selection_doc();
+        let table = bridge_to_engine_path(table);
+        let first = table
+            .clone()
+            .push(EnginePathStep::Cell {
+                row: at as u32,
+                col: 0,
+            })
+            .push(EnginePathStep::Block(0));
+        let grown = row_inserted(&doc, table, at, self.row_insert_stamp().as_ref());
+        if grown.paragraph_at_path(&first).is_none() {
+            return false;
+        }
+        let grown = match self.active_story.part() {
+            Some(part) => write_story(self.undo.current(), &part, &grown),
+            None => grown,
+        };
+        self.undo.push(grown);
+        true
+    }
+
     /// Sprint 10 — queue an `aria-live` announcement for the worker to
     /// drain after the current command's primary reply lands. The
     /// engine owns the wording + priority so the TS shell never has
@@ -18239,10 +18311,17 @@ impl Engine {
         }
     }
 
-    fn selection_changed(&self) -> Event {
+    /// The reply to every selection move and edit: where the selection is
+    /// and what the page shows there (issue #47: through the review view).
+    fn selection_changed(&mut self) -> Event {
+        self.in_view_event(Self::selection_reply)
+    }
+
+    fn selection_reply(&mut self) -> Event {
         /* Issue #708 — the reply's geometry is display: a replay without
         layout answers `NotReady` here after the command took effect. */
         let _display = self.display_scope();
+        self.settle_story_page();
         let Some(sel) = self.settled_selection() else {
             return Event::error_kind(
                 bridge::ErrorKind::NoSelection,
@@ -18371,6 +18450,9 @@ impl Engine {
             selection_words: (start != end).then(|| {
                 self.with_selection_doc(|d| d.words_in(&self.format_targets_in(d, &start, &end)))
             }),
+            markup_view: self.markup_view(),
+            has_changes: self.has_changes(),
+            page_revision: self.page_revision(),
         }
     }
 
@@ -19465,14 +19547,7 @@ impl Engine {
                 Err(e) => *e,
             };
         }
-        let plan = Self::collapsed_delete_plan(
-            &temp,
-            sel.caret.clone(),
-            forward,
-            by_word,
-            self.field_code_view,
-        );
-        match plan {
+        match self.planned_delete(forward, by_word) {
             CollapsedDelete::Nothing => self.selection_changed(),
             CollapsedDelete::EnterNextTable(to) => self.enter_next_table(to),
             CollapsedDelete::RemoveAboveTable(para) => {
@@ -20529,23 +20604,9 @@ impl Engine {
             Some((rid, _linked)) => rid,
             None => {
                 /* Blank chain → materialize on the edited section. */
-                let doc = self.undo.current();
-                let new_rid = doc.fresh_hf_rid();
-                let seed = vec![engine::Block::Paragraph(doc.new_paragraph())];
-                let with_part = if is_header {
-                    doc.with_updated_header_part(&new_rid, seed)
-                } else {
-                    doc.with_updated_footer_part(&new_rid, seed)
-                };
-                let sect_pos = EnginePos {
-                    path: EngineBlockPath::top(section.start_block),
-                    offset: 0,
-                };
-                let with_ref =
-                    with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
-                self.undo.push(with_ref);
-                self.dirty.invalidate(full_page_rect(self.scale()));
-                new_rid
+                let last = section.end_block.saturating_sub(1);
+                let block = self.stored_section_block(last.max(section.start_block));
+                self.on_stored(|e| e.make_band_part(block, is_header, role))
             }
         };
         self.enter_band_story(is_header, rid, page, section_block, role);
@@ -20553,6 +20614,32 @@ impl Engine {
             return *e;
         }
         self.selection_changed()
+    }
+
+    /// An empty header / footer part for the section of block `block`, one
+    /// undo step; its id.
+    fn make_band_part(
+        &mut self,
+        block: u32,
+        is_header: bool,
+        role: engine::HeaderFooterRole,
+    ) -> String {
+        let doc = self.undo.current();
+        let new_rid = doc.fresh_hf_rid();
+        let seed = vec![engine::Block::Paragraph(doc.new_paragraph())];
+        let with_part = if is_header {
+            doc.with_updated_header_part(&new_rid, seed)
+        } else {
+            doc.with_updated_footer_part(&new_rid, seed)
+        };
+        let sect_pos = EnginePos {
+            path: EngineBlockPath::top(block),
+            offset: 0,
+        };
+        let with_ref = with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
+        self.undo.push(with_ref);
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        new_rid
     }
 
     /// Phase 3 (#39) — switch the caret into the header / footer part `rid`
@@ -21486,14 +21573,7 @@ impl Engine {
                 Err(e) => *e,
             };
         }
-        let plan = Self::collapsed_delete_plan(
-            self.undo.current(),
-            sel.caret.clone(),
-            forward,
-            by_word,
-            self.field_code_view,
-        );
-        match plan {
+        match self.planned_delete(forward, by_word) {
             /* Caret at a document edge, or a step that leaves its
             container: nothing to delete. */
             CollapsedDelete::Nothing => self.selection_changed(),
@@ -22117,7 +22197,11 @@ impl Engine {
     /// Issue #663 — not once the selection moved away while composing: the
     /// shell keeps drawing the moved selection, and the commit still lands
     /// at the composition.
-    fn composition_updated(&self, target_range: Option<BridgeLogicalRange>) -> Event {
+    fn composition_updated(&mut self, target_range: Option<BridgeLogicalRange>) -> Event {
+        self.in_view_event(|e| e.composition_reply(target_range))
+    }
+
+    fn composition_reply(&mut self, target_range: Option<BridgeLogicalRange>) -> Event {
         let Some(c) = &self.composition else {
             return self.selection_changed();
         };
@@ -22183,9 +22267,12 @@ impl Engine {
     /// Call it right before the switch, after everything that can refuse
     /// the command: a refused command must change nothing (issue #341).
     fn flush_composition_for_story_switch(&mut self) {
-        if self.composition.is_none() {
-            return;
+        if self.composition.is_some() {
+            self.on_stored(Self::flush_composition);
         }
+    }
+
+    fn flush_composition(&mut self) {
         let cmd = Command::EndComposition { commit: true };
         let step_before = self.undo.current_step();
         let revision_before = self.undo.revision();
@@ -22482,7 +22569,7 @@ impl Engine {
     /// Every later call diffs against the cached tree, so a keystroke that
     /// touches one paragraph emits exactly one `Update`.
     fn build_a11y_delta(&mut self) -> Vec<A11yPatch> {
-        let next = self.build_a11y_nodes();
+        let next = self.in_view(|e| e.build_a11y_nodes());
         let patches = match &self.a11y_cache {
             None => vec![A11yPatch::Replace {
                 tree: A11yTree {
@@ -22958,13 +23045,13 @@ impl Engine {
             Some(id) => doc.revision_by_id(id),
             None => doc.revision_at_range(block, start, end),
         };
-        let resolved = at.and_then(|at| doc.resolve_revision(&at, accept));
-        let Some(new_doc) = resolved else {
+        let resolved = at.and_then(|at| doc.resolve_revision_mapped(&at, accept));
+        let Some(resolved) = resolved else {
             self.announce(AnnouncementPriority::Polite, "No such tracked change");
             return self.selection_changed();
         };
         self.commit_resolved_revisions(
-            new_doc,
+            resolved,
             if accept {
                 "Revision accepted"
             } else {
@@ -22984,9 +23071,9 @@ impl Engine {
             self.announce(AnnouncementPriority::Polite, "No tracked changes");
             return self.selection_changed();
         }
-        let new_doc = doc.resolve_all_revisions(accept);
+        let resolved = doc.resolve_revisions_mapped(accept, &engine::RevisionPick::All);
         self.commit_resolved_revisions(
-            new_doc,
+            resolved,
             if accept {
                 "All tracked changes accepted"
             } else {
@@ -22995,13 +23082,30 @@ impl Engine {
         )
     }
 
-    /// Push a revision resolution (single or all) as ONE undo step and
+    /// Push a revision resolution (some or all) as ONE undo step and
     /// repaint. The story being edited stays open where it still is one
-    /// ([`Self::settle_story_after_resolution`]), and the selection is
-    /// clamped back into its (possibly merged / shortened) paragraphs.
-    fn commit_resolved_revisions(&mut self, new_doc: DocumentTree, announcement: &str) -> Event {
+    /// ([`Self::settle_story_after_resolution`]), and the selection stays on
+    /// the same text; where that went, on the place it left.
+    fn commit_resolved_revisions(
+        &mut self,
+        (new_doc, map): (DocumentTree, engine::ResolveMap),
+        announcement: &str,
+    ) -> Event {
         let before = self.undo.current().story_refs();
         let history = self.story_history();
+        let story = self.live_story();
+        let body = engine::StoryRef::default();
+        let moved = |sel: Option<SelectionState>, at: &engine::StoryRef| {
+            let to =
+                |p: BridgeLogicalPos| to_bridge_pos(map.after(&new_doc, at, &to_engine_pos(p)).pos);
+            sel.map(|sel| SelectionState {
+                anchor: to(sel.anchor),
+                caret: to(sel.caret),
+                ..sel
+            })
+        };
+        self.selection = moved(self.selection.take(), &story);
+        self.stashed_body_selection = moved(self.stashed_body_selection.take(), &body);
         self.undo.push(new_doc);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
@@ -23768,8 +23872,10 @@ impl Engine {
         self.forget_painted_pages();
         self.last_paint_dims = LastPaintDims::default();
         self.layout_cache.get_mut().clear();
-        /* Issue #77 — a document opens in the result view. */
+        /* Issue #77 — a document opens in the result view, and with all its
+        changes shown (issue #47). */
         self.field_code_view = false;
+        self.reset_view(engine::ReviewView::default());
         /* A fresh UndoStack restarts revision at 0, which the memo key
         cannot distinguish from the old stack's 0. */
         self.invalidate_layout_snapshot();
@@ -24038,7 +24144,11 @@ impl Engine {
     /// so an each-page-restart numbering scheme exports the number the
     /// page actually shows; without a snapshot this falls back to the
     /// plain document-order labels, exactly `format_html::to_html`.
-    fn save_html_bytes(&self) -> Event {
+    fn save_html_bytes(&mut self) -> Event {
+        self.in_view(|e| e.html_file())
+    }
+
+    fn html_file(&self) -> Event {
         let doc = self.undo.current();
         let markers = self.painted_note_markers(doc);
         let html = format_html::to_html_with_note_markers(doc, &markers);
@@ -24053,7 +24163,11 @@ impl Engine {
 
     /// Sprint 9 — flatten the current document to plain text via
     /// `DocumentTree::to_plain_text_file`.
-    fn save_plain_text_bytes(&self) -> Event {
+    fn save_plain_text_bytes(&mut self) -> Event {
+        self.in_view(|e| e.plain_text_file())
+    }
+
+    fn plain_text_file(&self) -> Event {
         let text = self.undo.current().to_plain_text_file();
         let bytes = text.into_bytes();
         let size = bytes.len() as u32;
@@ -25991,6 +26105,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            review: Default::default(),
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -26896,6 +27011,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            review: Default::default(),
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -26968,6 +27084,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            review: Default::default(),
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -27031,6 +27148,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            review: Default::default(),
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -27176,6 +27294,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            review: Default::default(),
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -27896,6 +28015,7 @@ mod tests {
                 mark_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
+                review: Default::default(),
             }
         }
 
@@ -31695,6 +31815,7 @@ mod tests {
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
+            review: Default::default(),
         }
     }
 

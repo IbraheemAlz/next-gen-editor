@@ -198,7 +198,7 @@ impl StoryMap {
                     None => (pos.offset, false),
                 };
                 return PlacedAt {
-                    pos: LogicalPos::new(BlockPath { steps: out }, start + offset),
+                    pos: LogicalPos::new(BlockPath { steps: out }, start.saturating_add(offset)),
                     exact: !inside && !replaced,
                 };
             };
@@ -500,7 +500,7 @@ impl ResolveMap {
 }
 
 /// The story `at` of `doc` as a tree of its own.
-fn tree<'a>(doc: &'a DocumentTree, at: &StoryRef) -> Option<Cow<'a, DocumentTree>> {
+pub(crate) fn tree<'a>(doc: &'a DocumentTree, at: &StoryRef) -> Option<Cow<'a, DocumentTree>> {
     if at.is_body() {
         Some(Cow::Borrowed(doc))
     } else {

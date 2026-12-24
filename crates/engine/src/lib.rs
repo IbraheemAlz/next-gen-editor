@@ -164,6 +164,9 @@ mod format_steps;
 #[cfg(test)]
 mod format_steps_tests;
 pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
+mod change_steps;
+#[cfg(test)]
+mod change_steps_tests;
 /// Issue #630 — the list a paragraph is in: its own `<w:numPr>`, else
 /// its style's.
 #[cfg(test)]
@@ -172,6 +175,7 @@ mod list_binding_tests;
 pub mod replace;
 #[cfg(test)]
 mod replace_tests;
+pub use change_steps::Change;
 mod revision_refs;
 /// Issue #623 — paragraph spacing cascades per gap, explicit zeros included.
 #[cfg(test)]
@@ -16185,6 +16189,11 @@ impl UndoStack {
             Some((_, tag)) => self.revision | (tag << Self::TAG_SHIFT),
             None => self.revision,
         }
+    }
+
+    /// [`Self::revision`] of the stored document.
+    pub fn stored_revision(&self) -> u64 {
+        self.revision
     }
 
     /// Where a shown document's tag stands in its revision (a counter no

@@ -89,7 +89,7 @@ impl Gaps {
             if at < lo || (at == lo && side == SeamSide::Before) {
                 break;
             }
-            at += hi - lo;
+            at = at.saturating_add(hi - lo);
         }
         at
     }

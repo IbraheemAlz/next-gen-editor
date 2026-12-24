@@ -103,7 +103,7 @@ fn widths(page: &PageBox) -> ((f32, f32), f32, f32, f32) {
 }
 
 /// The caret's section as the shell reads it.
-fn section(e: &Engine) -> BridgeSectionGeometry {
+fn section(e: &mut Engine) -> BridgeSectionGeometry {
     match e.selection_changed() {
         Event::SelectionChanged {
             section_geometry: Some(g),
@@ -222,14 +222,14 @@ fn a_mirrored_gutter_lies_where_word_puts_it() {
 fn the_section_read_back_tells_the_margins_from_the_text_area() {
     let mut doc = letter_doc(1);
     doc.body_section.geometry.gutter = 36.0;
-    let g = section(&engine_with(doc.clone()));
+    let g = section(&mut engine_with(doc.clone()));
     assert_eq!((g.margin_left_pt, g.margin_right_pt), (72.0, 72.0));
     assert_eq!((g.text_left_pt, g.text_width_pt), (108.0, 432.0));
     doc.body_section.geometry.rtl_gutter = true;
-    let g = section(&engine_with(doc.clone()));
+    let g = section(&mut engine_with(doc.clone()));
     assert_eq!((g.text_left_pt, g.text_width_pt), (72.0, 432.0));
     doc.body_section.geometry.gutter = 0.0;
-    let g = section(&engine_with(doc));
+    let g = section(&mut engine_with(doc));
     assert_eq!((g.text_left_pt, g.text_width_pt), (72.0, 468.0));
     assert_eq!((g.columns, g.cols.len()), (1, 1), "one column, its width");
     assert_eq!(g.column_gutter_pt, 36.0, "the space the next columns get");
@@ -307,7 +307,7 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
     let painted = rules(&pages[..1]);
     assert_eq!(painted.len(), 1, "{painted:?}");
     assert!((painted[0] - (72.0 + 150.0)).abs() < 0.05, "{painted:?}");
-    let g = section(&e);
+    let g = section(&mut e);
     assert_eq!((g.columns, g.equal_column_width), (2, false));
     assert!(g.column_separator);
     assert!(approx(g.cols[0].width_pt, 132.0) && approx(g.cols[0].space_pt, 36.0));
@@ -325,7 +325,7 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
         columns_used(&pages_of(&e)[0]),
         vec![(336.0, 132.0), (0.0, 300.0)]
     );
-    let g = section(&e);
+    let g = section(&mut e);
     assert_eq!(g.direction, Direction::Rtl);
     assert!(
         approx(g.cols[0].width_pt, 132.0) && approx(g.cols[0].space_pt, 36.0),
@@ -343,7 +343,7 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
         columns_used(&pages_of(&e)[0]),
         vec![(252.0, 216.0), (0.0, 216.0)]
     );
-    let g = section(&e);
+    let g = section(&mut e);
     assert!(g.equal_column_width && g.column_separator);
 }
 
@@ -454,7 +454,7 @@ fn one_page_setup_is_one_undo_step() {
     );
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
     assert_eq!(e.undo.depth(), depth + 1);
-    let g = section(&e);
+    let g = section(&mut e);
     assert_eq!((g.width_pt, g.height_pt), (792.0, 612.0));
     assert_eq!((g.margin_left_pt, g.margin_right_pt), (144.0, 36.0));
     assert_eq!(g.orientation, BridgePageOrientation::Landscape);
@@ -464,7 +464,7 @@ fn one_page_setup_is_one_undo_step() {
 
     apply(&mut e, Command::Undo);
     assert_eq!(setup(&e), before);
-    assert!(!section(&e).mirror_margins);
+    assert!(!section(&mut e).mirror_margins);
     assert_eq!(
         layout::geometry_fingerprint(&pages_of(&e)),
         layout::geometry_fingerprint(&pages)
@@ -576,7 +576,7 @@ fn mirrored_margins_are_switched_on_the_laid_out_document() {
     assert!(approx(caret.x, 54.0), "{caret:?}");
     apply(&mut e, mirror(false));
     assert_eq!(sides(&e), [(108.0, 54.0); 3]);
-    assert!(!section(&e).mirror_margins);
+    assert!(!section(&mut e).mirror_margins);
 }
 
 fn parts(zip: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {

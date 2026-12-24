@@ -15,12 +15,13 @@
 //! A view changes nothing: the document, the undo history and the file stay
 //! as they are.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::revision_refs::RevisionPick;
-use crate::stories::StoryRef;
+use crate::stories::{StoryRef, StoryRoot};
 use crate::{BlockPath, DocumentTree, LogicalPos, PlacedAt, Reach, ResolveMap};
 
 /// How the page shows tracked changes.
@@ -59,6 +60,8 @@ impl ReviewView {
 pub struct ReviewLens {
     shown: Arc<DocumentTree>,
     map: ResolveMap,
+    /// The parts beside the body that have a page.
+    parts: OnceLock<HashSet<StoryRoot>>,
 }
 
 impl ReviewLens {
@@ -69,6 +72,7 @@ impl ReviewLens {
         Some(Self {
             shown: Arc::new(shown),
             map,
+            parts: OnceLock::new(),
         })
     }
 
@@ -82,6 +86,31 @@ impl ReviewLens {
     pub fn story_shown(&self, at: &StoryRef) -> Option<StoryRef> {
         let story = self.map.story_after(&self.shown, at)?;
         self.shown.story_blocks(&story).is_some().then_some(story)
+    }
+
+    /// Whether a page shows the stored story `at`: a note whose reference is
+    /// in deleted text, or the header of a section that is none here, has
+    /// none, though the document still holds it.
+    pub fn has_page(&self, at: &StoryRef) -> bool {
+        let Some(story) = self.story_shown(at) else {
+            return false;
+        };
+        let parts = || {
+            let doc = &self.shown;
+            let notes = doc.note_references().into_iter().filter_map(|r| {
+                let id = i32::try_from(r.anchor.id).ok()?;
+                Some(StoryRoot::Note(r.anchor.kind, id))
+            });
+            let bands = doc.painted_hf_parts().into_iter().map(|p| {
+                let rid = p.rid.to_owned();
+                match p.header {
+                    true => StoryRoot::Header(rid),
+                    false => StoryRoot::Footer(rid),
+                }
+            });
+            notes.chain(bands).collect()
+        };
+        story.root == StoryRoot::Body || self.parts.get_or_init(parts).contains(&story.root)
     }
 
     /// The stored story that shows as `at`.

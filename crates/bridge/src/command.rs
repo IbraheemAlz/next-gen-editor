@@ -8,6 +8,7 @@ use crate::common::{
     DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, Point, Rect,
     RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
 };
+use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
     TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableRowsPatch,
     TableSortKey, TableStyleOptions, TableWidth,
@@ -1671,6 +1672,31 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+    /// Issues #47 / #67 — how the page shows tracked changes. A view: the
+    /// document, its history and its file stay as they are, and every
+    /// position on the wire keeps addressing the document, not the page.
+    /// Replies `SelectionChanged` (`markup_view`).
+    SetMarkupView {
+        view: MarkupView,
+    },
+    /// Selects a tracked change and goes to it, into a header, a note, a
+    /// text box or a cell if it is there. A view that hides the changes
+    /// gives way to All Markup. Without a change nothing moves.
+    GoToChange {
+        to: ChangeTarget,
+    },
+    /// Accepts (or rejects) the tracked changes the selection touches, of a
+    /// longer change only the part it covers; with a caret, the change it
+    /// stands in. One undo step, none where it touches no change. "Accept
+    /// and move to next" is this and then [`Command::GoToChange`].
+    ResolveSelectedChanges {
+        accept: bool,
+        /// These instead, by `revision_id`: what the journal keeps of a
+        /// decision about the change `GoToChange` had gone to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        changes: Option<Vec<u32>>,
+    },
 }
 
 /// Issue #866 — what a cross-reference repeats of its target.
