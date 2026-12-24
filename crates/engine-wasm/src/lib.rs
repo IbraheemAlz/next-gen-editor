@@ -1099,6 +1099,9 @@ thread_local! {
     /// Issue #347 — see [`ForcedWrapBandCap`].
     static WRAP_BAND_CAP_OVERRIDE: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// Issue #1383 — how many paragraphs of headers and footers were laid out,
+    /// not taken out of the cache.
+    static BAND_PARAGRAPHS_SET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Issue #347 — test-only: while alive, the paragraph float-wrap
@@ -5953,49 +5956,17 @@ fn lay_out_band_blocks(
                     ));
                     continue;
                 }
-                let base_direction = resolve_base_direction(para, cfg, sctx);
-                let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
-                let (mut lh_px, lh_exact, font_line) =
-                    paragraph_line_rule(para, cfg, scale, sctx, fonts);
-                /* Issue #370 — an empty band paragraph is sized by its
-                mark, like the body's. */
-                let (spans, mark_lh) = paragraph_layout_spans(para, sctx, fonts, cfg, scale, lh_px);
-                /* Issue #329 — Word's font pitch sizes the mark's line from
-                its face already. */
-                if font_line.is_none() {
-                    lh_px = mark_lh;
-                }
-                /* Issue #78 / #188 — band pictures (and every other inline
-                object) ride the body's inline-object path; their media
-                keys were resolved against the part's own rels at read
-                time. */
-                let inline_infos =
-                    build_inline_object_infos(para, fonts, cfg, scale, content_width, sctx);
                 let cuts = plan.get(&(block_idx as u32)).map_or(&[][..], Vec::as_slice);
-                let clearing = para.clearing_breaks();
-                let line_cfg = ParagraphConfig {
-                    text: &para.text,
+                let mut p = band_paragraph_cached(
+                    para,
                     fonts,
-                    spans: &spans,
-                    base_direction,
-                    max_width: content_width,
-                    line_height: lh_px,
-                    line_height_exact: lh_exact,
-                    alignment: para.props.alignment.map_or(cfg.alignment, layout_align),
-                    indent_start_px: ind_s,
-                    indent_end_px: ind_e,
-                    first_line_indent_px: ind_fl,
-                    hanging_indent_px: ind_h,
-                    marker_text: list_marker::list_marker(para, cfg, scale, sctx),
-                    px_size_for_marker: cfg.px_size * scale,
-                    inline_objects: &inline_infos,
-                    tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
-                    default_tab_px: sctx.default_tab_px(scale),
-                    font_line,
-                    hyphenation: None,
-                    breaks: sctx.break_rules(&clearing),
-                };
-                let mut p = lay_out_wrapped(line_cfg, cuts);
+                    cfg,
+                    scale,
+                    content_width,
+                    sctx,
+                    cuts,
+                    cache,
+                );
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
                 Identical plumbing to the body-paragraph path. */
@@ -7720,6 +7691,57 @@ fn layout_paragraph_cached(
 ) -> ParagraphBox {
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
     let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
+    out_of_cache(key, para, max_width, cache, || {
+        layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[])
+    })
+}
+
+/// Issue #1383 — [`layout_paragraph_cached`] for a paragraph of a header or
+/// footer beside `cuts`. Each page shows its own, with its number in it, and
+/// every pass over the pages asks for all of them, once for each round in which
+/// the text settles beside a logo. What depends on the place on the page is in
+/// the cuts, so they are part of the key. A band is never hyphenated.
+#[allow(clippy::too_many_arguments)]
+fn band_paragraph_cached(
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    max_width: f32,
+    sctx: StyleContext,
+    cuts: &[layout::WrapCutout],
+    cache: &mut paragraph_cache::ParagraphCache,
+) -> ParagraphBox {
+    use std::hash::{Hash, Hasher};
+    let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
+    let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ("band", key).hash(&mut h);
+    for &layout::WrapCutout { x0, x1, y0, y1 } in cuts {
+        [x0, x1, y0, y1].map(f32::to_bits).hash(&mut h);
+    }
+    out_of_cache(h.finish(), para, max_width, cache, || {
+        #[cfg(test)]
+        BAND_PARAGRAPHS_SET.with(|n| n.set(n.get() + 1));
+        with_paragraph_config(para, fonts, cfg, scale, max_width, sctx, |line_cfg| {
+            let line_cfg = ParagraphConfig {
+                hyphenation: None,
+                ..line_cfg
+            };
+            lay_out_wrapped(line_cfg, cuts)
+        })
+    })
+}
+
+/// The box kept under `key`, which names `para` and everything it is laid out
+/// from; laid out by `lay` when there is none.
+fn out_of_cache(
+    key: u64,
+    para: &engine::Paragraph,
+    max_width: f32,
+    cache: &mut paragraph_cache::ParagraphCache,
+    lay: impl FnOnce() -> ParagraphBox,
+) -> ParagraphBox {
     if let Some((cached, note)) = cache.get(&key) {
         /* Issue #87 — verified fast path at the paragraph tier. A cache
         hit predicts "this paragraph's layout is what it was"; check the
@@ -7737,9 +7759,7 @@ fn layout_paragraph_cached(
         cache.pop(&key);
         note_layout_degradation(LayoutDegradeReason::CacheMismatch);
     }
-    let (laid, notes) = table_cache::with_captured_notes(|| {
-        layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[])
-    });
+    let (laid, notes) = table_cache::with_captured_notes(lay);
     cache.put_noted(key, laid.clone(), notes.first().copied());
     laid
 }
