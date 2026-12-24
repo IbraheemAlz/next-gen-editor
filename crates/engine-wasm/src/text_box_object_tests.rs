@@ -528,6 +528,35 @@ fn a_recovery_goes_the_same_way() {
     assert_eq!(depth(&back), depth(&live));
 }
 
+/// Out of a note as `GoToNote` leads there: behind its reference, not to where
+/// the body's caret was (issue #133). The event log alone does the same.
+#[test]
+fn the_way_out_of_a_note_is_behind_its_reference() {
+    use super::cell_note_tests::{caret_at, insert};
+    let mut live = engine_with(DocumentTree::from_text("one two"));
+    caret_at(&mut live, &bpos_top(0, 3));
+    insert(&mut live, engine::NoteKind::Footnote, "note");
+    caret_at(&mut live, &bpos_top(0, 0));
+    let anchor = engine::NoteAnchor {
+        kind: engine::NoteKind::Footnote,
+        id: 1,
+    };
+    live.enter_note_story(anchor, 0, 0);
+    assert!(matches!(live.active_story, StoryTarget::Note { .. }));
+    let snapshot = live.snapshot_bytes().expect("a snapshot");
+    ok(&mut live, Command::StepOut);
+    assert_eq!((live.story_active(), caret(&live)), (false, bpos_top(0, 6)));
+    let mut back = engine_with(DocumentTree::from_text("stale"));
+    let recover = Command::Recover {
+        snapshot,
+        log_tail: vec![live.journal_entry_for(&Command::StepOut, true)],
+        renderer_downgrade: None,
+        package: None,
+    };
+    ok(&mut back, recover);
+    assert_eq!((back.story_active(), caret(&back)), (false, bpos_top(0, 6)));
+}
+
 /// The place an in-line box is lifted from is its paragraph's, right to left
 /// too; and what the author says about the box goes along.
 #[test]

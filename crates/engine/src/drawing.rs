@@ -180,7 +180,7 @@ impl ShapeFrame {
     /// turned about its own centre like `by` (issue #1099: a group). A mirror
     /// turns the sense of a rotation round.
     pub fn carried(&self, by: &ImageFraming, size: (i64, i64)) -> ShapeFrame {
-        let ((x, y), sense) = (self.from_centre(size), sense(by));
+        let ((x, y), sense) = (self.centre_in(size), sense(by));
         let (x, y) = (
             if by.flip_h { -x } else { x },
             if by.flip_v { -y } else { y },
@@ -192,7 +192,7 @@ impl ShapeFrame {
 
     /// The way back from [`Self::carried`].
     pub fn uncarried(&self, by: &ImageFraming, size: (i64, i64)) -> ShapeFrame {
-        let ((x, y), sense) = (self.from_centre(size), sense(by));
+        let ((x, y), sense) = (self.centre_in(size), sense(by));
         let (sin, cos) = by.sin_cos();
         let (x, y) = (x * cos + y * sin, y * cos - x * sin);
         let at = (
@@ -204,7 +204,7 @@ impl ShapeFrame {
     }
 
     /// Where the box's centre is, from that of a space of `size`.
-    fn from_centre(&self, (width, height): (i64, i64)) -> (f64, f64) {
+    fn centre_in(&self, (width, height): (i64, i64)) -> (f64, f64) {
         (
             self.x_emu as f64 + (self.width_emu - width) as f64 / 2.0,
             self.y_emu as f64 + (self.height_emu - height) as f64 / 2.0,

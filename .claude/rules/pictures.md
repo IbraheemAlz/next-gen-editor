@@ -90,7 +90,7 @@ Nothing here is measured in Word for the web; it is Word's documented behaviour.
   `StoryTarget::TextBox::band` says where the box stands: whoever asks "which header?" (its tools, link to previous, page
   numbers, history) asks `StoryTarget::band()`, never the variant. For the shell `BridgeStoryRef.band` and `ImageRect.band`:
   ask `bandOf` (`@nge/core`), never compare an area; `headerFooterZoneAt` gives a box to the part it is anchored in,
-  however far it reaches. A box is put into the text and into a cell of a table on the page, nowhere else; the text of one
+  however far it reaches. A NEW box goes into the text or a cell of a table on the page, nowhere else (#1266); the text of one
   in a note (#1252), or in a table inside a table (#1100), cannot be entered (`find_replace::can_enter`).
 - Specs list boxes with `textBoxes(page)`; `images(page)` are the pictures and shapes. e2e:
   `text-box-{object,fit,places}.spec.ts`; native: `text_box_{object,fit,places}_tests.rs`, `band_boxes_tests.rs`.
