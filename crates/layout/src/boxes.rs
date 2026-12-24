@@ -910,6 +910,10 @@ impl LayoutBlock {
             LayoutBlock::Table(t) => t.placement_dx,
         }
     }
+    /// Issue #460 — the logical column of `columns` this block flows in.
+    pub fn column_in(&self, columns: &engine::ColumnLayout) -> usize {
+        columns.index_of_origin(self.origin().x - self.placement_dx())
+    }
     /// The paragraph spacing the block was stacked with, `(before, after)`
     /// ([`ParaFlow`]); a table carries none.
     pub fn flow_spacing(&self) -> (f32, f32) {
@@ -1263,6 +1267,8 @@ impl PageDecor {
 pub struct ColumnRegion {
     pub first_block: usize,
     pub layout: engine::ColumnLayout,
+    /// The last logical column that holds a block of the region.
+    pub last_column: usize,
     /// Top of the region's first line and bottom of its deepest column.
     pub top: f32,
     pub bottom: f32,
@@ -1274,9 +1280,10 @@ pub struct ColumnRegion {
 pub const COLUMN_RULE_WIDTH: f32 = 0.75;
 
 impl ColumnRegion {
-    /// The `w:sep` lines of this region: `(x, top, bottom)` per gap,
-    /// content-relative, spanning the region's deepest column. Empty
-    /// without a separator.
+    /// The `w:sep` lines of this region: `(x, top, bottom)` per gap up to
+    /// the last column the text reaches (Word draws none beside an empty
+    /// one, issue #729), content-relative, spanning the region's deepest
+    /// column. Empty without a separator.
     pub fn separator_rules(&self) -> Vec<(f32, f32, f32)> {
         if !self.layout.has_separator() || self.bottom <= self.top {
             return Vec::new();
@@ -1284,6 +1291,7 @@ impl ColumnRegion {
         self.layout
             .separator_xs()
             .into_iter()
+            .take(self.last_column)
             .map(|x| (x, self.top, self.bottom))
             .collect()
     }
@@ -1311,8 +1319,7 @@ impl PageBox {
         let Some(block) = self.blocks.get(block_idx) else {
             return whole;
         };
-        let col_x = block.origin().x - block.placement_dx();
-        region.layout.column(region.layout.index_of_origin(col_x))
+        region.layout.column(block.column_in(&region.layout))
     }
 }
 

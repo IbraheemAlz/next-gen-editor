@@ -185,7 +185,7 @@ impl DocumentTree {
             width_emu: cell_width
                 .map(|twips| i64::from(twips) * EMU_PER_TWIP)
                 .or_else(|| emu_from_pt(section.column_width_pt())),
-            page_height_emu: emu_from_pt(section.geometry.content_height()),
+            page_height_emu: emu_from_pt(section.page_geometry().content_height()),
         }
     }
 }

@@ -134,6 +134,20 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "default_tab_stop.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 2,
+        "paragraph_texts": [
+          "\tone\ttwo\t\tthree",
+          "1.\tHanging"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "drawing_objects_preserved.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -219,6 +233,21 @@
         "paragraph_texts": [
           "exotic run",
           "after"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "gutter_mirrored.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 3,
+        "paragraph_texts": [
+          "One: a sheet bound along one edge needs room for the binding there, so the text of a page is set in from that edge by the margin and by the gutter, and only by the margin from the other one.",
+          "Two: turn the sheet and the bound edge is on the other side of the text, so the page on the back is set in from the right by the margin and by the gutter, and only by the margin from the left.",
+          "Three: the next sheet starts over with its bound edge on the left."
         ]
       },
       "roundtrip": {
@@ -941,6 +970,39 @@
           "commented text",
           "pictures ￼￼",
           "last paragraph"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "word_tabs.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 21,
+        "paragraph_texts": [
+          "1a\tb\tc\td default grid",
+          "2a\tfirst line 700 in, left stop 2500",
+          "3a\thanging 700 at 1400: the tab goes to 1400? and this text wraps to a second line that starts at the indent of the paragraph, 1400 twips",
+          "4a\tb\thanging 1400 at 2200, own stop at 1500",
+          "5 long first word\thanging 700 at 1400 but the text passes 1400",
+          "6 left\tright stop at 9000 with dots",
+          "7 left\tright stop at 9000 and then a text that is far too long to fit in front of the stop so that it has to wrap somewhere, where?",
+          "8 left\tcentred at 4500\tright 9000",
+          "9\t12.5",
+          "9\t1234.56 decimal at 3000",
+          "10\tstop beyond the right margin (10500)",
+          "11 right indent 2000\tright stop at 9000 outside the indent",
+          "12 a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a\ttab near the end of the line",
+          "13 bar stop at 5000\ttext",
+          "14 justified line with a\ttab in it and then enough text to make this line wrap so that it is justified up to its right edge, really",
+          "15 centred\tparagraph with a tab",
+          "أ\tب\tج الشبكة",
+          "محطة يسار\tعند 2500",
+          "محطة يمين\tعند 9000",
+          "الوسط\tعند 4500",
+          "أ\tمعلقة 700 عند 1400 نص طويل يلتف إلى سطر ثان حتى نرى أين يبدأ السطر الثاني من هذه الفقرة في الصفحة الآن"
         ]
       },
       "roundtrip": {

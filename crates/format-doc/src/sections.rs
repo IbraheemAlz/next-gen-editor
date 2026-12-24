@@ -23,7 +23,7 @@ const PART: &str = "Table: PlcfSed";
 const MAX_SECTIONS: usize = 10_000;
 
 /// One section: it ends with the character before `end_cp`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Section {
     pub(crate) end_cp: u32,
     pub(crate) props: SectionGeometry,

@@ -137,8 +137,29 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
                 at: bpos_top(0, 0),
                 count: 2,
                 gutter_pt: bad,
+                cols: Vec::new(),
+                separator: None,
             },
             "SetColumns: gutter_pt is ",
+        ),
+        (
+            Command::SetColumns {
+                at: bpos_top(0, 0),
+                count: 2,
+                gutter_pt: 36.0,
+                cols: vec![
+                    BridgeColumn {
+                        width_pt: 144.0,
+                        space_pt: 36.0,
+                    },
+                    BridgeColumn {
+                        width_pt: bad,
+                        space_pt: 0.0,
+                    },
+                ],
+                separator: None,
+            },
+            "SetColumns: cols[1].width_pt is ",
         ),
         (
             Command::SetPageMargins {

@@ -838,11 +838,15 @@ fn read_docx_scoped(
         /* Issue #826 — how neighbouring paragraphs' spacing combines
         (read-only: the part passes through). */
         document.settings.no_html_auto_spacing = settings.no_html_auto_spacing;
+        /* Issue #610 — where a section's gutter goes (read-only). */
+        document.settings.gutter_at_top = settings.gutter_at_top;
         /* Issue #326 — hyphenation (read-only: the part passes through). */
         document.settings.auto_hyphenation = settings.auto_hyphenation;
         document.settings.hyphenation_zone = settings.hyphenation_zone;
         document.settings.consecutive_hyphen_limit = settings.consecutive_hyphen_limit;
         document.settings.do_not_hyphenate_caps = settings.do_not_hyphenate_caps;
+        /* Issue #639 — the automatic tab grid (read-only too). */
+        document.settings.default_tab_stop = settings.default_tab_stop_twips;
         /* Issue #345 — the editing restriction the engine enforces (the
         part's bytes still pass through verbatim). */
         document.settings.protection = settings.protection.clone();

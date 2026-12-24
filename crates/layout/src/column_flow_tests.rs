@@ -322,7 +322,8 @@ fn continuous_section_balances_uneven_columns() {
 fn separator_line_runs_down_the_middle_of_each_gap() {
     let mut spec = left_preset();
     spec.separator = true;
-    let pages = flow(&spec, false, &[300], false);
+    /* 34 lines of 14 words fill the first column, the rest is in the second. */
+    let pages = flow(&spec, false, &[600], false);
     let region = &pages[0].decor.columns[0];
     let rules = region.separator_rules();
     assert_eq!(rules.len(), 1);
@@ -331,13 +332,39 @@ fn separator_line_runs_down_the_middle_of_each_gap() {
     assert_eq!(top, 0.0);
     assert_eq!(bottom, region.bottom);
     assert!(bottom > 0.0);
-    let plain = flow(&left_preset(), false, &[300], false);
+    let plain = flow(&left_preset(), false, &[600], false);
     assert!(plain[0].decor.columns[0].separator_rules().is_empty());
     assert_ne!(
         geometry_fingerprint(&pages),
         geometry_fingerprint(&plain),
         "the rule is painted geometry"
     );
+}
+
+/// Word draws the line between two columns only once the text has reached
+/// the second one (measured in Word's own page rendering, issue #729): text
+/// that ends in the first of three columns has no line beside it, text that
+/// ends in the second has one, from the top of the text to the bottom of the
+/// deepest column. A right-to-left section counts its columns from the right.
+#[test]
+fn the_separator_line_stops_at_the_last_column_the_text_reaches() {
+    let cw = content_width();
+    let spec = uneven(&[(144.0, 36.0), (100.0, 36.0), (cw - 316.0, 0.0)], true);
+    for (rtl, gaps) in [(false, [162.0, 298.0]), (true, [cw - 162.0, cw - 298.0])] {
+        /* A 144 pt line holds 14 words, a 100 pt one 10; 34 lines a column. */
+        for (words, columns) in [(40, 1), (600, 2), (1000, 3)] {
+            let pages = flow(&spec, rtl, &[words], false);
+            let region = &pages[0].decor.columns[0];
+            let used = paragraphs(&pages[0]).len();
+            assert_eq!(used, columns, "{words} words, rtl {rtl}");
+            let rules = region.separator_rules();
+            assert_eq!(rules.len(), columns - 1, "{words} words, rtl {rtl}");
+            for ((x, top, bottom), want) in rules.iter().zip(gaps) {
+                assert!(approx(*x, want), "{x}, want {want} (rtl {rtl})");
+                assert_eq!((*top, *bottom), (0.0, region.bottom));
+            }
+        }
+    }
 }
 
 /// Without a reflow (a tool with no shaping pipeline) the tail keeps the
