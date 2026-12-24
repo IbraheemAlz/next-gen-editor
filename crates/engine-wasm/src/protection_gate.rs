@@ -22,9 +22,7 @@
 //!     content control, a legacy text form field, an unprotected
 //!     section. A text-form-field edit is PERFORMED here
 //!     (`fill_form_text_field` keeps the field around what is typed —
-//!     the generic path would type outside the caret-atomic field), and
-//!     so is a replacement that starts on a run-level control's opener
-//!     (inserted before the old text is removed, so it stays inside).
+//!     the generic path would type outside the caret-atomic field).
 //!   - while a header / footer / note / text-box story is active, a class
 //!     passes only by [`bridge::ProtectionClass::admitted_in_story_by`]:
 //!     `trackedChanges` admits text edits and run formatting (recorded there
@@ -52,6 +50,9 @@ pub(crate) struct TextTarget {
     /// edited a character at a time, never deleted whole.
     raw_delete: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
 }
+
+/// Stands for the text of a rich paste, which its handler reads.
+const PASTED: &str = "x";
 
 /// What a text command amounts to before dispatch.
 pub(crate) enum TextIntent {
@@ -292,12 +293,14 @@ impl Engine {
         match region {
             None => Some(self.protection_refusal(mode, cmd, refuse_why)),
             Some(FormRegion::UnprotectedSection | FormRegion::BlockSdt) => None,
+            Some(FormRegion::TextField { .. }) if matches!(cmd, Command::PasteHtml { .. }) => {
+                Some(self.protection_refusal(mode, cmd, refuse_why))
+            }
             Some(FormRegion::TextField { field }) => Some(self.perform_form_edit(cmd, |e| {
                 e.fill_text_field(&doc, &target.start, &target.end, field, &target.text)
             })),
             /* Issue #862 — the control gate, right behind this one, knows
-            placeholders, check boxes, what a control does not take and how
-            text replaces the beginning of its content. */
+            placeholders, check boxes and what a control does not take. */
             Some(FormRegion::RunSdt { .. }) => None,
         }
     }
@@ -424,7 +427,7 @@ impl Engine {
                     .selection
                     .as_ref()
                     .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
-                if text.contains(['\n', '\r']) {
+                if text.contains(['\n', '\r']) && self.joins_pasted_lines().is_none() {
                     let (start, end) = selection_or(caret);
                     TextIntent::Edit(TextTarget {
                         start,
@@ -438,12 +441,16 @@ impl Engine {
                 }
             }
             /* Rich paste may insert paragraphs and tables: only a
-            block-level content control can take it. */
+            block-level content control can take it, or one that has none
+            and gets its text (issue #1120). */
             Command::PasteHtml { .. } => {
                 let caret = self
                     .selection
                     .as_ref()
                     .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
+                if self.joins_pasted_lines().is_some() {
+                    return typing(caret, PASTED);
+                }
                 let (start, end) = selection_or(caret);
                 TextIntent::Edit(TextTarget {
                     start,

@@ -1184,9 +1184,9 @@ fn ppr_children(
     if let Some(a) = props.alignment {
         ch.push(rank(b"w:jc"), format!("<w:jc w:val=\"{}\"/>", jc_val(a)));
     }
-    /* Issue #81 — a style's `<w:outlineLvl>` (the TOC heading cascade).
-    Paragraph callers clear the field (their direct element rides the
-    grab bag; a style-inherited level must not be baked in). */
+    /* Issue #81 — `<w:outlineLvl>` (the TOC heading cascade): a style's, or
+    a paragraph's own where its bag does not spell it ([`keep_own_values`]:
+    an inherited level must not be baked in). */
     if let Some(l) = props.outline_level
         && !engine::GrabBag::fragments_of(&props.grab_bag)
             .iter()
@@ -1197,9 +1197,8 @@ fn ppr_children(
             format!("<w:outlineLvl w:val=\"{l}\"/>"),
         );
     }
-    /* Issue #95 — a style's `<w:widowControl>`; same contract as
-    `outlineLvl` above (paragraph callers clear it, the direct element
-    rides the grab bag). */
+    /* Issue #95 — `<w:widowControl>`; same contract as `outlineLvl`
+    above. */
     if let Some(on) = props.widow_control
         && !engine::GrabBag::fragments_of(&props.grab_bag)
             .iter()
@@ -1214,7 +1213,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #818 — a style's `<w:contextualSpacing>`; same contract as
+    /* Issue #818 — `<w:contextualSpacing>`; same contract as
     `widowControl` above. */
     if let Some(on) = props.contextual_spacing
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1230,7 +1229,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #326 — a style's `<w:suppressAutoHyphens>`; same contract as
+    /* Issue #326 — `<w:suppressAutoHyphens>`; same contract as
     `widowControl` above. */
     if let Some(on) = props.suppress_auto_hyphens
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1246,7 +1245,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #487 — a style's `<w:suppressLineNumbers>`; same contract as
+    /* Issue #487 — `<w:suppressLineNumbers>`; same contract as
     `suppressAutoHyphens` above. */
     if let Some(on) = props.suppress_line_numbers
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1272,6 +1271,18 @@ fn ppr_children(
     }
     ch.push_bag(&props.grab_bag, ppr_child_rank);
     ch
+}
+
+/// `props` with nothing inherited in the children the reader keeps as bytes
+/// ([`crate::schema::ct_ppr::ppr_child_is_read_only`]): what the paragraph
+/// says of them itself, `own`. Its bag spells it already where it was read
+/// from a file; a pasted paragraph has no bag (issue #1103).
+fn keep_own_values(props: &mut ParaProperties, own: &ParaProperties) {
+    props.outline_level = own.outline_level;
+    props.widow_control = own.widow_control;
+    props.contextual_spacing = own.contextual_spacing;
+    props.suppress_auto_hyphens = own.suppress_auto_hyphens;
+    props.suppress_line_numbers = own.suppress_line_numbers;
 }
 
 /// Serialize one paragraph. A span-free paragraph with default `props` emits
@@ -1300,30 +1311,12 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     let body_from = out.len();
     let source_ppr = markup.and_then(|m| m.ppr.as_ref());
     let inherited_bidi = direction_is_inherited(para);
-    let props = if para.props.outline_level.is_some()
-        || para.props.widow_control.is_some()
-        || para.props.contextual_spacing.is_some()
-        || para.props.suppress_auto_hyphens.is_some()
-        || para.props.suppress_line_numbers.is_some()
-        || inherited_bidi
-    {
-        let mut p = para.props.clone();
-        p.outline_level = None;
-        p.widow_control = None;
-        /* Issue #818 — read-only likewise. */
-        p.contextual_spacing = None;
-        /* Issue #326 — read-only like the two above (the direct element
-        rides the grab bag; a style-inherited value is not baked in). */
-        p.suppress_auto_hyphens = None;
-        /* Issue #487 — read-only likewise. */
-        p.suppress_line_numbers = None;
-        if inherited_bidi {
-            p.direction = None;
-        }
-        std::borrow::Cow::Owned(p)
-    } else {
-        std::borrow::Cow::Borrowed(&para.props)
-    };
+    let mut own = para.props.clone();
+    keep_own_values(&mut own, &para.direct_overrides);
+    if inherited_bidi {
+        own.direction = None;
+    }
+    let props = std::borrow::Cow::Owned::<ParaProperties>(own);
     /* Issue #293 — the mark's rPr spells the modeled mark style. */
     let props = match with_mark_style(&props, para.mark_style.as_deref()) {
         Some(p) => std::borrow::Cow::Owned(p),
@@ -1640,7 +1633,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
             // element itself rides `grab_bag`.
             change: _,
-            // Read-only, cleared by `serialize_paragraph_body`.
+            // The paragraph's own already ([`keep_own_values`]).
             outline_level: _,
             widow_control: _,
             contextual_spacing: _,
@@ -1791,12 +1784,10 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
         para.direct_list_binding(),
         para.section_end.as_deref(),
     );
-    rec.outline_level = None;
-    rec.widow_control = None;
-    rec.contextual_spacing = None;
-    /* Issue #326 — cleared on the live side too (read-only). */
-    rec.suppress_auto_hyphens = None;
-    rec.suppress_line_numbers = None;
+    keep_own_values(
+        &mut rec,
+        sp.direct.as_deref().unwrap_or(&Default::default()),
+    );
     /* The live direction was dropped as inherited from the style
     (issue #202): the same value recorded is inherited too. */
     if live.direction.is_none()
@@ -12086,3 +12077,8 @@ mod formula_tests;
 #[cfg(test)]
 #[path = "writer_link_tests.rs"]
 mod link_tests;
+
+/// Issue #1103 — a paragraph's own values that no source bytes say.
+#[cfg(test)]
+#[path = "writer_own_values_tests.rs"]
+mod own_values_tests;

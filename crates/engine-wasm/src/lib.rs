@@ -72,6 +72,7 @@ mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
 mod content_controls;
+mod control_text;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
 mod export_report;
@@ -120,6 +121,8 @@ mod picture_commands;
 mod picture_insert;
 /// Issue #853 — where the pictures of tables and notes stand.
 mod picture_rects;
+mod plain_paste;
+use plain_paste::PutOver;
 mod read_report;
 mod references;
 /// Issues #708 / #712 — a crash-recovery journal that replays without
@@ -6200,22 +6203,9 @@ fn is_no_text(c: char) -> bool {
 
 /// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
 /// marked as deleted is on its way out, so a paragraph typed over in review
-/// mode turns as it does without. One pass over the text and the deletions: a
-/// file may hold any number of both.
+/// mode turns as it does without.
 fn keeps_no_text(p: &engine::Paragraph, from: usize) -> bool {
-    let deletions = p.revisions.iter().filter(|r| r.kind.removes_on_accept());
-    let mut deletions: Vec<_> = deletions
-        .map(|r| (r.start as usize, r.end as usize))
-        .collect();
-    deletions.sort_unstable();
-    let mut deletions = deletions.into_iter().peekable();
-    let mut gone_to = 0;
-    p.text.char_indices().all(|(at, c)| {
-        while let Some((_, end)) = deletions.next_if(|(start, _)| *start <= at) {
-            gone_to = gone_to.max(end);
-        }
-        at < from || at < gone_to || is_no_text(c)
-    })
+    p.kept_chars().all(|(at, c)| at < from || is_no_text(c))
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`
@@ -20258,55 +20248,6 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// Story `PastePlain` — multiline plain-text paste into the band.
-    fn story_paste_plain(&mut self, text: String) -> Event {
-        let Some(sel) = self.selection.clone() else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSelection,
-                "PastePlain: no active selection",
-            );
-        };
-        let Some(temp) = self.story_doc() else {
-            return self.story_vanished();
-        };
-        let (start, end) = ordered(sel.anchor, sel.caret);
-        /* Issue #605 — a double-clicked word's trailing separators stay
-        before the next word, as for typing. */
-        let end = typing_replace_end(&temp, &start, end, &text);
-        /* Issue #561 — pasted where the range's start landed. */
-        let (base, start) = match self.replace_base("PastePlain", &temp, &start, end) {
-            Ok(r) => r,
-            Err(e) => return *e,
-        };
-        /* Issue #731 — the lines decide their paragraphs' direction as
-        if typed. */
-        let typed = multiline_typed_direction(&base, &start, &text);
-        /* Issue #368 — recorded like the body's paste (#366). */
-        let date = self.tracking_changes.then(|| self.current_review_date());
-        let review = self.review_stamp(date.as_deref());
-        let at = to_engine_pos(start.clone());
-        let (new_doc, caret_pos) = match review {
-            Some(r) => base.tracked_insert_multiline(at, &text, r.author, r.date),
-            None => base.insert_multiline(at, &text),
-        };
-        let caret = BridgeLogicalPos {
-            path: engine_to_bridge_path(caret_pos.path),
-            offset: caret_pos.offset,
-        };
-        let new_doc = hidden_view::shown_lines(new_doc, &start, &caret);
-        let new_doc = match typed {
-            Some((line, d)) => with_typed_direction(
-                new_doc,
-                &block_path_plus(&start.path, line),
-                &caret.path,
-                Some(d),
-                review,
-            ),
-            None => new_doc,
-        };
-        self.commit_story_edit(&new_doc, caret)
-    }
-
     /// The active story's part disappeared out from under us (an undo
     /// past materialize-on-enter). Drop back to body editing.
     fn story_vanished(&mut self) -> Event {
@@ -21902,6 +21843,21 @@ impl Engine {
     /// replace any non-empty selection with `text`, then place the caret
     /// after it.
     fn do_insert_text_interactive(&mut self, at: BridgeLogicalPos, text: String) -> Event {
+        self.put_over_selection(at, &|engine, doc, start, end| {
+            let armed = engine.pending_format.clone();
+            let (new_doc, start) = engine.typed_over(doc, start, end, &text, armed)?;
+            let caret = BridgeLogicalPos {
+                offset: start.offset + text.len() as u32,
+                path: start.path,
+            };
+            Ok((new_doc, caret))
+        })
+    }
+
+    /// One edit in the body or the story being edited: what `put` makes of
+    /// the document with something in the place of the selection (at `at`
+    /// without one), and where the caret stands then.
+    fn put_over_selection(&mut self, at: BridgeLogicalPos, put: PutOver<'_>) -> Event {
         let in_story = self.story_active();
         let story_tree;
         let doc = if in_story {
@@ -21923,14 +21879,9 @@ impl Engine {
                 (at.clone(), at)
             }
         };
-        let armed = self.pending_format.clone();
-        let (new_doc, start) = match self.typed_over(doc, &start, end, &text, armed) {
-            Ok(typed) => typed,
+        let (new_doc, caret) = match put(self, doc, &start, end) {
+            Ok(put) => put,
             Err(e) => return *e,
-        };
-        let caret = BridgeLogicalPos {
-            offset: start.offset + text.len() as u32,
-            path: start.path,
         };
         if in_story {
             self.commit_story_edit(&new_doc, caret)
@@ -21955,6 +21906,7 @@ impl Engine {
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
         let end = typing_replace_end(doc, start, end, text);
         let replaced = replaced_text_style(doc, start, &end);
+        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let (base, start) = self.replace_base("InsertText", doc, start, end)?;
         let was_empty = paragraph_is_empty(&base, &start);
         /* Issue #731 — text typed into an empty paragraph with no
@@ -21969,6 +21921,8 @@ impl Engine {
         } else {
             base.insert_text(at.clone(), text)
         };
+        /* Issue #1120 — over a content control's first words: its text. */
+        let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
         /* Issue #662 — with review mode on the direction is recorded too. */
         let review = self.tracking_changes.then_some(engine::ReviewStamp {
             author: &author,
@@ -21983,7 +21937,7 @@ impl Engine {
         new_doc = char_style::with_typing_format(new_doc, &start, text.len(), armed);
         /* Issue #293 — text typed into an empty paragraph formats its mark. */
         if was_empty {
-            new_doc = new_doc.mark_follows_text(&at.path);
+            new_doc = new_doc.mark_follows_text(&at.path, review);
         }
         Ok((new_doc, start))
     }
@@ -22049,16 +22003,20 @@ impl Engine {
         let author = self.review_author.clone();
         let date = self.current_review_date();
         let replaced = replaced_text_style(self.undo.current(), &start, &end);
+        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         /* Issue #561 — inserted where the range's start landed. */
         let (base, start) = match self.paste_base("ReplaceRange", &start, end) {
             Ok(r) => r,
             Err(e) => return *e,
         };
+        let at = to_engine_pos(start.clone());
         let new_doc = if tracking {
-            base.tracked_insert_text(to_engine_pos(start.clone()), &text, author, date)
+            base.tracked_insert_text(at.clone(), &text, author, date)
         } else {
-            base.insert_text(to_engine_pos(start.clone()), &text)
+            base.insert_text(at.clone(), &text)
         };
+        let doc = self.undo.current();
+        let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
         let new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` came out of `resolve_edit_range`, i.e.
         its offset is snapped to the paragraph (<= its byte length). */
@@ -23248,77 +23206,6 @@ impl Engine {
         }
     }
 
-    /// `Command::PastePlain` — insert clipboard text at the caret, replacing
-    /// any non-empty selection. Newlines split the text into separate
-    /// paragraphs (Backlog #12); a newline-free paste keeps the single-line
-    /// caret-relative path (so it still picks up any pending sticky style).
-    fn do_paste_plain(&mut self, text: String) -> Event {
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        /* Issue #789 — nothing to put in (every character was one a document
-        cannot hold, and the door dropped it): the document and the selection
-        stay, as for a rich paste without content below. Going on would
-        replace the selection by nothing, which deletes a selected picture. */
-        if normalized.is_empty() {
-            return self.selection_changed();
-        }
-        if self.story_active() {
-            return self.story_paste_plain(normalized);
-        }
-        let at = self
-            .selection
-            .as_ref()
-            .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
-        if !normalized.contains('\n') {
-            return self.do_insert_text_interactive(at, normalized);
-        }
-        /* Multi-line: replace any non-empty selection, then insert the text
-        with a paragraph break at every newline. The caret lands at the end
-        of the final pasted line. */
-        let sel = self.selection.clone().unwrap_or(SelectionState {
-            anchor: at.clone(),
-            caret: at,
-            ideal_x: None,
-            kind: SelectionKind::Linear,
-        });
-        let (start, end) = ordered(sel.anchor, sel.caret);
-        /* Issue #605 — a double-clicked word's trailing separators stay
-        before the next word, as for typing (`a\nb` over `two ` in
-        `one two three` gives `one a` / `b three`). */
-        let end = typing_replace_end(self.undo.current(), &start, end, &normalized);
-        let (base, start) = match self.paste_base("PastePlain", &start, end) {
-            Ok(d) => d,
-            Err(e) => return *e,
-        };
-        /* Issue #731 — the lines decide their paragraphs' direction as
-        if typed with Enter between them. */
-        let typed = multiline_typed_direction(&base, &start, &normalized);
-        let first = start.clone();
-        /* Issue #366 — with review mode on, every pasted line is a
-        tracked insertion and every newline an inserted paragraph mark. */
-        let date = self.tracking_changes.then(|| self.current_review_date());
-        let review = self.review_stamp(date.as_deref());
-        let (new_doc, caret) = match review {
-            Some(r) => {
-                base.tracked_insert_multiline(to_engine_pos(start), &normalized, r.author, r.date)
-            }
-            None => base.insert_multiline(to_engine_pos(start), &normalized),
-        };
-        let caret = to_bridge_pos(caret);
-        let new_doc = hidden_view::shown_lines(new_doc, &first, &caret);
-        /* Issue #662 — with review mode on the stamp is recorded. */
-        let new_doc = match typed {
-            Some((line, d)) => with_typed_direction(
-                new_doc,
-                &block_path_plus(&first.path, line),
-                &caret.path,
-                Some(d),
-                review,
-            ),
-            None => new_doc,
-        };
-        self.commit_edit(new_doc, caret)
-    }
-
     /// Issue #366 — the tree a REPLACE of `[start, end)` (typing, Enter, a
     /// paste, an IME commit) lands in: the range removed (`start == end`:
     /// the current tree) or, with review mode on, recorded as a tracked
@@ -23404,7 +23291,7 @@ impl Engine {
         /* Issue #616 — the pictures the fragment carried that did not
         come across ride the reply (the text arrives either way), so the
         shell can say so instead of dropping them in silence. */
-        let skipped = pictures_not_pasted(std::mem::take(&mut adopted.skipped));
+        let mut skipped = pictures_not_pasted(std::mem::take(&mut adopted.skipped));
         if blocks_in.is_empty() {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
@@ -23412,6 +23299,11 @@ impl Engine {
         /* Issue #833 — cells over a table's cells take their places. */
         if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
             return with_pictures_not_pasted(reply, skipped);
+        }
+        /* Issue #1120 — a control that holds text alone gets the text. */
+        if let Some((text, left)) = self.text_for_control(&blocks_in) {
+            skipped.extend(left);
+            return with_pictures_not_pasted(self.do_paste_plain(text), skipped);
         }
         let sel = self.selection.clone().unwrap_or(SelectionState {
             anchor: at.clone(),
@@ -23423,6 +23315,7 @@ impl Engine {
         /* Issue #605 — as typing: the separators a double-click selects
         after a word stay before the next one. */
         let end = typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
+        let replaced = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let (mut base, start) = match self.replace_base("PasteHtml", &into, &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
@@ -23450,6 +23343,14 @@ impl Engine {
                 base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
+        };
+        /* Issue #1120 — over a content control's first words: its text. */
+        let new_doc = match blocks_in.first() {
+            Some(engine::Block::Paragraph(p0)) => {
+                let len = p0.text.len() as u32;
+                into.text_in_its_control(new_doc, (&replaced.0, &replaced.1), &from, len)
+            }
+            _ => new_doc,
         };
         /* Issue #1086 — the notes of the references among it. */
         let new_doc = new_doc.with_pasted_notes(&notes, review);
@@ -23680,18 +23581,23 @@ impl Engine {
         let history = self.story_history();
         let story = self.live_story();
         let body = engine::StoryRef::default();
+        /* Issue #1120 — a control this emptied shows its prompt again. */
+        let (shown, prompts) = self.with_prompts_back(&new_doc);
         let moved = |sel: Option<SelectionState>, at: &engine::StoryRef| {
             let to =
                 |p: BridgeLogicalPos| to_bridge_pos(map.after(&new_doc, at, &to_engine_pos(p)).pos);
-            sel.map(|sel| SelectionState {
-                anchor: to(sel.anchor),
-                caret: to(sel.caret),
-                ..sel
+            sel.map(|sel| {
+                let (anchor, caret) = prompts.moved(at, to(sel.anchor), to(sel.caret));
+                SelectionState {
+                    anchor,
+                    caret,
+                    ..sel
+                }
             })
         };
         self.selection = moved(self.selection.take(), &story);
         self.stashed_body_selection = moved(self.stashed_body_selection.take(), &body);
-        self.undo.push(new_doc);
+        self.undo.push(shown);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
         self.layout_cache.get_mut().clear();
@@ -37196,9 +37102,24 @@ mod clipboard_object_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
+/// Issues #1114 / #373 — a paste beside text leaves the paragraph's look
+/// alone (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_beside_text_tests;
 /// Issue #1084 — text with its look pasted into a story (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_in_story_tests;
+/// Issue #1120 — a paste goes into the content control (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_into_control_tests;
+/// Issues #1094 / #309 / #1124 — every line of pasted plain text looks like
+/// text typed there (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_lines_tests;
+/// Issue #1107 — the look a reviewed paste gives a paragraph is recorded
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_look_review_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -37207,6 +37128,10 @@ mod paste_notice_tests;
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_paragraph_look_tests;
+/// Issue #629 — a paste lies on the page as the saved file reopens
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_reopen_tests;
 /// Issue #904 — paragraph commands on the cells selected in a story
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
