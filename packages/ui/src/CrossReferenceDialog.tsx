@@ -19,10 +19,11 @@ import {
     type ReferenceContent,
     type ReferenceTarget,
 } from '@nge/core';
-import { choices, contents, referenceTypes } from './crossReferenceModel';
+import { choices, contents, referenceTypes, typeName } from './crossReferenceModel';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
@@ -100,22 +101,22 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
     return (
         <Dialog
             open={props.open}
-            title="Cross-reference"
+            title={t('Cross-reference')}
             onClose={close}
             size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="submit"
                         form={`${id}-form`}
                         disabled={blocked()}
-                        title={gate.title('Insert the reference; F9 updates it')}
+                        title={gate.title(t('Insert the reference; F9 updates it'))}
                     >
-                        Insert
+                        {t('Insert')}
                     </button>
                 </>
             }
@@ -130,23 +131,23 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
                 }}
             >
                 <label class="nge-refs__field">
-                    <span class="nge-form__label">Reference type</span>
+                    <span class="nge-form__label">{t('Reference type')}</span>
                     <select
                         class="nge-form__input"
                         autofocus
                         onChange={(e) => choose(e.currentTarget.value)}
                     >
                         <For each={referenceTypes(targets())}>
-                            {(t) => (
-                                <option value={t.id} dir="auto" selected={t.id === type()}>
-                                    {t.shown}
+                            {(kind) => (
+                                <option value={kind.id} dir="auto" selected={kind.id === type()}>
+                                    {typeName(kind)}
                                 </option>
                             )}
                         </For>
                     </select>
                 </label>
                 <label class="nge-refs__field">
-                    <span class="nge-form__label">Insert reference to</span>
+                    <span class="nge-form__label">{t('Insert reference to')}</span>
                     <select
                         class="nge-form__input"
                         onChange={(e) => setContent(e.currentTarget.value as ReferenceContent)}
@@ -154,14 +155,14 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
                         <For each={contents(type())}>
                             {(o) => (
                                 <option value={o.content} selected={o.content === content()}>
-                                    {o.shown}
+                                    {t(o.shown)}
                                 </option>
                             )}
                         </For>
                     </select>
                 </label>
                 <label class="nge-refs__field">
-                    <span class="nge-form__label">For which</span>
+                    <span class="nge-form__label">{t('For which')}</span>
                     <select
                         class="nge-refs__list"
                         size={8}
@@ -189,10 +190,10 @@ export const CrossReferenceDialog: Component<CrossReferenceDialogProps> = (props
                         checked={link()}
                         onChange={(e) => setLink(e.currentTarget.checked)}
                     />
-                    Insert as hyperlink
+                    {t('Insert as hyperlink')}
                 </label>
                 <p class="nge-form__message" id={`${id}-message`} role="status">
-                    {message() || (offered().length === 0 ? 'The document has none yet.' : '')}
+                    {message() || (offered().length === 0 ? t('The document has none yet.') : '')}
                 </p>
             </form>
         </Dialog>

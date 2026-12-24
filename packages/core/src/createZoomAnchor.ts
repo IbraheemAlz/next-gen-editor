@@ -67,28 +67,35 @@ export interface ZoomAnchorOptions {
  *  held Ctrl+= asks every key repeat) shares ONE anchor: what the user
  *  was looking at before the first request is still what they want kept. */
 interface Pending {
-    readonly anchor: ZoomAnchor;
+    anchor: ZoomAnchor;
     /** The whole caret was in the window, not only its height. */
-    readonly caretInView: boolean;
+    caretInView: boolean;
     /** The zoom whose page cards the DOM shows and the anchor was last
      *  placed against (the zoom the anchor was taken at, until a paint). */
     settledZoom: number;
     /** The latest zoom a request asked for. */
     target: number;
-    /** The last request or paint (for the lifetime bound). */
+    /** Zooms the engine has not answered: it lays out the pages before it
+     *  does, however long they are (issue #1112). */
+    waiting: number;
+    /** The last answer or paint (for the lifetime bound). */
     at: number;
+    /** Where the window stood when the anchor was taken or put back. */
+    scrollTop: number;
 }
 
 /** A zoom request that never produces its zoom (clamped to the current
  *  one, refused, a trapped worker) leaves no anchor behind. */
 const PENDING_TTL_MS = 3000;
 
-const hosts = new WeakMap<EngineHandle, (target: number) => void>();
+type Begin = (target: number) => (() => void) | undefined;
+const hosts = new WeakMap<EngineHandle, Begin>();
 
-/** Called by the facade's `setZoom` before it dispatches. A no-op for an
- *  engine no host mounted {@link createZoomAnchor} for. */
-export function beginZoomAnchor(engine: EngineHandle, target: number): void {
-    hosts.get(engine)?.(target);
+/** Called by the facade's `setZoom` before it dispatches; the answer is called
+ *  when the engine has replied. A no-op for an engine no host mounted
+ *  {@link createZoomAnchor} for. */
+export function beginZoomAnchor(engine: EngineHandle, target: number): (() => void) | undefined {
+    return hosts.get(engine)?.(target);
 }
 
 const now = (): number => performance.now();
@@ -110,24 +117,43 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
     };
 
     const live = (p: Pending | undefined): p is Pending =>
-        p !== undefined && now() - p.at < PENDING_TTL_MS;
+        p !== undefined && (p.waiting > 0 || now() - p.at < PENDING_TTL_MS);
 
-    const begin = (target: number): void => {
-        if (!enabled()) return;
+    const answer = (p: Pending): (() => void) => {
+        p.waiting += 1;
+        return () => {
+            p.waiting -= 1;
+            p.at = now();
+            const viewport = opts.viewport();
+            if (pending !== p || !viewport) return;
+            /* Somebody who scrolled while the engine worked looks at something
+               else now. The page cards have their old size until the paint. */
+            if (Math.abs(viewport.scrollTop - p.scrollTop) < 1) return;
+            const view = { scrollTop: viewport.scrollTop, clientHeight: viewport.clientHeight };
+            const { y, kind } = chooseAnchorPoint(view, undefined);
+            const anchor = captureAnchor(y, kind, view, opts.pages(viewport), p.settledZoom);
+            if (!anchor) return;
+            p.anchor = anchor;
+            p.caretInView = false;
+            p.scrollTop = view.scrollTop;
+        };
+    };
+
+    const begin: Begin = (target) => {
+        if (!enabled()) return undefined;
         const viewport = opts.viewport();
-        if (!viewport || !(target > 0)) return;
+        if (!viewport || !(target > 0)) return undefined;
         /* A zoom already in flight keeps ITS anchor: the user has not seen
            the intermediate state, so what they were looking at is still the
            first thing (offsets at 100 % do not depend on the zoom). */
         if (live(pending)) {
             pending.target = target;
-            pending.at = now();
-            return;
+            return answer(pending);
         }
         const zoom = untrack(state.zoom);
         if (sameZoom(target, zoom)) {
             pending = undefined;
-            return;
+            return undefined;
         }
         const view = { scrollTop: viewport.scrollTop, clientHeight: viewport.clientHeight };
         const caret = untrack(state.caret);
@@ -141,8 +167,17 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
             box.left + box.width > viewport.scrollLeft &&
             box.left < right;
         pending = anchor
-            ? { anchor, caretInView, settledZoom: zoom, target, at: now() }
+            ? {
+                  anchor,
+                  caretInView,
+                  settledZoom: zoom,
+                  target,
+                  waiting: 0,
+                  at: now(),
+                  scrollTop: view.scrollTop,
+              }
             : undefined;
+        return pending && answer(pending);
     };
 
     /** Scroll so the anchor is back at its viewport offset against the
@@ -161,6 +196,7 @@ export function createZoomAnchor(opts: ZoomAnchorOptions): void {
         const box = caret && opts.caretBox(caret, viewport);
         const to = box && revealScroll(viewport, box);
         if (to) viewport.scrollLeft = to.left;
+        p.scrollTop = viewport.scrollTop;
     };
 
     /** The second pass, a frame after a paint: the page cards resize on the

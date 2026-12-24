@@ -213,6 +213,11 @@ pub fn check_revision_ranges(doc: &DocumentTree) -> Result<(), String> {
 pub(crate) trait RangeOverlay {
     fn range(&self) -> (u32, u32);
     fn set_range(&mut self, start: u32, end: u32);
+    /// Whether it belongs to exactly the bytes it covers: what takes their
+    /// place is not under it.
+    fn goes_with_its_bytes(&self) -> bool {
+        false
+    }
 }
 
 impl RangeOverlay for Hyperlink {
@@ -222,6 +227,10 @@ impl RangeOverlay for Hyperlink {
     fn set_range(&mut self, start: u32, end: u32) {
         self.start = start;
         self.end = end;
+    }
+    /// Issue #894 — the link of an object itself.
+    fn goes_with_its_bytes(&self) -> bool {
+        self.in_drawing
     }
 }
 
@@ -239,6 +248,9 @@ impl RangeOverlay for Revision {
 fn remap_ranges<T: RangeOverlay>(items: &mut Vec<T>, edit: TextEdit) {
     items.retain_mut(|it| {
         let (s, e) = it.range();
+        if it.goes_with_its_bytes() && edit.at <= s && e <= edit.at + edit.removed {
+            return false;
+        }
         match edit.map_range(s, e) {
             Some((s, e)) => {
                 it.set_range(s, e);

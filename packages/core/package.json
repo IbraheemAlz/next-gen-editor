@@ -26,6 +26,10 @@
     "./style-faces": {
       "types": "./src/styleFaces.ts",
       "import": "./src/styleFaces.ts"
+    },
+    "./word-files": {
+      "types": "./src/wordFiles.ts",
+      "import": "./src/wordFiles.ts"
     }
   },
   "files": [

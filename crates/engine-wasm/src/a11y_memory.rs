@@ -7,7 +7,7 @@
 //! [`A11yPatch::Shift`] moves the block numbers they name.
 
 use super::*;
-use incremental_layout::{common_ends, same_rules};
+use incremental_layout::same_rules;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -229,13 +229,13 @@ impl Engine {
     /// (PHASE_4_HEADLESS_UI.md §10).
     fn read_a11y_in_full(&self) -> A11yMemory {
         let doc = self.undo.current();
-        let markers = if doc.footnote_stories.is_empty() && doc.endnote_stories.is_empty() {
-            HashMap::new()
+        let numbers = if doc.footnote_stories.is_empty() && doc.endnote_stories.is_empty() {
+            Rc::default()
         } else {
-            self.painted_note_markers(doc)
+            self.painted_note_numbers(doc)
         };
         let mut starts = Vec::with_capacity(doc.blocks.len() + 1);
-        let nodes = self.read_a11y(&markers, HashSet::new(), |dirs, scope, notes| {
+        let nodes = self.read_a11y(&numbers.markers, HashSet::new(), |dirs, scope, notes| {
             let mut nodes = Vec::new();
             for (i, b) in doc.blocks.iter().enumerate() {
                 starts.push(nodes.len());
@@ -261,15 +261,14 @@ impl Engine {
                     nodes: build_a11y_nodes_of(blocks, dirs, scope),
                 }));
             });
-            /* Issue #203 — endnotes: one region each, in first-reference
-            order, as the contiguous tail of the tree (the mirror wraps it in
+            /* Issue #203 — endnotes: one region each, in the order they
+            count, as the contiguous tail of the tree (the mirror wraps it in
             a `role="doc-endnotes"` section). */
             if !doc.endnote_stories.is_empty() {
-                let mut seen = HashSet::new();
-                for r in doc.note_references() {
-                    if r.anchor.kind != engine::NoteKind::Endnote || !seen.insert(r.anchor) {
-                        continue;
-                    }
+                let order = doc.notes_in_order(doc.hidden_text(), &numbers.order);
+                let endnote =
+                    |r: &&engine::NoteReference| r.anchor.kind == engine::NoteKind::Endnote;
+                for r in order.iter().filter(endnote) {
                     let marker = notes.markers.get(&r.anchor).cloned().unwrap_or_default();
                     nodes.extend(build_a11y_note(doc, r.anchor, &marker, dirs));
                 }
@@ -279,8 +278,8 @@ impl Engine {
         A11yMemory {
             doc: doc.clone(),
             directions: self.a11y_directions(),
-            numbered_by_page: !doc.each_page_note_numbering().is_empty(),
-            markers,
+            numbered_by_page: NumberedByPage::of(doc).is_some(),
+            markers: numbers.markers.clone(),
             nodes,
             starts,
             #[cfg(test)]
@@ -308,6 +307,17 @@ impl Engine {
             };
             e.a11y_cache = Some(memory);
             patches
+        })
+    }
+
+    /// Issue #237 — whether the pages number the notes another way than the
+    /// mirror says: laying out more of a document can, and that is no edit.
+    /// While field codes are shown the pages are not those of the document.
+    pub(super) fn mirror_shows_other_note_numbers(&mut self) -> bool {
+        self.in_view(|e| {
+            let mirror = e.a11y_cache.as_ref().filter(|m| m.numbered_by_page);
+            let now = || e.painted_note_numbers(e.undo.current());
+            mirror.is_some_and(|m| !e.field_code_view && m.markers != now().markers)
         })
     }
 
@@ -383,7 +393,7 @@ impl Engine {
     fn a11y_since(&self, mut last: A11yMemory) -> (A11yMemory, Vec<A11yPatch>) {
         let doc = self.undo.current();
         let (old_len, new_len) = (last.doc.blocks.len(), doc.blocks.len());
-        let (first, back) = common_ends(&last.doc.blocks, &doc.blocks);
+        let (first, back) = last.doc.blocks.common_ends(&doc.blocks);
         let back = back.min(old_len - first).min(new_len - first);
         let (old_end, new_end) = (old_len - back, new_len - back);
 

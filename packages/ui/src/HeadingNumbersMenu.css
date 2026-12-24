@@ -1,0 +1,10 @@
+/* The numbers of the first three levels, one behind the other. */
+.nge-heading-numbers {
+    display: inline-flex;
+    gap: var(--nge-space-3);
+    white-space: nowrap;
+}
+
+.nge-heading-numbers > :first-child {
+    font-weight: 600;
+}

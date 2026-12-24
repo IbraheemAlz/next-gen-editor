@@ -24,6 +24,7 @@ import {
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
+import { t } from './language';
 import {
     canRepeat,
     marginSides,
@@ -48,8 +49,8 @@ export interface TablePropertiesDialogProps {
     onClose: () => void;
 }
 
-const span = (word: string, from: number, to: number) =>
-    from === to ? `${word} ${from + 1}` : `${word}s ${from + 1}–${to + 1}`;
+const span = (one: string, more: string, from: number, to: number) =>
+    from === to ? t(one, { n: from + 1 }) : t(more, { from: from + 1, to: to + 1 });
 
 export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (props) => {
     const cmd = createEditorCommands();
@@ -100,12 +101,12 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                 type="text"
                 inputmode="decimal"
                 aria-label={p.label}
-                title={p.unit === 'pt' ? 'Points, or a number with cm, mm or in' : undefined}
+                title={p.unit === 'pt' ? t('Points, or a number with cm, mm or in') : undefined}
                 value={p.value}
                 disabled={p.disabled ?? false}
                 onInput={(e) => p.onInput(e.currentTarget.value)}
             />
-            <span class="nge-form__hint">{p.unit}</span>
+            <span class="nge-form__hint">{t(p.unit)}</span>
         </span>
     );
     /** The four margins, named by the sides they are on on the page. */
@@ -120,9 +121,9 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
             <For each={marginSides(p.rtl)}>
                 {([side, name]) => (
                     <span class="nge-tprops__margin">
-                        <span aria-hidden="true">{name}</span>
+                        <span aria-hidden="true">{t(name)}</span>
                         <NumberBox
-                            label={name}
+                            label={t(name)}
                             unit="pt"
                             value={p.values[side]}
                             disabled={p.disabled ?? false}
@@ -156,20 +157,20 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
     return (
         <Dialog
             open={props.table !== undefined}
-            title="Table Properties"
+            title={t('Table Properties')}
             onClose={props.onClose}
             size="md"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="button"
                         onClick={() => void apply()}
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
@@ -184,26 +185,26 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                         }}
                     >
                         <fieldset class="nge-tprops__section">
-                            <legend class="nge-form__label">Table</legend>
+                            <legend class="nge-form__label">{t('Table')}</legend>
                             <div class="nge-form__row">
-                                <span>Alignment</span>
+                                <span>{t('Alignment')}</span>
                                 <select
                                     class="nge-form__select"
-                                    aria-label="Table alignment"
+                                    aria-label={t('Table alignment')}
                                     value={open().f.alignment}
                                     onChange={(e) =>
                                         set({ alignment: e.currentTarget.value as TableAlignment })
                                     }
                                 >
-                                    <option value="Start">Start</option>
-                                    <option value="Center">Center</option>
-                                    <option value="End">End</option>
+                                    <option value="Start">{t('Start')}</option>
+                                    <option value="Center">{t('Center')}</option>
+                                    <option value="End">{t('End')}</option>
                                 </select>
                             </div>
                             <div class="nge-form__row">
-                                <span>Indent from start</span>
+                                <span>{t('Indent from start')}</span>
                                 <NumberBox
-                                    label="Indent from start"
+                                    label={t('Indent from start')}
                                     unit="pt"
                                     value={open().f.indent}
                                     disabled={open().f.alignment !== 'Start'}
@@ -211,11 +212,11 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                 />
                             </div>
                             <div class="nge-form__row">
-                                <span>Preferred width</span>
+                                <span>{t('Preferred width')}</span>
                                 <span class="nge-form__inline">
                                     <select
                                         class="nge-form__select"
-                                        aria-label="Preferred width is in"
+                                        aria-label={t('Preferred width is in')}
                                         value={open().f.widthKind}
                                         onChange={(e) => {
                                             const widthKind = e.currentTarget.value as WidthKind;
@@ -228,12 +229,12 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                             });
                                         }}
                                     >
-                                        <option value="AUTO">Automatic</option>
-                                        <option value="POINTS">Points</option>
-                                        <option value="PERCENT">Percent</option>
+                                        <option value="AUTO">{t('Automatic')}</option>
+                                        <option value="POINTS">{t('Points')}</option>
+                                        <option value="PERCENT">{t('Percent')}</option>
                                     </select>
                                     <NumberBox
-                                        label="Preferred width"
+                                        label={t('Preferred width')}
                                         unit={open().f.widthKind === 'PERCENT' ? '%' : 'pt'}
                                         value={open().f.width}
                                         disabled={open().f.widthKind === 'AUTO'}
@@ -241,9 +242,9 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                     />
                                 </span>
                             </div>
-                            <div>Default cell margins</div>
+                            <div>{t('Default cell margins')}</div>
                             <MarginBoxes
-                                label="Default cell margins"
+                                label={t('Default cell margins')}
                                 rtl={open().t.bidi_visual}
                                 values={open().f.margins}
                                 onInput={(side, typed) =>
@@ -253,14 +254,19 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                         </fieldset>
                         <fieldset class="nge-tprops__section">
                             <legend class="nge-form__label">
-                                {span('Row', open().t.from_row, open().t.to_row)}
+                                {span(
+                                    'Row {n}',
+                                    'Rows {from}–{to}',
+                                    open().t.from_row,
+                                    open().t.to_row,
+                                )}
                             </legend>
                             <div class="nge-form__row">
-                                <span>Height</span>
+                                <span>{t('Height')}</span>
                                 <span class="nge-form__inline">
                                     <select
                                         class="nge-form__select"
-                                        aria-label="Row height is"
+                                        aria-label={t('Row height is')}
                                         value={open().f.heightKind}
                                         onChange={(e) => {
                                             const heightKind = e.currentTarget.value as HeightKind;
@@ -276,12 +282,12 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                         <Show when={open().f.heightKind === ''}>
                                             <option value="" />
                                         </Show>
-                                        <option value="AUTO">Automatic</option>
-                                        <option value="AT_LEAST">At least</option>
-                                        <option value="EXACTLY">Exactly</option>
+                                        <option value="AUTO">{t('Automatic')}</option>
+                                        <option value="AT_LEAST">{t('At least')}</option>
+                                        <option value="EXACTLY">{t('Exactly')}</option>
                                     </select>
                                     <NumberBox
-                                        label="Row height"
+                                        label={t('Row height')}
                                         unit="pt"
                                         value={open().f.height}
                                         disabled={['', 'AUTO'].includes(open().f.heightKind)}
@@ -290,31 +296,38 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                 </span>
                             </div>
                             <Flag
-                                label="Allow row to break across pages"
+                                label={t('Allow row to break across pages')}
                                 value={open().f.allowBreak}
                                 onChange={(allowBreak) => set({ allowBreak })}
                             />
                             <Flag
-                                label="Repeat as header row at the top of each page"
+                                label={t('Repeat as header row at the top of each page')}
                                 value={open().f.header}
                                 onChange={(header) => set({ header })}
                                 refused={
                                     canRepeat(open().t)
                                         ? undefined
-                                        : 'Only rows at the top of a table repeat: select them from the first row on'
+                                        : t(
+                                              'Only rows at the top of a table repeat: select them from the first row on',
+                                          )
                                 }
                             />
                         </fieldset>
                         <fieldset class="nge-tprops__section">
                             <legend class="nge-form__label">
-                                {span('Column', open().t.from_col, open().t.to_col)}
+                                {span(
+                                    'Column {n}',
+                                    'Columns {from}–{to}',
+                                    open().t.from_col,
+                                    open().t.to_col,
+                                )}
                             </legend>
                             <div class="nge-form__row">
-                                <span>Preferred width</span>
+                                <span>{t('Preferred width')}</span>
                                 <span class="nge-form__inline">
                                     <select
                                         class="nge-form__select"
-                                        aria-label="Column width is in"
+                                        aria-label={t('Column width is in')}
                                         value={open().f.columnKind}
                                         onChange={(e) => {
                                             const columnKind = e.currentTarget.value as WidthKind;
@@ -330,12 +343,12 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                         <Show when={open().f.columnKind === ''}>
                                             <option value="" />
                                         </Show>
-                                        <option value="AUTO">Automatic</option>
-                                        <option value="POINTS">Points</option>
-                                        <option value="PERCENT">Percent</option>
+                                        <option value="AUTO">{t('Automatic')}</option>
+                                        <option value="POINTS">{t('Points')}</option>
+                                        <option value="PERCENT">{t('Percent')}</option>
                                     </select>
                                     <NumberBox
-                                        label="Column width"
+                                        label={t('Column width')}
                                         unit={open().f.columnKind === 'PERCENT' ? '%' : 'pt'}
                                         value={open().f.column}
                                         disabled={['', 'AUTO'].includes(open().f.columnKind)}
@@ -345,12 +358,12 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                             </div>
                         </fieldset>
                         <fieldset class="nge-tprops__section">
-                            <legend class="nge-form__label">Cell</legend>
+                            <legend class="nge-form__label">{t('Cell')}</legend>
                             <div class="nge-form__row">
-                                <span>Vertical alignment</span>
+                                <span>{t('Vertical alignment')}</span>
                                 <select
                                     class="nge-form__select"
-                                    aria-label="Vertical alignment"
+                                    aria-label={t('Vertical alignment')}
                                     value={open().f.vertical}
                                     onChange={(e) =>
                                         set({
@@ -362,18 +375,18 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                     <Show when={open().f.vertical === ''}>
                                         <option value="" />
                                     </Show>
-                                    <option value="Top">Top</option>
-                                    <option value="Center">Center</option>
-                                    <option value="Bottom">Bottom</option>
+                                    <option value="Top">{t('Top')}</option>
+                                    <option value="Center">{t('Center')}</option>
+                                    <option value="Bottom">{t('Bottom')}</option>
                                 </select>
                             </div>
                             <Flag
-                                label="Same margins as the whole table"
+                                label={t('Same margins as the whole table')}
                                 value={open().f.sameMargins}
                                 onChange={(same) => set(withSameMargins(open().f, same))}
                             />
                             <MarginBoxes
-                                label="Cell margins"
+                                label={t('Cell margins')}
                                 rtl={open().t.bidi_visual}
                                 values={open().f.cellMargins}
                                 disabled={open().f.sameMargins === 'yes'}

@@ -184,8 +184,7 @@ fn cpos(row: u32, offset: u32) -> BridgeLogicalPos {
 
 /// Issues #479 / #480 — in a table-only tree a position inside any cell
 /// survives its own clamp (only its offset snaps to a char boundary); an
-/// unresolvable path still falls back to the first cell's start (design
-/// review B6).
+/// unresolvable path takes the nearest cell (issue #1104).
 #[test]
 fn clamp_pos_keeps_a_valid_position_in_a_table_only_tree() {
     let text = "b1س\u{301}hello";
@@ -196,7 +195,8 @@ fn clamp_pos_keeps_a_valid_position_in_a_table_only_tree() {
     assert_eq!(clamp_pos(&d, cpos(1, 3)), cpos(1, 2), "snapped into `س`");
     assert_eq!(clamp_pos(&d, cpos(1, 99)), cpos(1, end), "capped");
     assert_eq!(clamp_pos(&d, cpos(0, 0)), cpos(0, 0));
-    assert_eq!(clamp_pos(&d, bpos_top(7, 3)), cpos(0, 0), "B6 fallback");
+    assert_eq!(clamp_pos(&d, bpos_top(0, 3)), cpos(0, 0), "the table");
+    assert_eq!(clamp_pos(&d, bpos_top(7, 3)), cpos(1, 2), "past its end");
 }
 
 /// Issues #479 / #480 — the engine-level symptom: a selection set inside a

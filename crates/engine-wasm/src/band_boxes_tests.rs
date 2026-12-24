@@ -540,7 +540,11 @@ fn the_tools_of_the_header_work_in_its_box() {
     let text = text.as_paragraph().map(|p| p.text.as_str());
     assert_eq!(text, Some(format!("typed {IN}").as_str()));
     /* "Different first page" shows another header: that one is entered. */
-    ok(&mut e, Command::SetTitlePage { enabled: true });
+    let title_page = Command::SetTitlePage {
+        enabled: true,
+        slot: None,
+    };
+    ok(&mut e, title_page);
     assert_eq!(story(&e).0, HEADER);
 }
 

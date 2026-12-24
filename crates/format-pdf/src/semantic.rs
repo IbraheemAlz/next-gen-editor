@@ -35,8 +35,9 @@ pub struct ParagraphSemantics {
     /// (Word parity: empty headings are not bookmarked).
     pub title: String,
     /// Hyperlink ranges over the paragraph's source text (`<w:hyperlink>`,
-    /// `engine::Hyperlink`), in the order of their starts — one `/Link`
-    /// annotation per laid-out line each range touches.
+    /// `engine::Hyperlink`), non-overlapping, in the order of their starts — one
+    /// `/Link` annotation per laid-out line and per floating object each range
+    /// touches.
     pub links: Vec<LinkSpan>,
     /// Bookmark names anchored in this paragraph (`<w:bookmarkStart
     /// w:name>`) — the destinations of internal links. A bookmark resolves
@@ -215,7 +216,8 @@ pub(crate) struct Placement {
 }
 
 /// One laid-out line's share of a hyperlink: the union of the link's
-/// glyph boxes on that line, PDF space `[x0, y0, x1, y1]`.
+/// glyph boxes on that line, PDF space `[x0, y0, x1, y1]`; or the box of a
+/// floating object in it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LinkHit {
     pub para: u32,
@@ -373,6 +375,25 @@ impl<'s> SemCtx<'s> {
                     rect: on_page([x0, page_h - (line_top + line.height), x1, page_h - line_top]),
                 });
             }
+        }
+    }
+
+    /// The floating object at byte `at` of paragraph `para` covers `rect`
+    /// (PDF space): the link it is in, or has itself (issue #894), is there
+    /// and at no line of the text.
+    pub fn object_placed(&self, para: Option<u32>, at: u32, rect: [f32; 4]) {
+        let Some(para) = para.filter(|_| self.links) else {
+            return;
+        };
+        if let Some(link) = self.link_at(para, at) {
+            let mut st = self.st.borrow_mut();
+            let page = st.page;
+            st.links.push(LinkHit {
+                para,
+                link,
+                page,
+                rect,
+            });
         }
     }
 
