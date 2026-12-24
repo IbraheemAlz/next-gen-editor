@@ -23,13 +23,13 @@ import { protectionGate } from './protectionGate';
 const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
 
 const FIT_MODES: readonly { fit: ImageFit; label: string; hint: string }[] = [
-    { fit: 'FitWidth', label: 'Fit width', hint: 'Never wider than the text' },
     { fit: 'FitPage', label: 'Fit page', hint: 'Never larger than the page' },
+    { fit: 'FitWidth', label: 'Fit width', hint: 'Never wider than the text' },
     { fit: 'Original', label: 'Original size', hint: 'As large as the picture is' },
 ];
 
 export interface InsertImageButtonProps {
-    /** Default fit mode applied at insert. Default: `FitWidth`. */
+    /** Default fit mode applied at insert. Default: `FitPage`. */
     defaultFit?: ImageFit;
 }
 
@@ -41,7 +41,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
     const gate = protectionGate(state, 'insertImageAtCaret');
     const menu = createMenu();
     const [busy, setBusy] = createSignal(false);
-    const [fit, setFit] = createSignal<ImageFit>(props.defaultFit ?? 'FitWidth');
+    const [fit, setFit] = createSignal<ImageFit>(props.defaultFit ?? 'FitPage');
     let inputEl: HTMLInputElement | undefined;
 
     const onPick = async (files: File[]) => {

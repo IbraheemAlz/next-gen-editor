@@ -83,10 +83,11 @@ export async function readPicture(file: Blob): Promise<ImageBlob | LeftOutReason
 
 /** `INSERT_IMAGE` for `pictures`, one behind the other at the engine's own
  *  caret (or in place of its selection) as one undo step, and the buffers to
- *  hand over with it. */
+ *  hand over with it. As in Word a picture is never larger than the page unless
+ *  it is asked for: a phone's screenshot was cut off at the page's foot. */
 export function insertPictures(
     pictures: readonly ImageBlob[],
-    fit: ImageFit = 'FitWidth',
+    fit: ImageFit = 'FitPage',
 ): { command: Extract<Command, { type: 'INSERT_IMAGE' }>; transfer: ArrayBuffer[] } | undefined {
     const [image, ...more] = pictures;
     if (!image) return undefined;

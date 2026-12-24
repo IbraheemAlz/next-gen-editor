@@ -1178,11 +1178,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 direction,
             }),
 
-        insertImage: (image, at, fit = 'FitWidth') =>
+        insertImage: (image, at, fit = 'FitPage') =>
             dispatch({ type: 'INSERT_IMAGE', at, image, fit }, [
                 image.bytes.buffer as ArrayBuffer,
             ]),
-        insertImageAtCaret: async (image, fit = 'FitWidth') => {
+        insertImageAtCaret: async (image, fit = 'FitPage') => {
             const insert = insertPictures('bytes' in image ? [image] : image, fit);
             if (!insert) throw new Error('no picture to insert');
             return dispatch(insert.command, insert.transfer);

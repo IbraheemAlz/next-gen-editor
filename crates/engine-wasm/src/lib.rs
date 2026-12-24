@@ -23161,7 +23161,7 @@ impl Engine {
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
             let mut target = engine::html::HtmlTarget::new(doc)
-                .with_text_width(room.width_twips())
+                .with_room(room)
                 .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects);
@@ -37264,6 +37264,9 @@ mod nested_float_tests;
 /// Issue #1009 — what a header holds lies under the text of the page.
 #[cfg(test)]
 mod header_layer_tests;
+/// Issue #1198 — no picture is put in larger than the page.
+#[cfg(test)]
+mod tall_picture_tests;
 
 /// Issue #776 — Backspace takes one combining mark at a time, in every
 /// story and in review mode.

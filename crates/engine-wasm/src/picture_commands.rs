@@ -388,7 +388,7 @@ impl Engine {
             doc.story_tree_on_page(&part)?.text_area_at(path)
         };
         let (width_emu, height_emu) =
-            natural_frame(&blob.data, pixels, &room, bridge::ImageFit::FitWidth);
+            natural_frame(&blob.data, pixels, &room, bridge::ImageFit::FitPage);
         Some(PictureSize {
             width_emu,
             height_emu,
