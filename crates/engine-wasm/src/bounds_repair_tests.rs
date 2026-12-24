@@ -231,7 +231,8 @@ fn restore_clamps_border_widths_and_cuts_the_tab_list() {
         rows: vec![TableRow {
             cells: vec![cell],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     }));
     doc.body_section.page_borders = Some(PageBorders {

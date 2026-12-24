@@ -2552,13 +2552,14 @@ classify_variants! {
     ResolveSelectedChanges { .. } => false,
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
-    GetThemeColors => false,
-    SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     SetImageAltText { .. } => true, // gen_image_command (#896)
     DeleteTableSelection { .. } => true, // gen_table_command (#1064)
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
     GoToNote => true, // gen_note_command (#133)
+    GetThemeColors => false,
+    SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
+    EditComment { .. } => false,
     GetParagraphProperties => false,
     SetParagraphProperties { .. } => true, // gen_measure_command (#1214)
     // Issue #1215 - one flag: the blind draw reaches it.
@@ -3365,7 +3366,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 174;
+        const EXPECTED_VARIANT_COUNT: usize = 177;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

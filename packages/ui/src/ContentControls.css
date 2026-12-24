@@ -49,7 +49,8 @@
 }
 
 .nge-content-control__title {
-    overflow: hidden;
+    min-width: 0;
+    overflow-x: clip;
     text-overflow: ellipsis;
 }
 

@@ -329,10 +329,14 @@ describe('trap handling', () => {
     });
 
     it('a worker error event is a trap too', async () => {
+        /* Issue #1135 - before its files are here it is a start that failed. */
+        worker().onmessage?.({ data: { up: true } });
         const p = client.dispatch(insert);
         worker().onerror?.({ message: 'worker blew up' });
         await expect(p).rejects.toThrow('recovering');
         expect(onCrash).toHaveBeenCalledTimes(1);
+        /* Issue #653 - it raised an error, it did not end. */
+        expect(worker().terminated).toBe(true);
     });
 
     it('until recover() runs, dispatch fails fast instead of posting to a dead worker', async () => {

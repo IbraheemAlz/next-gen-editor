@@ -29,6 +29,18 @@ async function faults(page: Page): Promise<string[]> {
             'gu',
         );
         const isEnglish = (text: string) => /\p{Script=Latin}{2,}/u.test(text.replace(NAMES, ''));
+        const pen = document.createElement('canvas').getContext('2d')!;
+        /* Top and bottom of the letters themselves: the dots under a word stand
+           lower than its line box says. */
+        const inkOf = (text: string, style: CSSStyleDeclaration, box: DOMRect) => {
+            pen.font = style.font;
+            const ink = pen.measureText(text);
+            const line = box.top + ink.fontBoundingBoxAscent;
+            return {
+                top: line - ink.actualBoundingBoxAscent,
+                bottom: line + ink.actualBoundingBoxDescent,
+            };
+        };
         const shown = (el: Element) => el.checkVisibility({ visibilityProperty: true });
         /* What the reader of the document wrote, names that are the same
            everywhere, and what only developers see. */
@@ -66,12 +78,20 @@ async function faults(page: Page): Promise<string[]> {
             /* Read out, not looked at. */
             const box = el.getBoundingClientRect();
             if (at.width === 0 || box.width <= 1 || box.height <= 1) continue;
+            const ink = inkOf(text, getComputedStyle(el), at);
+            const isOneLine = at.height < 2 * Number.parseFloat(getComputedStyle(el).fontSize);
             for (let up: Element | null = el; up && up !== document.body; up = up.parentElement) {
                 const style = getComputedStyle(up);
                 if (style.display === 'inline' || style.display === 'contents') continue;
                 const r = up.getBoundingClientRect();
                 if (at.left < r.left - 1 || at.right > r.right + 1) {
                     out.add(`"${text.slice(0, 40)}" does not fit ${place(up)}`);
+                    break;
+                }
+                /* What scrolls shows the rest of it. */
+                const cuts = style.overflowY === 'hidden' || style.overflowY === 'clip';
+                if (cuts && isOneLine && (ink.top < r.top - 1 || ink.bottom > r.bottom + 1)) {
+                    out.add(`"${text.slice(0, 40)}" is cut off by ${place(up)}`);
                     break;
                 }
                 if (style.position === 'absolute' || style.position === 'fixed') break;

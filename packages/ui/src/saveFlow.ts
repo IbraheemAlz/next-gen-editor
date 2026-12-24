@@ -16,6 +16,12 @@
  * the browser allows both only for a few seconds after a click or a key, and a
  * long document takes a while.
  *
+ * Issue #1058 - Save writes back into a file only while that file is as this
+ * window left it. When Word, a sync client or another tab changed it, or it is
+ * gone, the user says what happens (`fileConflict.ts`); the same change is
+ * asked about once. A change that comes while the engine is still at work is
+ * noticed before the file is replaced.
+ *
  * Every other browser makes a download. Nobody can say how that ended: it
  * counts as saved, and the client remembers the doubt
  * (`EngineClientLike.savedAsDownload`).
@@ -24,6 +30,15 @@
  * there.
  */
 import type { Event, FileSave } from '@nge/core';
+import { copyName, type ConflictAnswer, type FileConflict } from './fileConflict';
+import {
+    isSameVersion,
+    onDiskNow,
+    versionOfBytes,
+    type DiskContent,
+    type FileVersion,
+    type OnDisk,
+} from './fileVersion';
 import { stripCommandPrefix } from './openErrorCopy';
 import { tEngine } from '@nge/core';
 import { t } from './language';
@@ -31,6 +46,8 @@ import { t } from './language';
 /** What a save needs of the browser's `FileSystemFileHandle`. */
 export interface DiskFile {
     readonly name: string;
+    /** The file as it is now. */
+    getFile?(): Promise<DiskContent>;
     /** Writes beside the file; the file changes only when it is closed. */
     createWritable(): Promise<DiskWriter>;
     queryPermission?(wanted: { mode: 'readwrite' }): Promise<PermissionState>;
@@ -63,16 +80,22 @@ export interface SaveFlowDeps {
     /** The engine's document as .docx, for a file still to be written.
      *  Rejects when the editor restarts under it. */
     forFile(): Promise<FileSave>;
-    /** The browser's own "save as" box; absent where there is none. */
-    askPlace?: ((suggestedName: string) => Promise<DiskFile>) | undefined;
+    /** The browser's own "save as" box, in the folder of `beside`; absent
+     *  where there is none. */
+    askPlace?: ((suggestedName: string, beside?: DiskFile) => Promise<DiskFile>) | undefined;
     /** Save as a download: the engine's answer, downloaded on its way. */
     download(): Promise<Event>;
     /** What a document without a file would be called. */
     suggestedName(): string;
     /** The document in the window is in this file from now on. */
     onFile(name: string): void;
+    /** The file Save goes to from now on, if any. */
+    onHold(file: DiskFile | undefined): void;
     /** The file being written while that takes long enough to say so. */
     onSlow(name: string | undefined): void;
+    /** The document's file is not as this window left it: the question to show
+     *  until `answer` closes it (`undefined`). */
+    onConflict(conflict: FileConflict | undefined): void;
 }
 
 export interface SaveFlow {
@@ -81,8 +104,10 @@ export interface SaveFlow {
     /** Ctrl+Shift+S, F12, File > Save as... */
     saveAs(): Promise<SaveOutcome>;
     /** Another document is in the window. `file`: the one it came from, when
-     *  a save may write back into it. */
-    replaced(file?: DiskFile): void;
+     *  a save may write back into it, and how it was when it was read. */
+    replaced(file?: DiskFile, known?: FileVersion): void;
+    /** What the user says to the open question about the file. */
+    answer(answer: ConflictAnswer): void;
 }
 
 /** A write that takes longer than this says that it is under way. */
@@ -112,6 +137,29 @@ const NO_PLACE: SaveOutcome = {
 
 const errorName = (e: unknown): string =>
     typeof e === 'object' && e !== null && 'name' in e ? String(e.name) : '';
+
+const leftAlone = ({ name, now }: FileConflict): SaveOutcome => ({
+    kind: 'not-saved',
+    why:
+        now === 'gone'
+            ? t('The document is not saved: “{file}” is gone, and you chose no other place.', {
+                  file: name,
+              })
+            : t('The document is not saved: “{file}” stays as it was changed elsewhere.', {
+                  file: name,
+              }),
+    elsewhere: true,
+});
+
+const changedMeanwhile = (file: string): SaveOutcome => ({
+    kind: 'not-saved',
+    why: t(
+        '“{file}” is not saved: it was changed elsewhere just now. Save again to choose ' +
+            'what happens to it.',
+        { file },
+    ),
+    elsewhere: true,
+});
 
 const refused = (file: string): SaveOutcome => ({
     kind: 'not-saved',
@@ -178,14 +226,25 @@ async function mayWrite(file: DiskFile): Promise<boolean> {
     }
 }
 
-async function writeInto(file: DiskFile, bytes: Uint8Array): Promise<void> {
+/** Replace what is in `file`, unless `mayReplace` says no at the last moment. */
+async function writeInto(
+    file: DiskFile,
+    bytes: Uint8Array,
+    mayReplace: () => Promise<boolean>,
+): Promise<boolean> {
     const out = await file.createWritable();
+    /* Leaves the file as it was. */
+    const leave = () => out.abort?.().catch(() => undefined);
     try {
         await out.write(bytes as Uint8Array<ArrayBuffer>);
+        if (!(await mayReplace())) {
+            await leave();
+            return false;
+        }
         await out.close();
+        return true;
     } catch (e) {
-        /* Leaves the file as it was. */
-        await out.abort?.().catch(() => undefined);
+        await leave();
         throw e;
     }
 }
@@ -196,6 +255,9 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
      * next one's in its. */
     interface Doc {
         file?: DiskFile | undefined;
+        /** That file as this window last read or wrote it, or as the user said
+         *  it may be replaced. None: nothing to compare it with. */
+        known?: OnDisk | undefined;
     }
     let doc: Doc = {};
 
@@ -209,22 +271,74 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
     /** One write after the other. */
     let last: Promise<unknown> = Promise.resolve();
     let waiting: { doc: Doc; file: DiskFile; outcome: Promise<SaveOutcome> } | undefined;
+    /** Closes the question about the file, while one is open. */
+    let answer: ((answer: ConflictAnswer) => void) | undefined;
 
-    const choose = async (as: boolean): Promise<Choice> => {
-        if (deps.askPlace === undefined) return { to: 'download' };
-        const { file } = doc;
-        if (file !== undefined && !as) {
-            return (await mayWrite(file))
-                ? { to: 'file', file }
-                : { to: 'nowhere', outcome: refused(file.name) };
-        }
+    const ask = (conflict: FileConflict): Promise<ConflictAnswer> =>
+        new Promise((resolve) => {
+            answer = (given) => {
+                answer = undefined;
+                deps.onConflict(undefined);
+                resolve(given);
+            };
+            deps.onConflict(conflict);
+        });
+
+    /** What is on the disk when it is not what this window knows. */
+    const changedOnDisk = async (forDoc: Doc, file: DiskFile): Promise<OnDisk | undefined> => {
+        const { known } = forDoc;
+        if (known === undefined || file.getFile === undefined) return undefined;
+        const now = await onDiskNow(file as { getFile(): Promise<DiskContent> });
+        if (!(await isSameVersion(known, now))) return now;
+        /* Seen again: from now on its stamp says more. */
+        if (known !== 'gone' && now !== 'gone') forDoc.known = { ...now, hash: known.hash };
+        return undefined;
+    };
+
+    const choosePlace = async (name: string, beside: DiskFile | undefined): Promise<Choice> => {
         try {
-            return { to: 'file', file: await deps.askPlace(deps.suggestedName()) };
+            return { to: 'file', file: await deps.askPlace!(name, beside) };
         } catch (e) {
             /* A page inside another site's frame may not show the box. */
             if (errorName(e) === 'SecurityError') return { to: 'download' };
             return { to: 'nowhere', outcome: NO_PLACE };
         }
+    };
+
+    const choose = async (as: boolean): Promise<Choice> => {
+        if (deps.askPlace === undefined) return { to: 'download' };
+        const forDoc = doc;
+        const { file } = forDoc;
+        if (file === undefined || as) return choosePlace(deps.suggestedName(), file);
+        const nowhere = (outcome: SaveOutcome): Choice => ({ to: 'nowhere', outcome });
+        if (!(await mayWrite(file))) return nowhere(refused(file.name));
+        /* A write of our own that is under way changes the file too. */
+        await last;
+        let now: OnDisk | undefined;
+        try {
+            now = await changedOnDisk(forDoc, file);
+        } catch (e) {
+            return nowhere(writeFailure(file.name, e));
+        }
+        if (now === undefined) return { to: 'file', file };
+        const conflict = { name: file.name, now };
+        const given = doc === forDoc ? await ask(conflict) : 'cancel';
+        if (doc !== forDoc) return nowhere(REPLACED);
+        switch (given) {
+            case 'copy':
+                return choosePlace(now === 'gone' ? file.name : copyName(file.name), file);
+            case 'replace':
+                /* This version, and no later one. */
+                forDoc.known = now;
+                return { to: 'file', file };
+            case 'cancel':
+                return nowhere(leftAlone(conflict));
+        }
+    };
+
+    const hold = (forDoc: Doc, file: DiskFile | undefined) => {
+        forDoc.file = file;
+        if (doc === forDoc) deps.onHold(file);
     };
 
     const download = async (): Promise<SaveOutcome> => {
@@ -253,16 +367,24 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
             /* The engine answers in the order it was asked: when the other
              * document was there first, these bytes are its. */
             if (doc !== forDoc) return REPLACED;
+            /* Of a file chosen in the browser's box the user has just said that
+             * it may be replaced. */
+            const mayReplace = async () =>
+                forDoc.file !== file || (await changedOnDisk(forDoc, file)) === undefined;
             try {
-                await writeInto(file, evt.bytes);
+                if (!(await writeInto(file, evt.bytes, mayReplace))) {
+                    return changedMeanwhile(file.name);
+                }
             } catch (e) {
                 if (errorName(e) === 'NotFoundError' && forDoc.file === file) {
-                    forDoc.file = undefined;
+                    hold(forDoc, undefined);
                 }
                 return writeFailure(file.name, e);
             }
             save.written();
-            forDoc.file = file;
+            hold(forDoc, file);
+            const written = await file.getFile?.().catch(() => undefined);
+            forDoc.known = versionOfBytes(evt.bytes, written?.lastModified);
             if (doc === forDoc) deps.onFile(file.name);
             return { kind: 'saved', file: file.name, repaired: repaired(evt) };
         } finally {
@@ -312,9 +434,12 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
     return {
         save: () => request(false),
         saveAs: () => request(true),
-        replaced: (file) => {
-            doc = { file };
+        replaced: (file, known) => {
+            doc = { known };
+            hold(doc, file);
+            answer?.('cancel');
         },
+        answer: (given) => answer?.(given),
     };
 }
 

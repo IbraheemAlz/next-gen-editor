@@ -161,7 +161,9 @@ fn other_applications_read_where_a_list_starts_and_its_format() {
         assert_eq!(shown.as_deref(), Some(marker));
         let written = html(&d, 2, 4);
         assert!(
-            written.contains(&format!(" start=\"3\" type=\"{kind}\">")),
+            written.contains(&format!(
+                " start=\"3\" type=\"{kind}\" data-leveltext=\"{text}\">"
+            )),
             "{written}"
         );
     }

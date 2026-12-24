@@ -216,6 +216,49 @@ pub(super) fn bookmark_places(ranges: &[Covered], end: u32) -> (Vec<u8>, Vec<u8>
     (plc(&first, fbkf), plc(&last, []))
 }
 
+/// `Plcfld` (2.8.25) of a part whose text is `units`: a `Fld` (2.9.88) per
+/// field character. A field whose instruction is one of `locked` is.
+pub(super) fn field_places(units: &[u16], locked: &[String]) -> Vec<u8> {
+    let mut cps = Vec::new();
+    let mut flds = Vec::new();
+    /* The instructions of the open fields, and whether they are over. */
+    let mut open: Vec<(Vec<u16>, bool)> = Vec::new();
+    for (cp, &unit) in units.iter().enumerate() {
+        let flags = match unit {
+            0x13 => {
+                open.push((Vec::new(), false));
+                0
+            }
+            0x14 => {
+                if let Some(field) = open.last_mut() {
+                    field.1 = true;
+                }
+                0xFF
+            }
+            0x15 => {
+                let (code, separated) = open.pop().unwrap_or_default();
+                let is_locked = locked.contains(&String::from_utf16_lossy(&code));
+                u8::from(is_locked) << 4
+                    | u8::from(!open.is_empty()) << 6
+                    | u8::from(separated) << 7
+            }
+            _ => {
+                if let Some((code, false)) = open.last_mut() {
+                    code.push(unit);
+                }
+                continue;
+            }
+        };
+        cps.push(cp as u32);
+        flds.push(vec![unit as u8, flags]);
+    }
+    if cps.is_empty() {
+        return Vec::new();
+    }
+    cps.push(units.len() as u32);
+    plc(&cps, flds)
+}
+
 /// `PlcftxbxTxt` / `PlcfHdrtxbxTxt` (2.8.32): an `FTXBXS` (2.9.106) per text
 /// box (the one of the shape at its place in `shapes`), and a spare one for
 /// the mark that closes the part.

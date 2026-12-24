@@ -14,7 +14,8 @@ import { t } from './language';
 import {
     gridStep,
     PALETTE_COLUMNS,
-    standardPalette,
+    STANDARD_COLORS,
+    swatchName,
     themePalette,
     type PaletteColor,
 } from './pagePalette';
@@ -30,11 +31,10 @@ export interface ColorPaletteProps {
 export const ColorPalette: Component<ColorPaletteProps> = (props) => {
     const swatches = createThemeColors();
     const theme = createMemo(() => themePalette(swatches()));
-    const standard = createMemo(standardPalette);
     /* One palette, one checked item: a colour that is in it twice (Orange)
        is checked where it comes first. */
     const checked = createMemo(() =>
-        [...theme(), ...standard()].find((c) => c.hex === props.hex),
+        [...theme(), ...STANDARD_COLORS].find((c) => c.hex === props.hex),
     );
 
     const onKey = (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
@@ -70,8 +70,8 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
                                 type="button"
                                 role={props.inMenu ? 'menuitemradio' : 'radio'}
                                 aria-checked={c === checked()}
-                                aria-label={c.name}
-                                title={c.name}
+                                aria-label={swatchName(c)}
+                                title={swatchName(c)}
                                 tabIndex={props.inMenu || c === stop() ? 0 : -1}
                                 style={{ 'background-color': c.hex }}
                                 onClick={() => props.onPick(c)}
@@ -86,7 +86,7 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
     return (
         <>
             <Group label={t('Theme Colors')} colors={theme()} />
-            <Group label={t('Standard Colors')} colors={standard()} />
+            <Group label={t('Standard Colors')} colors={STANDARD_COLORS} />
         </>
     );
 };

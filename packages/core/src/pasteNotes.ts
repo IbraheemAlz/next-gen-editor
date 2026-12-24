@@ -25,9 +25,10 @@ import type { PictureSkipReason } from './types';
  *  pinned to it by the engine test `clipboard_budget_matches_the_shell`). */
 export const MAX_CLIPBOARD_MEDIA_BYTES = 16 * 1024 * 1024;
 
-/** Why a picture stayed out: what the engine says of a rich paste, and what
- *  only files can be. */
-export type LeftOutReason = PictureSkipReason | 'TOO_MANY';
+/** Why a picture stayed out: what the engine says of a rich paste, what only
+ *  files can be, and what became of a picture the clipboard had no room for
+ *  (issue #837: this browser keeps it beside the clipboard for a while). */
+export type LeftOutReason = PictureSkipReason | 'TOO_MANY' | 'NOT_KEPT' | 'NO_ROOM';
 
 /** Pictures that did not come in, for one reason: the engine's
  *  `PictureNotPasted`, or files, then with their names (`pictureFiles.ts`). */
@@ -85,6 +86,22 @@ const LINES: Record<LeftOutReason, (n: number) => string> = {
             '1 picture is too much for one paste.',
             '{n} pictures are too much for one paste.',
         ),
+    NOT_KEPT: (n) =>
+        tn(
+            n,
+            '1 picture is too large for the clipboard, and this browser has no copy of it. ' +
+                'Copy it again in this browser, then paste.',
+            '{n} pictures are too large for the clipboard, and this browser has no copy of them. ' +
+                'Copy them again in this browser, then paste.',
+        ),
+    NO_ROOM: (n) =>
+        tn(
+            n,
+            '1 picture would make the document too large to be opened again ' +
+                '(all its pictures together may have 112 MiB).',
+            '{n} pictures would make the document too large to be opened again ' +
+                '(all its pictures together may have 112 MiB).',
+        ),
     DRAWING: (n) =>
         tn(
             n,
@@ -100,6 +117,12 @@ const LINES: Record<LeftOutReason, (n: number) => string> = {
                 'only the text was pasted.',
             '{n} text boxes cannot stand in a footnote, an endnote or another text box; ' +
                 'only the text was pasted.',
+        ),
+    TEXT_ONLY: (n) =>
+        tn(
+            n,
+            '1 picture cannot stand in a form field that holds only text.',
+            '{n} pictures cannot stand in a form field that holds only text.',
         ),
 };
 

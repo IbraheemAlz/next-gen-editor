@@ -64,7 +64,7 @@ fn row(blocks: Vec<Block>) -> TableRow {
 fn table(rows: Vec<TableRow>) -> Block {
     Block::Table(Table {
         grid: vec![2000],
-        rows,
+        rows: rows.into(),
         ..Default::default()
     })
 }

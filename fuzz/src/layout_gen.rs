@@ -100,7 +100,7 @@ fn gen_table(u: &mut Unstructured) -> Table {
     let cols = small(u, 6) + 1;
     let grid: Vec<i32> = (0..cols).map(|_| small_i32(u, 8_000)).collect();
     let row_count = small(u, 8);
-    let mut rows = Vec::with_capacity(row_count as usize);
+    let mut rows = engine::Vector::new();
     for _ in 0..row_count {
         // Deliberately allow a row's cell count to diverge from `grid`'s
         // length — a mismatched grid/row is a real hostile-but-parseable
@@ -226,11 +226,11 @@ pub fn gen_nested_tower(u: &mut Unstructured) -> DocumentTree {
         let mut table = Table {
             grid: level.grid,
             props: Default::default(),
-            rows: vec![TableRow {
+            rows: engine::Vector::from(vec![TableRow {
                 props: Default::default(),
                 cells,
                 source_markup: None,
-            }],
+            }]),
             dirty: false,
             source_xml: None,
             body_xml: None,

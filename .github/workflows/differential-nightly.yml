@@ -1,10 +1,9 @@
 name: differential-nightly
 
 # Issue #89 — differential oracle harness (LibreOffice headless black-box
-# baseline for pagination / line-break / rendering). Nightly and
-# non-blocking: this is a *report*, not a merge gate — see
-# tools/differential/README.md. `workflow_dispatch` lets a human trigger an
-# ad-hoc run without waiting for the schedule.
+# baseline for pagination / line-break / rendering). A nightly *report*, not
+# a merge gate — see tools/differential/README.md. `workflow_dispatch` lets a
+# human trigger an ad-hoc run without waiting for the schedule.
 
 on:
   schedule:
@@ -19,10 +18,9 @@ jobs:
   differential:
     name: Differential oracle (LibreOffice)
     runs-on: ubuntu-24.04
-    # Report-only: never block anything else, and never fail the workflow
-    # just because a disagreement was found — run.mjs itself only exits
-    # non-zero on total infra failure (see its docstring).
-    continue-on-error: true
+    # A disagreement never fails the job: run.mjs exits non-zero only when it
+    # could compare nothing (see its docstring), and that is to be seen
+    # (issue #699).
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6

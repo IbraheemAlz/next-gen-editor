@@ -19,7 +19,6 @@ import { createEffect, createMemo, For, Show, onCleanup, type Component } from '
 import {
     createEditorCommands,
     createEditorState,
-    interfaceLocale,
     useDebugSurfaces,
     useEngine,
 } from '@nge/core';
@@ -28,6 +27,7 @@ import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { t, tParts } from './language';
 import { protectionGate } from './protectionGate';
+import { reviewDate } from './reviewDate';
 import { reviewPaneFor } from './reviewPane';
 import { locationLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
@@ -35,16 +35,6 @@ import './TrackChangesSidebar.css';
 export interface TrackChangesSidebarProps {
     /** Optional title override. */
     title?: string;
-}
-
-function fmtDate(iso: string): string {
-    if (!iso) return '–';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(interfaceLocale(), {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-    });
 }
 
 export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) => {
@@ -158,7 +148,12 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                         <CardWords card={card} />
                                     </Show>
                                     <span class="nge-tc__meta">
-                                        <span>{fmtDate(card.first.date)}</span>
+                                        <span>
+                                            {reviewDate(card.first.date, {
+                                                dateStyle: 'medium',
+                                                timeStyle: 'short',
+                                            })}
+                                        </span>
                                         <Show when={storyLabel(card.first)}>
                                             {(label) => (
                                                 <span class="nge-tc__story">{label()}</span>

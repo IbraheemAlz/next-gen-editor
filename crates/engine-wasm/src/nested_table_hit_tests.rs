@@ -56,7 +56,8 @@ fn level(heading: &str, inner: Option<engine::Table>) -> engine::Table {
                 )))]),
             ],
             ..Default::default()
-        }],
+        }]
+        .into(),
         dirty: true,
         ..Default::default()
     }
@@ -408,7 +409,8 @@ fn tower_doc(depth: usize) -> DocumentTree {
             rows: vec![engine::TableRow {
                 cells: vec![cell(blocks)],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         });

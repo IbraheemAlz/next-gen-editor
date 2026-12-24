@@ -19,9 +19,11 @@
  *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument { format: Docx }`,
  *     into the file the document came from (issue #895, `saveFlow.ts`): in
  *     Chrome and Edge the document counts as saved once that file is
- *     written. **Save as…** (`Ctrl/Cmd+Shift+S`, F12) asks for a place. A
- *     browser without the File System Access API makes a download of both,
- *     and has no "Save as…" item.
+ *     written. A file somebody else changed meanwhile is never replaced
+ *     without a question (issue #1058, `FileConflictDialog.tsx`). **Save
+ *     as…** (`Ctrl/Cmd+Shift+S`, F12) asks for a place. A browser without
+ *     the File System Access API makes a download of both, and has no "Save
+ *     as…" item.
  *   - **Print** (issue #849) → the plain PDF export (`PdfConformance`
  *     `Plain`, all pages) and the browser's print dialog on THAT PDF
  *     (`printFlow.ts` / `printSurface.ts`). `Ctrl/Cmd+P` is taken in the
@@ -111,8 +113,11 @@ import {
     type FileBoxes,
     type PickedFile,
 } from './fileAccess';
+import type { FileConflict } from './fileConflict';
+import { FileConflictDialog } from './FileConflictDialog';
 import { FontWaitMessage, OneMoreClick, SaveMessage } from './FileMessages';
 import { fileShortcut } from './fileShortcuts';
+import { versionOfBytes } from './fileVersion';
 import { focusEditorInput } from './focus';
 import {
     createLeaveFlow,
@@ -124,6 +129,7 @@ import { Chevron } from './icons';
 import { t, tn } from './language';
 import { openErrorMessage } from './openErrorCopy';
 import { openPickedFile } from './openFile';
+import { openFilesFor } from './openFiles';
 import { createPdfMaker } from './pdfMaker';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
@@ -225,9 +231,12 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     let dialogOwnsErrors = false;
     /* Issue #399 — the question about unsaved changes, while it is open. */
     const [leaving, setLeaving] = createSignal<LeaveQuestion | undefined>(undefined);
+    /* Issue #1058 — the document's file was changed elsewhere. A save asked
+     * for by the box above waits for this answer: one question at a time. */
+    const [conflict, setConflict] = createSignal<FileConflict | undefined>(undefined);
     /* By value: the box is one box from the question to its answer, and must
      * not open again (and take the focus) when only `saving` changes. */
-    const leaveReason = createMemo(() => leaving()?.reason);
+    const leaveReason = createMemo(() => (conflict() ? undefined : leaving()?.reason));
 
     const stem = () => {
         const name = docName() ?? props.defaultFilename ?? 'document';
@@ -250,7 +259,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         download: () => cmd.saveDocument('docx'),
         suggestedName: () => `${stem()}.docx`,
         onFile: setDocName,
+        onHold: openFilesFor(engine).hold,
         onSlow: setSlowSave,
+        onConflict: setConflict,
     });
     /** Another document is in the window: nothing of the last one's file. */
     const anotherDocument = () => {
@@ -398,6 +409,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         openPickedFile(file, async (bytes) => {
             /* Now: the open takes the bytes away. */
             const ours = mayWriteBack(file.name, bytes) ? onDisk : undefined;
+            const known = ours && versionOfBytes(bytes, file.lastModified);
             dialogOwnsErrors = true;
             try {
                 const evt = await replacing(() =>
@@ -412,7 +424,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                  * task: no other document can be in the window yet. */
                 if (evt.type !== 'ERROR') {
                     setDocName(file.name);
-                    saving.replaced(ours);
+                    saving.replaced(ours, known);
                 }
                 return evt;
             } finally {
@@ -421,8 +433,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         });
 
     const onPickFile = async (picked: PickedFile) => {
-        const evt = await openFile(picked);
+        /* First, like every other entry (issue #1044): a large file takes a
+         * while, and a menu opened meanwhile is not this one's to close. */
         closeAll();
+        const evt = await openFile(picked);
         /* Else picking the same file again would be no change. */
         if (fileInput) fileInput.value = '';
         if (typeof evt === 'string') {
@@ -802,7 +816,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     <SaveMessage saving={slowSave()} saved={saved()} />
                     <Show when={oneMoreClick()}>
                         <OneMoreClick
-                            onChoose={() => void chooseFile()}
+                            /* Issue #1127 - an Open like any other: it asks about
+                             * what was typed beside the note. */
+                            onChoose={() => void leaveDocument('open')}
                             onDismiss={() => setOneMoreClick(false)}
                         />
                     </Show>
@@ -833,6 +849,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 onDiscard={() => void leave.discard()}
                 onCancel={() => leave.cancel()}
             />
+
+            <FileConflictDialog conflict={conflict()} onAnswer={saving.answer} />
 
             {/* Issue #345 — the password prompt for an encrypted file. */}
             <Dialog

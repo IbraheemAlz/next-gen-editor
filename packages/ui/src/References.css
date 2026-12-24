@@ -32,8 +32,9 @@
 }
 
 .nge-refs__number {
+    min-width: 0;
     max-width: 50%;
-    overflow: hidden;
+    overflow-x: clip;
     font: 600 var(--nge-font-size-sm)/1.6 var(--nge-font-ui);
     text-overflow: ellipsis;
     white-space: nowrap;

@@ -90,8 +90,8 @@ export function lineStyles(style: BridgeBorderStyle): typeof LINE_STYLES {
 export function lineLabel(line: BridgeBorderStroke): string {
     if (line.style === 'Art') return t('picture border');
     const style = lineStyles(line.style).find(([id]) => id === line.style);
-    return t('{line}, {n} pt', {
-        line: t(style?.[1] ?? line.style).toLowerCase(),
+    return t('{style}, {n} pt', {
+        style: t(style?.[1] ?? line.style).toLowerCase(),
         n: line.size_eighth_pt / 8,
     });
 }

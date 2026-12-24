@@ -128,7 +128,7 @@ const OffsetField: Component<{
     'data-nge-command': string;
     field: string;
     label: string;
-    /** The name of the number beside it. */
+    /** The name of the box that says how far. */
     by: string;
     ways: Record<Way, string>;
     first: number;

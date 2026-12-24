@@ -9,6 +9,9 @@ import type { Command, Event } from '../../../crates/engine-wasm/pkg/engine_wasm
 
 vi.mock('./tab-session', () => ({
     claimTabSession: async () => ({ token: 't', db: 'engine-log', sweptArchives: 0 }),
+    keepSweeping: () => ({ look: async () => undefined, stop: () => undefined }),
+    makeRoom: async () => undefined,
+    waitingSessions: async () => 0,
 }));
 
 import { EngineClient, VELLO_TRAP_LIMIT, type RecoveryInfo } from './engine-client';
@@ -81,9 +84,10 @@ beforeEach(async () => {
     vi.stubGlobal('Worker', FakeWorker);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    /* A pristine primary log + streak for each test. */
+    /* A pristine primary log + streak + choice for each test. */
     await eventLog.openEventLog('doc');
     await eventLog.clearRendererStreak();
+    await eventLog.saveRendererPref(undefined);
     onCrash = vi.fn<() => void>();
     client = new EngineClient('doc', onCrash);
 });
@@ -157,6 +161,49 @@ describe('init', () => {
         }
     });
 
+    /* Issue #444 - what was chosen in Settings is there after a reload. */
+    it('the chosen renderer is the next page’s, too', async () => {
+        onCrash.mockImplementation(() => void client.recover(canvas()));
+        const choose = async (act: () => Promise<void>, kind: string, draws: string) => {
+            const old = worker();
+            const done = act();
+            old.reply((await posted('RETIRE', () => old)).id);
+            await vi.waitFor(() => expect(worker()).not.toBe(old));
+            const recover = await posted('RECOVER');
+            expect(recover.probeGpu, kind).toBe(kind === 'vello' ? true : undefined);
+            worker().reply(recover.id, { renderer: draws }, recoveredEvt({ renderer: draws }));
+            await done;
+        };
+        const start = async (next: EngineClient, draws: string): Promise<unknown> => {
+            client = next;
+            const boot = client.init(canvas());
+            const init = await posted('INIT');
+            worker().reply(init.id, { renderer: draws, probed: init.probeGpu === true });
+            await boot;
+            return init.probeGpu;
+        };
+        expect(await start(client, 'canvas2d'), 'nobody chose').toBeUndefined();
+        expect(client.rendererChoice.chosen).toBeUndefined();
+        await choose(() => client.setRenderer('vello'), 'vello', 'vello');
+
+        expect(await start(new EngineClient('doc', onCrash), 'vello')).toBe(true);
+        expect(client.rendererChoice).toMatchObject({ chosen: 'vello', fallback: undefined });
+        await choose(() => client.setRenderer('canvas2d'), 'canvas2d', 'canvas2d');
+
+        expect(await start(gpuClient(), 'canvas2d'), 'the hook only stands in').toBeUndefined();
+        expect(client.rendererChoice.chosen).toBe('canvas2d');
+        /* Issue #444 - "Retry" is the same act: it ends when the engine is up. */
+        await choose(() => client.retryGpuRenderer(), 'vello', 'canvas2d');
+        expect(client.renderer).toBe('canvas2d');
+        /* Issue #331 - and says when there is no GPU for it. */
+        expect(client.rendererChoice).toMatchObject({ chosen: 'vello', fallback: 'no-adapter' });
+        expect(client.lastRecovery?.rendererUnavailable).toBe(true);
+
+        expect(await start(new EngineClient('doc', onCrash), 'canvas2d')).toBe(true);
+        expect(client.rendererChoice.fallback).toBe('no-adapter');
+        expect(client.lastRecovery, 'a start is no news').toBeUndefined();
+    });
+
     it('a failed INIT reply rejects with the worker error', async () => {
         const p = client.init(canvas());
         const init = await posted('INIT');
@@ -184,6 +231,54 @@ describe('init', () => {
         worker().reply(init.id, { renderer: 'canvas2d', probed: false });
         await p;
         expect(client.renderer).toBe('canvas2d');
+        /* Issue #331 - the banner says so: it is not what was chosen. */
+        expect(client.rendererChoice).toMatchObject({ chosen: 'vello', fallback: 'failed-before' });
+    });
+
+    it('where nobody chose the GPU renderer, a streak changes nothing', async () => {
+        await eventLog.saveRendererStreak({
+            renderer: 'vello',
+            count: VELLO_TRAP_LIMIT,
+            at: Date.now() - 1000,
+            live: false,
+        });
+        const p = client.init(canvas());
+        const init = await posted('INIT');
+        expect(init).not.toHaveProperty('probeGpu');
+        worker().reply(init.id, { renderer: 'canvas2d', probed: false });
+        await p;
+        expect(client.rendererDowngrade).toBeUndefined();
+        expect(client.rendererChoice.fallback).toBeUndefined();
+    });
+
+    /* Issue #271 - two quick reloads were two crashes where the browser's storage
+       is blocked: the goodbye of a closed page never got there. */
+    it('a page that cannot say goodbye is not taken for a crashed one', async () => {
+        const live = { renderer: 'vello', count: 1, at: Date.now() - 1000, live: true, token: 'g' };
+        const blocked = () => {
+            throw new DOMException('blocked', 'SecurityError');
+        };
+        const store = new Map<string, string>();
+        const works = {
+            getItem: (k: string) => store.get(k) ?? null,
+            setItem: (k: string, v: string) => void store.set(k, v),
+            removeItem: (k: string) => void store.delete(k),
+        };
+        for (const [name, localStorage, streak, told] of [
+            ['works', works, 2, true],
+            ['blocked', { getItem: blocked, setItem: blocked, removeItem: blocked }, 1, false],
+            ['takes nothing', { ...works, setItem: blocked }, 1, false],
+        ] as const) {
+            vi.stubGlobal('localStorage', localStorage);
+            await eventLog.saveRendererStreak(live);
+            client = gpuClient();
+            const p = client.init(canvas());
+            const init = await posted('INIT');
+            expect(init.probeGpu, name).toBe(streak < VELLO_TRAP_LIMIT ? true : undefined);
+            worker().reply(init.id, { renderer: 'canvas2d', probed: init.probeGpu === true });
+            await p;
+            expect(client.rendererChoice.exitsUnknown, name).toBe(!told);
+        }
     });
 
     it('a stale streak (> 24 h) is discarded and the boot probes normally', async () => {
@@ -347,10 +442,13 @@ describe('recover', () => {
         expect(recover.candidates).toEqual([{ seq: 0, snapshot: new Uint8Array(0) }]);
         expect(recover.commands).toEqual([]);
         expect(recover.logComplete).toBe(false);
+        /* Issue #653 - no new row takes the number of one that is still stored: the
+           engine sets aside what the log holds before it writes (#1128). */
+        expect(recover.log).toEqual({ session: expect.any(String), unread: true });
+        spy.mockRestore();
         worker().reply(recover.id, { restored: false, logComplete: false }, recoveredEvt({ snapshot_restored: false }));
         await p;
         expect(client.lastRecovery?.logTruncated).toBe(true);
-        spy.mockRestore();
     });
 
     it('a failed RECOVER reply rejects', async () => {
@@ -761,5 +859,163 @@ describe('Recover previous document (#649)', () => {
         expect(client.lastRecovery?.cause).toBe('engine-reload');
         expect(await activeTexts()).toEqual(['current words']);
         expect(client.previousSessions.map((s) => s.id)).toEqual([oldId]);
+    });
+});
+
+/* ---- Issue #1128: a log that could not be opened for this session --------- */
+
+describe('a log that is not this session’s (#1128)', () => {
+    beforeEach(clearArchive);
+
+    /** A client whose engine runs; `opened` is what its worker says of the log. */
+    async function started(opened: boolean): Promise<eventLog.LogStart> {
+        const boot = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d', logOpen: opened });
+        await boot;
+        return init.log as eventLog.LogStart;
+    }
+
+    async function crashed(): Promise<Sent> {
+        const dead = worker();
+        dead.trap();
+        void client.recover(canvas());
+        await vi.waitFor(() => expect(worker()).not.toBe(dead));
+        return posted('RECOVER');
+    }
+
+    /** Something is typed, and the worker says that it is the log's row `row`. */
+    async function typed(text: string, row: number): Promise<void> {
+        const answered = client.dispatch(insertText(text));
+        const reply = { type: 'SELECTION_CHANGED' } as unknown as Event;
+        worker().reply(worker().sent.at(-1)!.id, { row, documentChanged: true }, reply);
+        await answered;
+    }
+
+    it('a crash brings back what this page has, never another session’s document', async () => {
+        await eventLog.appendCommand(1, insertText('saved last week'));
+        const log = await started(false);
+        expect(log).toMatchObject({ unread: false });
+        await typed('only here', 1);
+        const recover = await crashed();
+        expect(recover).toMatchObject({
+            commands: [{ seq: 1, cmd: insertText('only here') }],
+            unstored: [1],
+            lastSeq: 1,
+            logComplete: true,
+            unsaved: true,
+        });
+        expect(recover.log, 'the worker still has to open it').toMatchObject({ unread: false });
+    });
+
+    it('a copy the browser is still writing down does not hide the key the engine hangs in', async () => {
+        await started(false);
+        client.keepPictures('copy', '<p>small</p>');
+        for (const text of ['x', 'y']) client.dispatch(insertText(text)).catch(() => undefined);
+        client.forceTrap();
+        void client.recover(canvas());
+        const recover = await posted('RECOVER');
+        expect(recover.commands).toEqual([{ seq: 1, cmd: insertText('y') }]);
+    });
+
+    it('a page reload while the next engine is still coming up takes the newest changes along', async () => {
+        const { session } = await started(true);
+        await eventLog.openEventLog('doc', session);
+        await typed('of today', 1);
+        await crashed();
+        expect(await activeTexts(), 'the dead engine had not stored it').toEqual([]);
+        await client.prepareCarryOver();
+        expect(await activeTexts()).toEqual(['of today']);
+        expect(await eventLog.loadCleanMarker(), 'and is unsaved there').toBe(false);
+    });
+
+    it('an engine whose files do not come: the newest changes are stored without it', async () => {
+        const { session } = await started(true);
+        await eventLog.openEventLog('doc', session);
+        await typed('of today', 1);
+        worker().trap();
+        const recovering = client.recover(canvas());
+        await posted('RECOVER');
+        worker().onerror?.({ message: 'not found' });
+        await expect(recovering).rejects.toThrow('not found');
+        await vi.waitFor(async () => expect(await activeTexts()).toEqual(['of today']));
+    });
+
+    it('a document that is opened while nothing can be stored is copied, not handed over', async () => {
+        await started(false);
+        const open = async (more: { password?: string } = {}): Promise<unknown[]> => {
+            const bytes = new Uint8Array(4);
+            void client.dispatch({ type: 'OPEN_DOCUMENT', format: 'docx', bytes, ...more } as Command, [
+                bytes.buffer,
+            ]);
+            return worker().transfers.at(-1)!;
+        };
+        expect(await open()).toHaveLength(1);
+        const evt = { type: 'CHECKPOINT_STATE', ok: true, failures: 1, journal_failing: false };
+        worker().onmessage?.({ data: { evt } });
+        expect(await open()).toHaveLength(0);
+        expect(await open({ password: 'geheim' }), 'the page keeps no password').toHaveLength(1);
+        worker().onmessage?.({ data: { evt: { ...evt, failures: 0 } } });
+        expect(await open()).toHaveLength(1);
+    });
+
+    it('the log this session has opened is the one a crash goes on with', async () => {
+        const { session } = await started(true);
+        await eventLog.openEventLog('doc', session);
+        await eventLog.appendCommand(1, insertText('mine'));
+        const recover = await crashed();
+        expect(recover).toMatchObject({ lastSeq: 1, logComplete: true });
+        expect(recover).not.toHaveProperty('log');
+    });
+
+    it('unsaved edits nobody could look at are offered once the worker has the log', async () => {
+        await unsavedSession('unsaved, unread');
+        const unreadable = vi
+            .spyOn(eventLog, 'inspectActiveLog')
+            .mockRejectedValue(new Error('Internal error opening backing store'));
+        const log = await started(false);
+        expect(log).toMatchObject({ unread: true });
+        expect(client.previousSessions).toEqual([]);
+        unreadable.mockRestore();
+
+        /* What the worker does when the browser lets it, and what it says. */
+        await eventLog.startLog('doc', log);
+        worker().onmessage?.({
+            data: { evt: { type: 'CHECKPOINT_STATE', ok: true, failures: 0, journal_failing: false } },
+        });
+        await vi.waitFor(() => expect(client.previousSessions).toHaveLength(1));
+        expect(await activeTexts()).toEqual([]);
+    });
+
+    it('Recover waits while the log has not taken the edits of the current document', async () => {
+        await unsavedSession('kept');
+        await started(false);
+        const offer = client.previousSessions[0]!.id;
+        const typed = client.dispatch(insertText('only in the worker'));
+        worker().reply(worker().sent.at(-1)!.id, {}, { type: 'SELECTION_CHANGED' } as unknown as Event);
+        await typed;
+        const recovering = client.recoverPreviousSession(offer);
+        const live = worker();
+        const retire = await posted('RETIRE');
+        expect(retire).toMatchObject({ keepUnlogged: true });
+        live.onmessage?.({ data: { id: retire.id, ok: false, unlogged: true, error: 'no' } });
+        await expect(recovering).rejects.toThrow(/Save your work first/);
+        expect(live.terminated, 'the document is still there').toBe(false);
+        expect(onCrash).not.toHaveBeenCalled();
+    });
+
+    it('a reload that carries the document does not take up another session', async () => {
+        await eventLog.appendCommand(1, insertText('of another session'));
+        await started(false);
+        await typed('of this one', 1);
+        const prepared = client.prepareCarryOver();
+        worker().reply((await posted('RETIRE')).id);
+        await prepared;
+        expect(await activeTexts(), 'row 1 is still its own').toEqual(['of another session']);
+        FakeWorker.instances = [];
+        client = new EngineClient('doc', onCrash);
+        void client.init(canvas());
+        await posted('INIT');
+        expect(FakeWorker.instances.some((w) => w.byType('RECOVER'))).toBe(false);
     });
 });

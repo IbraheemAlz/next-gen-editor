@@ -81,6 +81,9 @@ fn formatted() -> ParaProperties {
             stop(85.05, TabKind::Center, TabLeader::None),
             stop(453.5, TabKind::Right, TabLeader::Dot),
         ],
+        contextual_spacing: Some(true),
+        widow_control: Some(false),
+        outline_level: Some(2),
         ..ParaProperties::default()
     };
     p.set_space_before(125);
@@ -139,6 +142,7 @@ fn everyone_else_reads_it_as_css() {
         "mso-border-between:",
         "background-color:#fff2cc;",
         "page-break-after:avoid;page-break-inside:avoid;page-break-before:always;",
+        "mso-add-space:auto;mso-pagination:lines-together;mso-outline-level:3;",
         "tab-stops:center 85.05pt right dotted 453.5pt;",
     ] {
         assert!(left.contains(css), "{css}\n{left}");

@@ -42,6 +42,15 @@ export interface ParagraphBorderEditorProps {
     onChange: (next: BridgeCellBorders, edges: readonly Edge[]) => void;
 }
 
+const MARKS: Record<Edge, string> = { top: 'T', right: 'R', bottom: 'B', left: 'L', between: '–' };
+/** One Arabic letter says nothing: there the button has its word. */
+const WORDS: Record<Edge, string> = {
+    top: 'Top',
+    right: 'Right',
+    bottom: 'Bottom',
+    left: 'Left',
+    between: '–',
+};
 /** As they stand in Word's box, two in a row. */
 const SPACES = [
     ['top', 'Top'],
@@ -49,14 +58,6 @@ const SPACES = [
     ['bottom', 'Bottom'],
     ['right', 'Right'],
 ] as const;
-
-/** What stands on an edge's button: "T". In Arabic two sides begin with the same
- *  letter. */
-const markOf = (edge: Edge): string => {
-    const side = SPACES.find(([id]) => id === edge)?.[1];
-    if (!side) return '–';
-    return interfaceLanguage() === 'ar' ? t(side) : side.charAt(0);
-};
 
 export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (props) => {
     const pen = createLinePen(untrack(() => openingPen(props.value)));
@@ -81,7 +82,7 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
         const title = (): string => {
             const line = now();
             const name = t(EDGE_NAMES[own.edge]);
-            if (mixed(own.edge)) return t('{line}: the paragraphs differ', { line: name });
+            if (mixed(own.edge)) return t('{edge}: the paragraphs differ', { edge: name });
             return line ? `${name}: ${lineLabel(line)}` : name;
         };
         return (
@@ -101,7 +102,7 @@ export const ParagraphBorderEditor: Component<ParagraphBorderEditorProps> = (pro
                     })
                 }
             >
-                {markOf(own.edge)}
+                {interfaceLanguage() === 'en' ? MARKS[own.edge] : t(WORDS[own.edge])}
             </button>
         );
     };

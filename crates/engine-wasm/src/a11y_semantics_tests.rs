@@ -390,7 +390,7 @@ fn an_edit_above_a_large_table_sends_no_table() {
     };
     let table = |rows: Vec<engine::TableRow>| {
         engine::Block::Table(engine::Table {
-            rows,
+            rows: rows.into(),
             ..Default::default()
         })
     };
@@ -505,6 +505,22 @@ pub(super) fn apply_patches(mirror: &mut Vec<A11yNode>, patches: Vec<A11yPatch>)
                 }
             }
             A11yPatch::Update { index, node } => mirror[index as usize] = node,
+            A11yPatch::Rows {
+                index,
+                from,
+                removed,
+                rows,
+            } => {
+                let A11yNode::Table(t) = &mut mirror[index as usize] else {
+                    panic!("rows for a node that is no table");
+                };
+                let (from, by) = (from as usize, rows.len() as i64 - i64::from(removed));
+                let behind = from + rows.len();
+                t.rows.splice(from..from + removed as usize, rows);
+                for cell in t.rows[behind..].iter_mut().flat_map(|r| &mut r.cells) {
+                    cell.row = (i64::from(cell.row) + by) as u32;
+                }
+            }
             A11yPatch::UpdateRegion { index, id, node } => {
                 let region = region_in(&mut mirror[index as usize], &id);
                 *region.expect("the region is there") = node;

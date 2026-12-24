@@ -367,9 +367,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                 <TriRow
                     id="hidden"
                     label={t('Hidden')}
-                    hint={t(
-                        'Hidden text stays in the document but is not shown, printed or copied.',
-                    )}
+                    hint={t('Hidden text stays in the document but is not shown, printed or copied.')}
                     value={effects().hidden === 'mixed' ? undefined : effects().hidden === true}
                     onChange={(v) => changeEffects({ hidden: v ?? 'mixed' })}
                 />

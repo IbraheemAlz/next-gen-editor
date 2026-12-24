@@ -10,7 +10,6 @@ import { t } from './language';
 export interface PaletteColor {
     /** `#rrggbb`, lower case. */
     hex: string;
-    /** In the language of the interface. */
     name: string;
     /** The place of the theme it is; absent for any other colour. */
     theme?: ThemeColor;
@@ -37,40 +36,41 @@ export function colorWord({ r, g, b }: Color): string {
     const high = Math.max(r, g, b);
     const low = Math.min(r, g, b);
     const span = high - low;
-    if (span < 16) return low > 245 ? t('White') : high < 10 ? t('Black') : t('Gray');
+    if (span < 16) return low > 245 ? 'White' : high < 10 ? 'Black' : 'Gray';
     const sixth =
         high === r ? (g - b) / span : high === g ? 2 + (b - r) / span : 4 + (r - g) / span;
     const hue = (sixth * 60 + 360) % 360;
     const word = HUES.find(([to]) => hue < to)?.[1] ?? 'Red';
     const light = (high + low) / 510;
     const saturation = span / (255 * (1 - Math.abs(2 * light - 1)));
-    const color = t(word);
-    if (saturation < 0.25) return t('{color}-Gray', { color });
-    if (light < 0.3) return t('Dark {color}', { color });
-    return light > 0.8 ? t('Light {color}', { color }) : color;
+    if (saturation < 0.25) return `${word}-Gray`;
+    return light < 0.3 ? `Dark ${word}` : light > 0.8 ? `Light ${word}` : word;
 }
-
-const PLACES: Readonly<Record<string, string>> = {
-    Background: 'Background {n}',
-    Text: 'Text {n}',
-    Accent: 'Accent {n}',
-};
 
 /** The theme's colours row by row, with Word's names: "Blue, Accent 1,
  *  Lighter 80%". */
 export function themePalette(swatches: readonly ThemeSwatch[]): PaletteColor[] {
     return swatches.map(({ theme, color }, i) => {
         const itself = swatches[i % PALETTE_COLUMNS]?.color ?? color;
-        const place = PLACES[theme.slot.slice(0, -1)] ?? theme.slot;
-        const names = [colorWord(itself), t(place, { n: theme.slot.slice(-1) })];
+        const place = theme.slot.replace(/\d$/, ' $&');
         const shade = theme.shade ?? 0;
-        if (shade > 0) names.push(t('Lighter {n}%', { n: shade }));
-        if (shade < 0) names.push(t('Darker {n}%', { n: -shade }));
-        return { hex: toHex(color), name: names.join(t(', ')), theme };
+        const change = shade === 0 ? '' : `, ${shade > 0 ? 'Lighter' : 'Darker'} ${Math.abs(shade)}%`;
+        return { hex: toHex(color), name: `${colorWord(itself)}, ${place}${change}`, theme };
     });
 }
 
-const STANDARD_COLORS = [
+/** The name in the language of the interface. */
+export function swatchName({ name, theme }: PaletteColor): string {
+    const [word = name] = name.split(', ');
+    const shade = theme?.shade ?? 0;
+    const said = [t(word)];
+    if (theme) said.push(t(theme.slot.replace(/\d$/, ' $&')));
+    if (shade > 0) said.push(t('Lighter {n}%', { n: shade }));
+    if (shade < 0) said.push(t('Darker {n}%', { n: -shade }));
+    return said.join(t(', '));
+}
+
+export const STANDARD_COLORS: readonly PaletteColor[] = [
     { hex: '#c00000', name: 'Dark Red' },
     { hex: '#ff0000', name: 'Red' },
     { hex: '#ffc000', name: 'Orange' },
@@ -81,10 +81,7 @@ const STANDARD_COLORS = [
     { hex: '#0070c0', name: 'Blue' },
     { hex: '#002060', name: 'Dark Blue' },
     { hex: '#7030a0', name: 'Purple' },
-] as const;
-
-export const standardPalette = (): PaletteColor[] =>
-    STANDARD_COLORS.map(({ hex, name }) => ({ hex, name: t(name) }));
+];
 
 /** Word's "Automatic" for the colour of text (issue #1070). */
 export const AUTOMATIC_COLOR: Color = { r: 0, g: 0, b: 0, a: 0 };
