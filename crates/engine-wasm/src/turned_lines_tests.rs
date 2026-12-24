@@ -240,3 +240,21 @@ fn a_table_in_a_turned_cell_turns_with_it() {
         );
     }
 }
+
+/// A table with such a cell is known again at the next layout: it comes out
+/// of the cache, and no note calls the cache broken.
+#[test]
+fn a_table_with_a_turned_cell_comes_out_of_the_cache() {
+    let hits = || table_cache::TABLE_CACHE_HITS.with(std::cell::Cell::get);
+    for way in ["btLr", "tbRl"] {
+        let e = doc(way);
+        let lay = || {
+            let before = hits();
+            let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("lays out");
+            assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+            (pages, hits() - before)
+        };
+        let (first, _) = lay();
+        assert_eq!(lay(), (first, 1), "{way}");
+    }
+}
