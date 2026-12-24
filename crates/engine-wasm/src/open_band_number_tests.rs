@@ -4,7 +4,7 @@
 //! on used to show the number the document stores.)
 
 use super::box_field_tests::with_fields;
-use super::composition_style_tests::commits_unchanged;
+use super::composition_style_tests::{commits_unchanged, ink};
 use super::field_cell_tests::table_of;
 use super::page_number_commands_tests::shown_with;
 use super::shared_page_tests::{apply, at_scale_1};
@@ -213,4 +213,51 @@ fn a_composition_in_an_open_band_keeps_the_numbers() {
     apply(&mut e, Command::SetSelection { range, caret: at });
     commits_unchanged(&mut e, "xy", "in a cell");
     assert_eq!(shown_with(&e, HEADER, false), numbered("c#!xy|Head"));
+}
+
+/// From right to left: an open footer stands as a closed one does, on every
+/// page, and what is composed among its numbers as what is committed.
+#[test]
+fn an_open_right_to_left_band_is_laid_out_like_a_closed_one() {
+    let closed = || {
+        let mut e = book(
+            "c",
+            &["\u{635}\u{641}\u{62D}\u{629} {PAGE|1} \u{645}\u{646} {NUMPAGES|1}."],
+        );
+        enter(&mut e, 0, FOOTER);
+        select(&mut e, 0, 0, 0);
+        let direction = Direction::Rtl;
+        let turned = apply(
+            &mut e,
+            Command::SetParagraphDirection {
+                range: None,
+                direction,
+            },
+        );
+        assert!(!matches!(turned, Event::Error { .. }), "{turned:?}");
+        apply(&mut e, Command::ExitHeaderFooter);
+        e
+    };
+    let mut e = closed();
+    let page = ink(&e, false);
+    for n in [0, 11] {
+        enter(&mut e, n, FOOTER);
+        assert!(ink(&e, false) == page, "open on page {n}");
+        apply(&mut e, Command::ExitHeaderFooter);
+    }
+    for (from, to, what) in [
+        (0, 0, "at the start"),
+        (9, 9, "in front of the number"),
+        (10, 10, "behind it"),
+        (2, 12, "over the number"),
+        (17, 17, "behind the count"),
+        (18, 18, "at the end"),
+    ] {
+        for text in ["xy", "\u{645}\u{631}", "7"] {
+            let mut e = closed();
+            enter(&mut e, 11, FOOTER);
+            select(&mut e, 0, from, to);
+            commits_unchanged(&mut e, text, &format!("{text} {what}"));
+        }
+    }
 }

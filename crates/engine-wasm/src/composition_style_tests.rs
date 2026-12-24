@@ -124,7 +124,7 @@ fn arm_attrs(e: &mut Engine, attrs: TextAttrsPatch) {
 /// Every line and every glyph of the pages: where it stands and what it
 /// looks like. The composition's underline is left out, and so are the seams
 /// between runs.
-fn ink(e: &Engine, composing: bool) -> Vec<String> {
+pub(crate) fn ink(e: &Engine, composing: bool) -> Vec<String> {
     let (pages, ..) = e.build_pages(e.scale(), composing, None).expect("layout");
     let mut out = Vec::new();
     for page in &pages {
