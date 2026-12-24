@@ -422,6 +422,25 @@ test('on the reference of a note: into the note, and back behind the reference',
     await expect(note).toContainText('and In its words');
 });
 
+test('in an Arabic line the keys find the reference beside the caret too', async ({ page }) => {
+    await boot(page);
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText('كلمة');
+    await expect(page.locator('.a11y-mirror p').first()).toHaveAttribute('dir', 'rtl');
+    await (await ribbonTool(page, 'References', 'Insert footnote')).click();
+    await page.keyboard.type('its words');
+    await page.keyboard.press('Escape');
+    await settle(page);
+    /* Behind it: the mark stands on the caret's right. */
+    await page.keyboard.press('Shift+F10');
+    await page.keyboard.press('g');
+    await expect(row(page, 'Go to the note')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('In ');
+    await expect(page.locator('.a11y-mirror [role="doc-footnote"]')).toContainText('In its words');
+});
+
 test('in a table: its rows stand below the text\'s, all of them in the window', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await open(page, TABLE + p('The end'));

@@ -99,7 +99,8 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         const cards = [...document.querySelectorAll<HTMLElement>('[data-page-index]')];
         const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
         const y = (at.top + at.bottom) / 2;
-        for (const x of at.left === at.right ? [at.left] : [at.left - 2, at.right + 2]) {
+        /* A caret stands on the edge between two characters: its left. */
+        for (const x of at.left === at.right ? [at.left] : [at.left - 1, at.left + 1]) {
             const card = cards.find((on) => {
                 const box = on.getBoundingClientRect();
                 return x >= box.left && x < box.right && y >= box.top && y < box.bottom;
