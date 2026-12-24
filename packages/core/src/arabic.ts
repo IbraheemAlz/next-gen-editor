@@ -1003,11 +1003,11 @@ export const ARABIC: Words = {
         few: '{n} صور بتنسيق لا يمكن لملف PDF أن يحمله.',
         other: '{n} صورة بتنسيق لا يمكن لملف PDF أن يحمله.',
     },
-    '{n} pictures use colours or a compression this kind of PDF cannot carry (CMYK, for example).': {
-        one: 'صورة واحدة بألوان أو بضغط لا يمكن لهذا النوع من ملفات PDF أن يحملها (مثل CMYK).',
-        two: 'صورتان بألوان أو بضغط لا يمكن لهذا النوع من ملفات PDF أن يحملها (مثل CMYK).',
-        few: '{n} صور بألوان أو بضغط لا يمكن لهذا النوع من ملفات PDF أن يحملها (مثل CMYK).',
-        other: '{n} صورة بألوان أو بضغط لا يمكن لهذا النوع من ملفات PDF أن يحملها (مثل CMYK).',
+    '{n} pictures use colours or a compression a PDF cannot carry (a JPEG with 12 bits, for example).': {
+        one: 'صورة واحدة بألوان أو بضغط لا يمكن لملف PDF أن يحملها (مثل JPEG بعمق 12 بت).',
+        two: 'صورتان بألوان أو بضغط لا يمكن لملف PDF أن يحملها (مثل JPEG بعمق 12 بت).',
+        few: '{n} صور بألوان أو بضغط لا يمكن لملف PDF أن يحملها (مثل JPEG بعمق 12 بت).',
+        other: '{n} صورة بألوان أو بضغط لا يمكن لملف PDF أن يحملها (مثل JPEG بعمق 12 بت).',
     },
     '{n} pictures are damaged and could not be read.': {
         one: 'صورة واحدة تالفة تعذّرت قراءتها.',
@@ -1824,10 +1824,14 @@ export const ARABIC: Words = {
     'Merge Cells': 'دمج الخلايا',
     'Merge the selected cells': 'دمج الخلايا المحددة',
     'Select several cells to merge': 'حدد عدة خلايا لدمجها',
-    'Split cell': 'تقسيم الخلية',
-    'Split Cell': 'تقسيم الخلية',
-    'Split the merged cell': 'تقسيم الخلية المدمجة',
-    'Only a merged cell can be split': 'لا يمكن تقسيم سوى خلية مدمجة',
+    'Split cells': 'تقسيم الخلايا',
+    'Split Cells': 'تقسيم الخلايا',
+    'Split Cells…': 'تقسيم الخلايا…',
+    'Split the cell, or the selected cells, into columns and rows':
+        'تقسيم الخلية أو الخلايا المحددة إلى أعمدة وصفوف',
+    'Merge cells before split': 'دمج الخلايا قبل التقسيم',
+    'Possible numbers of rows for this cell: {numbers}.':
+        'أعداد الصفوف الممكنة لهذه الخلية: {numbers}.',
     'Points, or a number with cm, mm or in': 'نقاط، أو رقم بعده سم أو مم أو بوصة',
     'Table Properties': 'خصائص الجدول',
     Alignment: 'المحاذاة',
@@ -2477,6 +2481,9 @@ export const ARABIC: Words = {
     'Separate text with': 'فصل النص باستخدام',
     'Select the text to convert first': 'حدد أولًا النص الذي تريد تحويله',
     'Convert Text to Table...': 'تحويل النص إلى جدول...',
+    'Split Table': 'تقسيم الجدول',
+    'Make a table of its own of the rows from this one on':
+        'جعل الصفوف بدءًا من هذا الصف جدولًا مستقلًا',
     'Convert to Text…': 'تحويل إلى نص…',
     'Turn the selected rows, or the whole table, into text':
         'تحويل الصفوف المحددة، أو الجدول كله، إلى نص',
@@ -2858,6 +2865,8 @@ export const ENGINE_ARABIC: Words = {
     'Speech bubble inserted': 'تم إدراج فقاعة كلام',
     'Table sorted': 'تم فرز الجدول',
     'Paragraphs sorted': 'تم فرز الفقرات',
+    'Table split': 'تم تقسيم الجدول',
+    'Paragraph added above the table': 'تمت إضافة فقرة فوق الجدول',
     'Moved up': 'تم النقل إلى الأعلى',
     'Moved down': 'تم النقل إلى الأسفل',
     'Text converted to a table, {rows} rows by {columns} columns':

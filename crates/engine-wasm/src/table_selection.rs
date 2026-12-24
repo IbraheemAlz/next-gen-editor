@@ -15,6 +15,9 @@ use super::*;
 pub(super) enum Reshape {
     /// Empty ones come in between them.
     Splits,
+    /// Those of a rectangle become one, from this row and grid column on, which
+    /// is split then.
+    JoinsAndSplits(u32, u32),
     /// These rows, first to last, change places among each other.
     Sorts(u32, u32),
     /// The rows that are selected go past others.
@@ -67,10 +70,22 @@ impl Engine {
 
     /// What the selection is once `reshape` has happened to the table.
     fn after_reshape(&self, table: &BridgeBlockPath, reshape: Reshape) -> Ends {
-        let (Reshape::Sorts(from, to), Some(sel)) = (reshape, &self.selection) else {
+        let Some(sel) = &self.selection else {
             return Ends::Along;
         };
         let cells = [&sel.anchor, &sel.caret].map(|p| self.region_in(table, &p.path));
+        let (from, to) = match reshape {
+            Reshape::Splits | Reshape::Moves => return Ends::Along,
+            Reshape::Sorts(from, to) => (from, to),
+            /* As after a merge (#1104): a caret at the start of the cell. */
+            Reshape::JoinsAndSplits(row, column) => {
+                return match cells {
+                    [a, c] if a == c => Ends::Along,
+                    [_, None] => Ends::Caret,
+                    _ => Ends::InPlace([Some((row, column)); 2]),
+                };
+            }
+        };
         match self.selected_in(table) {
             Some(rect) if cells[0] != cells[1] => {
                 if rect.top <= from && to <= rect.bottom {

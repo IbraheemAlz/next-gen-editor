@@ -41,6 +41,37 @@ const BODY =
 const tops = async (page: Page): Promise<string[]> =>
     (await pages(page)).map((p) => p.split('|')[0]!);
 
+/** The header's line of every page as the screen shows it, in dark and light
+ *  dots. `tops` reads a print, which is laid out by itself: on the screen every
+ *  page could name the same chapter and the print be right (issue #1337). */
+async function painted(page: Page): Promise<string[]> {
+    const out: string[] = [];
+    for (const card of await page.locator('.editor-page').all()) {
+        await card.scrollIntoViewIfNeeded();
+        await settle(page);
+        out.push(
+            await card.evaluate(async (el) => {
+                const points = Array.from({ length: 100 * 20 }, (_, i) => ({
+                    x: 96 + (i % 100),
+                    y: 48 + Math.floor(i / 100),
+                }));
+                const n = Number((el as HTMLElement).dataset.pageIndex);
+                const dots: Array<number[] | null> = await (
+                    window as any
+                ).__engineClient.probePagePixels(n, points);
+                return dots.map((px) => (px && px[3]! > 0 && px[0]! < 128 ? '#' : ' ')).join('');
+            }),
+        );
+    }
+    return out;
+}
+
+/** Of every page the first one whose header looks the same. */
+const alike = async (page: Page): Promise<number[]> => {
+    const heads = await painted(page);
+    return heads.map((head) => heads.indexOf(head));
+};
+
 async function insertTitle(page: Page): Promise<void> {
     await (await ribbonTool(page, 'Insert', 'Field')).click();
     await page.getByRole('menuitem', { name: /^Chapter Title/ }).click();
@@ -88,11 +119,15 @@ test('Insert > Field > Chapter Title in a header, no file from Word needed', asy
     await oneStep(page, () => insertTitle(page), 'the field');
     /* While the header is still open. */
     expect(await tops(page)).toEqual(['One', 'One', 'Two', 'Three']);
+    await expect.poll(() => alike(page), 'on the screen').toEqual([0, 0, 2, 3]);
     await type(page, ' /');
     await keys(page, 'Escape');
     expect(await tops(page)).toEqual(['One /', 'One /', 'Two /', 'Three /']);
+    await expect.poll(() => alike(page), 'two letters more').toEqual([0, 0, 2, 3]);
 
+    const before = await painted(page);
     await sameAfterReopening(page);
+    await expect.poll(() => painted(page), 'as a file that is opened').toEqual(before);
     /* In the text it says the title it is under. */
     await keys(page, 'Control+End');
     await type(page, ' in ');

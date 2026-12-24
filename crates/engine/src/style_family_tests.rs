@@ -165,6 +165,56 @@ fn text_of_a_deleted_character_style_is_in_the_one_beneath() {
     assert_eq!(last(&left), last(&d));
 }
 
+/// What review mode remembers of a text is in the model and in the bytes it was
+/// read from: a deleted style is in neither.
+#[test]
+fn the_bytes_of_a_recorded_change_name_a_deleted_style_no_more() {
+    let kept = b"<w:noProof/>".to_vec();
+    let bytes = |id: &str| {
+        let was = format!("<w:rPr><w:rStyle w:val=\"{id}\"/></w:rPr>");
+        format!("<w:rPrChange w:id=\"7\" w:author=\"x\">{was}</w:rPrChange>").into_bytes()
+    };
+    let run = |start, end, id: &str| {
+        let fragments = vec![kept.clone(), bytes(id)];
+        let style = SpanStyle {
+            italic: Some(true),
+            grab_bag: Some(Box::new(GrabBag { fragments })),
+            ..Default::default()
+        };
+        StyleRun { start, end, style }
+    };
+    let in_style = |id: Option<&str>| SpanStyle {
+        char_style: id.map(str::to_owned),
+        ..Default::default()
+    };
+    let was = |start, end, id: &str| Revision {
+        start,
+        end,
+        kind: RevisionKind::FormatChange,
+        author: "x".into(),
+        date: String::new(),
+        id: Some(7),
+        prev_attrs: Some(in_style(Some(id))),
+        move_name: None,
+    };
+    let mut d = doc();
+    let mut p = para("loudcalm", None);
+    p.spans = vec![run(0, 4, "AChar"), run(4, 8, "Calm")];
+    p.revisions = vec![was(0, 4, "AChar"), was(4, 8, "Calm")];
+    d.blocks.push_back(Block::Paragraph(p));
+
+    let left = d.try_delete_style("A").expect("one of its own");
+    let p = left.blocks.last().unwrap().as_paragraph().unwrap();
+    let before: Vec<_> = p.revisions.iter().map(|r| r.prev_attrs.clone()).collect();
+    assert_eq!(before, [Some(in_style(None)), Some(in_style(Some("Calm")))]);
+    let bags: Vec<&[Vec<u8>]> = p
+        .spans
+        .iter()
+        .map(|run| GrabBag::fragments_of(&run.style.grab_bag))
+        .collect();
+    assert_eq!(bags, [&[kept.clone()][..], &[kept.clone(), bytes("Calm")]]);
+}
+
 #[test]
 fn word_s_own_styles_stay() {
     let d = doc();

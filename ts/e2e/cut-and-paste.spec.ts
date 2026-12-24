@@ -2,11 +2,15 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { copyKeys, count, editorPage, pasteKeys, savedXml } from './helpers/clipboard';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
 import { ribbonTool, settle } from './helpers/editor';
+import { images, waitForImages } from './helpers/images';
+import { REL, docxPackage, pictureRun, sectPr, type Rel } from './helpers/picture-docx';
+import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 import { openDocx } from './helpers/tables';
 
 /* What is cut or copied arrives whole: the comment on the text (issue #1277),
  * the formatting of its own that text in a character style has (issue #1284),
- * what a "Text Wrapping" break clears (issue #1352). The real keyboard and the
+ * what a "Text Wrapping" break clears (issue #1352), the link of a picture
+ * whose file is not in the document (issue #1236). The real keyboard and the
  * system clipboard; what arrived is read from the saved document. */
 
 test.use({ viewport: { width: 1280, height: 1400 } });
@@ -136,4 +140,41 @@ test('a "Text Wrapping" break is one in the copy too, here and in another docume
     xml = await savedXml(other);
     expect(count(xml, CLEARING)).toBe(1);
     expect(count(xml, '<w:br/>')).toBe(1);
+});
+
+test('a linked picture that is cut and pasted in its document keeps its link (#1236)', async ({
+    context,
+}) => {
+    const ADDRESS = 'https://pictures.example/a/My%20photo.png';
+    const page = await editorPage(context);
+    const asked: string[] = [];
+    page.on('request', (r) => {
+        if (r.url().includes('.example')) asked.push(r.url());
+    });
+    const picture = pictureRun('rId5').replace('r:embed', 'r:link');
+    const body =
+        `<w:p>${run('Before ')}${picture}${run(' after')}</w:p>` +
+        `<w:p>${run('The end. ')}</w:p>${sectPr(1440)}`;
+    const docRels: Rel[] = [['rId5', `${REL}image`, ADDRESS, 'External']];
+    await openThroughFileMenu(page, docxPackage({ body, docRels }));
+    await waitForImages(page, 1);
+
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.press('Shift+End');
+    const cut = await copyKeys(page, 'My photo.png', 'Control+x');
+    for (const flavour of Object.values(cut)) expect(flavour).not.toContain('pictures.example');
+    await expect.poll(async () => (await images(page)).length).toBe(0);
+    await page.keyboard.press('Control+End');
+    await pasteKeys(page);
+    await waitForImages(page, 1);
+    await expect(page.locator('[data-kinds~="paste-notes"]')).toHaveCount(0);
+
+    const saved = await saveThroughFileMenu(page);
+    const link = /The end\. Before .*<a:blip r:link="([^"]+)"\s*\/>.* after/s;
+    const [, id] = partXml(saved, 'word/document.xml').match(link) ?? [];
+    const rows = partXml(saved, 'word/_rels/document.xml.rels').match(/<Relationship [^>]*>/g)!;
+    const row = rows.find((row) => row.includes(` Id="${id}"`));
+    expect(row).toContain(`Target="${ADDRESS}" TargetMode="External"`);
+    expect(asked).toEqual([]);
 });

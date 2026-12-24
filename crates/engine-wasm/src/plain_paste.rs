@@ -55,7 +55,7 @@ impl Engine {
         /* Issue #605 — a double-clicked word's trailing separators stay
         before the next word, as for typing (`a\nb` over `two ` in
         `one two three` gives `one a` / `b three`). */
-        let end = typing_replace_end(doc, start, end, text);
+        let end = self.typing_replace_end(doc, start, end, text);
         let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         /* Issue #561 — pasted where the range's start landed. */
         let (base, first) = self.replace_base("PastePlain", doc, start, end.clone())?;

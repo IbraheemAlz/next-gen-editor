@@ -5,8 +5,9 @@
 //! `generate_toc_leaders_pdf_validate_fixture` and `tools/perf-fixtures`)
 //! extended to the feature surface veraPDF actually needs to exercise: inline
 //! images (PNG / JPEG / BMP), a table with borders + shading, a justified
-//! Arabic paragraph (Kashida — text-pipeline's RTL-typography moat), and
-//! footnotes + endnotes.
+//! Arabic paragraph (Kashida — text-pipeline's RTL-typography moat),
+//! footnotes + endnotes, and (issue #322) the other picture formats, a table
+//! from right to left, a floating picture and sections with their own bands.
 //!
 //! Every fixture is built directly against `engine::DocumentTree`'s own
 //! model methods (`insert_table`, `insert_inline_image_at`, `insert_note_at`,
@@ -594,4 +595,262 @@ fn generate_text_box_pdf_validate_fixture() {
         "text box must round-trip"
     );
     write_corpus_fixture("text-box", &bytes);
+}
+
+/* ====================================================================
+Issue #322 — what the first five leave out: the other picture formats, a
+table that begins at the right, text round a floating picture, sections
+with headers and footers of their own.
+==================================================================== */
+
+/// Save `engine`'s document, read it back and hand it to `check`; then it is
+/// the committed file.
+fn save_corpus_fixture(engine: &Engine, name: &'static str, check: impl FnOnce(&DocumentTree)) {
+    let Event::DocumentSaved { bytes, .. } = engine.save_docx_bytes(name) else {
+        panic!("{name}: SaveDocument must succeed");
+    };
+    let reread = format_docx::read_docx(&bytes).expect("reread generated .docx");
+    check(&reread.document);
+    write_corpus_fixture(name, &bytes);
+}
+
+fn paragraph(text: &str, direction: Option<engine::TextDirection>) -> engine::Block {
+    let mut p = engine::Paragraph {
+        text: text.to_string(),
+        ..Default::default()
+    };
+    p.direct_overrides.direction = direction;
+    p.props.direction = direction;
+    engine::Block::Paragraph(p)
+}
+
+/// Fixture 6 — GIF with a transparent colour, lossless WebP with alpha, TIFF,
+/// and a JPEG in the four inks of a printing house (issues #189, #207, #192).
+fn picture_formats_fixture_doc() -> DocumentTree {
+    use format_pdf::test_images;
+    let mut doc = DocumentTree::from_text("GIF, WebP, TIFF and a photo in printing colours: ");
+    let path = EngineBlockPath::top(0);
+    let gif_indices: Vec<u8> = (0..32).map(|i| (i % 3) as u8).collect();
+    let gif = test_images::gif(
+        8,
+        4,
+        &[200, 30, 30, 30, 160, 60, 255, 255, 255],
+        0,
+        0,
+        8,
+        4,
+        &gif_indices,
+        Some(2),
+    );
+    let webp_pixels: Vec<u8> = (0..48u32)
+        .flat_map(|i| [(5 * i) as u8, 90, 200, (255 - 4 * i) as u8])
+        .collect();
+    let tiff_pixels: Vec<u8> = (0..48u32)
+        .flat_map(|i| [240 - (4 * i) as u8, 120, (5 * i) as u8])
+        .collect();
+    for (mime, bytes, w, h) in [
+        ("image/gif", gif, 8u32, 4u32),
+        (
+            "image/webp",
+            test_images::webp_lossless_rgba(8, 6, &webp_pixels),
+            8,
+            6,
+        ),
+        (
+            "image/tiff",
+            test_images::tiff_rgb8(8, 6, &tiff_pixels),
+            8,
+            6,
+        ),
+        ("image/jpeg", test_images::jpeg(24, 16, 4), 24, 16),
+    ] {
+        let end = doc
+            .paragraph_at_path(&path)
+            .expect("body paragraph")
+            .text
+            .len() as u32;
+        doc = doc.insert_inline_image_at(
+            EnginePos::new(path.clone(), end),
+            engine::ImageBlob {
+                content_type: mime.to_string(),
+                data: bytes.into(),
+            },
+            914_400,
+            914_400 * i64::from(h) / i64::from(w),
+        );
+    }
+    doc
+}
+
+#[test]
+#[ignore = "regenerates tests/corpus/tier-a/picture-formats.docx; run explicitly, not part of the workspace test gate"]
+fn generate_picture_formats_pdf_validate_fixture() {
+    let engine = build_fixture_engine(picture_formats_fixture_doc(), "test-latin");
+    assert_exports_cleanly(&engine, "picture-formats");
+    let Event::PdfExported { bytes, notes, .. } = engine.do_export_pdf(format_pdf::PdfProfile::A1b)
+    else {
+        panic!("export failed");
+    };
+    assert_eq!(notes, vec![], "every picture is in the file");
+    let image = b"/Subtype /Image";
+    let images = bytes.windows(image.len()).filter(|w| w == image).count();
+    assert_eq!(images, 4, "PDF/A-1b has no picture for the alpha");
+    save_corpus_fixture(&engine, "picture-formats", |d| {
+        assert_eq!(d.media.len(), 4, "GIF + WebP + TIFF + CMYK JPEG");
+    });
+}
+
+/// Fixture 7 — an Arabic table whose first column is at the right
+/// (`<w:bidiVisual/>`), with a merged heading and numbers.
+fn rtl_table_fixture_doc() -> DocumentTree {
+    let rtl = Some(engine::TextDirection::Rtl);
+    let mut doc = DocumentTree::from_text("");
+    doc.blocks = std::iter::once(paragraph("المبيعات حسب المنطقة، بآلاف الريالات:", rtl)).collect();
+    let at = EngineBlockPath::top(1);
+    doc = doc.insert_table(at.clone(), 3, 3);
+    let grid = [
+        ["المنطقة", "الربع الأول", "الربع الثاني"],
+        ["الشمال", "128", "154"],
+        ["الجنوب", "97", "112"],
+    ];
+    let mut blocks: Vec<engine::Block> = doc.blocks.iter().cloned().collect();
+    let engine::Block::Table(table) = &mut blocks[1] else {
+        panic!("insert_table must place a table at index 1");
+    };
+    for (row, texts) in table.rows.iter_mut().zip(grid) {
+        for (cell, text) in row.cells.iter_mut().zip(texts) {
+            cell.blocks = vec![paragraph(text, rtl)];
+        }
+    }
+    doc.blocks = blocks.into_iter().collect();
+    doc.set_table_bidi_visual(at, true)
+}
+
+#[test]
+#[ignore = "regenerates tests/corpus/tier-a/table-rtl.docx; run explicitly, not part of the workspace test gate"]
+fn generate_rtl_table_pdf_validate_fixture() {
+    let engine = build_fixture_engine(rtl_table_fixture_doc(), "test-arabic");
+    let (pages, ..) = engine.build_pages(1.0, false, None).expect("layout");
+    let table = pages[0]
+        .blocks
+        .iter()
+        .find_map(|b| b.as_table())
+        .expect("the table is laid out");
+    let cells = &table.rows[0].cells;
+    assert!(
+        cells[0].origin.x > cells[2].origin.x,
+        "the first column is at the right"
+    );
+    assert_exports_cleanly(&engine, "table-rtl");
+    save_corpus_fixture(&engine, "table-rtl", |d| {
+        let engine::Block::Table(table) = &d.blocks[1] else {
+            panic!("the table is at index 1");
+        };
+        assert!(table.props.bidi_visual, "it still begins at the right");
+    });
+}
+
+/// Fixture 8 — text flows round a picture that floats at the right margin
+/// (issue #82).
+fn floating_picture_fixture_doc() -> DocumentTree {
+    let text = "The harbour was rebuilt in three stages, and the photograph shows the second of \
+                them, with the old customs house still standing beside the new quay. "
+        .repeat(4);
+    let doc = DocumentTree::from_text(text.trim_end());
+    let mut doc = doc.insert_inline_image_at(
+        EnginePos::new(EngineBlockPath::top(0), 0),
+        engine::ImageBlob {
+            content_type: "image/jpeg".to_string(),
+            data: format_pdf::test_images::jpeg(24, 16, 3).into(),
+        },
+        1_828_800,
+        1_219_200,
+    );
+    let mut blocks: Vec<engine::Block> = doc.blocks.iter().cloned().collect();
+    let p = blocks[0].as_paragraph_mut().expect("the paragraph");
+    p.inline_objects[0].anchor = Some(Box::new(engine::FloatAnchor {
+        position_h: engine::HPosition {
+            relative_from: engine::HRelativeFrom::Margin,
+            offset: engine::FloatOffset::Align(engine::FloatAlign::Right),
+        },
+        wrap: engine::WrapKind::Square,
+        dist_left_emu: 114_300,
+        dist_right_emu: 114_300,
+        ..Default::default()
+    }));
+    doc.blocks = blocks.into_iter().collect();
+    doc
+}
+
+#[test]
+#[ignore = "regenerates tests/corpus/tier-a/floating-picture.docx; run explicitly, not part of the workspace test gate"]
+fn generate_floating_picture_pdf_validate_fixture() {
+    let engine = build_fixture_engine(floating_picture_fixture_doc(), "test-latin");
+    let (pages, ..) = engine.build_pages(1.0, false, None).expect("layout");
+    let lines = &pages[0].blocks[0].as_paragraph().expect("paragraph").lines;
+    assert!(
+        lines[0].width < lines[lines.len() - 2].width,
+        "the lines beside the picture are shorter"
+    );
+    assert_exports_cleanly(&engine, "floating-picture");
+    save_corpus_fixture(&engine, "floating-picture", |d| {
+        let p = d.nth_paragraph(0).expect("the paragraph");
+        let anchor = p.inline_objects[0].anchor.as_ref().expect("it floats");
+        assert_eq!(anchor.wrap, engine::WrapKind::Square);
+    });
+}
+
+/// Fixture 9 — a page in portrait, then one in landscape, each with a header
+/// and a footer of its own.
+fn sections_fixture_doc() -> DocumentTree {
+    let texts = [
+        "The first section stands on a page in portrait.",
+        "The second section stands on a page in landscape, for a wide plan.",
+    ];
+    let mut doc = DocumentTree::from_paragraphs(texts.map(String::from));
+    let mut first = doc.nth_paragraph(0).expect("the first paragraph").clone();
+    first.section_end = Some(Box::default());
+    doc.blocks.set(0, engine::Block::Paragraph(first));
+    for (section, name) in ["Report", "Appendix"].into_iter().enumerate() {
+        let at = EnginePos::new(EngineBlockPath::top(section as u32), 0);
+        for header in [true, false] {
+            let rid = doc.fresh_hf_rid();
+            let band = if header { "header" } else { "footer" };
+            let body = vec![paragraph(&format!("{name}: its own {band}"), None)];
+            doc = if header {
+                doc.with_updated_header_part(&rid, body)
+            } else {
+                doc.with_updated_footer_part(&rid, body)
+            };
+            doc = doc.set_section_hf_default_ref_at(at.clone(), header, &rid);
+        }
+    }
+    doc.set_section_orientation_at(EnginePos::new(EngineBlockPath::top(1), 0), true)
+}
+
+#[test]
+#[ignore = "regenerates tests/corpus/tier-a/sections.docx; run explicitly, not part of the workspace test gate"]
+fn generate_sections_pdf_validate_fixture() {
+    let engine = build_fixture_engine(sections_fixture_doc(), "test-latin");
+    let (pages, ..) = engine.build_pages(1.0, false, None).expect("layout");
+    assert_eq!(pages.len(), 2, "one page for each section");
+    assert!(pages[0].size.width < pages[0].size.height, "portrait");
+    assert!(pages[1].size.width > pages[1].size.height, "landscape");
+    let Event::PdfExported { bytes, .. } = engine.do_export_pdf(format_pdf::PdfProfile::A2u) else {
+        panic!("export failed");
+    };
+    let text = format_pdf::test_support::extracted_text(&bytes).concat();
+    for band in [
+        "Report: its own header",
+        "Report: its own footer",
+        "Appendix: its own header",
+        "Appendix: its own footer",
+    ] {
+        assert_eq!(text.matches(band).count(), 1, "{band}: {text}");
+    }
+    assert_exports_cleanly(&engine, "sections");
+    save_corpus_fixture(&engine, "sections", |d| {
+        assert_eq!(d.effective_sections().len(), 2);
+        assert_eq!((d.headers.len(), d.footers.len()), (2, 2));
+    });
 }
