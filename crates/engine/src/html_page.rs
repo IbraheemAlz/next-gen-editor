@@ -405,7 +405,7 @@ impl<'d> PageLook<'d> {
         for (on, name, value) in [
             (shown.keep_next_on(), "page-break-after", "avoid"),
             (shown.keep_lines_on(), "page-break-inside", "avoid"),
-            (shown.page_break_before, "page-break-before", "always"),
+            (shown.page_break_before_on(), "page-break-before", "always"),
         ] {
             if on {
                 css.push(name, value);

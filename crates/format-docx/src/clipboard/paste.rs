@@ -215,6 +215,7 @@ impl ObjectReader for ObjectPaster<'_> {
             rows: Vec::new(),
             lists: HashMap::new(),
             taken: &|_| true,
+            shown: None,
             names: BTreeMap::new(),
             out: Brought::default(),
             new: Vec::new(),
