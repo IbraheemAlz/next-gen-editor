@@ -64,6 +64,7 @@ test('a font size chosen for the text is the equation’s too, and one Undo take
     expect(after.width / before.width).toBeCloseTo(2, 0);
     /* What is typed into it now is as large as the rest. */
     await page.keyboard.type('7');
+    await settle(page);
     await expect(math(page)).toHaveAttribute('aria-label', 'x^2+17');
     expect(sizes(await savedXml(page))).toEqual(doubled);
 
@@ -81,6 +82,7 @@ test('an equation too wide for the column goes over lines the arrow keys walk th
     await page.keyboard.type('y=1');
     const one = await box(page, frame(page));
     await page.keyboard.type('+abcdefghij'.repeat(12));
+    await settle(page);
     await expect(math(page)).toHaveAttribute('aria-label', `y=1${'+abcdefghij'.repeat(12)}`);
     const all = await box(page, frame(page));
     const paper = await box(page, page.locator('.editor-page').first());

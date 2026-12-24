@@ -24,9 +24,18 @@ async function start(page: Page): Promise<void> {
     await settle(page);
 }
 
+/* Both ask once the engine has answered every key: how fast it is on a busy
+ * machine is not their business. */
 /** What the only equation reads as. */
-const reads = (page: Page, text: string) =>
-    expect(math(page).first()).toHaveAttribute('aria-label', text);
+const reads = async (page: Page, text: string): Promise<void> => {
+    await settle(page);
+    await expect(math(page).first()).toHaveAttribute('aria-label', text);
+};
+/** Whether the caret is in an equation: then it has a frame. */
+const inEquation = async (page: Page, is: boolean): Promise<void> => {
+    await settle(page);
+    await expect(frame(page)).toHaveCount(is ? 1 : 0);
+};
 
 const caretBox = async (page: Page) => {
     await settle(page);
@@ -39,7 +48,7 @@ test('Alt+= puts an equation in, typing builds it up, Escape leaves it', async (
     await start(page);
     await page.keyboard.type('The roots are ');
     await page.keyboard.press('Alt+Equal');
-    await expect(frame(page)).toHaveCount(1);
+    await inEquation(page, true);
     await expect(equationTab(page)).toBeVisible();
     await expect(page.locator('.nge-equation-frames__status')).toHaveText('Equation, empty');
 
@@ -50,7 +59,7 @@ test('Alt+= puts an equation in, typing builds it up, Escape leaves it', async (
     expect(xml).not.toContain('<m:oMathPara');
 
     await page.keyboard.press('Escape');
-    await expect(frame(page)).toHaveCount(0);
+    await inEquation(page, false);
     await page.keyboard.type(' as is known.');
     expect(await documentText(page)).toBe('The roots are x=(-b±√(b^2-4ac))/2a as is known.');
     await expect(equationTab(page)).toHaveCount(0);
@@ -59,7 +68,7 @@ test('Alt+= puts an equation in, typing builds it up, Escape leaves it', async (
     await page.keyboard.press('ControlOrMeta+z');
     await page.keyboard.press('ControlOrMeta+z');
     await reads(page, 'x=(-b±√(b^2-4ac))/2a ');
-    await expect(frame(page)).toHaveCount(1);
+    await inEquation(page, true);
 });
 
 test('the arrow keys go through the places and out on both sides', async ({ page }) => {
@@ -78,14 +87,14 @@ test('the arrow keys go through the places and out on both sides', async ({ page
     await reads(page, '13/24');
     await page.keyboard.press('Home');
     await page.keyboard.press('ArrowLeft');
-    await expect(frame(page)).toHaveCount(0);
+    await inEquation(page, false);
     await page.keyboard.type('<');
     /* In again from the front, and out behind it. */
     await page.keyboard.press('ArrowRight');
-    await expect(frame(page)).toHaveCount(1);
+    await inEquation(page, true);
     await page.keyboard.press('End');
     await page.keyboard.press('ArrowRight');
-    await expect(frame(page)).toHaveCount(0);
+    await inEquation(page, false);
     await page.keyboard.type('>');
     expect(await documentText(page)).toBe('a<13/24>b');
 });
@@ -102,12 +111,12 @@ test('a click goes into the equation, one outside leaves it', async ({ page }) =
     await page.keyboard.press('Escape');
     await page.keyboard.press('Enter');
     await page.keyboard.type('next line');
-    await expect(frame(page)).toHaveCount(0);
+    await inEquation(page, false);
 
     const click = (at: { x: number; y: number; height: number }) =>
         page.mouse.click(at.x, at.y + at.height / 2);
     await click(below);
-    await expect(frame(page)).toHaveCount(1);
+    await inEquation(page, true);
     await page.keyboard.type('d');
     await click(above);
     await page.keyboard.type('e');
@@ -121,7 +130,7 @@ test('a click goes into the equation, one outside leaves it', async ({ page }) =
     await reads(page, '(a+eb)/2');
 
     await page.mouse.click(below.x + 150, below.y + 150);
-    await expect(frame(page)).toHaveCount(0);
+    await inEquation(page, false);
     await page.keyboard.type('!');
     expect(await documentText(page)).toBe('(a+eb)/2\nnext line!');
 });
@@ -140,9 +149,9 @@ test('the Equation tab: structures, a symbol, a line of its own', async ({ page 
     await page.keyboard.press('Tab');
     await reads(page, '1/n');
     /* Behind the last place, Tab has left the equation. */
-    await expect(frame(page)).toHaveCount(0);
+    await inEquation(page, false);
     await page.keyboard.press('ArrowLeft');
-    await expect(frame(page)).toHaveCount(1);
+    await inEquation(page, true);
 
     await (await ribbonTool(page, 'Equation', 'Script')).click();
     await page.getByRole('menuitem', { name: 'Superscript', exact: true }).click();
@@ -227,9 +236,9 @@ test('Backspace takes an empty equation away', async ({ page }) => {
     await start(page);
     await page.keyboard.type('a');
     await page.keyboard.press('Alt+Equal');
-    await expect(frame(page)).toHaveCount(1);
+    await inEquation(page, true);
     await page.keyboard.press('Backspace');
-    await expect(frame(page)).toHaveCount(0);
+    await inEquation(page, false);
     await page.keyboard.type('b');
     expect(await documentText(page)).toBe('ab');
 });
