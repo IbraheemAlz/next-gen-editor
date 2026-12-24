@@ -1850,6 +1850,15 @@ pub struct BridgeParagraphSpacing {
     pub start_pt: Option<f32>,
     #[serde(default)]
     pub end_pt: Option<f32>,
+    /// Issue #1200 — the side of the page all of them stand at: `Left`,
+    /// `Right`, `Center` or `Justify`, never `Start` / `End`.
+    #[serde(default)]
+    pub align: Option<Alignment>,
+    /// Issue #1200 — the indents from the left and the right margin.
+    #[serde(default)]
+    pub left_pt: Option<f32>,
+    #[serde(default)]
+    pub right_pt: Option<f32>,
 }
 
 /// Issue #70 — which band SLOT a story edits, mirroring the page role

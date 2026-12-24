@@ -138,6 +138,8 @@ pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 mod paragraph_spacing;
 pub use paragraph_spacing::ParagraphMeasures;
 mod point_bounds;
+/// A paragraph as it lays out, for every paragraph tool.
+mod shown_paragraph;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,

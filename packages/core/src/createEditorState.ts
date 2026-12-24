@@ -997,6 +997,9 @@ export function createEditorState(): EditorState {
         line: undefined,
         start_pt: undefined,
         end_pt: undefined,
+        align: undefined,
+        left_pt: undefined,
+        right_pt: undefined,
     };
     const [paragraphSpacing, setParagraphSpacing] =
         createSignal<BridgeParagraphSpacing>(NO_SPACING);
