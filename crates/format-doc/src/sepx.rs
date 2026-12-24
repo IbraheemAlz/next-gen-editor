@@ -16,7 +16,7 @@
 use engine::{
     ColumnDef, ColumnSpec, LineNumberRestart, LineNumbering, MAX_COLUMNS, MAX_POINT_FIELD_TWIPS,
     NoteNumRestart, NotePosition, PageBorderDisplay, PageBorderOffset, PageBorders, PageGeometry,
-    PageNumFormat, PageNumType, RevisionKind, SectionChange, SectionProps, SectionType,
+    PageNumFormat, PageNumType, PageVAlign, RevisionKind, SectionChange, SectionProps, SectionType,
     clamp_column_count, fit_margins_to_text_area,
 };
 
@@ -54,6 +54,7 @@ const S_LNC: u16 = 0x3013;
 const S_N_LNN_MOD: u16 = 0x5015;
 const S_DXA_LNN: u16 = 0x9016;
 const S_LNN_MIN: u16 = 0x501B;
+const S_VJC: u16 = 0x301A;
 const S_PGB_PROP: u16 = 0x522F;
 const S_BRC_TOP80: u16 = 0x702B;
 const S_BRC_LEFT80: u16 = 0x702C;
@@ -208,6 +209,15 @@ impl Sep {
             S_LNN_MIN => {
                 self.lines.start =
                     u16_of(p).map_or(0, |v| u32::from(v).min(LineNumbering::MAX_START_AT));
+            }
+            /* Issue #1080 — Vjc (2.9.344). */
+            S_VJC => {
+                self.props.v_align = match p.operand.first() {
+                    Some(1) => PageVAlign::Center,
+                    Some(2) => PageVAlign::Both,
+                    Some(3) => PageVAlign::Bottom,
+                    _ => PageVAlign::Top,
+                };
             }
             S_PGB_PROP | S_BRC_TOP80 | S_BRC_LEFT80 | S_BRC_BOTTOM80 | S_BRC_RIGHT80
             | S_BRC_TOP | S_BRC_LEFT | S_BRC_BOTTOM | S_BRC_RIGHT => self.border_sprm(p),

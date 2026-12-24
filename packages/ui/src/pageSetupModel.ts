@@ -1,6 +1,6 @@
 /**
  * pageSetupModel — what the Page Setup dialog edits, and which of it an
- * Apply sends (issues #874 / #974 / #998). Points, DOM-free.
+ * Apply sends (issues #874 / #974 / #998 / #1080). Points, DOM-free.
  *
  * The dialog is for every section the selection touches. A part they do not
  * agree on is `undefined`: its field is empty until the user says what it is
@@ -12,6 +12,7 @@ import type {
     PageOrientation,
     PageSetupPatch,
     PageSetupScope,
+    PageVerticalAlignment,
     SectionPart,
 } from '@nge/core';
 import { sectionMargins, type Margins } from './marginPresets';
@@ -31,6 +32,8 @@ export interface PageSetup {
     direction: Direction | undefined;
     /** Of the page as it lies. */
     margins: SomeMargins;
+    /** Where the text of a page stands between its margins. */
+    verticalAlignment: PageVerticalAlignment | undefined;
     /** Word's "Multiple pages: Mirror margins", of the whole document. */
     mirrorMargins: boolean;
 }
@@ -66,6 +69,7 @@ export function sectionSetup(g: BridgeSectionGeometry): PageSetup {
             bottom: known('MarginBottom', margins.bottom),
             left: known('MarginLeft', margins.left),
         },
+        verticalAlignment: known('VerticalAlignment', g.vertical_alignment ?? 'Top'),
         mirrorMargins: g.mirror_margins ?? false,
     };
 }
@@ -148,10 +152,13 @@ const hasParts = (patch: object): boolean => Object.keys(patch).length > 0;
  *  to send (issue #812). */
 export function changedParts(found: PageSetup, draft: PageSetup): PageSetupPatch | undefined {
     const patch: PageSetupPatch = {};
-    const { paper, orientation, direction } = draft;
+    const { paper, orientation, direction, verticalAlignment } = draft;
     if (paper && !(found.paper && samePaper(paper, found.paper))) patch.paper = paper;
     if (orientation && orientation !== found.orientation) patch.orientation = orientation;
     if (direction && direction !== found.direction) patch.direction = direction;
+    if (verticalAlignment && verticalAlignment !== found.verticalAlignment) {
+        patch.verticalAlignment = verticalAlignment;
+    }
     const before = marginsBefore(found, draft);
     const margins: Partial<Margins> = {};
     for (const side of SIDES) {
@@ -164,7 +171,8 @@ export function changedParts(found: PageSetup, draft: PageSetup): PageSetupPatch
 }
 
 /** Everything the dialog shows of a section. */
-function shownParts({ paper, orientation, direction, margins }: PageSetup): PageSetupPatch {
+function shownParts(setup: PageSetup): PageSetupPatch {
+    const { paper, orientation, direction, margins, verticalAlignment } = setup;
     const shown: Partial<Margins> = {};
     for (const side of SIDES) {
         const pt = margins[side];
@@ -175,6 +183,7 @@ function shownParts({ paper, orientation, direction, margins }: PageSetup): Page
         ...(orientation && { orientation }),
         ...(direction && { direction }),
         ...(hasParts(shown) && { margins: shown }),
+        ...(verticalAlignment && { verticalAlignment }),
     };
 }
 

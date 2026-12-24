@@ -12368,6 +12368,7 @@ impl Engine {
                 direction,
                 margins,
                 mirror_margins,
+                vertical_alignment,
             } => {
                 let margins = margins.unwrap_or_default();
                 self.do_set_page_setup(
@@ -12389,6 +12390,7 @@ impl Engine {
                             bottom: margins.bottom_pt,
                             left: margins.left_pt,
                         },
+                        v_align: vertical_alignment.map(page_setup_commands::vertical_to_engine),
                         mirror_margins,
                     },
                 )
@@ -14896,6 +14898,7 @@ impl Engine {
                 which starts below the deepest of them. */
                 pag.balance_current_section_columns();
                 pag.set_section_cursor(geom);
+                pag.set_vertical_alignment(section.v_align);
                 pag.set_section_bands(headers, footers, section.title_pg);
                 /* Re-install the new section's column descriptor.
                 `set_columns` already resets `cur_column_index = 0`
@@ -14979,6 +14982,7 @@ impl Engine {
                 /* Issue #460 — a fragment entering a column of another
                 width is re-laid at that width. */
                 .with_reflow(&column_reflow);
+                pag.set_vertical_alignment(section.v_align);
                 if section.columns.is_multi() {
                     pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
@@ -15074,7 +15078,10 @@ impl Engine {
                                 doc.blocks.get(next as usize),
                             )
                         });
-                        if balance_pending || notes_pending || border_pending {
+                        /* Issue #1080 — text that stands in the middle or
+                        at the foot of its page moves up as more joins it. */
+                        let text_moves = paginator.as_ref().is_some_and(Paginator::text_can_move);
+                        if balance_pending || notes_pending || border_pending || text_moves {
                             /* Issue #823 — right behind a page break that
                             box ends the page before: its follower opens it
                             there. */
@@ -18914,6 +18921,7 @@ impl Engine {
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
             mirror_margins: self.undo.current().settings.mirror_margins,
+            vertical_alignment: page_setup_commands::vertical_to_bridge(section.v_align),
             selected_sections,
             mixed,
         })
@@ -37151,6 +37159,9 @@ mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
 #[cfg(test)]
 mod page_setup_scope_tests;
+/* Issue #1080 - the text of a page in the middle, at the foot, spread. */
+#[cfg(test)]
+mod page_valign_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
 /// front of a table, a row or a cell.
 #[cfg(test)]

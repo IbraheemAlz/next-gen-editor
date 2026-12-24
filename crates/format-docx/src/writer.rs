@@ -4613,6 +4613,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.endnote_props.is_empty()
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
+        || !trailing.v_align.is_top()
         || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
@@ -4641,8 +4642,7 @@ fn push_utf8(bytes: &[u8], out: &mut String) {
 /// exactly its live properties: they stand in for a regenerated
 /// `<w:sectPr>`. Issue #102 — else the source element with only the children
 /// that say something else now ([`ppr_splice::splice_sect_pr`]): the line
-/// grid, the paper tray, the vertical alignment of a cover page and whatever
-/// the model does not know stay. `None` when that would not read back as the
+/// grid, the paper tray and whatever else the model does not know stay. `None` when that would not read back as the
 /// live section (a malformed element): it is written anew.
 fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     /* The re-parse fills a `<w:sectPr>` that omits `<w:pgSz>` / `<w:pgMar>`
@@ -4688,6 +4688,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         endnote_props,
         page_borders,
         line_numbering,
+        v_align,
         change,
         source_xml: _,
     } = a;
@@ -4750,6 +4751,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *endnote_props == b.endnote_props
         && *page_borders == b.page_borders
         && same_line_numbering(line_numbering, &b.line_numbering)
+        && *v_align == b.v_align
         && same_section_change(change.as_deref(), b.change.as_deref())
 }
 
@@ -5139,6 +5141,10 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
     its own says so: both come back with the second column, as in Word. */
     if !props.columns.is_implicit() {
         push(emitted(&|out| emit_cols(&props.columns, out)));
+    }
+    /* Issue #1080 — the default stays unsaid. */
+    if !props.v_align.is_top() {
+        push(format!("<w:vAlign w:val=\"{}\"/>", props.v_align.token()));
     }
     /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
     rtlGutter (#610). */
@@ -12081,6 +12087,10 @@ mod columns_tests;
 #[cfg(test)]
 #[path = "writer_section_splice_tests.rs"]
 mod section_splice_tests;
+
+#[cfg(test)]
+#[path = "page_valign_tests.rs"]
+mod page_valign_tests;
 
 /// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
 #[cfg(test)]

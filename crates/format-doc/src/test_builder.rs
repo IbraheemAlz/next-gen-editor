@@ -805,6 +805,10 @@ pub mod sprm {
     pub fn section_start(bkc: u8) -> Vec<u8> {
         prl(0x3009, &[bkc])
     }
+    /// `sprmSVjc`: 0 top, 1 centre, 2 justified, 3 bottom.
+    pub fn vertical_alignment(vjc: u8) -> Vec<u8> {
+        prl(0x301A, &[vjc])
+    }
     /// `sprmSFTitlePage`.
     pub fn title_page(on: bool) -> Vec<u8> {
         prl(0x300A, &[u8::from(on)])

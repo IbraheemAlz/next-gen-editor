@@ -69,6 +69,7 @@ import type {
     InsertSide,
     PageOrientation,
     PageSetupScope,
+    PageVerticalAlignment,
     SectionBreakKind,
     HeaderFooterArea,
     FieldKind,
@@ -198,6 +199,9 @@ export interface PageSetupPatch {
      *  other parts are those of sections. Read back on
      *  `sectionGeometry().mirror_margins`. */
     mirrorMargins?: boolean;
+    /** Issue #1080 — Word's Layout > "Vertical alignment": where the text
+     *  stands between the top and the bottom margin of a page. */
+    verticalAlignment?: PageVerticalAlignment;
     /** Issue #998 — Word's "Apply to": the sections the selection touches
      *  (default), or the whole document. */
     applyTo?: PageSetupScope;
@@ -211,7 +215,8 @@ const over = (range?: LogicalRange): { range?: LogicalRange } =>
 
 /** Only the parts `setup` names go on the wire. */
 function pageSetupCommand(setup: PageSetupPatch, at?: LogicalPos): Command {
-    const { paper, orientation, direction, margins, mirrorMargins, applyTo } = setup;
+    const { paper, orientation, direction, margins, mirrorMargins, verticalAlignment, applyTo } =
+        setup;
     return {
         type: 'SET_PAGE_SETUP',
         ...placed(at),
@@ -229,6 +234,7 @@ function pageSetupCommand(setup: PageSetupPatch, at?: LogicalPos): Command {
         }),
         ...(paper && { paper: { width_pt: paper.width, height_pt: paper.height } }),
         ...(mirrorMargins !== undefined && { mirror_margins: mirrorMargins }),
+        ...(verticalAlignment !== undefined && { vertical_alignment: verticalAlignment }),
     };
 }
 

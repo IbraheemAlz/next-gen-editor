@@ -99,6 +99,8 @@ struct SectPrAccum {
     in_pg_borders: bool,
     /// Issue #328 — `<w:lnNumType>`.
     line_numbering: Option<engine::LineNumbering>,
+    /// Issue #1080 — `<w:vAlign>`.
+    v_align: engine::PageVAlign,
     /// Issue #967 — `<w:sectPrChange>`.
     change: Option<Box<engine::SectionChange>>,
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes, for the
@@ -1346,6 +1348,11 @@ impl SectPrAccum {
                     },
                 });
             }
+            /* Issue #1080. */
+            b"w:vAlign" => {
+                let token = attr_val(e, b"w:val").unwrap_or_default();
+                self.v_align = engine::PageVAlign::from_token(&token);
+            }
             /* Audit gap A.M12 — `<w:sectPr><w:type w:val>`. */
             b"w:type" => {
                 self.section_type = match attr_val(e, b"w:val").as_deref().map(str::trim) {
@@ -1428,6 +1435,7 @@ impl SectPrAccum {
             endnote_props: self.endnote_props,
             page_borders: self.page_borders.clone(),
             line_numbering: self.line_numbering,
+            v_align: self.v_align,
             change: self.change.take(),
             source_xml: self.source_xml.clone(),
             start_block,

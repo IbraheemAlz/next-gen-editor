@@ -587,6 +587,8 @@ fn run_default() -> Result<()> {
     page_numbers::run_page_numbers_roundtrip()?;
     /* Step 323 — issue #1073: tab stops in the styles. */
     style_tabs::run_style_tabs_roundtrip()?;
+    /* Step 324 — issue #1080: a section's vertical alignment. */
+    page_setup::run_vertical_alignment_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 

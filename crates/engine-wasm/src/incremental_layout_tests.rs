@@ -361,6 +361,20 @@ fn a_band_made_from_the_last_one_is_the_one_made_in_full() {
     nothing_was_lost();
 }
 
+/// Issue #1080 — what joins a page moves the text above it.
+#[test]
+fn aligned_pages_are_laid_out_as_in_full() {
+    let with = With {
+        aligned: true,
+        ..With::EVERYTHING
+    };
+    for seed in more(&[7]) {
+        run(seed, 30, 16, with, 1.0e9);
+        run(seed + 1, 30, 16, with, 700.0);
+    }
+    nothing_was_lost();
+}
+
 /// Plain pages, where an edit leaves most of them alone.
 #[test]
 fn an_edit_in_a_longer_text_lays_out_its_own_pages() {

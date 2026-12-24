@@ -5,7 +5,7 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
-    ListKind, PageBorderPages, PageOrientation,
+    ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -1962,6 +1962,9 @@ pub struct BridgeSectionGeometry {
     /// margins, and an even page has them the other way round. Additive.
     #[serde(default)]
     pub mirror_margins: bool,
+    /// Issue #1080 — `<w:sectPr><w:vAlign>`. Additive.
+    #[serde(default)]
+    pub vertical_alignment: PageVerticalAlignment,
     /// Issue #998 — how many sections a page setup command changes that
     /// names no place: the ones the selection touches, 1 for a caret. When
     /// the caret's own is not among them (the selection ends right where it
@@ -1990,6 +1993,7 @@ pub enum SectionPart {
     Columns,
     LineNumbering,
     PageBorders,
+    VerticalAlignment,
 }
 
 /// Issue #865 — a section's line numbers (Word's dialog "Line Numbers").

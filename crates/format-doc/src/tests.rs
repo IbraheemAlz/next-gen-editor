@@ -346,6 +346,18 @@ fn section_of(sepx: Vec<u8>) -> engine::SectionProps {
     doc.body_section
 }
 
+/// Issue #1080 — a cover page stands in the middle of its page.
+#[test]
+fn a_section_brings_its_vertical_alignment() {
+    use engine::PageVAlign::{Both, Bottom, Center, Top};
+    let expected = [(0, Top), (1, Center), (2, Both), (3, Bottom), (9, Top)];
+    for (vjc, v_align) in expected {
+        let s = section_of(sprm::vertical_alignment(vjc));
+        assert_eq!(s.v_align, v_align, "{vjc}");
+    }
+    assert_eq!(section_of(Vec::new()).v_align, Top);
+}
+
 /// Issue #729 — the text columns of a section, its direction and its
 /// gutter. A Word 97-2003 document in two columns opened as one, silently.
 #[test]

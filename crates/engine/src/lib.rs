@@ -274,6 +274,10 @@ mod page_setup;
 #[cfg(test)]
 mod page_setup_tests;
 pub use page_setup::{NoTextArea, PageMargins, PageSetupChange, PaperSize, same_page_length};
+mod page_valign;
+#[cfg(test)]
+mod page_valign_tests;
+pub use page_valign::PageVAlign;
 #[cfg(test)]
 mod indent_sides_tests;
 #[cfg(test)]
@@ -1348,6 +1352,9 @@ pub struct Section {
     /// Issue #328 — `<w:lnNumType>`; `None` = no line numbering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_numbering: Option<LineNumbering>,
+    /// Issue #1080 — `<w:vAlign>`.
+    #[serde(skip_serializing_if = "PageVAlign::is_top")]
+    pub v_align: PageVAlign,
     /// Issue #967 — see [`SectionProps::change`].
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -1516,6 +1523,10 @@ pub struct SectionProps {
     /// Issue #328 — `<w:lnNumType>`; `None` = no line numbering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_numbering: Option<LineNumbering>,
+    /// Issue #1080 — `<w:vAlign>`: where the text stands between the top and
+    /// the bottom margin of the section's pages.
+    #[serde(skip_serializing_if = "PageVAlign::is_top")]
+    pub v_align: PageVAlign,
     /// Issue #967 — `<w:sectPrChange>`: what these properties were before a
     /// reviewer changed them ([`section_change`]). One level deep, like
     /// [`ParaProperties::change`].
@@ -1554,6 +1565,7 @@ impl SectionProps {
             endnote_props: self.endnote_props,
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
+            v_align: self.v_align,
             change: self.change,
             source_xml: self.source_xml,
             gutter_at_top: false,
@@ -1586,6 +1598,7 @@ impl From<&Section> for SectionProps {
             endnote_props: s.endnote_props,
             page_borders: s.page_borders.clone(),
             line_numbering: s.line_numbering,
+            v_align: s.v_align,
             change: s.change.clone(),
             source_xml: s.source_xml.clone(),
         }

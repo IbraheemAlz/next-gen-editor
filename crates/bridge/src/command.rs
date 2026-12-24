@@ -1081,9 +1081,9 @@ pub enum Command {
     /// Issues #874 / #610 — Word's Page Setup > OK: everything the user
     /// changed there as ONE change of the document, one undo step. A part
     /// left out (or already so) stays as it is; when every part is, there
-    /// is no step. `paper`, `orientation`, `direction` and `margins` are
-    /// those of its sections, each as in the command that sets it
-    /// alone. Refused as a whole (`OutOfRange`) when the margins leave no
+    /// is no step. `paper`, `orientation`, `direction`, `margins` and
+    /// `vertical_alignment` are those of its sections, each as in the command
+    /// that sets it alone. Refused as a whole (`OutOfRange`) when the margins leave no
     /// text area on a page as it will lie.
     ///
     /// Issue #998 — which sections every page setup command changes: with
@@ -1117,6 +1117,11 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         mirror_margins: Option<bool>,
+        /// Issue #1080 — Word's Layout > "Vertical alignment"
+        /// (`<w:sectPr><w:vAlign>`). Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        vertical_alignment: Option<PageVerticalAlignment>,
     },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;
@@ -2309,6 +2314,20 @@ pub struct DropCapMeasure {
     pub half_points: u32,
     /// How far the letter is lowered (`-w:position`), half-points.
     pub lowered: i32,
+}
+
+/// Issue #1080 — where the text of a section's pages stands between the top
+/// and the bottom margin, in Word's words (`w:val="both"` is "Justified").
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageVerticalAlignment {
+    #[default]
+    Top,
+    Center,
+    /// A full page's paragraphs are spread from margin to margin; any other
+    /// page is `Top`.
+    Justified,
+    Bottom,
 }
 
 /// Issue #865 — `<w:lnNumType w:restart>`.
