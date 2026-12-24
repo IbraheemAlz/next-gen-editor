@@ -470,13 +470,6 @@ paths:
   `NO_COLOR` (the fill, `w:fill="auto"`; read it through
   `ParaProperties::fill()`), `page_break_before_off`. Harness:
   `tools/roundtrip` step 330.
-- **Tab stops add up over the styles (issue #1073, ECMA-376 §17.3.1.38):** one
-  per position, `clear` takes the inherited one away. `engine/src/
-  tab_stops.rs` holds the fold (`over`) and its inverse (`own_tab_stops`: what
-  a level must say to show a list); `props.tab_stops` keeps a cleared position
-  as cleared, for it holds a list level's stop off too, so read
-  `Paragraph::set_stops`. Three readers, one `TabList` (paragraphs, styles,
-  table-style parts).
 - **Paragraph spacing cascades per gap, zeros included (issue #623).**
   `w:before` / `w:after` each come from the last level that NAMES them
   (§17.3.1.33), and an explicit `"0"` names one: the reader records it

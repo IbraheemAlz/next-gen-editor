@@ -400,6 +400,7 @@ fn a_page_setup_makes_every_part_it_names() {
                 margins: MARGINS,
                 mirror_margins: Some(true),
                 paper: None,
+                v_align: None,
             },
         )
         .expect("it fits")
@@ -441,6 +442,7 @@ fn a_page_setup_of_what_is_there_is_no_change() {
             width: 792.0,
             height: 612.0,
         }),
+        v_align: None,
     };
     for change in [PageSetupChange::default(), same] {
         assert_eq!(

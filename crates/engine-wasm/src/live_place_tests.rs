@@ -178,6 +178,7 @@ fn commands() -> Vec<(u32, Build)> {
             direction: None,
             margins: Some(margins),
             mirror_margins: None,
+            vertical_alignment: None,
         }),
     ));
     at!(

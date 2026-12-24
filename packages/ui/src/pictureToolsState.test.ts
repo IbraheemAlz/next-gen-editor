@@ -14,6 +14,7 @@ const PICTURE: ToolPicture = {
     hasFile: true,
     line: false,
     floating: true,
+    canFloat: true,
     wrap: 'square',
     framing: UNFRAMED,
     size: { width_emu: 1_000, height_emu: 500 },

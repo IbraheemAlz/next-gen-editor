@@ -21,6 +21,7 @@ use crate::schema::breaks::BreakKind;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
 use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
+use crate::schema::ct_tabs::TabsReader;
 use crate::schema::drawing::scan_drawing;
 use crate::schema::grab_bag::{
     NamespaceScope, bound_by_root, capture_subtree, slice_element, slice_fragment, stash,
@@ -99,6 +100,8 @@ struct SectPrAccum {
     in_pg_borders: bool,
     /// Issue #328 — `<w:lnNumType>`.
     line_numbering: Option<engine::LineNumbering>,
+    /// Issue #1080 — `<w:vAlign>`.
+    v_align: engine::PageVAlign,
     /// Issue #967 — `<w:sectPrChange>`.
     change: Option<Box<engine::SectionChange>>,
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes, for the
@@ -1182,72 +1185,6 @@ pub(crate) fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
     }
 }
 
-/// Audit gap A.M3 — parse one `<w:tab w:val w:pos/>` child.
-/// `w:val` defaults to `left`; `w:pos` is `ST_SignedTwipsMeasure`.
-/// Returns `None` for malformed entries (missing or unusable pos) so they
-/// don't pollute the stop list with NaNs. Issue #407 — through the
-/// measure reader: unit suffixes honoured, NaN / infinite rejected and
-/// reported, clamped to ±22 in.
-pub(crate) fn parse_tab_stop(e: &quick_xml::events::BytesStart) -> Option<engine::TabStop> {
-    use crate::schema::ct_rpr::attr_val;
-    let position_pt = attr_measure_pt(e, b"w:pos", SIGNED_TWIPS)?;
-    let kind = match attr_val(e, b"w:val").as_deref().map(str::trim) {
-        Some("center") => engine::TabKind::Center,
-        Some("right") | Some("end") => engine::TabKind::Right,
-        Some("decimal") => engine::TabKind::Decimal,
-        Some("clear") => engine::TabKind::Clear,
-        Some("bar") => engine::TabKind::Bar,
-        _ => engine::TabKind::Left,
-    };
-    Some(engine::TabStop {
-        position_pt,
-        kind,
-        /* Issue #81 — `w:leader` (TOC dot leaders). */
-        leader: attr_val(e, b"w:leader")
-            .map(|v| engine::TabLeader::from_ooxml(&v))
-            .unwrap_or_default(),
-    })
-}
-
-/// The stops of one `<w:tabs>`, a paragraph's or a style's: the first
-/// [`engine::MAX_TAB_STOPS`] that say a position (issue #503).
-#[derive(Default)]
-pub(crate) struct TabList {
-    dropped: u32,
-}
-
-impl TabList {
-    /// One `<w:tab>`.
-    pub(crate) fn push(
-        &mut self,
-        e: &quick_xml::events::BytesStart,
-        to: &mut Vec<engine::TabStop>,
-    ) {
-        if let Some(stop) = parse_tab_stop(e) {
-            if to.len() < engine::MAX_TAB_STOPS {
-                to.push(stop);
-            } else {
-                self.dropped = self.dropped.saturating_add(1);
-            }
-        }
-    }
-
-    /// `</w:tabs>`: what did not fit is reported.
-    pub(crate) fn end(&mut self) {
-        let dropped = std::mem::take(&mut self.dropped);
-        if dropped > 0 {
-            warn(DocxWarning::MeasureClamped {
-                attr: "w:tabs".to_string(),
-                value: format!(
-                    "{} tab stops",
-                    engine::MAX_TAB_STOPS as u64 + u64::from(dropped)
-                ),
-                twips: engine::MAX_TAB_STOPS as i64,
-            });
-        }
-    }
-}
-
 /// Issue #460 — an `ST_OnOff` attribute value (`true` / `on` / `1` are on;
 /// anything else is off).
 fn on_off_value(v: &str) -> bool {
@@ -1484,6 +1421,11 @@ impl SectPrAccum {
                     },
                 });
             }
+            /* Issue #1080. */
+            b"w:vAlign" => {
+                let token = attr_val(e, b"w:val").unwrap_or_default();
+                self.v_align = engine::PageVAlign::from_token(&token);
+            }
             /* Audit gap A.M12 — `<w:sectPr><w:type w:val>`. */
             b"w:type" => {
                 self.section_type = match attr_val(e, b"w:val").as_deref().map(str::trim) {
@@ -1566,6 +1508,7 @@ impl SectPrAccum {
             endnote_props: self.endnote_props,
             page_borders: self.page_borders.clone(),
             line_numbering: self.line_numbering,
+            v_align: self.v_align,
             change: self.change.take(),
             source_xml: self.source_xml.clone(),
             start_block,
@@ -1954,7 +1897,7 @@ pub(crate) fn parse_document_xml_with_events(
     let mut in_tabs = false;
     /* Issue #503 (residue) - stops past Word's 64 per paragraph, dropped
     (the first 64 are kept) and reported when `<w:tabs>` closes. */
-    let mut tab_list = TabList::default();
+    let mut tab_list = TabsReader::default();
     /* Issue #352 — `<w:pBdr>` `<w:start>` / `<w:end>` edges, held until
     the paragraph's direction is final (after the style cascade). */
     let mut pbdr_logical = PbdrLogical::default();
@@ -3621,7 +3564,7 @@ pub(crate) fn parse_document_xml_with_events(
                     n if in_ppr && in_pbdr => apply_pbdr_edge(n, &e, &mut direct_ppr),
                     /* Audit gap A.M3 — `<w:tabs>` per-stop children. */
                     n if in_ppr && in_tabs && n == b"w:tab" => {
-                        tab_list.push(&e, &mut direct_ppr.tab_stops);
+                        tab_list.tab(&e, &mut direct_ppr.tab_stops);
                     }
                     n if in_ppr
                         && !in_rpr

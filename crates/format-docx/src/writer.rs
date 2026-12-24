@@ -37,12 +37,13 @@ use crate::schema::source_markup::{
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent, same_placement};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
+use engine::tab_stops;
 use engine::text_ground::highlight_name;
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
-    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, Table, TableCell,
-    TableRow, TextDirection, UnderlineStyle, VMergeRole,
+    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, TabStop, Table,
+    TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -1670,7 +1671,7 @@ fn leave_inherited(
     omit!(page_break_before, page_break_before_off; !(*page_break_before || *page_break_before_off));
     omit!(shading, shading_pattern; shading.is_none() && shading_pattern.is_none());
     omit!(direction; direction.is_none());
-    p.tab_stops = engine::own_tab_stops(&inherited.tab_stops, tab_stops, &p.tab_stops);
+    p.tab_stops = own_tab_stops(&p.tab_stops, tab_stops, &inherited.tab_stops);
     p.leave_inherited_borders(direct, inherited, rtl);
 }
 
@@ -1710,6 +1711,17 @@ fn emit_edited_ppr(para: &Paragraph, source: Option<&SourcePPr>, out: &mut Strin
             source.map(|sp| sp.xml.as_slice()),
             out,
         ),
+    }
+}
+
+/// Issue #1073 — the tab stops a paragraph that shows `shown` has to spell
+/// where its styles give `inherited`: its `direct` ones, as long as the two
+/// make up what it shows (a tree built by hand has none on record).
+fn own_tab_stops(shown: &[TabStop], direct: &[TabStop], inherited: &[TabStop]) -> Vec<TabStop> {
+    if tab_stops::over(inherited.to_vec(), direct.to_vec()) == shown {
+        direct.to_vec()
+    } else {
+        tab_stops::own_for(shown, inherited, direct)
     }
 }
 
@@ -3374,14 +3386,13 @@ fn emit_inline_object(
             `<w:object>`): byte-for-byte while the model agrees with it.
             An object without a picture (a shape, chart, OLE object) has
             no typed regeneration and is ALWAYS written from its bytes —
-            never dropped; a shape with the size and place it was given
-            (issue #856). Issue #358 — bytes that are not UTF-8 (junk the
+            never dropped —, with the size and place it was given (issues
+            #856 / #137). Issue #358 — bytes that are not UTF-8 (junk the
             reader never decoded) are written lossily instead of dropping
             the object. */
             let current = |bytes: &[u8]| preserved_drawing_is_current(obj, bytes);
-            let opaque = rel_id.is_empty() && obj.drawing.is_none();
             if let Some(bytes) = obj.source_xml.as_deref()
-                && (opaque || current(bytes))
+                && current(bytes)
             {
                 open_source_run(style, src, out);
                 out.push_str(&String::from_utf8_lossy(bytes));
@@ -3404,7 +3415,7 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* A shape changed in a way the patch cannot express (VML:
+                /* An object changed in a way the patch cannot express (VML:
                 issue #941) keeps its old bytes. One that never had any
                 (issue #581, an importer's) is written from its model. No
                 picture, no bytes and no drawing (a pre-#119 snapshot, or a
@@ -4749,6 +4760,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.endnote_props.is_empty()
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
+        || !trailing.v_align.is_top()
         || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
@@ -4777,8 +4789,7 @@ fn push_utf8(bytes: &[u8], out: &mut String) {
 /// exactly its live properties: they stand in for a regenerated
 /// `<w:sectPr>`. Issue #102 — else the source element with only the children
 /// that say something else now ([`ppr_splice::splice_sect_pr`]): the line
-/// grid, the paper tray, the vertical alignment of a cover page and whatever
-/// the model does not know stay. `None` when that would not read back as the
+/// grid, the paper tray and whatever else the model does not know stay. `None` when that would not read back as the
 /// live section (a malformed element): it is written anew.
 fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     /* The re-parse fills a `<w:sectPr>` that omits `<w:pgSz>` / `<w:pgMar>`
@@ -4824,6 +4835,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         endnote_props,
         page_borders,
         line_numbering,
+        v_align,
         change,
         source_xml: _,
     } = a;
@@ -4886,6 +4898,7 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *endnote_props == b.endnote_props
         && *page_borders == b.page_borders
         && same_line_numbering(line_numbering, &b.line_numbering)
+        && *v_align == b.v_align
         && same_section_change(change.as_deref(), b.change.as_deref())
 }
 
@@ -5275,6 +5288,10 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
     its own says so: both come back with the second column, as in Word. */
     if !props.columns.is_implicit() {
         push(emitted(&|out| emit_cols(&props.columns, out)));
+    }
+    /* Issue #1080 — the default stays unsaid. */
+    if !props.v_align.is_top() {
+        push(format!("<w:vAlign w:val=\"{}\"/>", props.v_align.token()));
     }
     /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
     rtlGutter (#610). */
@@ -12218,6 +12235,10 @@ mod columns_tests;
 #[cfg(test)]
 #[path = "writer_section_splice_tests.rs"]
 mod section_splice_tests;
+
+#[cfg(test)]
+#[path = "page_valign_tests.rs"]
+mod page_valign_tests;
 
 /// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
 #[cfg(test)]

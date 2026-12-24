@@ -19,6 +19,7 @@ const found: PageSetup = {
     orientation: 'Portrait',
     direction: 'Ltr',
     margins: { top: 72, right: 72, bottom: 72, left: 72 },
+    verticalAlignment: 'Top',
     mirrorMargins: false,
 };
 /** Different on every side (issue #974's own numbers). */
@@ -59,6 +60,7 @@ describe('what Page Setup sends', () => {
             orientation: 'Landscape',
             direction: 'Rtl',
             margins,
+            verticalAlignment: 'Center',
             mirrorMargins: true,
         };
         expect(changedParts(found, all)).toEqual({ ...all, margins: { left: 144 } });
@@ -133,6 +135,7 @@ describe('several sections (#998)', () => {
             orientation: 'Portrait',
             direction: 'Ltr',
             margins: { top: undefined, right: 20, bottom: 30, left: undefined },
+            verticalAlignment: 'Top',
             mirrorMargins: false,
         });
         expect(shownPage(some)).toBeUndefined();
@@ -183,14 +186,40 @@ describe('Apply to: Whole document (#998)', () => {
             orientation: 'Portrait',
             direction: 'Ltr',
             margins: found.margins,
+            verticalAlignment: 'Top',
             applyTo: 'WholeDocument',
         });
-        const some = sectionSetup(section({ mixed: ['PaperSize', 'MarginTop'] }));
+        const some = sectionSetup(
+            section({ mixed: ['PaperSize', 'MarginTop', 'VerticalAlignment'] }),
+        );
         expect(pageSetupPatch(some, some, 'WholeDocument')).toEqual({
             orientation: 'Portrait',
             direction: 'Ltr',
             margins: { right: 20, bottom: 30, left: 40 },
             applyTo: 'WholeDocument',
+        });
+    });
+});
+
+describe('vertical alignment (#1080)', () => {
+    it('is read back, and sent when it changed', () => {
+        const bottom = sectionSetup(section({ vertical_alignment: 'Bottom' }));
+        expect(bottom.verticalAlignment).toBe('Bottom');
+        expect(changedParts(bottom, { ...bottom, verticalAlignment: 'Top' })).toEqual({
+            verticalAlignment: 'Top',
+        });
+        expect(changedParts(bottom, { ...bottom })).toBeUndefined();
+    });
+
+    it('is nothing until the user says it where the sections differ', () => {
+        const some = sectionSetup(
+            section({ vertical_alignment: 'Center', mixed: ['VerticalAlignment'] }),
+        );
+        expect(some.verticalAlignment).toBeUndefined();
+        expect(changedParts(some, some)).toBeUndefined();
+        /* The value the last of them has is a change for the others. */
+        expect(changedParts(some, { ...some, verticalAlignment: 'Center' })).toEqual({
+            verticalAlignment: 'Center',
         });
     });
 });

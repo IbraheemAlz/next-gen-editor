@@ -235,8 +235,8 @@ fn stop(twips: i32, kind: TabKind, leader: TabLeader) -> TabStop {
     }
 }
 
-/// The stops of a style and of its paragraphs, and in the `.docx` it is saved
-/// as (issue #1073).
+/// What a level says itself, as a `.docx` spells it (issue #1073): the stops
+/// add up over the style, in the file it is saved to as well.
 #[test]
 fn tab_stops_change_those_of_the_style() {
     let mut spec = styled_sample();
@@ -253,40 +253,38 @@ fn tab_stops_change_those_of_the_style() {
         Para::plain("inherits"),
         Para::new(vec![run("own", Vec::new())], own),
         Para::new(vec![run("wide", Vec::new())], wide),
+        /* Not the style's: that of its list level. */
+        Para::new(
+            vec![run("item", Vec::new())],
+            sprm::tabs_papx(&[720], &[(3000, 2)]),
+        ),
     ];
-    let d = read_doc(&build(&spec)).expect("opens").document;
-    let ps = body(&d);
+    let d = import(&spec);
     let left = stop(1000, TabKind::Left, TabLeader::None);
     let right = stop(3000, TabKind::Right, TabLeader::None);
-    assert_eq!(ps[0].props.tab_stops, [left, right]);
-    assert!(ps[0].direct_overrides.tab_stops.is_empty());
-    assert_eq!(
-        ps[1].props.tab_stops,
-        [
-            stop(1000, TabKind::Clear, TabLeader::None),
-            stop(2000, TabKind::Bar, TabLeader::None),
-            right,
-            stop(5000, TabKind::Right, TabLeader::Dot),
-        ]
-    );
-    assert_eq!(
-        ps[2].props.tab_stops,
-        [
-            left,
-            stop(3000, TabKind::Clear, TabLeader::None),
-            stop(4000, TabKind::Decimal, TabLeader::None),
-        ]
-    );
-    /* A paragraph says only what changes its style's. */
-    assert_eq!(ps[2].direct_overrides.tab_stops, ps[2].props.tab_stops[1..]);
+    let clear = |at| stop(at, TabKind::Clear, TabLeader::None);
+    let bar = stop(2000, TabKind::Bar, TabLeader::None);
+    let dots = stop(5000, TabKind::Right, TabLeader::Dot);
+    let point = stop(4000, TabKind::Decimal, TabLeader::None);
+    let shown: [&[TabStop]; 4] = [
+        &[left, right],
+        &[clear(1000), bar, right, dots],
+        &[left, clear(3000), point],
+        &[clear(720), left, right],
+    ];
+    let own: [&[TabStop]; 4] = [
+        &[],
+        &[clear(1000), bar, dots],
+        &[clear(3000), point],
+        &[clear(720)],
+    ];
     let saved = format_docx::save_docx(&d).expect("it saves");
     let again = format_docx::read_docx(&saved).expect("it opens").document;
-    for (doc, docx) in ps.iter().zip(body(&again)) {
-        assert_eq!(doc.props.tab_stops, docx.props.tab_stops);
-        assert_eq!(
-            doc.direct_overrides.tab_stops,
-            docx.direct_overrides.tab_stops
-        );
+    for doc in [&d, &again] {
+        for (i, p) in body(doc).into_iter().enumerate() {
+            assert_eq!(p.props.tab_stops, shown[i], "{i}");
+            assert_eq!(p.direct_overrides.tab_stops, own[i], "{i}");
+        }
     }
 }
 

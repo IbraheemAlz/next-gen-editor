@@ -1065,12 +1065,8 @@ fn page_parts(
     for f in &page.floats {
         let host = match f.anchor {
             layout::FloatAnchorRef::Body { .. } => float_host_path(paths, f).map(|h| (0, h)),
-            layout::FloatAnchorRef::Header { block } => {
-                Some((1, EngineBlockPath::top(block as u32)))
-            }
-            layout::FloatAnchorRef::Footer { block } => {
-                Some((2, EngineBlockPath::top(block as u32)))
-            }
+            layout::FloatAnchorRef::Header { .. } => Some((1, band_host_path(f))),
+            layout::FloatAnchorRef::Footer { .. } => Some((2, band_host_path(f))),
         };
         let Some((which, host)) = host else {
             continue;

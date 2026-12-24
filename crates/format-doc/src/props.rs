@@ -26,6 +26,7 @@
 //! the chain, exactly like a `.docx` style's `<w:pPr>` / `<w:rPr>`.
 
 use engine::numbering::NumberingDefinitions;
+use engine::tab_stops;
 use engine::{
     Alignment, BorderStroke, CellBorders, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS,
     MAX_TAB_STOPS, NumPr, ParaProperties, SpanStyle, TabKind, TabLeader, TabStop, TextDirection,
@@ -34,7 +35,8 @@ use engine::{
 
 use crate::borders::{brc, brc80, shd, shd80};
 use crate::ffn::FontTable;
-use crate::le::u16_at;
+use crate::le::{u16_at, u32_at};
+use crate::revisions::{Change, Mark};
 use crate::sprm::Prl;
 
 // Character sprms (2.6.1).
@@ -52,6 +54,7 @@ const C_HPS: u16 = 0x4A43;
 const C_ISS: u16 = 0x2A48;
 const C_HIGHLIGHT: u16 = 0x2A0C;
 const C_ISTD: u16 = 0x4A30;
+const C_ISTD_PERMUTE: u16 = 0xCA31;
 const C_RG_FTC0: u16 = 0x4A4F;
 const C_RG_FTC2: u16 = 0x4A51;
 const C_FTC_BI: u16 = 0x4A5E;
@@ -69,9 +72,19 @@ const C_PIC_LOCATION: u16 = 0x6A03;
 const C_SYMBOL: u16 = 0x6A09;
 const C_SHD80: u16 = 0x4866;
 const C_SHD: u16 = 0xCA71;
+const C_F_RMARK_INS: u16 = 0x0801;
+const C_IBST_RMARK: u16 = 0x4804;
+const C_DTTM_RMARK: u16 = 0x6805;
+const C_F_RMARK_DEL: u16 = 0x0800;
+const C_IBST_RMARK_DEL: u16 = 0x4863;
+const C_DTTM_RMARK_DEL: u16 = 0x6864;
+const C_WALL: u16 = 0x2A83;
+const C_PROP_RMARK90: u16 = 0xCA57;
+const C_PROP_RMARK: u16 = 0xCA89;
 
 // Paragraph sprms (2.6.2).
 const P_ISTD: u16 = 0x4600;
+const P_ISTD_PERMUTE: u16 = 0xC601;
 const P_JC80: u16 = 0x2403;
 const P_JC: u16 = 0x2461;
 const P_F_KEEP: u16 = 0x2405;
@@ -106,6 +119,8 @@ const P_SHD: u16 = 0xC64D;
 const P_F_DYA_BEFORE_AUTO: u16 = 0x245B;
 const P_F_DYA_AFTER_AUTO: u16 = 0x245C;
 const P_F_CONTEXTUAL_SPACING: u16 = 0x246D;
+const P_WALL: u16 = 0x2664;
+const P_PROP_RMARK: u16 = 0xC66F;
 
 /// `sprmPIlfo`: "no list", as Word 97 converted it from older files.
 const ILFO_NONE: i16 = -2047;
@@ -113,6 +128,9 @@ const ILFO_NONE: i16 = -2047;
 const ILVL_SKIPPED: u8 = 0x0C;
 /// The deepest list level.
 const MAX_ILVL: u8 = 8;
+/// The styles of a paragraph and of text that name none (2.4.6.6).
+const ISTD_NORMAL: u16 = 0;
+const ISTD_DEFAULT_CHARACTER: u16 = 10;
 /// A tab stop is taken away by a position at most this far from it.
 const TAB_REACH: i32 = 25;
 
@@ -180,6 +198,11 @@ impl Toggle {
             0x81 => Toggle::NotStyle,
             _ => Toggle::On,
         })
+    }
+
+    /// Whether it is on where no style has a say.
+    fn is_on(self) -> bool {
+        matches!(self, Toggle::On | Toggle::NotStyle)
     }
 
     /// The value at this level: `style` is what this level starts from
@@ -263,6 +286,10 @@ pub(crate) struct CharProps {
     /// highlight is.
     shading: Option<[u8; 4]>,
     pub(crate) special: Special,
+    /// The text was inserted, was deleted, got other formatting.
+    pub(crate) inserted: Mark,
+    pub(crate) deleted: Mark,
+    pub(crate) change: Change<CharProps>,
 }
 
 impl CharProps {
@@ -357,34 +384,60 @@ impl CharProps {
                 let said = after_size(p).and_then(shd).flatten();
                 self.shading = said.map(|fill| fill.unwrap_or(engine::text_ground::NO_COLOR));
             }
-            C_ISTD => self.istd = u16_of(p),
+            C_ISTD => {
+                self.reset();
+                self.istd = u16_of(p);
+            }
+            C_ISTD_PERMUTE => {
+                if let Some(istd) = permuted(p, self.istd.unwrap_or(ISTD_DEFAULT_CHARACTER)) {
+                    self.istd = Some(istd);
+                }
+            }
             C_RG_FTC0 => self.ftc_ascii = u16_of(p),
             C_RG_FTC2 => self.ftc_other = u16_of(p),
             C_FTC_BI => self.ftc_bi = u16_of(p),
+            C_F_RMARK_INS => self.inserted.on = toggle.is_some_and(Toggle::is_on),
+            C_IBST_RMARK => self.inserted.by.author = u16_of(p).unwrap_or(0),
+            C_DTTM_RMARK => self.inserted.by.when = u32_at(p.operand, 0).unwrap_or(0),
+            C_F_RMARK_DEL => self.deleted.on = toggle.is_some_and(Toggle::is_on),
+            C_IBST_RMARK_DEL => self.deleted.by.author = u16_of(p).unwrap_or(0),
+            C_DTTM_RMARK_DEL => self.deleted.by.when = u32_at(p.operand, 0).unwrap_or(0),
+            C_WALL => {
+                let mut change = std::mem::take(&mut self.change);
+                change.wall(bool8(p), || self.clone());
+                self.change = change;
+            }
+            C_PROP_RMARK | C_PROP_RMARK90 => self.change.mark(p),
             C_F_SPEC => self.special.on = toggle.is_some_and(|t| t != Toggle::Off),
             C_F_DATA => self.special.data = bool8(p).unwrap_or(false),
-            C_PIC_LOCATION => self.special.picture = crate::le::u32_at(p.operand, 0),
+            C_PIC_LOCATION => self.special.picture = u32_at(p.operand, 0),
             /* CSymbolOperand (2.9.47): ftc, xchar. */
             C_SYMBOL => {
                 self.special.symbol = u16_of(p).zip(crate::le::u16_at(p.operand, 2));
             }
-            /* Back to the paragraph style, but for what the character is
-            and the two properties the specification keeps with it. */
-            C_PLAIN => {
-                let mut toggles = [None; TOGGLED];
-                toggles[T_RTL] = self.toggles[T_RTL];
-                *self = CharProps {
-                    style: SpanStyle {
-                        highlight: self.style.highlight,
-                        ..SpanStyle::default()
-                    },
-                    toggles,
-                    special: self.special,
-                    ..CharProps::default()
-                };
-            }
+            C_PLAIN => self.reset(),
             _ => {}
         }
+    }
+
+    /// Back to the paragraph style (`sprmCPlain`; `sprmCIstd` begins with
+    /// it), but for what the character is, its tracked changes and the two
+    /// properties the specification keeps with them.
+    fn reset(&mut self) {
+        let mut toggles = [None; TOGGLED];
+        toggles[T_RTL] = self.toggles[T_RTL];
+        *self = CharProps {
+            style: SpanStyle {
+                highlight: self.style.highlight,
+                ..SpanStyle::default()
+            },
+            toggles,
+            special: self.special,
+            inserted: self.inserted,
+            deleted: self.deleted,
+            change: std::mem::take(&mut self.change),
+            ..CharProps::default()
+        };
     }
 
     /// The engine span style of this level on top of `base` (for a run: the
@@ -449,6 +502,8 @@ pub(crate) struct ParaProps {
     edges: [Option<BorderStroke>; 5],
     /// What the level does to the tab stops under it.
     tabs: Vec<TabChange>,
+    /// The paragraph got other formatting.
+    pub(crate) change: Change<ParaProps>,
 }
 
 /// One step of `sprmPChgTabs` / `sprmPChgTabsPapx` (2.9.182, 2.9.183).
@@ -460,6 +515,17 @@ enum TabChange {
         reach: i32,
     },
     Set(TabStop),
+}
+
+/// The style that the `SPPOperand` (2.9.257) of `p` puts in the place of
+/// `istd`; `None` when it leaves that one alone. The operand: a size, a byte
+/// that says nothing, the first and the last style it is about, and the new
+/// one of each.
+fn permuted(p: &Prl, istd: u16) -> Option<u16> {
+    let b = after_size(p)?;
+    let (first, last) = (u16_at(b, 1)?, u16_at(b, 3)?);
+    let i = istd.checked_sub(first).filter(|_| istd <= last)?;
+    u16_at(b, 5 + 2 * usize::from(i))
 }
 
 /// The bytes behind the size byte of an operand of variable size.
@@ -485,7 +551,7 @@ fn tab_changes(b: &[u8], reaches: bool, out: &mut Vec<TabChange>) -> Option<()> 
     };
     for i in 0..n {
         out.push(TabChange::Clear {
-            at: twips(gone, i)?,
+            at: twips(gone, i)?.clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS),
             reach: twips(reach, i).unwrap_or(0).max(TAB_REACH),
         });
     }
@@ -520,19 +586,26 @@ fn tab_changes(b: &[u8], reaches: bool, out: &mut Vec<TabChange>) -> Option<()> 
     Some(())
 }
 
-/// The tab stops a level says that changes those `under` it: its own, and
-/// each inherited one it takes away as a cleared one. The others stay its
-/// style's, as in a `.docx`.
-fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
-    if changes.is_empty() {
-        return Vec::new();
-    }
+/// What a level that makes `changes` to the tab stops `under` it says itself,
+/// as a `.docx` does (`engine::tab_stops`): its own stops, and a cleared one
+/// for each it takes away. One it does not find here is its list level's.
+fn level_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
     let twips = |s: &TabStop| (s.position_pt * 20.0).round() as i32;
-    let set = |s: &&TabStop| s.kind != TabKind::Clear;
-    let mut stops: Vec<TabStop> = under.iter().filter(set).copied().collect();
+    let mut stops: Vec<TabStop> = tab_stops::shown(under).copied().collect();
+    let mut elsewhere: Vec<TabStop> = Vec::new();
     for change in changes {
         match *change {
-            TabChange::Clear { at, reach } => stops.retain(|s| (twips(s) - at).abs() > reach),
+            TabChange::Clear { at, reach } => {
+                let before = stops.len();
+                stops.retain(|s| (twips(s) - at).abs() > reach);
+                if stops.len() == before && elsewhere.len() < MAX_TAB_STOPS {
+                    elsewhere.push(TabStop {
+                        position_pt: at as f32 / 20.0,
+                        kind: TabKind::Clear,
+                        leader: TabLeader::None,
+                    });
+                }
+            }
             TabChange::Set(stop) => {
                 stops.retain(|s| twips(s) != twips(&stop));
                 if stops.len() < MAX_TAB_STOPS {
@@ -541,13 +614,16 @@ fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
             }
         }
     }
-    engine::own_tab_stops(under, &[], &stops)
+    elsewhere.retain(|c| !stops.iter().any(|s| twips(s) == twips(c)));
+    stops.extend(elsewhere);
+    tab_stops::own_for(&stops, under, &[])
 }
 
 impl ParaProps {
     /// The tab stops this level sets by itself.
     pub(crate) fn own_tab_stops(&self) -> Vec<TabStop> {
-        tab_stops(&[], &self.tabs)
+        let own = level_stops(&[], &self.tabs);
+        tab_stops::shown(&own).copied().collect()
     }
 
     /// Nothing but the paragraph style `istd`.
@@ -558,6 +634,18 @@ impl ParaProps {
         }
     }
 
+    /// Take the paragraph style `istd` (`sprmPIstd`): the style brings all
+    /// of its formatting, so what the paragraph said of its own before is
+    /// gone (issue #1093), but for its place in a table and how it was before
+    /// a tracked change.
+    fn take_style(&mut self, istd: u16) {
+        *self = ParaProps {
+            table: self.table,
+            change: std::mem::take(&mut self.change),
+            ..ParaProps::of_style(Some(istd))
+        };
+    }
+
     /// Apply one paragraph sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let props = &mut self.props;
@@ -566,7 +654,22 @@ impl ParaProps {
         };
         let unsigned = |p: &Prl| u16_of(p).map(|v| i32::from(v).min(MAX_POINT_FIELD_TWIPS));
         match p.op {
-            P_ISTD => self.istd = u16_of(p),
+            P_ISTD => {
+                if let Some(istd) = u16_of(p) {
+                    self.take_style(istd);
+                }
+            }
+            P_ISTD_PERMUTE => {
+                if let Some(istd) = permuted(p, self.istd.unwrap_or(ISTD_NORMAL)) {
+                    self.take_style(istd);
+                }
+            }
+            P_WALL => {
+                let mut change = std::mem::take(&mut self.change);
+                change.wall(bool8(p), || self.clone());
+                self.change = change;
+            }
+            P_PROP_RMARK => self.change.mark(p),
             P_JC80 => self.jc = p.operand.first().map(|&v| (v, true)),
             P_JC => self.jc = p.operand.first().map(|&v| (v, false)),
             P_F_KEEP => props.keep_lines = bool8(p),
@@ -684,7 +787,7 @@ impl ParaProps {
         let direction = self.props.direction.or(under.direction);
         let rtl = direction == Some(TextDirection::Rtl);
         self.props.list_item = self.list(lists);
-        self.props.tab_stops = tab_stops(&under.tab_stops, &self.tabs);
+        self.props.tab_stops = level_stops(&under.tab_stops, &self.tabs);
         if self.edges.iter().any(Option::is_some) {
             /* The leading edge is the right one of a right-to-left
             paragraph. */

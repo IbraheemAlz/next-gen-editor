@@ -95,6 +95,8 @@ pub(crate) fn sprm_of_isprm(isprm: u8) -> Option<u16> {
         0x19 => 0x2417, // sprmPFTtp
         0x2C => 0x242A, // sprmPFNoAutoHyph
         0x33 => 0x2431, // sprmPFWidowControl
+        0x41 => 0x0800, // sprmCFRMarkDel
+        0x42 => 0x0801, // sprmCFRMarkIns
         0x47 => 0x0806, // sprmCFData
         0x4D => 0x2A0C, // sprmCHighlight
         0x53 => 0x2A33, // sprmCPlain
