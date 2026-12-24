@@ -39,7 +39,7 @@ use std::ops::Range;
 
 const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const NS_W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
-const NS_W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+pub(super) const NS_W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 
 /// More changed words than this in one paragraph, and it counts as new.

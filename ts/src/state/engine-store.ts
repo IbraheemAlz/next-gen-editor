@@ -338,6 +338,8 @@ export interface ImageRectCss {
     /** Issue #123 — of an object behind the text: the lines of text over it,
      *  CSS px, document-absolute. A press on one is the text's. */
     textOver: Rect[];
+    /** Issue #947 — a chart. */
+    chart: boolean;
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -762,6 +764,7 @@ export function createEngineStore(client: EngineClient) {
                 textBox: im.text_box ?? false,
                 look: im.look,
                 textOver: (im.text_over ?? []).map((line) => toCssRect(line, dpr)),
+                chart: im.chart ?? false,
             }));
             batch(() => {
                 setImageRectsSig(rects);

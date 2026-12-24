@@ -18,6 +18,7 @@ use crate::nesting::for_each_paragraph_nested;
 use crate::numbering::NumFmt;
 use crate::text_input::is_break;
 use crate::toc::{HeadingLevels, entry_text, entry_text_at};
+use crate::tracked_fields::NewResult;
 use crate::{
     BlockPath, BookmarkRange, DocumentTree, Field, FieldInstruction, LogicalPos, NoteAnchor,
     NoteKind, PageLabels, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
@@ -362,13 +363,18 @@ impl DocumentTree {
         Some((out, LogicalPos::new(at.path.clone(), end)))
     }
 
-    /// Every reference shows what it refers to now; `None` when all do.
-    pub fn updated_references(&self, env: &ReferenceEnv) -> Option<Self> {
+    /// Every reference shows what it refers to now, recorded with `review`;
+    /// `None` when all do.
+    pub fn updated_references(
+        &self,
+        env: &ReferenceEnv,
+        review: Option<ReviewStamp<'_>>,
+    ) -> Option<Self> {
         if !self.has_references(|_| true) {
             return None;
         }
         let places = Places::of(self);
-        self.with_field_results(|site: StoryField<'_>| {
+        self.with_field_results(NewResult::asked(review), |site: StoryField<'_>| {
             let code = reference_code(site.field)?;
             let at = LogicalPos::new(site.path.clone(), site.field.start);
             self.reference_value(site.story, &at, &code, env, &places)
@@ -495,6 +501,7 @@ impl DocumentTree {
         } else {
             hidden.visible(&p)
         };
+        let shown = shown.without_deleted(&p);
         let (from, to) = (
             shown.to_visible(mark.start.offset) as usize,
             shown.to_visible(mark.end.offset) as usize,

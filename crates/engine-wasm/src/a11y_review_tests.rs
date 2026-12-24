@@ -352,4 +352,21 @@ fn headers_notes_and_text_boxes_tell_theirs() {
         told.iter().any(|l| l.starts_with("[+You|new ]the")),
         "{told:#?}"
     );
+    /* A note is read again alone (issue #1337), its comment with it. */
+    let doc = e.undo.current();
+    let notes: Vec<engine::NoteAnchor> = doc
+        .note_references_under(doc.hidden_text())
+        .iter()
+        .map(|r| r.anchor)
+        .collect();
+    assert_eq!(notes.len(), 2);
+    for note in notes {
+        ok(&mut e, Command::ExitHeaderFooter);
+        m.follow(&mut e);
+        e.enter_note_story(note, 0, 0);
+        typed(&mut e, "more ");
+        m.follow(&mut e);
+        let told = lines(&m.nodes);
+        assert!(told.iter().any(|l| l.contains("[+You|more ]")), "{told:#?}");
+    }
 }

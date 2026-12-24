@@ -23,7 +23,7 @@
 
 use crate::{
     Block, BorderStroke, BorderStyle, CellBorders, DocumentTree, PageBorders, ParaProperties,
-    SectionProps,
+    SectionProps, TrackedProps,
 };
 
 /// Word's widest line: 12 pt = 96 eighths of a point.
@@ -177,12 +177,17 @@ fn scan_blocks<'a>(roots: impl IntoIterator<Item = &'a Block>) -> Option<String>
                 }
             }
             Block::Table(t) => {
-                if let Some(why) = scan_cell_borders(&t.props.borders) {
+                /* Issue #660 — rejecting a change makes the recorded ones live. */
+                let recorded = t.props.change().map(|c| &c.before.borders);
+                let mut of_table = std::iter::once(&t.props.borders).chain(recorded);
+                if let Some(why) = of_table.find_map(scan_cell_borders) {
                     return Some(format!("table {why}"));
                 }
                 for row in &t.rows {
                     for cell in &row.cells {
-                        if let Some(why) = scan_cell_borders(&cell.props.borders) {
+                        let recorded = cell.props.change().map(|c| &c.before.borders);
+                        let mut of_cell = std::iter::once(&cell.props.borders).chain(recorded);
+                        if let Some(why) = of_cell.find_map(scan_cell_borders) {
                             return Some(format!("cell {why}"));
                         }
                         stack.extend(cell.blocks.iter());

@@ -2301,7 +2301,7 @@ export class EngineClient {
         }
         /* Issue #98 - before anyone can post, or start a recovery. */
         if (sent !== undefined && msg.row !== undefined) {
-            this.tail.answered(sent, msg.row, sealedFor(this.passwordState));
+            this.tail.answered(sent, msg.row, sealedFor(this.passwordState), msg.recorded);
         }
         this.tail.heard(msg);
         /* Issue #260 — the epoch moves before subscribers see the reply. */

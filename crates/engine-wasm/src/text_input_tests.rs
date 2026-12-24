@@ -300,6 +300,7 @@ fn comment_and_review_identity_text_is_cleaned() {
         Command::SetReviewIdentity {
             author: "Ann\u{1}\nSmith".into(),
             date: "2026-01-01T00:00:00Z".into(),
+            next_only: false,
         },
     );
     assert_eq!(e.review_author, "Ann Smith");
@@ -327,6 +328,7 @@ fn comment_and_review_identity_text_is_cleaned() {
         Command::SetReviewIdentity {
             author: "x\u{FFFF}".into(),
             date: String::new(),
+            next_only: false,
         },
     );
     assert!(refusal(&evt).is_some_and(|m| m.starts_with("SetReviewIdentity: author: ")));

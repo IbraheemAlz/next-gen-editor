@@ -415,7 +415,7 @@ fn a_story_of_its_own_shows_its_changes_the_same_way() {
     assert_eq!(e.undo.stored().footers.len(), 1);
     view(&mut e, V::AllMarkup);
     apply(&mut e, Command::ExitHeaderFooter);
-    assert_eq!(copied(&mut e), "gone\nbody");
+    assert_eq!(copied(&mut e), "body", "no copy holds struck text (#1102)");
 }
 
 /// A note whose reference is in deleted text is on no page of the view: the

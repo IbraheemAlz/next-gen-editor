@@ -95,10 +95,9 @@ export const StylesDropdown: Component = () => {
     const [creating, setCreating] = createSignal(false);
 
     const ready = () => state.selection() !== undefined;
-    /* Issue #449 - APPLY_STYLE / MODIFY_STYLE are refused by every
-       protection mode; a character style is run formatting, which a
-       "tracked changes only" document admits. */
-    const gate = protectionGate(state, 'applyStyle', 'modifyStyle');
+    /* Issue #449 - a "tracked changes only" document records a style that is
+       applied, not one that is defined anew. */
+    const gate = protectionGate(state, 'applyStyle');
     const characterGate = protectionGate(state, 'applyCharacterStyle');
     const newGate = protectionGate(state, 'newStyle');
     const locked = () => gate.locked() && characterGate.locked();
