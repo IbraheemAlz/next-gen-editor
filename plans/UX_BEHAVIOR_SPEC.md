@@ -247,6 +247,8 @@ Already supported via the existing `extend: e.shiftKey` pass-through plus the sp
 
 `[DONE]` — A selection that comes to cover exactly one object of the line is that object selected, as after a click: its handles, its tab, every key and command of a picture (issue #1388). Shift and an arrow make it, a drag, Undo. The next Shift+arrow goes on from there as in text, and back to it. A letter typed then goes behind the object, which stays. A formula marked alone brings its tab the same way. Not measured in Word for the web.
 
+An object that stands in no line, a floating picture or a text box, is stepped over by the arrows. Ctrl+Alt+5, Word's documented key, selects the object nearest to the caret in the text being edited: the next one behind it, else the last one in front (issue #1453). From there Tab and Shift+Tab go on, the arrows move it, Escape goes back to the text. `[DONE]`
+
 ### IV.10 — Deleting / replacing a cross-container range
 
 A range whose ends sit in different containers of one story (body text into a table, a cell into the body, a Tab-selected cell whose content starts / ends with / is a nested table) is deleted over EVERY paragraph it reaches — the paragraphs `range_targets` resolves for formatting (#509) — by one routine, `DocumentTree::delete_range_at` (`crates/engine/src/range_delete.rs`, issues #561 / #615). Pinned from the clean-room memo and the Word for the web oracle (#615, 2026-12-23: `Before` + a 3 x 3 table, caret at the start of `Before`, Shift+click in b2):

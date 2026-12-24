@@ -22,6 +22,7 @@ export type EditKeyEvent = FormatKeyEvent;
  *  formatting key's command to post / dialog to open. */
 export type EditShortcut =
     | 'select-all'
+    | 'select-picture'
     | 'undo'
     | 'redo'
     | 'paste-plain'
@@ -44,8 +45,12 @@ export function editShortcut(e: EditKeyEvent): EditShortcut | undefined {
         if (code === 'KeyA' && !e.shiftKey) return 'select-all';
         if (code === 'KeyK' && !e.shiftKey) return 'link';
     }
-    /* Issue #1322 — Google Docs' key for screen reader support. */
-    if (chord === 'ctrl-alt' && code === 'KeyZ' && !e.shiftKey) return 'screen-reader';
+    if (chord === 'ctrl-alt' && !e.shiftKey) {
+        /* Issue #1322 — Google Docs' key for screen reader support. */
+        if (code === 'KeyZ') return 'screen-reader';
+        /* Issue #1453 — Word's key for an object the text flows around. */
+        if (code === 'Digit5') return 'select-picture';
+    }
     /* Issue #891 — Google Docs' key; Word for the web's is not measured. */
     if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         return 'follow-link';

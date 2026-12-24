@@ -43,6 +43,17 @@ const WITH_ALT: Readonly<Record<string, unknown>> = {
 };
 
 describe('editShortcut', () => {
+    it('Ctrl+Alt+5 selects a picture; a layout with a letter there types it (#1453)', () => {
+        const alt = { ctrlKey: true, altKey: true };
+        expect(editShortcut(press('Digit5', '5', alt))).toBe('select-picture');
+        expect(editShortcut(press('Digit5', '(', alt)), 'French').toBe('select-picture');
+        expect(editShortcut(press('Digit5', '٥', alt)), 'Arabic').toBe('select-picture');
+        expect(editShortcut(press('Digit5', '€', alt)), 'AltGr, US international').toBeUndefined();
+        for (const mods of [{}, { altKey: true }, { ...alt, shiftKey: true }]) {
+            expect(editShortcut(press('Digit5', '5', mods))).not.toBe('select-picture');
+        }
+    });
+
     it('Alt+Enter follows a link, no other Enter does (#891)', () => {
         expect(editShortcut(press('Enter', 'Enter', { altKey: true }))).toBe('follow-link');
         expect(editShortcut(press('NumpadEnter', 'Enter', { altKey: true }))).toBe('follow-link');

@@ -147,16 +147,16 @@ function comparePositions(a: Pick<KeyedImage, 'path' | 'at'>, b: Pick<KeyedImage
     return x.length - y.length || a.at - b.at;
 }
 
-/** Issue #789 — the picture Tab (`forward`) / Shift+Tab goes to from `from`:
- *  the next / previous one of the same story in DOCUMENT order (the listed
+/** Issue #789 — the picture Tab (`forward`) / Shift+Tab goes to from the one
+ *  at `from`: the next / previous one of `story` in DOCUMENT order (the listed
  *  order is the painter's: a page's floats come after its text).
  *  `undefined` at the ends. */
 export function adjacentPicture<T extends KeyedImage>(
     all: readonly T[],
-    from: KeyedImage,
+    from: Pick<KeyedImage, 'path' | 'at'>,
+    story: ActiveStory | undefined,
     forward: boolean,
 ): T | undefined {
-    const story = storyOfImage(from);
     let best: T | undefined;
     for (const im of all) {
         if (!storyMatches(im, story)) continue;

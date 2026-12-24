@@ -97,15 +97,14 @@ export function HiddenInput(props: {
     const pictureTools = pictureToolsFor(props.client);
     const viewport = (): HTMLElement | null | undefined =>
         ref?.closest<HTMLElement>('.editor-viewport');
+    const showPicture = (): void =>
+        viewport()
+            ?.querySelector('.image-handles')
+            ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const pictureFailed = (err: unknown): void => console.error('select picture failed', err);
     const pictureView: PictureView = {
         step: (forward) => {
-            void props.store
-                .stepSelectedImage(forward, () => {
-                    viewport()
-                        ?.querySelector('.image-handles')
-                        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-                })
-                .catch((err: unknown) => console.error('select picture failed', err));
+            void props.store.stepSelectedImage(forward, showPicture).catch(pictureFailed);
         },
         scrollPage: (forward) => {
             const v = viewport();
@@ -298,6 +297,11 @@ export function HiddenInput(props: {
         if (shortcut === 'screen-reader') {
             e.preventDefault();
             switchCaretReading();
+            return;
+        }
+        if (shortcut === 'select-picture') {
+            e.preventDefault();
+            void props.store.selectNearestImage(showPicture).catch(pictureFailed);
             return;
         }
         if (shortcut === 'follow-link') {

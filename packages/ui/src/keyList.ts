@@ -131,6 +131,7 @@ export function keyGroups(
                     ...(apple ? [['cmd-alt-shift', 'KeyV'] as const] : []),
                 ),
                 row('Select all', ['ctrl', 'KeyA']),
+                row('Select the nearest picture or shape', ['ctrl-alt', 'Digit5']),
                 row('Delete the word before the caret', [word, 'Backspace']),
                 row('Delete the word after the caret', [word, 'Delete']),
                 row('Find', ['ctrl', 'KeyF']),
