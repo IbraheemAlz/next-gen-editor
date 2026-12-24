@@ -24,10 +24,10 @@ export const LineNumbersMenu: Component = () => {
     const menu = createMenu();
     const [dialogOpen, setDialogOpen] = createSignal(false);
     const gate = protectionGate(state, 'setLineNumbering', 'suppressLineNumbers');
+    /* A header has a section, but no numbered lines. */
+    const lines = protectionGate(state, 'suppressLineNumbers');
 
-    const section = createMemo(() =>
-        state.editingStory() === undefined ? state.sectionGeometry() : undefined,
-    );
+    const section = createMemo(() => (gate.closed() ? undefined : state.sectionGeometry()));
     /** `null` = no numbers, `undefined` = the selected sections differ. */
     const current = (): LineNumberRestart | null | undefined => {
         const g = section();
@@ -91,6 +91,8 @@ export const LineNumbersMenu: Component = () => {
                             aria-checked={state.lineNumbersSuppressed()}
                             class="nge-menu__item"
                             type="button"
+                            title={lines.title('Leave this paragraph out of the numbers')}
+                            disabled={lines.closed()}
                             onClick={() => void suppress(!state.lineNumbersSuppressed())}
                         >
                             <span>Suppress for Current Paragraph</span>

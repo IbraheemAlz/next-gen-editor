@@ -684,6 +684,13 @@ impl CompositionState {
     fn previews(&self) -> bool {
         !self.text.is_empty() || self.replaces.is_some()
     }
+
+    /// Whether the preview changes block `block` of the header, footer, note
+    /// or text box the composition is in.
+    fn previews_in(&self, block: usize) -> bool {
+        self.previews()
+            && bridge_to_engine_path(self.at.path.clone()) == EngineBlockPath::top(block as u32)
+    }
 }
 
 /// Issue #571 — see [`CompositionState::replaces`].
@@ -1136,10 +1143,6 @@ struct LayoutSnapshot {
     /// [`Engine::active_empty_part`]); entering or leaving it changes no
     /// undo revision.
     active_empty_part: Option<(String, bool)>,
-    /// Issue #569 — the band the #43 field reshape skips (the active
-    /// header / footer's anchor page, [`Engine::story_band_skip`]): moving
-    /// the story to another page instance changes no undo revision.
-    story_band: Option<(u32, bool)>,
     pages: Vec<PageBox>,
     page_paths: Vec<Vec<EngineBlockPath>>,
     /// Issue #922 — one entry per page of `pages`.
@@ -5272,9 +5275,7 @@ fn layout_story_blocks_cut(
                 (`Block(i)` = the note body's i-th block); the caller
                 only passes it for the ACTIVE note. */
                 let comp = composition.filter(|c| {
-                    bridge_to_engine_path(c.at.path.clone())
-                        == EngineBlockPath::top(block_idx as u32)
-                        && c.previews()
+                    c.previews_in(block_idx)
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
@@ -5873,20 +5874,17 @@ fn apply_page_decor(
 /// when every paragraph is empty.
 /// Issue #43 — post-pagination field-resolution reshape. Bands re-lay
 /// from their SOURCE part blocks (via `HeaderFooterBox::source_rid`)
-/// with each page's resolved PAGE/NUMPAGES/DATE text spliced in. The body:
-/// [`reshape_body_fields`].
+/// with each page's resolved PAGE/NUMPAGES/DATE text spliced in, the band
+/// being edited too (issue #1106). `composed` is a live composition with the
+/// part it is in. The body: [`reshape_body_fields`].
 fn reshape_band_fields(
-    page_idx: usize,
     page: &mut PageBox,
     sctx: StyleContext,
     relay: &mut field_layout::Relay<'_>,
-    story_skip: Option<(u32, bool)>,
+    composed: Option<((&str, bool), &CompositionState)>,
 ) {
     let doc = &relay.live.stored;
     for is_header in [true, false] {
-        if story_skip == Some((page_idx as u32, is_header)) {
-            continue;
-        }
         let band = if is_header {
             page.header.as_ref()
         } else {
@@ -5920,6 +5918,9 @@ fn reshape_band_fields(
         for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
             field_layout::splice_block_fields(sb, bb);
         }
+        let composed = composed
+            .filter(|&(part, _)| part == (rid.as_str(), is_header))
+            .map(|(_, c)| field_layout::composition_among_values(c, source, &band.blocks));
         let content_w = page.size.width - page.margins.left - page.margins.right;
         if let Some(mut new_band) = build_header_footer_box(
             &spliced,
@@ -5930,10 +5931,14 @@ fn reshape_band_fields(
             sctx,
             relay.cache,
             Some(&rid),
-            None,
+            composed.as_ref(),
         ) {
-            for ((fresh, placed), sb) in new_band.blocks.iter_mut().zip(&band.blocks).zip(source) {
-                field_layout::band_block_to_source(fresh, placed, sb);
+            let blocks = new_band.blocks.iter_mut().zip(&band.blocks).zip(source);
+            for (i, ((fresh, placed), sb)) in blocks.enumerate() {
+                /* Composed text has no place in the part yet. */
+                if !composed.as_ref().is_some_and(|c| c.previews_in(i)) {
+                    field_layout::band_block_to_source(fresh, placed, sb);
+                }
             }
             if is_header {
                 page.header = Some(new_band);
@@ -6087,9 +6092,7 @@ fn lay_out_header_footer_box(
                 the active story edits THIS part, so every page
                 instance of the part previews consistently. */
                 let comp = composition.filter(|c| {
-                    bridge_to_engine_path(c.at.path.clone())
-                        == EngineBlockPath::top(block_idx as u32)
-                        && c.previews()
+                    c.previews_in(block_idx)
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
@@ -6177,12 +6180,11 @@ fn lay_out_header_footer_box(
                 });
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
-                Identical plumbing to the body-paragraph path. Skipped
-                while a composition preview is spliced in (the ranges
-                would be stale against the preview text). */
-                if comp.is_none() {
-                    p.fields = field_layout::layout_fields(para, sctx);
-                }
+                Identical plumbing to the body-paragraph path. While a
+                composition shows in the paragraph too (issue #1106): they
+                are the stored text's, and `reshape_band_fields` moves the
+                composition to where it stands among the values. */
+                p.fields = field_layout::layout_fields(para, sctx);
                 /* Issues #455 / #504 — `<w:pBdr>`, `<w:shd>` and the
                 tracked-mark pilcrow through the ONE helper. The band
                 loop never stamped them, so a bordered / shaded header or
@@ -11821,8 +11823,10 @@ impl Engine {
     /// - `ExitsStory` — document loads / close tear the story's ground
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
-    /// - `BodyOnly` — everything else (a new comment, sections, page setup,
-    ///   notes, rich paste, …) is rejected loudly.
+    /// - `BodyAndBands` — page setup: a header or footer is on a page of a
+    ///   section (issue #1113).
+    /// - `BodyOnly` — everything else (a new comment, breaks, notes, …) is
+    ///   rejected loudly.
     ///   The UI disables these controls in story mode (Honest UX); this
     ///   is the engine-side backstop, never the primary affordance.
     ///
@@ -11832,14 +11836,24 @@ impl Engine {
         if !self.story_active() {
             return None;
         }
+        use bridge::{PageSetupScope as Scope, StoryPolicy as P};
+        let band = matches!(
+            self.active_story,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
+        );
+        /* It has a section, but no place in the text: page setup from such a
+        place on (issue #1076) is for the body. */
+        let from_a_place = matches!(cmd, Command::SetPageSetup { apply_to, .. }
+            if !matches!(apply_to, Scope::Selection | Scope::WholeDocument));
         match cmd.meta().story {
-            bridge::StoryPolicy::Allowed => None,
+            P::Allowed => None,
             /* Issue #341 — the command exits the story itself, at its
             commit point (the load's success path, `do_close_document`),
             so a REFUSED load leaves the open story, selection and
             document name alone ("`Event::Error` => no mutation"). */
-            bridge::StoryPolicy::ExitsStory => None,
-            bridge::StoryPolicy::BodyOnly => Some(Event::error_kind(
+            P::ExitsStory => None,
+            P::BodyAndBands if band && !from_a_place => None,
+            P::BodyOnly | P::BodyAndBands => Some(Event::error_kind(
                 bridge::ErrorKind::InStory,
                 match &self.active_story {
                     StoryTarget::Note { .. } => {
@@ -14657,14 +14671,12 @@ impl Engine {
         viewport height only decide how deep the band goes. */
         let code_view = self.field_code_view;
         let active_empty_part = self.active_empty_part();
-        let story_band = self.story_band_skip();
         let same_layout_inputs = |s: &LayoutSnapshot| {
             s.doc_revision == doc_revision
                 && s.scale_bits == scale_bits
                 && s.composition_active == composition_active
                 && s.code_view == code_view
                 && s.active_empty_part == active_empty_part
-                && s.story_band == story_band
         };
         {
             let snap = self.layout_snapshot.borrow();
@@ -14689,7 +14701,6 @@ impl Engine {
                 composition_active,
                 code_view,
                 active_empty_part,
-                story_band,
                 facts: laid.facts,
                 pages: laid.pages,
                 page_paths: laid.paths,
@@ -14743,7 +14754,6 @@ impl Engine {
             composition_active,
             code_view,
             active_empty_part,
-            story_band,
             facts: page_facts::facts_of(&pages, &page_paths),
             pages,
             page_paths,
@@ -15127,10 +15137,10 @@ impl Engine {
             /* Issue #162 — a header's box shows what is composed on every
             page that shows the header. */
             let edited_here = band.as_ref().is_none_or(|part| part.is_on(page));
-            let number = page.decor.number.clone();
-            let fields = number.map(|number| env.with_page(Some(number), Some(total)));
-            let page_paths = paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
             let page_number = page.page_number;
+            let shown = page.decor.number.clone();
+            let fields = shown.map(|s| env.with_page(Some((page_number, s)), Some(total)));
+            let page_paths = paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
             for f in page.floats.iter_mut() {
                 if f.text_box.is_none() {
                     continue;
@@ -16163,18 +16173,18 @@ impl Engine {
         /* Issue #876 — each section's paginator counted its own pages;
         NUMPAGES is the document's, the blank sheets included. */
         if mode != FieldMode::Codes {
-            layout::stamp_page_count(&mut emitted_pages[fresh.clone()], total as u32);
+            let fresh = &mut emitted_pages[fresh.clone()];
+            layout::stamp_page_count(fresh, total as u32, doc.text_language());
         }
         /* Issue #43 — the paginator stamped every field's resolved
         value into `LayoutField::evaluated_text`, but painted glyphs
         come from the text shaped BEFORE pagination — without this
         pass PAGE/NUMPAGES render their stale cached text forever.
         Re-lay each affected band (and stable body paragraph) with the
-        resolved text spliced in. The active story's own band is
-        SKIPPED (design review B2): story_geometry's caret offsets are
-        source-text offsets, and Word likewise shows the un-renumbered
-        field while you edit it. */
-        let story_skip = self.story_band_skip();
+        resolved text spliced in. The boxes address the stored text all the
+        same (issue #784), so the band being edited shows its number like
+        every other (issue #1106). */
+        let composed = story_comp.zip(composition);
         let mut relay = field_layout::Relay {
             fonts: &font_stack,
             cfg: &cfg,
@@ -16193,7 +16203,7 @@ impl Engine {
                 continue;
             }
             if mode == FieldMode::Resolved {
-                reshape_band_fields(page, emitted, sctx, &mut relay, story_skip);
+                reshape_band_fields(emitted, sctx, &mut relay, composed);
             }
             reshape_body_fields(emitted, paths, sctx, &mut relay);
             let said = drain_layout_notes().into_iter();
@@ -17678,10 +17688,20 @@ impl Engine {
             the typed field, no second tokenization). */
             let typed = site.field.typed();
             let value = match typed {
-                engine::TypedField::Page | engine::TypedField::NumPages => page_values
-                    .get_or_insert_with(|| self.page_field_values_of(doc))
-                    .get(&(story_key(&site.story), site.path.clone(), site.index))
-                    .cloned(),
+                /* Issue #1119 — one result for a number that is another one on
+                every page: Word works it out when it opens the file, so a
+                save writes none into a part nobody edited. */
+                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. }
+                    if !regenerate_tocs && site.story.is_untouched_part(doc) =>
+                {
+                    None
+                }
+                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. } => {
+                    page_values
+                        .get_or_insert_with(|| self.page_field_values_of(doc))
+                        .get(&(story_key(&site.story), site.path.clone(), site.index))
+                        .cloned()
+                }
                 /* Issue #782 — names in the language of the result's run. */
                 engine::TypedField::Date { .. } | engine::TypedField::Time { .. } => typed
                     .evaluate_in(
@@ -17941,17 +17961,6 @@ impl Engine {
             }
         }
         Ok(geom)
-    }
-
-    /// `(anchor page, is_header)` of the header / footer band being edited
-    /// — the band the #43 field reshape leaves as its source text (design
-    /// review B2: `story_geometry`'s caret offsets are source offsets).
-    /// Issue #569 — a layout input: re-anchoring the story on another page
-    /// instance must miss the layout memo.
-    fn story_band_skip(&self) -> Option<(u32, bool)> {
-        self.active_story
-            .band()
-            .map(|band| (band.page, band.part.header))
     }
 
     /// Issue #505 — `(rid, is_header)` of the active header / footer
@@ -19225,7 +19234,8 @@ impl Engine {
         let scale = self.scale();
         let w = CARET_WIDTH * scale;
         let h = self.layout_cfg.as_ref().map_or(16.0, |c| c.line_height) * scale;
-        if let Some((page_idx, header)) = self.story_band_skip() {
+        if let Some(band) = self.active_story.band() {
+            let (page_idx, header) = (band.page, band.part.header);
             let snap_cell = self.layout_snapshot.borrow();
             if let Some(pages) = snap_cell.as_ref().map(|s| &s.pages)
                 && let Some(last) = pages.len().checked_sub(1)
@@ -21401,6 +21411,16 @@ impl Engine {
                 .unwrap_or_default()
         });
         let fallback = (page, role, section.start_block);
+        /* Issue #708 — a replay has no pages and misses nothing where the
+        section shows this kind of header whatever they are. */
+        let always_shown = match role {
+            engine::HeaderFooterRole::First => section.title_pg,
+            engine::HeaderFooterRole::Even => false,
+            engine::HeaderFooterRole::Default => {
+                !section.title_pg && !self.undo.current().settings.even_and_odd_headers
+            }
+        };
+        let _display = always_shown.then(|| self.display_scope());
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         if self
             .ensure_layout_snapshot(self.scale(), false, target_y)
@@ -21440,10 +21460,8 @@ impl Engine {
     ///   linked editing: the change shows on every page resolving to
     ///   the part). `SetHeaderFooterLink` forks explicitly;
     /// - only when NO section in the chain has a part does the engine
-    ///   MATERIALIZE an empty one, attached to the EDITED section
-    ///   (design review M1 — attaching at the chain root planted
-    ///   content on a structurally unrelated section and mismatched
-    ///   Word's titlePg materialization), as ONE undo entry.
+    ///   MATERIALIZE an empty one where the chain begins (issue #1220,
+    ///   `DocumentTree::band_home`), as ONE undo entry.
     ///
     /// Issue #708 — `slot` (the journal form, [`Engine::journal_entry`])
     /// names the section and role `page` resolved to live; with it the
@@ -21503,7 +21521,7 @@ impl Engine {
         let rid = match resolved {
             Some((rid, _linked)) => rid,
             None => {
-                /* Blank chain → materialize on the edited section. */
+                /* Blank chain → materialize. */
                 let last = section.end_block.saturating_sub(1);
                 let block = self.stored_section_block(last.max(section.start_block));
                 self.on_stored(|e| e.make_band_part(block, is_header, role))
@@ -21516,8 +21534,8 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// An empty header / footer part for the section of block `block`, one
-    /// undo step; its id.
+    /// An empty header / footer part that the section of block `block`
+    /// shows, one undo step; its id.
     fn make_band_part(
         &mut self,
         block: u32,
@@ -21534,7 +21552,7 @@ impl Engine {
             doc.with_updated_footer_part(&new_rid, seed)
         };
         let sect_pos = EnginePos {
-            path: EngineBlockPath::top(block),
+            path: EngineBlockPath::top(with_part.band_home(block, is_header, role)),
             offset: 0,
         };
         let with_ref = with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
@@ -24515,9 +24533,12 @@ impl Engine {
     /// caches are keyed by content and width: a new width misses, undo hits
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
+        let story = self.story_history();
         if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
+        /* Issue #1113 — the open header may stand on another page now. */
+        self.story_validity_guard(story.as_ref());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -37650,6 +37671,26 @@ mod locked_field_tests;
 /// Issue #1006 — page numbers inside text boxes.
 #[cfg(test)]
 mod box_field_tests;
+
+/// Issue #1106 — page numbers in the header or footer being edited.
+#[cfg(test)]
+mod open_band_number_tests;
+
+/// Issue #1119 — which page numbers a save writes into the file.
+#[cfg(test)]
+mod saved_page_number_tests;
+
+/// Issue #1123 — `PAGE \* ROMAN`.
+#[cfg(test)]
+mod number_format_tests;
+
+/// Issue #1220 — a document's first header, made on a later page.
+#[cfg(test)]
+mod first_header_tests;
+
+/// Issue #1113 — page setup while a header or footer is open.
+#[cfg(test)]
+mod band_page_setup_tests;
 
 /// Issues #1055 / #140 — live values that change the lines around them.
 #[cfg(test)]

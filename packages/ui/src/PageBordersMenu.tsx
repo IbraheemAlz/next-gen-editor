@@ -78,11 +78,7 @@ export const PageBordersMenu: Component = () => {
     const colors = createMenu({ parent: menu });
     const gate = protectionGate(state, 'setPageBorders');
 
-    /* A section command needs a caret, and is refused while a header, a
-       note or a text box is edited. */
-    const section = createMemo(() =>
-        state.editingStory() === undefined ? state.sectionGeometry() : undefined,
-    );
+    const section = createMemo(() => (gate.closed() ? undefined : state.sectionGeometry()));
     const view = createMemo(() => {
         const g = section();
         return g && pageBorderView(g);

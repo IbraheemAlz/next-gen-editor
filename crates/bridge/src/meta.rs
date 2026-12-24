@@ -77,6 +77,10 @@ pub enum StoryPolicy {
     /// Rejected with an `Event::Error` while any story is active — the UI
     /// disables the control in story mode; the gate is the backstop.
     BodyOnly,
+    /// Issue #1113 — page setup: handled in the body and in a header or
+    /// footer, whose page says which section it is for; rejected in a note
+    /// or a text box.
+    BodyAndBands,
     /// Tears the story's ground away (a document load / close): the
     /// engine exits to the body first, then handles the command.
     ExitsStory,
@@ -346,6 +350,13 @@ impl CommandMeta {
     const fn body_only(self) -> Self {
         CommandMeta {
             story: StoryPolicy::BodyOnly,
+            ..self
+        }
+    }
+
+    const fn body_and_bands(self) -> Self {
+        CommandMeta {
+            story: StoryPolicy::BodyAndBands,
             ..self
         }
     }
@@ -638,7 +649,7 @@ command_meta! {
     SetCellShading { .. } => M::FORMAT ; (),
     SetCellBorders { .. } => M::FORMAT ; (),
     SetTableProperties { .. } => M::FORMAT ; (),
-    SetColumns { .. } => M::FORMAT.body_only() ; (),
+    SetColumns { .. } => M::FORMAT.body_and_bands() ; (),
     InsertPageBreak { .. } => M::EDIT.body_only().inserts() ; (),
     InsertSectionBreak { .. } => M::EDIT.body_only().inserts() ; (),
     // Issue #505 — reveals: the toolbar's Header / Footer buttons enter
@@ -670,16 +681,16 @@ command_meta! {
     SetControlValue { .. } => M::EDIT.no_reveal().protection(P::Text) ; (),
     InsertToc { .. } => M::EDIT.body_only().inserts() ; (),
     SetParagraphBorders { .. } => M::FORMAT ; (),
-    SetPageMargins { .. } => M::FORMAT.body_only() ; (),
-    SetPageOrientation { .. } => M::FORMAT.body_only() ; (),
-    SetSectionDirection { .. } => M::FORMAT.body_only() ; (),
+    SetPageMargins { .. } => M::FORMAT.body_and_bands() ; (),
+    SetPageOrientation { .. } => M::FORMAT.body_and_bands() ; (),
+    SetSectionDirection { .. } => M::FORMAT.body_and_bands() ; (),
     // Issue #865 - Layout > Page Borders and Line Numbers.
-    SetPageBorders { .. } => M::FORMAT.body_only() ; (),
-    SetLineNumbering { .. } => M::FORMAT.body_only() ; (),
+    SetPageBorders { .. } => M::FORMAT.body_and_bands() ; (),
+    SetLineNumbering { .. } => M::FORMAT.body_and_bands() ; (),
     SuppressLineNumbers { .. } => M::FORMAT.body_only() ; (),
     // The letter's size reads the loaded fonts: journalled with it.
     SetDropCap { .. } => M::EDIT.body_only().no_reveal().journal_resolved() ; (drop_cap: T::Nested),
-    SetPageSetup { .. } => M::FORMAT.body_only() ; (),
+    SetPageSetup { .. } => M::FORMAT.body_and_bands() ; (),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
     // Issue #768 - Tab on a list's first item (through TabKey).
@@ -886,6 +897,7 @@ fn ts_story(story: StoryPolicy) -> &'static str {
     match story {
         StoryPolicy::Allowed => "allowed",
         StoryPolicy::BodyOnly => "body_only",
+        StoryPolicy::BodyAndBands => "body_and_bands",
         StoryPolicy::ExitsStory => "exits_story",
     }
 }
@@ -940,7 +952,7 @@ pub fn render_ts_module() -> String {
          \x20   | { readonly kind: 'stub'; readonly issue: number };\n\
          \n\
          /** Story-mode behaviour (`bridge::StoryPolicy`, `Engine::story_gate`). */\n\
-         export type StoryPolicy = 'allowed' | 'body_only' | 'exits_story';\n\
+         export type StoryPolicy = 'allowed' | 'body_only' | 'body_and_bands' | 'exits_story';\n\
          \n\
          /** What the event log records for a logged command (`bridge::JournalForm`,\n\
          \x20*  issue #708): the command as sent, or the engine's resolved effect\n\

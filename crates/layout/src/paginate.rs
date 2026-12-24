@@ -3601,7 +3601,7 @@ impl<'r> Paginator<'r> {
             .format
             .render(page_number, self.field_env.language);
         let number = (!self.fields_frozen).then(|| shown.clone());
-        let env = self.field_env.with_page(Some(shown), None);
+        let env = self.field_env.with_page(Some((page_number, shown)), None);
         let mut evaluate = |p: &mut ParagraphBox| Self::evaluate_fields_on_paragraph(p, &env);
         /* Issue #77 — the field-code view freezes every field. */
         if !self.fields_frozen {
@@ -3771,8 +3771,8 @@ impl<'r> Paginator<'r> {
         }
         /* Issue #77 — frozen fields (field-code view) skip the pass. */
         if !self.fields_frozen {
-            let total = self.pages.len() as u32;
-            stamp_page_count(&mut self.pages[self.pages_kept..], total);
+            let (total, language) = (self.pages.len() as u32, self.field_env.language);
+            stamp_page_count(&mut self.pages[self.pages_kept..], total, language);
         }
         std::mem::take(&mut self.pages)
     }
@@ -3782,20 +3782,16 @@ impl<'r> Paginator<'r> {
 /// asks for the page count shows `total`, which is only fixed once every page
 /// has flushed. One paginator knows the pages of its own sections; a caller
 /// that puts a document together from several (issue #876) stamps the whole
-/// again, blank sheets included.
-pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
-    let env = engine::FieldEnv::default().with_page(None, Some(total));
+/// again, blank sheets included. `language` is the text's (`\* Ordinal`).
+pub fn stamp_page_count(pages: &mut [PageBox], total: u32, language: engine::DateLanguage) {
+    let env = engine::FieldEnv::default()
+        .with_language(language)
+        .with_page(None, Some(total));
     let mut stamp = |para: &mut ParagraphBox| {
         for f in para.fields.iter_mut() {
-            let synthetic = engine::Field {
-                start: f.byte_range.start,
-                end: f.byte_range.end,
-                instruction: f.instruction.clone(),
-                span: None,
-                source: None,
-            };
-            if synthetic.typed() == engine::TypedField::NumPages {
-                f.evaluated_text = synthetic.evaluate_in(&env);
+            /* No other field has a value from the count alone. */
+            if let Some(count) = f.value(&env) {
+                f.evaluated_text = Some(count);
             }
         }
     };
