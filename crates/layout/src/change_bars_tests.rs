@@ -144,7 +144,7 @@ fn row(y: f32, cells: Vec<ParagraphBox>) -> TableRowBox {
         padding_top: 4.0,
         padding_right: 5.0,
         padding_bottom: 4.0,
-        content_offset: 0,
+        ..TableCellBox::default()
     };
     TableRowBox {
         origin: Point { x: 0.0, y },
@@ -159,8 +159,7 @@ fn row(y: f32, cells: Vec<ParagraphBox>) -> TableRowBox {
         exact_height: false,
         border_above: 0.0,
         border_below: 0.0,
-        closed: false,
-        changed: false,
+        ..TableRowBox::default()
     }
 }
 

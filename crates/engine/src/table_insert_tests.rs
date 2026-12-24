@@ -212,40 +212,62 @@ fn grid_total(t: &Table) -> i32 {
     t.grid.iter().sum()
 }
 
+/// A document Word lays out as a new one.
+fn new_doc() -> DocumentTree {
+    let mut doc = DocumentTree::from_text("x");
+    doc.settings.compatibility_mode = Some(15);
+    doc
+}
+
 /// Issue #754 — a fresh table spans its section's text column: A4 with
-/// 1 in margins is 9 026 twips (451.3 pt), not the stale 6 765 seed.
+/// 1 in margins is 9 026 twips (451.3 pt), not the stale 6 765 seed. Issue
+/// #939 — from the outer side of its first line to that of its last one, as
+/// Word's: its grid is one half-point line narrower.
 #[test]
 fn a_fresh_table_spans_the_a4_text_column() {
     for cols in 1u32..=8 {
-        let doc = DocumentTree::from_text("x").insert_table(BlockPath::top(1), 1, cols);
-        let total = grid_total(table(&doc, 1));
-        assert!(
-            (9026 - cols as i32..=9026).contains(&total),
-            "{cols} columns: {total} twips"
-        );
+        let doc = new_doc().insert_table(BlockPath::top(1), 1, cols);
+        assert_eq!(grid_total(table(&doc, 1)), 9026 - 10, "{cols} columns");
     }
+}
+
+/// Issues #183 / #939 — in a document Word lays out as before 2013 a table
+/// fills the page with its text: Word 2010's new table has 9576 twips on a
+/// Letter page. One in a cell of it stands by its lines all the same.
+#[test]
+fn a_fresh_table_of_an_older_document_reaches_past_the_text_column() {
+    let mut doc = new_doc();
+    doc.settings.compatibility_mode = Some(14);
+    doc.body_section.geometry = PageGeometry::letter();
+    let doc = doc.insert_table(BlockPath::top(1), 1, 2);
+    assert_eq!(grid_total(table(&doc, 1)), 9576);
+    let cell = BlockPath::top(1).push(PathStep::Cell { row: 0, col: 0 });
+    let inner = cell.push(PathStep::Block(0));
+    let doc = doc.insert_table(inner.clone(), 1, 2);
+    let inner = doc.table_at_path(&inner).expect("nested");
+    assert_eq!(grid_total(inner), 9576 / 2 - 216 - 10);
 }
 
 /// Issue #754 — the section at the position decides: a Letter page, other
 /// margins, a two-column section.
 #[test]
 fn the_grid_follows_the_sections_geometry() {
-    let mut doc = DocumentTree::from_text("x");
+    let mut doc = new_doc();
     doc.body_section.geometry = PageGeometry::letter();
     assert_eq!(
         grid_total(table(&doc.insert_table(BlockPath::top(1), 1, 2), 1)),
-        9360
+        9350
     );
 
-    let mut doc = DocumentTree::from_text("x");
+    let mut doc = new_doc();
     doc.body_section.geometry =
         PageGeometry::from_twips(11906, 16838, 1440, 720, 1440, 720, 720, 720);
     assert_eq!(
         grid_total(table(&doc.insert_table(BlockPath::top(1), 1, 2), 1)),
-        11906 - 1440
+        11906 - 1440 - 10
     );
 
-    let mut doc = DocumentTree::from_text("x");
+    let mut doc = new_doc();
     doc.body_section.columns = ColumnSpec {
         count: 2,
         gutter_pt: 36.0,
@@ -254,7 +276,7 @@ fn the_grid_follows_the_sections_geometry() {
     /* (9 026 − 720) / 2 = 4 153 twips a column. */
     assert_eq!(
         grid_total(table(&doc.insert_table(BlockPath::top(1), 1, 1), 1)),
-        4153
+        4153 - 10
     );
 }
 

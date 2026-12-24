@@ -71,6 +71,7 @@ mod sections_and_notes;
 mod settings_toggles;
 mod shapes;
 mod styles_patch;
+mod table_look;
 mod table_markup;
 mod table_merge;
 mod table_toggles;
@@ -524,6 +525,12 @@ fn run_default() -> Result<()> {
     page_decor::run_drop_cap_roundtrip()?;
     /* Issue #864 — the table tools (step 185). */
     table_tools::run_table_tools_roundtrip()?;
+    /* Steps 280 - 284 — how a table looks. */
+    table_look::run_skipped_columns_roundtrip()?;
+    table_look::run_cell_spacing_roundtrip()?;
+    table_look::run_table_place_roundtrip()?;
+    table_look::run_styled_table_roundtrip()?;
+    table_look::run_crossed_cells_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups and VML are written from their
     bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;
@@ -5586,6 +5593,13 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .map(|t| t.to_string())
                     .collect(),
             ),
+        },
+        /* Issue #988 and the others of `.claude/rules/tables.md` — the page of
+        the visual-diff `table-lines` golden. Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "table_lines.docx",
+            bytes: format_docx::test_fixtures::table_lines_docx(),
+            entry: page_decor_fixture_entry(vec![String::new(); 7]),
         },
         /* Issue #556 — `Normal` (the default paragraph style) carries
         `<w:bidi/>`, spacing and a run font: every unstyled paragraph —

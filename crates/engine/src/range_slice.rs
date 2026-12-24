@@ -206,17 +206,20 @@ impl<'t> TableCutout<'t> {
 
     /// How many of the `span` grid columns from `start` are in the cutout.
     fn kept(&self, start: usize, span: usize) -> usize {
-        let end = (start + span - 1).min(self.g1);
-        (end + 1).saturating_sub(start.max(self.g0))
+        let end = (start + span).min(self.g1.saturating_add(1));
+        end.saturating_sub(start.max(self.g0))
     }
 }
 
 /// Push `row`'s formatting over `cells`; a tracked insertion or deletion
-/// of the row stays behind.
+/// of the row stays behind. Of the columns it skips (issue #986) those in
+/// the cutout are skipped there too.
 #[inline(never)]
-fn push_row(row: &TableRow, cells: Vec<TableCell>, out: &mut Vec<TableRow>) {
+fn push_row(row: &TableRow, cut: &TableCutout<'_>, cells: Vec<TableCell>, out: &mut Vec<TableRow>) {
     let mut props = row.props.clone();
     props.revisions.clear();
+    props.grid_before = cut.kept(0, usize::from(props.grid_before)) as u8;
+    props.grid_after = cut.kept(row.cells_end(), usize::from(props.grid_after)) as u8;
     out.push(TableRow {
         props,
         cells,
@@ -241,6 +244,18 @@ fn push_table(t: &Table, cut: &TableCutout<'_>, rows: Vec<TableRow>, out: &mut V
         /* The table's own width was for all its columns. */
         let width = grid.iter().fold(0i32, |sum, w| sum.saturating_add(*w));
         props.width = (width > 0).then_some(CellWidth::Dxa(width));
+    }
+    let mut rows = rows;
+    if columns_cut {
+        for row in &mut rows {
+            if row.props.grid_before == 0 {
+                row.props.width_before = None;
+            }
+            if row.props.grid_after == 0 {
+                row.props.width_after = None;
+            }
+            row.restate_gap_widths(&grid);
+        }
     }
     let mut table = Table {
         grid,
@@ -385,7 +400,21 @@ impl DocumentTree {
                             }
                             self.push_cell(cell, (kept < span).then_some(kept), blocks, &mut cells);
                         }
-                        push_row(row, cells, &mut rows);
+                        if cells.is_empty() {
+                            /* No cell of the row stands on these columns (it
+                            is short, or skips them): one that does. */
+                            let bare = TableRow::default();
+                            let all = cut.kept(0, t.grid_width()).clamp(1, u8::MAX as usize);
+                            self.push_cell(
+                                &TableCell::default(),
+                                Some(all),
+                                Vec::new(),
+                                &mut cells,
+                            );
+                            push_row(&bare, &cut, cells, &mut rows);
+                            continue;
+                        }
+                        push_row(row, &cut, cells, &mut rows);
                     }
                     push_table(t, &cut, rows, out);
                 }

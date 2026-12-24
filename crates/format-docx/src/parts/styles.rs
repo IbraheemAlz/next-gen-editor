@@ -32,12 +32,15 @@
 //! never serialises.
 
 use crate::error::DocxError;
-use crate::parts::table::parse_border_stroke;
+use crate::parts::table::{LooseProps, parse_border_stroke};
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::apply_ppr;
 use crate::schema::ct_rpr::{apply_rpr, attr_val, parse_hex_color, toggle_on};
 use crate::schema::ct_tbl;
-use engine::{CellBorders, ParaProperties, SpanStyle, TableRegion, TableStylePart};
+use engine::{
+    CellBorders, CellMargins, ParaProperties, SpanStyle, StyledTableProps, TableRegion,
+    TableStylePart,
+};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use std::collections::{BTreeMap, HashMap};
@@ -431,20 +434,47 @@ struct TableScratch {
     col_band_size: Option<u32>,
     /// Issue #786 — the style-level `<w:tblPr><w:bidiVisual>`.
     bidi_visual: Option<bool>,
-    /// The style-level `<w:tcPr>` (shading, `<w:tcBorders>`).
-    cell: TableStylePart,
-    /// Each `<w:tblStylePr>`'s formatting and its logical `<w:pBdr>`
-    /// edges (folded by the part's own direction at the end).
-    parts: BTreeMap<TableRegion, (TableStylePart, PbdrLogical)>,
+    /// The style-level `<w:tcPr>` (shading, `<w:tcBorders>`) and
+    /// [`TablePartScratch::props`].
+    own: TablePartScratch,
+    /// Each `<w:tblStylePr>`.
+    parts: BTreeMap<TableRegion, TablePartScratch>,
+}
+
+#[derive(Debug, Default)]
+struct TablePartScratch {
+    part: TableStylePart,
+    /// Its logical `<w:pBdr>` edges, folded by its own direction at the end.
+    pbdr_logical: PbdrLogical,
+    /// Issue #726 — what else its `<w:tblPr>`, `<w:trPr>` and `<w:tcPr>`
+    /// say, read as a table's own are.
+    props: LooseProps,
+}
+
+impl TablePartScratch {
+    /// The finished part, and what its `<w:tblPr>` gives the whole table.
+    fn finish(self) -> (TableStylePart, StyledTableProps) {
+        let Self {
+            mut part,
+            pbdr_logical,
+            props,
+        } = self;
+        pbdr_logical.fold_into(&mut part.para);
+        let (table, row, cell) = props.into_parts();
+        part.cell_margins = cell.cell_margins;
+        part.v_align = cell.own_v_align();
+        part.row = row.own_styled();
+        (part, table.own_styled())
+    }
 }
 
 impl TableScratch {
-    /// The part a `<w:tcPr>` child lands in: the style-level cell
-    /// properties or the current `<w:tblStylePr>`'s.
-    fn cell_part(&mut self) -> Option<&mut TableStylePart> {
+    /// Where a `<w:tblPr>` / `<w:trPr>` / `<w:tcPr>` child lands: the style
+    /// itself or the current `<w:tblStylePr>`.
+    fn target(&mut self) -> Option<&mut TablePartScratch> {
         match self.slot {
-            PartSlot::Style => Some(&mut self.cell),
-            PartSlot::Part(region) => Some(&mut self.parts.entry(region).or_default().0),
+            PartSlot::Style => Some(&mut self.own),
+            PartSlot::Part(region) => Some(self.parts.entry(region).or_default()),
             PartSlot::Ignored => None,
         }
     }
@@ -497,8 +527,8 @@ impl StyleScratch {
         match self.table.slot {
             PartSlot::Style => Some((&mut self.para, &mut self.pbdr_logical)),
             PartSlot::Part(region) => {
-                let (part, logical) = self.table.parts.entry(region).or_default();
-                Some((&mut part.para, logical))
+                let target = self.table.parts.entry(region).or_default();
+                Some((&mut target.part.para, &mut target.pbdr_logical))
             }
             PartSlot::Ignored => None,
         }
@@ -509,7 +539,9 @@ impl StyleScratch {
     fn run_target(&mut self) -> Option<&mut SpanStyle> {
         match self.table.slot {
             PartSlot::Style => Some(&mut self.run),
-            PartSlot::Part(region) => Some(&mut self.table.parts.entry(region).or_default().0.run),
+            PartSlot::Part(region) => {
+                Some(&mut self.table.parts.entry(region).or_default().part.run)
+            }
             PartSlot::Ignored => None,
         }
     }
@@ -517,7 +549,9 @@ impl StyleScratch {
     /// Issue #356 — one start / empty element of a TABLE style that the
     /// generic paragraph / run routing does not handle: `<w:tblStylePr>`
     /// (switches the slot), the band sizes, `<w:bidiVisual>` and
-    /// `<w:tblBorders>` edges of `<w:tblPr>`, the `<w:shd>` and `<w:tcBorders>` edges of `<w:tcPr>`.
+    /// `<w:tblBorders>` edges of `<w:tblPr>`, the `<w:shd>` and
+    /// `<w:tcBorders>` edges of `<w:tcPr>`, and every other table, row and
+    /// cell property as the table walk reads it (issue #726).
     /// `true` when consumed. `stack` is the open-element stack (the
     /// element itself not yet pushed).
     fn table_child(&mut self, name: &[u8], e: &BytesStart, stack: &[Vec<u8>]) -> bool {
@@ -560,7 +594,7 @@ impl StyleScratch {
             (edge, Some(b"w:tblBorders"), Some(b"w:tblPr")) => {
                 let slot_borders = match slot {
                     PartSlot::Style => Some(&mut table.table_borders),
-                    _ => table.cell_part().map(|p| &mut p.borders),
+                    _ => table.target().map(|t| &mut t.part.borders),
                 };
                 if let Some(borders) = slot_borders {
                     set_border_edge(borders, edge, e);
@@ -568,15 +602,27 @@ impl StyleScratch {
                 true
             }
             (edge, Some(b"w:tcBorders"), Some(b"w:tcPr")) => {
-                if let Some(p) = table.cell_part() {
-                    set_border_edge(&mut p.borders, edge, e);
+                if let Some(t) = table.target() {
+                    set_border_edge(&mut t.part.borders, edge, e);
                 }
                 true
             }
             (b"w:shd", Some(b"w:tcPr"), _) => {
-                if let Some(p) = table.cell_part() {
+                if let Some(t) = table.target() {
                     /* `w:fill="auto"` / malformed → no fill, as on a cell. */
-                    p.shading = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
+                    t.part.shading = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
+                }
+                true
+            }
+            (
+                _,
+                Some(
+                    container @ (b"w:tblPr" | b"w:tblCellMar" | b"w:trPr" | b"w:tcPr" | b"w:tcMar"),
+                ),
+                _,
+            ) => {
+                if let Some(t) = table.target() {
+                    t.props.read(name, e, container);
                 }
                 true
             }
@@ -593,15 +639,22 @@ impl StyleScratch {
         with `<w:tblStylePr w:type="wholeTable">` on top. */
         let table = (kind == StyleKind::Table).then(|| {
             let scratch = self.table;
+            let (style_level, mut props) = scratch.own.finish();
             let mut parts = BTreeMap::new();
-            for (region, (mut part, logical)) in scratch.parts {
-                logical.fold_into(&mut part.para);
+            for (region, part) in scratch.parts {
+                let (mut part, table) = part.finish();
+                if region == TableRegion::WholeTable {
+                    props = table.over(props);
+                } else if table.cell_margins != CellMargins::default() {
+                    let own = part.cell_margins.unwrap_or_default();
+                    part.cell_margins = Some(own.over(table.cell_margins));
+                }
                 parts.insert(region, part);
             }
             let style_level = TableStylePart {
                 para: para.clone(),
                 run: self.run.clone(),
-                ..scratch.cell
+                ..style_level
             };
             let whole = TableStylePart::fold(
                 std::iter::once(&style_level).chain(parts.get(&TableRegion::WholeTable)),
@@ -617,6 +670,7 @@ impl StyleScratch {
                 row_band_size: scratch.row_band_size,
                 col_band_size: scratch.col_band_size,
                 bidi_visual: scratch.bidi_visual,
+                props,
                 parts,
             })
         });
@@ -658,9 +712,10 @@ fn apply_gallery_child(name: &[u8], e: &BytesStart, cur_style: &mut Option<Style
     true
 }
 
-/// Issue #356 — one `<w:tblBorders>` / `<w:tcBorders>` edge child into
-/// `borders` (logical `start` / `end` = left / right, as on a cell).
-fn set_border_edge(borders: &mut Option<CellBorders>, edge: &[u8], e: &BytesStart) {
+/// Issue #356 — one `<w:tblBorders>` / `<w:tcBorders>` edge child, of a
+/// table style, a table or a cell, into `borders` (logical `start` / `end` =
+/// left / right).
+pub(crate) fn set_border_edge(borders: &mut Option<CellBorders>, edge: &[u8], e: &BytesStart) {
     let b = borders.get_or_insert_with(CellBorders::default);
     let slot = match edge {
         b"w:top" => &mut b.top,
@@ -669,6 +724,8 @@ fn set_border_edge(borders: &mut Option<CellBorders>, edge: &[u8], e: &BytesStar
         b"w:right" | b"w:end" => &mut b.right,
         b"w:insideH" => &mut b.inside_h,
         b"w:insideV" => &mut b.inside_v,
+        b"w:tl2br" => &mut b.tl2br,
+        b"w:tr2bl" => &mut b.tr2bl,
         _ => return,
     };
     *slot = Some(parse_border_stroke(e));

@@ -23,7 +23,7 @@ use quick_xml::events::BytesStart;
 
 /// Issue #503 (residue) - the `w:sz` of a border edge, in eighths of a
 /// point, clamped into Word's range for a stroke of `style`
-/// (`engine::border_size_range`: `2..=48` for a drawn line, `0..=48` for
+/// (`engine::border_size_range`: `2..=96` for a drawn line, `0..=96` for
 /// `none` / `nil`) and reported as `DocxWarning::MeasureClamped` (in twips,
 /// like every measure; the source bytes are kept, so the verified
 /// passthroughs re-derive the same clamped model). An absent or unusable

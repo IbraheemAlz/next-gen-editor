@@ -707,7 +707,7 @@ impl ParaProps {
                 bottom,
                 right,
                 inside_h: between,
-                inside_v: None,
+                ..CellBorders::default()
             });
         }
         if let Some((jc, physical)) = self.jc {

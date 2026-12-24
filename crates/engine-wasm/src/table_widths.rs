@@ -24,17 +24,9 @@
 //! horizontal line, a positional tab) must not count
 //! ([`asked_line_width`]).
 
-use super::*;
+use engine::AskedWidth;
 
-/// What the cells of one grid column ask for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Asked {
-    /// No `<w:tcW>` at all.
-    Nothing,
-    /// `w:type="auto"`: as wide as the content.
-    Content,
-    Width(f32),
-}
+use super::*;
 
 /// The column widths of an autofit `table` that states any
 /// (module docs), once per (table, width, role) per top-level layout.
@@ -61,7 +53,7 @@ pub(crate) fn stated_columns(
     }
     let key = (node_addr(table), available_width_px.to_bits(), role);
     if let Some(hit) = tl.stated.get(&key)
-        && hit.len() == autofit_column_count(table, grid.len())
+        && hit.len() == table.laid_out_columns()
     {
         return Some(hit.clone());
     }
@@ -79,29 +71,39 @@ fn solve(
     role: GridRole,
 ) -> Vec<f32> {
     let scale = tl.scale;
-    let n = autofit_column_count(table, grid.len());
+    let n = table.laid_out_columns();
     let hint = |i: usize| grid.get(i).copied().unwrap_or(0.0).max(0.0);
     let target = match table.props.width {
         Some(engine::CellWidth::Dxa(w)) if w > 0 => Some(twips_to_layout_px(w, scale)),
         Some(engine::CellWidth::Pct(p)) if p > 0 => Some(band * f32::from(p) / 5000.0),
         _ => None,
     };
-    let asked = asked_widths(table, n, target.unwrap_or(band), scale, &hint);
+    let to_px = |w: i32| twips_to_layout_px(w, scale);
+    let asked = table.asked_widths(n, target.unwrap_or(band), to_px, hint);
     let (floor, content) = content_columns(tl, table, n, band, depth);
 
     let mut natural: Vec<f32> = (0..n)
         .map(|i| match asked[i] {
-            Asked::Width(w) => w.max(floor[i]),
-            Asked::Content => content[i].max(floor[i]),
-            Asked::Nothing if hint(i) > 0.0 => hint(i).max(floor[i]),
-            Asked::Nothing => content[i].max(floor[i]),
+            AskedWidth::Width(w) => w.max(floor[i]),
+            AskedWidth::Content => content[i].max(floor[i]),
+            AskedWidth::Nothing if hint(i) > 0.0 => hint(i).max(floor[i]),
+            AskedWidth::Nothing => content[i].max(floor[i]),
         })
         .collect();
-    let fixed: Vec<bool> = asked.iter().map(|a| matches!(a, Asked::Width(_))).collect();
+    let fixed: Vec<bool> = asked
+        .iter()
+        .map(|a| matches!(a, AskedWidth::Width(_)))
+        .collect();
     let sum = |v: &[f32]| v.iter().sum::<f32>();
     let stated: f32 = asked
         .iter()
-        .map(|a| if let Asked::Width(w) = a { *w } else { 0.0 })
+        .map(|a| {
+            if let AskedWidth::Width(w) = a {
+                *w
+            } else {
+                0.0
+            }
+        })
         .sum();
     let target = target.or_else(|| fixed.iter().all(|f| *f).then_some(stated));
     /* A nested table stays in its host cell as long as its words let it
@@ -170,76 +172,6 @@ pub(crate) fn shrink(widths: &mut [f32], floor: &[f32], goal: f32, may: impl Fn(
     }
 }
 
-/// What each grid column's cells ask for. A cell over several columns
-/// speaks for the ones none of whose own cells do.
-fn asked_widths(
-    table: &engine::Table,
-    n: usize,
-    percent_of: f32,
-    scale: f32,
-    hint: &dyn Fn(usize) -> f32,
-) -> Vec<Asked> {
-    let mut asked = vec![Asked::Nothing; n];
-    let mut spanning: Vec<(usize, usize, f32)> = Vec::new();
-    for row in &table.rows {
-        let mut at = 0usize;
-        for cell in &row.cells {
-            let span = cell.props.grid_span.max(1) as usize;
-            let start = at;
-            at += span;
-            let width = match cell.props.width {
-                Some(engine::CellWidth::Dxa(w)) if w > 0 => twips_to_layout_px(w, scale),
-                Some(engine::CellWidth::Pct(p)) if p > 0 => percent_of * f32::from(p) / 5000.0,
-                Some(engine::CellWidth::Auto) => {
-                    for a in asked.iter_mut().skip(start).take(span) {
-                        if *a == Asked::Nothing {
-                            *a = Asked::Content;
-                        }
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            if span == 1 {
-                if let Some(a) = asked.get_mut(start) {
-                    *a = Asked::Width(match *a {
-                        Asked::Width(w) => w.max(width),
-                        _ => width,
-                    });
-                }
-            } else {
-                spanning.push((start, span, width));
-            }
-        }
-    }
-    for (start, span, width) in spanning {
-        let cols = start..(start + span).min(n);
-        let known: f32 = asked[cols.clone()]
-            .iter()
-            .map(|a| if let Asked::Width(w) = a { *w } else { 0.0 })
-            .sum();
-        let open: Vec<usize> = cols
-            .filter(|&i| !matches!(asked[i], Asked::Width(_)))
-            .collect();
-        let rest = width - known;
-        if open.is_empty() || rest <= 0.0 {
-            continue;
-        }
-        let hints: f32 = open.iter().map(|&i| hint(i)).sum();
-        for &i in &open {
-            let share = if hints > 0.0 {
-                hint(i) / hints
-            } else {
-                1.0 / open.len() as f32
-            };
-            if share > 0.0 {
-                asked[i] = Asked::Width(rest * share);
-            }
-        }
-    }
-    asked
-}
-
 /// `(longest word, widest line)` per grid column, cell padding included.
 fn content_columns(
     tl: &mut TableLayout<'_, '_>,
@@ -249,20 +181,17 @@ fn content_columns(
     depth: u32,
 ) -> (Vec<f32>, Vec<f32>) {
     let (mut floor, mut natural) = (vec![0.0_f32; n], vec![0.0_f32; n]);
-    let styled = tl.styled(table);
+    let styled = tl.styled(table, depth);
     let mut spanning: Vec<(usize, usize, f32, f32)> = Vec::new();
     for (ri, row) in table.rows.iter().enumerate() {
-        let mut at = 0usize;
-        for (ci, cell) in row.cells.iter().enumerate() {
-            let span = cell.props.grid_span.max(1) as usize;
-            let start = at;
-            at += span;
+        for (ci, start, span) in row.grid_extents() {
+            let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 continue;
             }
             /* Issue #875 — what the layout takes from the cell's width: the
             margins, or the half of a border that is thicker. */
-            let pad = styled.rooms.padding(table, (ri, ci), tl.scale);
+            let pad = styled.rooms.padding(&styled.format, (ri, ci), tl.scale);
             let pad = pad.start + pad.end;
             let layer = styled.format.layer(ri, ci);
             let (word, line) = content_widths(tl, &cell.blocks, band, depth + 1, layer);
@@ -302,54 +231,67 @@ fn content_widths(
     depth: u32,
     layer: Option<&engine::TableCellLayer>,
 ) -> (f32, f32) {
-    /// Wider than any page (22 in): nothing wraps.
-    const UNWRAPPED_TWIPS: i32 = 8 * 1584 * 20;
-    let (mut word, mut line) = (0.0_f32, 0.0_f32);
-    for block in blocks {
-        match block {
-            engine::Block::Paragraph(p) => {
-                let sctx = tl.sctx.in_cell(layer).measuring();
-                let p = sctx.cell_paragraph(p);
-                let (start, end, first, hanging) = effective_layout_indents(&p, tl.scale);
-                let indent = start.max(0.0) + end.max(0.0);
-                let first = first.max(0.0) - hanging.max(0.0);
-                let laid = layout_paragraph_cached(
-                    &p,
-                    tl.fonts,
-                    tl.cfg,
-                    tl.scale,
-                    twips_to_layout_px(UNWRAPPED_TWIPS, tl.scale),
-                    sctx,
-                    tl.cache,
-                );
-                let (w, l) = unwrapped_widths(&p, &sctx.hidden.visible(&p), &laid);
-                /* Issue #885 — a list item's number stands on its first line,
-                where that line starts, and the text behind it. */
-                let number = laid.marker.as_ref().map_or(0.0, |m| m.line.width);
-                let align = sctx.list_level(&p).map(|l| l.align).unwrap_or_default();
-                let in_front = number * align.share_in_front();
-                let text_at = first + laid.number_advance() - in_front;
-                if l > 0.0 || number > 0.0 {
-                    word = word.max(w + indent).max(first + number - in_front + indent);
-                    line = line.max(l + indent + text_at.max(0.0));
-                }
-            }
-            engine::Block::Table(t) => {
-                word = word
-                    .max(measure_unbreakable_width_at(tl, std::slice::from_ref(block), depth).0);
-                if depth < MAX_TABLE_LAYOUT_DEPTH {
-                    let columns = table_columns(tl, t, band, depth, GridRole::Floor);
-                    let styled = tl.styled(t);
-                    let grid = table_width_of(&columns, styled.rooms.inside(band));
-                    line = line
-                        .max(grid + styled.rooms.outside_width())
-                        .max(table_asked_width(tl, t, depth));
-                }
-                line = line.max(word);
-            }
+    let (word, mut line) = measure_unbreakable_width_at(tl, blocks, depth, layer);
+    if depth < MAX_TABLE_LAYOUT_DEPTH {
+        for t in blocks.iter().filter_map(engine::Block::as_table) {
+            let columns = table_columns(tl, t, band, depth, GridRole::Floor);
+            let styled = tl.styled(t, depth);
+            let grid = table_width_of(&columns, styled.rooms.inside(band));
+            line = line
+                .max(grid + styled.rooms.outside_width())
+                .max(table_asked_width(tl, t, depth));
         }
     }
-    (word, line)
+    (word, line.max(word))
+}
+
+/// `(longest word, widest unbroken line)` of paragraph `p`, indents
+/// included, as it is formatted in a cell its table style gives `layer`: the
+/// ONE measure of what the text of a column needs (issue #883).
+///
+/// A tab and a first-line indent do not count for the word: whether Word
+/// keeps room for them in front of it was not measured, and a column its
+/// author made just wide enough must not grow.
+pub(crate) fn paragraph_widths(
+    tl: &mut TableLayout<'_, '_>,
+    p: &engine::Paragraph,
+    layer: Option<&engine::TableCellLayer>,
+) -> (f32, f32) {
+    /// Wider than any page (22 in): nothing wraps.
+    const UNWRAPPED_TWIPS: i32 = 8 * 1584 * 20;
+    let sctx = tl.sctx.in_cell(layer).measuring();
+    let p = sctx.cell_paragraph(p);
+    let (start, end, first, hanging) = effective_layout_indents(&p, tl.scale);
+    let indent = start.max(0.0) + end.max(0.0);
+    let first = first.max(0.0) - hanging.max(0.0);
+    let laid = layout_paragraph_cached(
+        &p,
+        tl.fonts,
+        tl.cfg,
+        tl.scale,
+        twips_to_layout_px(UNWRAPPED_TWIPS, tl.scale),
+        sctx,
+        tl.cache,
+    );
+    let (word, line) = unwrapped_widths(&p, &sctx.hidden.visible(&p), &laid);
+    /* Issue #885 — a list item's number stands on its first line, where that
+    line starts, and the text behind it. */
+    let number = laid.marker.as_ref().map_or(0.0, |m| m.line.width);
+    if line <= 0.0 && number <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let align = sctx.list_level(&p).map(|l| l.align).unwrap_or_default();
+    let in_front = number * align.share_in_front();
+    let text_at = first + laid.number_advance() - in_front;
+    let number_end = if number > 0.0 {
+        first + number - in_front
+    } else {
+        0.0
+    };
+    (
+        word.max(number_end) + indent,
+        line + indent + text_at.max(0.0),
+    )
 }
 
 /// How much of the advance of `run`'s glyph at byte `at` of `p` is room its

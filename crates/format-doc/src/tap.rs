@@ -94,9 +94,10 @@ pub(crate) struct CellDef {
     /// width, which `sprmTCellWidth` may replace.
     pub(crate) fts_width: u8,
     pub(crate) w_width: u16,
-    /// Top, logical left, bottom, logical right. `None` = not set (the
+    /// Top, logical left, bottom, logical right, then the lines across the
+    /// cell from its top left and its top right corner. `None` = not set (the
     /// table borders show); a set `BorderStyle::None` stroke removes one.
-    pub(crate) borders: [Option<BorderStroke>; 4],
+    pub(crate) borders: [Option<BorderStroke>; 6],
     /// `None` = not set; `Some(None)` = explicitly not shaded.
     pub(crate) shading: Option<Option<[u8; 4]>>,
     /// `sprmTCellPadding`: per-cell margins.
@@ -255,8 +256,9 @@ impl Tap {
             }
             /* TableBrc80Operand / TableBrcOperand: cb, ItcFirstLim,
             bordersToApply (0x01 top, 0x02 logical left, 0x04 bottom, 0x08
-            logical right), the border. Nil here is "no border": a set
-            none stroke over the table's. */
+            logical right, 0x10 top left to bottom right, 0x20 top right to
+            bottom left), the border. Nil here is "no border": a set none
+            stroke over the table's. */
             T_SET_BRC80 | T_SET_BRC => {
                 let (Some(&first), Some(&lim), Some(&sides)) = (op.get(1), op.get(2), op.get(3))
                 else {
@@ -451,6 +453,7 @@ fn six_edges(e: impl Fn(usize) -> Option<BorderStroke>) -> CellBorders {
         right: e(3),
         inside_h: e(4),
         inside_v: e(5),
+        ..CellBorders::default()
     }
 }
 
@@ -467,7 +470,7 @@ fn tc80(tc: &[u8]) -> CellDef {
         v_align: ((grf >> 7) & 3) as u8,
         fts_width: ((grf >> 9) & 7) as u8,
         w_width: u16_at(tc, 2).unwrap_or(0),
-        borders: [border(0), border(1), border(2), border(3)],
+        borders: [border(0), border(1), border(2), border(3), None, None],
         shading: None,
         margins: None,
     }

@@ -211,9 +211,10 @@ fn three_d_borders_are_shaded_bands() {
     assert!(top("nil", 8, 100.0).is_empty());
 }
 
-/// Issue #647 — the width follows the layout scale (twice the zoom, twice
-/// the device pixels), never thinner than one device pixel; the line runs
-/// half its width past each corner.
+/// Issues #647 / #989 — the width follows the layout scale (twice the zoom,
+/// twice the device pixels) in whole device pixels, never less than one; the
+/// line runs half its width past each corner. It stands on whole pixels, the
+/// nearest ones to its place.
 #[test]
 fn a_single_line_scales_with_the_layout_and_closes_its_corners() {
     for sz in [2_u16, 4, 6, 8, 12, 24, 48] {
@@ -225,12 +226,14 @@ fn a_single_line_scales_with_the_layout_and_closes_its_corners() {
                 BorderUnits::screen(scale),
             );
             assert_eq!(out.len(), 1, "sz {sz}");
-            let w = (f32::from(sz) / 8.0 * scale).max(1.0);
+            let w = (f32::from(sz) / 8.0 * scale).round().max(1.0);
             let half = w * 0.5;
-            assert!(close(out[0].width, w), "sz {sz} at {scale}: {out:?}");
+            assert_eq!(out[0].width, w, "sz {sz} at {scale}: {out:?}");
             let (l, t, r, b) = out[0].rect();
-            assert!(close(l, 10.5 - half) && close(r, 10.5 + half));
-            assert!(close(t, 20.25 - half) && close(b, 300.75 + half));
+            assert_eq!(r - l, w);
+            for (got, want) in [(l, 10.5 - half), (t, 20.25 - half), (b, 300.75 + half)] {
+                assert!(got.fract() == 0.0 && (got - want).abs() <= 0.5, "{got}");
+            }
         }
     }
 }
@@ -321,7 +324,8 @@ fn the_thickness_is_the_extent_the_pieces_cover() {
                     "{token} sz {sz} {units:?}: {} vs {want}",
                     hi - lo
                 );
-                assert!(close((hi + lo) / 2.0, 50.0), "{token}: centred");
+                let off = if units.whole { 0.5 } else { 0.01 };
+                assert!(((hi + lo) / 2.0 - 50.0).abs() <= off, "{token}: centred");
             }
         }
     }

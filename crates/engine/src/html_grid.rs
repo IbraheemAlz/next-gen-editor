@@ -5,8 +5,9 @@
 //!
 //! A `colspan` cell spans grid columns, a `rowspan` cell starts a vertical
 //! merge, and the rows below it get a covered cell at its grid column, where
-//! HTML writes none. Spans are held to Word's 63 columns and to the rows there
-//! are; the cells the markup does not write are bounded ([`Fill`]).
+//! HTML writes none. Columns a row skips ([`RowBuild::skip`]) are no cells.
+//! Spans are held to Word's 63 columns and to the rows there are; the cells
+//! the markup does not write are bounded ([`Fill`]).
 
 use crate::html::{HtmlTarget, css_background_color, css_color_value, css_length_to_twips};
 use crate::html_css::{declarations, value_of};
@@ -16,8 +17,8 @@ use crate::html_tags::{attr, raw_attr};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
-    CellWidth, Paragraph, RowHeight, RowProperties, Table, TableCell, TableLayout, TableProperties,
-    TableRow, TextDirection, VMergeRole, VerticalAlign, html_table,
+    CellWidth, Paragraph, ResolvedCellMargins, RowHeight, RowProperties, Table, TableCell,
+    TableLayout, TableProperties, TableRow, TextDirection, VMergeRole, VerticalAlign, html_table,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -105,6 +106,8 @@ struct CellBuild {
     rowspan: usize,
     /// Past Word's last column: its content joins the row's last cell.
     past: bool,
+    /// No cell: it stands for columns the row skips.
+    skips: bool,
 }
 
 struct RowBuild {
@@ -112,6 +115,8 @@ struct RowBuild {
     cells: Vec<TableCell>,
     /// The grid column the next cell starts in.
     at: usize,
+    /// Columns skipped behind the last cell so far.
+    skipped: usize,
     looks: (Rc<Look>, Rc<ParaLook>),
     shade: Option<[u8; 4]>,
     v_align: Option<VerticalAlign>,
@@ -120,12 +125,40 @@ struct RowBuild {
     measures: bool,
 }
 
+impl RowBuild {
+    /// Put a cell where the row is.
+    fn push(&mut self, cell: TableCell, columns: usize) {
+        if self.skipped > 0 {
+            /* A row skips columns at its ends only: these are a cell. */
+            self.cells.push(covered_cell(CellProperties {
+                grid_span: self.skipped as u8,
+                ..CellProperties::default()
+            }));
+            self.skipped = 0;
+        }
+        self.cells.push(cell);
+        self.at += columns;
+    }
+
+    /// Issue #986 — the row has no cell in the next `columns` columns.
+    fn skip(&mut self, columns: usize) {
+        if self.cells.is_empty() {
+            self.props.grid_before += columns as u8;
+        } else {
+            self.skipped += columns;
+        }
+        self.at += columns;
+    }
+}
+
 /// A `<table>` while it is read.
 pub(crate) struct TableBuild {
     props: TableProperties,
     /// The table inherits in the target what it inherited where it was
     /// copied ([`html_table::read_table_attrs`]).
     inherits: bool,
+    /// The room its cells have when they say nothing.
+    given: ResolvedCellMargins,
     looks: (Rc<Look>, Rc<ParaLook>),
     /// The rows being read are in a `<thead>`.
     pub in_head: bool,
@@ -189,16 +222,18 @@ impl TableBuild {
                 padding.swap(1, 3);
             }
             let margins = cell_margins(padding);
-            if !same_room(&margins, &CellMargins::default()) {
-                props.cell_margins = margins;
+            if !same_room(margins, html_table::room_given(&props, target.document())) {
+                props.cell_margins = margins.over(props.cell_margins);
             }
             props.indent_twips = declared_indent(css, rtl);
         }
+        let given = html_table::room_given(&props, target.document());
         let ruled = raw_attr(body, "border")
             .is_some_and(|v| v.is_empty() || css_length_to_twips(v).is_some_and(|tw| tw > 0));
         TableBuild {
             props,
             inherits,
+            given,
             looks: (Rc::new(looks.0), Rc::new(looks.1)),
             in_head: false,
             shade: declared_shade(body, css),
@@ -262,7 +297,7 @@ impl TableBuild {
 
     pub(crate) fn start_row(&mut self, body: &str, css: &str, looks: (Rc<Look>, Rc<ParaLook>)) {
         let props = match attr(body, "data-nge-row") {
-            Some(list) => html_table::read_row_attrs(Some(&list)),
+            Some(list) => html_table::read_row_attrs(&list, self.inherits),
             None => RowProperties {
                 height: declared_height(body, css),
                 cant_split: value_of(css, "page-break-inside")
@@ -275,6 +310,7 @@ impl TableBuild {
             props,
             cells: Vec::new(),
             at: 0,
+            skipped: 0,
             looks,
             shade: declared_shade(body, css),
             v_align: declared_v_align(body, css),
@@ -294,14 +330,14 @@ impl TableBuild {
         plain cells, then cover them. */
         while let Some(next) = (row.at..self.spans.len()).find(|&c| self.spans[c].is_some()) {
             while row.at < next && self.fill.take() {
-                row.cells.push(covered_cell(CellProperties::default()));
-                row.at += 1;
+                row.push(covered_cell(CellProperties::default()), 1);
             }
             self.cover(&mut row);
         }
         if row.cells.is_empty() {
             return;
         }
+        row.props.grid_after = row.skipped as u8;
         self.wide = self.wide.max(row.at);
         self.rows.push(TableRow {
             props: row.props,
@@ -325,8 +361,7 @@ impl TableBuild {
             if merge.rows_left == 0 {
                 self.spans[row.at] = None;
             }
-            row.cells.push(covered_cell(props));
-            row.at += span;
+            row.push(covered_cell(props), span);
         }
     }
 
@@ -359,6 +394,7 @@ impl TableBuild {
             colspan,
             rowspan,
             past: room == 0,
+            skips: rowspan == 1 && html_table::is_skipped_columns(css),
         });
         self.row = Some(row);
     }
@@ -388,7 +424,7 @@ impl TableBuild {
                 padding.swap(1, 3);
             }
             let margins = cell_margins(padding);
-            if !same_room(&margins, &self.props.cell_margins) {
+            if !same_room(margins, self.given) {
                 props.cell_margins = Some(margins);
             }
         }
@@ -411,6 +447,10 @@ impl TableBuild {
             }
             return;
         }
+        if cell.skips {
+            row.skip(cell.colspan);
+            return;
+        }
         let mut content = content;
         if cell.rowspan != 1 {
             content.props.v_merge = VMergeRole::Restart;
@@ -424,8 +464,7 @@ impl TableBuild {
                 props: content.props.clone(),
             });
         }
-        row.cells.push(content);
-        row.at += cell.colspan;
+        row.push(content, cell.colspan);
     }
 
     /// The table is over; `None`: it had no cell.
@@ -435,6 +474,9 @@ impl TableBuild {
             return None;
         }
         let grid = self.grid();
+        for row in &mut self.rows {
+            row.restate_gap_widths(&grid);
+        }
         Some(Table {
             grid,
             props: self.props,
@@ -586,11 +628,10 @@ fn lengths(sides: [Option<&str>; 4]) -> [Option<i32>; 4] {
     sides.map(|v| v.and_then(css_length_to_twips))
 }
 
-/// Whether a cell with `margins` has the room its table gives it anyway, to
-/// a twip: CSS rounds.
-fn same_room(margins: &CellMargins, table: &CellMargins) -> bool {
-    let own = CellMargins::resolve_edges(Some(margins), table);
-    let given = CellMargins::resolve_edges(None, table);
+/// Whether a cell with `margins` has the room it is `given` anyway, to a
+/// twip: CSS rounds.
+fn same_room(margins: CellMargins, given: ResolvedCellMargins) -> bool {
+    let own = margins.over(given.into()).resolved();
     let near = |a: i32, b: i32| (a - b).abs() <= 1;
     near(own.top_twips, given.top_twips)
         && near(own.left_twips, given.left_twips)
@@ -654,6 +695,9 @@ struct Edges {
     /// The border Word writes for itself (`mso-border-alt`): the web's width
     /// is rounded up to what a browser can draw.
     word: [Option<Edge>; 4],
+    /// Issue #988 — the lines across a cell, down and up from the left: CSS
+    /// has none, Word and Excel write their own.
+    across: [Option<Edge>; 2],
     said: bool,
 }
 
@@ -669,14 +713,22 @@ impl Edges {
         };
         Edges {
             edges: std::array::from_fn(|_| edge.clone()),
-            word: Default::default(),
             said: true,
+            ..Edges::default()
         }
     }
 
     fn read(css: &str) -> Self {
         let mut out = Edges::default();
         for (name, v) in declarations(css) {
+            if let Some(way) = name.strip_prefix("mso-diagonal-") {
+                match way {
+                    "down" => out.across[0] = Some(Edge::shorthand(v)),
+                    "up" => out.across[1] = Some(Edge::shorthand(v)),
+                    _ => {}
+                }
+                continue;
+            }
             let (word, rest) = match name.strip_prefix("mso-border") {
                 Some(rest) => match rest.strip_suffix("-alt") {
                     Some(side) => (true, side),
@@ -748,6 +800,7 @@ impl Edges {
     }
 
     fn strokes(self) -> Option<CellBorders> {
+        let [tl2br, tr2bl] = self.across.map(|edge| edge.and_then(Edge::stroke));
         let mut strokes = self
             .edges
             .into_iter()
@@ -760,6 +813,8 @@ impl Edges {
             right,
             bottom,
             left,
+            tl2br,
+            tr2bl,
             ..CellBorders::default()
         };
         (borders != CellBorders::default()).then_some(borders)
@@ -823,7 +878,14 @@ pub(crate) fn parse_border(v: &str) -> Option<BorderStroke> {
 
 /// A CSS length with a unit in eighths of a point (`w:sz`).
 fn css_length_eighths(v: &str) -> Option<f32> {
-    let per_unit = [("px", 6.0), ("pt", 8.0), ("in", 576.0), ("cm", 226.77)];
+    let per_unit = [
+        ("px", 6.0),
+        ("pt", 8.0),
+        ("pc", 96.0),
+        ("in", 576.0),
+        ("cm", 576.0 / 2.54),
+        ("mm", 57.6 / 2.54),
+    ];
     let (number, per) = per_unit
         .iter()
         .find_map(|(unit, per)| Some((v.strip_suffix(unit)?, per)))?;

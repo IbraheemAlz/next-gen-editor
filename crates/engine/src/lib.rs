@@ -135,7 +135,7 @@ pub use point_bounds::{
     fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
     margins_leave_text_area, page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
 };
-/// Issue #503 (residue) - Word's 2..=48 eighth-point border stroke width.
+/// Issue #503 (residue) - Word's 2..=96 eighth-point border stroke width.
 mod border_bounds;
 pub use border_bounds::{
     MAX_BORDER_EIGHTH_PT, MIN_BORDER_EIGHTH_PT, border_size_in_bound, border_size_range,
@@ -358,8 +358,17 @@ mod outline_tests;
 pub use outline::{OutlineHeading, is_hidden_bookmark};
 mod table_insert;
 pub use table_insert::TableSeed;
+/// Issue #924 — what the cells say about the widths of the grid columns.
+mod table_columns;
+/// Issue #986 — the grid columns a row skips.
+mod table_gaps;
+#[cfg(test)]
+mod table_gaps_tests;
 #[cfg(test)]
 mod table_insert_tests;
+pub use table_columns::AskedWidth;
+#[cfg(test)]
+mod table_columns_tests;
 /// Issue #864 — Table Properties: place, widths, rows, columns, cells.
 mod table_props;
 pub use table_props::{
@@ -371,7 +380,14 @@ mod table_props_tests;
 mod table_sort;
 pub use table_sort::{SortKey, SortKind, SortRefusal};
 #[cfg(test)]
+mod table_look_tests;
+#[cfg(test)]
 mod table_sort_tests;
+/// Issue #726 — what a table style says about the table, its rows and cells.
+mod table_style_props;
+#[cfg(test)]
+mod table_style_props_tests;
+pub use table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
 /// Issue #356 — table styles and their conditional formatting.
 mod table_style;
 #[cfg(test)]
@@ -5356,6 +5372,8 @@ pub(crate) fn merged_borders(
             right: p.right.or(b.right),
             inside_h: p.inside_h.or(b.inside_h),
             inside_v: p.inside_v.or(b.inside_v),
+            tl2br: p.tl2br.or(b.tl2br),
+            tr2bl: p.tr2bl.or(b.tr2bl),
         }),
         (b, None) => b,
         (None, p) => p,
@@ -6957,16 +6975,23 @@ pub struct CellBorders {
     pub right: Option<BorderStroke>,
     pub inside_h: Option<BorderStroke>,
     pub inside_v: Option<BorderStroke>,
+    /// Issue #988 — the lines across a cell (`<w:tl2br>`, `<w:tr2bl>`, only
+    /// in `<w:tcBorders>`), from its top left and its top right corner. They
+    /// say left and right of the page, in a right-to-left table too: MS-DOC's
+    /// `TableBrcOperand` calls the side borders "logical" and these not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tl2br: Option<BorderStroke>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tr2bl: Option<BorderStroke>,
 }
 
 /// `<w:tblCellMar>` (table default) or `<w:tcMar>` (per-cell override)
 /// cell padding. Per-edge `Option<i32>` because OOXML lets each edge
 /// override independently — a `<w:tcMar>` carrying only `<w:left>` and
 /// `<w:right>` inherits top/bottom from the table default, which itself
-/// can also leave edges unset. The layout solver collapses the
-/// inherit chain via [`CellMargins::resolve_edges`] →
-/// [`ResolvedCellMargins`] (every edge populated with Word stock as
-/// the final fallback).
+/// can also leave edges unset: [`CellMargins::over`] folds the levels
+/// ([`resolve_table_format`]), [`CellMargins::resolved`] says what an edge
+/// nobody named is.
 ///
 /// `default()` is all-`None` — meaning every edge inherits.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -6978,64 +7003,14 @@ pub struct CellMargins {
     pub right_twips: Option<i32>,
 }
 
-/// Fully-resolved per-edge padding the layout solver consumes. Every
-/// edge is populated; the [`CellMargins::resolve_edges`] resolver
-/// walks cell override → table default → Word stock for each edge
-/// independently.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+/// Fully-resolved per-edge padding the layout solver consumes
+/// ([`CellMargins::resolved`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResolvedCellMargins {
     pub top_twips: i32,
     pub left_twips: i32,
     pub bottom_twips: i32,
     pub right_twips: i32,
-}
-
-impl CellMargins {
-    /// Word's stock cell padding (0 / 108 / 0 / 108 twips). Used by the
-    /// layout solver when neither `<w:tcMar>` nor `<w:tblCellMar>`
-    /// specify an explicit value — matches what `winword.exe` emits on
-    /// a freshly-inserted table.
-    pub const fn word_default() -> ResolvedCellMargins {
-        ResolvedCellMargins {
-            top_twips: 0,
-            left_twips: 108,
-            bottom_twips: 0,
-            right_twips: 108,
-        }
-    }
-
-    /// Per-edge resolver — for each edge, return the cell override if
-    /// set, otherwise the table default, otherwise Word's stock value.
-    /// Crucially, each edge is resolved INDEPENDENTLY: a cell
-    /// `<w:tcMar>` setting only `<w:left>` and `<w:right>` correctly
-    /// inherits top/bottom from the table default (or Word stock if
-    /// the table also leaves them unset).
-    pub fn resolve_edges(cell: Option<&Self>, table: &Self) -> ResolvedCellMargins {
-        let stock = Self::word_default();
-        let pick = |c: Option<i32>, t: Option<i32>, s: i32| -> i32 { c.or(t).unwrap_or(s) };
-        ResolvedCellMargins {
-            top_twips: pick(
-                cell.and_then(|c| c.top_twips),
-                table.top_twips,
-                stock.top_twips,
-            ),
-            left_twips: pick(
-                cell.and_then(|c| c.left_twips),
-                table.left_twips,
-                stock.left_twips,
-            ),
-            bottom_twips: pick(
-                cell.and_then(|c| c.bottom_twips),
-                table.bottom_twips,
-                stock.bottom_twips,
-            ),
-            right_twips: pick(
-                cell.and_then(|c| c.right_twips),
-                table.right_twips,
-                stock.right_twips,
-            ),
-        }
-    }
 }
 
 /// `<w:tcW>` / `<w:tblW>` width — twips, percent (50-thousandths per
@@ -7090,6 +7065,7 @@ pub struct RowProperties {
     /// yet). Carried verbatim for round-trip. Issue #735 — `CT_OnOff`:
     /// `w:val="0"` / `"false"` / `"off"` reads `false`, exactly like an
     /// absent element (the writer re-spells a source's explicit OFF).
+    /// Whether the row HAS it is [`RowFormat`]'s, over its table's style.
     pub cant_split: bool,
     /// `<w:tblHeader/>` — row repeats at the top of every page after
     /// a break. Phase 5a captures but does not honour. Issue #735 — read
@@ -7110,6 +7086,32 @@ pub struct RowProperties {
     /// pre-#365 snapshot encodes unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revisions: Vec<Revision>,
+    /// Issue #986 — `<w:gridBefore>`: how many grid columns the row skips
+    /// before its first cell ([`TableRow::grid_extents`] counts them).
+    /// Skipped when 0, so an older snapshot encodes unchanged.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub grid_before: u8,
+    /// Issue #986 — `<w:gridAfter>`: how many it skips behind its last one.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub grid_after: u8,
+    /// Issue #986 — `<w:wBefore>`: the preferred width of the columns
+    /// skipped in front. Skipped when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_before: Option<CellWidth>,
+    /// Issue #986 — `<w:wAfter>`: of those skipped behind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_after: Option<CellWidth>,
+    /// Issue #726 — the row spells [`Self::cant_split`] / [`Self::header`]
+    /// OFF itself: the override of a table style that turns it on, like
+    /// [`TableProperties::bidi_visual_off`]. Skipped when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cant_split_off: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub header_off: bool,
+    /// Issue #877 — `<w:tblCellSpacing>` of the row: over the table's
+    /// ([`TableProperties::cell_spacing`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_spacing: Option<CellWidth>,
 }
 
 impl TableRow {
@@ -7131,9 +7133,13 @@ pub struct CellProperties {
     pub v_align: VerticalAlign,
     /// Phase 2 audit (gap B.1) — `<w:tcMar>` per-cell padding override.
     /// `None` ⇒ inherit from the table's `<w:tblCellMar>`; an explicit
-    /// `Some` value wins per-edge as resolved by
-    /// [`CellMargins::resolve_edges`].
+    /// `Some` value wins per edge ([`CellMargins::over`]).
     pub cell_margins: Option<CellMargins>,
+    /// Issue #726 — the cell spells `<w:vAlign w:val="top"/>` itself: the
+    /// override of a table style that aligns it otherwise. Skipped when
+    /// `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub v_align_top: bool,
     /// Issue #84 — unmodeled `<w:tcPr>` children, verbatim. See
     /// [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
@@ -7156,6 +7162,13 @@ pub struct TableProperties {
     pub width: Option<CellWidth>,
     pub alignment: Option<Alignment>,
     pub indent_twips: i32,
+    /// Issue #726 — the table spells a `<w:tblInd>` of 0 / an autofit
+    /// `<w:tblLayout>` itself, which overrides its style's
+    /// ([`Self::own_indent`], [`Self::own_layout`]). Skipped when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub indent_stated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub autofit_stated: bool,
     pub borders: Option<CellBorders>,
     pub cell_margins: CellMargins,
     pub table_style_id: Option<String>,
@@ -7198,6 +7211,11 @@ pub struct TableProperties {
     pub row_band_size: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub col_band_size: Option<u32>,
+    /// Issue #877 — `<w:tblCellSpacing>`: the space every cell keeps around
+    /// its own box (its fill and its four lines), so two cells stand twice
+    /// that apart. A row may say otherwise ([`RowProperties::cell_spacing`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_spacing: Option<CellWidth>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -7715,7 +7733,7 @@ impl Table {
         if self.grid.is_empty() {
             self.rows
                 .iter()
-                .map(|r| r.cells.iter().map(cell_span).sum::<usize>())
+                .map(TableRow::grid_columns)
                 .max()
                 .unwrap_or(0)
         } else {
@@ -7723,16 +7741,16 @@ impl Table {
         }
     }
 
-    /// Issue #471 - how many rows' span sums differ from
-    /// [`Self::grid_width`]. Every table the engine builds is square, and
-    /// a merge / split keeps it so; a `.docx` row with a `gridBefore` /
-    /// `gridAfter` or a short row can legitimately be ragged, so this is a
-    /// count (the fuzz invariant compares before and after), not a flag.
+    /// Issue #471 - how many rows' span sums - the columns they skip
+    /// counted (issue #986) - differ from [`Self::grid_width`]. Every table
+    /// the engine builds is square, and a merge / split keeps it so; a short
+    /// `.docx` row can legitimately be ragged, so this is a count (the fuzz
+    /// invariant compares before and after), not a flag.
     pub fn ragged_row_count(&self) -> usize {
         let width = self.grid_width();
         self.rows
             .iter()
-            .filter(|r| r.cells.iter().map(cell_span).sum::<usize>() != width)
+            .filter(|r| r.grid_columns() != width)
             .count()
     }
 
@@ -7745,7 +7763,10 @@ impl Table {
     /// absorbed by the merge. A region that only partly overlaps it is
     /// refused with [`TableError::CrossesMerge`] naming that region: Word
     /// refuses the same merge, and applying it would leave a row whose
-    /// span sum no longer matches the grid.
+    /// span sum no longer matches the grid. Issue #986 - so is a rectangle
+    /// over a row without any cell in it (the row skips those columns) and
+    /// one below it that has some: there would be nothing between them to
+    /// hold the merged cell together.
     ///
     /// Cost: one pass over the rectangle's cells; a `vMerge` run is walked
     /// once, from its first cell inside the rectangle (the interior of a
@@ -7782,8 +7803,10 @@ impl Table {
         let in_run = |role: Option<VMergeRole>| {
             matches!(role, Some(VMergeRole::Restart | VMergeRole::Continue))
         };
+        let mut without_cell: Option<usize> = None;
         for r in r0..=r1 {
             let row = &self.rows[r];
+            let mut reached = false;
             for (i, start, span) in row_extents(row) {
                 if start > g1 {
                     break;
@@ -7791,6 +7814,13 @@ impl Table {
                 let end = start + span - 1;
                 if end < g0 {
                     continue;
+                }
+                reached = true;
+                if let Some(gap) = without_cell {
+                    return Err(TableError::ColOutOfRange {
+                        col: g0 as u32,
+                        cols: self.rows[gap].cells.iter().map(cell_span).sum(),
+                    });
                 }
                 let role = row.cells[i].props.v_merge;
                 let (mut top, mut bottom) = (r, r);
@@ -7817,6 +7847,9 @@ impl Table {
                         right: end as u32,
                     });
                 }
+            }
+            if !reached {
+                without_cell.get_or_insert(r);
             }
         }
         Ok(())
@@ -7923,22 +7956,23 @@ impl Table {
         })
     }
 
-    /// Issue #634 - the cells of a row inserted at index `at` (between
-    /// rows `at - 1` and `at`): full width and unmerged - one `fresh` cell
-    /// per grid column - except where a vertical merge runs ACROSS the new
-    /// row's boundary (the cell of row `at` is a `vMerge` continuation
-    /// whose run started above). There the new row continues the merge
-    /// with a continuation cell of the same `gridSpan` (the properties of
-    /// the continuation below it, holding `placeholder`): Word extends a
-    /// merged cell a row is inserted into, it never cuts it in two. `doc`
-    /// is the document the table is in (its link styles, #846).
-    fn inserted_row_cells(
+    /// Issue #634 - the row inserted at index `at` (between rows `at - 1`
+    /// and `at`): unmerged - one `fresh` cell per grid column - except
+    /// where a vertical merge runs ACROSS the new row's boundary (the cell
+    /// of row `at` is a `vMerge` continuation whose run started above).
+    /// There the new row continues the merge with a continuation cell of
+    /// the same `gridSpan` (the properties of the continuation below it,
+    /// holding `placeholder`): Word extends a merged cell a row is inserted
+    /// into, it never cuts it in two. Issue #986 - it begins and ends where
+    /// the row it is made from does. `doc` is the document the table is in
+    /// (its link styles, #846).
+    fn inserted_row(
         &self,
         doc: &DocumentTree,
         at: usize,
         fresh: &TableCell,
         placeholder: &Paragraph,
-    ) -> Vec<TableCell> {
+    ) -> TableRow {
         let width = self.grid_width().max(1);
         let below = at.checked_sub(1).and_then(|_| self.rows.get(at));
         /* Issue #725 — the row the new cells are formatted like: the one
@@ -7948,8 +7982,16 @@ impl Table {
             .checked_sub(1)
             .and_then(|r| self.rows.get(r))
             .or_else(|| self.rows.get(at));
+        let props = donor_row
+            .filter(|row| !row.cells.is_empty())
+            .map_or_else(RowProperties::default, |row| row.props.gaps_only());
         let mut cells = Vec::with_capacity(width);
-        let mut g = 0usize;
+        let mut g = usize::from(props.grid_before);
+        /* The skipped columns behind are skipped only where the grid has
+        them; a row always gets a cell. */
+        let width = width
+            .saturating_sub(usize::from(props.grid_after))
+            .max(g + 1);
         while g < width {
             let through = below.and_then(|row| {
                 let cell = &row.cells[cell_starting_at(row, g)?];
@@ -7975,7 +8017,11 @@ impl Table {
                 }
             }
         }
-        cells
+        TableRow {
+            props,
+            cells,
+            source_markup: None,
+        }
     }
 
     /// Issue #634 - the vertical merges that START in row `r` and run on
@@ -8167,17 +8213,9 @@ fn cell_span(cell: &TableCell) -> usize {
     cell.props.grid_span.max(1) as usize
 }
 
-/// Issue #471 - `(cell index, first grid column, span)` for each cell of
-/// `row`, in order: the cursor walk that turns a row's cell list into
-/// grid coordinates.
+/// Issue #471 - [`TableRow::grid_extents`] as a function.
 fn row_extents(row: &TableRow) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
-    let mut start = 0usize;
-    row.cells.iter().enumerate().map(move |(i, cell)| {
-        let first = start;
-        let span = cell_span(cell);
-        start += span;
-        (i, first, span)
-    })
+    row.grid_extents()
 }
 
 /// Index of the cell of `row` that starts at grid column `grid_col`.
@@ -8221,6 +8259,7 @@ fn cell_formatted_like(
             borders,
             shading,
             v_align,
+            v_align_top,
             cell_margins,
             // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:noWrap>`,
             // …) stay with the cell they were read on.
@@ -8229,6 +8268,7 @@ fn cell_formatted_like(
         cell.props.borders = borders.clone();
         cell.props.shading = *shading;
         cell.props.v_align = *v_align;
+        cell.props.v_align_top = *v_align_top;
         cell.props.cell_margins = *cell_margins;
         if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
             TableSeed::like_cell_end(doc, donor).format(p);
@@ -8244,15 +8284,21 @@ enum ColumnInsert {
     Insert(usize),
     /// The cell at this index straddles the boundary: it widens by one.
     Widen(usize),
+    /// Issue #986 - the row skips the new column too.
+    Skip(table_gaps::Gap),
     /// A short row that does not reach the boundary: left alone.
     Untouched,
 }
 
 /// Issue #484 - [`ColumnInsert`] for `row` and a new grid column at
 /// `boundary` (a cell starting there, or the row's end, takes the fresh
-/// cell; a cell spanning across it widens).
-fn column_insert_in_row(row: &TableRow, boundary: usize) -> ColumnInsert {
-    let mut end = 0usize;
+/// cell; a cell spanning across it widens). Issue #986 - inserted beside
+/// grid column `donor`: where the row skips that one, it skips the new one.
+fn column_insert_in_row(row: &TableRow, boundary: usize, donor: usize) -> ColumnInsert {
+    if let Some(gap) = row.gap_at(donor) {
+        return ColumnInsert::Skip(gap);
+    }
+    let mut end = usize::from(row.props.grid_before);
     for (i, start, span) in row_extents(row) {
         if start == boundary {
             return ColumnInsert::Insert(i);
@@ -8293,12 +8339,17 @@ enum ColumnDelete {
     Remove(usize),
     /// The cell at this index spans the column and others: it narrows.
     Narrow(usize),
+    /// Issue #986 - the row skips the column: it skips one less.
+    Skip(table_gaps::Gap),
     /// A short row with no cell at that column: left alone.
     Untouched,
 }
 
 /// Issue #484 - [`ColumnDelete`] for `row` and grid column `col`.
 fn column_delete_in_row(row: &TableRow, col: usize) -> ColumnDelete {
+    if let Some(gap) = row.gap_at(col) {
+        return ColumnDelete::Skip(gap);
+    }
     for (i, start, span) in row_extents(row) {
         if start <= col && col < start + span {
             return if span > 1 {
@@ -13187,19 +13238,6 @@ impl DocumentTree {
             .min((MAX_TABLE_CELLS / cols_u32 as u64) as u32)
             .max(1);
         let cols = cols_u32 as usize;
-        /* Issue #754 — the grid divides the text area the table lands in
-        evenly, so the table spans it exactly as Word's does: the column
-        of the section covering the position (page width less margins,
-        split by the section's columns) or, issue #563, the content width
-        of the cell a nested table goes in (an A4-wide grid would make
-        Word widen the outer cell to hold it). ONE resolution with a
-        picture's room ([`Self::text_area_at`], #720). Issue #679 — a
-        grid column is never wider than 22 in (`point_bounds`). */
-        let width = self
-            .text_area_at(&at)
-            .width_twips()
-            .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
-        let grid = table_props::even_columns(width, cols);
         /* Issue #864 — a Word table: the Table Grid style draws its lines
         (so another style can replace them), the cells carry no borders of
         their own, and each states its column's width (#625). */
@@ -13220,20 +13258,11 @@ impl DocumentTree {
         }
         let mut escape = self.new_paragraph();
         seed.format(&mut escape);
-        let mut row_vec: Vec<TableRow> = Vec::with_capacity(rows as usize);
-        for _ in 0..rows {
-            let mut cells = Vec::with_capacity(cols);
-            for &column in &grid {
-                let mut cell = fresh_cell.clone();
-                cell.props.width = Some(CellWidth::Dxa(column));
-                cells.push(cell);
-            }
-            row_vec.push(TableRow {
-                props: RowProperties::default(),
-                cells,
-                source_markup: None,
-            });
-        }
+        let fresh_row = TableRow {
+            props: RowProperties::default(),
+            cells: vec![fresh_cell; cols],
+            source_markup: None,
+        };
         let mut props = TableProperties {
             table_style_id: table_grid,
             width: Some(CellWidth::Auto),
@@ -13243,10 +13272,11 @@ impl DocumentTree {
             ..TableProperties::default()
         };
         props.set_look(TableLook::INSERTED);
-        let table = Table {
-            grid,
+        table_style_props::state_cell_margins(&mut props, &styled.table_styles);
+        let mut table = Table {
+            grid: Vec::new(),
             props,
-            rows: row_vec,
+            rows: vec![fresh_row],
             /* Engine-synthesised — no source bytes, fully regenerated on
             save. */
             dirty: true,
@@ -13254,6 +13284,24 @@ impl DocumentTree {
             body_xml: None,
             source_markup: None,
         };
+        /* Issue #754 — the grid divides the text area the table lands in
+        evenly, so the table spans it exactly as Word's does: the column
+        of the section covering the position (page width less margins,
+        split by the section's columns) or, issue #563, the content width
+        of the cell a nested table goes in (an A4-wide grid would make
+        Word widen the outer cell to hold it). ONE resolution with a
+        picture's room ([`Self::text_area_at`], #720). Issue #679 — a
+        grid column is never wider than 22 in (`point_bounds`). */
+        let band = self
+            .text_area_at(&at)
+            .width_twips()
+            .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
+        let width = styled.filling_grid(&table, band, !container.is_empty());
+        table.grid = table_props::even_columns(width, cols);
+        for (cell, &column) in table.rows[0].cells.iter_mut().zip(&table.grid) {
+            cell.props.width = Some(CellWidth::Dxa(column));
+        }
+        table.rows = vec![table.rows.remove(0); rows as usize];
         /* OOXML mandates a `<w:p>` after every `<w:tbl>` boundary
         (the body's last child must be a paragraph, and so must a cell's).
         Beyond spec compliance, the trailing paragraph is the caret's
@@ -13316,19 +13364,21 @@ impl DocumentTree {
         let (PathStep::Cell { row, col }, table_steps) = container.split_last()? else {
             return None;
         };
-        let table = self.table_at_path(&BlockPath {
+        let table_path = BlockPath {
             steps: table_steps.to_vec(),
-        })?;
-        let cells = &table.rows.get(*row as usize)?.cells;
-        let cell = cells.get(*col as usize)?;
-        let first: usize = cells[..*col as usize]
-            .iter()
-            .map(|c| c.props.grid_span.max(1) as usize)
-            .sum();
-        let span = cell.props.grid_span.max(1) as usize;
-        let width: i32 = table.grid.iter().skip(first).take(span).sum();
-        let margins =
-            CellMargins::resolve_edges(cell.props.cell_margins.as_ref(), &table.props.cell_margins);
+        };
+        let table = self.table_at_path(&table_path)?;
+        let (row, col) = (*row as usize, *col as usize);
+        let (_, first, span) = row_extents(table.rows.get(row)?).nth(col)?;
+        let width: i32 = match table.props.layout_in(&self.table_styles) {
+            TableLayout::Autofit => table.grid.iter().skip(first).take(span).sum(),
+            /* Issue #924 — as it is laid out. */
+            TableLayout::Fixed => {
+                let columns = table.fixed_columns(self.table_room(&table_path));
+                table_props::grid_sum(&columns, first, span)
+            }
+        };
+        let margins = self.cell_margins_of(table, row, col);
         let content = width - margins.left_twips - margins.right_twips;
         (content > 0).then_some(content)
     }
@@ -13462,11 +13512,7 @@ impl DocumentTree {
         let placeholder = self.new_paragraph();
         self.mutate_table(table_path, |t| {
             let insert_at = at.min(t.rows.len());
-            let mut new_row = TableRow {
-                props: RowProperties::default(),
-                cells: t.inserted_row_cells(self, insert_at, &fresh_cell, &placeholder),
-                source_markup: None,
-            };
+            let mut new_row = t.inserted_row(self, insert_at, &fresh_cell, &placeholder);
             /* Issue #864 — its cells state their columns' widths where the
             table's cells do. */
             if t.rows.iter().any(table_props::row_states_widths) {
@@ -13623,12 +13669,15 @@ impl DocumentTree {
         nothing. */
         let remap = self.mutated_table_shape(&table_path).map(|(tp, t)| {
             let boundary = at.min(t.grid_width());
+            let donor = col.min(t.grid_width().saturating_sub(1));
             let per_row: Vec<Option<u32>> = t
                 .rows
                 .iter()
-                .map(|r| match column_insert_in_row(r, boundary) {
+                .map(|r| match column_insert_in_row(r, boundary, donor) {
                     ColumnInsert::Insert(i) => Some(i as u32),
-                    ColumnInsert::Widen(_) | ColumnInsert::Untouched => None,
+                    ColumnInsert::Widen(_) | ColumnInsert::Skip(_) | ColumnInsert::Untouched => {
+                        None
+                    }
                 })
                 .collect();
             (tp, per_row)
@@ -13656,6 +13705,7 @@ impl DocumentTree {
         self.mutate_table(table_path, |t| {
             let width = t.grid_width();
             let boundary = at.min(width);
+            let donor = donor.min(width.saturating_sub(1));
             /* A grid-less (reader-synthesised) table first gets a real grid:
             its width shared evenly. */
             if t.grid.is_empty() && width > 0 {
@@ -13663,9 +13713,8 @@ impl DocumentTree {
             }
             /* Issue #641 — the new column's width comes out of its donor's;
             no other column moves. */
-            let share = match width.checked_sub(1).map(|last| donor.min(last)) {
-                Some(d) => {
-                    let w = &mut t.grid[d];
+            let share = match t.grid.get_mut(donor) {
+                Some(w) => {
                     let share = (*w).max(0) / 2;
                     *w -= share;
                     share
@@ -13675,19 +13724,13 @@ impl DocumentTree {
             t.grid.insert(boundary.min(t.grid.len()), share);
             /* The donor column's NEW grid index. */
             let donor_at = if donor < boundary { donor } else { donor + 1 };
-            /* Issue #725 — and its grid column in the rows as they are
-            before the fresh cell lands (`None`: an empty table). */
-            let donor_col = width.checked_sub(1).map(|last| donor.min(last));
             for row in &mut t.rows {
-                match column_insert_in_row(row, boundary) {
+                match column_insert_in_row(row, boundary, donor) {
                     ColumnInsert::Insert(i) => {
                         /* Issue #725 — formatted like the cell of the
                         column it was inserted beside. */
-                        let cell = cell_formatted_like(
-                            self,
-                            &fresh_cell,
-                            donor_col.and_then(|d| cell_covering(row, d)),
-                        );
+                        let cell =
+                            cell_formatted_like(self, &fresh_cell, cell_covering(row, donor));
                         row.cells.insert(i, cell);
                         give_column_share(row, i, donor_at, share);
                     }
@@ -13697,6 +13740,9 @@ impl DocumentTree {
                         let cell = &mut row.cells[i];
                         cell.props.grid_span = cell.props.grid_span.max(1).saturating_add(1);
                     }
+                    /* The donor column is skipped too: together they are as
+                    wide as it was. */
+                    ColumnInsert::Skip(gap) => row.widen_gap(gap),
                     ColumnInsert::Untouched => {}
                 }
             }
@@ -13763,7 +13809,9 @@ impl DocumentTree {
                 .iter()
                 .map(|r| match column_delete_in_row(r, col as usize) {
                     ColumnDelete::Remove(i) => Some((i as u32, r.cells.len() as u32)),
-                    ColumnDelete::Narrow(_) | ColumnDelete::Untouched => None,
+                    ColumnDelete::Narrow(_) | ColumnDelete::Skip(_) | ColumnDelete::Untouched => {
+                        None
+                    }
                 })
                 .collect();
             (tp, per_row)
@@ -13821,6 +13869,10 @@ impl DocumentTree {
                         if matches!(cell.props.width, Some(CellWidth::Dxa(_))) {
                             table_props::restate_cell_width(&t.grid, row, i);
                         }
+                        changed = true;
+                    }
+                    ColumnDelete::Skip(gap) => {
+                        row.narrow_gap(gap, &t.grid);
                         changed = true;
                     }
                     ColumnDelete::Untouched => {}
@@ -14013,6 +14065,10 @@ impl DocumentTree {
                 }
                 let survivor = &mut row.cells[lo];
                 survivor.props.grid_span = span;
+                /* Issue #986 — skipped columns inside the rectangle become
+                the merged cell's: it is one cell in every row. */
+                row.absorb_gaps(lo, g0 as usize, g1 as usize);
+                let survivor = &mut row.cells[lo];
                 let states_width = matches!(survivor.props.width, Some(CellWidth::Dxa(_)));
                 survivor.props.v_merge = if r != r0 {
                     VMergeRole::Continue
@@ -14077,34 +14133,19 @@ impl DocumentTree {
             };
         /* Issue #560 — the restored cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
-        /* Cell index in `row` whose starting grid column == `grid_col`. */
-        fn cell_at_grid_col(row: &TableRow, grid_col: usize) -> Option<usize> {
-            let mut cursor = 0usize;
-            for (i, c) in row.cells.iter().enumerate() {
-                match cursor.cmp(&grid_col) {
-                    std::cmp::Ordering::Equal => return Some(i),
-                    std::cmp::Ordering::Greater => return None,
-                    std::cmp::Ordering::Less => cursor += c.props.grid_span.max(1) as usize,
-                }
-            }
-            None
-        }
         /* Issue #253 — the rows `restore_row` will widen and the cell index
         it widens at, computed on the PRE-mutation shape exactly like the
         walk below (restoring a row never changes a later row's cells):
         anchors in cells past that index shift right by `span - 1`. */
         let remap = self.mutated_table_shape(&table_path).and_then(|(tp, t)| {
             let owner_row = t.rows.get(row as usize)?;
-            let owner = owner_row.cells.get(col as usize)?;
-            let span = owner.props.grid_span.max(1) as u32;
-            let owner_grid_col: usize = owner_row.cells[..col as usize]
-                .iter()
-                .map(|c| c.props.grid_span.max(1) as usize)
-                .sum();
+            let (i, owner_grid_col, span) = row_extents(owner_row).nth(col as usize)?;
+            let owner = &owner_row.cells[i];
+            let span = span as u32;
             let mut widened = vec![(row, col)];
             if matches!(owner.props.v_merge, VMergeRole::Restart) {
                 for r in (row as usize + 1)..t.rows.len() {
-                    let Some(i) = cell_at_grid_col(&t.rows[r], owner_grid_col) else {
+                    let Some(i) = cell_starting_at(&t.rows[r], owner_grid_col) else {
                         break;
                     };
                     if !matches!(t.rows[r].cells[i].props.v_merge, VMergeRole::Continue) {
@@ -14119,19 +14160,15 @@ impl DocumentTree {
             let Some(owner_row) = t.rows.get(row as usize) else {
                 return false;
             };
-            let Some(owner) = owner_row.cells.get(col as usize) else {
+            let Some((i, owner_grid_col, span)) = row_extents(owner_row).nth(col as usize) else {
                 return false;
             };
-            let span = owner.props.grid_span.max(1) as usize;
+            let owner = &owner_row.cells[i];
             let was_restart = matches!(owner.props.v_merge, VMergeRole::Restart);
             /* Issue #642 — an unmerged cell has nothing to split. */
             if span <= 1 && owner.props.v_merge == VMergeRole::None {
                 return false;
             }
-            let owner_grid_col: usize = owner_row.cells[..col as usize]
-                .iter()
-                .map(|c| c.props.grid_span.max(1) as usize)
-                .sum();
             restore_row(
                 &mut t.rows[row as usize],
                 col as usize,
@@ -14141,7 +14178,7 @@ impl DocumentTree {
             );
             if was_restart {
                 for r in (row as usize + 1)..t.rows.len() {
-                    let Some(i) = cell_at_grid_col(&t.rows[r], owner_grid_col) else {
+                    let Some(i) = cell_starting_at(&t.rows[r], owner_grid_col) else {
                         break;
                     };
                     if !matches!(t.rows[r].cells[i].props.v_merge, VMergeRole::Continue) {
@@ -14306,6 +14343,9 @@ impl DocumentTree {
         let mut blocks = self.blocks.clone();
         mutate_block_in_top(&mut blocks, &path, |block| {
             let table = block.as_table_mut()?;
+            if table.props.layout_in(&self.table_styles) == TableLayout::Fixed {
+                table.adopt_fixed_columns();
+            }
             if !f(table) {
                 return None;
             }
@@ -14963,6 +15003,7 @@ pub fn default_word_borders() -> CellBorders {
         right: Some(s.clone()),
         inside_h: Some(s.clone()),
         inside_v: Some(s),
+        ..CellBorders::default()
     }
 }
 
@@ -19989,34 +20030,14 @@ mod tests {
         assert_eq!(t.props.table_style_id.as_deref(), Some("TableGrid"));
     }
 
-    /// PR 4 follow-up — Bug 4. A fresh table's grid must fit the A4
-    /// content area: total grid twips ≤ DEFAULT_A4_CONTENT_TWIPS so
-    /// the layout pass produces a table width ≤ page content width.
-    /// 451 layout-px content × 15 twips/layout-px = 6765 twips.
-    #[test]
-    fn insert_table_grid_fits_a4_content_width() {
-        for cols in 1u32..=8u32 {
-            let d = DocumentTree::new().insert_table(BlockPath::top(0), 1, cols);
-            let t = d.blocks[0].as_table().unwrap();
-            assert_eq!(t.grid.len(), cols as usize);
-            let total: i32 = t.grid.iter().sum();
-            assert!(
-                total <= DEFAULT_A4_CONTENT_TWIPS,
-                "{cols}-col grid totals {total} twips, exceeds A4 content {DEFAULT_A4_CONTENT_TWIPS}"
-            );
-            assert!(
-                total >= DEFAULT_A4_CONTENT_TWIPS - cols as i32,
-                "{cols}-col grid totals {total} twips, leaves >1 twip/col slack"
-            );
-        }
-    }
-
     /// Inserting a column re-divides the grid so total stays under
     /// the A4 content area instead of pushing the table past the
     /// right margin.
     #[test]
     fn insert_column_redivides_grid_within_content_width() {
-        let d = DocumentTree::new().insert_table(BlockPath::top(0), 1, 3);
+        let mut d = DocumentTree::new();
+        d.settings.compatibility_mode = Some(15);
+        let d = d.insert_table(BlockPath::top(0), 1, 3);
         let d = d.insert_column(BlockPath::top(0), 0);
         let t = d.blocks[0].as_table().unwrap();
         assert_eq!(t.grid.len(), 4);

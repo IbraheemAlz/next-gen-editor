@@ -2,7 +2,7 @@
 //! width clamp and tab-stop list cap.
 //!
 //! `SetCellBorders` / `SetParagraphBorders` carried a `u16` width (8191 pt;
-//! Word draws 1/4 pt ..= 6 pt = `size_eighth_pt` 2..=48) and `SetTabStops`
+//! Word draws 1/4 pt ..= 12 pt = `size_eighth_pt` 2..=96) and `SetTabStops`
 //! any number of stops (Word keeps 64 per paragraph).
 //! `border_guard::check_command` / `point_guard::check_command` refuse a
 //! value outside with `OutOfRange` naming the command and the field, and
@@ -96,10 +96,10 @@ fn assert_accepted(e: &Engine, evt: &Event, what: &str) {
     assert_eq!(e.check_point_fields_for_fuzzing(), Ok(()), "{what}");
 }
 
-/// A drawn line outside 2..=48 eighths of a point.
-const DRAWN_BAD: [u16; 8] = [0, 1, 49, 50, 96, 4000, 8191, u16::MAX];
+/// A drawn line outside 2..=96 eighths of a point.
+const DRAWN_BAD: [u16; 8] = [0, 1, 97, 98, 192, 4000, 8191, u16::MAX];
 /// ...and inside it, edges included.
-const DRAWN_OK: [u16; 5] = [2, 3, 4, 47, 48];
+const DRAWN_OK: [u16; 5] = [2, 3, 48, 95, 96];
 
 fn edge_cases(size: u16, style: BridgeBorderStyle) -> [(&'static str, BridgeCellBorders); 4] {
     let p = || pen(style, size);
@@ -166,24 +166,24 @@ fn set_cell_borders_accepts_the_bound_itself() {
     /* The stored width is the one sent - the guard does not rewrite. */
     let mut e = engine_with_table();
     let evt = e.apply_sync(cell_borders(BridgeCellBorders {
-        top: Some(pen(BridgeBorderStyle::Single, 48)),
+        top: Some(pen(BridgeBorderStyle::Single, 96)),
         bottom: Some(pen(BridgeBorderStyle::Single, 2)),
         ..Default::default()
     }));
-    assert_accepted(&e, &evt, "6 pt and 1/4 pt");
+    assert_accepted(&e, &evt, "12 pt and 1/4 pt");
     let doc = e.undo.current();
     let Some(engine::Block::Table(t)) = doc.blocks.get(1) else {
         panic!("table")
     };
     let b = t.rows[0].cells[0].props.borders.as_ref().expect("borders");
-    assert_eq!(b.top.as_ref().map(|s| s.size_eighth_pt), Some(48));
+    assert_eq!(b.top.as_ref().map(|s| s.size_eighth_pt), Some(96));
     assert_eq!(b.bottom.as_ref().map(|s| s.size_eighth_pt), Some(2));
 }
 
-/// A `None` stroke paints nothing: 0 is its natural width, 48 the ceiling.
+/// A `None` stroke paints nothing: 0 is its natural width, 96 the ceiling.
 #[test]
 fn a_none_stroke_may_be_zero_but_not_past_the_ceiling() {
-    for ok in [0u16, 1, 2, 48] {
+    for ok in [0u16, 1, 2, 96] {
         let mut e = engine_with_table();
         let evt = e.apply_sync(cell_borders(BridgeCellBorders {
             top: Some(pen(BridgeBorderStyle::None, ok)),
@@ -191,7 +191,7 @@ fn a_none_stroke_may_be_zero_but_not_past_the_ceiling() {
         }));
         assert_accepted(&e, &evt, &format!("none {ok}"));
     }
-    for bad in [49u16, 96, u16::MAX] {
+    for bad in [97u16, 192, u16::MAX] {
         let mut e = engine_with_table();
         let before = e.state_fingerprint_for_fuzzing();
         let evt = e.apply_sync(cell_borders(BridgeCellBorders {
@@ -316,7 +316,7 @@ fn html_paste_clamps_a_border_width_into_the_bound() {
             }
         }
     }
-    assert_eq!(widths, vec![48], "the huge width pasted as 6 pt");
+    assert_eq!(widths, vec![96], "the huge width pasted as 12 pt");
 }
 
 // ---- SetTabStops: the list length --------------------------------------------
@@ -385,7 +385,7 @@ fn a_too_long_list_is_refused_before_its_positions_are_looked_at() {
 /// The shared constants are Word's numbers.
 #[test]
 fn the_shared_constants_are_words() {
-    assert_eq!(engine::MAX_BORDER_EIGHTH_PT, 48);
+    assert_eq!(engine::MAX_BORDER_EIGHTH_PT, 96);
     assert_eq!(engine::MIN_BORDER_EIGHTH_PT, 2);
     assert_eq!(engine::MAX_TAB_STOPS, 64);
 }

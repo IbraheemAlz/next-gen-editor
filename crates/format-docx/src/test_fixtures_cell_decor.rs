@@ -5,7 +5,7 @@
 //! `cell_paragraph_decor.docx`, the `cell-paragraph-decor` visual-diff
 //! golden and the engine-wasm layout / PDF pins.
 
-use super::docx_with_body;
+use super::{LOOK_MARGINS, docx_with_body};
 
 /// The two top-level paragraphs around the table (the manifest asserts
 /// them; the cell paragraphs are not top-level).
@@ -26,8 +26,9 @@ pub const CELL_DECOR_INSERTED_TEXT: &str = "Inserted text and paragraph mark.";
 /// Cell (1,1): a tracked DELETED paragraph mark (and text).
 pub const CELL_DECOR_DELETED_TEXT: &str = "Deleted text and paragraph mark.";
 
-/// Issue #455 — a 2 x 2 table (light grey grid) whose cell paragraphs
-/// carry the decorations the body and story layout paths already paint:
+/// Issue #455 — a 2 x 2 table (light grey grid, Word's cell margins) whose
+/// cell paragraphs carry the decorations the body and story layout paths
+/// already paint:
 /// row 0 a yellow-shaded paragraph with a red bottom rule and, beside it,
 /// a blue-boxed pale-blue paragraph followed by a plain one; row 1 a
 /// tracked inserted and a tracked deleted paragraph mark (the review
@@ -68,7 +69,7 @@ pub fn cell_paragraph_decor_docx() -> Vec<u8> {
         "<w:p><w:r><w:t>{intro}</w:t></w:r></w:p>\
          <w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>\
          <w:top {grey}/><w:left {grey}/><w:bottom {grey}/><w:right {grey}/>\
-         <w:insideH {grey}/><w:insideV {grey}/></w:tblBorders>\
+         <w:insideH {grey}/><w:insideV {grey}/></w:tblBorders>{LOOK_MARGINS}\
          <w:tblLook w:val=\"04A0\"/></w:tblPr>\
          <w:tblGrid><w:gridCol w:w=\"4513\"/><w:gridCol w:w=\"4513\"/></w:tblGrid>\
          <w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>\

@@ -30,10 +30,8 @@ use crate::note_separator::{NoteSeparator, NoteSeparators};
 use crate::page::Margins;
 use crate::para_border::{self, BorderJoin};
 use crate::table_border::close_last_row;
-use crate::table_split::{
-    RowSplit, SplitRule, recompute_vmerge_spans, restack_rows, restub_continuation, row_cut_points,
-    row_units, split_row_in_cells,
-};
+use crate::table_merge::{part_merged_cells, part_rows, recompute_vmerge_spans, row_units};
+use crate::table_split::{RowSplit, SplitRule, restack_rows, row_cut_points, split_row_in_cells};
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::{ColumnLayout, ColumnSpec};
 use engine::{NoteAnchor, NotePosition};
@@ -2856,7 +2854,7 @@ impl<'r> Paginator<'r> {
                 after,
             );
         }
-        let fitted_rows = plan.count.checked_sub(1).map_or(0, |k| units[k].1);
+        let fitted_rows = first_out.checked_sub(1).map_or(0, |k| units[k].1);
         if fitted_rows >= table.rows.len() {
             /* Everything fits with its notes (a caller re-routed a table
             that only overran by its note reservation, now resolved by
@@ -2931,13 +2929,8 @@ impl<'r> Paginator<'r> {
             items[i].bottom - table.rows[units[i].1 - 1].closing_room()
         });
         /* Start from the room the notes already reserved above leave. */
-        let reserved: f32 = if plan.count == k && !plan.notes.is_empty() {
-            let sep = if self.cur_notes.is_empty() {
-                self.footnote_gap(false)
-            } else {
-                0.0
-            };
-            sep + plan.notes.iter().map(|n| n.height).sum::<f32>()
+        let reserved = if plan.count == k {
+            self.reserved_by(plan)
         } else {
             0.0
         };
@@ -2984,13 +2977,12 @@ impl<'r> Paginator<'r> {
     ///   they are placed alone (the first one clipped when nothing fits —
     ///   `OversizeLine`) and the repeat is dropped for the continuation
     ///   (`HeaderRepeatDropped`, #87 stage (a)).
-    /// - **A merge group taller than the room**: it is broken at the
-    ///   deepest row boundary that fits (the only cut that ever lands
-    ///   inside a group; the continuation gets a stub cell).
-    /// - **A single row taller than the room a fresh page has under the
-    ///   header rows** (the page itself when there are none): continued
-    ///   inside its cells at a line boundary — the header rows stay above
-    ///   the head fragment and repeat above the tail. Reached only when
+    /// - **A merge group, or a single row, taller than the room a fresh page
+    ///   has under the header rows** (the page itself when there are none):
+    ///   the rows of the group that fit, then the next one continued inside
+    ///   its cells at a line boundary; what is merged across the cut goes on
+    ///   below it ([`part_rows`]) — the header rows stay above the head
+    ///   fragment and repeat above the tail. A single row gets here only when
     ///   the #155 cut (step 2 of [`Self::push_table_split`]) declined:
     ///   some cell cannot place a line even here, or the part's notes do
     ///   not fit without the fresh-page waiver — so ANY cell progressing
@@ -3004,7 +2996,7 @@ impl<'r> Paginator<'r> {
     ///   headers repeated, on the next page.
     fn push_table_split_fresh(
         &mut self,
-        table: TableBox,
+        mut table: TableBox,
         lead_headers: usize,
         units: &[(usize, usize)],
         fitted_rows: usize,
@@ -3043,47 +3035,29 @@ impl<'r> Paginator<'r> {
         };
         let repeat = table.rows[..lead_headers].to_vec();
 
-        /* A merge group taller than the room: break it at the deepest
-        row boundary that fits. */
-        if e - s > 1 {
-            let mut used = 0.0_f32;
-            let mut k = 0usize;
-            for r in &table.rows[s..e] {
-                if used + r.size.height + r.closing_room() > avail {
-                    break;
-                }
-                used += r.size.height;
-                k += 1;
-            }
-            if k > 0 {
-                let cut = s + k;
-                let head_h = header_h + used;
-                self.commit_forced_rows(&table.rows[..cut], head_h, budget);
-                return self.emit_table_fragments(table, cut, None, repeat, true, after);
-            }
-        }
-
-        /* One row taller than the room a fresh page has under the header
-        rows: continue it inside its cells. */
-        let row = &table.rows[s];
-        if !row.cant_split
-            && let Some(split) = split_row_in_cells(row, avail, SplitRule::AnyCell, self.gap_rule)
+        /* A merge group, or one row, taller than the room a fresh page has
+        under the header rows. The notes of what lands have their room first;
+        when nothing lands beside them, the waiver decides. */
+        let mut anchors: Vec<_> = table.rows[..s].iter().flat_map(anchors_in_row).collect();
+        anchors.extend(anchors_above(&table.rows[s..e], avail));
+        let notes = if anchors.is_empty() {
+            0.0
+        } else {
+            let item = FlowItem {
+                bottom: 0.0,
+                anchors,
+            };
+            self.reserved_by(&self.fit_items(&[item], f32::MAX, false))
+        };
+        let gap = self.gap_rule;
+        if let Some(cut) = part_rows(&mut table.rows, s..e, avail - notes, gap)
+            .or_else(|| part_rows(&mut table.rows, s..e, avail, gap))
         {
-            let above: f32 = table.rows[..s].iter().map(|r| r.size.height).sum();
-            self.commit_forced_rows(
-                table.rows[..s].iter().chain(std::iter::once(&split.head)),
-                above + split.head.size.height,
-                budget,
-            );
-            return self.emit_table_fragments(
-                table,
-                s + 1,
-                Some((split.head, split.tail)),
-                repeat,
-                true,
-                after,
-            );
+            let head_h = table.rows[..cut].iter().map(|r| r.size.height).sum();
+            self.commit_forced_rows(&table.rows[..cut], head_h, budget);
+            return self.emit_table_fragments(table, cut, None, repeat, true, after);
         }
+        let row = &table.rows[s];
         if lead_headers > 0 && row.size.height + row.closing_room() <= budget {
             /* A `cantSplit` row that fits a page only without the headers:
             release rule — the headers stay here and the row gets a
@@ -3101,8 +3075,22 @@ impl<'r> Paginator<'r> {
         let page = self.cur_page_index();
         self.watchdog.note(DegradeReason::OversizeLine, page);
         let head_h = header_h + row.size.height;
+        part_merged_cells(&mut table.rows, s + 1, self.gap_rule);
         self.commit_forced_rows(&table.rows[..=s], head_h, budget);
-        self.emit_table_fragments(table, s + 1, None, repeat, e > s + 1, after)
+        self.emit_table_fragments(table, s + 1, None, repeat, true, after)
+    }
+
+    /// The room the notes of `plan` take at the bottom of the page.
+    fn reserved_by(&self, plan: &FitPlan) -> f32 {
+        if plan.notes.is_empty() {
+            return 0.0;
+        }
+        let sep = if self.cur_notes.is_empty() {
+            self.footnote_gap(false)
+        } else {
+            0.0
+        };
+        sep + plan.notes.iter().map(|n| n.height).sum::<f32>()
     }
 
     /// Issue #91 — reserve the notes of rows placed by a forced (fresh
@@ -3145,10 +3133,10 @@ impl<'r> Paginator<'r> {
     /// rest (with `repeat` on top) back to the flow loop for the next
     /// column / page. `row_split` replaces the last head row when it was
     /// continued inside its cells: `(its head part, its tail part)`.
-    /// `cut_in_group` marks a cut that may land inside a merge group:
-    /// the continuation's first body row gets stub cells and every
-    /// merged cell's height is re-derived per fragment. A clean cut on a
-    /// unit boundary leaves every row box untouched (re-stacked only).
+    /// `cut_in_group` marks a cut that may land inside a merge group, whose
+    /// merged cells the caller has parted ([`part_merged_cells`]): their
+    /// heights are re-derived per fragment. A clean cut on a unit boundary
+    /// leaves every row box untouched (re-stacked only).
     /// Stage (a) of the watchdog drops the repeat (optional constraint).
     ///
     /// Issue #666 — takes the table by value: the head keeps its own rows
@@ -3195,10 +3183,15 @@ impl<'r> Paginator<'r> {
             self.watchdog.note(DegradeReason::HeaderRepeatDropped, page);
             repeat.clear();
         }
+        let first_body = repeat.len();
+        let mut tail_rows = repeat;
+        tail_rows.reserve(rest.len() + 1);
+        tail_rows.extend(cut_tail);
+        tail_rows.extend(rest);
         if cut_in_group {
             recompute_vmerge_spans(&mut head_rows);
         }
-        close_last_row(&mut head_rows);
+        close_last_row(&mut head_rows, &outer_borders);
         let head_h = restack_rows(&mut head_rows);
         /* Issue #173 — every page part keeps the table's resolved
         horizontal placement (the tail re-enters the flow, whose placement
@@ -3223,17 +3216,12 @@ impl<'r> Paginator<'r> {
             self.advance_past(0.0, after);
             return None;
         }
-        let first_body = repeat.len();
-        let mut tail_rows = repeat;
-        tail_rows.reserve(rest.len() + 1);
-        tail_rows.extend(cut_tail);
-        tail_rows.extend(rest);
         let (headers, body) = tail_rows.split_at_mut(first_body);
         if let Some(first) = body.first_mut() {
-            if cut_in_group {
-                restub_continuation(first);
+            match headers.last() {
+                Some(header) => first.stand_under(header, self.scale),
+                None => first.open(&outer_borders),
             }
-            first.stand_under(headers.last(), self.scale);
         }
         if cut_in_group {
             recompute_vmerge_spans(&mut tail_rows);
@@ -3733,7 +3721,7 @@ fn split_note_blocks(
                 )
             }
             LayoutBlock::Table(t) => {
-                let (hd, tl) = split_table_rows(t, budget - y);
+                let (hd, tl) = split_table_rows(t, budget - y, rule);
                 (hd.map(LayoutBlock::Table), tl.map(LayoutBlock::Table))
             }
         };
@@ -3813,7 +3801,7 @@ fn first_note_slice(
             )
         }
         LayoutBlock::Table(t) => {
-            let (hd, tl) = split_table_rows_at(t, 1);
+            let (hd, tl) = split_table_rows_at(t, 1, rule);
             (
                 hd.into_iter().map(LayoutBlock::Table).collect(),
                 tl.into_iter().map(LayoutBlock::Table).collect(),
@@ -3831,7 +3819,11 @@ fn first_note_slice(
 }
 
 /// Split a table at the deepest row boundary within `budget`.
-fn split_table_rows(t: &TableBox, budget: f32) -> (Option<TableBox>, Option<TableBox>) {
+fn split_table_rows(
+    t: &TableBox,
+    budget: f32,
+    gap: GapRule,
+) -> (Option<TableBox>, Option<TableBox>) {
     let mut n = 0usize;
     let mut y = 0.0_f32;
     for r in &t.rows {
@@ -3841,22 +3833,30 @@ fn split_table_rows(t: &TableBox, budget: f32) -> (Option<TableBox>, Option<Tabl
         y += r.size.height;
         n += 1;
     }
-    split_table_rows_at(t, n)
+    split_table_rows_at(t, n, gap)
 }
 
 /// Split a table so rows `[0, n)` form the head and `[n, ..)` the tail
 /// (each re-stacked from `y = 0`; no header-row repeat — notes are not
 /// the body).
-fn split_table_rows_at(t: &TableBox, n: usize) -> (Option<TableBox>, Option<TableBox>) {
+fn split_table_rows_at(
+    t: &TableBox,
+    n: usize,
+    gap: GapRule,
+) -> (Option<TableBox>, Option<TableBox>) {
     if n == 0 {
         return (None, Some(t.clone()));
     }
     if n >= t.rows.len() {
         return (Some(t.clone()), None);
     }
-    let build = |rows: &[TableRowBox]| {
-        let mut rows = rows.to_vec();
-        close_last_row(&mut rows);
+    let mut head = t.rows.clone();
+    part_merged_cells(&mut head, n, gap);
+    let mut tail = head.split_off(n);
+    tail[0].open(&t.outer_borders);
+    let build = |mut rows: Vec<TableRowBox>| {
+        recompute_vmerge_spans(&mut rows);
+        close_last_row(&mut rows, &t.outer_borders);
         let y = restack_rows(&mut rows);
         TableBox {
             origin: Point {
@@ -3873,7 +3873,7 @@ fn split_table_rows_at(t: &TableBox, n: usize) -> (Option<TableBox>, Option<Tabl
             placement_dx: t.placement_dx,
         }
     };
-    (Some(build(&t.rows[..n])), Some(build(&t.rows[n..])))
+    (Some(build(head)), Some(build(tail)))
 }
 
 /// Issue #129 — per-page ordinals for footnotes whose numbering restarts
@@ -4046,6 +4046,37 @@ fn anchors_in_row(row: &TableRowBox) -> Vec<(NoteAnchor, String)> {
         }
         for inner in &cell.content {
             out.extend(collect_note_anchors(inner));
+        }
+    }
+    out
+}
+
+/// The note references in `rows` that stand above `limit`, counted from the
+/// top of the first row.
+fn anchors_above(rows: &[TableRowBox], limit: f32) -> Vec<(NoteAnchor, String)> {
+    let mut out = Vec::new();
+    let mut top = 0.0_f32;
+    for row in rows {
+        let shown = row
+            .cells
+            .iter()
+            .filter(|c| !matches!(c.v_merge, engine::VMergeRole::Continue));
+        for cell in shown {
+            for block in &cell.content {
+                let y = top + cell.padding_top + block.origin().y;
+                match block {
+                    LayoutBlock::Paragraph(p) => {
+                        let above = p.lines.iter().take_while(|l| y + l.origin.y < limit);
+                        out.extend(above.flat_map(anchors_on_line));
+                    }
+                    LayoutBlock::Table(_) if y < limit => out.extend(collect_note_anchors(block)),
+                    LayoutBlock::Table(_) => {}
+                }
+            }
+        }
+        top += row.size.height;
+        if top >= limit {
+            break;
         }
     }
     out
@@ -5912,7 +5943,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 0.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 }],
                 header,
                 cant_split: false,
@@ -5920,8 +5951,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
-                changed: false,
+                ..Default::default()
             });
             y += h;
         }
@@ -7507,8 +7537,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
-            changed: false,
+            ..Default::default()
         }
     }
 
@@ -7525,6 +7554,7 @@ mod tests {
                 width: 100.0,
                 height: h,
             },
+            grid_col: (x / 100.0) as u32,
             grid_span: 1,
             v_merge,
             borders: engine::CellBorders::default(),
@@ -7534,7 +7564,7 @@ mod tests {
             padding_top: 0.0,
             padding_right: 0.0,
             padding_bottom: 0.0,
-            content_offset: 0,
+            ..Default::default()
         }
     }
 
@@ -7845,8 +7875,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
-            changed: false,
+            ..Default::default()
         }
     }
 
@@ -8039,8 +8068,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
-            changed: false,
+            ..Default::default()
         }
     }
 

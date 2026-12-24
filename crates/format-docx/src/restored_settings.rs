@@ -16,13 +16,18 @@
 //!
 //! The same holds for a tracked change of a section (issue #967): the bytes of
 //! the section kept it, and a model without it means it was decided.
+//!
+//! So does what a table style says about margins, places and rows (issue
+//! #726): without it the text of a recovered session's tables would stand on
+//! their lines.
 
 use crate::opc::part_names::PartNames;
 use crate::page_background;
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
-use crate::parts::styles::parse_styles_xml;
+use crate::parts::styles::{StyleTable, parse_styles_xml};
+use engine::builtin_table_styles::builtin_table_style;
 use engine::numbering::{AbstractNum, LvlDef, NumberingDefinitions};
 use engine::{DocumentSettings, DocumentTree};
 use std::sync::Arc;
@@ -37,29 +42,28 @@ const RECORDS_SECTION_CHANGES: u8 = 4;
 /// the settings its snapshot lacks. `format` is the version the snapshot was
 /// written with (`engine::snapshot::Decoded::version`).
 pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
-    /* The entries share one package: its settings are read once. */
+    /* The entries share one package: its parts are read once. */
     let package = history.iter().find_map(|d| d.source_package.clone());
-    let part = package.as_deref().and_then(|package| {
-        let get = |name: &str| package.entry(name);
-        parse_settings_xml(get(&PartNames::settings_name(&get))?).ok()
-    });
-    let lists = package.as_deref().and_then(|package| {
-        let get = |name: &str| package.entry(name);
-        let mut lists = parse_numbering_xml(get(&PartNames::numbering_name(&get))?).ok()?;
-        let mut definitions = lists.abstract_nums.values();
-        if definitions.any(|definition| definition.num_style_link.is_some())
-            && let Some(styles) = get(&PartNames::styles_name(&get))
-            && let Ok(styles) = parse_styles_xml(styles)
-        {
-            link_list_styles(&mut lists, &styles);
-        }
-        Some(lists)
-    });
+    let get = |name: &str| package.as_deref().and_then(|p| p.entry(name));
+    let part = get(&PartNames::settings_name(&get)).and_then(|xml| parse_settings_xml(xml).ok());
+    let styles = get(&PartNames::styles_name(&get))
+        .and_then(|xml| parse_styles_xml(xml).ok())
+        .unwrap_or_default();
+    let lists = get(&PartNames::numbering_name(&get))
+        .and_then(|xml| parse_numbering_xml(xml).ok())
+        .map(|mut lists| {
+            let mut definitions = lists.abstract_nums.values();
+            if definitions.any(|definition| definition.num_style_link.is_some()) {
+                link_list_styles(&mut lists, &styles);
+            }
+            lists
+        });
     if let Some(lists) = &lists {
         complete_lists(history, lists);
     }
     let knows_color = format >= RECORDS_PAGE_COLOR;
     for doc in history {
+        complete_table_styles(doc, &styles);
         if let Some(part) = &part {
             fill_absent(&mut doc.settings, part);
             doc.settings.display_background |= !knows_color && part.display_background;
@@ -71,6 +75,21 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if format < RECORDS_SECTION_CHANGES {
             let page = doc.settings.default_page_size.geometry();
             doc.read_section_changes(|xml| parse_sect_pr_fragment(xml, page).change);
+        }
+    }
+}
+
+/// Every table style as this build reads it: the file's, or Word's own where
+/// the editor added it. No command changes one.
+fn complete_table_styles(doc: &mut DocumentTree, file: &StyleTable) {
+    for (id, style) in &mut doc.table_styles {
+        match file.by_id.get(id).and_then(|def| def.table.as_deref()) {
+            Some(read) => style.complete_from(read),
+            None => {
+                if let Some(built_in) = builtin_table_style(id, None) {
+                    style.complete_from(&built_in);
+                }
+            }
         }
     }
 }

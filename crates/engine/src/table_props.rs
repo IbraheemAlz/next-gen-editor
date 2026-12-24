@@ -20,9 +20,11 @@
 //! document of ours, a pasted table) states its grid from its first width
 //! edit on, so the columns nobody touched stay where they are.
 
+use crate::table_style::{cell_style_v_align, row_style};
 use crate::{
-    Alignment, BlockPath, CellWidth, DocumentTree, GrabBag, GridRect, MAX_POINT_FIELD_TWIPS,
-    RowHeight, Table, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellWidth, DocumentTree, GridRect, MAX_POINT_FIELD_TWIPS, RowFormat,
+    RowHeight, RowProperties, StyledRowProps, Table, TableFormat, TableLayout, TableLook, TableRow,
+    VMergeRole, VerticalAlign, row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.
@@ -85,7 +87,7 @@ pub struct SharedTableProps {
 /// The narrowest a column gets when a percent-wide table shares what an
 /// explicit column width leaves: Word's 0.15 in, a cell's two stock side
 /// margins.
-const MIN_SHARED_COLUMN_TWIPS: i32 = 216;
+pub(crate) const MIN_SHARED_COLUMN_TWIPS: i32 = 216;
 
 /// `total` divided by `weights`, summing to exactly `total`: each boundary
 /// is rounded down on its own, so the rounding never piles up (three equal
@@ -131,7 +133,12 @@ pub(crate) fn grid_sum(grid: &[i32], start: usize, span: usize) -> i32 {
 /// The preferred width a cell over grid columns `start .. start + span`
 /// states: their sum. A percentage or an explicit "auto" is the author's
 /// own and stays.
-fn states_grid_width(width: Option<CellWidth>, grid: &[i32], start: usize, span: usize) -> bool {
+pub(crate) fn states_grid_width(
+    width: Option<CellWidth>,
+    grid: &[i32],
+    start: usize,
+    span: usize,
+) -> bool {
     matches!(width, None | Some(CellWidth::Dxa(_) | CellWidth::Nil))
         && grid_sum(grid, start, span) > 0
 }
@@ -159,12 +166,12 @@ pub(crate) fn row_states_widths(row: &TableRow) -> bool {
         .any(|c| matches!(c.props.width, Some(CellWidth::Dxa(_))))
 }
 
-/// Issue #986 — whether `row` begins further in (`<w:gridBefore>`, not in
-/// the model): it stands on other columns than its cells are counted on, so
-/// a width edit leaves the widths it states.
-fn begins_further_in(row: &TableRow) -> bool {
-    let kept = GrabBag::fragments_of(&row.props.grab_bag);
-    kept.iter().any(|f| f.starts_with(b"<w:gridBefore"))
+/// Issue #986 — the widths `row` states for the columns it skips follow the
+/// grid ([`TableRow::restate_gap_widths`]); `true` when one of them moved.
+fn restate_gaps(grid: &[i32], row: &mut TableRow) -> bool {
+    let was = (row.props.width_before, row.props.width_after);
+    row.restate_gap_widths(grid);
+    was != (row.props.width_before, row.props.width_after)
 }
 
 fn set<T: PartialEq>(slot: &mut T, value: T, changed: &mut bool) {
@@ -175,18 +182,17 @@ fn set<T: PartialEq>(slot: &mut T, value: T, changed: &mut bool) {
 }
 
 impl Table {
-    /// Every cell that states points or nothing states its grid columns.
+    /// Every cell that states points or nothing states its grid columns,
+    /// and so do the columns a row skips.
     fn state_grid_widths(&mut self, changed: &mut bool) {
         let grid = &self.grid;
         for row in &mut self.rows {
-            if begins_further_in(row) {
-                continue;
-            }
             for i in 0..row.cells.len() {
                 let was = row.cells[i].props.width;
                 restate_cell_width(grid, row, i);
                 *changed |= row.cells[i].props.width != was;
             }
+            *changed |= restate_gaps(grid, row);
         }
     }
 
@@ -202,7 +208,7 @@ impl Table {
 
     /// The table's preferred width in twips, a percentage of `room`
     /// resolved; `None` when it states none.
-    fn preferred_twips(&self, room: i32) -> Option<i32> {
+    pub(crate) fn preferred_twips(&self, room: i32) -> Option<i32> {
         match self.props.width {
             Some(CellWidth::Dxa(w)) if w > 0 => Some(w),
             Some(CellWidth::Pct(p)) if p > 0 => Some(percent_of(room, p)),
@@ -291,12 +297,9 @@ impl Table {
         let grid = &self.grid;
         for row in &mut self.rows {
             let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
-            let further_in = begins_further_in(row);
+            *changed |= restate_gaps(grid, row);
             for (i, start, span) in extents {
                 if start > to || start + span <= from {
-                    if further_in {
-                        continue;
-                    }
                     let was = row.cells[i].props.width;
                     restate_cell_width(grid, row, i);
                     *changed |= row.cells[i].props.width != was;
@@ -376,26 +379,18 @@ impl Table {
             .unwrap_or(CellWidth::Auto)
     }
 
-    /// How many rows, counted from the first, repeat at the top of each
-    /// page: Word repeats an unbroken run from the first row only.
-    pub fn header_row_count(&self) -> usize {
-        self.rows.iter().take_while(|r| r.props.header).count()
-    }
-
     /// Issue #864 — the properties the selection `rect` shares, for the
-    /// Table Properties dialog.
-    pub fn shared_props(&self, rect: GridRect) -> SharedTableProps {
+    /// Table Properties dialog, as the table shows them: `format` is what it
+    /// resolves to.
+    pub fn shared_props(&self, format: &TableFormat, rect: GridRect) -> SharedTableProps {
         fn agree<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
             let first = values.next()?;
             values.all(|v| v == first).then_some(first)
         }
         let rect = rect.normalized();
         let rows = || {
-            self.rows
-                .iter()
-                .skip(rect.top as usize)
-                .take((rect.bottom - rect.top) as usize + 1)
-                .map(|r| &r.props)
+            let last = self.rows.len().min(rect.bottom as usize + 1);
+            (rect.top as usize..last).map(|r| format.row(r))
         };
         SharedTableProps {
             header: agree(rows().map(|p| p.header)),
@@ -408,9 +403,37 @@ impl Table {
             v_align: agree(
                 self.owners_in_rect(rect)
                     .into_iter()
-                    .map(|(r, i)| self.rows[r].cells[i].props.v_align),
+                    .filter_map(|(r, i)| format.cell(r, i))
+                    .map(|c| c.v_align),
             ),
         }
+    }
+}
+
+impl RowProperties {
+    /// Make the row, which shows `shown` and whose table style gives it
+    /// `styled`, show what `edit` asks for. What the style gives it already
+    /// is not stated twice. `true` when that changed anything.
+    fn show(&mut self, edit: &RowPropsEdit, shown: RowFormat, styled: StyledRowProps) -> bool {
+        let mut changed = false;
+        let inherits = styled.resolved();
+        if let Some(on) = edit.header.filter(|&on| on != shown.header) {
+            (self.header, self.header_off) = (on, !on && inherits.header);
+            changed = true;
+        }
+        if let Some(on) = edit.cant_split.filter(|&on| on != shown.cant_split) {
+            (self.cant_split, self.cant_split_off) = (on, !on && inherits.cant_split);
+            changed = true;
+        }
+        /* No element is automatic. */
+        let height = edit
+            .height
+            .map(|h| Some(h).filter(|h| *h != RowHeight::Auto));
+        if let Some(height) = height.filter(|&h| h != shown.height) {
+            self.height = height.or(inherits.height.map(|_| RowHeight::Auto));
+            changed = true;
+        }
+        changed
     }
 }
 
@@ -430,18 +453,25 @@ impl DocumentTree {
         let room = self.table_room(table_path);
         self.try_mutate_table(table_path.clone(), |t| {
             let mut changed = false;
+            /* Issue #726 — what the table shows, its style included. */
+            let shown = self.table_format(t);
             if let Some(on) = edit.bidi_visual {
                 changed |= self.set_bidi_visual_of(t, on);
             }
             let props = &mut t.props;
             if let Some(align) = edit.alignment {
                 /* No `<w:jc>` is start-aligned. */
-                if align != props.alignment.unwrap_or(Alignment::Start) {
+                if align != shown.props.alignment.unwrap_or(Alignment::Start) {
                     set(&mut props.alignment, Some(align), &mut changed);
                 }
             }
-            if let Some(indent) = edit.indent_twips {
-                set(&mut props.indent_twips, indent, &mut changed);
+            if let Some(indent) = edit.indent_twips
+                && indent != shown.props.indent_twips.unwrap_or(0)
+            {
+                props.indent_twips = indent;
+                /* The table had one, or its style has: say 0. */
+                props.indent_stated = indent == 0;
+                changed = true;
             }
             if let Some(look) = edit.look {
                 changed |= props.set_look(look);
@@ -454,36 +484,22 @@ impl DocumentTree {
             }
             if let Some(rows) = &edit.rows {
                 let (from, to) = (rows.rows.0.min(rows.rows.1), rows.rows.0.max(rows.rows.1));
-                for row in t
-                    .rows
-                    .iter_mut()
-                    .take((to as usize).saturating_add(1))
-                    .skip(from as usize)
-                {
-                    let props = &mut row.props;
-                    if let Some(header) = rows.header {
-                        set(&mut props.header, header, &mut changed);
-                    }
-                    if let Some(cant_split) = rows.cant_split {
-                        set(&mut props.cant_split, cant_split, &mut changed);
-                    }
-                    match rows.height {
-                        None => {}
-                        /* No element is automatic. */
-                        Some(RowHeight::Auto) => {
-                            if props.height.is_some_and(|h| h != RowHeight::Auto) {
-                                set(&mut props.height, None, &mut changed);
-                            }
-                        }
-                        height => set(&mut props.height, height, &mut changed),
-                    }
+                for r in from as usize..t.rows.len().min((to as usize).saturating_add(1)) {
+                    let styled = row_style(t, r, &self.table_styles);
+                    changed |= t.rows[r].props.show(rows, shown.row(r), styled);
                 }
             }
             if let Some(cells) = &edit.cells {
                 for (r, i) in t.owners_in_rect(cells.rect) {
-                    let props = &mut t.rows[r].cells[i].props;
-                    if let Some(v_align) = cells.v_align {
+                    if let Some(v_align) = cells.v_align
+                        && shown.cell(r, i).is_none_or(|c| c.v_align != v_align)
+                    {
+                        let styled = cell_style_v_align(t, r, i, &self.table_styles);
+                        let props = &mut t.rows[r].cells[i].props;
                         set(&mut props.v_align, v_align, &mut changed);
+                        props.v_align_top =
+                            v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
+                        changed = true;
                     }
                 }
             }
@@ -560,7 +576,8 @@ impl DocumentTree {
             let even = even_columns(total, to + 1 - from);
             t.grid[from..=to].copy_from_slice(&even);
             let grid = &t.grid;
-            for row in t.rows.iter_mut().filter(|r| !begins_further_in(r)) {
+            for row in &mut t.rows {
+                restate_gaps(grid, row);
                 let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
                 for (i, start, span) in extents {
                     if start <= to && start + span > from {
@@ -577,10 +594,11 @@ impl DocumentTree {
             measured width is no change of its own. */
             t.grid != was.0
                 || t.rows.iter().zip(&was.1).any(|(a, b)| {
-                    a.cells
-                        .iter()
-                        .zip(&b.cells)
-                        .any(|(a, b)| a.props != b.props)
+                    a.props != b.props
+                        || a.cells
+                            .iter()
+                            .zip(&b.cells)
+                            .any(|(a, b)| a.props != b.props)
                 })
         })
     }
@@ -594,6 +612,7 @@ impl DocumentTree {
         (from, to): (u32, u32),
         measured: &[i32],
     ) -> Option<Self> {
+        let format = self.table_format(self.table_at_path(table_path)?);
         self.try_mutate_table(table_path.clone(), |t| {
             let (from, to) = (from.min(to) as usize, from.max(to) as usize);
             let Some(heights) = measured
@@ -607,9 +626,10 @@ impl DocumentTree {
                 .unwrap_or(MAX_POINT_FIELD_TWIPS)
                 .clamp(1, MAX_POINT_FIELD_TWIPS);
             let mut changed = false;
-            for row in t.rows.iter_mut().take(to.saturating_add(1)).skip(from) {
+            let rows = t.rows.iter_mut().enumerate();
+            for (r, row) in rows.take(to.saturating_add(1)).skip(from) {
                 /* A row held to an exact height stays held to one. */
-                let height = match row.props.height {
+                let height = match format.row(r).height {
                     Some(RowHeight::Exact { .. }) => RowHeight::Exact { twips: even },
                     _ => RowHeight::AtLeast { twips: even },
                 };
@@ -635,11 +655,7 @@ impl DocumentTree {
             let mut changed = false;
             match mode {
                 AutoFit::Contents => {
-                    set(
-                        &mut t.props.layout,
-                        crate::TableLayout::Autofit,
-                        &mut changed,
-                    );
+                    changed |= self.set_layout_of(t, TableLayout::Autofit);
                     set(&mut t.props.width, Some(CellWidth::Auto), &mut changed);
                     for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
                         set(&mut cell.props.width, Some(CellWidth::Auto), &mut changed);
@@ -647,13 +663,13 @@ impl DocumentTree {
                     let was = t.grid.clone();
                     t.adopt_measured(measured, room, &mut changed);
                     changed |= t.grid != was;
+                    let grid = &t.grid;
+                    for row in &mut t.rows {
+                        changed |= restate_gaps(grid, row);
+                    }
                 }
                 AutoFit::Window => {
-                    set(
-                        &mut t.props.layout,
-                        crate::TableLayout::Autofit,
-                        &mut changed,
-                    );
+                    changed |= self.set_layout_of(t, TableLayout::Autofit);
                     if t.props.width != Some(CellWidth::Pct(5000)) {
                         t.adopt_measured(measured, room, &mut changed);
                         t.set_preferred_width(CellWidth::Pct(5000), room, &mut changed);
@@ -662,6 +678,7 @@ impl DocumentTree {
                     width again. */
                     let grid = &t.grid;
                     for row in &mut t.rows {
+                        changed |= restate_gaps(grid, row);
                         let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
                         for (i, start, span) in extents {
                             let slot = &mut row.cells[i].props.width;
@@ -673,11 +690,11 @@ impl DocumentTree {
                     }
                 }
                 AutoFit::Fixed => {
-                    if t.props.layout != crate::TableLayout::Fixed {
+                    if self.set_layout_of(t, TableLayout::Fixed) {
                         t.adopt_measured(measured, room, &mut changed);
-                        t.props.layout = crate::TableLayout::Fixed;
                         let grid = &t.grid;
                         for row in &mut t.rows {
+                            restate_gaps(grid, row);
                             let extents: Vec<(usize, usize, usize)> = row_extents(row).collect();
                             for (i, start, span) in extents {
                                 row.cells[i].props.width =
@@ -692,10 +709,28 @@ impl DocumentTree {
         })
     }
 
-    /// The width in twips a table at `table_path` has to stand in.
-    fn table_room(&self, table_path: &BlockPath) -> i32 {
-        self.text_area_at(table_path)
+    /// `<w:tblLayout>` of `t`: `true` when that changed how the table is
+    /// laid out. Issue #726 — an autofit one is only spelled over a style
+    /// that says otherwise.
+    fn set_layout_of(&self, t: &mut Table, layout: TableLayout) -> bool {
+        if t.props.layout_in(&self.table_styles) == layout {
+            return false;
+        }
+        t.props.layout = layout;
+        t.props.autofit_stated = false;
+        t.props.autofit_stated = t.props.layout_in(&self.table_styles) != layout;
+        true
+    }
+
+    /// How wide, in twips, the grid of the table at `table_path` is where the
+    /// table fills the place it stands in.
+    pub(crate) fn table_room(&self, table_path: &BlockPath) -> i32 {
+        let nested = table_path.steps.len() > 1;
+        let band = self
+            .text_area_at(table_path)
             .width_twips()
-            .unwrap_or(crate::DEFAULT_A4_CONTENT_TWIPS)
+            .unwrap_or(crate::DEFAULT_A4_CONTENT_TWIPS);
+        self.table_at_path(table_path)
+            .map_or(band, |t| self.filling_grid(t, band, nested))
     }
 }

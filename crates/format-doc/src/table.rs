@@ -27,12 +27,13 @@
 //! row's edges, so a cell spanning several columns of another row gets
 //! the matching `grid_span` (how Word 2000 and later store a horizontal
 //! merge); the Word 97 merge flags (`TCGRF.horzMerge`, `sprmTMerge`)
-//! fold the merged cells into their first one. The leading edge is the
-//! table indent.
+//! fold the merged cells into their first one. The leading edge plus the
+//! start cell margin is the table indent.
 
 use engine::{
-    Block, CellBorders, CellProperties, CellWidth, MAX_POINT_FIELD_TWIPS, Paragraph, RowProperties,
-    Table, TableCell, TableLayout, TableProperties, TableRow, VMergeRole, VerticalAlign,
+    Block, CellBorders, CellMargins, CellProperties, CellWidth, MAX_POINT_FIELD_TWIPS, Paragraph,
+    RowProperties, Table, TableCell, TableLayout, TableProperties, TableRow, VMergeRole,
+    VerticalAlign,
 };
 
 use crate::le::u32_at;
@@ -49,6 +50,10 @@ pub(crate) const MAX_TABLE_DEPTH: u32 = format_docx::parts::table::MAX_TABLE_NES
 /// table whose rows' edges add up to more falls back to one column per
 /// cell (see [`build_table`]).
 const MAX_GRID_COLUMNS: usize = u8::MAX as usize;
+
+/// The side margins of a cell whose table gives neither its margins nor the
+/// gap between its columns, in twips: those of Word's Normal Table.
+const STOCK_SIDE_MARGIN: i32 = 108;
 
 /// The width a table whose rows define no edges at all is spread over:
 /// the text width of the default section (8.5 in less 1.25 in margins).
@@ -406,9 +411,17 @@ fn cell(
 ) -> TableCell {
     let def = defs.get(first).cloned().unwrap_or_default();
     let last = end.checked_sub(1).and_then(|i| defs.get(i));
-    let [top, left, bottom, right] = def.borders.clone();
+    let [top, left, bottom, right, tl2br, tr2bl] = def.borders.clone();
     let right = last.map_or(right, |l| l.borders[3].clone());
-    let any = top.is_some() || left.is_some() || bottom.is_some() || right.is_some();
+    let borders = CellBorders {
+        top,
+        left,
+        bottom,
+        right,
+        tl2br,
+        tr2bl,
+        ..CellBorders::default()
+    };
     let width = match def.preferred_width() {
         Some(w @ (CellWidth::Pct(_) | CellWidth::Auto)) => Some(w),
         preferred => geometric
@@ -424,20 +437,14 @@ fn cell(
                 _ => VMergeRole::None,
             },
             width,
-            borders: any.then_some(CellBorders {
-                top,
-                left,
-                bottom,
-                right,
-                inside_h: None,
-                inside_v: None,
-            }),
+            borders: (borders != CellBorders::default()).then_some(borders),
             shading: def.shading.flatten(),
             v_align: match def.v_align {
                 1 => VerticalAlign::Center,
                 2 => VerticalAlign::Bottom,
                 _ => VerticalAlign::Top,
             },
+            v_align_top: false,
             cell_margins: def.margins,
             grab_bag: None,
         },
@@ -450,10 +457,9 @@ fn cell(
 ///
 /// The grid is the union of every row's cell edges (a row without edges
 /// is spread over the first laid-out row's extent); each cell spans the
-/// grid columns between its edges, the first cell of a row from the
-/// table's leading edge (the model has no "grid before", issue #624: a
-/// row that starts further in widens its first cell instead of shifting
-/// its columns out of line). The indent is that leading edge. A table whose
+/// grid columns between its edges; a row that starts further in or ends
+/// earlier than the table skips the columns there (issue #624). The indent
+/// is where the text of its first column begins. A table whose
 /// rows define no edges at all, or whose edges would need more than
 /// [`MAX_GRID_COLUMNS`] grid columns, gets one even column per cell and
 /// is laid out automatically.
@@ -486,16 +492,29 @@ fn build_table(rows: Vec<RowIn>) -> Table {
         let tap = row.tap.as_deref();
         let defs = tap.map_or(&[][..], |t| &t.cells[..]);
         let row_edges = edges.as_ref().and_then(|e| e.get(ri));
+        /* The columns in front of the row's first edge and behind its last
+        one, and how wide they are. */
+        let skipped = |from: usize, to: usize| {
+            let width = grid_edges[to] - grid_edges[from];
+            let width = CellWidth::Dxa(width.min(MAX_POINT_FIELD_TWIPS));
+            ((to - from) as u8, (to > from).then_some(width))
+        };
+        let (before, after) = match row_edges.filter(|_| gridded).map(Vec::as_slice) {
+            Some([first, .., last]) => (
+                skipped(0, col_of(*first)),
+                skipped(col_of(*last), grid_edges.len() - 1),
+            ),
+            _ => ((0, None), (0, None)),
+        };
         let merged = merged_cells(row.cells, defs);
         max_cells = max_cells.max(merged.len());
         let cells = merged
             .into_iter()
-            .enumerate()
-            .map(|(k, m)| {
+            .map(|m| {
                 let edge = |i: usize| row_edges.and_then(|e| e.get(i).copied());
                 let (span, geometric) = match (edge(m.first), edge(m.end)) {
                     (Some(l), Some(r)) if gridded => {
-                        let left = if k == 0 { 0 } else { col_of(l) };
+                        let left = col_of(l);
                         let right = col_of(r).max(left + 1);
                         let width = grid_edges[right.min(grid_edges.len() - 1)] - grid_edges[left];
                         ((right - left) as u8, Some(width))
@@ -517,6 +536,10 @@ fn build_table(rows: Vec<RowIn>) -> Table {
                 height: tap.and_then(|t| t.height),
                 cant_split: tap.is_some_and(Tap::cant_split),
                 header,
+                grid_before: before.0,
+                width_before: before.1,
+                grid_after: after.0,
+                width_after: after.1,
                 ..RowProperties::default()
             },
             cells,
@@ -538,14 +561,24 @@ fn build_table(rows: Vec<RowIn>) -> Table {
         vec![per_col; max_cells]
     };
     let tap = first_tap.unwrap_or_default();
+    /* Issue #925 — said out loud: a table without cell margins has none. */
+    let side = tap.dxa_gap_half.unwrap_or(STOCK_SIDE_MARGIN).max(0);
+    let cell_margins = CellMargins {
+        left_twips: tap.padding.left_twips.or(Some(side)),
+        right_twips: tap.padding.right_twips.or(Some(side)),
+        ..tap.padding
+    };
     /* The leading edge: the grid's first edge, else the origin
-    sprmTDxaLeft / sprmTDxaGapHalf give. */
-    let indent = if gridded {
+    sprmTDxaLeft / sprmTDxaGapHalf give. The indent is where the text of the
+    first cell begins (issue #183): its margin further in. */
+    let edge = if gridded {
         grid_edges[0]
     } else {
         tap.dxa_left
             .map_or(0, |l| l - tap.dxa_gap_half.unwrap_or(0))
     };
+    let indent = (edge + cell_margins.left_twips.unwrap_or(0))
+        .clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS);
     let borders = tap.table_borders.clone().filter(|b| {
         [
             &b.top,
@@ -563,9 +596,10 @@ fn build_table(rows: Vec<RowIn>) -> Table {
         props: TableProperties {
             width: tap.width,
             alignment: tap.alignment(),
-            indent_twips: indent.clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS),
+            indent_twips: indent,
+            indent_stated: indent == 0,
             borders,
-            cell_margins: tap.padding,
+            cell_margins,
             table_style_id: None,
             /* fAutofit off (the default) keeps the column widths the
             file laid out: a fixed layout. */
@@ -574,6 +608,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             } else {
                 TableLayout::Autofit
             },
+            autofit_stated: false,
             bidi_visual: tap.bidi(),
             /* Issue #786 — no table style to override. */
             bidi_visual_off: false,
@@ -583,6 +618,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             look: None,
             row_band_size: None,
             col_band_size: None,
+            cell_spacing: None,
         },
         rows: out_rows,
         /* Built by the importer: no source bytes to replay. */

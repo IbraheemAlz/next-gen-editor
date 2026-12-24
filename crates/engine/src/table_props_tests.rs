@@ -62,12 +62,13 @@ fn one_edit_sets_every_tab_of_the_dialog_and_the_same_again_changes_nothing() {
     assert_eq!(t.rows[1].cells[2].props.v_align, VerticalAlign::Top);
     assert!(out.try_edit_table_props(&path, &edit).is_none());
     /* What the dialog shows for the two first rows. */
-    let shared = t.shared_props(GridRect {
+    let rect = GridRect {
         top: 0,
         left: 0,
         bottom: 1,
         right: 0,
-    });
+    };
+    let shared = t.shared_props(&out.table_format(t), rect);
     assert_eq!(shared.header, None, "mixed");
     assert_eq!(shared.v_align, None, "mixed");
     assert_eq!(shared.column_width, Some(CellWidth::Dxa(before[0])));
@@ -212,28 +213,4 @@ fn a_cells_borders_say_what_it_shows_over_the_tables_own_lines() {
     let out = set(&bare, &top).unwrap();
     assert_eq!(own(&out), Some(top));
     assert_eq!(own(&set(&out, &CellBorders::default()).unwrap()), None);
-}
-
-/// Issue #986 — a row that begins further in stands on other columns than
-/// its cells are counted on: a width edit leaves the widths it states.
-#[test]
-fn a_row_that_begins_further_in_keeps_its_widths() {
-    let (doc, path) = doc();
-    let doc = doc
-        .try_mutate_table(path.clone(), |t| {
-            t.rows[1].cells.remove(0);
-            let bag = &mut t.rows[1].props.grab_bag;
-            GrabBag::push_into(bag, b"<w:gridBefore w:val=\"1\"/>".to_vec());
-            true
-        })
-        .unwrap();
-    let stated = |d: &DocumentTree, row: usize| -> Vec<_> {
-        let cells = &table(d, &path).rows[row].cells;
-        cells.iter().map(|c| c.props.width).collect()
-    };
-    let out = doc
-        .try_distribute_columns(&path, (0, 2), &[1000, 2000, 6000])
-        .unwrap();
-    assert_eq!(stated(&out, 0), [Some(CellWidth::Dxa(3000)); 3]);
-    assert_eq!(stated(&out, 1), stated(&doc, 1));
 }

@@ -578,7 +578,7 @@ fn a_2x2_table_imports_with_its_grid_widths_borders_and_rows() {
     let t = table_at(doc, 1);
     assert_eq!(grid_texts(t), vec![vec!["A1", "B1"], vec!["A2", "B2"]]);
     assert_eq!(t.grid, vec![2880, 2880]);
-    assert_eq!(t.props.indent_twips, -108);
+    assert_eq!(t.props.indent_twips, 0);
     assert_eq!(t.props.layout, TableLayout::Fixed);
     assert!(!t.props.bidi_visual);
     let borders = t.props.borders.as_ref().expect("table borders");
@@ -667,6 +667,39 @@ fn merged_cells_span_grid_columns_both_ways() {
     assert_eq!(t.rows[0].cells[2].props.v_merge, VMergeRole::Restart);
     assert_eq!(t.rows[1].cells[1].props.v_merge, VMergeRole::Continue);
     assert_eq!(t.rows[1].cells[0].props.width, Some(CellWidth::Dxa(2000)));
+    assert_eq!(out.document.ragged_table_rows(), 0);
+}
+
+/// Issue #624 — a row that starts further in, or ends earlier, than the
+/// table leaves the columns there free.
+#[test]
+fn a_row_that_starts_further_in_skips_the_columns_in_front() {
+    let row = |texts: &[&str], edges: &[i16]| {
+        let mut paras: Vec<Para> = texts.iter().map(|t| Para::cell(t, Vec::new())).collect();
+        paras.push(Para::row_end(sprm::def_table(edges, &[])));
+        paras
+    };
+    let out = import(&DocSpec::new(
+        [
+            row(&["a", "b", "c"], &[0, 1000, 2500, 4500]),
+            row(&["further in", "c"], &[1000, 2500, 4500]),
+            row(&["a", "ends early"], &[0, 1000, 2500]),
+        ]
+        .concat(),
+    ));
+    let t = table_at(&out.document, 0);
+    assert_eq!(t.grid, vec![1000, 1500, 2000]);
+    let shape = |r: usize| {
+        let row = &t.rows[r];
+        let spans: Vec<u8> = row.cells.iter().map(|c| c.props.grid_span).collect();
+        (row.props.grid_before, spans, row.props.grid_after)
+    };
+    assert_eq!(shape(0), (0, vec![1, 1, 1], 0));
+    assert_eq!(shape(1), (1, vec![1, 1], 0));
+    assert_eq!(shape(2), (0, vec![1, 1], 1));
+    assert_eq!(t.rows[1].props.width_before, Some(CellWidth::Dxa(1000)));
+    assert_eq!(t.rows[2].props.width_after, Some(CellWidth::Dxa(2000)));
+    assert_eq!(t.rows[1].cells[0].props.width, Some(CellWidth::Dxa(1500)));
     assert_eq!(out.document.ragged_table_rows(), 0);
 }
 
@@ -786,6 +819,36 @@ fn cell_shading_alignment_and_borders_come_from_the_row_mark() {
     assert_eq!(x.shading, None);
     assert_eq!(y.shading, Some([0xFF, 0xEB, 0x78, 255]));
     assert!(y.borders.is_none());
+}
+
+/// Issue #988 — `bordersToApply` 0x10 and 0x20 are the lines across a cell.
+#[test]
+fn lines_across_a_cell_come_from_the_row_mark() {
+    let spec = DocSpec::new(vec![
+        Para::cell("x", Vec::new()),
+        Para::cell("y", Vec::new()),
+        Para::row_end(cat(&[
+            sprm::def_table(&[0, 1000, 2000], &[Tc::default(), Tc::default()]),
+            sprm::set_brc(0, 1, 0x10, 12, [0xFF, 0, 0]),
+            sprm::set_brc(1, 2, 0x20 | 0x01, 4, [0, 0, 0xFF]),
+        ])),
+    ]);
+    let doc = import(&spec).document;
+    let cells = &table_at(&doc, 0).rows[0].cells;
+    let look =
+        |b: &Option<engine::BorderStroke>| b.as_ref().map(|s| (s.size_eighth_pt, s.color.unwrap()));
+    let x = cells[0].props.borders.as_ref().expect("a line");
+    let y = cells[1].props.borders.as_ref().expect("two lines");
+    let red = Some((12, [0xFF, 0, 0, 255]));
+    let blue = Some((4, [0, 0, 0xFF, 255]));
+    assert_eq!(
+        [look(&x.tl2br), look(&x.tr2bl), look(&x.top)],
+        [red, None, None]
+    );
+    assert_eq!(
+        [look(&y.tl2br), look(&y.tr2bl), look(&y.top)],
+        [None, blue, blue]
+    );
 }
 
 /// A row mark whose table sprms do not fit its FKP page keeps them in the
