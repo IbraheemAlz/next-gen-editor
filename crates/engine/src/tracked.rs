@@ -796,10 +796,11 @@ impl DocumentTree {
                 own && !p.mark_revisions.iter().any(new)
             })
             .cloned();
-        if own && self.take_back_mark(container, i) {
+        let stamp = ReviewStamp { author, date };
+        if own && self.delete_own_mark(container, i, stamp) {
             if let Some(was) = stays {
                 let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
-                    p.settle_joined_props(&was, ReviewStamp { author, date });
+                    p.settle_joined_props(&was, stamp);
                 });
             }
             return true;

@@ -87,6 +87,11 @@ const OF_EVERY_KIND: Act[] = [
     { what: 'the last line a heading', do: keys('Control+End', 'Control+Alt+1') },
 ];
 
+/** The clock's next second. Formatting of lines beside each other is ONE change
+ *  when it was made at one time, and the time of a change is told in seconds. */
+const nextSecond = (page: Page): Promise<unknown> =>
+    page.waitForFunction((now) => Date.now() / 1000 >= now + 1, Math.floor(Date.now() / 1000));
+
 /** Something in `lines` is still waiting for a decision. */
 const waiting = (lines: Record<string, string[]>): boolean =>
     /\[(?:ins|del) |\b(?:ins|del|\w+Change)\b/.test(Object.values(lines).flat().join('\n'));
@@ -98,7 +103,11 @@ for (const what of ['Accept', 'Reject'] as const) {
         const before = await said(page);
         await setTracking(page, true);
         await page.locator('textarea[data-nge-hidden-input]').focus();
-        for (const { do: act } of OF_EVERY_KIND) await act(page);
+        for (const { do: act } of OF_EVERY_KIND) {
+            await act(page);
+            await settle(page);
+            await nextSecond(page);
+        }
         const tracked = await said(page);
         expect(waiting(tracked)).toBe(true);
 
@@ -110,7 +119,7 @@ for (const what of ['Accept', 'Reject'] as const) {
                 'P(pStyle=Heading1): "Annual sales report"',
                 'P: "first "<i iCs>"year "<>"was good."',
                 'P(pStyle=ListParagraph numPr(ilvl=0 numId=2)): "Buy"',
-                'P(pStyle=ListParagraph ind=start:1440): "Sell"',
+                'P(pStyle=ListParagraph ind=left:1440): "Sell"',
                 'P(bidi jc=center rPr(rtl)): <rtl>"النتائج جيدة جدا"',
                 'ROW',
                 '  CELL',
@@ -196,8 +205,8 @@ test('changes in the body, the header, a note and a cell are undone in the order
             '    P: "now in the cell"',
             ...before.document!.slice(8),
         ],
-        footnotes: ['P: <vertAlign=superscript>"{number}"<>" see page 2"'],
-        header1: ['P: "Draft"'],
+        footnotes: ['P(pStyle=FootnoteText): <vertAlign=superscript>"{number}"<>" see page 2"'],
+        header1: ['P(pStyle=Header): "Draft"'],
     });
 });
 
