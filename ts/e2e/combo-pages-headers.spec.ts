@@ -74,7 +74,7 @@ test('page setup is open in a header, and a closed button says what to close fir
             await expect(row(name), name).toBeDisabled();
         }
         await expect(row('Text Wrapping Break')).toBeEnabled();
-        await keys(page, 'Escape');
+        await page.keyboard.press('Escape');
         await expect(row('Text Wrapping Break')).toHaveCount(0);
     };
     await breaksSay('Close the header or footer first');
