@@ -177,6 +177,12 @@ impl Marks<'_> {
     }
 }
 
+/// Whether the bytes a paragraph or a table was read from name a comment.
+fn bytes_name_one(source_xml: Option<&[u8]>) -> bool {
+    const MARK: &[u8] = b"<w:comment";
+    source_xml.is_some_and(|xml| xml.windows(MARK.len()).any(|at| at == MARK))
+}
+
 /// `blocks` are for a file of their own, where nothing says what the comments
 /// on them are: their marks stay behind, or that file refers to comments it
 /// does not have. Whether there were any: the bytes a paragraph or a table was
@@ -188,7 +194,7 @@ pub(crate) fn name_no_comments(blocks: &mut [Block]) -> bool {
     for block in blocks {
         match block {
             Block::Paragraph(p) => {
-                if all.are_at(p) {
+                if all.are_at(p) || bytes_name_one(p.source_xml.as_deref()) {
                     all.drop_at(p);
                     crate::control_copy::written_anew(p);
                     found = true;
@@ -196,7 +202,7 @@ pub(crate) fn name_no_comments(blocks: &mut [Block]) -> bool {
             }
             Block::Table(t) => {
                 all.drop_around(&mut t.body_xml);
-                let mut inside = false;
+                let mut inside = bytes_name_one(t.source_xml.as_deref());
                 for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
                     inside |= name_no_comments(&mut cell.blocks);
                 }

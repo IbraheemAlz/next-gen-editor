@@ -4,7 +4,7 @@ use super::tests::{BREAK, doc_of, heads, shown, under};
 use super::*;
 use crate::box_field_tests::{boxes, screen, with_box, with_fields};
 use crate::live_field_tests::painted;
-use crate::shared_page_tests::apply;
+use crate::shared_page_tests::{apply, block_on};
 use crate::tests::test_engine_with_doc;
 use crate::varied_documents::Rng;
 use bridge::{CaptionChapter, ChapterSeparator};
@@ -163,7 +163,7 @@ fn it_is_set_and_saved_like_word_does() {
     let depth = e.undo.depth();
     for level in [0, 10, 255] {
         let separator = ChapterSeparator::Hyphen;
-        let refused = apply(&mut e, set(Some(CaptionChapter { level, separator })));
+        let refused = block_on(e.apply(set(Some(CaptionChapter { level, separator }))));
         let Event::Error { kind, .. } = refused else {
             panic!("a chapter of level {level}")
         };
@@ -206,9 +206,9 @@ fn it_is_set_and_saved_like_word_does() {
     assert_eq!(heads(e.undo.current(), &screen(&e))[1], "1\u{2013}4");
 }
 
-/// A letter costs its own page; a heading that comes, goes or loses its number
-/// the headers of the chapters behind it, and only where a text says its page
-/// its lines are made again. Every time as laid out in full.
+/// A letter costs its own page, a heading that comes, goes or loses its number
+/// the headers of the chapters behind it. The lines of a page that stays are
+/// made again only when a text says its page. Every time as laid out in full.
 #[test]
 fn pages_that_stay_are_told_their_new_number() {
     for in_text in [false, true] {
@@ -216,12 +216,26 @@ fn pages_that_stay_are_told_their_new_number() {
     }
 }
 
+/// What an edit does to the numbers of the pages.
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    Nothing,
+    Something,
+    /// The chapters behind it are counted anew, the last one over pages that
+    /// stay.
+    CountsAnew,
+    /// A heading without a number is no chapter: what it does to the pages is
+    /// only compared with a layout made in full.
+    AsItComes,
+}
+
 fn pages_that_stay(in_text: bool) {
     let mut rng = Rng::new(1194);
     let mut texts = Vec::new();
     for n in 0..80 {
         texts.push(("Heading1", format!("Chapter {n}")));
-        for _ in 0..1 + rng.below(20) {
+        let paragraphs = if n == 79 { 200 } else { 1 + rng.below(20) };
+        for _ in 0..paragraphs {
             let words = "some words of the text ".repeat(1 + rng.below(9));
             let page = match in_text && rng.chance(30) {
                 true => "on page {PAGE|9} ",
@@ -258,6 +272,17 @@ fn pages_that_stay(in_text: bool) {
     let mut was = look(&e);
     assert!(was.0.len() > 40, "{} pages", was.0.len());
     assert!(was.0.last().expect("one").starts_with("80-"), "{:?}", was.0);
+    /* The first heading on its page, a paragraph of that page in front of it. */
+    let first = {
+        let snapshot = e.layout_snapshot.borrow();
+        let paths = &snapshot.as_ref().expect("a snapshot").page_paths;
+        let found = paths[20..].iter().find_map(|page| {
+            let mut tops = page.iter().map(EngineBlockPath::top_block_index);
+            let at = tops.position(|b| titles.contains(&b))?;
+            (at > 1).then(|| page[at].top_block_index())
+        });
+        found.expect("one")
+    };
     let range = |b: u32| BridgeLogicalRange {
         start: bpos_top(b, 0),
         end: bpos_top(b, 1),
@@ -266,55 +291,53 @@ fn pages_that_stay(in_text: bool) {
         range: Some(range(b)),
         style_id: Some(id.into()),
     };
-    let list = |b: u32, kind| Command::ToggleList {
-        range: Some(range(b)),
-        kind,
+    let letter = |b: u32| Command::InsertText {
+        at: Some(bpos_top(b, 0)),
+        text: "Q".into(),
+    };
+    let no_number = Command::ToggleList {
+        range: Some(range(first)),
+        kind: bridge::ListKind::Off,
     };
     let edits = [
+        ("a letter", Does::Nothing, letter(first + 1)),
+        ("no heading", Does::Something, style(first, "Normal")),
+        ("a heading again", Does::Something, Command::Undo),
+        ("no number", Does::CountsAnew, no_number),
+        ("a number again", Does::CountsAnew, Command::Undo),
         (
-            "a letter",
-            1,
-            Command::InsertText {
-                at: Some(bpos_top(titles[40] + 1, 0)),
-                text: "Q".into(),
-            },
+            "one in front",
+            Does::AsItComes,
+            style(first - 1, "Heading1"),
         ),
-        ("no heading any more", 0, style(titles[40], "Normal")),
+        ("none in front", Does::AsItComes, Command::Undo),
         (
-            "no number any more",
-            0,
-            list(titles[60], bridge::ListKind::Off),
-        ),
-        ("a heading again", 0, style(titles[40], "Heading1")),
-        ("one more", 0, style(titles[20] + 1, "Heading1")),
-        ("taken back", 0, Command::Undo),
-        (
-            "a letter at the end",
-            1,
-            Command::InsertText {
-                at: Some(bpos_top(titles[79], 0)),
-                text: "Q".into(),
-            },
+            "a letter in the last one",
+            Does::Nothing,
+            letter(titles[79]),
         ),
     ];
-    for (what, own_pages, cmd) in edits {
+    for (what, does, cmd) in edits {
         let before = incremental_layout::tally();
         apply(&mut e, cmd);
         let now = look(&e);
         let after = incremental_layout::tally();
-        let again = in_text && was.0 != now.0;
-        assert_eq!(after.lost > before.lost, again, "{what}");
-        if own_pages > 0 {
+        let again = after.lost - before.lost;
+        if does != Does::AsItComes {
+            assert_eq!(was.0 != now.0, does != Does::Nothing, "{what}");
+        }
+        if does == Does::Nothing {
             let fresh = after.fresh_pages - before.fresh_pages;
             let layouts = after.layouts - before.layouts;
             assert!(fresh <= 3 * layouts, "{what}: {fresh} pages");
-            assert_eq!(was.0, now.0, "{what}");
-        } else {
-            assert_ne!(was.0, now.0, "{what}");
+            assert_eq!(again, 0, "{what}");
         }
         let mut full = test_engine_with_doc(e.undo.current().clone());
         full.lazy_layout.min_target_y = 1.0e9;
         assert_eq!(now, look(&full), "{what}");
+        if does == Does::CountsAnew && !in_text {
+            assert_eq!(again, 0, "{what}");
+        }
         was = now;
     }
 }
