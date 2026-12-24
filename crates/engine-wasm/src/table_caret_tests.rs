@@ -126,19 +126,25 @@ fn stories() -> [Command; 4] {
     ]
 }
 
-#[test]
-fn it_is_the_same_in_every_story() {
+/// [`doc`]'s table in the story that `story` opens.
+fn doc_in(story: &Command) -> Engine {
     let html = "<p>before</p><table>\
         <tr><td>r0c0</td><td>r0c1</td><td>r0c2</td></tr>\
         <tr><td>r1c0</td><td>r1c1</td><td>r1c2</td></tr>\
         <tr><td>r2c0</td><td>r2c1</td><td>r2c2</td></tr></table>\
         <p>behind</p><p>the story's end</p>";
+    let mut e = engine_with(DocumentTree::from_text("body\nand its last line"));
+    ok(&mut e, story.clone());
+    let html = html.to_string();
+    ok(&mut e, Command::PasteHtml { html });
+    e
+}
+
+#[test]
+fn it_is_the_same_in_every_story() {
     for story in stories() {
         for (cmd, (row, col), (text, offset)) in deletions() {
-            let mut e = engine_with(DocumentTree::from_text("body\nand its last line"));
-            ok(&mut e, story.clone());
-            let html = html.to_string();
-            ok(&mut e, Command::PasteHtml { html });
+            let mut e = doc_in(&story);
             caret_in(&mut e, row, col);
             ok(&mut e, cmd.clone());
             assert!(e.story_active());
@@ -246,6 +252,34 @@ fn merged_cells_hold_the_caret() {
         let plain = e.undo.current().to_plain_text();
         assert!(plain.contains(&format!("Qr{row}c{col}")), "{plain}");
         assert!(plain.ends_with("behind\nmore\nthe end"), "{plain}");
+    }
+}
+
+/// Issue #1249 — nor does the letter typed next take the cell beside them.
+#[test]
+fn merged_cells_leave_their_neighbour_alone_in_every_story() {
+    for story in stories() {
+        let mut e = doc_in(&story);
+        select(&mut e, at(1, 0, 0), at(1, 1, 4));
+        ok(
+            &mut e,
+            Command::MergeCells {
+                table_path: table(),
+                from_row: 1,
+                from_col: 0,
+                to_row: 1,
+                to_col: 1,
+            },
+        );
+        assert_eq!(stands(&e), ("r1c0".to_string(), 0), "{story:?}");
+        let text = "Q".to_string();
+        ok(&mut e, Command::InsertText { at: None, text });
+        let plain = e.selection_doc().to_plain_text();
+        let cells = ["r0c0", "Qr1c0", "r1c1", "r1c2", "r2c0"];
+        assert!(
+            cells.iter().all(|c| plain.contains(c)),
+            "{story:?}: {plain}"
+        );
     }
 }
 
