@@ -803,6 +803,79 @@ fn the_level_of_a_list_names_the_style_that_stands_on_it() {
     assert!(!plain.numbering.dirty);
 }
 
+/// Issue #1398 — a heading has its number from its style. One made from it over
+/// another base counts for itself; the heading goes on where it counted.
+#[test]
+fn a_numbered_heading_keeps_its_number_in_a_style_made_from_it() {
+    let mut d = doc(&["One", "Two", "Three"]);
+    for block in 0..3 {
+        let mut p = paragraph(&d, block).clone();
+        p.style_id = Some("Heading1".into());
+        d.blocks.set(block as usize, Block::Paragraph(p));
+    }
+    let numbers = HeadingNumbers {
+        word: String::new(),
+        arabic_digits: false,
+    };
+    let d = d.with_styles_applied();
+    let d = d.try_set_heading_numbers(Some(&numbers)).unwrap();
+    let markers = |d: &DocumentTree| {
+        let marker = |block| paragraph(d, block).resolved_marker.clone();
+        [0, 1, 2].map(|block| marker(block).unwrap_or_default())
+    };
+    assert_eq!(markers(&d), ["1", "2", "3"]);
+
+    let new = NewStyle {
+        based_on: Some("Normal"),
+        ..new_style("Own", "Own", StyleKind::Paragraph)
+    };
+    let both = [whole(&d, 1), whole(&d, 2)];
+    let made = d.try_new_style(&both, &new, None, &defaults(), None);
+    let made = made.unwrap();
+    assert_eq!(markers(&made), ["1", "2", "3"]);
+    for block in [1, 2] {
+        let (p, was) = (paragraph(&made, block), paragraph(&d, block));
+        assert_eq!(p.style_id.as_deref(), Some("Own"));
+        assert_eq!(p.direct_list_binding(), was.list_item.map(NumPr::from));
+        assert_eq!(p.shown_indent(), was.shown_indent());
+    }
+    /* Brought to match a heading, it takes the look and not the count. */
+    let matched = made.try_update_style(&[whole(&made, 0)], "Own", None, &defaults(), None);
+    assert_eq!(markers(&matched.unwrap()), ["1", "2", "3"]);
+}
+
+/// Issue #1398 — the level of a list a paragraph names sets it in over its
+/// style: text that stays in its list says itself where it stands.
+#[test]
+fn an_item_that_stays_in_its_list_stays_where_it_stands() {
+    let mut d = doc(&["item", "next"]);
+    let store = std::sync::Arc::make_mut(&mut d.numbering);
+    let num_id = store.start_new_list(numbering::ListSynthesisKind::Number);
+    let item = |d: &DocumentTree, block, start| {
+        with_props(d, block, |p| {
+            p.list_item = Some(ListItem { num_id, ilvl: 0 }.into());
+            p.indent.set_start(start);
+        })
+    };
+    let d = item(&item(&d, 0, 2000), 1, 3000);
+    let d = make(&d, &[whole(&d, 0)], "First");
+    let made = make(&d, &[whole(&d, 1)], "Second");
+    let shown = |d: &DocumentTree, block| {
+        let i = paragraph(d, block).shown_indent();
+        (i.start_twips, i.first_line_twips, i.hanging_twips)
+    };
+    assert_eq!(shown(&d, 1).0, 3000);
+    assert_eq!(shown(&made, 1), shown(&d, 1));
+    assert_eq!(shown(&made, 0), shown(&d, 0));
+    assert_eq!(
+        paragraph(&made, 1).resolved_marker,
+        paragraph(&d, 1).resolved_marker
+    );
+    /* The next one in the style stands there by the style alone. */
+    let ruled = made.styles["Second"].para.indent;
+    assert_eq!(ruled.start_twips, 3000);
+}
+
 /// Issue #1399 — some words in a style based on a heading look like it.
 #[test]
 fn the_character_half_stands_on_the_half_of_the_parent() {

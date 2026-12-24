@@ -110,7 +110,8 @@ paths:
     text of an updated style follows it.
   - A style made from a list item owns its LEVEL (`NumberingDefinitions::give_level`, `<w:lvl><w:pStyle>`, #1398): Word reads on
     which level a style stands off the list, never off the style. A level another style has stays its: the new one gets a list
-    of its own that looks the same, and the text it was made from stays in the old one.
+    of its own that looks the same, and the text it was made from stays in the old one, with its number and its indent: it names
+    that list itself then, though a style (a numbered heading's) had put it there.
   - Its character half stands on the half of the style beneath (`beneath_half`, #1399), so words in it look like it, and moves
     with another `basedOn`; a style whose text looks like the default one's has no half.
   - The id is the Latin letters and digits of the name, else `Style1`, free over ALL tables, the opened file and what text names;
