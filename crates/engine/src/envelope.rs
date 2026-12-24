@@ -15,9 +15,7 @@ use crate::Vector;
 
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, Paragraph, PathStep,
-    SourceMarkup, TableRow, TextEdit,
-    content_control::{ContentControl, is_control},
-    mutate_paragraph_in_top,
+    SourceMarkup, TableRow, TextEdit, content_control::is_control, mutate_paragraph_in_top,
 };
 
 type Slot = Option<Box<BodyPassthrough>>;
@@ -296,23 +294,6 @@ impl<'a> Blocks<'a> {
     pub(crate) fn is_control_open_at(self, k: usize, id: u32) -> bool {
         self.opener_at(k, id).is_some_and(is_control)
     }
-
-    /// How many pieces of the markup behind block `k` stay with its text when
-    /// something is put in behind the text: all of them where the control the
-    /// text is in holds text alone (issue #1297), in others that end there too.
-    fn ends_with_text(self, k: usize) -> usize {
-        let Some(markup) = self.markup(k) else {
-            return 0;
-        };
-        let control = markup.after.iter().find_map(|f| match f {
-            BodyFragment::Close { id } => self.opener_at(k, *id).and_then(ContentControl::parse),
-            _ => None,
-        });
-        match control {
-            Some(c) if !c.holds_blocks() => markup.after.len(),
-            _ => 0,
-        }
-    }
 }
 
 /// How two blocks `a < b` lie to the content controls whose edges are between
@@ -470,32 +451,26 @@ impl Paragraph {
 }
 
 impl DocumentTree {
-    /// `self` is this document `before`, with the paragraph at `path` split at
-    /// its end and something put in between the halves, the second of them at
-    /// `behind`. A control that holds text alone ends with the text, in front
-    /// of that (issue #1297).
-    pub(crate) fn keep_ends_with_text(
-        &mut self,
-        before: &Self,
-        path: &BlockPath,
-        behind: &BlockPath,
-    ) {
-        let around = before.blocks_around(path);
-        let n = around.map_or(0, |(blocks, k)| blocks.ends_with_text(k));
-        if n == 0 {
+    /// The paragraph at `path` was split at its end and something put in
+    /// between the halves, the second of them, empty, at `behind`: what ends
+    /// behind the text ends there again, in front of what is new, as without
+    /// review mode, where nothing is split (issues #1297, #1373).
+    pub(crate) fn keep_ends_with_text(&mut self, path: &BlockPath, behind: &BlockPath) {
+        let ends_there = |p: &Paragraph| p.body_xml.as_ref().is_some_and(|b| !b.after.is_empty());
+        if !self.paragraph_at_path(behind).is_some_and(ends_there) {
             return;
         }
         let mut ends = Vec::new();
         let _ = mutate_paragraph_in_top(&mut self.blocks, behind, |p| {
             if let Some(markup) = p.body_xml.as_deref_mut() {
-                ends.extend(markup.after.drain(..n.min(markup.after.len())));
+                ends.append(&mut markup.after);
             }
             if p.body_xml.as_deref().is_some_and(BodyPassthrough::is_empty) {
                 p.body_xml = None;
             }
         });
         let _ = mutate_paragraph_in_top(&mut self.blocks, path, |p| {
-            p.body_xml.get_or_insert_default().after.extend(ends);
+            p.body_xml.get_or_insert_default().after.append(&mut ends);
         });
     }
 
