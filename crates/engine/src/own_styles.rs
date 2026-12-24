@@ -733,7 +733,6 @@ impl DocumentTree {
             }
         };
         let id = new.id.to_owned();
-        let formats_text = run != SpanStyle::default();
         doc.styles.insert(
             id.clone(),
             ParagraphStyle {
@@ -749,7 +748,8 @@ impl DocumentTree {
         );
         doc.claim_list_level(&id);
         doc.keep_list_indent(&id, para);
-        if formats_text {
+        /* Issue #1399 — a centred heading is a heading for some words too. */
+        if doc.formats_text(&id) {
             doc.add_character_half(&id);
         }
         doc.styles_dirty = true;

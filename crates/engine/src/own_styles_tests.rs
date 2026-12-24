@@ -803,6 +803,65 @@ fn the_level_of_a_list_names_the_style_that_stands_on_it() {
     assert!(!plain.numbering.dirty);
 }
 
+/// Issue #1399 — some words in a style based on a heading look like it.
+#[test]
+fn the_character_half_stands_on_the_half_of_the_parent() {
+    let mut d = doc(&["Title", "some words"]);
+    d.add_character_half("Heading1");
+    let mut p = paragraph(&d, 0).clone();
+    p.style_id = Some("Heading1".into());
+    d.blocks.set(0, Block::Paragraph(p));
+    let d = with_props(&d.with_styles_applied(), 0, |p| {
+        p.alignment = Some(Alignment::End)
+    });
+    let made = make(&d, &[whole(&d, 0)], "Own");
+    assert_eq!(made.styles["Own"].run, SpanStyle::default());
+    let half = made.character_half("Own").expect("a heading formats text");
+    assert_eq!(half.based_on.as_deref(), Some("Heading1Char"));
+
+    let look = |d: &DocumentTree| {
+        let words = format(
+            d,
+            part(1, 0, 4),
+            SpanStyle::char_style_patch(Some("OwnChar")),
+        );
+        let look = looks(&words)[1].0[0].clone();
+        (look.font_size, look.color, look.bold)
+    };
+    assert_eq!(look(&made), (Some(20.0), Some(BLUE), Some(true)));
+
+    /* Based on another style, it leaves the first one. */
+    let base = |d: &DocumentTree, id: &str| {
+        let change = StyleChange {
+            based_on: Some(Some(id.into())),
+            ..Default::default()
+        };
+        d.try_change_style("Own", change).unwrap().unwrap()
+    };
+    let plain = base(&made, "Normal");
+    let half = plain.character_half("Own").unwrap();
+    assert_eq!(half.based_on, plain.default_char_style_id());
+    let (size, color, bold) = look(&plain);
+    assert_eq!((size, bold), (Some(11.0), Some(false)));
+    assert_ne!(color, Some(BLUE));
+    assert_eq!(look(&base(&plain, "Heading1")), look(&made));
+
+    /* A parent that formats text and has no half hands on what it says. */
+    let mut bare = doc(&["Title", "some words"]);
+    let mut p = paragraph(&bare, 0).clone();
+    p.style_id = Some("Heading1".into());
+    bare.blocks.set(0, Block::Paragraph(p));
+    let bare = bare.with_styles_applied();
+    let own = make(&bare, &[whole(&bare, 0)], "Own");
+    assert_eq!(look(&own), look(&made));
+
+    /* Nothing to say of text: no half. */
+    let centred = doc(&["text"]);
+    let centred = with_props(&centred, 0, |p| p.alignment = Some(Alignment::Center));
+    let made = make(&centred, &[whole(&centred, 0)], "Middle");
+    assert!(made.character_half("Middle").is_none());
+}
+
 #[test]
 fn tabs_borders_and_unmodeled_children() {
     let stop = |pt: f32, kind| TabStop {
