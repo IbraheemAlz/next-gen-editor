@@ -3,15 +3,14 @@
  *
  * Every user finds the list of the keys (issue #1187, also on F1), the language
  * of the interface (issue #454) and the telemetry opt-in here (issue #86). What
- * only somebody
- * working on the editor needs is behind the host's `debugSurfaces` (issue
- * #863): which renderer is active and - issue #428 - the switch to the other
- * one IN PLACE when the engine offers `setRenderer` (`cmd.canSetRenderer`): the
- * #270 retire-respawn path restarts the engine as a recovery generation, so
- * the document, selection, undo history and zoom survive and the page never
- * reloads; and the Dev HUD, also on `Ctrl+Shift+D`. The HUD itself owns its
- * visibility signal; the menu fires a `CustomEvent` on `window` that the HUD
- * subscribes to.
+ * only somebody working on the editor needs is behind the host's
+ * `debugSurfaces` (issue #863): which renderer is active and - issue #428 - the
+ * switch to the other one IN PLACE when the engine offers `setRenderer`
+ * (`cmd.canSetRenderer`): the #270 retire-respawn path restarts the engine as a
+ * recovery generation, so the document, selection, undo history and zoom
+ * survive and the page never reloads; and the Dev HUD, also on `Ctrl+Shift+D`.
+ * The HUD itself owns its visibility signal; the menu fires a `CustomEvent` on
+ * `window` that the HUD subscribes to.
  *
  * Issue #682 / #685 - a real `role="menu"` on the shared `createMenu`
  * primitive: the sections are `role="group"`s and the explanatory text is tied
