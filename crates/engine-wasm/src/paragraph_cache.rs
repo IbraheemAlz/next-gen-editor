@@ -276,7 +276,7 @@ fn drawing_bytes(d: &layout::DrawingBox) -> usize {
         + d.items
             .iter()
             .map(|item| match item {
-                layout::DrawingItem::Path(path) => {
+                layout::DrawingItem::Path(path) | layout::DrawingItem::ClipPath(path) => {
                     size_of::<layout::PathItem>() + ALLOC_OVERHEAD + path.heap_bytes()
                 }
                 layout::DrawingItem::Image(image) => str_bytes(&image.media_key),

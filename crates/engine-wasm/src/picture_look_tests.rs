@@ -1,9 +1,9 @@
-//! Issue #1338 — the border of a picture: on the page, at 100 % and 200 %,
-//! turned with it, and in the PDF.
+//! Issues #1338 / #869 — the border of a picture and the shape it is cut to: on
+//! the page, at 100 % and 200 %, turned with it, and in the PDF.
 
 use crate::foreign_pictures::tests::swap;
 use crate::*;
-use format_docx::test_fixtures::{border_look, pictures_in_looks_docx};
+use format_docx::test_fixtures::{border_look, pictures_in_looks_docx, shape_look};
 use kurbo::{Affine, Rect};
 use render::scene::DisplayCmd;
 
@@ -160,4 +160,62 @@ fn the_pdf_has_the_border() {
         /* 30 degrees clockwise. */
         assert!(text.contains("0.8660254 -0.5 0.5 0.8660254 "), "{text}");
     }
+}
+
+/// Issue #869 — a picture cut to an ellipse shows as one, its border too.
+#[test]
+fn a_picture_is_cut_to_its_shape() {
+    let look = shape_look("ellipse", RED);
+    let e = open(&[
+        ("", look.as_str()),
+        (" rot=\"1800000\"", look.as_str()),
+        ("", shape_look("rect", "").as_str()),
+    ]);
+    let cmds = page(&e, 1.0);
+    let clips: Vec<usize> = (0..cmds.len())
+        .filter(|i| matches!(cmds[*i], DisplayCmd::PushClipPath { .. }))
+        .collect();
+    assert_eq!(clips.len(), 2, "the third is a rectangle");
+    for at in clips {
+        let [
+            DisplayCmd::PushClipPath { item, at },
+            DisplayCmd::DrawImage { rect, .. },
+            DisplayCmd::PopClip,
+            DisplayCmd::DrawPath { item: border, .. },
+        ] = &cmds[at..at + 4]
+        else {
+            panic!("{:?}", &cmds[at..at + 4]);
+        };
+        let (outline, bounds) = render::path::clip_outline(item, *at);
+        assert!(close(bounds, *rect), "{bounds:?} for {rect:?}");
+        /* The corners are outside, the middle inside. */
+        use kurbo::Shape;
+        assert!(outline.contains(rect.center()));
+        assert!(!outline.contains(rect.origin() + (8.0, 8.0)));
+        assert_eq!(border.path.segs().len(), item.path.segs().len());
+    }
+    let turned = cmds
+        .iter()
+        .position(|c| matches!(c, DisplayCmd::PushTransform(_)))
+        .expect("the second is turned");
+    assert!(matches!(cmds[turned + 1], DisplayCmd::PushClipPath { .. }));
+}
+
+/// A PDF cuts it too: the outline, then the picture, inside one saved state.
+#[test]
+fn the_pdf_cuts_the_picture_to_its_shape() {
+    let shape = |name| shape_look(name, "");
+    let e = open(&[("", &shape("ellipse")), ("", &shape("rect"))]);
+    let Event::PdfExported { bytes, .. } = e.do_export_pdf(format_pdf::PdfProfile::A1b) else {
+        panic!("export");
+    };
+    let text: String = format_pdf::test_support::content_streams(&bytes)
+        .iter()
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    assert_eq!(text.matches(" Do\n").count(), 2, "{text}");
+    let (before, _) = text.split_once(" Do\n").expect("a picture");
+    let cut = before.rfind("W*\nn\n").expect("cut to an outline");
+    assert!(before[..cut].contains(" c\n"), "with curves: {before}");
+    assert_eq!(text.matches("W*\n").count(), 1, "{text}");
 }

@@ -345,6 +345,12 @@ pub fn border_look(line: &str) -> String {
     format!("{PICTURE_RECT}{line}")
 }
 
+/// Issue #869 — the same for a picture cut to the shape `preset`, with what
+/// follows its outline.
+pub fn shape_look(preset: &str, rest: &str) -> String {
+    format!("<a:prstGeom prst=\"{preset}\"><a:avLst/></a:prstGeom>{rest}")
+}
+
 /// Issue #1338 — a page with the picture once for each of `looks`, a paragraph
 /// each: the attributes of its `<a:xfrm>` and what its `<pic:spPr>` says
 /// behind that, in Word's own markup.

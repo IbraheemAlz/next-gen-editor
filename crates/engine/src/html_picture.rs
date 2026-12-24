@@ -4,7 +4,7 @@
 //! exact place) only a paste of our own gets back, from the picture's own
 //! markup ([`crate::html_object`]).
 
-use crate::drawing::{Shape, ShapeFill};
+use crate::drawing::{Shape, ShapeFill, ShapeGeometry};
 use crate::html::push_attr;
 use crate::html_table::border_css;
 use crate::{
@@ -94,6 +94,12 @@ pub fn picture_place(object: &InlineObject, doc: Option<&DocumentTree>) -> Pictu
     if let Some(look) = object.look.as_deref() {
         css.extend(border_of(look).map(|line| format!("border:{}", border_css(&line, false))));
     }
+    /* The corners of what goes around it. A turned one stands in an upright
+    box, which has none. */
+    let upright = matches!(&object.kind, InlineKind::Image { framing, .. } if framing.is_upright());
+    if upright && let Some(corners) = corners_of(object, true) {
+        css.push(format!("border-radius:{corners}"));
+    }
     out.css = css.join(";");
     out
 }
@@ -158,6 +164,40 @@ fn border_of(look: &Shape) -> Option<BorderStroke> {
         color: Some([r, g, b, 255]),
         ..BorderStroke::default()
     })
+}
+
+/// Issue #869 — the corners of a picture cut to a shape CSS can round, an
+/// ellipse or a rectangle with round corners: its own, or those of the border
+/// `around` it. Any other shape shows the whole rectangle.
+pub fn corners_of(object: &InlineObject, around: bool) -> Option<String> {
+    let look = object.look.as_deref()?;
+    let ShapeGeometry::Preset { name, adjust } = &look.geometry else {
+        return None;
+    };
+    let InlineKind::Image {
+        width_emu,
+        height_emu,
+        ..
+    } = object.kind
+    else {
+        return None;
+    };
+    match name.as_str() {
+        "ellipse" => Some("50%".to_owned()),
+        "roundRect" => {
+            /* The share of the shorter side, as the standard has it. */
+            let own = adjust.iter().find(|(name, _)| name == "adj");
+            let share = own.map_or(16_667, |(_, v)| *v).clamp(0, 50_000) as f64;
+            let line = look.line.as_ref().filter(|_| around);
+            let line = line.map_or(0, |line| line.width_emu.max(0)) as f64;
+            let radius = width_emu.min(height_emu).max(0) as f64 * share / 100_000.0 + line;
+            Some(format!(
+                "{}pt",
+                (radius / EMU_PER_PT * 100.0).round() / 100.0
+            ))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

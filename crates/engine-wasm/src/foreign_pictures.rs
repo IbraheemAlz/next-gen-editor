@@ -196,7 +196,7 @@ impl ShapeContext<'_> {
 /// Paint `item` where `t` takes it.
 fn move_item(item: &mut DrawingItem, t: Transform) {
     match item {
-        DrawingItem::Path(p) => {
+        DrawingItem::Path(p) | DrawingItem::ClipPath(p) => {
             let p = std::sync::Arc::make_mut(p);
             p.transform = p.transform.then(t);
         }

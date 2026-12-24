@@ -408,6 +408,10 @@ pub(crate) fn emit_drawing(
                 content.save_state();
                 clip_to(content, page_h, [x + x0, y + y0, x1 - x0, y1 - y0]);
             }
+            DrawingItem::ClipPath(p) => {
+                content.save_state();
+                clip_inside(content, page_h, p, at);
+            }
             DrawingItem::Unclip => {
                 content.restore_state();
             }
@@ -420,6 +424,22 @@ pub(crate) fn emit_drawing(
 fn clip_to(content: &mut Content, page_h: f32, [x, top, w, h]: [f32; 4]) {
     content.rect(x, page_h - (top + h), w, h);
     content.clip_nonzero();
+    content.end_path();
+}
+
+/// Issue #869 — cut what follows to the inside of an outline; the caller has
+/// saved the graphics state.
+fn clip_inside(content: &mut Content, page_h: f32, item: &PathItem, at: Transform) {
+    if item.path.is_empty() || !item.is_finite() {
+        return;
+    }
+    let placed = item.transform.then(at).then(flip(page_h));
+    trace(content, &item.path.transformed(placed));
+    if item.even_odd {
+        content.clip_even_odd();
+    } else {
+        content.clip_nonzero();
+    }
     content.end_path();
 }
 

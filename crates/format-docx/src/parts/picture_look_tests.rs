@@ -1,9 +1,13 @@
-//! Issue #1338 — what the `<pic:spPr>` of a picture says about its look.
+//! Issues #1338 / #869 — what the `<pic:spPr>` of a picture says about its
+//! look, and that a changed wrap keeps all of it.
 
 use crate::opc::archive::DocxArchive;
-use crate::test_fixtures::{border_look, pictures_in_looks_docx};
+use crate::test_fixtures::{
+    border_look, bordered_picture_docx, pictures_in_looks_docx, shape_look,
+};
 use crate::{read_docx, write_docx};
-use engine::drawing::{LineStripes, Shape, ShapeFill, ShapeLine, ShapeLineJoin};
+use engine::drawing::{LineStripes, Shape, ShapeFill, ShapeGeometry, ShapeLine, ShapeLineJoin};
+use engine::{BlockPath, PictureWrap, WrapKind};
 
 fn read(looks: &[&str]) -> DocxArchive {
     let looks: Vec<(&str, &str)> = looks.iter().map(|l| ("", *l)).collect();
@@ -28,6 +32,14 @@ fn looks(archive: &DocxArchive) -> Vec<Option<Shape>> {
 
 fn line(look: &Option<Shape>) -> ShapeLine {
     look.clone().and_then(|l| l.line).expect("a border")
+}
+
+fn body(docx: &[u8]) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut xml = String::new();
+    let mut entry = zip.by_name("word/document.xml").unwrap();
+    std::io::Read::read_to_string(&mut entry, &mut xml).unwrap();
+    xml
 }
 
 #[test]
@@ -81,14 +93,51 @@ fn a_save_without_an_edit_keeps_every_byte() {
         r#"<a:ln w="28575" cmpd="dbl"><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></a:ln>"#,
     );
     let source = pictures_in_looks_docx(&[(" rot=\"1800000\"", look.as_str())]);
-    let part = |docx: &[u8]| {
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
-        let mut xml = String::new();
-        let mut entry = zip.by_name("word/document.xml").unwrap();
-        std::io::Read::read_to_string(&mut entry, &mut xml).unwrap();
-        xml
-    };
     let archive = read_docx(&source).unwrap();
     assert!(looks(&archive)[0].is_some());
-    assert_eq!(part(&write_docx(&archive, &archive.document).unwrap()), part(&source));
+    assert_eq!(
+        body(&write_docx(&archive, &archive.document).unwrap()),
+        body(&source)
+    );
+}
+
+#[test]
+fn a_picture_cut_to_a_shape_names_it() {
+    let shape = r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 30000"/></a:avLst></a:prstGeom>"#;
+    let archive = read(&[shape, &shape_look("ellipse", "")]);
+    let geometry: Vec<ShapeGeometry> = looks(&archive)
+        .into_iter()
+        .map(|look| look.expect("a look").geometry)
+        .collect();
+    let round = ShapeGeometry::Preset {
+        name: "roundRect".into(),
+        adjust: vec![("adj".into(), 30_000)],
+    };
+    assert_eq!(geometry, [round, ShapeGeometry::preset("ellipse")]);
+}
+
+/// Issue #869 — a new wrap changes the wrap and the layer. The outline, the
+/// effects, the shape and the name are the file's.
+#[test]
+fn a_new_wrap_keeps_the_look_of_a_picture() {
+    let source = bordered_picture_docx();
+    let archive = read_docx(&source).unwrap();
+    let was = body(&source);
+    for (wrap, behind_doc, element) in [
+        (WrapKind::TopAndBottom, false, "<wp:wrapTopAndBottom/>"),
+        (WrapKind::None, false, "<wp:wrapNone/>"),
+        (WrapKind::None, true, "<wp:wrapNone/>"),
+    ] {
+        let wrap = PictureWrap::Floating { wrap, behind_doc };
+        let path = BlockPath::top(0);
+        let doc = &archive.document;
+        let edited = doc.try_set_picture_wrap_at(&path, 0, wrap, (0, 0));
+        let saved = write_docx(&archive, &edited.expect("another wrap")).unwrap();
+        let mut want = was.replace("<wp:wrapSquare wrapText=\"bothSides\"/>", element);
+        if behind_doc {
+            want = want.replace("behindDoc=\"0\"", "behindDoc=\"1\"");
+        }
+        assert_eq!(body(&saved), want);
+        assert_eq!(looks(&read_docx(&saved).unwrap()), looks(&archive));
+    }
 }

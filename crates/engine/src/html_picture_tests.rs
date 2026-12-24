@@ -1,6 +1,6 @@
 //! Issue #1089 — what other programs are told about a picture.
 
-use super::picture_place;
+use super::{corners_of, picture_place};
 use crate::drawing::{LineStripes, Shape, ShapeFill, ShapeGeometry, ShapeLine};
 use crate::{
     Block, DocumentTree, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom,
@@ -115,8 +115,70 @@ fn a_border_has_its_width_colour_and_dashes() {
         geometry: ShapeGeometry::preset("ellipse"),
         ..Shape::default()
     };
-    assert_eq!(css(&picture(None, Some(round))).1, "");
+    assert_eq!(css(&picture(None, Some(round))).1, "border-radius:50%");
     assert_eq!(border(ShapeLine::default()), "");
+}
+
+/// Issue #869 — a picture cut to a shape CSS can round.
+#[test]
+fn a_shape_css_knows_has_its_corners() {
+    let object = |name: &str, adjust: &[(&str, i64)], border: i64| {
+        let look = Shape {
+            geometry: ShapeGeometry::Preset {
+                name: name.into(),
+                adjust: adjust.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
+            },
+            line: (border > 0).then(|| ShapeLine {
+                width_emu: border,
+                paint: ShapeFill::Solid([0, 0, 0, 255]),
+                ..ShapeLine::default()
+            }),
+            ..Shape::default()
+        };
+        picture(None, Some(look))
+    };
+    /* A sixth of the shorter side, one inch; the border is outside of it. */
+    let round = object("roundRect", &[], 19_050);
+    assert_eq!(
+        css(&round).1,
+        "border:2px solid #000000;border-radius:13.5pt"
+    );
+    assert_eq!(corners_of(&round, false).as_deref(), Some("12pt"));
+    let own = object("roundRect", &[("adj", 90_000)], 0);
+    assert_eq!(css(&own).1, "border-radius:36pt");
+    assert_eq!(css(&object("star5", &[], 0)).1, "");
+    /* A cropped and a turned one are cut by the frame around the `<img>`. */
+    let mut framed = object("ellipse", &[], 19_050);
+    let html = |object: &InlineObject| {
+        let doc = DocumentTree::from_blocks([Block::Paragraph(Paragraph {
+            text: "\u{FFFC}".into(),
+            inline_objects: vec![object.clone()],
+            ..Paragraph::default()
+        })]);
+        crate::html::to_clipboard_html(&[doc.blocks[0].clone()], &doc).html
+    };
+    let mut set = |crop: i32, rotation: i32| {
+        if let InlineKind::Image { framing, .. } = &mut framed.kind {
+            framing.crop.left = crop;
+            framing.rotation = rotation;
+        }
+        html(&framed)
+    };
+    let cropped = set(25_000, 0);
+    assert!(
+        cropped.contains("overflow:hidden;border-radius:50%\""),
+        "{cropped}"
+    );
+    assert!(
+        cropped.contains("solid #000000;border-radius:50%\""),
+        "{cropped}"
+    );
+    let turned = set(0, 5_400_000);
+    assert!(
+        turned.contains("overflow:hidden;border-radius:50%;transform:"),
+        "{turned}"
+    );
+    assert!(!turned.contains("solid #000000;border-radius"), "{turned}");
 }
 
 #[test]

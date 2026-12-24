@@ -5,14 +5,14 @@
 
 use crate::boxes::{Point, Size};
 use crate::drawing::{DrawingImage, DrawingItem};
-use crate::shape_geometry::{PathFill, outline};
+use crate::shape_geometry::{OutlinePath, PathFill, outline};
 use crate::vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,
     VectorStroke, normalized_stops,
 };
 use engine::drawing::{
     ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, LineStripes, OnResize,
-    Shape, ShapeFill, ShapeFrame, ShapeLine, ShapeLineCap, ShapeLineJoin, Turns,
+    Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeLine, ShapeLineCap, ShapeLineJoin, Turns,
 };
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -117,13 +117,17 @@ pub fn paint_shape(shape: &Shape, px: f64) -> ShapePaint {
     );
     let mut items = Vec::new();
     if let ShapeFill::Picture { key, crop } = &shape.fill {
-        items.push(DrawingItem::Image(DrawingImage {
+        let image = DrawingItem::Image(DrawingImage {
             media_key: key.clone(),
             rect: [0.0, 0.0, size.width, size.height],
             crop: *crop,
             transform,
             washout: false,
-        }));
+        });
+        match inside(&shape.geometry, &out.paths, transform) {
+            Some(cut) => items.extend([DrawingItem::ClipPath(cut), image, DrawingItem::Unclip]),
+            None => items.push(image),
+        }
     }
     let fill = paint(&shape.fill, size);
     let stroke = shape.line.as_ref().and_then(|l| stroke(l, size, px));
@@ -203,6 +207,35 @@ pub fn paint_shape(shape: &Shape, px: f64) -> ShapePaint {
         ],
         items,
     }
+}
+
+/// Issue #869 — what the picture that fills a shape is cut to: the faces of its
+/// outline. `None` for a rectangle, and for an outline without a face (a
+/// line): the picture shows whole.
+fn inside(
+    geometry: &ShapeGeometry,
+    paths: &[OutlinePath],
+    transform: Transform,
+) -> Option<Arc<PathItem>> {
+    if matches!(geometry, ShapeGeometry::Preset { name, .. } if name == "rect") {
+        return None;
+    }
+    let mut path = VectorPath::new();
+    let mut faces = 0;
+    for face in paths.iter().filter(|p| p.fill != PathFill::None) {
+        path.append(&face.path);
+        faces += 1;
+    }
+    (!path.is_empty()).then(|| {
+        Arc::new(PathItem {
+            path,
+            fill: None,
+            /* Faces that lie over each other are one inside. */
+            even_odd: faces == 1,
+            stroke: None,
+            transform,
+        })
+    })
 }
 
 /// One of the lines that share the width of a compound one.
@@ -654,3 +687,7 @@ fn head_path(end: ArrowHead, tip: Point, dir: Point, unit: f32, width: f32) -> H
 #[cfg(test)]
 #[path = "shape_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "shape_look_tests.rs"]
+mod look_tests;

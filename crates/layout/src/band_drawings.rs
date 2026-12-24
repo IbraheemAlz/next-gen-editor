@@ -109,7 +109,7 @@ fn is_filled(f: &FloatBox) -> bool {
             d.items.iter().any(|item| match item {
                 DrawingItem::Path(path) => path.fill.is_some(),
                 DrawingItem::Image(_) | DrawingItem::Text(_) => true,
-                DrawingItem::Clip(_) | DrawingItem::Unclip => false,
+                DrawingItem::Clip(_) | DrawingItem::ClipPath(_) | DrawingItem::Unclip => false,
             })
         })
 }
