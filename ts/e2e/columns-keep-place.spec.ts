@@ -12,9 +12,9 @@ import { openDocx, selectionBoxes } from './helpers/tables';
  * Measured in Word for the web on 25 December 2026. Real clicks and keys; the
  * caret on the screen says where it is. */
 
-/** Two lines closer together than this are at the same place: a caret stands
- * between two letters. */
-const LETTER = 6;
+/** Nearer than this is the same place: a caret stands between two letters, and
+ * some Arabic ones are wide. */
+const LETTER = 8;
 
 /** A long line, ten in two columns, two long ones below. */
 async function open(page: Page, rtl: boolean): Promise<void> {
