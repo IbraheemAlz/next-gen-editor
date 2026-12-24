@@ -593,6 +593,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         replaced: Option<ReplaceReport>,
+        /// Issue #846 — the link the collapsed caret touches (its text or
+        /// either end). Additive: skipped on the wire when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        link_at_caret: Option<LinkInfo>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -719,6 +724,28 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         text: Option<String>,
+    },
+
+    /// Issue #846 — reply to [`crate::Command::GetLinkContext`].
+    LinkContext {
+        /// The link an edit would change; absent when it would make one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        link: Option<LinkInfo>,
+        /// The text the link shows or would show (empty at a bare caret).
+        /// Absent when it is not one line of text to edit: several
+        /// paragraphs, a picture, a field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        text: Option<String>,
+    },
+
+    /// Issue #149 — reply to [`crate::Command::ResolveLinkAtPoint`]; no
+    /// `link` when the point is on none.
+    LinkTarget {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        link: Option<LinkInfo>,
     },
 
     /// Issue #845 — reply to [`crate::Command::Find`].
@@ -911,6 +938,49 @@ macro_rules! error_kinds {
             }
         }
     };
+}
+
+/// Issues #846 / #149 — one link of the document.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct LinkInfo {
+    /// Its paragraph, in the story the link is in.
+    pub path: BlockPath,
+    pub start: u32,
+    pub end: u32,
+    /// The full address as the document has it (a URL, or `#name`).
+    /// Untrusted: show it as text, follow [`LinkInfo::destination`].
+    pub address: String,
+    pub destination: LinkDestination,
+    /// The document's own tip for the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tooltip: Option<String>,
+    /// The part of the link on the line of the caret or the pointer, in
+    /// absolute document device px (as `SelectionChanged.rects`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub rect: Option<Rect>,
+}
+
+/// Issue #149 — what following a link does.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LinkDestination {
+    /// Opens `url` (http, https, mailto, ftp or tel) outside the editor.
+    Url { url: String },
+    /// Goes to the bookmark `name` ([`crate::Command::GoToPlace`]); `title`
+    /// is the text of its paragraph.
+    Place {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        title: Option<String>,
+    },
+    /// A place this document does not have.
+    Missing,
+    /// An address an editor does not open: a script, a local file, a path
+    /// relative to nowhere.
+    Blocked,
 }
 
 /// Issue #658 — one row of [`Event::StyleGallery`].

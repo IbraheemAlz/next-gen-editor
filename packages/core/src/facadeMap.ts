@@ -176,6 +176,12 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     GO_TO_MATCH: 'goToMatch',
     REPLACE_MATCH: 'replaceMatch',
     REPLACE_ALL_MATCHES: 'replaceAllMatches',
+    /* ---- Links (#846 / #149) -------------------------------------------- */
+    SET_LINK: 'setLink',
+    REMOVE_LINK: 'removeLink',
+    GET_LINK_CONTEXT: 'getLinkContext',
+    RESOLVE_LINK_AT_POINT: 'resolveLinkAtPoint',
+    GO_TO_PLACE: 'goToPlace',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -241,6 +247,11 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         goToMatch: ['GO_TO_MATCH'],
         replaceMatch: ['REPLACE_MATCH'],
         replaceAllMatches: ['REPLACE_ALL_MATCHES'],
+        setLink: ['SET_LINK'],
+        removeLink: ['REMOVE_LINK'],
+        getLinkContext: ['GET_LINK_CONTEXT'],
+        resolveLinkAtPoint: ['RESOLVE_LINK_AT_POINT'],
+        goToPlace: ['GO_TO_PLACE'],
         insertTable: ['INSERT_TABLE'],
         insertTableAtCaret: ['INSERT_TABLE_AT_CARET'],
         deleteTable: ['DELETE_TABLE'],

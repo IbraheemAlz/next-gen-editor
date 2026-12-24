@@ -258,6 +258,46 @@ fn hyperlinks_become_uri_and_dest_annotations() {
     assert!(!x3.contains("/Annots"));
 }
 
+/// Issue #890 — a `HYPERLINK` field is a link in the PDF too, and the
+/// `#part` Word keeps beside the relationship is in the address. A field with
+/// a script in it is not.
+#[test]
+fn field_links_and_address_parts_reach_the_pdf() {
+    let mut doc = linked_doc();
+    let engine::Block::Paragraph(p) = &mut doc.blocks[0] else {
+        unreachable!("linked_doc starts with a paragraph");
+    };
+    p.hyperlinks.clear();
+    let field = |start, end, code: &str| engine::Field {
+        start,
+        end,
+        instruction: code.into(),
+        span: None,
+        source: None,
+    };
+    p.fields = vec![
+        field(0, 3, r#" HYPERLINK "javascript:alert(1)" "#),
+        field(4, 15, r#" HYPERLINK "https://example.com/" \l "part" "#),
+        field(23, 31, r#" HYPERLINK \l "_Toc42" "#),
+    ];
+    let pdf = pdf_text(&export(&engine_with(doc), format_pdf::PdfProfile::A2u));
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 2);
+    assert!(pdf.contains("/URI (https://example.com/#part)"));
+    assert!(pdf.contains("/Contents (appendix)"));
+
+    let mut doc = linked_doc();
+    let engine::Block::Paragraph(p) = &mut doc.blocks[0] else {
+        unreachable!("linked_doc starts with a paragraph");
+    };
+    p.hyperlinks[0].attrs.push(engine::SourceAttr {
+        name: "w:anchor".into(),
+        value: "part".into(),
+        ws: None,
+    });
+    let pdf = pdf_text(&export(&engine_with(doc), format_pdf::PdfProfile::A2u));
+    assert!(pdf.contains("/URI (https://example.com/#part)"));
+}
+
 #[test]
 fn toc_hyperlink_entries_jump_to_their_headings() {
     let mut engine = engine_with(doc_of(vec![

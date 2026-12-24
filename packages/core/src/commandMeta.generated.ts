@@ -191,6 +191,11 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     GO_TO_MATCH: { variant: 'GoToMatch', mutates_doc: false, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     REPLACE_MATCH: { variant: 'ReplaceMatch', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text', reads_clock: false },
     REPLACE_ALL_MATCHES: { variant: 'ReplaceAllMatches', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text', reads_clock: false },
+    SET_LINK: { variant: 'SetLink', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reads_clock: false },
+    REMOVE_LINK: { variant: 'RemoveLink', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'formatting', reads_clock: false },
+    GET_LINK_CONTEXT: { variant: 'GetLinkContext', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
+    RESOLVE_LINK_AT_POINT: { variant: 'ResolveLinkAtPoint', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
+    GO_TO_PLACE: { variant: 'GoToPlace', mutates_doc: false, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

@@ -248,6 +248,13 @@ pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
+/* Issue #846 - links: finding, making, changing, removing; their look. */
+mod link_style;
+#[cfg(test)]
+mod link_tests;
+mod links;
+pub use link_style::{LINK_COLOR, LinkStyle};
+pub use links::{LinkEdit, LinkScope, ParagraphLink, openable_url};
 /* Issues #846 / #850 - headings in document order, and bookmarks. */
 mod outline;
 #[cfg(test)]
@@ -656,6 +663,13 @@ pub struct DocumentTree {
     /// pre-#558 snapshot encodes unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_char_style: Option<SpanStyle>,
+    /// Issue #846 — the character styles links are shown in: `Hyperlink`
+    /// and, for one that was followed, `FollowedHyperlink` ([`LinkStyle`]).
+    /// Read from `styles.xml`; the engine adds Word's `Hyperlink` when it
+    /// makes a link in a document without one, and the save then writes it.
+    /// Skipped when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub link_styles: Vec<LinkStyle>,
 }
 
 /// Sprint 12 (#11) — one `<w:style w:type="paragraph">` entry,
@@ -5212,15 +5226,15 @@ impl Paragraph {
             .map_or_else(SpanStyle::default, |i| self.spans[i].style.for_typing())
     }
 
-    /// Issue #293 — the mark a NEW paragraph mark inserted at byte `at`
-    /// gets: the insertion formatting there ([`Self::typing_style_at`],
-    /// modeled fields only — a run's grab bag never moves onto a mark).
-    /// Equal formatting keeps the current mark as is (`None` stays `None`
-    /// for unformatted text), so an unformatted split adds no `<w:rPr>`.
-    fn insertion_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+    /// Issue #293 — the mark a NEW paragraph mark gets where typing
+    /// produces `typed`: that formatting, modeled fields only — a run's
+    /// grab bag never moves onto a mark. Equal formatting keeps the current
+    /// mark as is (`None` stays `None` for unformatted text), so an
+    /// unformatted split adds no `<w:rPr>`.
+    fn insertion_mark(&self, typed: SpanStyle) -> Option<Box<SpanStyle>> {
         self.mark_from(SpanStyle {
             grab_bag: None,
-            ..self.typing_style_at(at)
+            ..typed
         })
     }
 
@@ -5229,11 +5243,11 @@ impl Paragraph {
     /// subscript. Word for the web carries bold, italic, size, colour… of
     /// the last character into the new paragraph, but resets `vertAlign`
     /// (`small mc` + superscript `2z`, Enter, `q` → `q` is plain).
-    fn enter_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+    fn enter_mark(&self, typed: SpanStyle) -> Option<Box<SpanStyle>> {
         self.mark_from(SpanStyle {
             grab_bag: None,
             vert_align: None,
-            ..self.typing_style_at(at)
+            ..typed
         })
     }
 
@@ -5282,7 +5296,12 @@ impl Paragraph {
     /// does ([`DocumentTree::insert_text`], which this is the paragraph half
     /// of): the text continues the formatting before it, and every overlay
     /// moves by its own rule. The caller marks the paragraph dirty.
-    pub(crate) fn insert_inheriting(&mut self, off: u32, text: &str) -> TextEdit {
+    pub(crate) fn insert_inheriting(
+        &mut self,
+        off: u32,
+        text: &str,
+        link_styles: &[LinkStyle],
+    ) -> TextEdit {
         /* Issue #276 — pick the span to continue on the PRE-edit
         paragraph, at the offset `splice_text` snaps to. */
         let grow = self.inheriting_span(self.snap_offset(off.min(self.text.len() as u32)));
@@ -5293,6 +5312,11 @@ impl Paragraph {
             .is_empty()
             .then(|| self.typing_style_at(0))
             .filter(|s| *s != SpanStyle::default());
+        /* Issue #846 — text typed at either end of a link is not part of
+        it (`map_range`), so it does not look like it either. */
+        let beside_link = self
+            .link_left_behind(off)
+            .map(|_| self.typing_style_beside_links(off, link_styles));
         /* Issues #199 / #106 / #252 — ONE splice drives the source
         markup here and the comment anchors below. */
         let e = self.splice_text(off, 0, text);
@@ -5348,8 +5372,8 @@ impl Paragraph {
                 *self = self.set_style(off, off + len, typed);
             }
         }
-        if let Some(mark) = from_mark {
-            *self = self.set_style(off, off + len, mark);
+        if let Some(style) = from_mark.or(beside_link) {
+            *self = self.set_style(off, off + len, style);
         }
         /* Issue #43 — FIELD anchors shift too (they render live now;
         a stale range would repaint the wrong bytes). Typing at a
@@ -5755,6 +5779,13 @@ impl Paragraph {
 
     /// Split into `[0, at)` and `[at, len)`. Spans straddling `at` are split.
     pub fn split_at(&self, at: u32) -> (Paragraph, Paragraph) {
+        self.split_typing(at, self.typing_style_at(at))
+    }
+
+    /// [`Self::split_at`] where typing at `at` produces `typed`: the
+    /// formatting an empty half's mark takes. Enter passes the document's
+    /// answer ([`Self::typing_style_beside_links`]), which knows links.
+    pub(crate) fn split_typing(&self, at: u32, typed: SpanStyle) -> (Paragraph, Paragraph) {
         let at = self.snap_offset(at);
         let (markup_left, markup_right) =
             SourceMarkup::split_at(&self.source_markup, self.text.len() as u32, at);
@@ -5844,12 +5875,12 @@ impl Paragraph {
         let len = self.text.len() as u32;
         let (left_mark, right_mark) = (
             if at == 0 && len > 0 {
-                self.insertion_mark(at)
+                self.insertion_mark(typed.clone())
             } else {
                 self.mark_style.clone()
             },
             if at == len {
-                self.enter_mark(at)
+                self.enter_mark(typed)
             } else {
                 self.mark_style.clone()
             },
@@ -7267,9 +7298,11 @@ impl Table {
     /// whose run started above). There the new row continues the merge
     /// with a continuation cell of the same `gridSpan` (the properties of
     /// the continuation below it, holding `placeholder`): Word extends a
-    /// merged cell a row is inserted into, it never cuts it in two.
-    pub fn inserted_row_cells(
+    /// merged cell a row is inserted into, it never cuts it in two. `doc`
+    /// is the document the table is in (its link styles, #846).
+    fn inserted_row_cells(
         &self,
+        doc: &DocumentTree,
         at: usize,
         fresh: &TableCell,
         placeholder: &Paragraph,
@@ -7302,6 +7335,7 @@ impl Table {
                 }
                 None => {
                     cells.push(cell_formatted_like(
+                        doc,
                         fresh,
                         donor_row.and_then(|row| cell_covering(row, g)),
                     ));
@@ -7538,7 +7572,11 @@ fn cell_covering(row: &TableRow, grid_col: usize) -> Option<&TableCell> {
 /// takes the formatting at the end of the donor's text and its direction
 /// ([`TableSeed::like_cell_end`]), so a Tab-added row of a 28 pt table
 /// types at 28 pt. Without a donor: `fresh`.
-fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCell {
+fn cell_formatted_like(
+    doc: &DocumentTree,
+    fresh: &TableCell,
+    donor: Option<&TableCell>,
+) -> TableCell {
     let mut cell = fresh.clone();
     if let Some(donor) = donor {
         let CellProperties {
@@ -7559,7 +7597,7 @@ fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCel
         cell.props.v_align = *v_align;
         cell.props.cell_margins = *cell_margins;
         if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
-            TableSeed::like_cell_end(donor).format(p);
+            TableSeed::like_cell_end(doc, donor).format(p);
         }
     }
     cell
@@ -7786,6 +7824,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
+            link_styles: Vec::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -7844,6 +7883,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
+            link_styles: Vec::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -7904,6 +7944,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
+            link_styles: Vec::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -7944,6 +7985,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
+            link_styles: Vec::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -7984,6 +8026,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
+            link_styles: Vec::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -8077,6 +8120,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
+            link_styles: Vec::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -9174,6 +9218,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
+                link_styles: self.link_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -9197,7 +9242,7 @@ impl DocumentTree {
         };
         let mut edit = None;
         let mutated = mutate_paragraph_in_top(&mut blocks, &target, |para| {
-            edit = Some(para.insert_inheriting(at.offset, text));
+            edit = Some(para.insert_inheriting(at.offset, text, &self.link_styles));
         });
         if mutated.is_none() {
             return self.clone();
@@ -9223,6 +9268,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -9245,7 +9291,9 @@ impl DocumentTree {
     /// overlaying pending formatting onto text typed into a paragraph that
     /// was empty: the mark takes the typed text's modeled style, so the
     /// paragraph saves with a mark that agrees with its text. A no-op when
-    /// they already agree (plain typing inherits the mark).
+    /// they already agree (plain typing inherits the mark). Of a link
+    /// inserted there the mark takes the formatting without the link's look
+    /// (issue #846): the next text is no link.
     pub fn mark_follows_text(&self, para: &BlockPath) -> Self {
         let mut blocks = self.blocks.clone();
         let mut changed = false;
@@ -9255,7 +9303,7 @@ impl DocumentTree {
             }
             let style = SpanStyle {
                 grab_bag: None,
-                ..p.style_at(0)
+                ..p.unlinked_style_at(0, &self.link_styles)
             };
             if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
                 p.mark_style = Some(Box::new(style));
@@ -9691,6 +9739,7 @@ impl DocumentTree {
             style_run_defaults: split.style_run_defaults.clone(),
             line_number_style: split.line_number_style.clone(),
             default_char_style: split.default_char_style.clone(),
+            link_styles: split.link_styles.clone(),
             styles_dirty: split.styles_dirty,
             numbering: split.numbering.clone(),
             hf_dirty: split.hf_dirty.clone(),
@@ -9861,6 +9910,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -9960,6 +10010,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10040,6 +10091,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10127,6 +10179,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10168,6 +10221,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10787,6 +10841,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: next_numbering,
             hf_dirty: self.hf_dirty.clone(),
@@ -10878,6 +10933,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10944,6 +11000,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -11144,6 +11201,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -11593,6 +11651,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
+                link_styles: self.link_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -11738,6 +11797,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -11851,6 +11911,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
+                link_styles: self.link_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -11869,7 +11930,8 @@ impl DocumentTree {
         once, by `split_at`, issue #292): Enter inside a reviewer's
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
-        let (left, mut right) = p.split_at(at.offset);
+        let typed = p.typing_style_beside_links(at.offset, &self.link_styles);
+        let (left, mut right) = p.split_typing(at.offset, typed);
         /* Issue #277 — Word's "next style" rule: Enter at the very END
         of a paragraph gives the NEW paragraph its style's `<w:next>`
         (Heading 1 → Normal); a split anywhere else keeps the style on
@@ -11912,6 +11974,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -12067,6 +12130,7 @@ impl DocumentTree {
                     style_run_defaults: self.style_run_defaults.clone(),
                     line_number_style: self.line_number_style.clone(),
                     default_char_style: self.default_char_style.clone(),
+                    link_styles: self.link_styles.clone(),
                     styles_dirty: self.styles_dirty,
                     numbering: self.numbering.clone(),
                     hf_dirty: self.hf_dirty.clone(),
@@ -12124,6 +12188,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
+                link_styles: self.link_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -12352,6 +12417,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
+                link_styles: self.link_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -12648,6 +12714,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
+            link_styles: self.link_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -12730,7 +12797,7 @@ impl DocumentTree {
             let insert_at = at.min(t.rows.len());
             let new_row = TableRow {
                 props: RowProperties::default(),
-                cells: t.inserted_row_cells(insert_at, &fresh_cell, &placeholder),
+                cells: t.inserted_row_cells(self, insert_at, &fresh_cell, &placeholder),
                 source_markup: None,
             };
             t.rows.insert(insert_at, new_row);
@@ -12943,6 +13010,7 @@ impl DocumentTree {
                         /* Issue #725 — formatted like the cell of the
                         column it was inserted beside. */
                         let cell = cell_formatted_like(
+                            self,
                             &fresh_cell,
                             donor_col.and_then(|d| cell_covering(row, d)),
                         );
@@ -13304,16 +13372,16 @@ impl DocumentTree {
 
     /// [`Self::try_split_cell`] for the cell at index `col` of row `row`.
     fn split_cell_at_index(&self, table_path: BlockPath, row: u32, col: u32) -> Option<Self> {
-        fn restore_row(row: &mut TableRow, idx: usize, span: usize, fresh: &TableCell) {
+        let restore_row = |row: &mut TableRow, idx: usize, span: usize, fresh: &TableCell| {
             row.cells[idx].props.grid_span = 1;
             row.cells[idx].props.v_merge = VMergeRole::None;
             /* Issue #725 — the restored cells are formatted like the cell
             they were split from. */
-            let restored = cell_formatted_like(fresh, Some(&row.cells[idx]));
+            let restored = cell_formatted_like(self, fresh, Some(&row.cells[idx]));
             for k in 0..span.saturating_sub(1) {
                 row.cells.insert(idx + 1 + k, restored.clone());
             }
-        }
+        };
         /* Issue #560 — the restored cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
         /* Cell index in `row` whose starting grid column == `grid_col`. */
@@ -19680,6 +19748,7 @@ mod tests {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
+            link_styles: Vec::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),

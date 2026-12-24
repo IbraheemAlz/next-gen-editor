@@ -243,7 +243,8 @@ impl Paragraph {
             return edits;
         }
         let before = self.revisions.clone();
-        let edit = self.insert_inheriting(start, text);
+        /* The replaced text's own look goes on below, a link's included. */
+        let edit = self.insert_inheriting(start, text, &[]);
         tracked::record_insertion(
             self,
             &before,

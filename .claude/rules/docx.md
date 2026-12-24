@@ -857,7 +857,20 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   several rows may share one URL, and each link keeps its own); otherwise
   the writer re-resolves by target / mints a row. An internal `#name`
   target re-derives `w:anchor`. Typing at either end of a link stays
-  outside it.
+  outside it (deliberately not Word's rule at the END, issue #846).
+- **A link's relationship is a row of the part the link is IN (issues #285 /
+  #164 / #846).** `writer_links.rs` is the one walk for the body, headers /
+  footers, both note parts and text boxes: `regenerated_links` lists the
+  links a save writes from the model, `link_ids` gives each its row in
+  `word/_rels/<part>.xml.rels`. The reader resolves with the same part's
+  rels, text boxes included. Never look a story's link up in
+  `document.xml.rels`.
+- **The link look is a character style (issue #846).** `DocumentTree::
+  link_styles` is the document's own `Hyperlink` / `FollowedHyperlink`, or
+  Word's definition, which a save adds to `styles.xml` with the first link
+  that needs it (every other byte kept). Put it on or take it off only
+  through `LinkStyle` / `Paragraph::unlinked_style`: a span holds the
+  style's properties folded with the run's own.
 - **Content spans (issue #244).** A complex field with no result that
   the model does not represent (legacy form fields: `FORMCHECKBOX`,
   `FORMDROPDOWN`, an empty `FORMTEXT`, `<w:ffData>` in the begin

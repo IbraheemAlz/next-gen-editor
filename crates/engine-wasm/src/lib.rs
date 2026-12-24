@@ -3797,6 +3797,9 @@ struct StyleContext<'a> {
     /// Issue #356 — the document's `<w:pPrDefault>`: the base of a cell
     /// paragraph's layered properties (`StyleCascade::cell_props`).
     para_defaults: &'a engine::ParaProperties,
+    /// Issue #846 — what text composed beside a link must not look like
+    /// ([`composition_preview`], which is never cached).
+    link_styles: &'a [engine::LinkStyle],
 }
 
 impl<'a> StyleContext<'a> {
@@ -3804,6 +3807,7 @@ impl<'a> StyleContext<'a> {
         let theme = doc.theme.as_deref();
         StyleContext {
             settings: Some(&doc.settings),
+            link_styles: &doc.link_styles,
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
             cascade: doc.style_cascade(),
@@ -4297,7 +4301,8 @@ struct CompositionPreview<'a> {
 /// revisions and hyperlinks) — or, in review mode, where the commit marks
 /// the range deleted, struck through behind the composed text instead. The
 /// composed text takes the style the commit gives it: the replaced text's
-/// (#276), else the text's at the anchor. Layout-only, never stored.
+/// (#276), else what typing at the anchor produces; outside a link neither
+/// has the link's look (#846). Layout-only, never stored.
 /// `replaced_end` is a DISPLAY offset (the body maps it into the field-code
 /// view); an end that is not a char boundary past `off` is ignored.
 fn composition_preview<'a>(
@@ -4310,7 +4315,6 @@ fn composition_preview<'a>(
     scale: f32,
 ) -> CompositionPreview<'a> {
     use std::borrow::Cow;
-    let style = para.style_at(off);
     /* Issue #598 — the commit keeps the separators a double-click selects
     after a word (`typing_replace_end`); the preview takes out what the
     commit replaces, not the whole selection. */
@@ -4341,6 +4345,11 @@ fn composition_preview<'a>(
     };
     let ins = c.text.len() as u32;
     let b = base.as_ref();
+    let style = match end {
+        None => para.typing_style_beside_links(off, sctx.link_styles),
+        Some(_) if b.typing_joins_link(off) => para.style_at(off),
+        Some(_) => para.unlinked_style_at(off, sctx.link_styles),
+    };
     let at = (off as usize).min(b.text.len());
     let mut text = String::with_capacity(b.text.len() + c.text.len());
     text.push_str(&b.text[..at]);
@@ -9721,6 +9730,13 @@ fn point_comment_rect(geom: &[LineGeom], pos: &BridgeLogicalPos, w: f32) -> Opti
     })
 }
 
+/// The formatting of a replaced character: as it was, and — issue #846 — for
+/// text that takes its place outside the link it was in.
+struct ReplacedStyle {
+    in_link: SpanStyle,
+    outside: SpanStyle,
+}
+
 /// Issue #276 — typing over (or replacing) a non-empty selection gives the
 /// new text the formatting of the FIRST replaced character, as Word does —
 /// and as the toolbar already reports for a range (`attrs_at` reads the
@@ -9731,12 +9747,15 @@ fn replaced_text_style(
     doc: &DocumentTree,
     start: &BridgeLogicalPos,
     end: &BridgeLogicalPos,
-) -> Option<SpanStyle> {
+) -> Option<ReplacedStyle> {
     if start == end {
         return None;
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    ((start.offset as usize) < p.text.len()).then(|| p.style_at(start.offset))
+    ((start.offset as usize) < p.text.len()).then(|| ReplacedStyle {
+        in_link: p.style_at(start.offset),
+        outside: p.unlinked_style_at(start.offset, &doc.link_styles),
+    })
 }
 
 /// Issue #293 — `true` when the paragraph `at` addresses holds no text
@@ -9772,18 +9791,20 @@ fn pending_after_enter(pending: Option<SpanStyle>) -> Option<SpanStyle> {
 /// exists.
 fn restyle_replacement(
     doc: DocumentTree,
-    style: Option<SpanStyle>,
+    style: Option<ReplacedStyle>,
     start: &BridgeLogicalPos,
     len: usize,
 ) -> DocumentTree {
-    match style {
-        Some(style) if len > 0 => doc.set_span_style(
-            to_engine_pos(start.clone()),
-            start.offset + len as u32,
-            style,
-        ),
-        _ => doc,
-    }
+    let Some(style) = style.filter(|_| len > 0) else {
+        return doc;
+    };
+    let at = to_engine_pos(start.clone());
+    let linked = doc
+        .paragraph_at_path(&at.path)
+        .is_some_and(|p| p.link_over(at.offset).is_some());
+    let end = start.offset + len as u32;
+    let style = if linked { style.in_link } else { style.outside };
+    doc.set_span_style(at, end, style)
 }
 
 /// Order two positions into document order (path, then offset).
@@ -11426,6 +11447,11 @@ impl Engine {
             Command::ReplaceAllMatches { query, replacement } => {
                 self.do_replace_all_matches(query, replacement)
             }
+            Command::SetLink { target, text } => self.do_set_link(target, text),
+            Command::RemoveLink => self.do_remove_link(),
+            Command::GetLinkContext => self.do_get_link_context(),
+            Command::ResolveLinkAtPoint { page, at } => self.do_resolve_link_at_point(page, at),
+            Command::GoToPlace { place } => self.do_go_to_place(place),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -17463,6 +17489,7 @@ impl Engine {
             pictures_not_pasted: Vec::new(),
             /* Issue #845 — set by the replacement it answers. */
             replaced: None,
+            link_at_caret: self.link_at_caret(&geom, &sel),
         }
     }
 
@@ -18143,7 +18170,7 @@ impl Engine {
                 || (SpanStyle::default(), SpanStyle::default(), false, "Arab"),
                 |p| {
                     let direct = if collapsed {
-                        p.typing_style_at(pos.offset)
+                        p.typing_style_beside_links(pos.offset, &doc.link_styles)
                     } else {
                         p.style_at(pos.offset)
                     };
@@ -26285,6 +26312,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            link_styles: &[],
         }
     }
 
@@ -26322,6 +26350,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            link_styles: &[],
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -26390,6 +26419,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            link_styles: &[],
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {

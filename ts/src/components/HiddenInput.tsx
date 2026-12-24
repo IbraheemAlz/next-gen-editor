@@ -6,7 +6,14 @@
  * (pointer-events:none). `beforeinput` is captured and mapped to engine
  * commands; the textarea itself never accumulates text. */
 import { createEffect, onCleanup, onMount } from 'solid-js';
-import { formatPainterFor, headingShortcut, requestUi, shortcutChord } from '@nge/core';
+import {
+    formatPainterFor,
+    headingShortcut,
+    requestUi,
+    shortcutChord,
+    type EngineHandle,
+} from '@nge/core';
+import { linkDialogFor } from '@nge/ui';
 import type { EngineClient } from '../engine/engine-client';
 import type { Command, Event, MoveDirection } from '../engine/types';
 import type { EngineStore } from '../state/engine-store';
@@ -77,6 +84,17 @@ function mapInputEventToCommand(e: InputEvent): Command | null {
 
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
+
+    /* Issue #846 — a selected picture is the shell's; the link dialog asks
+       the engine about its selection. */
+    const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
+    linkDialog.beforeShow = () => {
+        const img = selectedImageForKeys();
+        if (!img || !storyMatches(img, activeStoryForKeys())) return;
+        void props.client.dispatch(pictureSelection(img)).catch((err: unknown) => {
+            console.error('select the picture failed', err);
+        });
+    };
 
     /* Track the textarea to the caret so OS IME popups anchor at the caret. */
     createEffect(() => {
@@ -222,9 +240,17 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            story counts as entered.
 
            Issue #848 — a formatting key formats the picture's own paragraph
-           and keeps the object selection (`postFormatting`). */
-        const formats =
-            headingShortcut(e) !== undefined || typeof editShortcut(e) === 'object';
+           and keeps the object selection (`postFormatting`).
+
+           Issue #846 — Ctrl+K before the picture's own keys: a selected
+           picture stays selected and is what the link goes on. */
+        const shortcut = editShortcut(e);
+        if (shortcut === 'link') {
+            e.preventDefault();
+            linkDialog.show();
+            return;
+        }
+        const formats = headingShortcut(e) !== undefined || typeof shortcut === 'object';
         if (!isModifierOnly(e.key) && !formats) {
             const img = selectedImageForKeys();
             const res = img
@@ -409,7 +435,6 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            all (issue #678) - is left alone: the textarea types it and
            `beforeinput` delivers it. The default Ctrl+V is handled by the
            `onPaste` handler below via the native `paste` event. */
-        const shortcut = editShortcut(e);
         if (!shortcut) return;
         e.preventDefault();
         switch (shortcut) {

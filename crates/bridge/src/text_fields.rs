@@ -30,7 +30,8 @@
 use std::ops::ControlFlow;
 
 use crate::{
-    BridgeSpanStylePatch, BridgeStyleProperties, Command, FindQuery, ImageBlob, TextAttrsPatch,
+    BridgeSpanStylePatch, BridgeStyleProperties, Command, DocumentPlace, FindQuery, ImageBlob,
+    LinkAddress, TextAttrsPatch,
 };
 
 /// How a text-bearing field is treated at the input boundary.
@@ -265,6 +266,51 @@ impl TextSlots for ImageBlob {
             height: _,
         } = self;
         mime.visit_text("image.mime", TextClass::Line, f)
+    }
+}
+
+/// `GoToPlace.place` and, inside a [`LinkAddress`], what becomes the link's
+/// `w:anchor`: the declaration's class applies.
+impl TextSlots for DocumentPlace {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            DocumentPlace::Bookmark { name } => f(path, class, name),
+            DocumentPlace::Heading { path: _ } => ControlFlow::Continue(()),
+        }
+    }
+}
+
+/// `SetLink.target`: ends up in a relationship or a `w:anchor`.
+impl TextSlots for LinkAddress {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            LinkAddress::Url { url } => f("target.url", TextClass::Line, url),
+            LinkAddress::Place { place } => place.visit_text("target.place", TextClass::Line, f),
+        }
+    }
+}
+
+impl TextSlots for Option<LinkAddress> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            Some(target) => target.visit_text(path, class, f),
+            None => ControlFlow::Continue(()),
+        }
     }
 }
 
@@ -530,7 +576,8 @@ mod tests {
         false
     }
 
-    /// Struct names (and their fields) defined in the bridge sources.
+    /// Struct names (and their fields) defined in the bridge sources, and the
+    /// enums a command carries text in.
     fn struct_defs(srcs: &[String]) -> std::collections::BTreeMap<String, Vec<(String, String)>> {
         let mut defs = std::collections::BTreeMap::new();
         for src in srcs {
@@ -551,6 +598,15 @@ mod tests {
                     )
                 {
                     defs.insert(name, fields_of(body));
+                }
+            }
+            for name in ["DocumentPlace", "LinkAddress"] {
+                if let Some(body) = body_after(src, &format!("pub enum {name}")) {
+                    let variants = split_top(body).into_iter();
+                    let fields = variants
+                        .filter_map(|v| v.split_once('{'))
+                        .flat_map(|(_, inner)| fields_of(inner.trim_end().trim_end_matches('}')));
+                    defs.insert(name.to_owned(), fields.collect());
                 }
             }
         }

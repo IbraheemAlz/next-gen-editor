@@ -32,7 +32,7 @@ use crate::schema::drawing_patch::patch_drawing;
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, explicit_off_twin,
-    text_needs_preserve,
+    has_top_level_child, text_needs_preserve,
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::{
@@ -78,6 +78,11 @@ mod part_edit;
 #[path = "writer_numbering.rs"]
 mod numbering;
 
+/// Issues #60 / #242 / #285 — the relationships of the links a save writes.
+#[path = "writer_links.rs"]
+mod links;
+use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
+
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
 const DOC_XML_HEADER: &str = concat!(
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
@@ -119,73 +124,19 @@ const DOC_XML_HEADER_WITH_RELS: &str = concat!(
     "<w:body>",
 );
 
-/// `true` when any paragraph in the doc (including those inside table
-/// cells) carries an inline image — the writer picks the expanded
-/// namespace header so the emitted `<w:drawing>` resolves.
-fn doc_has_inline_images(doc: &DocumentTree) -> bool {
-    fn any_image_in_blocks(blocks: &[Block]) -> bool {
-        blocks.iter().any(|b| match b {
-            Block::Paragraph(p) => paragraph_has_image(p),
-            Block::Table(t) => t.rows.iter().any(|row| {
-                row.cells
-                    .iter()
-                    .any(|cell| any_image_in_blocks(&cell.blocks))
-            }),
-        })
-    }
-    fn paragraph_has_image(p: &Paragraph) -> bool {
-        p.inline_objects
-            .iter()
-            .any(|o| matches!(o.kind, InlineKind::Image { .. }))
-    }
-    doc.blocks.iter().any(|b| match b {
-        Block::Paragraph(p) => paragraph_has_image(p),
-        Block::Table(t) => t.rows.iter().any(|row| {
-            row.cells
-                .iter()
-                .any(|cell| any_image_in_blocks(&cell.blocks))
-        }),
-    })
-}
-
-/// Issue #60 — `true` when any paragraph carries a hyperlink, DIRTY or
-/// NOT: a clean paragraph's hyperlink still rides its original `r:id`
-/// through the `source_xml` passthrough, and that raw XML is spliced
-/// under OUR freshly-built root `<w:document>` element, so the root must
-/// declare `xmlns:r` regardless of which paragraphs are actually being
-/// regenerated this save.
-/// Issue #81 — only a relationship-backed (`r:id`) link needs the `r`
-/// namespace; an internal `w:anchor` link (a TOC entry) does not.
-fn has_external_link(p: &Paragraph) -> bool {
-    p.hyperlinks.iter().any(|h| !h.target.starts_with('#'))
-}
-
-fn doc_has_hyperlinks(doc: &DocumentTree) -> bool {
-    fn any_in_cell_blocks(blocks: &[Block]) -> bool {
-        blocks.iter().any(|b| match b {
-            Block::Paragraph(p) => has_external_link(p),
-            Block::Table(t) => t.rows.iter().any(|row| {
-                row.cells
-                    .iter()
-                    .any(|cell| any_in_cell_blocks(&cell.blocks))
-            }),
-        })
-    }
-    doc.blocks.iter().any(|b| match b {
-        Block::Paragraph(p) => has_external_link(p),
-        Block::Table(t) => t.rows.iter().any(|row| {
-            row.cells
-                .iter()
-                .any(|cell| any_in_cell_blocks(&cell.blocks))
-        }),
-    })
+/// `true` when the paragraph carries a picture — the part's root then binds
+/// the DrawingML prefixes its `<w:drawing>` uses.
+fn paragraph_has_image(p: &Paragraph) -> bool {
+    p.inline_objects
+        .iter()
+        .any(|o| matches!(o.kind, InlineKind::Image { .. }))
 }
 
 /// Phase 3 (#40) — `true` when any section (an interior marker paragraph
 /// or the trailing body section) references a header/footer part. The
 /// emitted `<w:headerReference r:id>` needs `xmlns:r` at the root — and
 /// so do the passthrough bytes of a CLEAN marker paragraph whose
-/// `source_xml` carries the reference, mirroring `doc_has_hyperlinks`'s
+/// `source_xml` carries the reference, mirroring [`has_external_link`]'s
 /// dirty-or-not rationale. Markers are top-level-only, so no cell
 /// descent.
 fn doc_has_section_hf_refs(doc: &DocumentTree) -> bool {
@@ -318,6 +269,28 @@ impl PrChildren {
         }
     }
 
+    /// Issue #846 — the children of a run in a link style that only repeat
+    /// what the style gives stay on `styles.xml`: `<w:rStyle
+    /// w:val="Hyperlink"/>` is all Word writes, and the run then follows the
+    /// style when that is changed. One the source run spells itself stays.
+    fn leave_to_link_style(&mut self, style: &SpanStyle, source: Option<&[u8]>) {
+        let Some(id) = style.char_style.as_deref() else {
+            return;
+        };
+        let given = WRITE_INHERITED_PROPS.with(|c| {
+            let table = c.borrow();
+            let links = table.as_ref().map_or(&[][..], |t| &t.link_styles);
+            let look = links.iter().find(|l| l.id == id);
+            look.map(|l| rpr_children(&l.run).items)
+        });
+        let given = given.unwrap_or_default();
+        self.items.retain(|child| {
+            !given.contains(child)
+                || source
+                    .is_some_and(|src| has_top_level_child(src, fragment_qname(child.1.as_bytes())))
+        });
+    }
+
     /// `<elem>` + children in schema order + `</elem>`. Always emits the
     /// wrapper — every caller has already returned early for the
     /// nothing-to-say case, and an empty `<w:pPr></w:pPr>` is what the
@@ -382,6 +355,7 @@ fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String)
         return;
     }
     let mut ch = rpr_children(style);
+    ch.leave_to_link_style(style, source);
     ch.adopt_rpr(source);
     ch.finish("w:rPr", out);
 }
@@ -732,8 +706,39 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     for id in ids {
         emit_paragraph_style(id, &doc.styles[id], &mut out);
     }
+    for style in &doc.link_styles {
+        emit_link_style(style, None, &mut out);
+    }
     out.push_str("</w:styles>");
     out.into_bytes()
+}
+
+/// Issue #846 — the `<w:style w:type="character">` of a link style, spelled
+/// as Word spells its built-in one; `based_on` is the part's default character
+/// style, if it has one.
+fn emit_link_style(style: &engine::LinkStyle, based_on: Option<&str>, out: &mut String) {
+    let name = if style.followed {
+        "FollowedHyperlink"
+    } else {
+        "Hyperlink"
+    };
+    out.push_str("<w:style w:type=\"character\" w:styleId=\"");
+    push_escaped_attr(&style.id, out);
+    out.push_str("\"><w:name w:val=\"");
+    out.push_str(name);
+    out.push_str("\"/>");
+    if let Some(parent) = based_on {
+        out.push_str("<w:basedOn w:val=\"");
+        push_escaped_attr(parent, out);
+        out.push_str("\"/>");
+    }
+    out.push_str("<w:uiPriority w:val=\"99\"/>");
+    if style.followed {
+        out.push_str("<w:semiHidden/>");
+    }
+    out.push_str("<w:unhideWhenUsed/>");
+    emit_rpr(&style.run, out);
+    out.push_str("</w:style>");
 }
 
 /// `<w:docDefaults>` from the model's defaults.
@@ -1138,11 +1143,7 @@ fn ppr_children(
 /// round-trip harness's plain fixtures see no drift. A styled paragraph
 /// emits one `<w:r>` per maximal (range, style) segment, the default-styled
 /// gaps included.
-fn serialize_paragraph(
-    para: &Paragraph,
-    out: &mut String,
-    hyperlink_rel_map: &HashMap<String, String>,
-) {
+fn serialize_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkIds) {
     /* Issue #295 — every annotation id this paragraph writes (its verbatim
     or regenerated run / paragraph properties included) becomes a token
     the save resolves package-wide (`revision_ids`). */
@@ -1151,11 +1152,7 @@ fn serialize_paragraph(
     revision_ids::tokenize_annotations(out, from);
 }
 
-fn serialize_paragraph_body(
-    para: &Paragraph,
-    out: &mut String,
-    hyperlink_rel_map: &HashMap<String, String>,
-) {
+fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkIds) {
     /* Issues #199 / #106 — the source paragraph's attributes (rsids,
     `w14:paraId` / `w14:textId`) and markup survive regeneration. */
     let markup = para.source_markup.as_deref();
@@ -1345,6 +1342,9 @@ struct InheritedProps {
     /// the default paragraph style (#556).
     unstyled: ParaProperties,
     by_style: HashMap<String, ParaProperties>,
+    /// Issue #846 — what the character styles of links give a run
+    /// ([`PrChildren::leave_to_link_style`]).
+    link_styles: Vec<engine::LinkStyle>,
 }
 
 impl InheritedProps {
@@ -1390,6 +1390,7 @@ fn publish_inherited_props(doc: &DocumentTree, styles_travel: bool) -> Inherited
                 .keys()
                 .map(|id| (id.clone(), cascade.para(&doc.style_defaults, Some(id))))
                 .collect(),
+            link_styles: doc.link_styles.clone(),
         }
     });
     WRITE_INHERITED_PROPS.with(|c| *c.borrow_mut() = table);
@@ -1857,11 +1858,7 @@ fn bookmark_id(name: &str) -> u32 {
 ///
 /// At end-of-text every still-open revision flushes its close in
 /// stack-LIFO order.
-fn emit_styled_runs_with_objects(
-    para: &Paragraph,
-    sink: &mut String,
-    hyperlink_rel_map: &HashMap<String, String>,
-) {
+fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_rel_map: &LinkIds) {
     let len = para.text.len();
 
     /* Cut-point set: paragraph bounds, every span edge, every inline
@@ -2004,12 +2001,8 @@ fn emit_styled_runs_with_objects(
     `<w:ins>` / `<w:del>`; `FormatChange` rides on `<w:rPr>` via
     `<w:rPrChange>` (emitted by `serialize_run`'s rPr block, NOT
     here), so the text-wrap stack must filter it out. */
-    let mut sorted_revs: Vec<(usize, &Revision)> = para
-        .revisions
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.kind.wraps_text())
-        .collect();
+    let wrapping_revs = wrapping_revisions(para);
+    let mut sorted_revs: Vec<(usize, &Revision)> = wrapping_revs.iter().enumerate().collect();
     /* Issue #247 — two wrappers over the SAME range (`<w:moveTo><w:del>`
     in Tika-792) open in source order: the reader records a wrapper when
     it CLOSES, so the outer one sits later in `revisions`. */
@@ -2022,8 +2015,9 @@ fn emit_styled_runs_with_objects(
     let sorted_revs: Vec<&Revision> = sorted_revs.into_iter().map(|(_, r)| r).collect();
 
     /* Issue #60 — hyperlinks sorted the same way as revisions. Nesting
-    model: hyperlinks wrap revisions (`<w:hyperlink><w:ins>...` when a
-    tracked change happens to land inside a hyperlinked range), so the
+    model: hyperlinks wrap revisions (`<w:hyperlink><w:ins>...`: a
+    `<w:hyperlink>` may not stand in an `<w:ins>`, so `wrapping_revisions`
+    has cut every tracked change at the ends of the links it reaches), so the
     hyperlink open emits *before* the revision open at any shared
     boundary and the hyperlink close emits *after* the revision close —
     the reverse of the field/revision relationship above. */
@@ -2414,6 +2408,37 @@ fn emit_boundaries(
     }
 }
 
+/// The tracked changes written as wrappers around runs (`<w:ins>`, `<w:del>`,
+/// …), cut at the ends of every link they reach over or into. The schema lets
+/// a `<w:hyperlink>` hold a tracked change but never the reverse, so Word
+/// writes one that covers a link and the text around it as one wrapper per
+/// side; uncut, a change that ended or began inside a link closed its wrapper
+/// on the wrong side of `</w:hyperlink>` and the part was not well-formed.
+fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
+    let mut edges: Vec<u32> = para
+        .hyperlinks
+        .iter()
+        .filter(|h| h.start < h.end)
+        .flat_map(|h| [h.start, h.end])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut out = Vec::new();
+    for r in para.revisions.iter().filter(|r| r.kind.wraps_text()) {
+        let mut start = r.start;
+        for &edge in edges.iter().filter(|e| r.start < **e && **e < r.end) {
+            out.push(Revision {
+                start,
+                end: edge,
+                ..r.clone()
+            });
+            start = edge;
+        }
+        out.push(Revision { start, ..r.clone() });
+    }
+    out
+}
+
 /// Issue #245 — the byte ranges of every wrapper the writer regenerates
 /// around runs (hyperlinks, `<w:ins>` / `<w:del>`, local fields): a
 /// source content control must nest with each of them.
@@ -2424,9 +2449,8 @@ fn wrapper_ranges(para: &Paragraph) -> Vec<(usize, usize)> {
         .iter()
         .map(|h| clamp(h.start, h.end))
         .chain(
-            para.revisions
+            wrapping_revisions(para)
                 .iter()
-                .filter(|r| r.kind.wraps_text())
                 .map(|r| clamp(r.start, r.end)),
         )
         .chain(
@@ -3038,7 +3062,7 @@ fn emit_inline_object(
     style: &SpanStyle,
     src: Option<RunSource<'_>>,
     out: &mut String,
-    hyperlink_rel_map: &HashMap<String, String>,
+    hyperlink_rel_map: &LinkIds,
 ) {
     match &obj.kind {
         /* Issue #83 — a text box re-emits its container: verbatim when
@@ -3362,7 +3386,7 @@ fn xfrm_attrs(framing: &engine::ImageFraming) -> String {
 /// byte-stable on round-trip: paragraphs the user didn't touch carry
 /// their original `<w:pStyle>` / `<w:rsidR>` / `<w:proofErr>` markup
 /// unmodified.
-fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &HashMap<String, String>) {
+fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &LinkIds) {
     if !para.dirty
         && let Some(raw) = &para.source_xml
     {
@@ -3423,11 +3447,7 @@ fn emit_paragraph(para: &Paragraph, out: &mut String, hyperlink_rel_map: &HashMa
 /// expected anchor pieces at the expected offsets; when it cannot be
 /// verified the regenerated paragraph is written instead (the anchors
 /// are never lost, the paragraph is respelled like an edited one).
-fn patch_clean_paragraph(
-    para: &Paragraph,
-    src: &str,
-    hyperlink_rel_map: &HashMap<String, String>,
-) -> String {
+fn patch_clean_paragraph(para: &Paragraph, src: &str, hyperlink_rel_map: &LinkIds) -> String {
     let synth = comment_anchors::paragraph_anchors(para).synthesize;
     let regen = |mode| {
         comment_anchors::with_mode(mode, || {
@@ -3542,7 +3562,7 @@ fn anchor_pieces_are_faithful(
 fn emit_blocks<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     out: &mut String,
-    hyperlink_rel_map: &HashMap<String, String>,
+    hyperlink_rel_map: &LinkIds,
 ) {
     let mut envelopes = EnvelopeStack::new();
     for block in blocks {
@@ -3561,14 +3581,14 @@ fn emit_blocks<'a>(
 /// `emit_paragraph` passthrough optimisation; `Block::Table` rides its
 /// own opaque passthrough (`source_xml` if clean, else a stub —
 /// regenerate-from-rows lands in Phase 5 PR 2).
-fn emit_block(block: &Block, out: &mut String, hyperlink_rel_map: &HashMap<String, String>) {
+fn emit_block(block: &Block, out: &mut String, hyperlink_rel_map: &LinkIds) {
     match block {
         Block::Paragraph(p) => emit_paragraph(p, out, hyperlink_rel_map),
         Block::Table(t) => emit_table(t, out, hyperlink_rel_map),
     }
 }
 
-fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &HashMap<String, String>) {
+fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     if !t.dirty
         && let Some(raw) = &t.source_xml
     {
@@ -3619,11 +3639,7 @@ fn emit_table(t: &Table, out: &mut String, hyperlink_rel_map: &HashMap<String, S
 /// located — decided before any paragraph is patched — or when the
 /// re-read disagrees, after rolling back what the attempt synthesized, so
 /// nothing is synthesized twice or lost.
-fn patch_clean_table(
-    t: &Table,
-    src: &str,
-    hyperlink_rel_map: &HashMap<String, String>,
-) -> Option<String> {
+fn patch_clean_table(t: &Table, src: &str, hyperlink_rel_map: &LinkIds) -> Option<String> {
     let mut cursor = 0usize;
     let mut hits: Vec<(usize, usize, &Paragraph)> = Vec::new();
     let mut synth: Vec<(Vec<PathStep>, comment_anchors::TreeAnchor)> = Vec::new();
@@ -3744,7 +3760,7 @@ fn table_splice_is_faithful(
 /// while the live model still equals what they produced
 /// ([`source_element_current`]), else the element regenerates and adopts
 /// its unchanged empty children's source spelling.
-fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &HashMap<String, String>) {
+fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     let markup = t.source_markup.as_deref();
     out.push_str("<w:tbl");
     if let Some(m) = markup {
@@ -3902,7 +3918,7 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
     ch.finish("w:tblPr", out);
 }
 
-fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &HashMap<String, String>) {
+fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds) {
     let markup = row.source_markup.as_deref();
     out.push_str("<w:tr");
     if let Some(m) = markup {
@@ -4028,11 +4044,7 @@ fn empty_track_change(rev: &Revision, tag: &[u8]) -> String {
     s
 }
 
-fn emit_table_cell(
-    cell: &TableCell,
-    out: &mut String,
-    hyperlink_rel_map: &HashMap<String, String>,
-) {
+fn emit_table_cell(cell: &TableCell, out: &mut String, hyperlink_rel_map: &LinkIds) {
     let markup = cell.source_markup.as_deref();
     out.push_str("<w:tc");
     if let Some(m) = markup {
@@ -4218,7 +4230,7 @@ fn extra_root_attrs(declared: &str, extra: &[(String, String)]) -> String {
 /// engine-authored document (no source root to re-declare). Production
 /// goes through `write_docx`, which always has the archive in hand.
 #[cfg(test)]
-fn build_document_xml(doc: &DocumentTree, hyperlink_rel_map: &HashMap<String, String>) -> String {
+fn build_document_xml(doc: &DocumentTree, hyperlink_rel_map: &LinkIds) -> String {
     /* Issue #295 — standalone (no package save around it): resolve the
     annotation-id tokens over this one part. */
     revision_ids::finalize_one(build_document_xml_with_root(doc, hyperlink_rel_map, &[]))
@@ -4231,7 +4243,7 @@ fn build_document_xml(doc: &DocumentTree, hyperlink_rel_map: &HashMap<String, St
 /// `mc:AlternateContent`, …) stay namespace-well-formed.
 fn build_document_xml_with_root(
     doc: &DocumentTree,
-    hyperlink_rel_map: &HashMap<String, String>,
+    hyperlink_rel_map: &LinkIds,
     root_attrs: &[(String, String)],
 ) -> String {
     let mut out = String::with_capacity(2048);
@@ -4255,8 +4267,8 @@ fn build_document_xml_with_root(
         ));
     }
     let root_attrs = root_attrs.as_slice();
-    let has_images = doc_has_inline_images(doc) || has_text_box;
-    let has_rels = doc_has_hyperlinks(doc) || doc_has_section_hf_refs(doc);
+    let has_images = has_text_box || any_paragraph(&top, &paragraph_has_image);
+    let has_rels = any_paragraph(&top, &has_external_link) || doc_has_section_hf_refs(doc);
     /* Issue #112 — a document read from `.docx` carries its source
     prolog, root start tag, `<w:body>` tag and tail on the tree; re-emit
     them verbatim (adding only a binding the body actually USES that the
@@ -5090,41 +5102,61 @@ fn write_docx_raw(
         per entry) OR when the engine holds referenced notes but the
         archive never carried the part (a fresh document saved through
         `build_minimal_docx`). Untouched parts ride the passthrough. */
-        let notes_plan =
-            |kind: engine::NoteKind, entry: &str, dirty: bool| -> (bool, Option<Vec<u8>>) {
-                let existing = archive.other_entries.iter().find(|(n, _)| n == entry);
-                let present = existing.is_some();
-                let stories = doc.note_stories(kind);
-                let any_normal = stories
-                    .values()
-                    .any(|s| s.note_type == engine::NoteType::Normal);
-                let regen = dirty || stories.values().any(|s| s.dirty) || (!present && any_normal);
-                if !regen {
-                    return (present, None);
-                }
-                /* Issue #100 — no source part in the archive (the UI save
-                path, `build_minimal_docx`): the part's own root bindings
-                recorded on the tree at read time, else the document's. */
-                let root_attrs: Vec<(String, String)> = match existing {
-                    Some((_, bytes)) => root_attributes(bytes),
-                    None => doc
-                        .part_root_attrs
-                        .get(entry)
-                        .cloned()
-                        .unwrap_or_else(|| archive.document_root_attrs.clone()),
-                };
-                (present, Some(build_notes_xml(kind, doc, &root_attrs)))
+        /* Issues #72 / #285 — the rels files of the story parts (headers,
+        footers, notes) that gain link rows: in-place replacements for the
+        parts whose rels file exists (rows are only added, so foreign rows —
+        pictures — and the ids replayed paragraphs spell survive), fresh
+        appends otherwise. */
+        let mut part_rels = links::PartRels::default();
+        let mut notes_plan = |kind: engine::NoteKind,
+                              entry: &str,
+                              dirty: bool|
+         -> Result<(bool, Option<Vec<u8>>), DocxError> {
+            let existing = archive.other_entries.iter().find(|(n, _)| n == entry);
+            let present = existing.is_some();
+            let stories = doc.note_stories(kind);
+            let any_normal = stories
+                .values()
+                .any(|s| s.note_type == engine::NoteType::Normal);
+            let regen = dirty || stories.values().any(|s| s.dirty) || (!present && any_normal);
+            if !regen {
+                return Ok((present, None));
+            }
+            /* Issue #100 — no source part in the archive (the UI save
+            path, `build_minimal_docx`): the part's own root bindings
+            recorded on the tree at read time, else the document's. */
+            let root_attrs: Vec<(String, String)> = match existing {
+                Some((_, bytes)) => root_attributes(bytes),
+                None => doc
+                    .part_root_attrs
+                    .get(entry)
+                    .cloned()
+                    .unwrap_or_else(|| archive.document_root_attrs.clone()),
             };
+            /* Issue #285 — a link of a regenerated note is a row of the
+            note part's own rels. */
+            let written = written_notes(kind, doc);
+            let regenerated = written
+                .iter()
+                .filter(|(_, s)| note_source(s).is_none())
+                .flat_map(|(_, s)| links::regenerated_links(&s.body, None))
+                .collect::<Vec<_>>();
+            let ids = part_rels.link_ids(entry, &regenerated, &archive.other_entries)?;
+            Ok((
+                present,
+                Some(build_notes_xml(kind, doc, &written, &ids, &root_attrs)),
+            ))
+        };
         let (footnotes_present, mut footnotes_bytes) = notes_plan(
             engine::NoteKind::Footnote,
             names.footnotes.as_str(),
             doc.notes_dirty.footnotes,
-        );
+        )?;
         let (endnotes_present, mut endnotes_bytes) = notes_plan(
             engine::NoteKind::Endnote,
             names.endnotes.as_str(),
             doc.notes_dirty.endnotes,
-        );
+        )?;
         let synth_footnotes = !footnotes_present && footnotes_bytes.is_some();
         let synth_endnotes = !endnotes_present && endnotes_bytes.is_some();
         let synth_comments = !comments_already_present && comments_bytes.is_some();
@@ -5208,10 +5240,15 @@ fn write_docx_raw(
         .map(|(_, part, rel_type, content_type)| (rel_ids.mint(), part, rel_type, content_type))
         .collect();
 
-        /* Issue #60 — resolve every dirty paragraph's hyperlinks to an
-        `r:id`. */
-        let (hyperlink_rid_by_target, new_hyperlink_rel_entries) =
-            hyperlink_rel_map(doc, &existing_rels, &mut rel_ids);
+        /* Issue #60 — resolve the links of every paragraph the body
+        regenerates to an `r:id` of the main part. */
+        let comment_plan = (!doc.comment_ranges.is_empty())
+            .then(|| comment_anchors::CommentPlan::for_document(doc, &[]));
+        let (body_link_ids, new_body_links) = links::link_ids(
+            &links::regenerated_links(&doc.blocks, comment_plan.as_ref()),
+            &existing_rels,
+            || rel_ids.mint(),
+        );
 
         /* Phase 3 (#39) — regenerate every DIRTY header/footer part.
         A dirty rid with an existing rels entry replaces that part's
@@ -5224,12 +5261,6 @@ fn write_docx_raw(
         let mut hf_replacements: HashMap<String, Vec<u8>> = HashMap::new();
         /* (rid, part name, bytes, rel type, content type) */
         let mut hf_new_parts: Vec<(String, String, Vec<u8>, &str, &str)> = Vec::new();
-        /* Issue #72 — part-LOCAL rels files (`word/_rels/headerN.xml.rels`)
-        carrying hyperlink targets for regenerated parts: in-place
-        replacements for parts whose rels file exists (splice-only, so
-        foreign rows — images — survive), fresh appends otherwise. */
-        let mut hf_rels_replacements: HashMap<String, Vec<u8>> = HashMap::new();
-        let mut hf_rels_new: Vec<(String, Vec<u8>)> = Vec::new();
         {
             /* Issue #70 — plan only rids REFERENCED by some section's
             own slots. A relinked-away engine part stays in the tree
@@ -5284,66 +5315,14 @@ fn write_docx_raw(
                         (name, false)
                     }
                 };
-                /* Hyperlink targets in REGENERATED (dirty) paragraphs
-                need a part-local r:id. Clean paragraphs passthrough
-                their original markup, whose ids stay valid because
-                the rels splice below is strictly additive. */
-                let mut links: Vec<Hyperlink> = Vec::new();
-                for_each_hf_paragraph(blocks, &mut |para| {
-                    if para.dirty {
-                        /* Issue #81 — an internal `#name` anchor needs no
-                        relationship. */
-                        links.extend(
-                            para.hyperlinks
-                                .iter()
-                                .filter(|h| !h.target.starts_with('#'))
-                                .cloned(),
-                        );
-                    }
-                });
-                let mut link_map: HashMap<String, String> = HashMap::new();
-                if !links.is_empty() {
-                    let rels_name = hf_part_rels_name(&part_name);
-                    let existing_bytes = archive
-                        .other_entries
-                        .iter()
-                        .find(|(n, _)| n == &rels_name)
-                        .map(|(_, b)| b.as_slice());
-                    let parsed = existing_bytes
-                        .and_then(|b| crate::opc::relationships::parse_relationships(b).ok())
-                        .unwrap_or_default();
-                    let mut rows: Vec<NewRel<'_>> = Vec::new();
-                    let mut minted = 0u32;
-                    for h in &links {
-                        /* Issue #242 — a still-valid source `r:id` stays. */
-                        if note_verified_source_rid(h, &parsed, &mut link_map)
-                            || link_map.contains_key(&h.target)
-                        {
-                            continue;
-                        }
-                        let target = &h.target;
-                        if let Some(existing) = link_row(&parsed, target) {
-                            link_map.insert(target.clone(), existing.id.clone());
-                            continue;
-                        }
-                        minted += 1;
-                        let mut id = format!("ngeL{minted}");
-                        while parsed.items.iter().any(|r| r.id == id) {
-                            minted += 1;
-                            id = format!("ngeL{minted}");
-                        }
-                        rows.push(new_link(id.clone(), target.clone()));
-                        link_map.insert(target.clone(), id);
-                    }
-                    let base = existing_bytes.unwrap_or(EMPTY_RELS_XML.as_bytes());
-                    let rels_bytes = add_relationships(&rels_name, base, &rows)?.into_owned();
-                    if existing_bytes.is_some() {
-                        hf_rels_replacements.insert(rels_name, rels_bytes);
-                    } else {
-                        hf_rels_new.push((rels_name, rels_bytes));
-                    }
-                }
-                let bytes = build_hf_xml(blocks, header, &link_map, &archive.document_root_attrs);
+                /* Issue #72 — a link of a regenerated paragraph is a row
+                of the PART's rels. */
+                let ids = part_rels.link_ids(
+                    &part_name,
+                    &links::regenerated_links(blocks, None),
+                    &archive.other_entries,
+                )?;
+                let bytes = build_hf_xml(blocks, header, &ids, &archive.document_root_attrs);
                 if exists {
                     hf_replacements.insert(part_name, bytes);
                 } else {
@@ -5416,12 +5395,9 @@ fn write_docx_raw(
         save regenerates together, in document order (body, headers /
         footers, notes), so no `w:id` repeats across the package; the parts
         written through untouched reserve the ids they spell. */
-        let mut doc_xml = build_document_xml_with_root(
-            doc,
-            &hyperlink_rid_by_target,
-            &archive.document_root_attrs,
-        )
-        .into_bytes();
+        let mut doc_xml =
+            build_document_xml_with_root(doc, &body_link_ids, &archive.document_root_attrs)
+                .into_bytes();
         {
             let mut reserved = std::collections::HashSet::new();
             for (name, bytes) in &archive.other_entries {
@@ -5472,11 +5448,7 @@ fn write_docx_raw(
             external: false,
             named: false,
         }));
-        main_rows.extend(
-            new_hyperlink_rel_entries
-                .into_iter()
-                .map(|(id, target)| new_link(id, target)),
-        );
+        main_rows.extend(new_body_links);
         /* Phase 3 (#39) — a fresh header / footer part carries the ENGINE's
         rid verbatim (`ngeHfN` — collision-proof against Word's `rIdN`
         sequence by prefix). */
@@ -5561,13 +5533,14 @@ fn write_docx_raw(
                 /* Issue #135 — a header / footer / note part's rels gains
                 the rows of the new pictures it references (on top of a
                 hyperlink splice when the part was regenerated). */
-                let base = hf_rels_replacements
+                let base = part_rels
+                    .replaced
                     .get(name.as_str())
                     .map(Vec::as_slice)
                     .unwrap_or(bytes.as_slice());
                 zip.write_all(&add_relationships(name, base, rows)?)?;
                 media_rels_written.push(name.clone());
-            } else if let Some(new_bytes) = hf_rels_replacements.get(name.as_str()) {
+            } else if let Some(new_bytes) = part_rels.replaced.get(name.as_str()) {
                 /* Issue #72 — a regenerated part's rels file (additive
                 splice; foreign rows survive). */
                 zip.write_all(new_bytes)?;
@@ -5631,7 +5604,7 @@ fn write_docx_raw(
         }
         /* Issue #72 — fresh part-local rels files (`.rels` rides the
         `Default Extension="rels"` rule — no Content_Types Override). */
-        for (name, bytes) in &hf_rels_new {
+        for (name, bytes) in &part_rels.new {
             zip.start_file(name, opts)?;
             match media_rels_rows.get(name.as_str()) {
                 Some(rows) => {
@@ -6033,18 +6006,11 @@ fn hf_part_rels_name(part_entry: &str) -> String {
 fn build_hf_xml(
     blocks: &[Block],
     header: bool,
-    hyperlink_rel_map: &HashMap<String, String>,
+    hyperlink_rel_map: &LinkIds,
     root_attrs: &[(String, String)],
 ) -> Vec<u8> {
-    let mut has_image = false;
-    let mut has_link = false;
-    for_each_hf_paragraph(blocks, &mut |p| {
-        has_image |= p
-            .inline_objects
-            .iter()
-            .any(|o| matches!(o.kind, InlineKind::Image { .. }));
-        has_link |= !p.hyperlinks.is_empty();
-    });
+    let has_image = any_paragraph(blocks, &paragraph_has_image);
+    let has_link = any_paragraph(blocks, &has_external_link);
     let tag = if header { "w:hdr" } else { "w:ftr" };
     let mut out = String::with_capacity(512);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
@@ -6097,9 +6063,14 @@ fn build_hf_xml(
 /// reference addresses any more are dropped — Word would otherwise show
 /// orphaned notes — while the special separator stories always survive;
 /// a part synthesized from scratch gets Word's two stock separators.
+///
+/// `written` is [`written_notes`], `link_ids` the note part's own link ids
+/// (issue #285).
 fn build_notes_xml(
     kind: engine::NoteKind,
     doc: &DocumentTree,
+    written: &[(i32, &engine::NoteStory)],
+    link_ids: &LinkIds,
     root_attrs: &[(String, String)],
 ) -> Vec<u8> {
     let (root, entry) = match kind {
@@ -6107,26 +6078,9 @@ fn build_notes_xml(
         engine::NoteKind::Endnote => ("w:endnotes", "w:endnote"),
     };
     let stories = doc.note_stories(kind);
-    /* Issue #278 — every story's references count (cells, text boxes,
-    and every header / footer part — painted or not): a note referenced
-    only from a header must survive the save its part survives. */
-    let referenced: std::collections::HashSet<u32> = doc
-        .all_note_reference_anchors()
-        .into_iter()
-        .filter(|a| a.kind == kind)
-        .map(|a| a.id)
-        .collect();
-    let mut has_image = false;
-    let mut has_link = false;
-    for s in stories.values() {
-        for_each_hf_paragraph(&s.body, &mut |p| {
-            has_image |= p
-                .inline_objects
-                .iter()
-                .any(|o| matches!(o.kind, InlineKind::Image { .. }));
-            has_link |= !p.hyperlinks.is_empty();
-        });
-    }
+    let bodies = || written.iter().flat_map(|(_, s)| &s.body);
+    let has_image = any_paragraph(bodies(), &paragraph_has_image);
+    let has_link = any_paragraph(bodies(), &has_external_link);
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
     out.push('<');
@@ -6165,23 +6119,8 @@ fn build_notes_xml(
             "<{entry} w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p></{entry}>"
         ));
     }
-    let mut ids: Vec<i32> = stories.keys().copied().collect();
-    ids.sort_unstable();
-    /* Hyperlinks inside regenerated note paragraphs would need a
-    part-local rels row; none is minted yet (they degrade to plain
-    text on the regenerate path — clean paragraphs keep theirs). */
-    let no_links: HashMap<String, String> = HashMap::new();
-    for id in ids {
-        let Some(story) = stories.get(&id) else {
-            continue;
-        };
-        if story.note_type == engine::NoteType::Normal && !referenced.contains(&(id.max(0) as u32))
-        {
-            continue;
-        }
-        if !story.dirty
-            && let Some(src) = story.source_xml.as_deref()
-        {
+    for &(id, story) in written {
+        if let Some(src) = note_source(story) {
             out.push_str(&String::from_utf8_lossy(src));
             continue;
         }
@@ -6196,7 +6135,7 @@ fn build_notes_xml(
             engine::NoteType::ContinuationNotice => out.push_str(" w:type=\"continuationNotice\""),
         }
         out.push_str(&format!(" w:id=\"{id}\">"));
-        emit_blocks(&story.body, &mut out, &no_links);
+        emit_blocks(&story.body, &mut out, link_ids);
         out.push_str("</");
         out.push_str(entry);
         out.push('>');
@@ -6207,25 +6146,35 @@ fn build_notes_xml(
     out.into_bytes()
 }
 
-/// Walk every paragraph in a header/footer part's block list, one
-/// table-cell level deep — the same depth the body's overlay walks use.
-fn for_each_hf_paragraph<'a>(blocks: &'a [Block], f: &mut impl FnMut(&'a Paragraph)) {
-    for b in blocks {
-        match b {
-            Block::Paragraph(p) => f(p),
-            Block::Table(t) => {
-                for row in &t.rows {
-                    for cell in &row.cells {
-                        for nested in &cell.blocks {
-                            if let Block::Paragraph(p) = nested {
-                                f(p);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+/// The notes of `kind` a regenerated note part holds, in ascending `w:id`
+/// order: the special separator stories, and every normal note something
+/// still refers to. Issue #278 — every story's references count (cells, text
+/// boxes, and every header / footer part — painted or not): a note referenced
+/// only from a header must survive the save its part survives.
+fn written_notes(kind: engine::NoteKind, doc: &DocumentTree) -> Vec<(i32, &engine::NoteStory)> {
+    let referenced: std::collections::HashSet<u32> = doc
+        .all_note_reference_anchors()
+        .into_iter()
+        .filter(|a| a.kind == kind)
+        .map(|a| a.id)
+        .collect();
+    let mut notes: Vec<(i32, &engine::NoteStory)> = doc
+        .note_stories(kind)
+        .iter()
+        .map(|(id, story)| (*id, story))
+        .filter(|(id, story)| {
+            story.note_type != engine::NoteType::Normal
+                || referenced.contains(&((*id).max(0) as u32))
+        })
+        .collect();
+    notes.sort_unstable_by_key(|(id, _)| *id);
+    notes
+}
+
+/// The source bytes an untouched note is written with; `None` when it is
+/// regenerated.
+fn note_source(story: &engine::NoteStory) -> Option<&[u8]> {
+    story.source_xml.as_deref().filter(|_| !story.dirty)
 }
 
 /// Phase 3 (#39) — smallest positive N such that `word/{prefix}N.xml`
@@ -6247,238 +6196,6 @@ fn next_hf_part_name(
         }
         n = n.saturating_add(1);
     }
-}
-
-/// Issue #60 — the `<Relationship TargetMode="External">` row of a new link.
-fn new_link(id: String, target: String) -> NewRel<'static> {
-    NewRel {
-        id: id.into(),
-        rel_type: fam(HYPERLINK_REL_TYPE).into_owned().into(),
-        target: target.into(),
-        external: true,
-        named: true,
-    }
-}
-
-/// The hyperlink row of `rels` that already points at `target`, if any (a
-/// row of another type — a picture that shares the path — is no link).
-fn link_row<'r>(
-    rels: &'r crate::opc::relationships::Relationships,
-    target: &str,
-) -> Option<&'r crate::opc::relationships::Relationship> {
-    rels.items
-        .iter()
-        .find(|r| r.target == target && r.rel_type.ends_with("/hyperlink"))
-}
-
-/// Issue #242 — the lookup key under which [`hyperlink_rel_map`] records a
-/// *verified* source `r:id` (the rels part still maps it to the link's
-/// target). A NUL prefix can never collide with a target URL key.
-fn verified_rid_key(rid: &str) -> String {
-    format!("\u{0}{rid}")
-}
-
-/// Issue #242 — the `r:id` a regenerated `<w:hyperlink>` carried in the
-/// source, if any.
-fn source_rid(h: &Hyperlink) -> Option<&str> {
-    h.attrs
-        .iter()
-        .find(|a| a.name == "r:id")
-        .map(|a| a.value.as_str())
-}
-
-/// Issue #242 — the relationship id an external link is written with: its
-/// own source `r:id` while verified (so links sharing a URL keep their own
-/// rows), else the per-target id the pre-pass resolved.
-fn resolve_hyperlink_rid<'m>(
-    h: &Hyperlink,
-    hyperlink_rel_map: &'m HashMap<String, String>,
-) -> Option<&'m str> {
-    if let Some(rid) = source_rid(h)
-        && let Some((key, target)) = hyperlink_rel_map.get_key_value(&verified_rid_key(rid))
-        && *target == h.target
-    {
-        return Some(&key[1..]);
-    }
-    hyperlink_rel_map.get(&h.target).map(String::as_str)
-}
-
-/// Open one `<w:hyperlink>`. Returns `false` (nothing written) for an
-/// external link with no resolvable relationship — the runs then emit as
-/// plain text rather than a dangling `r:id`.
-///
-/// Issue #81 — `#name` is an internal bookmark anchor (a TOC entry);
-/// everything else resolves to a relationship. Issue #242 — a link read
-/// from `.docx` re-emits its source attributes in source order with the
-/// `r:id` / `w:anchor` value re-derived from the live target (verbatim
-/// when unchanged); an engine-authored link keeps the stock spelling.
-fn open_hyperlink(
-    h: &Hyperlink,
-    hyperlink_rel_map: &HashMap<String, String>,
-    out: &mut String,
-) -> bool {
-    let anchor = h.target.strip_prefix('#');
-    let rid = match anchor {
-        Some(_) => None,
-        None => match resolve_hyperlink_rid(h, hyperlink_rel_map) {
-            Some(rid) => Some(rid),
-            None => return false,
-        },
-    };
-    if h.attrs.is_empty() {
-        match (anchor, rid) {
-            (Some(anchor), _) => {
-                out.push_str("<w:hyperlink w:anchor=\"");
-                push_escaped_attr(anchor, out);
-                out.push_str("\" w:history=\"1\">");
-            }
-            (None, Some(rid)) => out.push_str(&format!("<w:hyperlink r:id=\"{rid}\">")),
-            (None, None) => return false,
-        }
-        return true;
-    }
-    let mut escaped_anchor = String::new();
-    if let Some(a) = anchor {
-        push_escaped_attr(a, &mut escaped_anchor);
-    }
-    out.push_str("<w:hyperlink");
-    let mut wrote_rid = false;
-    let mut wrote_anchor = false;
-    for a in &h.attrs {
-        let value = match a.name.as_str() {
-            /* An internal link has no relationship. */
-            "r:id" => match rid {
-                Some(rid) => {
-                    wrote_rid = true;
-                    rid
-                }
-                None => continue,
-            },
-            /* External links may carry a location inside the target —
-            kept verbatim; an internal link's anchor IS the target. */
-            "w:anchor" if anchor.is_some() => {
-                wrote_anchor = true;
-                escaped_anchor.as_str()
-            }
-            _ => a.value.as_str(),
-        };
-        out.push(' ');
-        out.push_str(&a.name);
-        out.push_str("=\"");
-        out.push_str(value);
-        out.push('"');
-    }
-    if let Some(rid) = rid
-        && !wrote_rid
-    {
-        out.push_str(&format!(" r:id=\"{rid}\""));
-    }
-    if anchor.is_some() && !wrote_anchor {
-        out.push_str(" w:anchor=\"");
-        out.push_str(&escaped_anchor);
-        out.push('"');
-    }
-    out.push('>');
-    true
-}
-
-/// Issue #60 — every external hyperlink belonging to a paragraph the
-/// writer is about to REGENERATE (`dirty`, walked recursively through
-/// table cells). A clean/passthrough paragraph keeps its original
-/// `<w:hyperlink r:id>` untouched inside its verbatim `source_xml`, so it
-/// never needs an entry here — only what THIS save actually re-derives
-/// from the `Paragraph.hyperlinks` overlay (which carries the resolved
-/// target URL; the source `r:id` rides `Hyperlink::attrs`, issue #242)
-/// needs a verified, reused or fresh id resolved.
-///
-/// Issue #282 — a clean paragraph a comment endpoint must be spliced into
-/// is regenerated too (`patch_clean_paragraph`, at least as the baseline
-/// it diffs against), so its links resolve like a dirty paragraph's.
-fn collect_dirty_hyperlinks(doc: &DocumentTree) -> Vec<&Hyperlink> {
-    fn walk<'a>(
-        blocks: impl IntoIterator<Item = &'a Block>,
-        plan: Option<&comment_anchors::CommentPlan>,
-        out: &mut Vec<&'a Hyperlink>,
-    ) {
-        for b in blocks {
-            match b {
-                /* Issue #384 — the regeneration probe regenerates every
-                paragraph. */
-                Block::Paragraph(p)
-                    if p.dirty
-                        || plan.is_some_and(|plan| plan.needs_patch(p))
-                        || regen_check::active() =>
-                {
-                    out.extend(p.hyperlinks.iter().filter(|h| !h.target.starts_with('#')));
-                }
-                Block::Paragraph(_) => {}
-                Block::Table(t) => {
-                    for row in &t.rows {
-                        for cell in &row.cells {
-                            walk(&cell.blocks, plan, out);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let plan = (!doc.comment_ranges.is_empty())
-        .then(|| comment_anchors::CommentPlan::for_document(doc, &[]));
-    let mut out = Vec::new();
-    walk(&doc.blocks, plan.as_ref(), &mut out);
-    out
-}
-
-/// Issue #242 — record `h`'s source `r:id` in `map` when the rels part
-/// still maps that id to the link's target (the link then keeps its own
-/// row, even when several rows share one URL). Returns whether it did.
-fn note_verified_source_rid(
-    h: &Hyperlink,
-    existing: &crate::opc::relationships::Relationships,
-    map: &mut HashMap<String, String>,
-) -> bool {
-    let Some(rid) = source_rid(h) else {
-        return false;
-    };
-    let verified = existing
-        .by_id(rid)
-        .is_some_and(|r| r.target == h.target && r.rel_type.ends_with("/hyperlink"));
-    if verified {
-        map.insert(verified_rid_key(rid), h.target.clone());
-    }
-    verified
-}
-
-/// Issue #60 — resolve every dirty-paragraph hyperlink to an `r:id`. A
-/// link whose source `r:id` is still valid keeps it (issue #242 — before
-/// that, links sharing one URL all collapsed onto the first matching
-/// row). Otherwise reuse an existing rels entry whose `Target` already
-/// matches, else mint a fresh one from `rel_ids`, the one counter of the
-/// main part's rels, so it can never collide with the parts this save
-/// creates. Returns the full lookup map (fed to `build_document_xml`
-/// for emission) plus the subset of `(rid, target)` pairs that are
-/// genuinely NEW and must be spliced into the rels part.
-fn hyperlink_rel_map(
-    doc: &DocumentTree,
-    existing: &crate::opc::relationships::Relationships,
-    rel_ids: &mut RelIds,
-) -> (HashMap<String, String>, Vec<(String, String)>) {
-    let mut map: HashMap<String, String> = HashMap::new();
-    let mut new_entries: Vec<(String, String)> = Vec::new();
-    for h in collect_dirty_hyperlinks(doc) {
-        if note_verified_source_rid(h, existing, &mut map) || map.contains_key(&h.target) {
-            continue;
-        }
-        let target = h.target.clone();
-        if let Some(row) = link_row(existing, &target) {
-            map.insert(target, row.id.clone());
-        } else {
-            let rid = rel_ids.mint();
-            new_entries.push((rid.clone(), target.clone()));
-            map.insert(target, rid);
-        }
-    }
-    (map, new_entries)
 }
 
 #[cfg(test)]
@@ -12187,3 +11904,8 @@ mod spacing_zero_tests;
 #[cfg(test)]
 #[path = "writer_formula_tests.rs"]
 mod formula_tests;
+
+/// Issues #285 / #164 — links and the relationships of the part they are in.
+#[cfg(test)]
+#[path = "writer_link_tests.rs"]
+mod link_tests;

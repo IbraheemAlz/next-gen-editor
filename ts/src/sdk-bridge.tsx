@@ -54,6 +54,8 @@ import {
     SymbolPicker,
     HeaderFooterButtons,
     FieldButtons,
+    LinkButton,
+    LinkCard,
     NoteButtons,
     TextBoxButton,
     HistoryButtons,
@@ -133,6 +135,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <SymbolPicker />
                         <HeaderFooterButtons />
                         <FieldButtons />
+                        <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />
                         <LayoutControls />
@@ -162,6 +165,8 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <ZoomControls />
                 </footer>
                 <TableContextMenu />
+                {/* Issue #846 - what a clicked link leads to. */}
+                <LinkCard />
                 <DevHud pollMs={1000} />
                 <TrapOverlay />
                 {/* Issue #315 — a degraded crash recovery says what was

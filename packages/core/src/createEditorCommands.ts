@@ -66,6 +66,9 @@ import type {
     BridgeColumn,
     FindQuery,
     MatchTarget,
+    DocumentPlace,
+    LinkAddress,
+    Point,
 } from './types';
 import type { LiveCommand } from './facadeMap';
 
@@ -371,6 +374,25 @@ export interface EditorCommands {
     replaceMatch(query: FindQuery, replacement: string): Promise<Event>;
     /** Replace every match, as one undo step. */
     replaceAllMatches(query: FindQuery, replacement: string): Promise<Event>;
+
+    /** Issue #846 — make the selection a link to `target`, or change the
+     *  link the caret touches or the selection lies in: its address when
+     *  `target` is given, its display text when `text` is. A collapsed caret
+     *  outside a link inserts a new one. One undo step; the caret goes to
+     *  the link's end. `normalizeLinkAddress` turns what a person typed
+     *  into a `target`; an address no editor opens is refused. */
+    setLink(target?: LinkAddress, text?: string): Promise<Event>;
+    /** Issue #846 — the link the caret touches, or every link the selection
+     *  reaches, becomes plain text. */
+    removeLink(): Promise<Event>;
+    /** Issue #846 — what `setLink` would act on (`LINK_CONTEXT`). */
+    getLinkContext(): Promise<Event>;
+    /** Issue #149 — the link under a page-local device-px point, without
+     *  moving the caret (`LINK_TARGET`). */
+    resolveLinkAtPoint(page: number, at: Point): Promise<Event>;
+    /** Issues #149 / #850 — put the caret at a bookmark or heading and
+     *  reveal it, also on a page that is not laid out yet. */
+    goToPlace(place: DocumentPlace): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
      * `crates/bridge/src/command.rs`. Issue #175 — `tablePath` addresses a
@@ -925,6 +947,16 @@ function build(
             dispatch({ type: 'SET_IMAGE_WRAP', path, at, wrap, story: story ?? [] }),
         getImageRects: () => dispatch({ type: 'GET_IMAGE_RECTS' }),
         getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),
+        setLink: (target, text) =>
+            dispatch({
+                type: 'SET_LINK',
+                ...(target === undefined ? {} : { target }),
+                ...(text === undefined ? {} : { text }),
+            }),
+        removeLink: () => dispatch({ type: 'REMOVE_LINK' }),
+        getLinkContext: () => dispatch({ type: 'GET_LINK_CONTEXT' }),
+        resolveLinkAtPoint: (page, at) => dispatch({ type: 'RESOLVE_LINK_AT_POINT', page, at }),
+        goToPlace: (place) => dispatch({ type: 'GO_TO_PLACE', place }),
 
         getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),
         find: (query, first_row, rows) => dispatch({ type: 'FIND', query, first_row, rows }),

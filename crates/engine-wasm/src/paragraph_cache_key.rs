@@ -413,6 +413,8 @@ pub(crate) fn paragraph_layout_key(
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
+        /* Issue #846 — read by the IME preview only, never cached. */
+        link_styles: _,
     } = sctx;
     theme_key.hash(&mut h);
     /* Issue #639 — the document's automatic tab grid (`scale` is hashed

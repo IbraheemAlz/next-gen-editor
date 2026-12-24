@@ -1261,6 +1261,11 @@ fn top_level_children(xml: &[u8]) -> Vec<Child> {
     out
 }
 
+/// Whether the `<w:pPr>` / `<w:rPr>` fragment `xml` has a child `name`.
+pub fn has_top_level_child(xml: &[u8], name: &[u8]) -> bool {
+    top_level_children(xml).iter().any(|c| c.0 == name)
+}
+
 fn attrs_of(e: &BytesStart) -> RawAttrs {
     e.attributes()
         .with_checks(false)

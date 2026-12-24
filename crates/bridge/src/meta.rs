@@ -676,6 +676,15 @@ command_meta! {
     GoToMatch { .. } => M::SELECT.journal_resolved() ; (query: T::Exempt("compared with the document, never stored")),
     ReplaceMatch { .. } => M::EDIT.protection(P::Text) ; (query: T::Exempt("compared with the document, never stored"), replacement: T::Body),
     ReplaceAllMatches { .. } => M::EDIT.protection(P::Text) ; (query: T::Exempt("compared with the document, never stored"), replacement: T::Body),
+    // Issue #846 - a link is formatting to the document's protection:
+    // recorded under `trackedChanges`, refused under every other mode.
+    SetLink { .. } => M::EDIT.protection(P::Formatting) ; (target: T::Nested, text: T::Line),
+    RemoveLink => M::EDIT.protection(P::Formatting) ; (),
+    GetLinkContext => M::QUERY ; (),
+    ResolveLinkAtPoint { .. } => M::QUERY ; (),
+    // Issues #149 / #850 - resolved against the model, not the layout: the
+    // journal keeps it as sent.
+    GoToPlace { .. } => M::SELECT ; (place: T::Exempt("compared with the document's bookmarks, never stored")),
 }
 
 impl CommandKind {
@@ -954,7 +963,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 130;
+    const EXPECTED_VARIANT_COUNT: usize = 135;
 
     #[test]
     fn command_meta_is_exhaustive() {

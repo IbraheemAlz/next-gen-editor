@@ -2042,6 +2042,11 @@ classify_variants! {
     GoToMatch { .. } => false,
     ReplaceMatch { .. } => false,
     ReplaceAllMatches { .. } => false,
+    SetLink { .. } => false,
+    RemoveLink => false,
+    GetLinkContext => false,
+    ResolveLinkAtPoint { .. } => false,
+    GoToPlace { .. } => false,
 }
 
 thread_local! {
@@ -2842,7 +2847,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 130;
+        const EXPECTED_VARIANT_COUNT: usize = 135;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

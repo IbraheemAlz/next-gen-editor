@@ -94,15 +94,14 @@ fn paragraph_semantics(
             .map(|_| engine::toc::entry_text(p))
             .unwrap_or_default(),
         links: p
-            .hyperlinks
-            .iter()
-            .filter(|h| h.start < h.end)
-            .map(|h| LinkSpan {
-                start: h.start,
-                end: h.end,
-                target: match h.target.strip_prefix('#') {
+            .links()
+            .into_iter()
+            .map(|l| LinkSpan {
+                start: l.start,
+                end: l.end,
+                target: match l.address.strip_prefix('#') {
                     Some(name) => LinkTarget::Bookmark(name.to_string()),
-                    None => LinkTarget::Uri(h.target.clone()),
+                    None => LinkTarget::Uri(l.address),
                 },
             })
             .collect(),

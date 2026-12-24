@@ -87,6 +87,8 @@ export {
 export type { ScrollView, ViewBox } from './caretReveal';
 
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
+export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddress';
+export type { TypedLinkAddress } from './linkAddress';
 export { shortcutChord, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';
 
@@ -306,6 +308,10 @@ export type {
     MatchTarget,
     ReplaceReport,
     OutlineBookmark,
+    DocumentPlace,
+    LinkAddress,
+    LinkDestination,
+    LinkInfo,
 } from './types';
 
 /* Issue #312 - a zoom keeps the caret (or the viewport centre) where it is:

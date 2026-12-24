@@ -148,7 +148,7 @@ pub enum SelectionKind {
 }
 
 /// Axis-aligned rectangle in CSS pixels.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct Rect {
     pub x: f32,
