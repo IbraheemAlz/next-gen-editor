@@ -170,7 +170,13 @@ fn a_bookmark_is_found_wherever_the_file_keeps_it() {
     ];
     p.source_markup = Some(Box::new(SourceMarkup {
         text_len: 9,
-        markers: vec![marker(5, "Mid&amp;Way"), marker(2, "_Toc2")],
+        markers: vec![
+            marker(5, "Mid&amp;Way"),
+            SourceMarker {
+                toc_bookmark: Some("_Toc2".into()),
+                ..marker(2, "_Toc2")
+            },
+        ],
         ..Default::default()
     }));
     p.body_xml = Some(Box::new(BodyPassthrough {
@@ -183,27 +189,28 @@ fn a_bookmark_is_found_wherever_the_file_keeps_it() {
     assert_eq!(
         p.bookmarks_at(),
         [
+            ("Before".into(), 0),
             ("_Toc1".into(), 0),
             ("_Toc2".into(), 2),
             ("Mid&Way".into(), 5),
-            ("Before".into(), 0),
-        ]
+        ],
+        "in document order"
     );
 
-    let places = doc(vec![Block::Paragraph(body("x")), Block::Paragraph(p)]).bookmark_places();
-    let got: Vec<_> = places
-        .iter()
-        .map(|b| (b.name.as_str(), b.path == BlockPath::top(1), b.offset))
+    /* A start nothing closes is no bookmark (ECMA-376 §17.13.6.2). */
+    let doc = doc(vec![Block::Paragraph(body("x")), Block::Paragraph(p)]);
+    let got: Vec<_> = doc
+        .bookmarks()
+        .into_iter()
+        .map(|b| (b.name, b.start.path == BlockPath::top(1), b.start.offset))
         .collect();
     assert_eq!(
         got,
         [
-            ("_Toc1", true, 0),
-            ("Before", true, 0),
-            ("_Toc2", true, 2),
-            ("Mid&Way", true, 5),
-        ],
-        "in document order"
+            ("Before".into(), true, 0),
+            ("_Toc1".into(), true, 0),
+            ("_Toc2".into(), true, 2),
+        ]
     );
     assert!(is_hidden_bookmark("_Toc1") && !is_hidden_bookmark("Mid&Way"));
 }

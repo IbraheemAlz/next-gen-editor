@@ -1078,7 +1078,7 @@ fn a_heading_gets_a_bookmark_a_link_can_point_at() {
         .with_place_bookmark(&BlockPath::top(0))
         .expect("a place");
     assert_eq!(name, "_Hlk100000001", "names differ in more than case");
-    assert_eq!(out.anchor_place(&name), Some(at(0)));
+    assert_eq!(out.anchor_place(&name).map(|(_, b)| b.start), Some(at(0)));
     /* The next link to the same heading finds it. */
     let (again, second) = out
         .with_place_bookmark(&BlockPath::top(0))
@@ -1089,8 +1089,7 @@ fn a_heading_gets_a_bookmark_a_link_can_point_at() {
 }
 
 /// Where a link's place is: names match exactly first, then in any case;
-/// `_top` is the document's start; a bookmark in a text box or a note is
-/// where that is anchored.
+/// `_top` is the document's start; a bookmark of a note is in the note.
 #[test]
 fn a_place_is_found_by_its_bookmark() {
     let marked = |text: &str, name: &str| Paragraph {
@@ -1124,18 +1123,26 @@ fn a_place_is_found_by_its_bookmark() {
             dirty: false,
         },
     );
-    let place = |name: &str| doc.anchor_place(name);
-    let top = |block, offset| Some(LogicalPos::new(BlockPath::top(block), offset));
+    let place = |name: &str| {
+        let (story, mark) = doc.anchor_place(name)?;
+        Some((story.is_body(), mark.start))
+    };
+    let top = |block, offset| Some((true, LogicalPos::new(BlockPath::top(block), offset)));
     assert_eq!(place("Budget"), top(1, 0));
     assert_eq!(place("budget"), top(0, 0));
     assert_eq!(place("BUDGET"), top(0, 0), "in any case, the first");
-    assert_eq!(place("InNote"), top(2, 2));
+    assert_eq!(place("InNote"), Some((false, at(0))));
     assert_eq!(place("_top"), top(0, 0));
     assert_eq!(place("gone"), None);
-    assert_eq!(doc.place_title(&at(0)).as_deref(), Some("One"));
+    let title = |name: &str| {
+        let (story, mark) = doc.anchor_place(name)?;
+        doc.place_title(&story, &mark.start)
+    };
+    assert_eq!(title("budget").as_deref(), Some("One"));
+    assert_eq!(title("InNote").as_deref(), Some("note"));
 
     /* A link says the name as the bookmark does. */
-    let spelled = |name: &str| doc.anchor(name).map(|(_, spelled)| spelled);
+    let spelled = |name: &str| doc.anchor_place(name).map(|(_, mark)| mark.name);
     assert_eq!(spelled("Budget").as_deref(), Some("Budget"));
     assert_eq!(spelled("BUDGET").as_deref(), Some("budget"));
     assert_eq!(spelled("innote").as_deref(), Some("InNote"));

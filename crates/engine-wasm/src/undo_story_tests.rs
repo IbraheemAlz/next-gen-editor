@@ -131,7 +131,7 @@ fn undo_of_a_replace_all_stays_in_the_text_box() {
     let mut clicked = engine_with(box_document());
     ok(&mut clicked, put_caret(1, 9));
     let (page, at) = point_in_box(&clicked, 0);
-    let enter = vec![
+    let enter = [
         put_caret(1, 9),
         Command::PlaceCaretAtPoint { page, at },
         put_caret(0, 3),

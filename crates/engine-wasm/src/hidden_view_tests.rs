@@ -592,7 +592,13 @@ fn a_jump_to_a_hidden_bookmark_does_not_lay_everything_out() {
         park(&mut e, bpos_top(0, 0));
         let name = "far".to_string();
         let place = bridge::DocumentPlace::Bookmark { name };
-        let evt = apply(&mut e, Command::GoToPlace { place });
+        let evt = apply(
+            &mut e,
+            Command::GoToPlace {
+                place,
+                select: false,
+            },
+        );
         assert!(drawn(&evt)[2] > 0.0, "hidden: {hidden}");
         let snap = e.layout_snapshot.borrow();
         let laid = snap.as_ref().expect("a layout");

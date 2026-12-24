@@ -212,28 +212,7 @@ pub(super) fn shown_insertion(
     at: &BridgeLogicalPos,
     len: usize,
 ) -> DocumentTree {
-    let path = bridge_to_engine_path(at.path.clone());
-    let end = at.offset.saturating_add(len as u32);
-    let style = doc.paragraph_at_path(&path).and_then(|p| {
-        let walk = CaretWalk::of(&doc);
-        let hides = walk
-            .text(&path)?
-            .hidden()
-            .iter()
-            .any(|&(lo, hi)| lo < end && hi > at.offset);
-        let layer = hides.then(|| doc.table_layer_at(&path));
-        layer.map(|layer| {
-            walk.hidden.in_table_cell(layer.as_ref()).typing_style(
-                &p.delete_text(at.offset, end),
-                at.offset,
-                &doc.char_styles,
-            )
-        })
-    });
-    match style {
-        Some(style) => doc.set_span_style(to_engine_pos(at.clone()), end, style),
-        None => doc,
-    }
+    doc.with_shown_text(&to_engine_pos(at.clone()), len)
 }
 
 /// [`shown_insertion`] for text with paragraph breaks in it, put in from
