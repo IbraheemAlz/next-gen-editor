@@ -416,14 +416,14 @@ fn a_restored_session_has_the_same_controls() {
     let want = saved(&mut e);
     assert_eq!(shape(&mut e), "ab<c>|<d>ef<|one| two>");
     let split = |(i, at): (usize, usize)| {
-        let at = Some(bpos_top(i as u32, at as u32));
+        let at = bpos_top(i as u32, at as u32);
         [
             Command::SetSelection {
                 range: BridgeLogicalRange {
-                    start: at.clone().unwrap(),
-                    end: at.clone().unwrap(),
+                    start: at.clone(),
+                    end: at.clone(),
                 },
-                caret: at.unwrap(),
+                caret: at,
             },
             Command::SplitParagraph { at: None },
         ]
