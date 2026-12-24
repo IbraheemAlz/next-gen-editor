@@ -139,6 +139,7 @@ mod live_place;
 mod mark_selection;
 mod missing_glyphs;
 mod mixed_look;
+mod note_convert;
 mod note_nav;
 mod note_numbers;
 mod note_options;
@@ -1465,16 +1466,19 @@ enum StoryTarget {
 impl StoryTarget {
     /// The part of the package this story is written in: the ids in its
     /// markup are the ids of that part.
-    fn package_part(&self) -> format_docx::StoryPart {
-        use engine::{NoteKind, StoryRoot};
+    fn package_part(&self, doc: &DocumentTree) -> format_docx::StoryPart {
+        use engine::{NoteAnchor, NoteKind, StoryRoot};
         use format_docx::StoryPart;
         /* A text box is part of the paragraph it stands in. */
         match self.part().map(|story| story.root) {
             None | Some(StoryRoot::Body) => StoryPart::Body,
             Some(StoryRoot::Header(rid)) => StoryPart::Header(rid),
             Some(StoryRoot::Footer(rid)) => StoryPart::Footer(rid),
-            Some(StoryRoot::Note(NoteKind::Footnote, _)) => StoryPart::Footnotes,
-            Some(StoryRoot::Note(NoteKind::Endnote, _)) => StoryPart::Endnotes,
+            /* A converted note, of the one it was read from. */
+            Some(StoryRoot::Note(kind, id)) => match doc.note_rows(NoteAnchor::to_note(kind, id)) {
+                NoteKind::Footnote => StoryPart::Footnotes,
+                NoteKind::Endnote => StoryPart::Endnotes,
+            },
         }
     }
 
@@ -12988,6 +12992,7 @@ impl Engine {
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
             Command::GoToNote => self.do_go_to_note(),
+            Command::ConvertNotes { notes } => self.do_convert_notes(notes),
             Command::GetParagraphProperties => self.do_get_paragraph_properties(),
             Command::SetParagraphProperties { range, patch } => {
                 self.over_selection(range, |e, r| e.do_set_paragraph_properties(r, patch))
@@ -23552,7 +23557,7 @@ impl Engine {
         let labels = || self.taken_note_markers();
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
-        let from = self.active_story.package_part();
+        let from = self.active_story.package_part(source);
         let objects = format_docx::ObjectCopier::new(source, &from);
         /* Issue #1086 — the notes it refers to. */
         let notes = source.copied_notes(&block_slice, false);
@@ -37980,6 +37985,9 @@ mod strike_line_tests;
 /// Issue #1213 — lines and backgrounds stand on whole device pixels.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod whole_pixel_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod note_convert_tests;
 
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]

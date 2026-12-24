@@ -97,6 +97,7 @@ import type {
     PageBorderPages,
     LineNumberingPatch,
     NoteNumbering,
+    NotesToConvert,
     BridgeDropCap,
     CaptionChapter,
     CaptionNumber,
@@ -784,6 +785,10 @@ export interface EditorCommands {
     /** Issue #133 — from the note reference at the caret into its note, and
      *  from a note back behind its reference. */
     goToNote(): Promise<Event>;
+    /** Issue #1340 — footnotes become endnotes and endnotes footnotes, where
+     *  their references stand: the open note or the one at the caret
+     *  (`This`), all of one kind, or `All` of both. */
+    convertNotes(notes: NotesToConvert): Promise<Event>;
     /** Issue #70 — Word's "Link to Previous" for the ACTIVE story's
      *  slot: `false` forks a private copy owned by the story's
      *  section; `true` clears the slot so it inherits again
@@ -1630,6 +1635,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'ENTER_HEADER_FOOTER', page, area }),
         exitHeaderFooter: () => dispatch({ type: 'EXIT_HEADER_FOOTER' }),
         goToNote: () => dispatch({ type: 'GO_TO_NOTE' }),
+        convertNotes: (notes) => dispatch({ type: 'CONVERT_NOTES', notes }),
         setHeaderFooterLink: (linked) =>
             dispatch({ type: 'SET_HEADER_FOOTER_LINK', linked }),
         setTitlePage: (enabled) => dispatch({ type: 'SET_TITLE_PAGE', enabled }),

@@ -2419,6 +2419,31 @@ pub enum Command {
     ApplyFormattingPatches {
         patches: Vec<TextAttrsPatch>,
     },
+    /// Issue #1340 — footnotes become endnotes, endnotes footnotes: the text
+    /// with all that stands in it, the references where they are. One undo
+    /// step, none where there is no such note. In review mode the old
+    /// reference is struck and the new one inserted. Answers
+    /// `SelectionChanged`; an open note stays open as what it is now. Refused
+    /// with `NoSuchTarget`: `This` with no note at the caret; with
+    /// `ControlContentLocked`: only notes whose reference a control locks.
+    ConvertNotes {
+        notes: NotesToConvert,
+    },
+}
+
+/// Issue #1340 — the notes [`Command::ConvertNotes`] is about.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum NotesToConvert {
+    /// The open note, else the one whose reference is selected or beside the
+    /// caret, as for [`Command::GoToNote`].
+    This,
+    /// Every footnote.
+    Footnotes,
+    /// Every endnote.
+    Endnotes,
+    /// Every note, each to the other kind.
+    All,
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what
