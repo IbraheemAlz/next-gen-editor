@@ -634,6 +634,7 @@ fn paragraph_with(f: MathFormula) -> Paragraph {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     p
 }

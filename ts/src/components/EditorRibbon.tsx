@@ -21,6 +21,7 @@ import {
     ChangeButtons,
     ChangeCaseMenu,
     ChartDataButton,
+    ChartsMenu,
     ClearFormattingButton,
     ClipboardButton,
     CloseHeaderFooterButton,
@@ -222,6 +223,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 <RibbonGroup label="Objects" icon={<Icon name="picture" />} keep={5}>
                     <InsertTableButton />
                     <InsertImageButton />
+                    <ChartsMenu />
                 </RibbonGroup>
                 <RibbonGroup
                     label="Links"

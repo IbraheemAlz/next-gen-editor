@@ -39,7 +39,7 @@ struct Drawn {
 }
 
 /// The lines of some pages.
-type PageLines = Option<(Range<usize>, Vec<LineGeom>)>;
+pub(super) type PageLines = Option<(Range<usize>, Vec<LineGeom>)>;
 
 /// Whether `now` is the place `then`, `by` top-level blocks further on.
 fn is_moved(then: &BridgeLogicalPos, now: &BridgeLogicalPos, by: i64) -> bool {

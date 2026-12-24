@@ -170,6 +170,7 @@ fn formatting_links_objects_and_marks_stay_with_their_text() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     }];
     p.props.alignment = Some(Alignment::Center);
     let mut doc = body(&["", "end"]);

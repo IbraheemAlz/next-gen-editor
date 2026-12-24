@@ -65,12 +65,10 @@ import { focusEditorInput } from './focus';
 import { interfaceLanguage, t } from './language';
 import { isEvenPage, textLeftOn } from './pageSide';
 import { protectionGate } from './protectionGate';
+import { rulerTicks, type Tick } from './rulerTicks';
 import './Ruler.css';
 
-const PT_PER_INCH = 72;
 const PX_PER_PT = 96 / 72; /* CSS px per layout pt (1 in = 96 px / 72 pt). */
-const MAJOR_PER_INCH = 1;
-const MINOR_PER_INCH = 8; /* 0.125-inch tick spacing. */
 
 interface DragState {
     kind: 'first-line' | 'left-indent' | 'end-indent' | 'tab-move' | 'tab-add';
@@ -175,13 +173,6 @@ const A4_FALLBACK = {
     margin_left_pt: 72,
     margin_right_pt: 72,
 };
-
-/** A mark: px from the page's left edge, and its number when it has one. */
-interface Tick {
-    x: number;
-    major: boolean;
-    label: string;
-}
 
 /** The engine tells the page's measures with every key: only a list that looks
  *  different is a new one, or each key would build all marks anew. */
@@ -615,30 +606,16 @@ export const Ruler: Component<RulerProps> = (props) => {
         return middle === null ? 0 : middle - totalPx() / 2;
     };
 
-    const drawnTicks = (): Tick[] => {
-        const tot = totalWidthPt();
-        const out: Tick[] = [];
-        const ticksPerPt = MINOR_PER_INCH / PT_PER_INCH;
-        const totalTicks = Math.floor(tot * ticksPerPt);
-        for (let i = 0; i <= totalTicks; i++) {
-            const pt = i / ticksPerPt;
-            const major = i % MINOR_PER_INCH === 0;
-            /* Label inches relative to the content area's leading edge —
-             * the canonical Word ruler convention. `pt` is physical
-             * px-from-page-left, so map through the physical leading-edge
-             * anchor (Bug C — asymmetric-margin safe). */
-            const contentPt = isRtl() ? leadingEdgePhysPt() - pt : pt - leadingEdgePhysPt();
-            let label = '';
-            if (major && contentPt >= 0 && contentPt <= contentWidthPt() + 0.1) {
-                const inches = contentPt / PT_PER_INCH;
-                if (Math.abs(inches) > 0.01) {
-                    label = Math.round(inches).toString();
-                }
-            }
-            out.push({ x: ptToPx(pt), major, label });
-        }
-        return out;
-    };
+    const drawnTicks = (): Tick[] =>
+        rulerTicks(
+            {
+                pageWidth: totalWidthPt(),
+                textLeft: physLeftMarginPt(),
+                textWidth: contentWidthPt(),
+                rtl: isRtl(),
+            },
+            pxPerPt(),
+        );
     const ticks = createMemo(drawnTicks, undefined, { equals: sameTicks });
 
     /* ---- handle positions ------------------------------------------ */

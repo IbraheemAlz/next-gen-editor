@@ -2342,7 +2342,7 @@ fn run_notes_roundtrip() -> Result<()> {
     let fixture_bytes = build_footnotes_endnotes_docx();
     let a = read_docx(&fixture_bytes).context("read notes fixture")?;
     let doc_a = &a.document;
-    let normal = |m: &std::collections::HashMap<i32, engine::NoteStory>| {
+    let normal = |m: &engine::Parts<i32, engine::NoteStory>| {
         m.values()
             .filter(|s| s.note_type == NoteType::Normal)
             .count()

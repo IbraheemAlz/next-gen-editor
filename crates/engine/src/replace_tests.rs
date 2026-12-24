@@ -539,6 +539,7 @@ fn hidden_text_stays_when_what_is_around_it_is_replaced() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     }];
     let doc = replaced(&doc_of(p), "abcd", "longer");
     assert_eq!(first(&doc).text, "longer\u{FFFC}");
@@ -789,6 +790,7 @@ fn reviewed_paragraph(words: usize, next: &mut impl FnMut(usize) -> usize) -> Pa
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         stops = (p.text.char_indices().map(|(i, _)| i as u32))
             .chain([p.text.len() as u32])

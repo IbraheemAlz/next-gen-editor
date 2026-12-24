@@ -143,6 +143,7 @@ fn far_text_boxes_are_read_and_hidden_text_is_not() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     last.spans.push(engine::StyleRun {
         start: 3,

@@ -780,6 +780,7 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetTableProperties { .. }
             | C::DistributeTable { .. }
             | C::AutoFitTable { .. }
+            | C::MoveTableLine { .. }
             | C::SetParagraphBorders { .. }
             | C::ModifyStyle { .. }
             | C::InsertSectionBreak { .. }
@@ -832,6 +833,7 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::SetShapeLook { .. }
             | C::InsertShape { .. }
             | C::SetChart { .. }
+            | C::InsertChart { .. }
             | C::PasteHtml { .. }
     )
 }
@@ -872,6 +874,7 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
             | C::ApplyTableStyle { .. }
             | C::DistributeTable { .. }
             | C::AutoFitTable { .. }
+            | C::MoveTableLine { .. }
             | C::SortTable { .. }
     )
 }

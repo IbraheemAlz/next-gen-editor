@@ -133,6 +133,7 @@ fn picture(at: u32) -> engine::InlineObject {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     }
 }
 

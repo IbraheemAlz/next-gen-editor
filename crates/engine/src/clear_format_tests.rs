@@ -380,6 +380,7 @@ fn objects_links_and_fields_are_not_formatting() {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         p.inline_objects = vec![
             object(

@@ -24,6 +24,30 @@ pub(super) struct LineColumn {
     /// [`PageColumn::inset`], counted from the left edge of the page: the
     /// margins of a page can be the mirrored ones of the page in front.
     inset: f32,
+    /// Issue #185 — of a line in a table beside the text.
+    pub(super) beside: Option<BesideText>,
+}
+
+/// A table beside the text: which block of its page it is, and its left and
+/// right edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct BesideText {
+    pub(super) block: usize,
+    pub(super) left: f32,
+    pub(super) right: f32,
+}
+
+impl BesideText {
+    pub(super) fn of(page: &PageBox, block: usize, content_x: f32) -> Option<Self> {
+        let here = page.decor.beside.iter().any(|t| t.block == block);
+        let table = page.blocks.get(block).filter(|_| here)?;
+        let left = content_x + table.origin().x;
+        Some(Self {
+            block,
+            left,
+            right: left + table.size().width,
+        })
+    }
 }
 
 impl LineColumn {
@@ -33,7 +57,16 @@ impl LineColumn {
             left: content_x + column.band.x,
             right: content_x + column.band.right(),
             inset: content_x + column.inset,
+            beside: None,
         }
+    }
+
+    /// Issue #185 — whether Up and Down go from a line of `from` to one of
+    /// this column at `x`: out of the text into a table beside it only where
+    /// `x` is over that table.
+    pub(super) fn opens_at(&self, x: f32, from: &Self) -> bool {
+        let same = (self.order.0, self.beside) == (from.order.0, from.beside);
+        same || self.beside.is_none_or(|t| x >= t.left && x < t.right)
     }
 
     pub(super) fn page(&self) -> usize {

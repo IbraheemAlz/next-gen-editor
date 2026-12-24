@@ -314,6 +314,7 @@ impl Vml<'_> {
             },
             line: self.line(s, kind),
             text: if own_story { None } else { self.text(s) },
+            shadow: None,
             text_color: None,
             own_story,
         }
@@ -382,6 +383,7 @@ impl Vml<'_> {
             },
             head: head("start"),
             tail: head("end"),
+            stripes: Default::default(),
         })
     }
 

@@ -428,6 +428,31 @@ describe('clean marker and archived session (#388)', () => {
         );
     });
 
+    it('a log has the name of its document, and an entry with it (#1258)', async () => {
+        const inLog = async (): Promise<string | undefined> =>
+            (await log.loadRecoveryLog()).documentName;
+        await log.appendCommand(1, insert('a'));
+        await log.writeDocumentName('Draft.docx');
+        await log.writeDocumentName('Report.docx');
+        expect(await inLog()).toBe('Report.docx');
+        const report = await log.archiveLog();
+
+        await log.openEventLog('doc-2');
+        expect(await inLog()).toBeUndefined();
+        await log.appendCommand(1, insert('b'));
+        const none = await log.archiveLog();
+        const entries = await log.listArchive();
+        const entry = (id: string): unknown => entries.find((e) => e.id === id);
+        expect(entry(report)).toHaveProperty('documentName', 'Report.docx');
+        expect(entry(none)).not.toHaveProperty('documentName');
+
+        await log.restoreArchive(report);
+        expect(await inLog()).toBe('Report.docx');
+        /* Another document took its place in the same session. */
+        await log.writeDocumentName(undefined);
+        expect(await inLog()).toBeUndefined();
+    });
+
     it('restoreArchive with no archive leaves the active log alone', async () => {
         await log.appendCommand(1, insert('keep'));
         expect(await log.restoreArchive()).toBe(false);

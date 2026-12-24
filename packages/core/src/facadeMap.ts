@@ -118,6 +118,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_PICTURE_WATERMARK: 'setPictureWatermark',
     GET_CHART: 'getChart',
     SET_CHART: 'setChart',
+    INSERT_CHART: 'insertChart',
     INSERT_HORIZONTAL_LINE: 'insertHorizontalLine',
     INSERT_PAGE_NUMBERS: 'insertPageNumbers',
     REMOVE_PAGE_NUMBERS: 'removePageNumbers',
@@ -127,6 +128,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
     SET_SHAPE_LOOK: 'setShapeLook',
     INSERT_SHAPE: 'insertShape',
+    GET_TABLE_FRAMES: 'internal', // pointer pipeline
+    MOVE_TABLE_LINE: 'internal', // pointer pipeline
+    SELECT_TABLE_LINES: 'internal', // pointer pipeline
     INSERT_EQUATION: 'insertEquation',
     SET_EQUATION_LAYOUT: 'setEquationLayout',
     GO_TO_NOTE: 'goToNote',
@@ -334,6 +338,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setPictureWatermark: ['SET_PICTURE_WATERMARK'],
         getChart: ['GET_CHART'],
         setChart: ['SET_CHART'],
+        insertChart: ['INSERT_CHART'],
         insertHorizontalLine: ['INSERT_HORIZONTAL_LINE'],
         insertPageNumbers: ['INSERT_PAGE_NUMBERS'],
         removePageNumbers: ['REMOVE_PAGE_NUMBERS'],

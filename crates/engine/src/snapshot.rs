@@ -1401,7 +1401,7 @@ mod tests {
         for (k, v) in styles.into_iter().rev() {
             b.styles.insert(k, v);
         }
-        let headers: Vec<_> = b.headers.drain().collect();
+        let headers: Vec<_> = std::mem::take(&mut b.headers).into_iter().collect();
         for (k, v) in headers.into_iter().rev() {
             b.headers.insert(k, v);
         }
