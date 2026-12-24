@@ -4335,8 +4335,8 @@ pub struct InlineObject {
     )]
     pub drawing: Option<std::sync::Arc<drawing::Drawing>>,
     /// Issue #1338 — how a PICTURE is shown, read from its `<pic:spPr>`: the
-    /// outline it is cut to, what lies behind it and its border. Its frame
-    /// says nothing: size, crop and turn are the picture's own
+    /// outline it is cut to, what lies behind it, its border and its shadow. Its
+    /// frame says nothing: size, crop and turn are the picture's own
     /// ([`InlineKind::Image`]). `None` for a plain picture and for every other
     /// object. A read-only view like [`Self::drawing`]: a save writes
     /// [`Self::source_xml`].
