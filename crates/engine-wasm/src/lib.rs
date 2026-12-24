@@ -105,6 +105,8 @@ mod page_marks;
 mod paragraph_cache;
 mod paragraph_cache_key;
 mod paragraph_decor;
+/// Issue #1195 — Delete over whole paragraphs takes the last one's mark.
+mod paragraph_delete;
 mod paragraph_gap;
 mod pdf_semantics;
 /// Issue #853 — crop, turn, mirror, size and place of a picture.
@@ -473,6 +475,9 @@ struct EngineSnapshotV1 {
     /// selection (and in pre-#489 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #1195 — [`MarkSelection::by_paragraphs`] of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    marked_paragraphs: bool,
     /// Issue #774 — the selection around each `doc_history` entry's undo
     /// step (`Engine::undo_carets`, index-aligned; `None` where none was
     /// recorded), with the typing burst the CURRENT step still collects:
@@ -550,6 +555,17 @@ struct SelectionState {
     kind: SelectionKind,
 }
 
+/// Issue #489 — see `Engine::mark_selection`.
+#[derive(Clone, Debug, PartialEq)]
+struct MarkSelection {
+    /// The ordered ends of the selection it was noted for.
+    ends: (BridgeLogicalPos, BridgeLogicalPos),
+    /// Issue #1195 — the user selected paragraphs, by a triple-click or a
+    /// drag that grows by them: a deletion takes the last one's mark too
+    /// (`paragraph_delete`).
+    by_paragraphs: bool,
+}
+
 /// Epic #555 row 35 — the selection around one undo step
 /// (`Engine::undo_carets`). Issue #774 — persisted with the snapshot's
 /// undo window (`EngineSnapshotV1::undo_carets`).
@@ -557,6 +573,10 @@ struct SelectionState {
 struct UndoCarets {
     /// Before the command that pushed the step: what Undo restores.
     before: SelectionState,
+    /// Issue #1195 — `before` held the mark of its last paragraph
+    /// ([`MarkSelection`], with its `by_paragraphs`), and does again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<bool>,
     /// After it (or after the last command that amended it): what Redo
     /// restores.
     after: SelectionState,
@@ -598,6 +618,7 @@ struct BeforeStep {
     step: Option<u64>,
     revision: u64,
     selection: Option<SelectionState>,
+    mark: Option<bool>,
     story: StoryTarget,
     stash: Option<SelectionState>,
 }
@@ -1785,7 +1806,7 @@ pub struct Engine {
     /// reaches the mark as the live one did. Stored on `Engine`, like
     /// `caret_affinity`, so the many `SelectionState` literals stay
     /// untouched.
-    mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    mark_selection: Option<MarkSelection>,
     /// Issue #708 — counts the layout requests that could not be served
     /// (no layout config / font: a crash-recovery replay), split into a
     /// command's EFFECT and its display (paint, reply geometry), so
@@ -11651,6 +11672,10 @@ impl Engine {
         BeforeStep {
             step: self.undo.current_step(),
             revision: self.undo.revision(),
+            mark: self
+                .live_mark()
+                .filter(|_| selection == self.selection)
+                .map(|m| m.by_paragraphs),
             selection,
             story: self.active_story.clone(),
             stash: self.stashed_body_selection.clone(),
@@ -11675,6 +11700,7 @@ impl Engine {
                 let (story, stash) = (&self.active_story, &self.stashed_body_selection);
                 self.undo_carets.entry(step).or_insert_with(|| UndoCarets {
                     before,
+                    mark: was.mark,
                     after,
                     story_after: (*story != was.story).then(|| story.clone()),
                     stash: (*stash != was.stash).then(|| {
@@ -11732,9 +11758,13 @@ impl Engine {
             ideal_x: None,
             ..sel.clone()
         });
+        let mark = entry.mark.filter(|_| !redo);
         self.active_story = to.clone();
         if !self.story_active() {
             self.stashed_body_selection = None;
+        }
+        if let Some(by_paragraphs) = mark {
+            self.note_mark(by_paragraphs);
         }
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
@@ -13724,6 +13754,7 @@ impl Engine {
             package_hash: None,
             theme,
             mark_selection: self.live_mark_selection().cloned(),
+            marked_paragraphs: self.live_mark().is_some_and(|m| m.by_paragraphs),
             undo_carets,
             markup_view: self.markup_view(),
         }
@@ -13992,7 +14023,10 @@ impl Engine {
         self.stashed_body_selection = s.stashed_body_selection;
         self.pending_format = s.pending_format;
         self.copied_format = s.copied_format;
-        self.mark_selection = s.mark_selection;
+        self.mark_selection = s.mark_selection.map(|ends| MarkSelection {
+            ends,
+            by_paragraphs: s.marked_paragraphs,
+        });
         /* Issue #615 — never persisted: a restored session extends from
         its (snapped) selection ends. */
         self.placed_ends = None;
@@ -16419,9 +16453,13 @@ impl Engine {
     /// ([`Engine::mark_selection`]), while the live selection is still
     /// exactly that range.
     fn live_mark_selection(&self) -> Option<&(BridgeLogicalPos, BridgeLogicalPos)> {
+        self.live_mark().map(|m| &m.ends)
+    }
+
+    fn live_mark(&self) -> Option<&MarkSelection> {
         let sel = self.selection.as_ref()?;
         let marked = self.mark_selection.as_ref()?;
-        (ordered(sel.anchor.clone(), sel.caret.clone()) == *marked).then_some(marked)
+        (ordered(sel.anchor.clone(), sel.caret.clone()) == marked.ends).then_some(marked)
     }
 
     /// Whether `[start, end]` is the live selection and holds the mark of
@@ -16435,10 +16473,16 @@ impl Engine {
     /// paragraph selection, a cell selection) includes the paragraph mark
     /// of its last paragraph, as Word selects it with them.
     fn note_selection_includes_its_mark(&mut self) {
-        self.mark_selection = self
-            .selection
-            .as_ref()
-            .map(|s| ordered(s.anchor.clone(), s.caret.clone()));
+        self.note_mark(false);
+    }
+
+    /// [`Self::note_selection_includes_its_mark`]; `by_paragraphs`: see
+    /// [`MarkSelection`].
+    fn note_mark(&mut self, by_paragraphs: bool) {
+        self.mark_selection = self.selection.as_ref().map(|s| MarkSelection {
+            ends: ordered(s.anchor.clone(), s.caret.clone()),
+            by_paragraphs,
+        });
     }
 
     /// Issue #509 — the `(start, end)` ranges a PARAGRAPH-level command
@@ -18157,7 +18201,7 @@ impl Engine {
         let evt = self.do_set_selection(BridgeLogicalRange { start, end }, caret);
         if matches!(unit, SelectionUnit::Paragraph) && matches!(evt, Event::SelectionChanged { .. })
         {
-            self.note_selection_includes_its_mark();
+            self.note_mark(true);
         }
         evt
     }
@@ -22213,7 +22257,7 @@ impl Engine {
     /// [`DocumentTree::tracked_delete_whole_table`]), any other range goes
     /// through [`Self::delete_or_mark`]. `doc` is the body or (issue #368)
     /// the active story.
-    fn delete_selection_or_mark(
+    fn delete_range_or_mark(
         &self,
         doc: &DocumentTree,
         start: &BridgeLogicalPos,
@@ -23001,6 +23045,7 @@ impl Engine {
             media: Vec::new(),
             range: None,
             own_html: None,
+            cut_html: None,
         };
         let Some(sel) = self.selection.clone() else {
             return empty;
@@ -23022,6 +23067,7 @@ impl Engine {
         body's). */
         let mut doc = self.selection_doc();
         let mut end = end;
+        let cuts_mark = self.takes_last_mark(&doc, &start, &end);
         /* Issue #1105 — the copy holds what a cut takes: a floating object
         that stays in its paragraph would stand there twice after a paste. */
         let with_mark = self.includes_its_mark(&start, &end);
@@ -23065,9 +23111,17 @@ impl Engine {
         let all = whole.as_deref().unwrap_or(&block_slice);
         let all_notes = source.copied_notes(all, true);
         let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
-        let own_html = hides.then(|| {
-            let objects = objects.with_hidden_text();
-            engine::html::to_clipboard_html_with(all, source, &objects, &all_notes).html
+        let objects = objects.with_hidden_text();
+        let kept = |blocks: &[engine::Block]| {
+            engine::html::to_clipboard_html_with(blocks, source, &objects, &all_notes).html
+        };
+        let own_html = hides.then(|| kept(all));
+        /* Issue #1195 — a cut takes the last paragraph's mark along where its
+        paragraph goes: the empty paragraph behind it says so (`html`). */
+        let cut_html = cuts_mark.then(|| {
+            let mut all = all.to_vec();
+            all.push(engine::Block::Paragraph(engine::Paragraph::default()));
+            kept(&all)
         });
         let media = media
             .into_iter()
@@ -23105,6 +23159,7 @@ impl Engine {
             media,
             range,
             own_html,
+            cut_html,
         }
     }
 
@@ -23286,6 +23341,16 @@ impl Engine {
             kind: SelectionKind::Linear,
         });
         let (start, end) = ordered(sel.anchor, sel.caret);
+        /* Issue #1195 — over whole paragraphs the last one's mark stays, and
+        ends what is pasted: the copy's own would add an empty line. */
+        let mut blocks_in = blocks_in;
+        if self.live_mark().is_some_and(|m| m.by_paragraphs)
+            && engine::html::ends_with_its_mark(&html)
+            && let [_, .., engine::Block::Paragraph(last)] = &blocks_in[..]
+            && last.text.is_empty()
+        {
+            blocks_in.pop();
+        }
         /* Issue #605 — as typing: the separators a double-click selects
         after a word stay before the next one. */
         let end = typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
@@ -38808,6 +38873,10 @@ mod floating_steps_tests;
 /* Issue #1105 - one between selected letters stays. */
 #[cfg(test)]
 mod floating_delete_tests;
+
+/* Issue #1195 - a paragraph selected as such goes with its mark. */
+#[cfg(test)]
+mod paragraph_delete_tests;
 
 #[cfg(test)]
 mod header_switch_undo_tests;

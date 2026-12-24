@@ -251,7 +251,9 @@ A range whose ends sit in different containers of one story (body text into a ta
 
 9. **A floating picture or text box whose anchor lies between the selected letters stays** (issue #1105; Word for the web, 2026-12-24): the letters go, for Delete, Backspace, Cut, typing and a paste over them, also when the selection runs from inside one paragraph into the next. It goes with its whole paragraph, from the start to the mark (a triple click, Ctrl+A, a paragraph in the middle of the selection), and when it is selected itself. A copy of such a selection holds the letters alone, so a cut word pasted back does not bring a second picture. Word keeps the two paragraphs of such a selection apart; ours joins them, as without a picture.
 
-`[DONE]` (issues #561, #615, #618, #756, #757, #1105).
+10. **Whole paragraphs selected as such go with the mark of the last one** (issue #1195; Word for the web and Google Docs, 2026-12-24): after a triple-click, or a drag by paragraphs behind it, Delete, Backspace and Cut leave no empty line, and Undo brings the paragraph back selected. Typing, a paste, Enter and an IME commit over it keep the mark. The same text selected by the keys (Home, Shift+End) leaves its empty line, as in Google Docs; Word takes the paragraph there too. The last paragraph of a document, cell, header, note or text box has nothing to go into and stays, empty; so does (not measured) one whose mark ends a section or a content control. Right above a table the paragraph goes too (IV.11, item 2). Review mode records the mark. What a Cut took is what its paste brings back, a paragraph with its look; a Copy stays the text (not measured).
+
+`[DONE]` (issues #561, #615, #618, #756, #757, #1105, #1195).
 
 ### IV.11 — A collapsed Delete / Backspace at a table's edge
 

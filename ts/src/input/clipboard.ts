@@ -50,6 +50,15 @@ export interface ClipboardFlavours {
     media?: ClipboardMedia[] | undefined;
     /** Issue #914 — `html` with the hidden text no flavour has. */
     own_html?: string | undefined;
+    /** Issue #1195 — what a cut takes, where that is more: the mark of the
+     *  last paragraph too. */
+    cut_html?: string | undefined;
+}
+
+/** Issue #1195 — the flavours of a cut: what is kept back for its paste is
+ *  what the cut takes out of the document. */
+export function asCut<T extends Pick<ClipboardFlavours, 'own_html' | 'cut_html'>>(copied: T): T {
+    return copied.cut_html === undefined ? copied : { ...copied, own_html: copied.cut_html };
 }
 
 /** Issue #579 — nothing to copy. A selection of pictures alone has an
@@ -261,7 +270,7 @@ export async function cut(client: ClipboardClient): Promise<void> {
     const evt = await copied;
     if (evt.type !== 'CLIPBOARD_PAYLOAD' || isEmptyPayload(evt)) return;
     if (!document.hasFocus()) refocusHiddenInput();
-    await writeRich(evt);
+    await writeRich(asCut(evt));
     /* The plan and the delete's post share one task: nothing can be posted
        between them. */
     const plan = planCutDelete(before, client.sentWrites, evt.range);

@@ -946,6 +946,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         own_html: Option<String>,
+        /// Issue #1195 — what a CUT of this selection takes, where that is
+        /// more than a copy: the mark of its last paragraph too, for a
+        /// selection of whole paragraphs. Kept by the shell in the place of
+        /// `own_html` when the selection is cut, so the paste brings back a
+        /// paragraph, not only its letters. Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        cut_html: Option<String>,
     },
 
     /// Sprint 10 — broadcast a short, human-readable message describing
@@ -2989,6 +2997,7 @@ mod a11y_note_wire_tests {
             media: vec![],
             range: None,
             own_html: None,
+            cut_html: None,
         })
         .unwrap();
         assert!(text.get("media").is_none(), "{text}");
@@ -3012,6 +3021,7 @@ mod a11y_note_wire_tests {
             }],
             range: None,
             own_html: None,
+            cut_html: None,
         })
         .unwrap();
         assert_eq!(

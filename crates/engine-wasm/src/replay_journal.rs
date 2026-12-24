@@ -46,6 +46,8 @@ pub(crate) struct SelectionSession {
     active_story: StoryTarget,
     pending_format: Option<TypingFormat>,
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
+    /// Issue #1195 — [`MarkSelection::by_paragraphs`] of it.
+    marked_paragraphs: bool,
     caret_affinity: CaretAffinity,
     caret_line_hint: LineHint,
     /// Issue #615 — [`Engine::placed_ends`] while they are live: the next
@@ -226,7 +228,11 @@ impl Engine {
             stashed_body_selection: self.stashed_body_selection.clone(),
             active_story: self.active_story.clone(),
             pending_format: self.pending_format.clone(),
-            mark_selection: self.mark_selection.clone(),
+            mark_selection: self.mark_selection.as_ref().map(|m| m.ends.clone()),
+            marked_paragraphs: self
+                .mark_selection
+                .as_ref()
+                .is_some_and(|m| m.by_paragraphs),
             caret_affinity: self.caret_affinity,
             caret_line_hint: self.caret_line_hint,
             placed_ends: self.live_placed_ends().map(|p| JournalPlacedEnds {
@@ -401,7 +407,10 @@ impl Engine {
         self.stashed_body_selection = session.stashed_body_selection;
         self.active_story = session.active_story;
         self.pending_format = session.pending_format;
-        self.mark_selection = session.mark_selection;
+        self.mark_selection = session.mark_selection.map(|ends| MarkSelection {
+            ends,
+            by_paragraphs: session.marked_paragraphs,
+        });
         self.caret_affinity = session.caret_affinity;
         self.caret_line_hint = session.caret_line_hint;
         self.revalidate_selection_session();

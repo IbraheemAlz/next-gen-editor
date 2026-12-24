@@ -851,7 +851,7 @@ impl DocumentTree {
     /// Issue #756 — this tree with the mark of the paragraph at `para`
     /// recorded as deleted by `review`'s author. `None` at a path that is
     /// no paragraph.
-    pub(crate) fn with_mark_recorded_deleted(
+    pub fn with_mark_recorded_deleted(
         &self,
         para: &BlockPath,
         review: ReviewStamp<'_>,

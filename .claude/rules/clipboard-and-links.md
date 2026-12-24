@@ -35,7 +35,8 @@ paths:
   comments and empty spans on all four clipboard paths; the async ones turn `href="#x"` into an address of the
   page, so a place in the document is also in `data-nge-href`.
 - **Hidden text is on no flavour.** The copy that has it (`CLIPBOARD_PAYLOAD.own_html`) stays in the page
-  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none.
+  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none. A cut of
+  whole paragraphs keeps `cut_html` there instead (`asCut`, #1195): it ends with the mark the cut took.
 - **A field** is `data-nge-field` (and Word's `mso-field-code`) around its result; one over several paragraphs is
   written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its settings.
 - **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;

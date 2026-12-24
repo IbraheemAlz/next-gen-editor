@@ -49,6 +49,7 @@ export interface CachedClipboardPayload {
     plain: string;
     html: string;
     own_html?: string | undefined;
+    cut_html?: string | undefined;
 }
 
 export interface ClipboardPrefetchStats {
@@ -158,7 +159,8 @@ export function createClipboardPrefetch(
             .dispatch(cmd)
             .then((evt) => {
                 if (!matches(stamp) || evt.type !== 'CLIPBOARD_PAYLOAD') return;
-                entry = { ...stamp, plain: evt.plain, html: evt.html, own_html: evt.own_html };
+                const { plain, html, own_html, cut_html } = evt;
+                entry = { ...stamp, plain, html, own_html, cut_html };
             })
             .catch(() => {
                 /* Non-fatal: a failed prefetch only means the next copy
@@ -225,7 +227,8 @@ export function createClipboardPrefetch(
                 enabled && entry !== null && matches(entry) && client.writesInFlight === 0;
             if (hit && entry) {
                 counters.hits += 1;
-                return { plain: entry.plain, html: entry.html, own_html: entry.own_html };
+                const { plain, html, own_html, cut_html } = entry;
+                return { plain, html, own_html, cut_html };
             }
             counters.misses += 1;
             return null;
