@@ -236,16 +236,18 @@ test('on a picture: it is selected, and the rows are the picture\'s', async ({ p
     const [picture] = await waitForImages(page, 1);
     await clickRect(page, picture!.rect, { button: 'right' });
     await expect(page.locator('.image-handles')).toBeVisible();
-    expect(await rows(page)).toEqual([
-        ...CLIPBOARD,
-        'Link…',
-        'New Comment',
-        '-',
-        'Wrap Text',
-        'Alt text…',
-        'Size and Position…',
-        'Crop',
-    ]);
+    await expect
+        .poll(() => rows(page))
+        .toEqual([
+            ...CLIPBOARD,
+            'Link…',
+            'New Comment',
+            '-',
+            'Wrap Text',
+            'Alt text…',
+            'Size and Position…',
+            'Crop',
+        ]);
     await expect(row(page, /^Copy/)).toBeEnabled();
 
     /* The keys: the letter of a row, and the arrow into its list. */

@@ -33,7 +33,7 @@ type Mods = 'ctrl' | 'ctrl-shift' | 'ctrl-alt' | 'cmd-shift' | 'alt' | 'alt-shif
 interface Row {
     /** The first chord a platform has is the one the tooltip shows. */
     readonly keys: readonly (readonly [Mods, string])[];
-    readonly run: Command | 'font-dialog' | 'new-comment';
+    readonly run: Command | 'font-dialog' | 'formatting-marks' | 'new-comment';
 }
 
 const op = (what: SelectionFormat): Command => ({ type: 'FORMAT_SELECTION', op: what });
@@ -117,10 +117,12 @@ const TABLE = {
         run: { type: 'INSERT_COLUMN_BREAK' },
     },
     equation: { keys: [['alt', 'Equal']], run: { type: 'INSERT_EQUATION' } },
+    'formatting-marks': { keys: [['ctrl-shift', 'KeyP']], run: 'formatting-marks' },
 } as const satisfies Readonly<Record<string, Row>>;
 
 export type FormatShortcutId = keyof typeof TABLE;
-/** What a key does: post this command, or open a dialog or box. */
+/** What a key does: post this command, or ask the control that owns it
+ *  (`requestUi`). */
 export type FormatShortcutAction = Row['run'];
 
 const ROWS: Readonly<Record<FormatShortcutId, Row>> = TABLE;

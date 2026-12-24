@@ -159,6 +159,7 @@ fn formatting_links_objects_and_marks_stay_with_their_text() {
         end: 7,
         target: "https://example.org/".into(),
         attrs: Vec::new(),
+        in_drawing: false,
     }];
     p.inline_objects = vec![InlineObject {
         at: 8,

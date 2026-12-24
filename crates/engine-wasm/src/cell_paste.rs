@@ -99,23 +99,16 @@ pub(crate) fn locked_in_cells(
 ) -> Option<ControlRefusal> {
     let guard = doc.control_guard()?;
     let t = doc.table_at_path(table)?;
-    let columns = (t.grid_width() as u32).min(rect.right + 1);
-    let mut seen = std::collections::BTreeSet::new();
-    for r in rect.top..(t.rows.len() as u32).min(rect.bottom + 1) {
-        for g in rect.left..columns {
-            let Some((row, cell)) = t.owner_at_grid(r, g).filter(|o| seen.insert(*o)) else {
-                continue;
-            };
-            let col = cell as u32;
-            let cell = table.clone().push(engine::PathStep::Cell { row, col });
-            let Some((first, last)) = doc.cell_paragraph_bounds(&cell) else {
-                continue;
-            };
-            let len = doc.paragraph_at_path(&last).map_or(0, |p| p.text.len());
-            let (start, end) = (EnginePos::new(first, 0), EnginePos::new(last, len as u32));
-            if let Some(why) = guard.refusal(&start, &end, false) {
-                return Some(why);
-            }
+    for (row, cell) in t.owners_in_rect(rect) {
+        let (row, col) = (row as u32, cell as u32);
+        let cell = table.clone().push(engine::PathStep::Cell { row, col });
+        let Some((first, last)) = doc.cell_paragraph_bounds(&cell) else {
+            continue;
+        };
+        let len = doc.paragraph_at_path(&last).map_or(0, |p| p.text.len());
+        let (start, end) = (EnginePos::new(first, 0), EnginePos::new(last, len as u32));
+        if let Some(why) = guard.refusal(&start, &end, false) {
+            return Some(why);
         }
     }
     None

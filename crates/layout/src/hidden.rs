@@ -17,6 +17,7 @@
 //! buffer of its own, so every glyph stands for bytes on one side.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use engine::{SeamSide, VisibleText};
 use text_pipeline::Hyphenator;
@@ -28,6 +29,7 @@ use crate::paragraph::{InlineObjectInfo, ParagraphConfig};
 /// A paragraph's text as a reader sees it, with everything that addresses
 /// it moved along.
 pub(crate) struct Shown<'t> {
+    stored: &'t str,
     text: VisibleText<'t>,
     spans: Vec<StyleSpan>,
     objects: Vec<InlineObjectInfo>,
@@ -81,6 +83,7 @@ impl<'t> Shown<'t> {
             .filter(|(r, _)| r.start < r.end)
             .collect();
         Some(Shown {
+            stored: cfg.text,
             text,
             spans,
             objects,
@@ -124,6 +127,10 @@ impl<'t> Shown<'t> {
                 run.source_range = self.text.to_stored(r.start, SeamSide::After)
                     ..self.text.to_stored(r.end, SeamSide::Before);
             }
+        }
+        if let Some(source) = p.source.as_mut().map(Arc::make_mut) {
+            source.text = self.stored.into();
+            source.end = self.text.to_stored(source.end, SeamSide::Before);
         }
         p
     }

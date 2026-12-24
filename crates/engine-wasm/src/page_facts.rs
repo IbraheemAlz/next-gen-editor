@@ -25,9 +25,15 @@ pub(super) struct PageFacts {
     blocks: Option<(u32, u32)>,
     /// How the page opens.
     opens: Opening,
+    /// The first row above the page's own ones that has text here: a cell
+    /// merged over rows goes on beside the later ones (issue #1053).
+    merged_from: Option<(u32, u32)>,
     /// The page's body lines, and the space they answer a click in, lie
     /// between these depths, counted from the page's top edge.
     reach: (f32, f32),
+    /// A picture of the body, or whatever else is selected like one, stands on
+    /// the page: in a line, beside the text or in a text box.
+    pub(super) pictures: bool,
     /// Issue #602 — what of its header's and footer's drawings is in the body.
     band_drawings: Vec<layout::BandDrawing>,
 }
@@ -54,7 +60,7 @@ impl Opening {
 }
 
 /// A name no page has.
-fn new_name() -> u64 {
+pub(super) fn new_name() -> u64 {
     static NAMES: AtomicU64 = AtomicU64::new(1);
     NAMES.fetch_add(1, Ordering::Relaxed)
 }
@@ -138,10 +144,31 @@ pub(super) fn extend(
                 .sum(),
             blocks: tops().min().zip(tops().max()),
             opens,
+            merged_from: placed.iter().filter_map(merged_from).min(),
             reach: (reach.top, reach.bottom),
+            pictures: holds_pictures(page),
             band_drawings: page.band_drawings(),
         });
     }
+}
+
+/// Whether [`Engine::image_geometry`] finds something of the body on `page`.
+fn holds_pictures(page: &PageBox) -> bool {
+    fn in_block(block: &LayoutBlock) -> bool {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                let runs = p.lines.iter().flat_map(|l| &l.runs);
+                runs.flat_map(|r| r.glyphs.iter())
+                    .any(|g| g.inline_picture.is_some())
+            }
+            LayoutBlock::Table(t) => {
+                let cells = t.rows.iter().flat_map(|r| &r.cells);
+                cells.flat_map(|c| &c.content).any(in_block)
+            }
+        }
+    }
+    let of_body = |f: &layout::FloatBox| matches!(f.anchor, layout::FloatAnchorRef::Body { .. });
+    page.floats.iter().any(of_body) || page.blocks.iter().any(in_block)
 }
 
 /// Add the facts the last layout had of the pages behind: the same pages,
@@ -159,6 +186,7 @@ pub(super) fn append(
         if by != 0 {
             let moved = |b: u32| (i64::from(b) + by).max(0) as u32;
             page.blocks = page.blocks.map(|(a, b)| (moved(a), moved(b)));
+            page.merged_from = page.merged_from.map(|(b, row)| (moved(b), row));
         }
         if seam {
             let placed = placed_on(pages, paths, facts.len());
@@ -184,6 +212,16 @@ fn placed_on<'a>(
 ) -> Vec<Placed<'a>> {
     let blocks = pages[i].blocks.iter();
     blocks.zip(paths.get(i).into_iter().flatten()).collect()
+}
+
+/// [`PageFacts::merged_from`] of one table: its block and the row.
+fn merged_from(&(block, path): &Placed<'_>) -> Option<(u32, u32)> {
+    let LayoutBlock::Table(table) = block else {
+        return None;
+    };
+    let cells = table.rows.iter().flat_map(|r| &r.cells);
+    let row = cells.filter_map(|c| c.content_of).map(|(row, _)| row).min();
+    lazy_nav::top_block_of(path).zip(row)
 }
 
 /// The last text of the pages `facts` are of.
@@ -247,6 +285,31 @@ fn place_of(path: &BridgeBlockPath) -> Option<Place> {
     Some((idx, row))
 }
 
+/// Finds the pages of a place without a look at each of them, and where they
+/// stand.
+#[derive(Default)]
+pub(super) struct PageOrder {
+    /// Per page: one past the last block on it or in front of it.
+    done: Vec<u32>,
+    /// Per page: the first block on it or behind it.
+    ahead: Vec<u32>,
+    tops: Vec<f32>,
+}
+
+impl PageOrder {
+    /// All pages that may hold a line of the blocks from `first` to `last`.
+    fn pages_for(&self, first: u32, last: u32) -> Range<usize> {
+        let start = self.done.partition_point(|&done| done <= first);
+        let end = self.ahead.partition_point(|&ahead| ahead <= last);
+        start..end.max(start)
+    }
+
+    /// The top edge of page `i`, from the document's.
+    pub(super) fn top_of(&self, i: usize) -> f32 {
+        self.tops.get(i).copied().unwrap_or_default()
+    }
+}
+
 impl LayoutSnapshot {
     /// Whether page `i` has a line from `from` to `to`.
     fn holds(&self, i: usize, from: Place, to: Place) -> bool {
@@ -279,14 +342,50 @@ impl LayoutSnapshot {
         start: &BridgeBlockPath,
         end: &BridgeBlockPath,
     ) -> Option<Range<usize>> {
+        self.pages_between(&self.order(0.0), start, end)
+    }
+
+    /// [`Self::pages_of`] for one place of many.
+    pub(super) fn pages_between(
+        &self,
+        order: &PageOrder,
+        start: &BridgeBlockPath,
+        end: &BridgeBlockPath,
+    ) -> Option<Range<usize>> {
         let (from, to) = (place_of(start)?, place_of(end)?);
-        let mut pages = 0..self.pages.len();
+        let mut pages = order.pages_for(from.0, to.0);
         let first = pages.find(|&i| self.holds(i, from, to))?;
         let last = pages
             .rev()
             .find(|&i| self.holds(i, from, to))
             .unwrap_or(first);
         Some(first..last + 1)
+    }
+
+    /// The order the pages stand in, `gap` apart.
+    pub(super) fn order(&self, gap: f32) -> PageOrder {
+        let mut order = PageOrder::default();
+        let (mut done, mut top) = (0, 0.0);
+        for (page, facts) in self.pages.iter().zip(&self.facts) {
+            done = facts.blocks.map_or(done, |(_, last)| done.max(last + 1));
+            order.done.push(done);
+            order.tops.push(top);
+            top += page.size.height + gap;
+        }
+        let mut ahead = u32::MAX;
+        let from_the_end = self.facts.iter().rev().map(|facts| {
+            ahead = facts.blocks.map_or(ahead, |(first, _)| ahead.min(first));
+            ahead
+        });
+        order.ahead = from_the_end.collect();
+        order.ahead.reverse();
+        order
+    }
+
+    /// The first top-level block with a line on one of `pages`.
+    pub(super) fn first_block_on(&self, pages: Range<usize>) -> Option<u32> {
+        let blocks = self.facts[pages].iter().filter_map(|f| f.blocks);
+        blocks.map(|(first, _)| first).min()
     }
 
     /// The first page the paragraph at `path`, or its table row, is on.
@@ -303,8 +402,27 @@ impl LayoutSnapshot {
     }
 
     /// `pages` and the ones around them that hold the rest of a paragraph or
-    /// of a table row on them.
-    pub(super) fn whole(&self, pages: Range<usize>) -> Range<usize> {
+    /// of a table row on them, a merged cell's text beside later rows too.
+    pub(super) fn whole(&self, mut pages: Range<usize>) -> Range<usize> {
+        let merged = |i: usize| {
+            let (block, row) = self.facts.get(i)?.merged_from?;
+            Some((block, Some(row)))
+        };
+        loop {
+            pages = self.whole_rows(pages);
+            let above = pages.clone().filter_map(merged).min();
+            let above = above.and_then(|row| (0..pages.start).find(|&i| self.holds(i, row, row)));
+            let behind =
+                merged(pages.end).is_some_and(|row| pages.clone().any(|i| self.holds(i, row, row)));
+            if above.is_none() && !behind {
+                return pages;
+            }
+            pages = above.unwrap_or(pages.start)..pages.end + usize::from(behind);
+        }
+    }
+
+    /// [`Self::whole`] but for merged cells.
+    fn whole_rows(&self, pages: Range<usize>) -> Range<usize> {
         let (mut start, mut end) = (pages.start, pages.end);
         let text = |i: &usize| self.facts[*i].blocks.is_some();
         if let Some(mut at) = (start..end).find(text) {

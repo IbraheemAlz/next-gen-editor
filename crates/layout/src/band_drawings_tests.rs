@@ -93,6 +93,7 @@ fn lines(n: usize, width: f32, y: f32) -> LayoutBlock {
         direction: text_pipeline::ShapingDirection::Ltr,
         marker: None,
         source_paragraph_id: 0,
+        source: None,
         fields: Vec::new(),
         page_break_after_line: Vec::new(),
         borders: None,

@@ -1,8 +1,9 @@
 //! Generates the synthetic `.docx` load files the memory-profile harness
 //! (D5.2) and the performance harness (D5.3) run against —
 //! `tests/perf/{50,100,250,500}p.docx`, plus (issue #379) the table-heavy
-//! `tests/perf/tables-30p.docx` and (issue #922) one table of 5,000 rows,
-//! `tests/perf/table-5000r.docx`.
+//! `tests/perf/tables-30p.docx`, (issue #922) one table of 5,000 rows,
+//! `tests/perf/table-5000r.docx`, and (issues #1144, #1148, #1163) 500 pages
+//! somebody has reviewed, `tests/perf/review-500p.docx`.
 //!
 //! Each `Np.docx` holds `pages * PARAS_PER_PAGE` filler paragraphs. The
 //! table fixture is ~30 pages of 3-deep nested autofit tables. The
@@ -26,7 +27,10 @@
 //! `cargo run -p perf-fixtures --release`. The output is deterministic, so
 //! a no-op run leaves the working tree clean.
 
-use engine::{Block, DocumentTree, FontFamily, Paragraph, SpanStyle, Table, TableCell, TableRow};
+use engine::{
+    Block, BlockPath, DocumentTree, FontFamily, ImageBlob, LogicalPos, Paragraph, SpanStyle, Table,
+    TableCell, TableRow,
+};
 use format_docx::read_docx;
 use format_docx::writer::build_minimal_docx;
 use std::fs;
@@ -57,6 +61,10 @@ const TOWER_DEPTH: usize = 3;
 /// Issue #922 — the rows of the one long table (three columns).
 const LONG_TABLE_ROWS: usize = 5000;
 
+/// The pages of `review-500p.docx`, and the comments spread over them.
+const REVIEW_PAGES: usize = 500;
+const REVIEW_COMMENTS: usize = 300;
+
 fn main() {
     let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/perf");
     fs::create_dir_all(&out_dir).expect("create tests/perf");
@@ -75,6 +83,7 @@ fn main() {
 
     write_table_fixture(&out_dir);
     write_long_table(&out_dir);
+    write_review_fixture(&out_dir);
     write_engine_anchor();
 }
 
@@ -265,6 +274,54 @@ fn write_long_table(out_dir: &Path) {
     fs::write(&path, &bytes).expect("write the long table .docx");
     println!(
         "[perf-fixtures] table-5000r -> {LONG_TABLE_ROWS} rows, {} bytes",
+        bytes.len()
+    );
+}
+
+/// One transparent pixel.
+const PNG: [u8; 67] = *b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\
+    \x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82";
+
+/// `review-500p.docx`: the text of `500p.docx` with what a review leaves in
+/// it. A picture on the first page, comments on every second page, a tracked
+/// change in the first and in the last paragraph: each of them once made a
+/// key on any page read, or lay out, all of them.
+fn write_review_fixture(out_dir: &Path) {
+    const WHEN: &str = "2026-12-24T09:00:00Z";
+    let paragraphs = REVIEW_PAGES * PARAS_PER_PAGE;
+    let texts = (0..paragraphs).map(|i| format!("Paragraph {i:05}. {FILLER}"));
+    let mut doc = as_calibrated(DocumentTree::from_paragraphs(texts));
+    let at = |paragraph: usize, offset| LogicalPos::new(BlockPath::top(paragraph as u32), offset);
+    for n in 0..REVIEW_COMMENTS {
+        let on = n * paragraphs / REVIEW_COMMENTS;
+        let text = format!("Comment {n}");
+        let ends = (at(on, 0), at(on, 9));
+        doc = doc
+            .insert_comment(ends.0, ends.1, text, "Ada".into(), WHEN.into())
+            .0;
+    }
+    for paragraph in [0, paragraphs - 1] {
+        let end = at(paragraph, 16);
+        doc = doc.tracked_insert_text(end, " New.", "Ada".into(), WHEN.into());
+    }
+    let picture = ImageBlob {
+        content_type: "image/png".into(),
+        data: PNG.to_vec().into(),
+    };
+    doc = doc.insert_inline_image_at(at(2, 0), picture, 914_400, 457_200);
+    let bytes = build_minimal_docx(&doc).expect("build the reviewed .docx");
+
+    let parsed = read_docx(&bytes)
+        .expect("re-read the reviewed .docx")
+        .document;
+    assert_eq!(parsed.comment_defs.len(), REVIEW_COMMENTS, "comments");
+    assert_eq!(parsed.revision_entries().len(), 2, "tracked changes");
+    assert_eq!(parsed.count_framed_objects(), 1, "pictures");
+
+    let path = out_dir.join("review-500p.docx");
+    fs::write(&path, &bytes).expect("write the reviewed .docx");
+    println!(
+        "[perf-fixtures] review-500p -> {paragraphs} paragraphs, {REVIEW_COMMENTS} comments, {} bytes",
         bytes.len()
     );
 }

@@ -664,6 +664,18 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `ForcedWrapBandCap` - a new cap in a layout function gets the same
   treatment: a reason, a return channel the caller cannot ignore, and a
   forced-cap test.
+  The strokes of a justified Arabic line (#1159) are the other one: past
+  `MAX_LINE_STROKES` the rest of its room stays white
+  (`KashidaCapped`); `paragraph_cache` keeps the note with the paragraph and
+  says it again on a hit, and notes and bands lay their lines out through the
+  same `lay_out_wrapped`.
+- **A line reads what it holds, never the rest of the text (#1160).** Text
+  without a place to break is one segment: the filler asks
+  `Probe::opening` whether its first letters are wider than the line and
+  cuts it at once, and `char_break_fit_width` starts at the letter that
+  opening names. What is at a place of the text (span, object, hyphenation
+  range) is looked up in its sorted list, never searched from the front. A
+  test counts the glyphs shaped (`SHAPED_GLYPHS`).
 - **Verified fast paths.** An incremental relayout (`LazyLayoutState` /
   `ExpandLayout` bands, the paragraph layout LRU, any future
   single-paragraph tier) is a *prediction*. Run the real layout, check

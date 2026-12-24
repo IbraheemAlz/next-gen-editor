@@ -298,6 +298,7 @@ fn held(p: &Paragraph, lo: u32, hi: u32, out: &mut Vec<&'static str>) {
 fn object(o: &InlineObject) -> &'static str {
     match &o.kind {
         InlineKind::Image { .. } if o.kind.chart_part().is_some() => "chart",
+        InlineKind::Image { .. } if o.external_picture().is_some() => "picture",
         InlineKind::Image { .. } if o.drawing.is_some() => "shape",
         InlineKind::Image { .. } => "picture",
         InlineKind::TextBox { .. } => "text-box",

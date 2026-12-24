@@ -1,6 +1,9 @@
 //! Issue #1042 — the class rules of a page's sheets.
 
-use super::{MAX_DECLARATIONS, MAX_PROPERTIES, Sheet, declarations, style_sheets, value_of};
+use super::{
+    MAX_DECLARATIONS, MAX_FROM_RULES, MAX_NAME, MAX_PROPERTIES, MAX_VALUE, Sheet, declarations,
+    style_sheets, value_of,
+};
 use crate::SpanStyle;
 use crate::html::{from_html, from_html_blocks, from_html_document};
 
@@ -153,4 +156,23 @@ fn a_hostile_sheet_is_bounded() {
     let classes: String = (0..20_000).map(|i| format!("c{i} ")).collect();
     let body = format!("p class='{classes}'");
     assert!(read.declared("p", &body).len() < 4096);
+}
+
+/// Issue #1145 — a few letters of markup ask for the rules of sixteen
+/// classes: an element gets a bounded part of them, the strongest.
+#[test]
+fn one_element_gets_a_bounded_part_of_the_sheet() {
+    let rule = |class: char| -> String {
+        let value = "v".repeat(MAX_VALUE);
+        let declared: String = (0..48).map(|n| format!("{class}{n}:{value};")).collect();
+        format!(".{class}{{{declared}}}")
+    };
+    let css: String = ('a'..='p').map(rule).collect();
+    let read = sheet(&(css + "p{color:red} .q{color:blue}"));
+    let got = read.declared("p", "p class='q a b c d e f g h i j k l m n'");
+    assert!(got.len() <= MAX_FROM_RULES, "{}", got.len());
+    assert_eq!(value_of(&got, "color"), Some("blue"));
+    /* No reader knows such a name, and every element would carry it. */
+    let read = sheet(&format!(".a{{{}:1;color:red}}", "x".repeat(MAX_NAME + 1)));
+    assert_eq!(read.declared("p", "p class=a"), "color:red;");
 }
