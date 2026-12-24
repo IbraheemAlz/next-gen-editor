@@ -80,13 +80,15 @@ mod block_tally_tests;
 pub mod chart;
 pub mod content_control;
 pub mod control_date;
+/// Issue #1190 — content controls whose value stands in a data part.
+pub mod data_binding;
 pub use block_remap::CellMove;
 /// Issue #801 — character styles (`<w:rStyle>`): the table, the built-in
 /// ones, the toggle rule, linked halves.
 pub mod char_styles;
 #[cfg(test)]
 mod char_styles_tests;
-pub use char_styles::{CharacterStyle, CharacterStyles};
+pub use char_styles::{COMMENT_MARK_STYLE, CharacterStyle, CharacterStyles};
 /// Issue #866 — bookmarks: listed, added, deleted, and kept by an edit.
 mod bookmarks;
 pub use bookmarks::{
@@ -1909,6 +1911,16 @@ pub struct DocumentSettings {
     /// while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compatibility_mode: Option<u32>,
+    /// Issue #1190 — what editing did to the data parts behind the content
+    /// controls: no setting, but undone, recovered and handed to a story's
+    /// tree like one. Nothing of it is on a page. Absent from snapshots of a
+    /// document without bound controls.
+    #[serde(skip_serializing_if = "has_no_bound_data")]
+    pub bound: Shared<data_binding::BoundData>,
+}
+
+fn has_no_bound_data(bound: &Shared<data_binding::BoundData>) -> bool {
+    bound.is_empty()
 }
 
 impl DocumentSettings {
@@ -1991,6 +2003,7 @@ impl Default for DocumentSettings {
             page_color: None,
             page_color_theme: None,
             compatibility_mode: None,
+            bound: Shared::default(),
         }
     }
 }
@@ -10848,39 +10861,12 @@ impl DocumentTree {
             start,
             end,
         });
+        /* The mark in the text names a style, so the document has it. */
+        let (marked, _) = self.with_char_style_for(COMMENT_MARK_STYLE);
         let doc = Self {
-            blocks: self.blocks.clone(),
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
             comment_defs,
             comment_ranges,
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            char_styles: self.char_styles.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            hf_copied_from: self.hf_copied_from.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-            charts: self.charts.clone(),
+            ..marked
         };
         (doc, new_id)
     }
@@ -10909,7 +10895,8 @@ impl DocumentTree {
             return None;
         }
         let new_id = self.next_comment_id();
-        let mut doc = self.clone();
+        /* The mark in the text names a style, so the document has it. */
+        let (mut doc, _) = self.with_char_style_for(COMMENT_MARK_STYLE);
         doc.comment_defs.insert(
             new_id,
             CommentDef {

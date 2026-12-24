@@ -1149,6 +1149,28 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   opened. `control_refusal` is the ONE rule for locks and for controls that
   take no typing. `tools/roundtrip` step 220, fixture
   `content_controls.docx`.
+- **A bound control follows its data, and the data follows it (issue #1190).**
+  `<w:dataBinding>` names a value in another part, and Word shows THAT, whatever
+  the control says. So every edit passes `Engine::follow_bound_data` on its way
+  to the undo stack: the value goes into the part (`DocumentSettings::bound`,
+  written by `parts::bound_data`), other controls of the value show it in the
+  same step, and where the part cannot follow, the control loses its binding.
+  Never put text into a bound control past `push_edit`.
+- **The four kinds of Word file are one format (issue #1193,
+  `opc/word_file.rs`).** `DocFormat` says which one a save makes, its answer
+  which one it made; a kind without macros leaves the macro project out and says
+  so. **A signature goes with the first save that changes any part (issue #1197,
+  `opc/signature.rs`):** `save_as_signed` answers the signed file only when every
+  part is as it was read (`SourcePackage::signed_as`).
+- **One drawing, one number (issue #1129, `writer_drawing_ids.rs`):** what the
+  writer makes carries a mark for its `wp:docPr id` (`mint`), a copy the number
+  of its model; `number` gives both one nobody has when all parts are written.
+  An id the file itself spells several times keeps its bytes
+  (`SourcePackage::drawings_alike`).
+- **A file that keeps no names (`w:removePersonalInformation`,
+  `w:removeDateAndTime`) gets none:** whoever writes who made a mark here asks
+  `schema::personal_info::signature`. The mark of a comment names the file's own
+  style for `CommentReference`, no style where it has none.
 - **A control around blocks or rows outlives its first and last one (issue
   #862, `engine/src/envelope.rs`).** Its opener rides the first block, its
   closer the last: whoever removes a block or a row goes through

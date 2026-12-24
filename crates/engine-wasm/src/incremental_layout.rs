@@ -380,11 +380,23 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
         && same_part(charts, &b.charts)
         && *footnote_props == b.footnote_props
         && *endnote_props == b.endnote_props
-        && *settings == b.settings
+        && same_settings(settings, &b.settings)
         && *style_defaults == b.style_defaults
         && *style_run_defaults == b.style_run_defaults
         && *line_number_style == b.line_number_style
         && *default_char_style == b.default_char_style
+}
+
+/// Whether two documents' settings lay a page out alike: all but the data
+/// behind the content controls, which changes with every letter typed into a
+/// bound one (issue #1190).
+fn same_settings(a: &engine::DocumentSettings, b: &engine::DocumentSettings) -> bool {
+    if a.bound.same(&b.bound) {
+        return a == b;
+    }
+    let mut b = b.clone();
+    b.bound = a.bound.clone();
+    *a == b
 }
 
 /// Whether two sections, wherever they stand, lay a page out alike.

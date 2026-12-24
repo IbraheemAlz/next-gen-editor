@@ -36,6 +36,7 @@ use crate::opc::archive::media_entry;
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::{Relationship, TargetMode, parse_relationships};
 use crate::opc::rows::{NewType, RelIds};
+use crate::schema::family::same_uri;
 use engine::drawing::{Drawing, ShapeFill};
 use engine::media::SharedBytes;
 use engine::{Block, DocumentTree, ImageBlob, InlineKind, InlineObject, NoteKind};
@@ -178,9 +179,12 @@ pub(crate) fn target_from(source_part: &str, entry: &str) -> String {
         None => ("/", entry),
     };
     let mut target = String::from(up);
-    for c in below.chars() {
-        /* What a target cannot say as it is (OPC 9.2). */
+    let hex = |at: usize| below.as_bytes().get(at).is_some_and(u8::is_ascii_hexdigit);
+    for (at, c) in below.char_indices() {
+        /* What a target cannot say as it is (OPC 9.2). A name that is escaped
+        already, as a part's name should be, is the target. */
         match c {
+            '%' if hex(at + 1) && hex(at + 2) => target.push(c),
             ' ' | '%' | '#' | '?' => target.push_str(&format!("%{:02X}", u32::from(c))),
             c => target.push(c),
         }
@@ -541,9 +545,14 @@ pub(crate) fn plan_new_media(
 
     /* The row a key names. A document this editor wrote without a package has
     `nge_img_1` for an id, and the next picture put into it gets that very key:
-    only the picture itself is meant. */
+    only the picture itself is meant. And only a picture's row: the id of one
+    its own part lost may be the styles of the body. */
+    let shown = |r: &Relationship| {
+        let types = [IMAGE_REL_TYPE, CHART_REL_TYPE];
+        types.iter().any(|t| same_uri(&r.rel_type, t))
+    };
     let key_row = |rows: &[(Relationship, Option<String>)], key: &str| {
-        let (_, entry) = rows.iter().find(|(r, _)| r.id == key)?;
+        let (_, entry) = rows.iter().find(|(r, _)| r.id == key && shown(r))?;
         let there = entry.as_deref().and_then(|e| package.part(e));
         let same = match (doc.media.get(key), there) {
             (Some(blob), Some(bytes)) => *blob.data == *bytes,
@@ -971,6 +980,43 @@ mod tests {
         let out = plan.applied_to(&doc);
         assert_eq!(ids(&out.blocks), ["rId3", "rId13"]);
         assert_eq!(ids(&out.headers["rId1"]), ["rId3", "rId14", "rId7"]);
+    }
+
+    /// A header names a picture that its own rows do not have: it was lost
+    /// before, and what the body calls by that id is no picture.
+    #[test]
+    fn a_lost_picture_does_not_become_another_part() {
+        let mut entries = package();
+        let styles = "<Relationship Id=\"rId9\" Target=\"styles.xml\" Type=\"http://schemas.\
+                      openxmlformats.org/officeDocument/2006/relationships/styles\"/></Relationships>";
+        let rows = String::from_utf8(entries[0].1.clone()).unwrap();
+        entries[0].1 = rows.replace("</Relationships>", styles).into_bytes();
+        entries.push(("word/styles.xml".into(), vec![0]));
+        let mut doc = DocumentTree::from_paragraphs(["x".to_string()]);
+        let header = shows(&[("rId9", None)]);
+        doc.headers
+            .insert("rId1".into(), vec![Block::Paragraph(header)]);
+        doc.body_section.header_refs.default = Some("rId1".into());
+        let plan = plan(&entries, &doc);
+        assert!(plan.rows.is_empty(), "{plan:?}");
+        assert!(matches!(plan.applied_to(&doc), Cow::Borrowed(_)));
+    }
+
+    /// A part's name in a package is escaped or, in spite of the standard,
+    /// not: either way the target leads to it.
+    #[test]
+    fn a_target_is_escaped_once() {
+        for (entry, target) in [
+            ("word/media/my pic.png", "media/my%20pic.png"),
+            ("word/media/my%20pic.png", "media/my%20pic.png"),
+            ("word/media/100% off.png", "media/100%25%20off.png"),
+            ("word/media/5%a.png", "media/5%25a.png"),
+            ("media/a%2Fb.png", "/media/a%2Fb.png"),
+        ] {
+            assert_eq!(target_from("word/document.xml", entry), target);
+            let there = |name: &str| name == entry;
+            assert_eq!(media_entry(&there, "word/document.xml", target), entry);
+        }
     }
 
     /// The copy of a header starts with the rows of the header it is a copy

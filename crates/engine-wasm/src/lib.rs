@@ -29,6 +29,7 @@ use engine::{
     FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, RowDelete,
     SeamSide, SpanStyle, TypingFormat, UndoStack,
 };
+use format_docx::WordFile;
 use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
 #[cfg(test)]
@@ -68,6 +69,8 @@ mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
 mod border_wire;
+/// Issue #1190 — the data parts behind the content controls.
+mod bound_data;
 mod break_commands;
 mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
@@ -12448,7 +12451,7 @@ impl Engine {
                 limits,
                 password,
             } => match format {
-                DocFormat::Docx => {
+                DocFormat::Docx | DocFormat::Dotx | DocFormat::Docm | DocFormat::Dotm => {
                     /* Issue #77 — FILENAME resolves to the opened file's
                     base name (directory components stripped). */
                     let new_name = name
@@ -12518,6 +12521,13 @@ impl Engine {
             },
             Command::SaveDocument { format } => match format {
                 DocFormat::Docx => self.save_docx_bytes("SaveDocument"),
+                DocFormat::Dotx => self.save_word_file("SaveDocument", format, WordFile::Template),
+                DocFormat::Docm => {
+                    self.save_word_file("SaveDocument", format, WordFile::MacroDocument)
+                }
+                DocFormat::Dotm => {
+                    self.save_word_file("SaveDocument", format, WordFile::MacroTemplate)
+                }
                 DocFormat::Pdf => Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
                     "SaveDocument: use ExportPdf for PDF output",
@@ -12810,12 +12820,12 @@ impl Engine {
                 header,
             } => self.do_sort_paragraphs(keys, separator, header),
             Command::GetTextFields { other } => self.do_get_text_fields(other),
-            Command::EditComment { id, text } => self.do_edit_comment(id, &text),
             Command::SetDocumentPassword { password, withheld } => {
                 self.do_set_document_password(password, withheld)
             }
             Command::GetNumbering => self.do_get_numbering(),
             Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
+            Command::EditComment { id, text } => self.do_edit_comment(id, &text),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -23334,18 +23344,7 @@ impl Engine {
     /// Idempotent, so running it both before the repaint and again in
     /// `after_history_change` is harmless.
     fn reclamp_selection(&mut self) {
-        /* Issue #478 — the body a story stashed its caret in may have
-        changed under it too (undo / redo of a body edit while a story is
-        active): keep the stash inside the current body. */
-        if let Some(stashed) = self.stashed_body_selection.clone() {
-            let body = self.undo.current();
-            self.stashed_body_selection = Some(SelectionState {
-                anchor: clamp_pos(body, stashed.anchor),
-                caret: clamp_pos(body, stashed.caret),
-                ideal_x: stashed.ideal_x,
-                kind: stashed.kind,
-            });
-        }
+        self.reclamp_stashed_selection();
         let Some(sel) = self.selection.clone() else {
             return;
         };
@@ -23357,6 +23356,22 @@ impl Engine {
         {
             now.kind = sel.kind;
             self.check_equation();
+        }
+    }
+
+    /// Issue #478 — the body a story stashed its caret in may have changed
+    /// under it too (undo / redo of a body edit while a story is active, a
+    /// value the body shows as well, #1190): keep the stash inside the
+    /// current body.
+    fn reclamp_stashed_selection(&mut self) {
+        if let Some(stashed) = self.stashed_body_selection.clone() {
+            let body = self.undo.current();
+            self.stashed_body_selection = Some(SelectionState {
+                anchor: clamp_pos(body, stashed.anchor),
+                caret: clamp_pos(body, stashed.caret),
+                ideal_x: stashed.ideal_x,
+                kind: stashed.kind,
+            });
         }
     }
 
@@ -23936,6 +23951,7 @@ impl Engine {
         };
         self.selection = moved(self.selection.take(), &story);
         self.stashed_body_selection = moved(self.stashed_body_selection.take(), &body);
+        let shown = self.follow_bound_data(self.undo.current(), shown);
         self.undo.push(shown);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
@@ -24822,7 +24838,9 @@ impl Engine {
                 is visibly degraded, never indistinguishable from a clean
                 one. */
                 let warnings = read_report::bridge_read_warnings(&archive.warnings);
-                let installed = self.install_new_document(archive.document);
+                /* Issue #1190 — a control shows what its data part says. */
+                let document = bound_data::with_data_shown(archive.document);
+                let installed = self.install_new_document(document);
                 self.file_password = file_password::FilePassword::of_opened(
                     password,
                     format_docx::sniff_compound_file(bytes)
@@ -24863,8 +24881,51 @@ impl Engine {
     /// Sprint 3 (UI Edition) — shared body for the legacy `SaveDocx`
     /// and the new `SaveDocument { format: Docx }` commands.
     fn save_docx_bytes(&self, origin: &'static str) -> Event {
+        self.save_word_file(origin, DocFormat::Docx, WordFile::Document)
+    }
+
+    /// Issue #1193 — the document as a file of the kind `kind`, which the
+    /// bridge calls `format`.
+    fn save_word_file(&self, origin: &'static str, format: DocFormat, kind: WordFile) -> Event {
         if let Some(refused) = self.refuse_unprotected_save(origin) {
             return refused;
+        }
+        let written = self
+            .written_word_file(kind)
+            .and_then(|(package, notes)| Ok((self.file_password.seal(package)?, notes)));
+        match written {
+            Ok((bytes, notes)) => {
+                let size = bytes.len() as u32;
+                /* Issue #485 - the writer's repairs ride the reply: a
+                save that replaced characters or clamped markup is never
+                indistinguishable from a faithful one. */
+                let notes = save_report::bridge_save_notes(&notes);
+                Event::DocumentSaved {
+                    bytes,
+                    size,
+                    notes,
+                    format,
+                }
+            }
+            Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("{origin}: {e}")),
+        }
+    }
+
+    fn written_word_file(
+        &self,
+        kind: WordFile,
+    ) -> Result<(Vec<u8>, Vec<format_docx::WriteNote>), format_docx::DocxError> {
+        /* Issue #354 — review mode is engine state (no undo step); the
+        file's Track Changes setting is stamped from it here, and the
+        writer patches `settings.xml` only when it differs from the
+        source part. */
+        let track_revisions = self.saved_track_revisions(self.undo.current());
+        /* Issue #1197 — a signed file in which nothing changed is saved as
+        the one that was signed, its fields as they were. */
+        let mut doc = self.undo.current().clone();
+        doc.settings.track_revisions = track_revisions;
+        if let Some(as_signed) = format_docx::save_as_signed(&doc, kind)? {
+            return Ok(as_signed);
         }
         /* Issue #77 — restamp every field's cached result with its live
         value before serializing (Word does the same at save), so a
@@ -24875,29 +24936,13 @@ impl Engine {
         if changed {
             doc = doc.with_run_marks(self.undo.current(), None);
         }
-        /* Issue #354 — review mode is engine state (no undo step); the
-        file's Track Changes setting is stamped from it here, and the
-        writer patches `settings.xml` only when it differs from the
-        source part. */
-        doc.settings.track_revisions = self.saved_track_revisions(&doc);
+        doc.settings.track_revisions = track_revisions;
         let doc = self.with_fitted_boxes(self.with_shown_look(doc));
         /* Issue #134 — a document opened from `.docx` saves against its
         retained source package (`write_docx`: every sibling part
         byte-identical); an engine-authored one through the minimal-package
         writer. */
-        let written = format_docx::save_docx_with_notes(&doc)
-            .and_then(|(package, notes)| Ok((self.file_password.seal(package)?, notes)));
-        match written {
-            Ok((bytes, notes)) => {
-                let size = bytes.len() as u32;
-                /* Issue #485 - the writer's repairs ride the reply: a
-                save that replaced characters or clamped markup is never
-                indistinguishable from a faithful one. */
-                let notes = save_report::bridge_save_notes(&notes);
-                Event::DocumentSaved { bytes, size, notes }
-            }
-            Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("{origin}: {e}")),
-        }
+        format_docx::save_unsigned(&doc, kind)
     }
 
     /// Sprint 9 — serialize the current document to a standalone HTML5
@@ -24920,6 +24965,7 @@ impl Engine {
             bytes,
             size,
             notes: Vec::new(),
+            format: DocFormat::Html,
         }
     }
 
@@ -24937,6 +24983,7 @@ impl Engine {
             bytes,
             size,
             notes: Vec::new(),
+            format: DocFormat::PlainText,
         }
     }
 
@@ -38062,6 +38109,9 @@ mod font_readback_tests;
 #[cfg(test)]
 mod document_lifecycle_tests;
 
+/// Issue #1190 — content controls that show a value of a data part.
+#[cfg(test)]
+mod bound_data_tests;
 /// Issue #862 — content controls: values, placeholders, locks.
 #[cfg(test)]
 mod content_controls_tests;
@@ -38072,6 +38122,9 @@ mod early_open_tests;
 /// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
 #[cfg(test)]
 mod export_report_tests;
+/// Issues #1193 / #1197 — templates, macro files and signed files.
+#[cfg(test)]
+mod word_files_tests;
 
 /// Issue #345 — encrypted packages + document protection enforcement.
 #[cfg(test)]

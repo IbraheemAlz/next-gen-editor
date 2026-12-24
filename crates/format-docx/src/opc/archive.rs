@@ -14,6 +14,7 @@ use crate::opc::limits::{
 };
 use crate::opc::part_names::{PartNames, rels_entry_name, target_candidates};
 use crate::opc::well_formed::repair_part;
+use crate::opc::{signature, word_file};
 use crate::parts::comments;
 use crate::parts::document::parse_document_xml_with_warnings;
 use crate::parts::endnotes::parse_endnotes_xml;
@@ -24,6 +25,7 @@ use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::rels::{parse_rels_xml, resolve_target};
 use crate::parts::styles::{StyleTable, parse_styles_xml};
 use crate::style_resolver::StyleResolver;
+use crate::writer::drawing_ids;
 use engine::numbering::resolve_story_markers;
 use engine::{DocumentTree, ImageBlob};
 use std::collections::HashMap;
@@ -427,6 +429,13 @@ fn read_docx_scoped(
     }
 
     let mut warnings: Vec<DocxWarning> = Vec::new();
+    /* Issues #1197 / #1193 — what the file is, before anything in it is
+    repaired. */
+    let is_signed = !signature::parts(&all_entries).is_empty();
+    let signed_as = is_signed
+        .then(|| signature::digest(all_entries.iter().map(|(name, data)| (&**name, &**data))));
+    warnings.extend(is_signed.then_some(DocxWarning::DigitallySigned));
+    warnings.extend(word_file::has_macros(&all_entries).then_some(DocxWarning::MacrosNotRun));
     /* Issue #353 — the main part and its siblings come from the package's
     relationships (fixed `word/…` names are the fallback). */
     let part_names = PartNames::discover(
@@ -434,6 +443,10 @@ fn read_docx_scoped(
         &|n| all_entries.iter().any(|(e, _)| e == n),
         &mut warnings,
     )?;
+    let xml_parts = (all_entries.iter())
+        .filter(|(name, _)| name.ends_with(".xml") || *name == part_names.main)
+        .map(|(_, data)| data.as_slice());
+    let drawings_alike = drawing_ids::alike(xml_parts);
     let main_at = all_entries
         .iter()
         .position(|(n, _)| *n == part_names.main)
@@ -692,22 +705,8 @@ fn read_docx_scoped(
             document.table_styles.insert(id.clone(), style);
         }
     }
+    document.char_styles = style_table.character_styles().into();
     for (id, def) in &style_table.by_id {
-        if matches!(def.kind, crate::parts::styles::StyleKind::Character) {
-            document.char_styles.insert(
-                id.clone(),
-                engine::CharacterStyle {
-                    id: id.clone(),
-                    name: def.name.clone().unwrap_or_default(),
-                    based_on: def.based_on.clone(),
-                    run: def.run.clone(),
-                    link: def.link.clone(),
-                    is_default: style_table.default_character.as_deref() == Some(id.as_str()),
-                    gallery: def.gallery,
-                },
-            );
-            continue;
-        }
         if !matches!(def.kind, crate::parts::styles::StyleKind::Paragraph) {
             continue;
         }
@@ -936,12 +935,16 @@ fn read_docx_scoped(
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of
     synthesizing a minimal package that drops them. */
-    document.source_package = Some(std::sync::Arc::new(engine::SourcePackage::from_entries(
-        other_entries.iter().cloned(),
-    )));
+    let package = engine::SourcePackage {
+        signed_as,
+        drawings_alike,
+        ..engine::SourcePackage::from_entries(other_entries.iter().cloned())
+    };
+    document.source_package = Some(std::sync::Arc::new(package));
     if document.numbering.has_words() {
         document.restamp_lists();
     }
+    document.note_bound_controls();
     /* Issue #1117 — last: a reference may stand in the text of a shape. */
     document.record_orphan_notes();
 
