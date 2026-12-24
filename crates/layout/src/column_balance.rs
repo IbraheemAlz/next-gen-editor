@@ -32,6 +32,9 @@ pub(super) struct ColumnText {
     /// The block in front of the first one when the columns open behind a
     /// break: a border box may go on over it.
     pub front: Option<LayoutBlock>,
+    /// The body's text: a paragraph is laid out again for a column of another
+    /// width ([`ColumnReflow`]).
+    pub refit: bool,
 }
 
 impl ColumnText {
@@ -98,7 +101,7 @@ impl<'r> Paginator<'r> {
             .with_fields_frozen(true)
             /* Behind the first page break the rest is only collected. */
             .with_page_cap(1);
-        flow.reflow = self.reflow;
+        flow.reflow = self.reflow.filter(|_| text.refit);
         flow.columns = text.columns.clone();
         flow.watchdog
             .set_walk_threshold(text.columns.count() as u32 + 1);
@@ -215,6 +218,7 @@ impl<'r> Paginator<'r> {
             blocks: self.section_text(),
             lead: first_top - top,
             front: front.filter(|_| start == 0).cloned(),
+            refit: true,
         };
         let room = self.geometry.content_height()
             - self.cur_footnote_height

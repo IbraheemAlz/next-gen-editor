@@ -1675,6 +1675,10 @@ pub struct NoteBand {
     pub continuation: bool,
     /// Issue #928 — the separator over it.
     pub separator: NoteSeparator,
+    /// Issue #722 — the columns notes stand in, none for notes as wide as the
+    /// text: `first_block` is the first entry in them, `top` and `bottom` count
+    /// from the band's top.
+    pub columns: Vec<ColumnRegion>,
 }
 
 impl NoteBand {
@@ -1684,16 +1688,27 @@ impl NoteBand {
 
     /// The band's separator line as a page-relative `(x, top, width,
     /// height)` rect. `None` for an empty band and for a separator without a
-    /// line. Paint and PDF share it.
+    /// line. Paint and PDF share it. It stands over the first note, so over
+    /// the first column of notes in columns (measured, issue #722).
     pub fn separator_rule(&self, page: &PageBox) -> Option<(f32, f32, f32, f32)> {
-        if self.is_empty() {
-            return None;
-        }
-        let width = page.size.width - page.margins.left - page.margins.right;
+        let first = self.entries.first()?;
         let (x, top, width, height) =
             self.separator
-                .rule(width, self.y, self.continuation, page.scale)?;
-        Some((page.margins.left + x, top, width, height))
+                .rule(first.width, self.y, self.continuation, page.scale)?;
+        Some((page.margins.left + first.origin.x + x, top, width, height))
+    }
+
+    /// Issue #722 — the lines between columns of notes, as page-relative
+    /// `(x, top, width, height)` rects. Paint and PDF share them.
+    pub fn column_rules(&self, page: &PageBox) -> Vec<(f32, f32, f32, f32)> {
+        let width = COLUMN_RULE_WIDTH * page.scale;
+        let rules = self.columns.iter().flat_map(ColumnRegion::separator_rules);
+        rules
+            .map(|(x, top, bottom)| {
+                let x = page.margins.left + x - width / 2.0;
+                (x, self.y + top, width, bottom - top)
+            })
+            .collect()
     }
 
     /// Total laid-out height of the band's entries (no separator gap).
@@ -1720,7 +1735,7 @@ impl NoteBand {
 }
 
 /// Phase 8a / issue #80 — one laid-out note inside a [`NoteBand`]: the
-/// note's block model laid out at the content width, with the self-mark
+/// note's block model laid out at [`Self::width`], with the self-mark
 /// shaped into the first paragraph. `origin` is band-relative; block
 /// origins are entry-relative.
 #[derive(Debug, Clone, PartialEq)]
@@ -1732,6 +1747,9 @@ pub struct FootnoteEntry {
     /// glyphs already carry it.
     pub marker: String,
     pub origin: Point,
+    /// How wide the column is the note stands in: its section's text area, or
+    /// one of its columns (issue #722). `origin.x` is its left edge.
+    pub width: f32,
     pub blocks: Vec<LayoutBlock>,
     /// Story-block index of `blocks[0]` inside the note body — `0` for a
     /// whole note or a head; a continuation resumes at the block the
@@ -1740,7 +1758,8 @@ pub struct FootnoteEntry {
     /// Note hit-testing maps entry block `j` to story block
     /// `first_block_index + j`.
     pub first_block_index: u32,
-    /// This entry continues a note whose head sat on the previous page.
+    /// This entry continues a note whose head sat on the previous page, or in
+    /// the column before.
     pub continued_from_previous: bool,
     /// This entry is the head of a note that continues on the next page
     /// (its blocks may end with the continuation-notice story).

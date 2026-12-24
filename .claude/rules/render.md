@@ -741,7 +741,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   asked between two of them, and the last one's space-after lies above the
   bottom margin. Whether a note FITS is asked of its text alone, its space is
   cut with the page (`paginate.rs` `NoteRoom`, the one place that turns a
-  note into room). A block that MOVED to a fresh page or column opens it
+  note into room; notes in columns: `sections-and-notes.md`). A block that MOVED to a fresh page or column opens it
   without its space-before, and so does one a page break puts there: behind a
   page break character always (`Paginator::cur_follows_break`), behind
   `<w:pageBreakBefore/>` since compatibility mode 15

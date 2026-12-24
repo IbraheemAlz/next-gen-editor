@@ -1,0 +1,38 @@
+---
+description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
+paths:
+  - "crates/engine/src/{page_breaks,section_scope,page_setup}*.rs"
+  - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_separators}*.rs"
+  - "crates/layout/src/{column_balance,note_separator,note_columns_tests,shared_page_tests}*.rs"
+  - "crates/layout/src/paginate/**"
+  - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
+  - "packages/ui/src/{LayoutControls,OrientationMenu,SizeMenu,pageSizes}*"
+---
+
+# Breaks, sections, notes
+
+- **A break is a character** (U+000C page, U+000E column), so typing, deleting, copying, undo and review
+  need no rule of their own. The keys and the menu are `engine/src/page_breaks.rs`: a page break is a
+  paragraph of its own (#1041, measured), a column break only the character (#871). In a cell, a note or a
+  band neither is offered.
+- **Which sections a page-setup command is for has ONE reading, `engine::SectionScope`** (#998): the position
+  named, every section the live selection touches, or all. A new one goes through `Engine::section_scope`.
+  Turning the page turns its margins, top to side (#974); "exactly" stays with top and bottom.
+- **Sections that share a page (#1003).** The page keeps the size, bands, vertical margins and number of the
+  section at its top. The next one stands `section_shift()` further in, in its own columns; its geometry
+  waits (`next_geometry`) for the next page. A continuous section on other paper starts a page.
+- **Balanced columns are a trial flow (#1056), `column_balance.rs`:** the same paginator in columns of the
+  least height that holds the text. A rule of the flow (widows, keep-with-next, header rows) is never written
+  a second time for it. Part 2, a band that grows while the columns are filled, is open.
+- **Block paths are read off the finished pages** (`block_paths.rs`, by paragraph id), never predicted while
+  blocks are pushed.
+- **The separator over the notes is a paragraph of the document (#928, `note_separators.rs`):** its formatting
+  is the room, the side and the indent of the line. 2 inches, 3.9 pt above the end of its paragraph.
+- **Notes stand in the columns of the section they are referred to from (#722, `paginate/note_columns.rs`).**
+  The notes of a page with the same columns are ONE text, set by the balance's trial flow. `set_notes`
+  depends on its arguments alone, so what the fitter reserved is what the finished page shows: never position
+  a note anywhere else. Nothing stands below a note that goes on. One `FootnoteEntry` per note and column;
+  whoever needs a note's place reads `origin.x` and `width`, never the page's text area. Notes of a section in
+  one column take the older loops, bit for bit.
+- A new field of `Paginator`, `PendingNote` or `NoteCarry` that changes the layout is part of a `FlowPoint`
+  (`paginate/flow_point.rs`), or the incremental layout joins pages that differ.
