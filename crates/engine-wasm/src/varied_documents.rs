@@ -517,5 +517,10 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
     if with.notes && rng.chance(20) {
         document.footnote_props.position = Some(NotePosition::BeneathText);
     }
+    /* Issue #929 — footnotes in columns of their own. */
+    if with.notes && with.columns && rng.chance(30) {
+        let count = 1 + rng.below(4) as u8;
+        document.complete_sections(|section| section.note_columns = count);
+    }
     document
 }

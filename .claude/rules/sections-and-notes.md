@@ -41,7 +41,10 @@ paths:
   sections share a page a band opens wherever text stands above the next note: one `NoteBand`, the later separators in
   `NoteBand::reopened`; painters read `separator_rules`. Footnotes "below the text" stand below the endnotes of the
   page (that order is not measured).
-- **Notes stand in the columns of the section they are referred to from (#722, `paginate/note_columns.rs`).**
+- **Notes stand in the columns of the section they are referred to from (#722, `paginate/note_columns.rs`),** or in as
+  many as it gives its footnotes itself (#929, `<w15:footnoteColumns>`): `Section::footnote_columns`, always 36 pt
+  apart. Endnotes stand in the columns of the text, evened out like it. One separator, over all the columns. Measured
+  for files of Word 2013 and later; older ones put a note under the column of its reference (#1074, open).
   The notes of a page with the same columns are ONE text, set by the balance's trial flow. `set_notes`
   depends on its arguments alone, so what the fitter reserved is what the finished page shows: never position
   a note anywhere else. Nothing stands below a note that goes on. One `FootnoteEntry` per note and column;

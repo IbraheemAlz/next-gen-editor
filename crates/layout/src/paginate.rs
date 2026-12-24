@@ -391,6 +391,9 @@ pub struct Paginator<'r> {
     column_spec: ColumnSpec,
     column_scale: f32,
     column_rtl: bool,
+    /// Issue #929 — how many columns the footnotes of the active section stand
+    /// in, where it says so itself; else they stand in those of its text.
+    note_spec: Option<note_columns::NoteSpec>,
     /// The active section's columns resolved against the current text
     /// area — THE column geometry every flow step reads (one column is
     /// the single-column historical path; more enable snake-flow where
@@ -575,6 +578,7 @@ impl<'r> Paginator<'r> {
             column_spec: ColumnSpec::single(),
             column_scale: 1.0,
             column_rtl: false,
+            note_spec: None,
             columns: ColumnLayout::single(content_width),
             cur_regions: Vec::new(),
             reflow: None,
@@ -1380,6 +1384,7 @@ impl<'r> Paginator<'r> {
         column 0 of column-0 X offset. */
         self.column_spec = ColumnSpec::single();
         self.column_rtl = false;
+        self.note_spec = None;
         self.columns = self.resolve_columns();
         self.cur_regions.clear();
         self.cur_column_index = 0;
@@ -1720,6 +1725,7 @@ impl<'r> Paginator<'r> {
         let mut reserve = 0.0_f32;
         let mut band_open = self.band_is_open();
         let notice_h = self.notice().map_or(0.0, blocks_height);
+        let columns = self.note_columns();
         for (i, item) in items.iter().enumerate() {
             let mut bodies: Vec<(NoteAnchor, String, Vec<LayoutBlock>)> = Vec::new();
             for (anchor, marker) in &item.anchors {
@@ -1763,13 +1769,13 @@ impl<'r> Paginator<'r> {
             } else {
                 0.0
             };
-            if self.columns.is_multi() && !bodies.is_empty() {
+            if columns.is_multi() && !bodies.is_empty() {
                 let waiver = fresh && i == 0 && plan.notes.is_empty();
                 let left = remaining - reserve - item.bottom;
                 if !(left >= 0.0 || waiver) {
                     break;
                 }
-                let mut text = self.column_notes(&self.columns, &plan.notes);
+                let mut text = self.column_notes(&columns, &plan.notes);
                 text.room += (left - sep).max(0.0);
                 let bodies = self.uncut_notes(bodies);
                 let notes = self.notes_in_columns(&text, bodies, waiver, NoRoom::Refuse);
@@ -1812,7 +1818,7 @@ impl<'r> Paginator<'r> {
                         first_block_index: 0,
                         continued_from_previous: false,
                         continues_on_next: false,
-                        columns: self.columns.clone(),
+                        columns: columns.clone(),
                     });
                 }
                 plan.count = i + 1;
@@ -1845,7 +1851,7 @@ impl<'r> Paginator<'r> {
                         blocks,
                         first_block_index: 0,
                         continued: false,
-                        columns: self.own_columns(),
+                        columns: self.own_note_columns(),
                     });
                     continue;
                 }
@@ -1858,7 +1864,7 @@ impl<'r> Paginator<'r> {
                         first_block_index: 0,
                         continued_from_previous: false,
                         continues_on_next: false,
-                        columns: self.columns.clone(),
+                        columns: columns.clone(),
                     });
                     used += height;
                     continue;
@@ -1887,7 +1893,7 @@ impl<'r> Paginator<'r> {
                             blocks,
                             first_block_index: 0,
                             continued: false,
-                            columns: self.own_columns(),
+                            columns: self.own_note_columns(),
                         });
                         split_done = true;
                         continue;
@@ -1907,7 +1913,7 @@ impl<'r> Paginator<'r> {
                         blocks: tail,
                         first_block_index: tail_first,
                         continued: true,
-                        columns: self.own_columns(),
+                        columns: self.own_note_columns(),
                     });
                 }
                 let hh = room.slice(&head, self.gap_rule);
@@ -1919,7 +1925,7 @@ impl<'r> Paginator<'r> {
                     first_block_index: 0,
                     continued_from_previous: false,
                     continues_on_next: continues,
-                    columns: self.columns.clone(),
+                    columns: columns.clone(),
                 });
                 used += hh;
                 split_done = true;
@@ -4084,6 +4090,11 @@ mod note_room_tests;
 #[cfg(test)]
 #[path = "note_columns_tests.rs"]
 mod note_columns_tests;
+
+/// Issue #929 — columns of notes that are not those of the text.
+#[cfg(test)]
+#[path = "note_column_count_tests.rs"]
+mod note_column_count_tests;
 
 #[cfg(test)]
 #[path = "band_note_tests.rs"]

@@ -91,10 +91,10 @@ mod export_report;
 mod field_layout;
 /// Issue #445 — the password of the open document's file.
 mod file_password;
-/// Issue #1261 — the formatting marks on the screen's pages.
-mod format_marks;
 /// Issue #1105 — floating objects between letters that are deleted.
 mod floating_delete;
+/// Issue #1261 — the formatting marks on the screen's pages.
+mod format_marks;
 /// Issue #898 — the caret in a formula, and what the keys do there.
 mod formula_edit;
 /// Issue #922 — line geometry of the pages a question is about.
@@ -5562,13 +5562,25 @@ type NoteTable = (
     Option<layout::NoteBody>,
 );
 
-/// Issue #722 — how wide the footnotes of `section` are laid out: as its
-/// columns. Columns of different widths hold notes of the narrowest one.
+/// Issue #722 — how wide the footnotes of `section` are laid out: as the
+/// columns they stand in.
 fn footnote_width(section: &engine::Section, scale: f32) -> f32 {
+    note_column_width(section, &section.footnote_columns(), scale)
+}
+
+/// The width of notes in `columns` of `section`. Columns of different widths
+/// hold notes of the narrowest one.
+fn note_column_width(section: &engine::Section, columns: &engine::ColumnSpec, scale: f32) -> f32 {
     let text = section.page_geometry().content_width() * scale;
-    let columns = engine::ColumnLayout::resolve(&section.columns, text, scale, section.bidi);
+    let columns = engine::ColumnLayout::resolve(columns, text, scale, section.bidi);
     let widths = columns.bands().iter().map(|b| b.width);
     widths.fold(text, f32::min)
+}
+
+/// Issue #929 — the footnotes of `section` in the columns it gives them.
+fn set_footnote_columns(pag: &mut Paginator, section: &engine::Section, scale: f32) {
+    let own = (section.note_columns > 0).then(|| section.footnote_columns().into_owned());
+    pag.set_footnote_columns(own, scale, section.bidi);
 }
 
 /// Issue #130 — the note table for `width` (layout px), laid out on
@@ -15549,6 +15561,7 @@ impl Engine {
                 #460 — explicit widths and the section's direction ride
                 the descriptor. */
                 pag.set_section_columns(&section.columns, scale, section.bidi);
+                set_footnote_columns(pag, section, scale);
                 pag.continue_page_numbering(section.page_num);
                 pag.set_footnote_position(
                     doc.resolved_note_props(engine::NoteKind::Footnote, Some(section))
@@ -15632,6 +15645,7 @@ impl Engine {
                 if section.columns.is_multi() {
                     pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
+                set_footnote_columns(&mut pag, section, scale);
                 /* Audit gap A.M11 — install pgNumType + the number of the
                 page in front: a section without a restart goes on from it
                 (§17.6.12), whatever restarted before. */
@@ -16070,7 +16084,7 @@ impl Engine {
                     section.end_block,
                     &note_table_at(
                         &mut note_tables,
-                        section.page_geometry().content_width() * scale,
+                        note_column_width(section, &section.columns, scale),
                         &doc,
                         &font_stack,
                         &cfg,
@@ -16100,11 +16114,10 @@ impl Engine {
             && !doc.endnote_stories.is_empty()
             && let Some(pag) = paginator.as_mut()
         {
-            let text_width = sections
-                .last()
-                .map_or(engine::PageGeometry::a4().content_width(), |s| {
-                    s.page_geometry().content_width()
-                });
+            let width = sections.last().map_or_else(
+                || engine::PageGeometry::a4().content_width() * scale,
+                |s| note_column_width(s, &s.columns, scale),
+            );
             let entries = endnote_entries_for(
                 &doc,
                 sctx.hidden,
@@ -16112,7 +16125,7 @@ impl Engine {
                 u32::MAX,
                 &note_table_at(
                     &mut note_tables,
-                    text_width * scale,
+                    width,
                     &doc,
                     &font_stack,
                     &cfg,
@@ -37891,6 +37904,10 @@ mod balanced_columns_tests;
 /// Issue #722 — the footnotes of a section in columns.
 #[cfg(test)]
 mod note_columns_tests;
+
+/// Issue #929 — columns of notes that are not those of the text.
+#[cfg(test)]
+mod note_column_count_tests;
 
 /// Issue #928 — the separator over a page's notes.
 #[cfg(test)]

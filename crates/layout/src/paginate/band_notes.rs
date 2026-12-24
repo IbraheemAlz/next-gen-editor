@@ -111,8 +111,9 @@ impl<'r> Paginator<'r> {
         if self.footnote_carry.is_empty() && !self.footer_notes.is_empty() {
             let notes: Vec<&[LayoutBlock]> =
                 self.footer_notes.iter().map(|n| &n.blocks[..]).collect();
-            let need = if self.columns.is_multi() {
-                self.set_notes(&self.columns, &notes, 0.0).whole
+            let columns = self.note_columns();
+            let need = if columns.is_multi() {
+                self.set_notes(&columns, &notes, 0.0).whole
             } else {
                 notes.iter().map(|blocks| stacked_height(blocks)).sum()
             };

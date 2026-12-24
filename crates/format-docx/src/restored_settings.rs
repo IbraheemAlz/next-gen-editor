@@ -86,10 +86,8 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
             doc.settings.page_color =
                 page_background::read_color(&doc.document_envelope.root_to_body);
         }
-        if format < RECORDS_VERTICAL_ALIGNMENT {
-            let page = doc.settings.default_page_size.geometry();
-            doc.complete_sections(|section| complete_section(section, page, format));
-        }
+        let page = doc.settings.default_page_size.geometry();
+        doc.complete_sections(|section| complete_section(section, page, format));
         if format < RECORDS_NOTE_MARKS {
             doc.complete_note_marks();
         }
@@ -98,18 +96,25 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
 
 /// What the bytes of a section say and a snapshot of `format` does not.
 fn complete_section(section: &mut SectionProps, page: PageGeometry, format: u8) {
-    /* No command of such a build changed the alignment. */
-    let v_align = |s: &SectionProps| {
-        let xml = s.source_xml.as_deref().unwrap_or_default();
-        parse_recorded_sect_pr(xml, page).v_align
+    let complete = |s: &mut SectionProps| {
+        let Some(xml) = s.source_xml.as_deref() else {
+            return;
+        };
+        let read = parse_recorded_sect_pr(xml, page);
+        /* No command of such a build changed the alignment. */
+        if format < RECORDS_VERTICAL_ALIGNMENT {
+            s.v_align = read.v_align;
+        }
+        /* Issue #929 — none changes the columns of the footnotes. */
+        s.note_columns = read.note_columns;
     };
-    section.v_align = v_align(section);
+    complete(section);
     if format < RECORDS_SECTION_CHANGES && section.change.is_none() {
         let xml = section.source_xml.as_deref().unwrap_or_default();
         section.change = parse_sect_pr_fragment(xml, page).change;
     }
     if let Some(change) = section.change.as_deref_mut() {
-        change.before.v_align = v_align(&change.before);
+        complete(&mut change.before);
     }
 }
 
