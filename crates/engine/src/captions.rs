@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::toc::HeadingLevels;
 use crate::tracked::{mark_change, stamp_inserted};
+use crate::tracked_fields::NewResult;
 use crate::{
     Block, BlockList, BlockPath, DocumentTree, Field, FieldInstruction, InlineKind, LogicalPos,
     PageNumFormat, Paragraph, PathStep, ReviewStamp, RevisionKind, StoryRef, TextDirection,
@@ -284,8 +285,9 @@ impl DocumentTree {
         out
     }
 
-    /// Every `SEQ` field shows the number it has now; `None` when all do.
-    pub fn renumber_sequences(&self) -> Option<Self> {
+    /// Every `SEQ` field shows the number it has now, recorded with
+    /// `review`; `None` when all do.
+    pub fn renumber_sequences(&self, review: Option<ReviewStamp<'_>>) -> Option<Self> {
         let mut numbers: HashMap<StoryRef, HashMap<(BlockPath, usize), String>> = HashMap::new();
         let language = self.text_language();
         for c in self.counted_sequences() {
@@ -299,7 +301,7 @@ impl DocumentTree {
         if numbers.is_empty() {
             return None;
         }
-        self.with_field_results(|site| {
+        self.with_field_results(NewResult::asked(review), |site| {
             numbers
                 .get(site.story)?
                 .get(&(site.path.clone(), site.index))
@@ -432,15 +434,15 @@ impl DocumentTree {
                 line = stamped;
             }
             /* The mark that a rejection takes away is the new line's, or the
-            one in front of it when nothing it could join follows. */
-            let inserted = vec![mark_change(RevisionKind::Insert, stamp.author, stamp.date)];
+            one in front of it when nothing it could join follows, or a
+            section ends there (issue #1216). */
             let next = doc.block_at(&block_path_in(container, slot));
-            if caption.above || matches!(next, Some(Block::Paragraph(_))) || !is_paragraph {
-                line.mark_revisions = inserted;
+            let joins = matches!(next, Some(Block::Paragraph(_))) && line.section_end.is_none();
+            if caption.above || joins || !is_paragraph {
+                let new = mark_change(RevisionKind::Insert, stamp.author, stamp.date);
+                line.mark_revisions = vec![new];
             } else {
-                doc = doc
-                    .with_paragraph(beside, |p| p.mark_revisions = inserted)
-                    .unwrap_or(doc);
+                doc = doc.with_paragraph(beside, |p| line.take_over_mark(p, stamp))?;
             }
         }
         let caret = LogicalPos::new(block_path_in(container, slot), line.text.len() as u32);
@@ -454,7 +456,7 @@ impl DocumentTree {
         }
         let mut out = doc.with_blocks(blocks);
         out.remap_block_splice(container, slot, 0, 1);
-        Some(out.captions_settled(caret))
+        Some(out.captions_settled(caret, review))
     }
 
     /// The empty paragraph at `at` becomes the caption `line`.
@@ -486,13 +488,17 @@ impl DocumentTree {
         };
         let caret = LogicalPos::new(at.clone(), line.text.len() as u32);
         let out = filled.with_paragraph(at, |p| p.fields.push(field))?;
-        Some(out.captions_settled(caret))
+        Some(out.captions_settled(caret, review))
     }
 
     /// `self` with its captions renumbered; `caret`, the end of one of them,
     /// follows the length of its number.
-    fn captions_settled(self, caret: LogicalPos) -> (Self, LogicalPos) {
-        let out = self.renumber_sequences().unwrap_or(self);
+    fn captions_settled(
+        self,
+        caret: LogicalPos,
+        review: Option<ReviewStamp<'_>>,
+    ) -> (Self, LogicalPos) {
+        let out = self.renumber_sequences(review).unwrap_or(self);
         let len = out
             .paragraph_at_path(&caret.path)
             .map_or(0, |p| p.text.len() as u32);

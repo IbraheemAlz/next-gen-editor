@@ -47,6 +47,10 @@ async function plain(page: Page): Promise<string> {
     });
 }
 
+/** The lines on the page. Struck text is among them; a copy leaves it out
+ *  (#1102). */
+const lines = (page: Page) => page.locator('.a11y-mirror > p');
+
 const pos = (block: number, offset: number) => ({
     path: { steps: [{ kind: 'BLOCK', idx: block }] },
     offset,
@@ -114,11 +118,13 @@ test('cross-paragraph tracked delete: marked, then accept merges and reject rest
     /* Not a silent no-op: one undo step, the text stays (struck). */
     expect(marked.type).toBe('SELECTION_CHANGED');
     expect(marked.undo_depth).toBe(depth + 1);
-    expect(await plain(page)).toBe(original);
+    await expect(lines(page)).toHaveText(original.split('\n'));
+    expect(await plain(page)).toBe('alpha delta');
     await run(page, [{ type: 'ACCEPT_ALL_REVISIONS' }]);
+    await expect(lines(page)).toHaveText(['alpha delta']);
     expect(await plain(page)).toBe('alpha delta');
     await run(page, [{ type: 'UNDO' }]);
-    expect(await plain(page)).toBe(original);
+    await expect(lines(page)).toHaveText(original.split('\n'));
     await run(page, [{ type: 'REJECT_ALL_REVISIONS' }]);
     expect(await plain(page)).toBe(original);
     /* Nothing pending after the reject. */
@@ -135,9 +141,9 @@ test('tracked Backspace at a paragraph start marks the break; Backspace over you
     await seed(page, ['one', 'two']);
     const marked = await run(page, [caret(1, 0), BACKSPACE]);
     expect(marked.type).toBe('SELECTION_CHANGED');
-    expect(await plain(page)).toBe('one\ntwo');
+    await expect(lines(page)).toHaveText(['one', 'two']);
     await run(page, [{ type: 'ACCEPT_ALL_REVISIONS' }]);
-    expect(await plain(page)).toBe('onetwo');
+    await expect(lines(page)).toHaveText(['onetwo']);
     /* A tracked Enter of your own, then Backspace: no change is left. */
     await run(page, [caret(0, 3), { type: 'SPLIT_PARAGRAPH', at: undefined }]);
     expect(await plain(page)).toBe('one\ntwo');

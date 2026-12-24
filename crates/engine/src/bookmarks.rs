@@ -123,6 +123,39 @@ impl SourceMarker {
     }
 }
 
+/// Word's mark of the last edit.
+const LAST_EDIT: &str = "_GoBack";
+
+impl SourceMarkup {
+    /// Another paragraph has the attributes that name ONE from now on.
+    pub(crate) fn forget_identity(&mut self) {
+        self.attrs
+            .retain(|a| !crate::PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str()));
+    }
+
+    /// Issue #1095 — the markup of a copy of the paragraph that stands
+    /// beside it in the same file: without the attributes that name ONE
+    /// paragraph, and without `_GoBack`.
+    pub(crate) fn of_copy(&self) -> Self {
+        let mut copy = self.clone();
+        copy.forget_identity();
+        let tags_of = |m: &SourceMarker| tags(&m.xml).into_iter().map(|(_, tag)| tag);
+        let last_edit = copy.markers.iter().flat_map(tags_of).find_map(|tag| {
+            matches!(&tag, Tag::Start { name, .. } if name == LAST_EDIT)
+                .then(|| tag.id().to_owned())
+        });
+        if let Some(id) = last_edit {
+            for m in &mut copy.markers {
+                if let Some(xml) = without_tags(&m.xml, &|tag| tag.id() == id) {
+                    m.xml = xml;
+                }
+            }
+            copy.markers.retain(|m| !m.xml.is_empty());
+        }
+        copy
+    }
+}
+
 /// `len` bytes were typed at `off`: what stands behind them moves on. Of
 /// what stands exactly there, the ends of bookmarks stay in front of the
 /// new text, so it is inside a bookmark it was typed at the start of and
@@ -139,7 +172,7 @@ pub(crate) fn make_room(markers: &mut [SourceMarker], stay: usize, off: u32, len
         .then(|| {
             markers.iter().find_map(|m| {
                 tags(&m.xml).into_iter().find_map(|(_, tag)| match tag {
-                    Tag::Start { id, name } if name == "_GoBack" => Some(id),
+                    Tag::Start { id, name } if name == LAST_EDIT => Some(id),
                     _ => None,
                 })
             })

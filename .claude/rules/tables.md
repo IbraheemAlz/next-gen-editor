@@ -69,8 +69,8 @@ paths:
   `SortTable` (`engine/src/table_sort.rs`: the documented collation, numbers,
   dates; repeating header rows never move) refuses cells merged across rows;
   comments go with their rows, and one over several covers them afterwards too.
-  Table property changes are not tracked in review mode yet (#660). e2e:
-  `table-tools.spec.ts`.
+  In review mode all of it is recorded (#660, `review.md`). e2e:
+  `table-tools.spec.ts`, `tracked-table-format.spec.ts`.
 - **Selected cells are highlighted whole (#1130):** `CellBoxes` gives each cell's box once per page, in whole device
   pixels, for a cell rectangle and for a table the selection crosses alike. Never a union of its lines.
 - **Rows and columns go by the selection (#1064):** `DeleteTableSelection` takes
@@ -100,5 +100,5 @@ paths:
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws
-  (`draws_heading_row`), never of the style's name. In review mode both sorts and
-  a change of the columns are refused: nothing could record them (#1095, #488).
+  (`draws_heading_row`), never of the style's name. In review mode a sort of rows
+  is recorded; one of paragraphs and a change of the columns are refused (#488).

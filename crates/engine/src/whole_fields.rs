@@ -20,7 +20,8 @@ use crate::content_control::Head;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, InlineKind, MAX_TABLE_NESTING, NoteStory,
-    Paragraph, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top, mutate_paragraph_in_vec,
+    Paragraph, PathStep, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top,
+    mutate_paragraph_in_vec,
 };
 
 /// What a piece of a field is to it.
@@ -283,7 +284,12 @@ pub(crate) fn pieces_inside(
         let (from, to) = *gap.unwrap_or(&(at, at));
         let front = from == 0 && marks.0;
         let back = to as usize == p.text.len() && marks.1;
-        (front || back) && (front || from < at) && (back || at < to)
+        match (front, back) {
+            (true, true) => true,
+            (true, false) => at < to,
+            (false, true) => from < at,
+            (false, false) => false,
+        }
     };
     let inside = pieces(p).into_iter().filter(|piece| goes(piece.at));
     inside.map(|piece| (0, path.clone(), piece.place)).collect()
@@ -349,6 +355,17 @@ impl DocumentTree {
             };
             was.map(|piece| piece.left)
         };
+        /* A list that was empty until review mode filled it is that again. */
+        let was_empty = |n: usize| {
+            let piece = match n < front {
+                true => was.get(n),
+                false => (n + back >= now.len()).then(|| &was[n + was.len() - now.len()]),
+            };
+            piece.is_some_and(|f| match (f.story, f.piece.place, &f.path.steps[..]) {
+                (0, Place::Field(i), [PathStep::Block(b)]) => before.toc_came_empty(*b, i),
+                _ => false,
+            })
+        };
         let mut known: HashMap<(&[Part], &[u8]), usize> = HashMap::new();
         for piece in &was[front..was.len() - back] {
             if piece.left == Left::Half {
@@ -359,7 +376,7 @@ impl DocumentTree {
         for (n, piece) in now.iter().enumerate() {
             let stays = match (piece.left, old(n)) {
                 (Left::Whole, _) => true,
-                (Left::Ends(begin), _) => old(begin) != Some(Left::Whole),
+                (Left::Ends(begin), _) => old(begin) != Some(Left::Whole) || was_empty(begin),
                 (Left::Half, Some(left)) => left == Left::Half,
                 (Left::Half, None) => known.get_mut(&piece.key()).is_some_and(|n| {
                     let known = *n > 0;

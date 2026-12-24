@@ -582,10 +582,10 @@ fn tracked_changes_protection_forces_review_mode() {
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
-    /* Accept / reject and untrackable edits are refused. */
-    for cmd in [
-        Command::AcceptAllRevisions,
-        Command::RejectAllRevisions,
+    /* Everything else that is recorded passes too (issue #814; each command
+    of the class: `recorded_class_tests`). */
+    let evt = apply(
+        &mut e,
         Command::SetParagraphAlign {
             range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
@@ -593,6 +593,13 @@ fn tracked_changes_protection_forces_review_mode() {
             }),
             align: BridgeAlignment::Center,
         },
+    );
+    assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    /* Accept / reject and untrackable edits are refused. */
+    for cmd in [
+        Command::AcceptAllRevisions,
+        Command::RejectAllRevisions,
+        Command::SetEvenOddHeaders { enabled: true },
     ] {
         let name = cmd.kind().name();
         let evt = apply(&mut e, cmd);

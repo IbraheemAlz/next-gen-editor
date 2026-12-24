@@ -336,6 +336,12 @@ mod page_valign_tests;
 pub use page_valign::PageVAlign;
 #[cfg(test)]
 mod indent_sides_tests;
+/// Issue #1110 — the look of the one paragraph several lines will be.
+mod joined_look;
+#[cfg(test)]
+mod joined_look_tests;
+/// Issue #302 — the marks of a move between two blocks.
+mod move_marks;
 #[cfg(test)]
 mod paper_size_tests;
 #[cfg(test)]
@@ -352,6 +358,8 @@ mod paragraph_sort_tests;
 /// Issue #561 — a range deleted / copied across containers; issue #615 —
 /// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
+#[cfg(test)]
+mod revision_twins_tests;
 pub use range_delete::RowDelete;
 /// Issue #901 — which paragraphs of a selection a paragraph tool acts on.
 #[cfg(test)]
@@ -380,6 +388,8 @@ mod review_view;
 pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod own_mark_tests;
+#[cfg(test)]
+mod review_marks_tests;
 #[cfg(test)]
 mod review_view_tests;
 mod revisions;
@@ -471,10 +481,13 @@ mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
 mod table_sort;
 pub use table_sort::{ParagraphSortKey, SortKey, SortKind, SortRefusal};
+/// Issue #660 — a tracked change of how a table, a row or a cell is set.
+mod table_change;
 #[cfg(test)]
 mod table_look_tests;
 #[cfg(test)]
 mod table_sort_tests;
+pub use table_change::{PropsChange, TrackedProps};
 /// Issue #726 — what a table style says about the table, its rows and cells.
 mod table_style_props;
 #[cfg(test)]
@@ -502,15 +515,18 @@ pub use table_style::{
 pub mod tab_stops;
 mod text_remap;
 mod tracked;
+mod tracked_fields;
 mod tracked_format;
 #[cfg(test)]
 mod tracked_format_tests;
 #[cfg(test)]
 mod tracked_paste_tests;
+mod tracked_sort;
 #[cfg(test)]
 mod tracked_table_tests;
 #[cfg(test)]
 mod tracked_tests;
+mod tracked_toc;
 mod typing_format;
 #[cfg(test)]
 mod typing_format_tests;
@@ -855,6 +871,12 @@ pub struct DocumentTree {
     /// a pre-#282 snapshot encodes unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_comments: Vec<u32>,
+    /// Issue #383 — the ids of decided changes that have a like which is still
+    /// to be decided (the same word put in twice within a second):
+    /// [`Self::revision_entries`] gives them to nobody else, so the like keeps
+    /// its own. Rides the tree: undo brings a change back with its id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided_revision_ids: Vec<u32>,
     /// Phase 2 audit — typed `word/settings.xml` flags. Currently only
     /// `even_and_odd_headers`; grows as more settings get modelled.
     pub settings: DocumentSettings,
@@ -7287,6 +7309,13 @@ pub struct RowProperties {
     /// ([`TableProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #660 — how the row was set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
     /// Issue #1062 — `<w:tblPrEx>`: what the row says over its table.
     /// Skipped when `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -7336,6 +7365,13 @@ pub struct CellProperties {
     /// Issue #84 — unmodeled `<w:tcPr>` children, verbatim. See
     /// [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
+    /// Issue #660 — how the cell was set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
 }
 
 /// Audit gap A.M8 — `<w:tblLayout w:type>`. `Autofit` (Word's
@@ -7409,6 +7445,13 @@ pub struct TableProperties {
     /// that apart. A row may say otherwise ([`RowProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #660 — how the table and the widths of its columns were set before a tracked change
+    /// ([`crate::PropsChange`]).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recorded::de_change"
+    )]
+    pub change: Option<Box<PropsChange<Self>>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -8199,7 +8242,7 @@ impl Table {
             match through {
                 Some(cont) => {
                     cells.push(TableCell {
-                        props: cont.props.clone(),
+                        props: cont.props.to_record(),
                         blocks: vec![Block::Paragraph(placeholder.clone())],
                         source_markup: None,
                     });
@@ -8464,6 +8507,8 @@ fn cell_formatted_like(
             // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:hideMark>`,
             // …) stay with the cell they were read on.
             grab_bag: _,
+            // What the neighbour was before is no change of the new cell.
+            change: _,
         } = &donor.props;
         cell.props.borders = borders.clone();
         cell.props.shading = *shading;
@@ -8786,6 +8831,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8848,6 +8894,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8912,6 +8959,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8955,6 +9003,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8998,6 +9047,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -9094,6 +9144,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -10145,6 +10196,7 @@ impl DocumentTree {
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -10197,6 +10249,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -10610,6 +10663,7 @@ impl DocumentTree {
             comment_defs: split.comment_defs.clone(),
             comment_ranges: split.comment_ranges.clone(),
             deleted_comments: split.deleted_comments.clone(),
+            decided_revision_ids: split.decided_revision_ids.clone(),
             settings: split.settings.clone(),
             styles: split.styles.clone(),
             table_styles: split.table_styles.clone(),
@@ -10877,6 +10931,7 @@ impl DocumentTree {
             comment_defs,
             comment_ranges,
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11020,6 +11075,7 @@ impl DocumentTree {
             comment_defs,
             comment_ranges,
             deleted_comments,
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11064,6 +11120,7 @@ impl DocumentTree {
             comment_defs,
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11663,6 +11720,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: styled.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11759,6 +11817,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11832,6 +11891,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12027,6 +12087,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12478,6 +12539,7 @@ impl DocumentTree {
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -12641,6 +12703,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12762,6 +12825,7 @@ impl DocumentTree {
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -12790,34 +12854,11 @@ impl DocumentTree {
         once, by `split_at`, issue #292): Enter inside a reviewer's
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
-        /* Issue #857 — hidden text that ends the paragraph stays in it, and
-        the new one takes the formatting of the text that shows. */
         let layer = self.table_layer_at(&at.path);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        let typed = hidden.typing_style(p, at.offset, &self.char_styles);
-        let offset = hidden.visible(p).past_hidden_tail(at.offset);
+        let ((left, right), offset) = self.enter_halves(p, at.offset, &hidden);
         let at = LogicalPos { offset, ..at };
-        let (left, mut right) = p.split_typing(at.offset, typed);
-        /* Issue #277 — Word's "next style" rule: Enter at the very END
-        of a paragraph gives the NEW paragraph its style's `<w:next>`
-        (Heading 1 → Normal); a split anywhere else keeps the style on
-        both halves (`split_at`). An unknown / absent next keeps the
-        same style. The direct paragraph formatting and the paragraph's
-        OWN list binding survive the switch, exactly as
-        `set_paragraph_style` keeps them; a list only the old style bound
-        (a numbered heading) is left behind (issue #630), as in Word. */
-        if p.snap_offset(at.offset) as usize == p.text.len()
-            && let Some(next) = self.next_style_after(right.style_id.as_deref())
-        {
-            /* Issue #747 — the next style is APPLIED to the new paragraph:
-            its mark's direct formatting goes like any paragraph's (Word,
-            oracle M7: Ctrl+A, 10 pt on a heading, Enter at its end → a
-            Normal paragraph at Normal's size). */
-            right = right.reset_direct_formatting_for_style();
-            right.style_id = Some(next);
-            recompute_paragraph_props(&mut right, &self.styles, &self.style_defaults);
-        }
         replace_block_in_top(&mut blocks, &at.path, Block::Paragraph(left));
         insert_block_after_path_in_top(&mut blocks, &at.path, Block::Paragraph(right));
         let mut split = Self {
@@ -12834,6 +12875,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12957,13 +12999,26 @@ impl DocumentTree {
             }
         }
         let above = self.paste_goes_above(target, offset, &pasted);
+        /* Issue #1110 — struck text is no text: what the paste makes of the
+        one paragraph the lines around it will be. */
+        let like = review.and_then(|stamp| {
+            let at = LogicalPos::new(target.clone(), offset);
+            let (one, at) = self.paragraph_when_accepted(&at)?;
+            let parts = self.pasted_into(&one, at, &pasted, above, None).blocks;
+            Some((parts, stamp))
+        });
         let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
+        let like = like.filter(|(parts, _)| parts.len() == blocks.len());
         let (container, idx) = split_block_path(target);
         let last = idx + blocks.len() as u32 - 1;
         let caret = LogicalPos::new(block_path_in(&container, last), caret);
         let mut out = self.clone();
         if splice_block_in_top(&mut out.blocks, target, blocks).is_none() {
             return (self.clone(), LogicalPos::new(target.clone(), offset));
+        }
+        if let Some((parts, stamp)) = &like {
+            let parts = parts.iter().map(Block::as_paragraph);
+            out = out.with_parts_set_like(target, parts, *stamp);
         }
         let mut out = out.with_list_markers_refreshed();
         /* Issue #252 — comment anchors follow the text around the paste:
@@ -13303,6 +13358,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -20611,6 +20667,7 @@ mod tests {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),

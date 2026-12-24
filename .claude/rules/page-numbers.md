@@ -18,6 +18,11 @@ paths:
   `page_number_commands.rs` only finds the kind of page and keeps the caret of
   a header being edited. `InsertPageNumbers` is journalled with that kind of
   page (`role`): a replay lays nothing out.
+- **In review mode the same rules leave a record** (`engine/src/
+  tracked_page_numbers.rs`, issue #1054): what they would take out is marked
+  deleted, the line they put in is an insertion, and a line that took the place
+  of an empty one gives it back when it is rejected. A deleted number is no
+  number any more: whoever looks for one asks `numbers_of`, never the fields.
 - **Where the caret's section is** comes from `Engine::caret_top_block()`,
   never from the last block index of its path: inside a table cell that is the
   cell's own.

@@ -781,7 +781,8 @@ impl Engine {
                 own_html: None,
             };
         };
-        self.clipboard_payload(part.linear_text(), blocks, None, None, include_docx)
+        let source = self.undo.current();
+        self.clipboard_payload(source, part.linear_text(), blocks, None, None, include_docx)
     }
 
     /* ---- what the shell is told ---- */

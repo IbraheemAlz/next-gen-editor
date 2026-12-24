@@ -277,6 +277,7 @@ Issue #864, after Word for the web (measured 2026-12-24; what it does not have i
 5. **Repeat Header Rows** makes the rows from the first down to the selected one repeat on every page; again: none.
 6. **Sort** orders rows by up to three columns as text, number or date; equal rows keep their order; repeating header rows, and the first row when it is said to be a heading, stay. A table with cells merged across rows is refused with a message. Order of text: `engine/src/table_sort.rs`. **Sort on the Home tab (issue #921)** does the same to the selected paragraphs, by all their text or by a field between two tabs, commas or other characters, and to the rows of the table when the caret or a cell selection is in one (several paragraphs selected inside ONE cell are sorted there). One undo step, the sorted paragraphs stay selected, list numbers are counted anew. A table, a section break or a field over several paragraphs among them is refused in words; while Track Changes is on both sorts are closed, for a changed order cannot be recorded.
 7. **Cell Properties** shows the lines the cell draws, its own or its table style's. Switched off is off, whatever the style says. Over several cells only what was touched is applied, all of it one undo step (issue #1023). The line between two cells also belongs to the other one (#954). `[DONE]`
+8. **In review mode** (issues #660, #1095; not measured in Word) every tool of this section is recorded: how the table, its rows, cells and column widths are set as ONE change with the table as it was, a sort as rows deleted and inserted, as few as possible. Inserting or deleting columns, merging and splitting cells are closed and say why (#488). `[DONE]`
 
 ---
 
@@ -533,7 +534,7 @@ Every command of this section is one undo step (none when nothing changes), work
 | Page Number Settings | The caret's section: the format, and "Continue from previous section" or "Start at" (0 to 32767) |
 | Remove Page Numbers | Out of EVERY header and footer, with the words that only go with a number ("Page", "صفحة", "of N", dashes, brackets). Word takes the footer's only |
 | Keys | One undo step each; the next key goes on where the caret was, in a header being edited behind its new number |
-| Review mode | The places and "Remove" are closed: a header's change of this kind cannot be recorded. The settings are recorded with the section |
+| Review mode | A number put in is an insertion, one taken out a deletion with the words and the line that go with it; another place is the same change, and one's own number taken out again leaves none. A document without a header gets one, which a rejection leaves empty (issue #1054; not measured in Word). The settings are recorded with the section |
 
 A file's page number without a stored result (Word for the web, docx.js and
 python-docx write those) shows its number and is saved as it came. (issue #1051)

@@ -780,9 +780,13 @@ impl Edit<'_> {
             {
                 p.record_mark_format_change(review.author, review.date);
             }
-            let mut mark = p.mark_style.take().map_or_else(Default::default, |m| *m);
+            let was = p.mark_style.take();
+            /* A mark that comes to say nothing says so: `None` is the mark as
+            its file spells it. */
+            let said = was.is_some();
+            let mut mark = was.map_or_else(Default::default, |m| *m);
             mark.rtl = own;
-            p.mark_style = (mark != SpanStyle::default()).then(|| Box::new(mark));
+            p.mark_style = (said || mark != SpanStyle::default()).then(|| Box::new(mark));
             p.dirty = true;
             p.source_xml = None;
             p.drop_restored_mark_change(&look(p));

@@ -15,19 +15,20 @@
  * - the one refinement the gate adds on top of the class table that a
  *   control can see: while a header / footer / note / text-box story is
  *   being edited, only what the mode admits THERE passes (the generated
- *   `admitted_in_story_by` table): tracked-changes documents record text
- *   edits and run formatting in a story too (issue #368), and a comment is
- *   named by its id, so the open story changes nothing for it (issue #1166;
- *   a NEW comment needs a place in the body: that is the story's own rule,
- *   not the protection's). Every other non-exempt command is refused.
+ *   `admitted_in_story_by` table): tracked-changes documents record a
+ *   story's changes too (issue #368), and a comment is named by its id, so
+ *   the open story changes nothing for it (issue #1166; a NEW comment needs
+ *   a place in the body: that is the story's own rule, not the
+ *   protection's). Every other non-exempt command is refused.
  *
  * What stays with the engine, on purpose: a `forms` document admits the
  * `text` class only inside form-field content, and `trackedChanges`
- * refuses `TOGGLE_TRACK_CHANGES { enabled: false }`. Both depend on the
- * caret / the payload, not on the control, so a `text`-class control is
- * not locked by them (no shelf control dispatches one — typing arrives
- * through the hidden textarea) and the Track toggle gates itself on
- * "any protection" (`ReviewControls`).
+ * refuses `TOGGLE_TRACK_CHANGES { enabled: false }` and a `SET_PAGE_SETUP`
+ * that mirrors the margins. They depend on the caret / the payload, not on
+ * the control, so a `text`-class control is not locked by them (no shelf
+ * control dispatches one — typing arrives through the hidden textarea), the
+ * Track toggle gates itself on "any protection" (`ReviewControls`), and the
+ * Page Setup dialog closes that one list.
  *
  * DOM-free and Solid-free: unit-tested in `protection.test.ts`.
  */
