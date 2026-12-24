@@ -16,6 +16,7 @@ import {
     type FormatShortcutId,
     type KeyChord,
 } from '@nge/core';
+import { CARET_READING_KEY } from './caretReading';
 
 export interface KeyRow {
     /** What the key does, in English: `t(row.label)`. */
@@ -209,6 +210,7 @@ export function keyGroups(
             title: 'Window',
             rows: [
                 row('This list', KEY_LIST_KEY),
+                row('Screen reader support', CARET_READING_KEY),
                 row('To the ribbon and back', ['ctrl', 'F6']),
                 row('Show only the tabs of the ribbon, or all of it', ['ctrl', 'F1']),
                 ...formatting('window'),

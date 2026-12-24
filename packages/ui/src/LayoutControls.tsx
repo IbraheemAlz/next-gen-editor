@@ -89,23 +89,32 @@ function createBreaks() {
         'insertTextWrappingBreak',
         'insertSectionBreak',
     );
-    const inBody = () => state.selection() !== undefined && state.editingStory() === undefined;
+    /* All but the text wrapping break are for the body alone. */
+    const bodyGate = protectionGate(
+        state,
+        'insertPageBreak',
+        'insertColumnBreak',
+        'insertSectionBreak',
+    );
+    const ready = () => state.selection() !== undefined;
+    const inBody = () => ready() && state.editingStory() === undefined;
     const inTable = createMemo(() => state.cellProperties() !== undefined);
     const insert = (send: () => Promise<Event>) => {
         if (inBody() && !inTable()) void send();
     };
     return {
         gate,
-        inBody,
-        inTable,
+        ready,
+        /** Whether a break of the body can go here. */
+        fits: () => inBody() && !inTable(),
         /** What a button for a `kind` break says of itself. */
         title: (kind: keyof typeof NOT_IN_TABLE, what: string) =>
-            inTable() ? t(NOT_IN_TABLE[kind]) : what,
+            bodyGate.title(inBody() && inTable() ? t(NOT_IN_TABLE[kind]) : what),
         page: () => insert(() => cmd.insertPageBreak()),
         column: () => insert(() => cmd.insertColumnBreak()),
-        /** A line break, so it goes into a table too. */
+        /** A line break, so it goes into a table and a header too. */
         textWrapping: () => {
-            if (inBody()) void cmd.insertTextWrappingBreak();
+            if (ready()) void cmd.insertTextWrappingBreak();
         },
         section: (kind: SectionBreakKind) => insert(() => cmd.insertSectionBreak(kind)),
     };
@@ -130,8 +139,8 @@ export const PageBreakButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            title={breaks.gate.title(breaks.title('page', pageBreakTitle()))}
-            disabled={!breaks.inBody() || breaks.inTable() || breaks.gate.locked()}
+            title={breaks.title('page', pageBreakTitle())}
+            disabled={!breaks.fits() || breaks.gate.locked()}
             onClick={breaks.page}
         >
             <Icon name="page-break" />
@@ -149,7 +158,7 @@ export const BreaksMenu: Component = () => {
         label: string;
         title: string;
         aside?: string | undefined;
-        /** Goes into a table as well. */
+        /** Goes into a table and a header as well. */
         anywhere?: boolean;
         insert: () => void;
     }> = (entry) => (
@@ -158,7 +167,7 @@ export const BreaksMenu: Component = () => {
                 role="menuitem"
                 class="nge-menu__item"
                 type="button"
-                disabled={breaks.inTable() && entry.anywhere !== true}
+                disabled={!breaks.fits() && entry.anywhere !== true}
                 title={entry.title}
                 onClick={() => {
                     menu.close();
@@ -179,7 +188,7 @@ export const BreaksMenu: Component = () => {
                 type="button"
                 aria-label={t('Insert break')}
                 title={breaks.gate.title(t('Insert a page, column or section break'))}
-                disabled={!breaks.inBody() || breaks.gate.locked()}
+                disabled={!breaks.ready() || breaks.gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="page-break" />

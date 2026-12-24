@@ -86,7 +86,7 @@ impl DocumentTree {
     }
 
     /// The list the style `id` puts its paragraphs in.
-    fn list_of_style(&self, id: &str) -> Option<ListItem> {
+    pub(crate) fn list_of_style(&self, id: &str) -> Option<ListItem> {
         let cascade = self.style_cascade();
         cascade.para(&self.style_defaults, Some(id)).list_binding()
     }

@@ -1488,8 +1488,8 @@ pub enum Command {
     ///   { delta: 1 }` over the selection, or, for a caret on the FIRST
     ///   item of its list, `ShiftListIndent { delta: 1 }` (the whole list
     ///   moves); Shift+Tab → `ChangeListLevel { delta: -1 }`. Inside a
-    ///   table cell too (a level-0 item's Shift+Tab, which moves no level,
-    ///   goes to the previous cell);
+    ///   table cell too (an item with no level and no step to give back,
+    ///   issue #1250, leaves Shift+Tab to the table: the previous cell);
     /// - otherwise, caret in a table cell → `MoveCaret { NextCell |
     ///   PrevCell }` (Tab past the last cell appends a row);
     /// - otherwise, caret in a list item: Tab → `InsertText "\t"` (Word
@@ -2356,6 +2356,21 @@ pub enum Command {
         endnotes: bool,
         numbering: NoteNumbering,
         whole_document: bool,
+    },
+    /// Issue #1322 — whether the engine says what the caret meets (letters,
+    /// words, lines, what was selected, headings, cells, links, tracked
+    /// changes) in [`crate::Event::Announcement`]s with `spoken` parts, one
+    /// per command. Off until it is sent, again after a recovery: a choice of
+    /// this browser, no part of the document. Replies
+    /// [`crate::Event::SelectionChanged`].
+    SetCaretReading {
+        on: bool,
+        /// Forward, the letter or word the caret went over is said, as
+        /// VoiceOver does on a Mac; absent: the one it stands in front of
+        /// now, as every screen reader on Windows and Linux does.
+        #[serde(default)]
+        #[tsify(optional)]
+        passed: bool,
     },
 }
 

@@ -108,21 +108,9 @@ impl MathFormula {
 
 impl Paragraph {
     /// Is the character at byte `at` a formula?
-    pub fn is_formula(&self, at: u32) -> bool {
+    fn is_formula(&self, at: u32) -> bool {
         let object = self.inline_objects.binary_search_by_key(&at, |o| o.at);
         object.is_ok_and(|i| matches!(self.inline_objects[i].kind, InlineKind::Math { .. }))
-    }
-
-    /// The character whose formatting text put at byte `off` goes on: the one
-    /// in front of it, at the start of the paragraph the one behind it. A
-    /// formula is passed over: it is a word of its text, which goes on behind
-    /// it as in front of it. `None` when there are only formulas, or nothing:
-    /// the paragraph mark says how text looks here.
-    pub(crate) fn typing_donor(&self, off: u32) -> Option<u32> {
-        let (before, behind) = self.text.split_at(off as usize);
-        let before = before.char_indices().rev().map(|(i, _)| i as u32);
-        let behind = behind.char_indices().map(|(i, _)| off + i as u32);
-        before.chain(behind).find(|&at| !self.is_formula(at))
     }
 
     /// Does the character at byte `at` touch byte `off`?

@@ -64,9 +64,9 @@ interface Story {
     badge: string;
     area: string;
     part: string;
-    /** What the story opens with before any typing: a note's own mark (which
-     *  the plain text leaves out) and its space. */
-    opens: string;
+    /** It opens with its own mark and a space: the arrows go over them, Ctrl+A
+     *  leaves them out. */
+    isNote: boolean;
     enter: (page: Page) => Promise<void>;
 }
 
@@ -74,26 +74,26 @@ const button = (tab: RibbonTab, name: string) => async (page: Page) =>
     (await ribbonTool(page, tab, name)).click();
 
 const STORIES: Story[] = [
-    { badge: 'Header', area: 'Header', part: 'word/header1.xml', opens: '', enter: enterHeader },
+    { badge: 'Header', area: 'Header', part: 'word/header1.xml', isNote: false, enter: enterHeader },
     {
         badge: 'Footnote 1',
         area: 'Footnote',
         part: 'word/footnotes.xml',
-        opens: ' ',
+        isNote: true,
         enter: button('References', 'Insert footnote'),
     },
     {
         badge: 'Endnote i',
         area: 'Endnote',
         part: 'word/endnotes.xml',
-        opens: ' ',
+        isNote: true,
         enter: button('References', 'Insert endnote'),
     },
     {
         badge: 'Text box',
         area: 'TextBox',
         part: 'word/document.xml',
-        opens: '',
+        isNote: false,
         enter: button('Insert', 'Insert text box'),
     },
 ];
@@ -114,13 +114,13 @@ for (const story of STORIES) {
         await page.keyboard.type(' Ltdx');
         await press(page, 'Backspace');
         await press(page, 'Control+Home');
-        if (story.opens !== '') await press(page, 'ArrowRight', 2);
+        if (story.isNote) await press(page, 'ArrowRight', 2);
         await press(page, 'Delete', 4);
         await press(page, 'Control+End');
         await press(page, 'Enter');
         await page.keyboard.type('line two');
         /* What is copied holds no struck text (#1102). */
-        expect(await storyText(page)).toBe(`${story.opens} Corp Ltd\nline two`);
+        expect(await storyText(page)).toBe(' Corp Ltd\nline two');
 
         const rows = reviewRows(page);
         await expect(rows.locator('.nge-tc__kind')).toHaveText(['Deleted', 'Inserted']);
@@ -131,7 +131,7 @@ for (const story of STORIES) {
         /* One change, from inside the story: the caret stays in it. */
         await decide(rows.first(), 'Accept');
         await expect(rows).toHaveCount(1);
-        expect(await storyText(page)).toBe(`${story.opens} Corp Ltd\nline two`);
+        expect(await storyText(page)).toBe(' Corp Ltd\nline two');
 
         /* Saved in the story's part, and listed again when reopened. */
         const saved = await saveThroughFileMenu(page);

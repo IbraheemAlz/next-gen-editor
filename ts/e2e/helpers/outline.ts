@@ -80,3 +80,13 @@ export function paragraphProps(xml: string, index: number): string {
     if (p === undefined) throw new Error(`no paragraph ${index}`);
     return /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(p)?.[0] ?? '';
 }
+
+/** For each paragraph of the saved file: does its mark have the size `pt`?
+ *  Beside text a mark has no height (#1232), so the page does not tell. */
+export async function marksOfSize(page: Page, pt: number): Promise<boolean[]> {
+    const paragraphs = (await savedXml(page)).match(/<w:p[ >].*?<\/w:p>/gs) ?? [];
+    return paragraphs.map((p) => {
+        const mark = /<w:pPr>.*?<w:rPr>(.*?)<\/w:rPr>.*?<\/w:pPr>/s.exec(p)?.[1] ?? '';
+        return mark.includes(`<w:sz w:val="${pt * 2}"/>`);
+    });
+}

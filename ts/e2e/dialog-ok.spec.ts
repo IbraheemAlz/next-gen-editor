@@ -257,8 +257,9 @@ test('one Undo takes back a size given to Latin and complex scripts alike', asyn
 });
 
 const COLUMNS = (n: number) => `<w:cols w:num="${n}" w:space="720"/>`;
-const sect = (inner: string) =>
-    '<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/>' +
+const NOTES = '<w:footnotePr><w:numFmt w:val="upperRoman"/></w:footnotePr>';
+const sect = (inner: string, notes = '') =>
+    `<w:sectPr>${notes}<w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/>` +
     '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>' +
     `${inner}</w:sectPr>`;
 
@@ -266,11 +267,10 @@ test('OK without a change changes nothing, not even where the selection differs'
     page,
 }) => {
     test.setTimeout(240_000);
-    /* Three columns with numbered lines, then one without: a page colour of the
-       theme, a watermark-free document. */
+    /* Three columns with numbered lines and footnotes I, II, then one without. */
     await open(
         page,
-        p('first line', sect('<w:lnNumType w:countBy="5"/>' + COLUMNS(3))) +
+        p('first line', sect('<w:lnNumType w:countBy="5"/>' + COLUMNS(3), NOTES)) +
             tbl([3000, 3000], [[p('pear'), ['<w:shd w:val="clear" w:color="auto" w:fill="00FF00"/>', p('3')]]]) +
             p('last line'),
     );
@@ -282,6 +282,8 @@ test('OK without a change changes nothing, not even where the selection differs'
         Columns: () => layoutDialog(page, 'Columns', 'More Columns'),
         'Line Numbers': () => layoutDialog(page, 'Line Numbers', 'Line Numbering Options...'),
         'Page color': () => layoutDialog(page, 'Page color', 'More Colors…'),
+        'Note Options': async () =>
+            (await ribbonTool(page, 'References', 'Note Options')).click(),
         'Edit Style': async () => {
             await openTab(page, 'Home');
             await styleDialog(page, 'Heading 1');

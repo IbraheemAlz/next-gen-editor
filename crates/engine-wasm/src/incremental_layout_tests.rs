@@ -5,7 +5,7 @@
 //! command their pages are compared box for box.
 
 use super::*;
-use crate::incremental_layout::{FullLayouts, same_page, tally};
+use crate::incremental_layout::{FullLayouts, Tally, same_page, tally};
 use crate::tests::test_engine_with_doc;
 use crate::varied_documents::{Rng, With, varied_document};
 use bridge::{HeaderFooterArea, ListKind, MarkupView, SectionBreakKind};
@@ -341,86 +341,92 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     }
 }
 
-/// How many objects find no rest on the pages of `e` and are held
-/// (`layout::WrapConvergence`).
-fn held(e: &Engine) -> usize {
-    let snapshot = e.layout_snapshot.borrow();
-    let notes = &snapshot.as_ref().expect("a layout").info.degradations;
-    let oscillates = LayoutDegradeReason::WrapOscillation;
-    notes.iter().filter(|n| n.reason == oscillates).count()
-}
+/// Layouts a test must have seen that kept pages in front, and as many that
+/// took pages from behind.
+const ENOUGH: usize = 6;
 
-/// Random commands on the document of `seed`. Not on one whose objects find no
-/// rest: nothing is made from such a layout, both engines do the same (#1341).
-fn run(seed: u64, blocks: usize, steps: usize, with: With, depth: f32) {
+/// Random documents of `blocks` blocks, laid out `depth` points deep: `step`
+/// is done `steps` times to the twins on each, from the seed `first` on, until
+/// [`ENOUGH`] layouts were made from the one before. `SEEDS=200` takes that
+/// many documents, `SEED=7` this one.
+///
+/// Which document a seed makes changes with everything `varied_documents.rs`
+/// learns, and some are laid out whole at every edit: with line numbers, with
+/// notes numbered by their pages, with an object that has to be held (#1341).
+/// Those are compared as they are opened and in three steps; then it is the
+/// turn of the next one.
+fn documents(
+    first: u64,
+    (blocks, with): (usize, With),
+    depth: f32,
+    steps: usize,
+    mut step: impl FnMut(&mut Twins, &mut Rng, &str),
+) {
+    let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    let (seeds, asked) = match (number("SEED"), number("SEEDS")) {
+        (Some(one), _) => (one..one + 1, true),
+        (None, Some(many)) => (first..first + many, true),
+        (None, None) => (first..first + 30, false),
+    };
     /* Issue #1071 — of small tables too, only the changed rows. */
     kept_table::SHORTEST.with(|n| n.set(2));
-    let mut rng = Rng::new(seed);
-    let doc = varied_document(&mut rng, blocks, with);
-    let mut twins = Twins::new(doc, depth);
-    twins.compare(&format!("seed {seed}: opened"));
-    if held(&twins.quick) > 0 {
-        return;
+    let before = tally();
+    let enough =
+        |now: Tally| now.kept >= before.kept + ENOUGH && now.joined >= before.joined + ENOUGH;
+    let reused = || tally().kept + tally().joined;
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let doc = varied_document(&mut rng, blocks, with);
+        let mut twins = Twins::new(doc, depth);
+        twins.compare(&format!("seed {seed}: opened"));
+        let opened = reused();
+        for i in 0..steps {
+            if i == 3 && !asked && reused() == opened {
+                break;
+            }
+            step(&mut twins, &mut rng, &format!("seed {seed} step {i}"));
+        }
+        let now = tally();
+        println!("seed {seed}: {now:?}");
+        assert_eq!(now.lost, 0, "seed {seed}: a rule is missing");
+        if !asked && enough(now) {
+            return;
+        }
     }
-    for step in 0..steps {
+    let now = tally();
+    assert!(enough(now), "hardly anything to compare: {now:?}");
+}
+
+/// Something is done to the body, and now and then more of it is shown.
+fn run(first: u64, blocks: usize, steps: usize, with: With, depth: f32) {
+    documents(first, (blocks, with), depth, steps, |twins, rng, what| {
         let doc = twins.quick.undo.current().clone();
         let more_shown = depth < 1.0e6 && rng.chance(15);
-        for cmd in something(&mut rng, &doc) {
-            let name = format!("{cmd:?}");
-            let name: String = name.chars().take(160).collect();
-            twins.apply(&cmd, &format!("seed {seed} step {step}: {name}"));
+        for cmd in something(rng, &doc) {
+            twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
         }
         if more_shown {
             for e in [&mut twins.quick, &mut twins.full] {
                 e.lazy_layout.min_target_y += 700.0;
             }
-            twins.compare(&format!("seed {seed} step {step}: a longer band"));
+            twins.compare(&format!("{what}: a longer band"));
         }
-    }
+    });
 }
 
-/// Whether enough layouts of this thread were made from the last one.
-fn enough() -> bool {
-    tally().kept > 2 && tally().joined > 2
-}
-
-/// The seeds of a test, then the ones behind them until they are [`enough`]:
-/// what a seed stands for changes with every new thing in `varied_document`.
-/// `SEEDS=200` tries that many from there, `SEED=7` one.
-fn more(seeds: &[u64]) -> impl Iterator<Item = u64> {
-    let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
-    let (seeds, spare) = match (number("SEED"), number("SEEDS")) {
-        (Some(one), _) => (vec![one], 0),
-        (None, Some(many)) => ((seeds[0]..seeds[0] + many).collect(), 0),
-        (None, None) => (seeds.to_vec(), 8),
-    };
-    let next = seeds[seeds.len() - 1] + 1;
-    let behind = (next..next + spare).take_while(|_| !enough());
-    seeds.into_iter().chain(behind)
-}
-
-/// Every layout of this thread held what it was made from.
-fn nothing_was_lost() {
-    let tally = tally();
-    println!("{tally:?}");
-    assert_eq!(tally.lost, 0, "a rule is missing");
-    assert!(enough(), "{tally:?}");
+/// The first words of a command.
+fn short(cmd: &Command) -> String {
+    format!("{cmd:?}").chars().take(160).collect()
 }
 
 #[test]
 fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
-    for seed in more(&[10]) {
-        run(seed, 30, 16, With::EVERYTHING, 1.0e9);
-    }
-    nothing_was_lost();
+    run(10, 30, 16, With::EVERYTHING, 1.0e9);
 }
 
 #[test]
 fn a_band_made_from_the_last_one_is_the_one_made_in_full() {
-    for seed in more(&[5, 3]) {
-        run(seed, 30, 16, With::EVERYTHING, 700.0);
-    }
-    nothing_was_lost();
+    run(3, 30, 16, With::EVERYTHING, 700.0);
 }
 
 /// Issue #1086 — a pasted note changes the numbers of those behind it, on
@@ -450,19 +456,16 @@ fn a_pasted_note_renumbers_the_pages_behind_it() {
     }
     assert_eq!(twins.quick.undo.current().note_references().len(), 3);
 }
-/// Issue #1080 — what joins a page moves the text above it. (Seed 42 had a page
-/// with the top line of a table and nothing else, issue #168.)
+
+/// Issue #1080 — what joins a page moves the text above it.
 #[test]
 fn aligned_pages_are_laid_out_as_in_full() {
     let with = With {
         aligned: true,
         ..With::EVERYTHING
     };
-    for seed in more(&[41]) {
-        run(seed, 20, 8, with, 1.0e9);
-        run(seed + 1, 20, 8, with, 700.0);
-    }
-    nothing_was_lost();
+    run(41, 20, 8, with, 1.0e9);
+    run(61, 20, 8, with, 700.0);
 }
 
 /// Issue #1079 — a note longer than a page has the pages between to itself.
@@ -475,49 +478,41 @@ fn long_notes_are_laid_out_as_in_full() {
         columns: true,
         ..With::default()
     };
-    for seed in more(&[5]) {
-        run(seed, 20, 8, with, 1.0e9);
-        run(seed + 1, 20, 8, with, 700.0);
-    }
-    nothing_was_lost();
+    run(5, 20, 8, with, 1.0e9);
+    run(25, 20, 8, with, 700.0);
 }
 
 /// Issue #1148 — the page of a review view is another document, made anew for
 /// every edit.
 #[test]
 fn a_review_view_made_from_the_last_one_is_the_one_made_in_full() {
-    for seed in more(&[2, 4]) {
-        let mut rng = Rng::new(seed);
-        let doc = varied_document(&mut rng, 30, With::default());
-        let mut twins = Twins::new(doc, 1.0e9);
-        twins.apply(&Command::ToggleTrackChanges { enabled: true }, "recording");
-        for step in 0..24 {
-            let what = format!("seed {seed} step {step}");
-            if step % 5 == 4 {
-                let view = *rng.pick(&[
-                    MarkupView::SimpleMarkup,
-                    MarkupView::SimpleMarkup,
-                    MarkupView::NoMarkup,
-                    MarkupView::Original,
-                    MarkupView::AllMarkup,
-                ]);
-                twins.apply(
-                    &Command::SetMarkupView { view },
-                    &format!("{what}: {view:?}"),
-                );
-            }
-            /* Places are those of the page. */
-            let page = match twins.quick.lens() {
-                Some(lens) => (**lens.shown()).clone(),
-                None => twins.quick.undo.current().clone(),
-            };
-            for cmd in something(&mut rng, &page) {
-                let name: String = format!("{cmd:?}").chars().take(160).collect();
-                twins.apply(&cmd, &format!("{what}: {name}"));
-            }
+    let mut steps = 0;
+    let plain = (30, With::default());
+    documents(2, plain, 1.0e9, 24, |twins, rng, what| {
+        if !twins.quick.tracking_changes {
+            twins.apply(&Command::ToggleTrackChanges { enabled: true }, "recording");
         }
-    }
-    nothing_was_lost();
+        steps += 1;
+        if steps % 5 == 0 {
+            let view = *rng.pick(&[
+                MarkupView::SimpleMarkup,
+                MarkupView::SimpleMarkup,
+                MarkupView::NoMarkup,
+                MarkupView::Original,
+                MarkupView::AllMarkup,
+            ]);
+            let cmd = Command::SetMarkupView { view };
+            twins.apply(&cmd, &format!("{what}: {view:?}"));
+        }
+        /* Places are those of the page. */
+        let page = match twins.quick.lens() {
+            Some(lens) => (**lens.shown()).clone(),
+            None => twins.quick.undo.current().clone(),
+        };
+        for cmd in something(rng, &page) {
+            twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
+        }
+    });
 }
 
 /// The first change of a document gives its page a bar; the other pages stay as
@@ -623,56 +618,51 @@ fn enter_note(e: &mut Engine, note: engine::NoteAnchor) -> bool {
 #[test]
 fn a_page_with_an_edited_note_is_laid_out_as_in_full() {
     let mut notes_written = 0;
-    for seed in more(&[10, 15]) {
-        kept_table::SHORTEST.with(|n| n.set(2));
-        let mut rng = Rng::new(seed);
-        let doc = varied_document(&mut rng, 30, With::EVERYTHING);
-        let depth = if seed % 3 == 0 { 700.0 } else { 1.0e9 };
-        let mut twins = Twins::new(doc, depth);
-        twins.compare(&format!("seed {seed}: opened"));
-        for step in 0..8 {
-            let what = format!("seed {seed} step {step}");
-            let doc = twins.quick.undo.current().clone();
-            let notes = notes_of(&doc);
-            let mut cmds = if notes.is_empty() || rng.chance(25) {
-                something(&mut rng, &doc)
-            } else {
-                let note = *rng.pick(&notes);
-                let entered = enter_note(&mut twins.quick, note);
-                assert_eq!(twins.in_full(|e| enter_note(e, note)), entered, "{what}");
-                if !entered {
-                    continue;
-                }
-                notes_written += 1;
-                twins.compare(&format!("{what}: into {note:?}"));
-                let long = "a longer remark that goes on ".repeat(1 + rng.below(60));
-                match rng.below(6) {
-                    0 | 1 => vec![type_text("a"), type_text("b")],
-                    2 => vec![type_text(&long), Command::Undo, Command::Redo],
-                    3 => vec![type_text(&long), type_text("c")],
-                    4 => vec![
-                        Command::SplitParagraph { at: None },
-                        type_text("d"),
-                        Command::Undo,
-                    ],
-                    _ => vec![
-                        Command::DeleteAtCaret {
-                            forward: true,
-                            by_word: true,
-                        },
-                        type_text("e"),
-                    ],
-                }
-            };
-            cmds.push(Command::ExitHeaderFooter);
-            for cmd in cmds {
-                let name: String = format!("{cmd:?}").chars().take(160).collect();
-                twins.apply(&cmd, &format!("{what}: {name}"));
+    let mut step = |twins: &mut Twins, rng: &mut Rng, what: &str| {
+        let doc = twins.quick.undo.current().clone();
+        let notes = notes_of(&doc);
+        let mut cmds = if notes.is_empty() {
+            let at = Some(place(rng, &doc));
+            vec![Command::InsertFootnote { at }, type_text("the first")]
+        } else if rng.chance(25) {
+            something(rng, &doc)
+        } else {
+            let note = *rng.pick(&notes);
+            let entered = enter_note(&mut twins.quick, note);
+            assert_eq!(twins.in_full(|e| enter_note(e, note)), entered, "{what}");
+            if !entered {
+                return;
             }
+            notes_written += 1;
+            twins.compare(&format!("{what}: into {note:?}"));
+            let long = "a longer remark that goes on ".repeat(1 + rng.below(60));
+            match rng.below(6) {
+                0 | 1 => vec![type_text("a"), type_text("b")],
+                2 => vec![type_text(&long), Command::Undo, Command::Redo],
+                3 => vec![type_text(&long), type_text("c")],
+                4 => vec![
+                    Command::SplitParagraph { at: None },
+                    type_text("d"),
+                    Command::Undo,
+                ],
+                _ => vec![
+                    Command::DeleteAtCaret {
+                        forward: true,
+                        by_word: true,
+                    },
+                    type_text("e"),
+                ],
+            }
+        };
+        cmds.push(Command::ExitHeaderFooter);
+        for cmd in cmds {
+            twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
         }
+    };
+    for (first, depth) in [(10, 1.0e9), (30, 700.0)] {
+        documents(first, (30, With::EVERYTHING), depth, 8, &mut step);
     }
     assert!(notes_written > 5, "{notes_written}");
-    nothing_was_lost();
 }
 
 /// A document of some forty pages; notes on two of them.
@@ -766,10 +756,7 @@ fn a_letter_in_a_header_reads_the_header() {
 /// Plain pages, where an edit leaves most of them alone.
 #[test]
 fn an_edit_in_a_longer_text_lays_out_its_own_pages() {
-    for seed in more(&[4]) {
-        run(seed, 150, 16, With::default(), 1.0e9);
-    }
-    nothing_was_lost();
+    run(4, 150, 16, With::default(), 1.0e9);
     let tally = tally();
     assert!(tally.fresh_pages * 4 < tally.pages * 3, "{tally:?}");
 }
@@ -832,6 +819,12 @@ fn a_layout_with_a_held_float_is_made_in_full() {
     );
     doc.style_run_defaults.font_size = Some(12.0);
     let mut twins = Twins::new(doc, 1.0e9);
+    let held = |e: &Engine| {
+        let snapshot = e.layout_snapshot.borrow();
+        let notes = &snapshot.as_ref().expect("a layout").info.degradations;
+        let oscillates = LayoutDegradeReason::WrapOscillation;
+        notes.iter().filter(|n| n.reason == oscillates).count()
+    };
     twins.compare("opened");
     let at = crate::bpos_top(0, 0);
     twins.apply(&select(at.clone(), at), "the caret");
@@ -855,29 +848,23 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
         size_eighth_pt: 96,
         ..Default::default()
     };
-    for seed in more(&[2]) {
-        let mut rng = Rng::new(seed);
-        let doc = varied_document(&mut rng, 60, With::default());
-        let mut twins = Twins::new(doc, 1.0e9);
-        twins.compare(&format!("seed {seed}: opened"));
-        for step in 0..60 {
-            let blocks = twins.quick.undo.current().blocks.len();
-            let at = bpos_top(rng.below(blocks) as u32, 0);
-            let edge = rng.chance(75).then(|| line.clone());
-            let borders = bridge::BridgeCellBorders {
-                top: edge.clone(),
-                left: edge.clone(),
-                bottom: edge.clone(),
-                right: edge,
-                ..Default::default()
-            };
-            let cmd = Command::SetParagraphBorders {
-                range: Some(range_at(&at)),
-                borders,
-                edges: None,
-            };
-            twins.apply(&cmd, &format!("seed {seed} step {step}"));
-        }
-    }
-    nothing_was_lost();
+    let plain = (60, With::default());
+    documents(2, plain, 1.0e9, 60, |twins, rng, what| {
+        let blocks = twins.quick.undo.current().blocks.len();
+        let at = bpos_top(rng.below(blocks) as u32, 0);
+        let edge = rng.chance(75).then(|| line.clone());
+        let borders = bridge::BridgeCellBorders {
+            top: edge.clone(),
+            left: edge.clone(),
+            bottom: edge.clone(),
+            right: edge,
+            ..Default::default()
+        };
+        let cmd = Command::SetParagraphBorders {
+            range: Some(range_at(&at)),
+            borders,
+            edges: None,
+        };
+        twins.apply(&cmd, what);
+    });
 }
