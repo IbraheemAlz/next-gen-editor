@@ -61,8 +61,8 @@ export function createTextDragPointer(
     /* The place the line was last asked for. */
     let asked: string | undefined;
 
-    /** Where the text would go: nowhere beside the pages' own area, nor on the
-     *  selection itself. */
+    /** Where the text would go: nowhere beside the pages' own area or outside
+     *  the window, nor on the selection itself. */
     const target = (e: PointerEvent): PagePlace | undefined => {
         const area = (canvas.closest('.editor-viewport') ?? canvas).getBoundingClientRect();
         const inside =
@@ -152,12 +152,7 @@ export function createTextDragPointer(
         holds: (e) => hold?.press.pointerId === e.pointerId,
         move: (e) => {
             const state = hold?.drag.move({ x: e.clientX, y: e.clientY }, e.buttons);
-            const gone =
-                e.clientX < 0 ||
-                e.clientY < 0 ||
-                e.clientX >= window.innerWidth ||
-                e.clientY >= window.innerHeight;
-            if (state === 'over' || (state === 'dragged' && gone)) return cancel();
+            if (state === 'over') return cancel();
             if (!hold || state !== 'dragged') return;
             last = e;
             keys = e;

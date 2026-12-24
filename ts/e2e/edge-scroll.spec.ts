@@ -1,5 +1,12 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, settle, viewAtRest, viewportScroll } from './helpers/editor';
+import {
+    boot,
+    documentText,
+    scrollViewportTo,
+    settle,
+    viewAtRest,
+    viewportScroll,
+} from './helpers/editor';
 
 /* Issue #1448 — a drag held at the upper or lower edge of the view scrolls it,
  * with the real mouse and without another event of it: Playwright's mouse on
@@ -9,6 +16,8 @@ import { boot, documentText, settle, viewAtRest, viewportScroll } from './helper
 
 test.use({ viewport: { width: 1280, height: 700 } });
 
+/** Below the window. */
+const OUTSIDE = 730;
 const ROWS = 300;
 /** `row 007 alpha beta`, each a paragraph: seven pages. */
 const row = (n: number): string => `row ${String(n).padStart(3, '0')} alpha beta`;
@@ -60,6 +69,26 @@ const view = (page: Page): Promise<{ top: number; bottom: number }> =>
         return { top, bottom: top + el.clientHeight };
     });
 
+/** The row the engine finds at a place in the window. */
+const rowAt = (page: Page, x: number, y: number): Promise<number> =>
+    page.evaluate(
+        async ([x, y]) => {
+            const away = (r: DOMRect) => Math.max(r.top - y!, y! - r.bottom, 0);
+            const [card] = [...document.querySelectorAll<HTMLElement>('.editor-page')].sort(
+                (a, b) => away(a.getBoundingClientRect()) - away(b.getBoundingClientRect()),
+            );
+            const { left, top } = card!.getBoundingClientRect();
+            const dpr = window.devicePixelRatio;
+            const evt = await (window as any).__dispatch({
+                type: 'HIT_TEST_IN_PAGE',
+                page: Number(card!.dataset.pageIndex),
+                at: { x: (x! - left) * dpr, y: (y! - top) * dpr },
+            });
+            return evt.pos.path.steps[0].idx + 1;
+        },
+        [x, y],
+    );
+
 /** Takes hold at `from` and goes to `to`, the button down. */
 async function pull(page: Page, from: Spot, to: Spot): Promise<void> {
     await page.mouse.move(from.x, from.y);
@@ -80,20 +109,19 @@ test('marked text goes on over the pages, until the button comes up', async ({ p
     await openRows(page);
     const from = await spot(page, 3, 4);
     const { bottom } = await view(page);
-    await pull(page, from, { x: from.x + 40, y: bottom + 14 });
+    await pull(page, from, { x: from.x + 40, y: OUTSIDE });
     /* The pointer rests. */
     await expect.poll(() => scrolled(page), { timeout: 20_000 }).toBeGreaterThan(2_400);
     await page.mouse.up();
     await stands(page, 'behind the release');
 
-    /* From the press to what lies above the lower edge now. */
+    /* From the press to the row at the lower edge of the view; those behind
+       it, where the pointer is, nobody sees. */
     const rows = (await selectedText(page)).split('\n');
     expect(rows[0]).toBe(row(3).slice(4));
-    expect(rows.length).toBeGreaterThan(90);
     expect(rows.slice(1, -1)).toEqual(rows.slice(1, -1).map((_, i) => row(i + 4)));
-    const last = (await page.locator('.selection-rect').last().boundingBox())!;
-    expect(last.y).toBeLessThan(bottom);
-    expect(last.y + last.height).toBeGreaterThan(bottom - 60);
+    expect(rows.length + 2).toBe(await rowAt(page, from.x + 40, bottom - 1));
+    expect(rows.length).toBeGreaterThan(90);
 });
 
 test('upwards to the beginning, the pointer outside the window', async ({ page }) => {
@@ -183,8 +211,8 @@ test('selected text is taken from the first page to the third', async ({ page })
     const { top, bottom } = await view(page);
     await page.mouse.dblclick(word.x + 4, word.y);
     await expect.poll(() => selectedText(page)).toBe('alpha ');
-    await pull(page, { x: word.x + 4, y: word.y }, { x, y: bottom + 14 });
-    /* Beside the pages there is no place for it, but the way goes on. */
+    /* Outside the window there is no place for it, but the way goes on. */
+    await pull(page, { x: word.x + 4, y: word.y }, { x, y: OUTSIDE });
     await expect(page.locator('.editor-canvas--no-drop')).toHaveCount(1);
     await expect.poll(() => scrolled(page), { timeout: 20_000 }).toBeGreaterThan(2_400);
     /* At the edge inside the view its line keeps up with the page. */
@@ -213,20 +241,28 @@ test('selected text is taken from the first page to the third', async ({ page })
     expect(with2).toBeGreaterThan(100);
 });
 
-test('dragged text that Escape puts back scrolls no further', async ({ page }) => {
+test('dragged text stays where it was with Escape, and let go outside the window', async ({
+    page,
+}) => {
     await openRows(page);
     const word = await spot(page, 3, 10);
     const { bottom } = await view(page);
-    await page.mouse.dblclick(word.x + 4, word.y);
+    const on = { x: word.x + 4, y: word.y };
+    await page.mouse.dblclick(on.x, on.y);
     await expect.poll(() => selectedText(page)).toBe('alpha ');
-    await pull(page, { x: word.x + 4, y: word.y }, { x: word.x, y: bottom + 8 });
+    await pull(page, on, { x: word.x, y: bottom + 8 });
     await expect.poll(() => scrolled(page), { timeout: 20_000 }).toBeGreaterThan(300);
     await page.keyboard.press('Escape');
     const at = await stands(page, 'behind Escape');
     await page.mouse.move(word.x + 30, bottom + 12, { steps: 4 });
     expect(await stands(page, 'the next move')).toBe(at);
     await page.mouse.up();
-    await settle(page);
+
+    await scrollViewportTo(page, 0);
+    await pull(page, on, { x: word.x, y: OUTSIDE });
+    await expect.poll(() => scrolled(page), { timeout: 20_000 }).toBeGreaterThan(300);
+    await page.mouse.up();
+    await stands(page, 'behind the release');
     expect(await selectedText(page)).toBe('alpha ');
     expect(await documentText(page)).toBe(DOC);
 });
