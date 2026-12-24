@@ -258,6 +258,28 @@ pub(super) fn shown_lines(
     doc
 }
 
+/// What a formatted paste put in from `start` to `caret` keeps its own
+/// formatting; only a style it landed under can hide it, and it shows.
+pub(super) fn shown_paste(doc: DocumentTree, start: &EnginePos, caret: &EnginePos) -> DocumentTree {
+    let pasted = doc.range_targets(start, caret);
+    let walk = CaretWalk::of(&doc);
+    let hides = pasted.iter().any(|t| {
+        let text = walk.text(&t.path);
+        text.is_some_and(|text| {
+            let mut hidden = text.hidden().iter();
+            hidden.any(|&(lo, hi)| lo < t.hi && hi > t.lo)
+        })
+    });
+    if !hides {
+        return doc;
+    }
+    let show = SpanStyle {
+        vanish: Some(false),
+        ..Default::default()
+    };
+    doc.apply_style_targets(&pasted, show)
+}
+
 /// Enter split the paragraph at `left` of `before`: the mark it made shows,
 /// whatever text it took its formatting from. The new paragraph keeps the
 /// mark the old one had, so only there can a hidden mark come from the

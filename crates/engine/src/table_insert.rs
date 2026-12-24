@@ -51,9 +51,12 @@ impl TableSeed {
     /// style cascade's — a table cell's style layer included — else the
     /// document default).
     pub fn at(para: &Paragraph, offset: u32, rtl: bool) -> Self {
+        let typed = para.typing_style_at(offset);
         let style = SpanStyle {
             grab_bag: None,
-            ..para.typing_style_at(offset)
+            /* Issue #857 — beside hidden text too, a new cell shows. */
+            vanish: typed.vanish.filter(|hidden| !hidden),
+            ..typed
         };
         Self {
             mark: (style != SpanStyle::default()).then(|| Box::new(style)),

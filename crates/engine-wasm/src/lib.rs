@@ -18187,7 +18187,10 @@ impl Engine {
                 || (SpanStyle::default(), SpanStyle::default(), false, "Arab"),
                 |p| {
                     let direct = if collapsed {
-                        p.typing_style_at(pos.offset)
+                        let layer = doc.table_layer_at(&engine_path);
+                        doc.hidden_text()
+                            .in_table_cell(layer.as_ref())
+                            .typing_style(p, pos.offset)
                     } else {
                         p.style_at(pos.offset)
                     };
@@ -19394,6 +19397,11 @@ impl Engine {
             );
         }
         let (new_doc, host, mut box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
+        let anchor = BridgeLogicalPos {
+            path: at.path.clone(),
+            offset: box_at,
+        };
+        let new_doc = hidden_view::shown_insertion(new_doc, &anchor, OBJECT_LEN);
         self.undo.push(new_doc);
         self.invalidate_layout_snapshot();
         /* The body caret lands right after the anchor so leaving the box
@@ -21830,6 +21838,7 @@ impl Engine {
             _ => None,
         };
         let landing = start.path.clone();
+        let from = to_engine_pos(start.clone());
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let date = self.tracking_changes.then(|| self.current_review_date());
@@ -21840,6 +21849,7 @@ impl Engine {
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
+        let new_doc = hidden_view::shown_paste(new_doc, &from, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
         let reply = self.commit_edit(new_doc, to_bridge_pos(caret));

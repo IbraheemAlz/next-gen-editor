@@ -421,6 +421,149 @@ fn a_field_put_beside_hidden_text_shows() {
     assert_eq!(seen.trim_end(), "1");
 }
 
+/// The caret right behind the hidden text of `SECRETend`, where only an
+/// address from outside puts it: the text before it is hidden.
+fn behind_hidden_text() -> Engine {
+    let mut e = engine_of(vec![runs(&[(SECRET, true), ("end", false)])]);
+    e.selection = Some(SelectionState {
+        anchor: bpos_top(0, SECRET.len() as u32),
+        caret: bpos_top(0, SECRET.len() as u32),
+        ideal_x: None,
+        kind: SelectionKind::Linear,
+    });
+    e
+}
+
+#[test]
+fn a_text_box_put_beside_hidden_text_shows() {
+    let mut e = behind_hidden_text();
+    let at = caret(&e);
+    let emu = 914_400;
+    apply(
+        &mut e,
+        Command::InsertTextBox {
+            at,
+            width_emu: emu,
+            height_emu: emu,
+        },
+    );
+    let doc = e.undo.current();
+    let p = doc.nth_paragraph(0).expect("a paragraph");
+    assert_eq!(doc.hidden_text().visible(p).text, "\u{FFFC}end");
+}
+
+/// The cells of a table inserted there take a line.
+#[test]
+fn a_table_put_beside_hidden_text_has_lines_to_type_in() {
+    let mut e = behind_hidden_text();
+    apply(&mut e, Command::InsertTableAtCaret { rows: 1, cols: 1 });
+    let doc = e.undo.current();
+    let table = doc.blocks.iter().find_map(|b| match b {
+        engine::Block::Table(t) => Some(t),
+        engine::Block::Paragraph(_) => None,
+    });
+    let cell = &table.expect("a table").rows[0].cells[0];
+    let p = cell.blocks[0].as_paragraph().expect("a paragraph");
+    assert!(!doc.hidden_text().paragraph(p));
+}
+
+/// A formatted paste into a paragraph whose STYLE hides text: it keeps its
+/// formatting and shows.
+#[test]
+fn a_formatted_paste_under_a_hiding_style_shows() {
+    let mut p = runs(&[(SECRET, false), ("end", false)]);
+    p.style_id = Some("Notes".into());
+    p.spans.push(engine::StyleRun {
+        start: SECRET.len() as u32,
+        end: p.text.len() as u32,
+        style: off(false),
+    });
+    let mut doc = DocumentTree::from_blocks(vec![engine::Block::Paragraph(p)]);
+    let notes = engine::ParagraphStyle {
+        id: "Notes".into(),
+        name: "Notes".into(),
+        run: off(true),
+        ..Default::default()
+    };
+    doc.styles.insert("Notes".into(), notes);
+    let mut e = tests::test_engine_with_doc(doc);
+    park(&mut e, bpos_top(0, SECRET.len() as u32));
+    apply(
+        &mut e,
+        Command::PasteHtml {
+            html: "<p>one <b>two</b> </p>".into(),
+        },
+    );
+    let doc = e.undo.current();
+    let seen = doc.without_hidden_text().to_plain_text();
+    assert_eq!(seen.trim_end(), "one two end");
+    let p = doc.nth_paragraph(0).expect("a paragraph");
+    let two = p.text.find("two").expect("pasted") as u32;
+    assert_eq!(p.style_at(two).bold, Some(true));
+}
+
+/// The text of an IME composition shows while it is composed.
+#[test]
+fn a_composition_beside_hidden_text_shows() {
+    let mut e = engine_of(vec![runs(&[("one", false), (SECRET, true)])]);
+    park(&mut e, bpos_top(0, 3));
+    apply(&mut e, Command::BeginComposition { at: None });
+    let update = Command::UpdateComposition {
+        text: "kk".into(),
+        target_range: None,
+    };
+    apply(&mut e, update);
+    let (pages, ..) = e.build_pages(1.0, true, None).expect("layout");
+    let Some(LayoutBlock::Paragraph(p)) = pages[0].blocks.first() else {
+        panic!("a paragraph");
+    };
+    let glyphs = p.lines[0].runs.iter().map(|r| r.glyphs.len());
+    assert_eq!(glyphs.sum::<usize>(), "onekk".len());
+}
+
+/// A page number the author hid stays hidden when the page is known and the
+/// field is laid out again, in the body and in a table cell.
+#[test]
+fn a_hidden_page_number_stays_hidden() {
+    let field = |rpr: &str| {
+        let run = |inner: &str| format!("<w:r><w:rPr>{rpr}</w:rPr>{inner}</w:r>");
+        [
+            run(r#"<w:fldChar w:fldCharType="begin"/>"#),
+            run(r#"<w:instrText xml:space="preserve"> PAGE </w:instrText>"#),
+            run(r#"<w:fldChar w:fldCharType="separate"/>"#),
+            run("<w:t>7</w:t>"),
+            run(r#"<w:fldChar w:fldCharType="end"/>"#),
+        ]
+        .concat()
+    };
+    let text = |rpr: &str| {
+        let p = format!("<w:p><w:r><w:t>at</w:t></w:r>{}</w:p>", field(rpr));
+        let body = format!(
+            r#"{p}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc>{p}</w:tc></w:tr></w:tbl><w:p/>"#
+        );
+        let e = tests::test_engine_with_doc(docx(&body));
+        let Event::PdfExported { bytes, .. } = e.do_export_pdf(format_pdf::PdfProfile::Plain)
+        else {
+            panic!("the export");
+        };
+        format_pdf::test_support::extracted_text(&bytes).concat()
+    };
+    let letters = |rpr: &str| text(rpr).replace(char::is_whitespace, "");
+    assert_eq!(letters("").len(), "at1at1".len(), "{}", letters(""));
+    assert_eq!(letters("<w:vanish/>"), "atat");
+}
+
+/// The toolbar and the Font dialog say what typing there gives.
+#[test]
+fn the_formatting_at_a_seam_is_the_visible_texts() {
+    let mut e = behind_hidden_text();
+    let evt = park(&mut e, bpos_top(0, SECRET.len() as u32));
+    let Event::SelectionChanged { attrs_at_caret, .. } = evt else {
+        panic!("{evt:?}");
+    };
+    assert!(!attrs_at_caret.effects.hidden);
+}
+
 /// A document hiding `SECRET` in its body, a table cell, a link, a heading
 /// and a hidden paragraph.
 fn leaky() -> DocumentTree {
