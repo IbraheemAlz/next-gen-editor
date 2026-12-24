@@ -1960,6 +1960,9 @@ pub struct Engine {
     equation_builds: Option<(String, usize)>,
     /// Issue #445 — what a save protects the file with ([`file_password`]).
     file_password: file_password::FilePassword,
+    /// Issue #447 — a recovery replays the journal ([`Self::do_recover`]):
+    /// what a command says it was, is believed ([`protection_commands`]).
+    replaying: bool,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
@@ -2045,6 +2048,7 @@ fn assemble_engine(
         review: Default::default(),
         equation_builds: None,
         file_password: Default::default(),
+        replaying: false,
     }
 }
 
@@ -12523,6 +12527,15 @@ impl Engine {
             Command::SetDocumentPassword { password, withheld } => {
                 self.do_set_document_password(password, withheld)
             }
+            Command::StopProtection { password, proven } => {
+                self.do_stop_protection(password, proven)
+            }
+            Command::ProtectDocument {
+                mode,
+                password,
+                seal,
+                withheld,
+            } => self.do_protect_document(mode, password, seal, withheld),
             Command::GetNumbering => self.do_get_numbering(),
             Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
             Command::EditComment { id, text } => self.do_edit_comment(id, &text),
@@ -13719,6 +13732,7 @@ impl Engine {
         let mut refused_commands: u32 = 0;
         let mut layout_dependent_commands: u32 = 0;
         let mut skipped_commands: u32 = 0;
+        self.replaying = true;
         for cmd in log_tail {
             /* Issue #407 — a logged non-finite scale is refused by the
             replayed `apply` below; never let it reach the stashed config
@@ -13775,6 +13789,7 @@ impl Engine {
                 stashed_cfg = Some(cfg);
             }
         }
+        self.replaying = false;
         if let Some(cfg) = stashed_cfg.as_mut() {
             if let Some(base) = pending_base_scale {
                 cfg.base_scale = base.clamp(0.5, 8.0);
@@ -20876,6 +20891,11 @@ impl Engine {
         if resolved.is_none() && self.review.view == engine::ReviewView::Original {
             return self.original_view_refusal("EnterHeaderFooter");
         }
+        if resolved.is_none()
+            && let Some(refused) = self.new_band_refusal(page, area)
+        {
+            return refused;
+        }
         /* Issue #728 — past every refusal: a live composition commits in
         its own story before the band is materialized and entered. */
         self.flush_composition_for_story_switch();
@@ -25922,6 +25942,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -26781,6 +26802,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -26862,6 +26884,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -26934,6 +26957,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -27092,6 +27116,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -27833,6 +27858,7 @@ mod tests {
                 review: Default::default(),
                 equation_builds: None,
                 file_password: Default::default(),
+                replaying: false,
             }
         }
 
@@ -31668,6 +31694,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            replaying: false,
         }
     }
 
@@ -37763,6 +37790,9 @@ mod doc_open_tests;
 mod doc_review_tests;
 
 /// Issue #345 — the document-protection firewall (`Engine::protection_gate`).
+mod protection_commands;
+#[cfg(test)]
+mod protection_commands_tests;
 mod protection_gate;
 mod review_story;
 

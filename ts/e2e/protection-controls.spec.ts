@@ -148,7 +148,8 @@ test('read-only: no control is left enabled that only produces a refusal', async
        page, count the words, show or hide what stands around the page, choose
        how tracked changes are shown, search (Find opens the Navigation pane,
        whose Replace buttons are locked themselves: `find-replace.spec.ts`),
-       copy, and go to a bookmark (the dialog's Add and Delete are locked).
+       copy, go to a bookmark (the dialog's Add and Delete are locked), and end
+       the protection (#447: the button and the badge).
        Anything else enabled here would
        answer a click with a `Protected` toast. */
     const allowed = [
@@ -170,6 +171,8 @@ test('read-only: no control is left enabled that only produces a refusal', async
         /^Settings/,
         /^Markup view: /,
         /^Name of the document/,
+        /^Restrict Editing$/,
+        /^Protected document: Read-only$/,
     ];
     const surprising = enabled.filter((name) => !allowed.some((re) => re.test(name)));
     expect(surprising, `enabled under read-only protection: ${surprising.join(', ')}`).toEqual([]);

@@ -276,6 +276,8 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     NEW_STYLE: { variant: 'NewStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
     UPDATE_STYLE: { variant: 'UpdateStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
     INSERT_TEXT_WRAPPING_BREAK: { variant: 'InsertTextWrappingBreak', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'insertion', reads_clock: false },
+    STOP_PROTECTION: { variant: 'StopProtection', mutates_doc: true, moves_selection: false, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    PROTECT_DOCUMENT: { variant: 'ProtectDocument', mutates_doc: true, moves_selection: false, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'outside', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

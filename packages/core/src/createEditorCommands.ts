@@ -72,6 +72,7 @@ import type {
     ParagraphSetting,
     ParagraphSortKey,
     ParagraphValues,
+    ProtectionMode,
     TableSortKey,
     TextSeparator,
     ThemeColor,
@@ -1165,6 +1166,16 @@ export interface EditorCommands {
      *  `createEditorState().filePassword()`; an `ERROR` (`OutOfRange`: more
      *  than 255 characters) changed nothing. */
     setDocumentPassword(password?: string): Promise<Event>;
+    /** Issue #447 — Word's "Stop Protection": the document takes edits again,
+     *  and a save writes it without the restriction. Answers
+     *  `SELECTION_CHANGED`; an `ERROR` changed nothing (`WrongPassword`: it has
+     *  a password, and this is not it). */
+    stopProtection(password?: string): Promise<Event>;
+    /** Issue #1343 — Word's "Restrict Editing": from now on the document takes
+     *  only what `mode` allows, here and in the saved file. With a password it
+     *  takes the password to end that. The undo history ends here. Answers
+     *  `SELECTION_CHANGED`. */
+    protectDocument(mode: ProtectionMode, password?: string): Promise<Event>;
     /** Issue #338 — back to the seeded empty document: selection, undo
      *  history, comments, revisions, media, the retained `.docx` source
      *  package and the document name are cleared (fonts, zoom and the
@@ -1880,6 +1891,17 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({
                 type: 'SET_DOCUMENT_PASSWORD',
                 ...(password === undefined ? {} : { password }),
+            }),
+        stopProtection: (password) =>
+            dispatch({
+                type: 'STOP_PROTECTION',
+                ...(password === undefined ? {} : { password }),
+            }),
+        protectDocument: (mode, password) =>
+            dispatch({
+                type: 'PROTECT_DOCUMENT',
+                mode,
+                ...(password === undefined || password === '' ? {} : { password }),
             }),
         closeDocument: async (opts) => {
             /* Issue #399 — the same precedence, and the same omitted key, as

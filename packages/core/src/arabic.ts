@@ -2422,6 +2422,26 @@ export const ARABIC: Words = {
     'It takes effect when you save.': 'يسري ذلك عند الحفظ.',
     'Type the password a second time.': 'اكتب كلمة المرور مرة ثانية.',
     'The passwords do not match.': 'كلمتا المرور غير متطابقتين.',
+
+    /* Restrict Editing: what others may do in the document */
+    Protect: 'حماية',
+    'Restrict Editing': 'تقييد التحرير',
+    'Choose what others may change in this document': 'اختيار ما يمكن للآخرين تغييره في هذا المستند',
+    'What others may do in this document': 'ما يمكن للآخرين فعله في هذا المستند',
+    'No changes (read only)': 'بلا تغييرات (للقراءة فقط)',
+    'It can be read, but not edited.': 'يمكن قراءته ولا يمكن تحريره.',
+    'Comments can be added. The text stays as it is.': 'يمكن إضافة تعليقات، ويبقى النص كما هو.',
+    'It can be edited, and every change is marked.': 'يمكن تحريره، ويظهر كل تغيير معلَّمًا.',
+    'Only form fields and content controls can be filled in.':
+        'لا يمكن سوى ملء حقول النماذج وعناصر التحكم في المحتوى.',
+    'Password (optional)': 'كلمة المرور (اختيارية)',
+    'With a password, only who knows it can end this. The file is not encrypted: anybody can open and read it. What was done so far cannot be undone afterwards.':
+        'إذا وضعت كلمة مرور، فلا ينهي هذا التقييد إلا من يعرفها. الملف غير مشفّر: يمكن لأي شخص فتحه وقراءته. ولا يمكن بعد ذلك التراجع عما سبق.',
+    'Start protection': 'بدء الحماية',
+    'Stop protection': 'إيقاف الحماية',
+    'Click to stop the protection.': 'انقر لإيقاف الحماية.',
+    'Type the password.': 'اكتب كلمة المرور.',
+    'Capital and small letters are different.': 'تختلف الأحرف الكبيرة عن الصغيرة.',
     'This document has a password. Type a new one to change it.':
         'لهذا المستند كلمة مرور. اكتب كلمة جديدة لتغييرها.',
     'Nobody can open the saved file without this password.':
@@ -2896,6 +2916,18 @@ export const ENGINE_ARABIC: Words = {
         'لا يتوفر ذلك داخل رؤوس الصفحات وتذييلاتها والحواشي ومربعات النص.',
     'Track Changes cannot be turned off.': 'لا يمكن إيقاف تعقب التغييرات.',
     'this change is not allowed.': 'هذا التغيير غير مسموح به.',
+    'this page has no header or footer here, and none can be added.':
+        'لا يوجد في هذا الموضع من الصفحة رأس ولا تذييل، ولا يمكن إضافة أحدهما.',
+    'This document is protected now.': 'أصبح هذا المستند محميًا.',
+    'This document is not protected any more.': 'لم يعد هذا المستند محميًا.',
+    'the password of this document is stored in a way that cannot be checked here':
+        'كلمة مرور هذا المستند محفوظة بطريقة لا يمكن التحقق منها هنا',
+    'checking the password of this document would take too long':
+        'يستغرق التحقق من كلمة مرور هذا المستند وقتًا طويلًا جدًا',
+    'the password is not known any more': 'لم تعد كلمة المرور معروفة',
+    'this browser gives no random numbers, and without them there is no password':
+        'لا يوفر هذا المتصفح أرقامًا عشوائية، ولا يمكن وضع كلمة مرور بدونها',
+    'a password has at most {n} characters': 'لا يزيد طول كلمة المرور على {n} حرفًا',
     'The original is shown, without its changes. Choose another markup view to edit.':
         'يظهر الأصل من دون تغييراته. اختر عرضًا آخر للعلامات لتتمكن من التحرير.',
 

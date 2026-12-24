@@ -4,7 +4,10 @@
  * worker journals every logged command to IndexedDB, and a plaintext password
  * there would outlive the session. The row of an open leaves it out, the row
  * of a password that was set says only that there is one (`withheld`). How a
- * replay gets it back is `file-passwords.ts`.
+ * replay gets it back is `file-passwords.ts`. Issue #447 - the password of a
+ * protection nobody gets back: the engine says in the row what became of it
+ * (`protection_commands.rs`). Where it could not, a replay protects nothing that
+ * nobody could unlock, and unlocks nothing.
  *
  * Issue #708 - a command resolved against the LAID-OUT document (a click's
  * pixel point, an arrow key over the line geometry, the page a header band
@@ -35,6 +38,10 @@ export function journalSafe(cmd: Command): Command {
     }
     if (cmd.type === 'SET_DOCUMENT_PASSWORD' && cmd.password !== undefined) {
         return passwordOf(cmd) === undefined ? { type: cmd.type } : { type: cmd.type, withheld: true };
+    }
+    if (cmd.type === 'STOP_PROTECTION' && cmd.password !== undefined) return { type: cmd.type };
+    if (cmd.type === 'PROTECT_DOCUMENT' && cmd.password !== undefined) {
+        return { type: cmd.type, mode: cmd.mode, withheld: true };
     }
     return cmd;
 }

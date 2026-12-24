@@ -1700,11 +1700,14 @@ live value with what that parse reads from the SOURCE part — not
 occurrence removed and the bare element inserted at its CT_Settings rank
 (after the last ranked child before it); off → removed. A package without
 the part gets one (content-type override + relationship) only when a
-toggle is on; a tree without a package (a `.doc`) also says its protection there,
-without a password (#1083). Review mode is engine state (`tracking_changes`, no undo
+toggle is on; a tree without a package (a `.doc`) also says its protection there
+(#1083). Review mode is engine state (`tracking_changes`, no undo
 step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
+`<w:documentProtection>` (#447 / #1343) is compared and patched the same way,
+in Word's spelling (`w:cryptAlgorithmSid`, `w:hash`; a Strict part has only the
+newer one).
 Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
 `mirror_margins.docx`) and step 250 (mirrored margins switched in Page
 Setup, `Command::SetPageSetup`, #610).

@@ -94,6 +94,20 @@ impl Engine {
         }
     }
 
+    /// Issue #447 — why a page without a header gets no empty one from a double
+    /// click on its margin. One that is there can be entered: it is read there.
+    pub(crate) fn new_band_refusal(
+        &mut self,
+        page: u32,
+        area: bridge::HeaderFooterArea,
+    ) -> Option<Event> {
+        let mode = bridge_protection_mode(self.protection_mode()?);
+        let slot = None;
+        let cmd = Command::EnterHeaderFooter { page, area, slot };
+        let why = "this page has no header or footer here, and none can be added.";
+        (mode != ProtectionMode::TrackedChanges).then(|| self.protection_refusal(mode, &cmd, why))
+    }
+
     /// Issue #47 — the page of the Original view is what the document was
     /// before its changes: there is no place in it to type to. `Some`: `cmd`
     /// would, and is refused.
