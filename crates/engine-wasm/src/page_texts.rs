@@ -71,7 +71,7 @@ pub(super) struct Asked {
 
 impl Asked {
     /// `last` is what a document asks that differs from `doc` in its blocks
-    /// alone ([`incremental_layout::same_rules`]).
+    /// and in its stories alone ([`incremental_layout::same_rules`]).
     pub(super) fn of(doc: &DocumentTree, last: Option<(&DocumentTree, &Self)>) -> Self {
         let mut text = Fields::default();
         text.read(&doc.blocks, MAX_TEXT_BOX_LAYOUT_DEPTH);
@@ -84,11 +84,12 @@ impl Asked {
         doc.for_each_referenced_story(&mut |_, _, blocks| {
             bands.read(blocks, MAX_TEXT_BOX_LAYOUT_DEPTH);
         });
+        let last = last.and_then(|(then, last)| Some((then, last.titles.as_ref()?)));
         let titles = match last {
-            Some((then, last)) => last.titles.as_ref().and_then(|titles| {
+            Some((then, titles)) => {
                 let ends = then.blocks.common_ends(&doc.blocks);
                 titles.of_changed(doc, then.blocks.len(), ends)
-            }),
+            }
             None => StyledTexts::of_bands(doc),
         };
         Self {
@@ -111,7 +112,7 @@ impl Asked {
         self.section_in_text && then.section != now.section
     }
 
-    /// What each of `pages` says; nothing at all when nothing is asked.
+    /// What each of `pages` says.
     pub(super) fn texts_of(
         &self,
         doc: &DocumentTree,
@@ -119,8 +120,9 @@ impl Asked {
         pages: &[PageBox],
         paths: &[Vec<EngineBlockPath>],
     ) -> Vec<PageTexts> {
+        let mut out = vec![PageTexts::default(); pages.len()];
         if !self.section && self.titles.is_none() {
-            return Vec::new();
+            return out;
         }
         let blocks: Vec<Blocks> = (0..pages.len())
             .map(|p| {
@@ -131,7 +133,6 @@ impl Asked {
                 ))
             })
             .collect();
-        let mut out = vec![PageTexts::default(); pages.len()];
         if self.section {
             let of = sections_of(sections, &blocks);
             for (text, &section) in out.iter_mut().zip(&of) {

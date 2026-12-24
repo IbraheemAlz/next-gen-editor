@@ -48,6 +48,7 @@ pub(super) fn with_box(
         anchor: Some(Box::new(engine::FloatAnchor::default())),
         source_xml: None,
         drawing: None,
+        look: None,
     });
     p
 }
@@ -236,6 +237,7 @@ fn a_group_of_shapes_says_the_number_of_its_page() {
                 shapes: vec![shape(text)],
                 ..Default::default()
             })),
+            look: None,
         });
         engine::Block::Paragraph(p)
     };

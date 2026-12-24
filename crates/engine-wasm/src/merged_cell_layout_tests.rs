@@ -310,6 +310,7 @@ fn refer(p: &mut engine::Paragraph, id: u32) {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
 }
 

@@ -297,6 +297,7 @@ fn the_other_stories_have_their_numbers_too() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     d.blocks.set(1, Block::Paragraph(host));
     d.headers.insert("rId7".into(), body.clone());

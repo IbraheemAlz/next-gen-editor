@@ -239,6 +239,7 @@ fn text_in_a_box_stands_on_the_box() {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }],
         ..text("\u{FFFC}")
     };

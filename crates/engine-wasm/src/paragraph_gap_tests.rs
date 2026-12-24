@@ -31,6 +31,7 @@ fn with_object(head: &str, kind: engine::InlineKind) -> engine::Paragraph {
         kind,
         source_xml: None,
         drawing: None,
+        look: None,
         anchor: None,
     }];
     p

@@ -929,6 +929,11 @@ command_meta! {
     // Issue #1322 - a choice of this browser: the shell sends it again to
     // every new engine, so the journal does not keep it.
     SetCaretReading { .. } => M::VIEW.stored().unlogged() ; (),
+    // Issue #947 - like InsertImage.
+    InsertChart { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (data: T::Nested),
+    GetTableFrames { .. } => M::QUERY ; (),
+    MoveTableLine { .. } => M::FORMAT.journal_resolved().protection(P::Recorded).reach(R::Table) ; (),
+    SelectTableLines { .. } => M::SELECT.no_reveal().stored() ; (),
     // Issue #1340 - about notes, not about the text the caret is in: the
     // handler asks the locks at each reference.
     ConvertNotes { .. } => M::EDIT.protection(P::Recorded) ; (),
@@ -1258,7 +1263,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 204;
+    const EXPECTED_VARIANT_COUNT: usize = 208;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1311,6 +1316,8 @@ mod tests {
             K::SelectUnitsInPage,
             K::SelectCellAt,
             K::SelectObject,
+            K::SelectTableLines,
+            K::MoveTableLine,
             K::ExitHeaderFooter,
             K::SelectAll,
             K::SetZoom,
@@ -1590,6 +1597,7 @@ mod tests {
                 K::GoToNote,
                 K::StopProtection,
                 K::ProtectDocument,
+                K::MoveTableLine,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"
@@ -1606,6 +1614,7 @@ mod tests {
                     | K::SetEvenOddHeaders
                     | K::DistributeTable
                     | K::AutoFitTable
+                    | K::MoveTableLine
                     | K::InsertPageNumbers
                     | K::ResolveSelectedChanges
                     | K::StopProtection

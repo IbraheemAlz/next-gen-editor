@@ -12,7 +12,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { commandMeta } from '@nge/core/command-meta';
+import { commandMeta, PROTECTION_ADMITS, protectionAdmits } from '@nge/core/command-meta';
 /* The facade map is types-only at runtime (no Solid), so it loads under the
    node-environment harness; `@nge/core`'s index would pull the JSX in. */
 import { FACADE_METHOD_COMMANDS } from '../../packages/core/src/facadeMap';
@@ -57,12 +57,23 @@ function calledMembers(source: string): string[] {
     return [...found].sort();
 }
 
+/** The members each protection query in `source` asks about. */
+function queries(source: string): string[][] {
+    return [...source.matchAll(/protection(?:Gate|Refusal)\(([^)]*)\)/g)].map((call) =>
+        [...(call[1] ?? '').matchAll(/['"]([A-Za-z]+)['"]/g)].map((name) => name[1] ?? ''),
+    );
+}
+
 /** Does `source` name `member` as an argument of a protection query? */
 function asksAbout(source: string, member: string): boolean {
-    for (const call of source.matchAll(/protection(?:Gate|Refusal)\(([^)]*)\)/g)) {
-        if (new RegExp(`['"]${member}['"]`).test(call[1] ?? '')) return true;
-    }
-    return false;
+    return queries(source).some((members) => members.includes(member));
+}
+
+/** Does a document protected in `mode` refuse one of the commands of `member`? */
+function isRefused(mode: string, member: string): boolean {
+    const target = (FACADE_METHOD_COMMANDS as Record<string, unknown>)[member];
+    if (!Array.isArray(target)) return false;
+    return target.some((type: unknown) => !protectionAdmits(mode, String(type)));
 }
 
 /** A member is gated when ANY of its commands is not always admitted. */
@@ -98,6 +109,29 @@ describe('the @nge/ui shelf asks the protection query for every gated command (#
             }
         }
         expect(missing).toEqual([]);
+    });
+
+    /* A query with several members is refused as soon as one of them is: one
+       command that nothing records locked the whole menu of breaks and the
+       table button in a document for tracked changes (#814). */
+    it('no command is locked because of another one of its control', () => {
+        const mixed: string[] = [];
+        let several = 0;
+        for (const file of files) {
+            for (const members of queries(read(file)).filter((m) => m.length > 1)) {
+                several += 1;
+                for (const mode of Object.keys(PROTECTION_ADMITS)) {
+                    const refused = members.filter((member) => isRefused(mode, member));
+                    if (refused.length === 0 || refused.length === members.length) continue;
+                    mixed.push(
+                        `${file}: ${mode} refuses ${refused.join(', ')}, and with it the rest of ` +
+                            `protectionGate(${members.join(', ')}); ask about it on its own`,
+                    );
+                }
+            }
+        }
+        expect(mixed).toEqual([]);
+        expect(several).toBeGreaterThan(10);
     });
 
     it('knows which members are gated (the audit is not vacuous)', () => {

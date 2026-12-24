@@ -11,7 +11,8 @@ use engine::{
     BlockPath, DocumentTree, ImageCrop, ImageFraming, PictureFrameChange, PictureWrap, WrapKind,
 };
 use format_docx::test_fixtures::{
-    FRAMED_EXTENT, charts_docx, framed_pictures_document_xml, framed_pictures_docx, shapes_docx,
+    FRAMED_EXTENT, bordered_picture_docx, charts_docx, framed_pictures_document_xml,
+    framed_pictures_docx, shapes_docx,
 };
 
 /// One changed document on both save paths: `document.xml` is exactly `want`.
@@ -252,6 +253,8 @@ pub(crate) fn run_alt_text_roundtrip() -> Result<()> {
 ///    floating one of the file that only went through another wrap.
 /// c. A shape and a chart, which have no other drawing than the one they came
 ///    with, do the same.
+/// d. Issue #869 - another wrap of a picture with a border and a shadow changes
+///    the wrap and the layer in the file, nothing else.
 pub(crate) fn run_picture_wrap_roundtrip() -> Result<()> {
     const PLACE: (i64, i64) = (127_000, -63_500);
     let square = PictureWrap::Floating {
@@ -329,8 +332,27 @@ pub(crate) fn run_picture_wrap_roundtrip() -> Result<()> {
             bail!("step 268: no {what} in the line of text");
         }
     }
+    /* d. */
+    let bytes = bordered_picture_docx();
+    let archive = read_docx(&bytes).context("step 268d: read")?;
+    let source = String::from_utf8(super::extract_doc_xml(&bytes)?)?;
+    for (wrap, element) in [
+        (WrapKind::TopAndBottom, "<wp:wrapTopAndBottom/>"),
+        (WrapKind::None, "<wp:wrapNone/>"),
+    ] {
+        let behind_doc = wrap == WrapKind::None;
+        let other = PictureWrap::Floating { wrap, behind_doc };
+        let doc = &archive.document;
+        let doc = doc.try_set_picture_wrap_at(&BlockPath::top(0), 0, other, (0, 0));
+        let layer = format!("behindDoc=\"{}\"", u8::from(behind_doc));
+        let want = source
+            .replace("<wp:wrapSquare wrapText=\"bothSides\"/>", element)
+            .replace("behindDoc=\"0\"", &layer);
+        let doc = doc.context("step 268d: the wrap did not change")?;
+        expect("step 268d", &archive, &doc, &want)?;
+    }
     println!(
-        "[roundtrip] step 268 OK — a picture, a shape and a chart leave the line of text and go back; back, the source"
+        "[roundtrip] step 268 OK — a picture, a shape and a chart leave the line of text and go back; back, the source; another wrap keeps border, shadow and name"
     );
     Ok(())
 }

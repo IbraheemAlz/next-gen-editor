@@ -417,6 +417,7 @@ fn a_deleted_note_of_a_new_document_was_never_there() {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             dirty: true,
             ..Default::default()

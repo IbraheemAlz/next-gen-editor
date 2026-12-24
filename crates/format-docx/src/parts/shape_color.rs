@@ -5,8 +5,8 @@
 use super::shape_tree::{Node, parse};
 use crate::schema::measure::{EMU_EXTENT, attr_crop_edge, attr_emu};
 use engine::drawing::{
-    ArrowHead, ArrowKind, ArrowSize, FULL_SCALE, GradientRun, ShapeFill, ShapeGradient, ShapeLine,
-    ShapeLineCap, ShapeLineJoin,
+    ArrowHead, ArrowKind, ArrowSize, FULL_SCALE, GradientRun, LineStripes, ShapeFill,
+    ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin, ShapeShadow,
 };
 use engine::{DocumentTheme, SchemeColor};
 use std::collections::HashMap;
@@ -262,6 +262,39 @@ impl ShapeTheme {
         (fill, line)
     }
 
+    /// Issue #942 — the shadow a shape's `spPr` asks for (`<a:outerShdw>`). The
+    /// theme's effects (`<a:effectRef>`) are not read.
+    pub fn shadow(&self, props: &Node) -> Option<Box<ShapeShadow>> {
+        let cast = props.child("effectLst")?.child("outerShdw")?;
+        let measure = |name: &[u8]| attr_emu(&cast.start, name, EMU_EXTENT).unwrap_or(0);
+        let share = |name: &str| {
+            let share = cast.attr(name).and_then(|v| percent(&v));
+            share.map_or(FULL_SCALE, |v| (v * FULL_SCALE as f64).round() as i64)
+        };
+        let angle = |name: &str| cast.number(name).unwrap_or(0);
+        let align = cast.attr("algn");
+        let align = match align.as_deref() {
+            None => "b",
+            Some("ctr") => "",
+            Some(side) => side,
+        };
+        let along = |near: char, far: char| match (align.contains(near), align.contains(far)) {
+            (true, _) => 0,
+            (_, true) => FULL_SCALE,
+            _ => FULL_SCALE / 2,
+        };
+        Some(Box::new(ShapeShadow {
+            color: self.color(cast, None)?,
+            blur_emu: measure(b"blurRad"),
+            distance_emu: measure(b"dist"),
+            direction: angle("dir"),
+            scale: [share("sx"), share("sy")],
+            skew: [angle("kx"), angle("ky")],
+            align: [along('l', 'r'), along('t', 'b')],
+            turns: cast.attr("rotWithShape").is_none() || cast.on("rotWithShape"),
+        }))
+    }
+
     /// The line of a shape: its own `<a:ln>` over the one its style's
     /// `<a:lnRef>` names, attribute by attribute. `None` = no line.
     pub fn line(
@@ -311,6 +344,12 @@ impl ShapeTheme {
                 .unwrap_or_default(),
             head: pick("headEnd").and_then(arrow_head),
             tail: pick("tailEnd").and_then(arrow_head),
+            stripes: both
+                .iter()
+                .flatten()
+                .find_map(|l| l.attr("cmpd"))
+                .map(|token| LineStripes::from_token(&token))
+                .unwrap_or_default(),
         })
     }
 }

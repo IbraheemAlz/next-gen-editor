@@ -7,12 +7,15 @@
 //! picture; a save writes it in the place of the package's ([`saved_file`]).
 
 use super::markup::{Edits, parse};
+use super::new::spelled_out;
 use super::{ChartData, ChartEditError, ChartNow, ChartSource, chart_now, edited};
 use crate::media_plan::{CHART_CONTENT_TYPE, RELS_CONTENT_TYPE};
 use crate::opc::archive::media_entry;
 use crate::opc::part_names::rels_entry_name;
 use crate::opc::relationships::{TargetMode, parse_relationships};
+use crate::opc::rows::{EMPTY_RELS_XML, NewRel, add_relationships};
 use crate::parts::chart::parse_chart_xml;
+use crate::schema::family::{NsFamily, to_family};
 use engine::{DocumentTree, ImageBlob};
 use std::sync::Arc;
 
@@ -20,7 +23,7 @@ pub(crate) const WORKBOOK_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 /// The file `entry` as it is now.
-fn file<'a>(doc: &'a DocumentTree, entry: &str) -> Option<&'a [u8]> {
+pub(super) fn file<'a>(doc: &'a DocumentTree, entry: &str) -> Option<&'a [u8]> {
     match doc.media.get(entry) {
         Some(blob) => Some(&blob.data),
         None => doc.source_package.as_deref()?.entry(entry),
@@ -86,7 +89,11 @@ pub fn with_chart(
 ) -> Result<Option<DocumentTree>, ChartEditError> {
     let part = file(doc, name).ok_or(ChartEditError::Unknown)?;
     let book = book_of(doc, name, part);
-    let new = edited(part, book.source(), wanted)?;
+    let mut new = edited(part, book.source(), wanted)?;
+    let themed = |part: &[u8]| part.windows(9).any(|w| w == b"schemeClr");
+    if doc.theme.is_none() && !themed(part) && themed(&new.part) {
+        new.part = spelled_out(&new.part).ok_or(ChartEditError::Unknown)?;
+    }
     if new.part == part && new.workbook.is_none() {
         return Ok(None);
     }
@@ -130,6 +137,32 @@ pub fn with_chart(
     charts.insert(name.to_string(), Arc::new(spec));
     out.charts = Some(Arc::new(charts));
     Ok(Some(out))
+}
+
+/// The relationships of the chart `chart`, a file of the document: its row
+/// `id` leads to `workbook`.
+pub(crate) fn rels_to_workbook(
+    chart: &str,
+    id: &str,
+    workbook: &str,
+    family: NsFamily,
+) -> Option<(String, ImageBlob)> {
+    const PACKAGE_REL_TYPE: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package";
+    let rels = rels_entry_name(chart);
+    let row = NewRel {
+        id: id.into(),
+        rel_type: to_family(PACKAGE_REL_TYPE, family),
+        target: format!("/{workbook}").into(),
+        external: false,
+        named: true,
+    };
+    let xml = add_relationships(&rels, EMPTY_RELS_XML.as_bytes(), &[row]).ok()?;
+    let blob = ImageBlob {
+        content_type: RELS_CONTENT_TYPE.into(),
+        data: xml.into_owned().into(),
+    };
+    Some((rels, blob))
 }
 
 /// The relationships `rels` with the row `id` leading to `entry`.

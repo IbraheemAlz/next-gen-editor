@@ -69,10 +69,9 @@ impl Engine {
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
         let at = to_engine_pos(first.clone());
-        let (pasted, caret) = base.paste_lines(at.clone(), text, Some(look), review);
         /* Issue #1120 — the first line belongs to the control it begins. */
-        let len = text.split('\n').next().map_or(0, str::len);
-        let pasted = doc.text_in_its_control(pasted, (&from, &to), &at, len as u32);
+        let base = doc.with_room_in_its_control(base.into_owned(), (&from, &to), &at);
+        let (pasted, caret) = base.paste_lines(at, text, Some(look), review);
         let caret = to_bridge_pos(caret);
         let Some((line, direction)) = direction else {
             return Ok((pasted, caret));

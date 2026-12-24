@@ -307,6 +307,7 @@ fn an_edited_style_reaches_every_story() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     doc.blocks.push_back(Block::Paragraph(host));
     doc.blocks.push_back(table(table(Block::Paragraph(line()))));
