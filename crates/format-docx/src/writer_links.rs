@@ -246,7 +246,7 @@ fn verified_rid_key(rid: &str) -> String {
 }
 
 /// Issue #242 — the `r:id` a regenerated `<w:hyperlink>` carried in the
-/// source, if any. Issue #1005 — the attributes are kept as the file spells
+/// source, if any. Issue #1005: the attributes are kept as the file spells
 /// them (`a&amp;b`), a relationship is known by what that says (`a&b`).
 fn source_rid(h: &Hyperlink) -> Option<Cow<'_, str>> {
     let spelled = h.attrs.iter().find(|a| a.name == "r:id")?;

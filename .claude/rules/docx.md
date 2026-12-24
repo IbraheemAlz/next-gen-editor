@@ -969,7 +969,13 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   links a save writes from the model, `link_ids` gives each its row in
   `word/_rels/<part>.xml.rels`. The reader resolves with the same part's
   rels, text boxes included. Never look a story's link up in
-  `document.xml.rels`.
+  `document.xml.rels`. A header copied by "Link to Previous" off
+  (`DocumentTree::with_copied_part`) still names rows of the original's rels
+  (its links, pictures, charts): `hf_copied_from` remembers the original, and
+  the new part starts with a copy of that part's rels, in the same folder
+  (`PartRels::copy`). A save without the source package has no rows at all, so
+  whatever holds a link (paragraph, table, note, text box) is written from the
+  model there (`names_a_lost_row`), never replayed.
 - **The link look is a character style (issue #846).** `DocumentTree::
   link_styles` is the document's own `Hyperlink` / `FollowedHyperlink`, or
   Word's definition, which a save adds to `styles.xml` with the first link
@@ -1222,6 +1228,16 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `trackedChanges` protection admits text edits and run formatting there
   (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
   step 85. Open: paragraph-property changes in a story, the pane's Go-to.
+- **A story edit carries what the stories share, both ways.** The ONE list is
+  `DocumentTree::take_shared` (styles, table styles, link styles, lists, theme,
+  settings; exhaustive over the document's fields): `story_tree` takes it out
+  with the story, `with_story_edit` brings it back with what the edit added
+  (the style of the table it inserted). Never put a story's blocks back
+  without it and never copy one of its fields by hand: table styles that came
+  back but had not gone out wiped every table style of the document. Who asks
+  how much room there is (`text_area_at`: a table's or a picture's width) uses
+  `story_tree_on_page` (#809: the section that shows the story, a text box its
+  own width); in engine-wasm that is `Engine::with_selection_page`.
 - **A cell rectangle (issue #618).** With review mode on any key over a
   `TABLE_CELLS` selection records the contents of exactly its cells
   (`DocumentTree::tracked_delete_cell_rect`, cells from

@@ -57,7 +57,7 @@ impl CopiedFormat {
         self.paragraph.is_some()
     }
 
-    /// Issue #999 — hold every measure it carries to the bounds of the
+    /// Issue #999: hold every measure it carries to the bounds of the
     /// commands and readers (`bounds_repair`); how many values moved. For a
     /// format out of a snapshot: painting it passes no other door.
     pub fn repair_bounds(&mut self) -> u32 {

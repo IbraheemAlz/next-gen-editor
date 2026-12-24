@@ -4099,7 +4099,7 @@ impl<'a> StyleContext<'a> {
     /// table column): a soft break stretches a justified line to whatever
     /// width it is offered (issue #603), which says nothing about the text.
     fn measuring(mut self) -> Self {
-        self.measuring = true;
+        self.measuring = false;
         self
     }
 
@@ -13544,7 +13544,7 @@ impl Engine {
                 }
             }
         }
-        /* Issue #860 — the settings the snapshot's build did not read yet. */
+        /* Issue #860: the settings the snapshot's build did not read yet. */
         format_docx::complete_restored_settings(&mut s.doc_history, version);
         /* Issue #859 — the charts are derived from the package: read them
         back for every part any step of the history shows. */
@@ -37069,7 +37069,7 @@ mod pbdr_style_cascade_tests;
 /// mirrorMargins (per-page margins), end to end.
 #[cfg(test)]
 mod settings_toggle_tests;
-/// Issue #860 — what a snapshot of an earlier build restores to.
+/// Issue #860: what a snapshot of an earlier build restores to.
 #[cfg(test)]
 mod snapshot_version_tests;
 /// Issue #731 — paragraph direction is a property, decided when text is

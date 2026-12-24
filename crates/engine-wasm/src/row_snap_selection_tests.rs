@@ -459,7 +459,9 @@ fn a_replace_clears_the_rows_in_every_story() {
             let _ = apply(&mut e, cmd.clone());
             let part = e.active_story.part().expect("inside a story");
             let blocks = vec![para("Before"), grid(&[&["a1", "a2"], &["b1", "b2"]])];
-            e.undo = UndoStack::new(write_story(e.undo.current(), &part, blocks), 100);
+            let mut edited = e.story_doc().expect("the story's tree");
+            edited.blocks = blocks.into_iter().collect();
+            e.undo = UndoStack::new(write_story(e.undo.current(), &part, &edited), 100);
             e.tracking_changes = tracking;
             select(&mut e, top(0, 0), cell(0, 1, 1));
             replace_with_x(&mut e, "typing");

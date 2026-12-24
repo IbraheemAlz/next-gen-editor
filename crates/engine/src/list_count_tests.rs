@@ -533,7 +533,7 @@ fn a_story_counts_through_its_cells_and_a_text_box_on_its_own() {
     assert_eq!(boxed, ["1", "2"]);
 }
 
-/// Issue #1015 — the template comes from the file and every item keeps its
+/// Issue #1015: the template comes from the file and every item keeps its
 /// own marker: a megabyte of bullet, or `%1` a hundred thousand times, over a
 /// long list filled the memory.
 #[test]

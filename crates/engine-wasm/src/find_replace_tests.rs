@@ -1009,10 +1009,14 @@ fn a_match_around_hidden_text_is_one_and_leaves_it_there() {
         panic!("a seed");
     };
     assert_eq!(text.as_deref(), Some("ABCD"));
+    /* Drawn over what shows, without a gap for what does not. */
     let rects = highlights(&mut e, q("abcd"), (0, 0)).remove(0).1;
-    let letters = highlights(&mut e, q("cat"), (0, 0)).remove(0).1;
-    assert_eq!((rects.len(), letters.len()), (1, 1));
-    assert!(rects[0].x + rects[0].w < letters[0].x);
+    let [ab, cd] = rects.as_slice() else {
+        panic!("{rects:?}");
+    };
+    assert!((ab.x + ab.w - cd.x).abs() < 0.01, "{rects:?}");
+    let cat = highlights(&mut e, q("cat"), (0, 0)).remove(0).1.remove(0);
+    assert!(cd.x + cd.w < cat.x);
     /* The case is that of what shows. */
     assert_eq!(replace(&mut e, "abcd", "xy").replaced, 1);
     assert_eq!(body_text(&e, 0), "XYsecret cat");

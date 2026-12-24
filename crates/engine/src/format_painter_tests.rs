@@ -679,7 +679,7 @@ fn the_brush_never_mixes_two_paragraphs() {
     assert_eq!(p.style_at(0), red);
 }
 
-/// Issue #999 — a format out of a damaged snapshot: painting it names no
+/// Issue #999: a format out of a damaged snapshot: painting it names no
 /// size, so no guard of a command sees one.
 #[test]
 fn a_copied_format_is_held_to_words_bounds() {

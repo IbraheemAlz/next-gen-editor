@@ -237,23 +237,22 @@ fn toggling_review_mode_is_written_back_to_settings() {
     assert_eq!(settings_of(&on), track_revisions_settings_xml());
 }
 
-/// A package without a settings part gets one — related and declared —
-/// only when review mode is on at save.
+/// A new document is saved with a settings part, related and declared: it
+/// names the Word version (issue #1001), and review mode only when it is on.
 #[test]
-fn review_mode_on_a_new_document_mints_the_settings_part() {
+fn review_mode_on_a_new_document_is_in_its_settings_part() {
     let mut e = engine();
     open(&mut e, b"plain text".to_vec(), DocFormat::PlainText);
     assert!(!tracking(&e));
-    let plain = entries(&save(&mut e));
-    assert!(
-        !plain.contains_key("word/settings.xml"),
-        "nothing on: no part"
-    );
+    let plain = settings_of(&save(&mut e));
+    assert!(plain.contains("w:name=\"compatibilityMode\""), "{plain}");
+    assert!(!plain.contains("trackRevisions"), "{plain}");
 
     apply(&mut e, Command::ToggleTrackChanges { enabled: true });
     let bytes = save(&mut e);
     let saved = entries(&bytes);
-    assert!(settings_of(&bytes).contains("<w:trackRevisions/>"));
+    let compat = "<w:trackRevisions/><w:compat>";
+    assert!(settings_of(&bytes).contains(compat));
     let ct = String::from_utf8(saved["[Content_Types].xml"].clone()).unwrap();
     assert!(ct.contains("/word/settings.xml"), "{ct}");
     let rels = String::from_utf8(saved["word/_rels/document.xml.rels"].clone()).unwrap();

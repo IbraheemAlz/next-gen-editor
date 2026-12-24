@@ -77,10 +77,8 @@ fn a_formulas_symbols_are_not_reported_as_missing() {
         assert!(!e.take_math_font_wanted());
     }
 
-    open(
-        &mut e,
-        saved(&DocumentTree::from_text("x \u{2208} \u{211D}")),
-    );
+    let as_text = DocumentTree::from_text("x \u{2208} \u{211D}");
+    open(&mut e, saved(&as_text));
     assert_eq!(
         reported(&mut e),
         Some(("\u{211D}\u{2208}".into(), String::new()))
@@ -160,11 +158,7 @@ fn far_text_boxes_are_read_and_hidden_text_is_not() {
 #[test]
 fn a_keycap_does_not_report_its_digit() {
     let mut e = blank();
-    open(
-        &mut e,
-        saved(&DocumentTree::from_text(
-            "1\u{FE0F}\u{20E3} #\u{FE0F}\u{20E3}",
-        )),
-    );
+    let keycaps = DocumentTree::from_text("1\u{FE0F}\u{20E3} #\u{FE0F}\u{20E3}");
+    open(&mut e, saved(&keycaps));
     assert_eq!(reported(&mut e), Some((String::new(), "\u{20E3}".into())));
 }
