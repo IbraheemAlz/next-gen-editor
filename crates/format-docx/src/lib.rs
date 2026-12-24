@@ -115,7 +115,7 @@ pub use opc::encrypt::encrypt_package;
 pub use opc::limits::{PackageLimit, PackageLimits};
 pub use opc::old_password;
 pub use opc::protection_password::{
-    MAX_PROTECTION_ROUNDS, Uncheckable, new_protection, opens_protection,
+    MAX_PROTECTION_ROUNDS, Uncheckable, new_protection, opens_protection, with_old_password,
 };
 pub use opc::word_file::WordFile;
 pub use parts::omml::{

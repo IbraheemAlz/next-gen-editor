@@ -79,6 +79,19 @@ pub fn new_protection(
     Ok(sealed(open, &words_text(password), &salt, ROUNDS))
 }
 
+/// Issue #1328 — `open`, ended by the password of which an old file has only
+/// `old`, its 32 bits (`lKeyProtDoc`, [MS-DOC] 2.7.2). That is what Word hashes
+/// for a `.docx` as well, so the password opens this one too, though nobody here
+/// knows it.
+pub fn with_old_password(
+    open: DocumentProtection,
+    old: u32,
+) -> Result<DocumentProtection, DocxError> {
+    let mut salt = [0; SALT];
+    getrandom::fill(&mut salt).map_err(|_| DocxError::NoRandomNumbers)?;
+    Ok(sealed(open, &old_text(old), &salt, ROUNDS))
+}
+
 /// `open` with the hash of `text`.
 fn sealed(open: DocumentProtection, text: &str, salt: &[u8], rounds: u32) -> DocumentProtection {
     let hash = HashAlg::Sha512.spun(salt, text, rounds, false);
@@ -94,11 +107,13 @@ fn sealed(open: DocumentProtection, text: &str, salt: &[u8], rounds: u32) -> Doc
 /// What Word hashes in place of what was typed.
 fn words_text(password: &str) -> String {
     let bytes = low_bytes(password);
-    let Some(key) = xor_key(&bytes) else {
-        return String::new();
-    };
-    let old = verifier(key, &bytes).to_le_bytes();
-    old.iter().map(|byte| format!("{byte:02X}")).collect()
+    xor_key(&bytes).map_or_else(String::new, |key| old_text(verifier(key, &bytes)))
+}
+
+/// The 32 bits of a password as text: the bytes a `.doc` holds, in their order.
+fn old_text(old: u32) -> String {
+    let bytes = old.to_le_bytes();
+    bytes.iter().map(|byte| format!("{byte:02X}")).collect()
 }
 
 #[cfg(test)]
@@ -154,6 +169,21 @@ mod tests {
         };
         assert_eq!(opens_protection(&word, "Example"), Ok(true));
         assert_eq!(opens_protection(&word, "example"), Ok(false));
+    }
+
+    /// Issue #1328. The bytes are the ones a letter to Bugtraq of July 14, 2005
+    /// gives for a file of Word 2003: its XML says
+    /// `unprotectPassword="1FC6CBEB"`, its `.doc` has them the other way round.
+    #[test]
+    fn the_password_of_an_old_file_opens_the_new_one() {
+        let in_the_doc = u32::from_le_bytes([0xEB, 0xCB, 0xC6, 0x1F]);
+        assert_eq!(in_the_doc, 0x1FC6_CBEB);
+        assert_eq!(old_text(in_the_doc), words_text("test"));
+        let open = new_protection(EDIT, None).expect("nothing to make");
+        let carried = with_old_password(open, in_the_doc).expect("made");
+        assert_eq!(carried.enforced_mode(), Some(EDIT));
+        assert_eq!(opens_protection(&carried, "test"), Ok(true));
+        assert_ne!(old_text(in_the_doc), words_text("Test"));
     }
 
     #[test]

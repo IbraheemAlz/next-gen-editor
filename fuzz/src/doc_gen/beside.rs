@@ -353,6 +353,12 @@ pub(super) fn beside(u: &mut Unstructured<'_>, which: u8, paragraphs: Vec<Para>)
             columns: (u.byte() % 4 == 0).then(|| (u.byte(), u.byte())),
         }];
         spec.dop = (0..u.below(620)).map(|_| u.byte()).collect();
+        /* The password of a protection costs 100 000 rounds of a hash. */
+        if let Some(key) = spec.dop.get_mut(78..82)
+            && key[0] % 32 != 0
+        {
+            key.fill(0);
+        }
     }
     /* Last, so that what an input meant before it still means. */
     let DrawingsSpec {
