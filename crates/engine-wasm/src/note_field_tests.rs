@@ -143,6 +143,26 @@ fn a_save_leaves_the_numbers_of_the_notes() {
     assert_eq!(texts(&file, NoteKind::Endnote), ["page 7 here"]);
 }
 
+/// Issue #1425 — with the codes shown, End in a note is the end of its line and
+/// what is typed there stands there, not behind the field.
+#[test]
+fn typing_at_the_end_of_a_note_that_shows_its_codes() {
+    let mut e = open(noted(1, " page ", "7"));
+    /* Behind the first mark, the one of the footnote. */
+    crate::review_record_tests::caret(&mut e, 0, 7);
+    apply(&mut e, Command::GoToNote);
+    apply(&mut e, Command::SetFieldCodeView { enabled: true });
+    let end = Command::MoveCaret {
+        direction: bridge::MoveDirection::LineEnd,
+        extend: false,
+    };
+    apply(&mut e, end);
+    let text = "!".to_owned();
+    apply(&mut e, Command::InsertText { at: None, text });
+    assert_eq!(stored(&e, NoteKind::Footnote), ["page 7 here!"]);
+    assert_eq!(stored(&e, NoteKind::Endnote), ["page 7 here"]);
+}
+
 /// The number of the page is longer than the stored one: the note has the
 /// lines of one that says the number in plain text, and what stands above and
 /// below it is where it is then.

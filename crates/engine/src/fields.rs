@@ -1397,8 +1397,9 @@ impl DocumentTree {
     }
 
     /// Derived document for the field-code view — every paragraph in
-    /// the body, in table cells and in every part swapped for
-    /// [`Paragraph::with_field_codes`]. Layout + geometry run on this
+    /// the body, in table cells, in every part, in the notes and in text
+    /// boxes swapped for [`Paragraph::with_field_codes`]: the geometry of
+    /// every story is read back from the codes. Layout + geometry run on this
     /// tree while Alt+F9 is on; it is never stored or saved. The field
     /// overlays survive, remapped over the code text (see
     /// [`Self::map_paragraphs`] for a caller that wants them stripped
@@ -1408,7 +1409,8 @@ impl DocumentTree {
     }
 
     /// Structural map over every paragraph (body, table cells, every
-    /// header and footer part). Block structure and paths are preserved
+    /// header and footer part, and since issue #1425 the notes and the text
+    /// boxes of all of them). Block structure and paths are preserved
     /// exactly, so a path into `self` addresses the mapped paragraph in
     /// the result. Doc-wide resources (styles, numbering, media,
     /// settings) are shared.
@@ -1420,6 +1422,11 @@ impl DocumentTree {
         }
         for (_, blocks) in next.footers.iter_mut() {
             *blocks = map_paragraphs_deep_slice(blocks, f);
+        }
+        for kind in [crate::NoteKind::Footnote, crate::NoteKind::Endnote] {
+            for story in next.note_stories_mut(kind).values_mut() {
+                story.body = map_paragraphs_deep_slice(&story.body, f);
+            }
         }
         next
     }
@@ -2015,11 +2022,23 @@ fn map_paragraphs_deep_slice(blocks: &[Block], f: &impl Fn(&Paragraph) -> Paragr
     blocks.iter().map(|b| map_block(b, f, 0)).collect()
 }
 
+/// `f` of a paragraph, and of those in the text boxes anchored in it. A box
+/// stands in a box as deep as the readers let it.
+fn map_paragraph(p: &Paragraph, f: &impl Fn(&Paragraph) -> Paragraph) -> Paragraph {
+    let mut next = f(p);
+    for object in next.inline_objects.iter_mut() {
+        for story in object.stories_mut() {
+            story.body = map_paragraphs_deep_slice(&story.body, f);
+        }
+    }
+    next
+}
+
 /// Structural map of one block — table cells at every nesting depth
 /// (issue #697), bounded like the other nested walks.
 fn map_block(block: &Block, f: &impl Fn(&Paragraph) -> Paragraph, depth: u32) -> Block {
     match block {
-        Block::Paragraph(p) => Block::Paragraph(f(p)),
+        Block::Paragraph(p) => Block::Paragraph(map_paragraph(p, f)),
         Block::Table(t) if depth < crate::MAX_TABLE_NESTING => {
             let mut table = t.clone();
             for row in table.rows.iter_mut() {
@@ -2518,5 +2537,63 @@ mod tests {
         };
         assert_eq!(hp.text, "of { NUMPAGES }");
         assert!(!DocumentTree::from_text("plain").has_any_fields());
+    }
+
+    /// Issue #1425 — the codes stand in the notes and in the text boxes too:
+    /// the geometry of these stories is read back from codes like any other.
+    #[test]
+    fn to_code_view_transforms_notes_and_text_boxes() {
+        use crate::{InlineKind, InlineObject, NoteKind, TextBoxStory};
+        let numbered = |text: &str| {
+            let end = text.len() as u32;
+            Block::Paragraph(Paragraph {
+                text: text.into(),
+                fields: vec![field(end - 1, end, "PAGE")],
+                ..Default::default()
+            })
+        };
+        let boxed = |body: Vec<Block>| {
+            let story = TextBoxStory {
+                body,
+                ..Default::default()
+            };
+            Block::Paragraph(Paragraph {
+                text: "\u{FFFC}".into(),
+                inline_objects: vec![InlineObject {
+                    at: 0,
+                    kind: InlineKind::TextBox {
+                        story: Box::new(story),
+                        width_emu: 914_400,
+                        height_emu: 914_400,
+                    },
+                    anchor: None,
+                    source_xml: None,
+                    drawing: None,
+                    look: None,
+                }],
+                ..Default::default()
+            })
+        };
+        let in_box = |block: &Block| {
+            let object = &block.as_paragraph().expect("text").inline_objects[0];
+            object.stories().next().expect("a text box").body.clone()
+        };
+        let said = |block: &Block| block.as_paragraph().expect("text").text.clone();
+
+        let mut doc = DocumentTree::from_text("text");
+        doc.blocks[0] = boxed(vec![numbered("box 1"), boxed(vec![numbered("inner 2")])]);
+        doc.set_note_story(NoteKind::Footnote, 1, vec![numbered("foot 3")]);
+        doc.set_note_story(NoteKind::Endnote, 1, vec![numbered("end 4")]);
+        let view = doc.to_code_view();
+        let outer = in_box(&view.blocks[0]);
+        assert_eq!(said(&outer[0]), "box { PAGE }");
+        assert_eq!(said(&in_box(&outer[1])[0]), "inner { PAGE }");
+        for (kind, codes) in [
+            (NoteKind::Footnote, "foot { PAGE }"),
+            (NoteKind::Endnote, "end { PAGE }"),
+        ] {
+            assert_eq!(said(&view.note_stories(kind)[&1].body[0]), codes);
+        }
+        assert_eq!(said(&in_box(&doc.blocks[0])[0]), "box 1", "the document");
     }
 }
