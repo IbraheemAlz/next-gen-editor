@@ -66,7 +66,9 @@ pub(super) fn run_table_change_roundtrip() -> Result<()> {
         REVIEW.author, REVIEW.date
     );
     let want = plain.replacen("</w:tcPr>", &record, 1);
-    let made = coloured.settle_table_changes(doc, &table(), Some(REVIEW));
+    let made = coloured
+        .settle_table_changes(doc, &table(), Some(REVIEW))
+        .context("step 325: a record")?;
     let saved = saves_as(&archive, &made, &want, "step 325: recorded")?;
 
     let back = read_docx(&saved).context("step 325: re-read")?;
