@@ -394,6 +394,38 @@ pub struct TextAttrs {
     pub caps: bool,
     /// `<w:smallCaps/>` — render lowercase as smaller uppercase glyphs.
     pub small_caps: bool,
+    /// Issues #857 / #855 — hidden text, character spacing, scale, position.
+    #[serde(default)]
+    pub effects: TextEffects,
+}
+
+/// Issues #857 / #855 — the character formatting of Word's Font dialog that
+/// changes how text stands on the page, not which letters it is. The
+/// sparse-patch counterpart is [`crate::TextEffectsPatch`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct TextEffects {
+    /// `<w:vanish/>` — the text is in the document but not shown.
+    pub hidden: bool,
+    /// `<w:spacing>` — added after every character, points; negative
+    /// condenses.
+    pub spacing_pt: f32,
+    /// `<w:w>` — the characters' width in percent of their own.
+    pub scale_pct: f32,
+    /// `<w:position>` — how far above the baseline, points; negative lowers.
+    pub position_pt: f32,
+}
+
+impl Default for TextEffects {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            spacing_pt: 0.0,
+            scale_pct: 100.0,
+            position_pt: 0.0,
+        }
+    }
 }
 
 /// Issue #99 — a crash-loop renderer downgrade. When the engine worker

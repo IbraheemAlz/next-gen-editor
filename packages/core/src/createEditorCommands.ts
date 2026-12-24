@@ -30,6 +30,7 @@ import type {
     DocFormat,
     DocumentDefaults,
     TextAttrsPatch,
+    TextEffectsPatch,
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,
@@ -144,6 +145,9 @@ export interface SlotFormatPatch {
     fontSize?: number;
     bold?: boolean;
     italic?: boolean;
+    /** Issues #857 / #855 — hidden text, character spacing, scale and
+     *  position: for text of every script, whichever slot they ride on. */
+    effects?: TextEffectsPatch;
 }
 
 export interface EditorCommands {
@@ -744,6 +748,7 @@ function build(
             if (format.fontSize !== undefined) patch.font_size = format.fontSize;
             if (format.bold !== undefined) patch.bold = format.bold;
             if (format.italic !== undefined) patch.italic = format.italic;
+            if (format.effects !== undefined) patch.effects = format.effects;
             return fmt(patch, range);
         },
         setColor: (r, g, b, a = 255, range) => fmt({ color: { r, g, b, a } }, range),

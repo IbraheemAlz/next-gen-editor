@@ -108,6 +108,7 @@ fn size_command(pt: f32) -> Command {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         },
     }
 }

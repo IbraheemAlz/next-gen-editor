@@ -73,6 +73,7 @@ mod read_report;
 /// outcome of each tail command).
 mod replay_journal;
 mod save_report;
+mod text_effects;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=48` eighths of a point, Word's 1/4 pt ..= 6 pt).
@@ -2857,6 +2858,10 @@ fn resolved_attrs(patch: &TextAttrsPatch, default_size: f32) -> TextAttrs {
         language: patch.language.clone().unwrap_or_default(),
         caps: patch.caps.unwrap_or(false),
         small_caps: patch.small_caps.unwrap_or(false),
+        effects: text_effects::of(&text_effects::with_patch(
+            SpanStyle::default(),
+            patch.effects,
+        )),
     }
 }
 
@@ -10732,6 +10737,7 @@ fn build_a11y_table(
 /// default, Word's ribbon) both.
 fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
     let style = patch_to_latin_span_style(attrs);
+    let style = text_effects::with_patch(style, attrs.effects);
     match attrs.font_slot.unwrap_or_default() {
         bridge::FontSlot::Both => style.with_cs_twins(),
         bridge::FontSlot::Latin => style,
@@ -12042,6 +12048,7 @@ impl Engine {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         };
         match attr {
             T::Bold => {
@@ -17849,7 +17856,7 @@ impl Engine {
         text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
         mixed size, each script is uniform (the box shows the first
         character's slot, as for a caret). */
-        type Flags = (bool, bool, engine::UnderlineStyle, bool);
+        type Flags = (bool, bool, engine::UnderlineStyle, bool, bool);
         type Face = (f32, Option<engine::FontFamily>);
         let mut first: Option<Flags> = None;
         let mut first_face: [Option<Face>; 2] = [None, None];
@@ -17860,6 +17867,7 @@ impl Engine {
                 s.italic.unwrap_or(false),
                 s.underline.unwrap_or(engine::UnderlineStyle::None),
                 s.strike.unwrap_or(false),
+                s.vanish.unwrap_or(false),
             );
             let face: Face = (
                 s.font_size.unwrap_or(default_size),
@@ -17873,6 +17881,9 @@ impl Engine {
                     mixed.italic |= f.1 != flags.1;
                     mixed.underline |= f.2 != flags.2;
                     mixed.strike |= f.3 != flags.3;
+                    if f.4 != flags.4 {
+                        mixed.hidden = Some(true);
+                    }
                 }
             }
             match &first_face[usize::from(complex)] {
@@ -18252,6 +18263,7 @@ impl Engine {
             language: String::new(),
             caps: style.caps.unwrap_or(false),
             small_caps: style.small_caps.unwrap_or(false),
+            effects: text_effects::of(&style),
         }
     }
 
@@ -36377,6 +36389,7 @@ mod wire_validation_tests {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         }
     }
 
@@ -37323,6 +37336,10 @@ mod word_select_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+
+/// Issues #857 / #855 — the Font dialog's effects through `ApplyFormatting`.
+#[cfg(test)]
+mod text_effects_tests;
 
 /// Issue #857 — hidden text on the page, under the keys and in what leaves
 /// the editor.

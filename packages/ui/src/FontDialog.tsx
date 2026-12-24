@@ -25,6 +25,11 @@
  * collapsed caret arms the formatting for the next keystroke. An
  * `Event::Error` reply is shown inline and the dialog stays open.
  *
+ * Issues #857 / #855 — below them, for text of every script: the Hidden
+ * box and Word's "Advanced" values the engine lays out (scale, spacing,
+ * position; `FontEffectsSection`). Their changes ride on the Latin
+ * section's command, so the dialog stays at two undo steps at most.
+ *
  * Modal via the shared `<Dialog>` primitive (solid-js/web `<Portal>`).
  * Every control carries `data-nge-command="APPLY_FORMATTING"` (the
  * issue #342 parity matrix) and `data-nge-font-slot` for tests.
@@ -39,6 +44,8 @@ import {
     type SlotFormatPatch,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
+import { FontEffectsSection } from './FontEffectsSection';
 import { slotFromTheme } from './fontSourceMarkers';
 import './FontDialog.css';
 
@@ -119,6 +126,8 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         latin: { ...EMPTY },
         complex_script: { ...EMPTY },
     });
+    const [effects, setEffects] = createSignal(NO_EFFECTS);
+    const [effectsWere, setEffectsWere] = createSignal(NO_EFFECTS);
     const [busy, setBusy] = createSignal(false);
     const [error, setError] = createSignal<string | null>(null);
 
@@ -146,6 +155,9 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
             setSeeds(next);
             setDrafts('latin', { ...next.latin });
             setDrafts('complex_script', { ...next.complex_script });
+            const shown = effectsSeed(state.attrsAtCaret(), state.attrsMixed());
+            setEffectsWere(shown);
+            setEffects(shown);
             setError(null);
         });
     });
@@ -160,6 +172,8 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         if (d.size !== s.size) patch.fontSize = d.size;
         if (d.bold !== s.bold) patch.bold = d.bold;
         if (d.italic !== s.italic) patch.italic = d.italic;
+        const changed = key === 'latin' && effectsPatch(effectsWere(), effects());
+        if (changed) patch.effects = changed;
         return patch;
     };
 
@@ -170,6 +184,11 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                 setError(`${legend}: size must be between ${MIN_PT} and ${MAX_PT} pt.`);
                 return;
             }
+        }
+        const problem = effectsProblem(effects());
+        if (problem !== null) {
+            setError(problem);
+            return;
         }
         setBusy(true);
         setError(null);
@@ -240,6 +259,10 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                         )}
                     </For>
                 </div>
+                <FontEffectsSection
+                    draft={effects()}
+                    onChange={(patch) => setEffects((e) => ({ ...e, ...patch }))}
+                />
                 <Show when={error()}>
                     <div class="nge-form__hint nge-font-dialog__error" role="alert">
                         {error()}

@@ -175,6 +175,7 @@ impl TextSlots for TextAttrsPatch {
             caps: _,
             small_caps: _,
             font_slot: _,
+            effects: _,
         } = self;
         font_family.visit_text("attrs.font_family", TextClass::Line, f)?;
         language.visit_text("attrs.language", TextClass::Line, f)
@@ -342,6 +343,7 @@ mod tests {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         };
         let mut paths = Vec::new();
         let _ = patch.visit_text("attrs", TextClass::Nested, &mut |p, _, _| {

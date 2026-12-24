@@ -1195,6 +1195,7 @@ mod tests {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         };
         for cmd in [
             Command::InsertText {

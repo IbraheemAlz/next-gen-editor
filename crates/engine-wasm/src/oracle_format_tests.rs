@@ -126,6 +126,7 @@ fn size_patch(pt: f32) -> TextAttrsPatch {
         caps: None,
         small_caps: None,
         font_slot: None,
+        effects: None,
     }
 }
 

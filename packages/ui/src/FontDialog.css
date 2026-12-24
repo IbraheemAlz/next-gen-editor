@@ -1,6 +1,7 @@
 /*
  * FontDialog — sibling stylesheet (issue #420). The two script-slot
- * sections sit side by side and stack on a narrow viewport; every value
+ * sections sit side by side and stack on a narrow viewport, the effects
+ * (issues #857 / #855) below them across the dialog; every value
  * comes from the theme tokens.
  */
 
@@ -54,6 +55,12 @@
     color: var(--nge-color-text-muted);
     font: 500 var(--nge-font-size-xs)/1 var(--nge-font-ui);
     white-space: nowrap;
+}
+
+.nge-font-dialog__offsets {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: var(--nge-space-3);
 }
 
 .nge-font-dialog__size {
