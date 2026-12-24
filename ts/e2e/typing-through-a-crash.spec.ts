@@ -72,9 +72,8 @@ test('when it takes long the crash dialog comes, and what was typed until then s
     expect(await documentText(page)).toBe('One two three');
 });
 
-/* The box of the answer goes with the engine, and the text the comment is about is
- * selected: the rest of the answer was typed over it. */
-test('an answer to a comment does not go on in the document', async ({ page }) => {
+/** "The price is 100", with the comment "Check" on it. */
+async function commented(page: Page): Promise<void> {
     await boot(page);
     await page.locator('.editor-page').first().click({ position: { x: 300, y: 400 } });
     await page.keyboard.press('ControlOrMeta+a');
@@ -83,9 +82,28 @@ test('an answer to a comment does not go on in the document', async ({ page }) =
     await (await ribbonTool(page, 'Review', 'New comment')).click();
     await page.getByPlaceholder('Comment text…').fill('Check');
     await page.getByRole('button', { name: 'Comment', exact: true }).click();
+}
+
+/* The box of the answer goes with the engine, and the text the comment is about is
+ * selected: the rest of the answer was typed over it. */
+test('an answer to a comment does not go on in the document', async ({ page }) => {
+    await commented(page);
     await page.getByRole('button', { name: 'Reply to comment' }).click();
     await page.getByPlaceholder('Reply…').pressSequentially('Are you ');
     await crash(page);
     await page.keyboard.type('sure?');
+    expect(await documentText(page)).toBe('The price is 100');
+});
+
+/* Issue #1420 - the words of a correction were the column's, which goes with the
+ * engine. */
+test('a half-written correction of a comment is there again after a crash', async ({ page }) => {
+    await commented(page);
+    await page.getByRole('button', { name: 'Edit comment' }).click();
+    const box = page.getByRole('textbox', { name: 'Edit comment' });
+    await expect(box).toHaveValue('Check');
+    await box.pressSequentially(' the sum');
+    await crash(page);
+    await expect(box).toHaveValue('Check the sum');
     expect(await documentText(page)).toBe('The price is 100');
 });

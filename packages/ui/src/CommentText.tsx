@@ -8,11 +8,11 @@
  * changes the words that differ (`engine::comment_text`), so what is bold or
  * linked beside them stays, and so do the author and the date.
  *
- * What is typed belongs to the column, not to the card: a card may be built
- * anew whenever the list is asked again, and a second box takes nothing from
- * the first.
+ * What is typed is in `commentDrafts` (issue #1420), not in the card or its
+ * column: a card may be built anew whenever the list is asked again, a crash
+ * takes them all away, and a second box takes nothing from the first.
  */
-import { createEffect, createMemo, createSignal, onCleanup, Show, type Component } from 'solid-js';
+import { createEffect, createMemo, onCleanup, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     onApple,
@@ -21,6 +21,7 @@ import {
     type CommentSnapshot,
     type EditorState,
 } from '@nge/core';
+import { answerOf, commentDraftsFor, correctionOf } from './commentDrafts';
 import { placeNote } from './commentPlace';
 import { createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
@@ -53,51 +54,46 @@ export function createCommentEdit(
 ): CommentEdit {
     const cmd = createEditorCommands();
     const gate = protectionGate(state, 'editComment');
-    const [drafts, setDrafts] = createSignal<ReadonlyMap<number, string>>(new Map());
+    const engine = useEngine();
+    const drafts = commentDraftsFor(engine);
+    const draft = (id: number) => drafts.words(correctionOf({ id }));
+    const write = (id: number, text: string) => drafts.write(correctionOf({ id }), text);
     const sending = createRowsInFlight<number>();
     /** Whose box was opened or closed last, and whether it was just opened. */
     let latest: number | undefined;
     let opened = false;
 
-    const change = (id: number, text: string | undefined) =>
-        setDrafts((before) => {
-            const next = new Map(before);
-            if (text === undefined) next.delete(id);
-            else next.set(id, text);
-            return next;
-        });
     const close = (id: number) => {
         latest = id;
-        change(id, undefined);
+        drafts.drop(correctionOf({ id }));
     };
     onCleanup(
-        useEngine().subscribe((evt) => {
+        engine.subscribe((evt) => {
             /* A comment of the next document may have the same number. */
-            if (evt.type !== 'DOCUMENT_LOADED' && evt.type !== 'DOCUMENT_CLOSED') return;
-            latest = undefined;
-            setDrafts(new Map());
+            if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') latest = undefined;
         }),
     );
 
     return {
         gate,
-        draft: (id) => drafts().get(id),
-        write: change,
+        draft,
+        write,
         open: (comment) => {
             latest = comment.id;
             opened = true;
-            change(comment.id, comment.text);
+            write(comment.id, comment.text);
         },
         close,
         keep: (comment) =>
             sending.run(comment.id, async () => {
-                const typed = drafts().get(comment.id);
+                const typed = draft(comment.id);
                 if (typed === undefined || typed.trim() === '' || gate.locked()) return;
                 /* An Enter too many at the end is no paragraph. */
                 const words = /\s$/.test(comment.text) ? typed : typed.trimEnd();
                 if (words !== comment.text) {
-                    const answer = await cmd.editComment(comment.id, words);
-                    if (answer.type === 'ERROR') return;
+                    const answer = await answerOf(cmd.editComment(comment.id, words));
+                    /* Refused, or the engine stopped: the words stay in the box. */
+                    if (answer === undefined || answer.type === 'ERROR') return;
                     await refresh();
                 }
                 close(comment.id);

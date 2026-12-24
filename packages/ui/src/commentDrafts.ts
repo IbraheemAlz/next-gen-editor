@@ -1,6 +1,7 @@
 /**
  * commentDrafts — what is being written in the comment boxes (issue #1164):
- * the new comment, and an answer to each comment. One store per engine, so the
+ * the new comment, an answer to each comment, and a correction of each (issue
+ * #1420). One store per engine, so the
  * words outlive their box: a click into the document, a closed column, an undo
  * that takes the comment away for a moment, an engine that has to restart. They
  * go when the document has taken them, on Cancel, and with their document.
@@ -13,6 +14,9 @@ export const NEW_COMMENT = 'new';
 
 /** The box of an answer to `c`. */
 export const answerTo = (c: Pick<CommentSnapshot, 'id'>): string => `answer:${c.id}`;
+
+/** The box that corrects `c`. */
+export const correctionOf = (c: Pick<CommentSnapshot, 'id'>): string => `edit:${c.id}`;
 
 type Comment = Pick<CommentSnapshot, 'id' | 'author' | 'date' | 'text'>;
 
@@ -36,7 +40,7 @@ export interface CommentDrafts {
     /** Sent, or cancelled. */
     drop(box: string): void;
     /** What the document holds now: an answer to a comment whose number names
-     *  another one goes. */
+     *  another one goes, and so does its correction. */
     listed(comments: readonly Comment[]): void;
     /** Where the new comment was begun. */
     place: DraftPlace | undefined;
@@ -62,7 +66,10 @@ export function commentDraftsFor(engine: Source): CommentDrafts {
             for (const { id, author, date, text } of comments) {
                 const now = { id, author, date, text };
                 const before = known.get(id);
-                if (before !== undefined && !isSame(before, now)) drafts.drop(answerTo(now));
+                if (before !== undefined && !isSame(before, now)) {
+                    drafts.drop(answerTo(now));
+                    drafts.drop(correctionOf(now));
+                }
                 known.set(id, now);
             }
         },

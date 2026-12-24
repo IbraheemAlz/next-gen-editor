@@ -1,7 +1,14 @@
 import { createEffect, createRoot } from 'solid-js';
 import { describe, expect, it } from 'vitest';
 import type { EngineHandle, Event, LogicalRange, RecoveryReport } from '@nge/core';
-import { NEW_COMMENT, answerOf, answerTo, commentDraftsFor, placeAgain } from './commentDrafts';
+import {
+    NEW_COMMENT,
+    answerOf,
+    answerTo,
+    commentDraftsFor,
+    correctionOf,
+    placeAgain,
+} from './commentDrafts';
 
 /* Issue #1164 - what somebody writes in a comment box is theirs until the
  * document has it. */
@@ -51,28 +58,33 @@ describe('commentDraftsFor', () => {
         expect(drafts.words(answerTo(second))).toBe('two');
     });
 
-    describe('an answer', () => {
+    /* Issue #1420 - a correction was lost with a crash, and stood in the box of
+     * the next comment once the one it was about had been undone. */
+    describe.each([
+        ['an answer', answerTo],
+        ['a correction', correctionOf],
+    ])('%s', (_, box) => {
         const later = '2026-12-24T10:00:07Z';
-        const answered = (...lists: (typeof first)[][]) => {
+        const begun = (...lists: (typeof first)[][]) => {
             const { drafts } = rig();
             drafts.listed([first, second]);
-            drafts.write(answerTo(first), 'one');
+            drafts.write(box(first), 'one');
             for (const list of lists) drafts.listed(list);
-            return drafts.words(answerTo(first));
+            return drafts.words(box(first));
         };
 
         it('waits for a comment that was undone', () => {
-            expect(answered([second], [first, second])).toBe('one');
+            expect(begun([second], [first, second])).toBe('one');
         });
 
         it('stays with a comment that was edited, or written again by a recovery', () => {
             const edited = { ...first, text: 'First, edited' };
-            expect(answered([edited], [{ ...edited, date: later }])).toBe('one');
+            expect(begun([edited], [{ ...edited, date: later }])).toBe('one');
         });
 
         it('goes when the number names another comment', () => {
-            expect(answered([second], [{ ...first, date: later, text: 'New' }])).toBeUndefined();
-            expect(answered([{ ...first, author: 'B' }])).toBeUndefined();
+            expect(begun([second], [{ ...first, date: later, text: 'New' }])).toBeUndefined();
+            expect(begun([{ ...first, author: 'B' }])).toBeUndefined();
         });
     });
 
@@ -80,21 +92,26 @@ describe('commentDraftsFor', () => {
         const { drafts, event } = rig();
         drafts.write(NEW_COMMENT, 'half');
         drafts.write(answerTo(first), 'one');
+        drafts.write(correctionOf(first), 'First, corr');
         drafts.place = { range: range(0, 5), revision: 1 };
         event(type);
         expect(drafts.words(NEW_COMMENT)).toBeUndefined();
         expect(drafts.words(answerTo(first))).toBeUndefined();
+        expect(drafts.words(correctionOf(first))).toBeUndefined();
         expect(drafts.place).toBeUndefined();
     });
 
     it('outlives a crash, not a session that was restored in its place', () => {
         const { drafts, event, recovery } = rig();
         drafts.write(answerTo(first), 'one');
+        drafts.write(correctionOf(first), 'First, corr');
         event('RECOVERED');
         recovery('trap');
         expect(drafts.words(answerTo(first))).toBe('one');
+        expect(drafts.words(correctionOf(first))).toBe('First, corr');
         recovery('session-restore');
         expect(drafts.words(answerTo(first))).toBeUndefined();
+        expect(drafts.words(correctionOf(first))).toBeUndefined();
     });
 });
 
