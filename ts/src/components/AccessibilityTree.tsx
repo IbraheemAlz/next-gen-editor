@@ -11,8 +11,11 @@
  * children. The mirror holds no authority — it only reflects engine state.
  * Issue #165 — text-box stories mirror as `role="group"` regions; the one
  * being edited (`SELECTION_CHANGED.editing_story`) gets `aria-current`.
- * Issue #203 — footnote / endnote regions get it the same way. */
+ * Issue #203 — footnote / endnote regions get it the same way.
+ * Issue #892 — a link a screen reader activates is followed as Ctrl+click
+ * follows it on the page. */
 import { onCleanup, onMount } from 'solid-js';
+import { followLink } from '../input/link-follow';
 import { createA11yReconciler } from '../a11y/tree';
 import type { EngineClient } from '../engine/engine-client';
 import type { BridgeStoryRef } from '../engine/types';
@@ -47,5 +50,26 @@ export function AccessibilityTree(props: { client: EngineClient }) {
     });
     onCleanup(() => unsubscribe?.());
 
-    return <div role="document" class="a11y-mirror" aria-label="Document" ref={mirror} />;
+    const onClick = (e: MouseEvent): void => {
+        const link = (e.target as Element | null)?.closest<HTMLAnchorElement>('a[role="link"]');
+        if (!link) return;
+        e.preventDefault();
+        const place = link.dataset.ngePlace;
+        const to = place === undefined ? { url: link.href } : { place };
+        if (place !== undefined || link.href !== '') {
+            followLink(props.client, to).catch((err: unknown) =>
+                console.error('follow link failed', err),
+            );
+        }
+    };
+
+    return (
+        <div
+            role="document"
+            class="a11y-mirror"
+            aria-label="Document"
+            ref={mirror}
+            onClick={onClick}
+        />
+    );
 }

@@ -148,6 +148,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #893 — a typed address becomes a link.
+mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
 use undo_burst::OpenBurst;
@@ -10766,7 +10768,13 @@ fn clamp_pos(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
 }
 
 /// Append a non-empty `[s, e)` slice of `text` as an accessibility run.
-fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyle) {
+fn push_run(
+    runs: &mut Vec<A11yRun>,
+    text: &str,
+    (s, e): (u32, u32),
+    style: SpanStyle,
+    link: Option<bridge::A11yLink>,
+) {
     if s < e {
         runs.push(A11yRun {
             /* Issue #730 — a run in a symbol font reads as the characters
@@ -10785,6 +10793,7 @@ fn push_run(runs: &mut Vec<A11yRun>, text: &str, s: u32, e: u32, style: SpanStyl
                 .is_visible(),
             note_ref: None,
             object: None,
+            link,
         });
     }
 }
@@ -10817,14 +10826,22 @@ fn a11y_runs(
     };
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
-    let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
-        /* Issue #857 — hidden text is not read out. */
-        if sctx.is_some_and(|c| c.hidden.hides(&style)) {
-            return;
-        }
+    let links = para.links();
+    let push_piece = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
+        /* Issue #892 — the pieces end where links do. */
+        let link = links
+            .iter()
+            .find(|l| l.start <= s && s < l.end)
+            .map(a11y_delta::a11y_link);
         let mut cursor = s;
         for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
-            push_run(runs, &para.text, cursor, m.at, style.clone());
+            push_run(
+                runs,
+                &para.text,
+                (cursor, m.at),
+                style.clone(),
+                link.clone(),
+            );
             runs.push(A11yRun {
                 text: m.text.clone(),
                 bold: style.bold.unwrap_or(false),
@@ -10835,11 +10852,26 @@ fn a11y_runs(
                     .is_visible(),
                 note_ref: m.note_ref.clone(),
                 object: m.object.clone(),
+                link: link.clone(),
             });
             let stood_for = para.text[m.at as usize..].chars().next();
             cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
         }
-        push_run(runs, &para.text, cursor, e, style);
+        push_run(runs, &para.text, (cursor, e), style, link);
+    };
+    let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
+        /* Issue #857 — hidden text is not read out. */
+        if sctx.is_some_and(|c| c.hidden.hides(&style)) {
+            return;
+        }
+        let mut edges = vec![s, e];
+        let inside = |at: &u32| s < *at && *at < e;
+        edges.extend(links.iter().flat_map(|l| [l.start, l.end]).filter(inside));
+        edges.sort_unstable();
+        edges.dedup();
+        for w in edges.windows(2) {
+            push_piece(runs, w[0], w[1], style.clone());
+        }
     };
     let gap = effective(None);
     let mut cursor = 0_u32;
@@ -11646,6 +11678,22 @@ impl Engine {
         the gates, the line-hint reset, the caret reveal and the error
         attribution all see the resolved command. */
         let cmd = self.resolve_tab_key(cmd);
+        /* Issue #893 — a keystroke that ends an address makes it a link, in
+        a step of its own. */
+        let address = self.address_ended_by(&cmd);
+        let revision = self.undo.revision();
+        let evt = self.apply_one(cmd).await;
+        match address {
+            Some(address) if self.undo.revision() != revision => {
+                self.link_typed_address(address, evt)
+            }
+            _ => evt,
+        }
+    }
+
+    /// One command with the bookkeeping every command gets (undo carets,
+    /// bursts, revision, reveal).
+    async fn apply_one(&mut self, cmd: Command) -> Event {
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
@@ -11714,18 +11762,25 @@ impl Engine {
         before the bump above lands, so stamp the revision the command
         actually left the document at. Issue #387 — and whether the
         shell should scroll the caret it reports into view. */
+        if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
+            *reveal_caret = reveals_caret;
+        }
+        self.stamp_revisions(&mut evt);
+        evt
+    }
+
+    /// Issue #260 — the revision `evt` reports is the one the document is at
+    /// now.
+    fn stamp_revisions(&self, evt: &mut Event) {
         if let Event::SelectionChanged {
             document_revision,
             page_revision,
-            reveal_caret,
             ..
-        } = &mut evt
+        } = evt
         {
             *document_revision = self.mutation_seq;
             *page_revision = self.page_revision();
-            *reveal_caret = reveals_caret;
         }
-        evt
     }
 
     /// Epic #555 row 35 — the session before `cmd`, for the undo step it
@@ -26819,6 +26874,7 @@ mod tests {
                 underline: false,
                 note_ref: None,
                 object: None,
+                link: None,
             }],
         })
     }
@@ -38830,6 +38886,14 @@ mod hidden_view_tests;
 /// Issue #1008 — composed text looks like the text it is about to be.
 #[cfg(test)]
 mod composition_style_tests;
+
+/// Issue #893 — typed addresses become links.
+#[cfg(test)]
+mod typed_links_tests;
+
+/// Issue #892 — links in the screen-reader mirror.
+#[cfg(test)]
+mod a11y_link_tests;
 
 /// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
 #[cfg(test)]

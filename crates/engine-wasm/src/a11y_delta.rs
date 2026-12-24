@@ -27,6 +27,19 @@ fn marker_of(node: &A11yNode) -> Option<&str> {
     }
 }
 
+/// Issue #892 — where `link` leads, as the mirror tells it.
+pub(crate) fn a11y_link(link: &engine::ParagraphLink) -> bridge::A11yLink {
+    match link.address.strip_prefix('#') {
+        Some(name) => bridge::A11yLink::Place { name: name.into() },
+        None => match engine::openable_url(&link.address) {
+            Some(url) => bridge::A11yLink::Url { url: url.into() },
+            None => bridge::A11yLink::Blocked {
+                address: link.address.clone(),
+            },
+        },
+    }
+}
+
 /// Whether two nodes are equal once the text of a list marker is ignored.
 /// Destructured whole, so a new field has to be compared (or shown to be
 /// carried by another patch) before this compiles.

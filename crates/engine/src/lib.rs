@@ -327,6 +327,7 @@ mod style_reset_tests;
 mod link_style;
 #[cfg(test)]
 mod link_tests;
+mod link_typed;
 mod links;
 pub use link_style::LINK_COLOR;
 pub use links::{

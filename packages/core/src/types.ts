@@ -89,6 +89,7 @@ export type {
     A11yTextBox,
     A11yListItem,
     A11yNote,
+    A11yLink,
     A11yNoteKind,
     A11yNoteRef,
     A11yObjectKind,

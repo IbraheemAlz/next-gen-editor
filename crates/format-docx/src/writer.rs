@@ -6103,17 +6103,18 @@ fn minimal_media_view(doc: &DocumentTree, along: Option<&Brought>) -> Option<Doc
     }
     out.blocks = body.into_iter().collect();
     let named = crate::media_plan::parts_named_in(doc);
-    out.media = HashMap::with_capacity(doc.media.len());
-    for (k, blob) in &doc.media {
+    let mut media = HashMap::with_capacity(doc.media.len());
+    for (k, blob) in doc.media.iter() {
         if let Some(rid) = assign.get(k) {
-            out.media.insert(rid.clone(), blob.clone());
+            media.insert(rid.clone(), blob.clone());
         } else if !path_keyed(k) {
-            out.media.insert(k.clone(), blob.clone());
+            media.insert(k.clone(), blob.clone());
         }
         if named.contains(k) {
-            out.media.insert(k.clone(), blob.clone());
+            media.insert(k.clone(), blob.clone());
         }
     }
+    out.media = media.into();
     Some(out)
 }
 

@@ -442,7 +442,13 @@ impl DocumentTree {
     }
 
     /// Whether some of `[lo, hi)` of the paragraph `para` at `path` is hidden.
-    fn hides_some_of(&self, path: &BlockPath, para: &Paragraph, lo: u32, hi: u32) -> bool {
+    pub(crate) fn hides_some_of(
+        &self,
+        path: &BlockPath,
+        para: &Paragraph,
+        lo: u32,
+        hi: u32,
+    ) -> bool {
         let seen = self.hidden_text().visible_at(self, path, para);
         seen.hidden().iter().any(|&(a, b)| a < hi && lo < b)
     }

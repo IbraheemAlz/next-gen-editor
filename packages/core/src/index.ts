@@ -295,6 +295,7 @@ export type {
     A11yListItem,
     A11yNote,
     A11yNoteKind,
+    A11yLink,
     A11yNoteRef,
     A11yObjectKind,
     A11yObjectRef,
