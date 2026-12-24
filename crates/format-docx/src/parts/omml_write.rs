@@ -760,8 +760,12 @@ impl<'a> Writer<'a> {
 
 /// Colour and size, in their place of a `<w:rPr>`.
 fn push_format(format: &MathFormat, out: &mut String) {
-    if let Some([r, g, b, _]) = format.color {
-        let _ = write!(out, "<w:color w:val=\"{r:02X}{g:02X}{b:02X}\"/>");
+    match format.named_color() {
+        Some([r, g, b, _]) => {
+            let _ = write!(out, "<w:color w:val=\"{r:02X}{g:02X}{b:02X}\"/>");
+        }
+        None if format.color.is_some() => out.push_str("<w:color w:val=\"auto\"/>"),
+        None => {}
     }
     if let Some(size) = format.half_points {
         let _ = write!(out, "<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>");

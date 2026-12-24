@@ -108,9 +108,11 @@ pub(crate) fn run_page_marks_roundtrip() -> Result<()> {
 
     /* 211 — the page colour: two elements. */
     let blue = doc
-        .try_set_page_color(Some([0xDD, 0xEB, 0xF7]))
+        .try_set_page_color(Some([0xDD, 0xEB, 0xF7]), None)
         .context("step 211: no change")?;
-    let none = blue.try_set_page_color(None).context("step 211: clear")?;
+    let none = blue
+        .try_set_page_color(None, None)
+        .context("step 211: clear")?;
     for (doc, want) in [(&blue, Some("DDEBF7")), (&none, None)] {
         for saved in save("step 211", &archive, doc)? {
             let xml = &saved["word/document.xml"];

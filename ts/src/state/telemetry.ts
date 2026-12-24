@@ -78,8 +78,9 @@ interface RendererDowngrade {
     reason: 'CRASH_LOOP';
     consecutive_traps: number;
 }
-/** Mirror of `bridge::RecoveryFlags` (issue #315): what the recovery a
- *  trap triggered had to give up — booleans + counts, no content. */
+/** Mirror of `bridge::RecoveryFlags` (issue #315; the two counts of #98 are not
+ *  in there yet): what the recovery a trap triggered had to give up — booleans
+ *  + counts, no content. */
 interface RecoveryFlags {
     snapshot_restored: boolean;
     pinned_base: boolean;
@@ -90,6 +91,9 @@ interface RecoveryFlags {
     package_fallbacks: number;
     /** Issue #427 - journal rows that never landed (#390). */
     journal_gap: number;
+    /** Issue #98 - commands run again, and changes that are gone. */
+    replayed_commands: number;
+    lost_commands: number;
 }
 /** Issue #315 — the recovery-report fields the CRASH sample reads (a
  *  structural subset of `EngineClient`'s `RecoveryInfo` and of
@@ -104,6 +108,9 @@ export interface TelemetryRecoveryReport {
     packageFallbacks: number;
     /** Issue #390 - absent = 0. */
     journalGap?: number;
+    appliedCommands: number;
+    /** Issue #98 - absent = 0. */
+    lostCommands?: number;
     rendererDowngrade: RendererDowngrade | undefined;
 }
 
@@ -117,6 +124,8 @@ function recoveryFlags(r: TelemetryRecoveryReport): RecoveryFlags {
         snapshot_fallbacks: r.snapshotFallbacks,
         package_fallbacks: r.packageFallbacks,
         journal_gap: r.journalGap ?? 0,
+        replayed_commands: r.appliedCommands,
+        lost_commands: r.lostCommands ?? 0,
     };
 }
 

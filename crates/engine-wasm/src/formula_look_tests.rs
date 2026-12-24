@@ -310,3 +310,30 @@ fn the_text_keeps_its_look_behind_an_equation() {
     assert_eq!(look(&e, 0, 6), wanted("a \u{FFFC} c"));
     assert_eq!(look(&reopened(&e), 0, 6), wanted("a \u{FFFC} c"));
 }
+
+/// "Automatic" is a choice like any colour: it goes over what the parts say,
+/// and the file keeps it, for the style may give the text another one.
+#[test]
+fn automatic_is_a_colour_the_file_keeps() {
+    let red = "<m:r><w:rPr><w:color w:val=\"FF0000\"/></w:rPr><m:t>x</m:t></m:r>";
+    let mut e = line(red);
+    assert_eq!(drawn(&e).1, [RED]);
+    select(&mut e, 2, 5);
+    attrs(
+        &mut e,
+        TextAttrsPatch {
+            color: Some(bridge::Color { a: 0, ..PICKED }),
+            ..Default::default()
+        },
+    );
+    for e in [&e, &reopened(&e), &reopened(&reopened(&e))] {
+        assert_eq!(drawn(e).1, [[0, 0, 0, 255]]);
+        let doc = e.undo.current();
+        let p = doc.nth_paragraph(0).expect("a paragraph");
+        let over = p.style_at(2);
+        assert!(
+            over.says_color() && over.named_color().is_none(),
+            "{over:?}"
+        );
+    }
+}

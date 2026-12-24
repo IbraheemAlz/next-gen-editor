@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { bandBox, pageCard } from './helpers/bands';
 import { copied } from './helpers/clipboard';
 import { boot, ribbonTool, settle } from './helpers/editor';
+import { toldSelection, watchSelection } from './helpers/selection';
 import { pickTableSize } from './helpers/tables';
 
 /* Issue #615 — the Word for the web oracle (2026-12-23), through the REAL
@@ -71,11 +72,8 @@ function at(p: Pos): string {
 /** The engine's last `SELECTION_CHANGED`, after every command posted. */
 async function selection(page: Page): Promise<{ start: string; end: string; rects: number }> {
     await settle(page);
-    return page.evaluate(() => {
-        const e = (window as any).__lastSel;
-        if (!e) throw new Error('no SELECTION_CHANGED observed');
-        return { start: e.range.start, end: e.range.end, rects: e.rects.length };
-    }).then((s: any) => ({ start: at(s.start), end: at(s.end), rects: s.rects }));
+    const { range, rects } = await toldSelection(page);
+    return { start: at(range.start), end: at(range.end), rects: rects.length };
 }
 
 /** The selected text, read without moving the selection. */
@@ -124,13 +122,7 @@ const ORIGINAL = [
  *  cells (Tab between them) and type `After` into the paragraph after it. */
 async function oracleDoc(page: Page): Promise<void> {
     await boot(page);
-    await page.evaluate(() => {
-        const w = window as any;
-        w.__lastSel = undefined;
-        w.__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') w.__lastSel = e;
-        });
-    });
+    await watchSelection(page);
     const input = page.locator(INPUT);
     await input.focus();
     await page.keyboard.press('Control+A');
@@ -181,7 +173,10 @@ async function targets(page: Page): Promise<{ before: { x: number; y: number }; 
 }
 
 /** Click at the start of `Before`, Shift+click inside `b2`. */
-async function selectIntoB2(page: Page, p: { before: { x: number; y: number }; b2: { x: number; y: number } }): Promise<void> {
+async function selectIntoB2(
+    page: Page,
+    p: { before: { x: number; y: number }; b2: { x: number; y: number } },
+): Promise<{ rects: number }> {
     await page.mouse.click(p.before.x, p.before.y);
     expect((await selection(page)).end).toBe('B0@0');
     await page.keyboard.down('Shift');
@@ -191,6 +186,7 @@ async function selectIntoB2(page: Page, p: { before: { x: number; y: number }; b
     /* Snapped: from the start of `Before` to the END OF ROW 2 (after b3). */
     expect([sel.start, sel.end]).toEqual(['B0@0', 'B1/C1,2/B0@2']);
     expect(await selectedText(page)).toBe('Before\na1\ta2\ta3\nb1\tb2\tb3');
+    return sel;
 }
 
 test('a Shift+click from body text into a cell selects whole rows; Delete clears them, Backspace removes them', async ({
@@ -200,11 +196,9 @@ test('a Shift+click from body text into a cell selects whole rows; Delete clears
     await oracleDoc(page);
     const p = await targets(page);
 
-    await selectIntoB2(page, p);
     /* The overlay paints `Before` and every cell of rows 1-2 (a3 and b3
        included): seven rects, the engine's own list. */
-    const sel = await selection(page);
-    expect(sel.rects).toBe(7);
+    expect((await selectIntoB2(page, p)).rects).toBe(7);
     await expect(page.locator('.selection-rect')).toHaveCount(7);
 
     /* Delete: `Before` goes with its mark, rows 1-2 are cleared and kept,

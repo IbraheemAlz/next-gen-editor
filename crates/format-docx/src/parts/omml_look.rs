@@ -95,7 +95,7 @@ pub(super) fn with_look<'a>(
 ) -> Cow<'a, [u8]> {
     let xml = with_vanish(xml, over.vanish);
     let says = |name: &str| holds(&xml, name);
-    if over.font_size.is_none() && !over.names_color() && !says("w:sz") && !says("w:color") {
+    if over.font_size.is_none() && !over.says_color() && !says("w:sz") && !says("w:color") {
         return xml;
     }
     let now = read_formula(&xml);
@@ -105,7 +105,7 @@ pub(super) fn with_look<'a>(
         size => common.half_points == size,
     };
     let color_stays = match over.color {
-        None => !over.names_color() && (formula.names_a_color() || !now.names_a_color()),
+        None => !over.says_color() && (formula.names_a_color() || !now.names_a_color()),
         color => common.color == color,
     };
     let xml = match size_stays {

@@ -48,6 +48,9 @@
  * vMerge span are not emitted — the Restart cell carries the resolved
  * `aria-rowspan`.
  *
+ * Issue #1071: an edit in a table sends the rows it changed (`ROWS`), the
+ * others keep their elements.
+ *
  * The reconciler owns `root`'s children outright — Solid renders `root` as a
  * bare `ref` host and never touches what is inside it. Patches are positional:
  * the engine sends a Shift first (issue #829: the block numbers of what stands
@@ -63,6 +66,7 @@ import type {
     A11yObjectRef,
     A11yParagraph,
     A11yPatch,
+    A11yRow,
     A11yRun,
 } from '../engine/types';
 
@@ -310,18 +314,37 @@ function buildCell(cell: A11yCell): HTMLTableCellElement {
     return td;
 }
 
+function buildRow(row: A11yRow): HTMLTableRowElement {
+    const tr = document.createElement('tr');
+    tr.setAttribute('role', 'row');
+    for (const cell of row.cells) tr.appendChild(buildCell(cell));
+    return tr;
+}
+
+/** Issue #1071 — put `patch.rows` where the `removed` ones from row `from` on
+ *  stand; the cells behind them get their new row number. */
+function replaceRows(table: HTMLElement, patch: Extract<A11yPatch, { type: 'ROWS' }>): void {
+    const body = table.querySelector<HTMLTableSectionElement>(':scope > tbody');
+    if (!body) return;
+    const { from, removed, rows } = patch;
+    const old = [...body.rows];
+    const behind = old[from + removed] ?? null;
+    for (const row of old.slice(from, from + removed)) row.remove();
+    for (const row of rows) body.insertBefore(buildRow(row), behind);
+    if (rows.length === removed) return;
+    old.slice(from + removed).forEach((row, i) => {
+        for (const cell of row.cells) cell.dataset.row = String(from + rows.length + i);
+    });
+}
+
 /** Build the `<table role="table">` element for one accessibility table. */
 function buildTable(node: Extract<A11yNode, { kind: 'TABLE' }>): HTMLTableElement {
     const el = document.createElement('table');
     el.setAttribute('role', 'table');
     el.dataset.blockIndex = String(node.block_index);
     const tbody = document.createElement('tbody');
-    for (const row of node.rows) {
-        const tr = document.createElement('tr');
-        tr.setAttribute('role', 'row');
-        for (const cell of row.cells) tr.appendChild(buildCell(cell));
-        tbody.appendChild(tr);
-    }
+    tbody.setAttribute('role', 'rowgroup');
+    for (const row of node.rows) tbody.appendChild(buildRow(row));
     el.appendChild(tbody);
     return el;
 }
@@ -671,6 +694,12 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
                     const inside = slots[patch.index]?.el.querySelectorAll<HTMLElement>('[data-story-id]');
                     const old = Array.from(inside ?? []).find((el) => el.dataset.storyId === patch.id);
                     old?.replaceWith(buildNode(patch.node));
+                    break;
+                }
+                /* Issue #1071 — other rows in a table. */
+                case 'ROWS': {
+                    const table = slots[patch.index]?.el;
+                    if (table) replaceRows(table, patch);
                     break;
                 }
                 case 'INSERT': {

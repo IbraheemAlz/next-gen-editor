@@ -340,7 +340,7 @@ impl<'a> Setter<'a> {
             .map_or(self.base.px_size, |h| f32::from(h) / 2.0 * self.base.scale);
         Look {
             px: self.px(style) * text / self.base.px_size.max(0.01),
-            color: format.color.unwrap_or(self.base.color),
+            color: format.named_color().unwrap_or(self.base.color),
             alphabet: MathAlphabet::Roman,
             bold: false,
             italic: false,
@@ -447,7 +447,7 @@ impl<'a> Setter<'a> {
             italic: run.italic,
             ..self.look(format, style)
         };
-        if run.placeholder && format.color.is_none() {
+        if run.placeholder && format.named_color().is_none() {
             look.color = PLACEHOLDER_GREY;
         }
         let mark = |mark, item| Atom {

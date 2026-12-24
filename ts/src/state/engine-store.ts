@@ -36,6 +36,7 @@ import {
     type ActiveStory,
 } from '../input/image-keys';
 import { ObjectSelection, type SelectedObject } from './object-selection';
+import { oneBehind } from './one-behind';
 import { onFrame } from '../input/picture-frame';
 import {
     applyCaretAtOnce,
@@ -674,8 +675,9 @@ export function createEngineStore(client: EngineClient) {
     client.observeCommands(equationObserver);
 
     /* Issue #44 — query image geometry and mirror it (device px → CSS
-       px) into the module-level signal the overlay + pointer path read. */
-    const refreshImageRects = async (): Promise<void> => {
+       px) into the module-level signal the overlay + pointer path read.
+       Every paint asks: a burst of them gets one answer behind the first. */
+    const refreshImageRects = oneBehind(async () => {
         try {
             const evt = await client.dispatch({ type: 'GET_IMAGE_RECTS' });
             if (evt.type !== 'IMAGE_RECTS') return;
@@ -709,7 +711,7 @@ export function createEngineStore(client: EngineClient) {
         } catch (e) {
             console.error('refreshImageRects failed', e);
         }
-    };
+    });
 
     /** Issue #789 — Tab / Shift+Tab with a picture selected: select the next /
      *  previous picture of its story (`adjacentPicture`), then `onSelected`

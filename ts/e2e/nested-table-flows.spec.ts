@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+import { toldSelection, watchSelection } from './helpers/selection';
 import { pickTableSize } from './helpers/tables';
 
 /* Issues #563, #562 and #566 — NESTED tables through the REAL UI.
@@ -51,24 +52,12 @@ function at(p: Pos): string {
     return `${steps}@${p.offset}`;
 }
 
-/** Record every `SELECTION_CHANGED` the engine answers (read-only). */
-async function watchSelection(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const w = window as any;
-        w.__lastSel = undefined;
-        w.__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') w.__lastSel = e;
-        });
-    });
-}
-
 /** The engine's selection after every command already posted, as
  *  `[start, end]` in compact form. */
 async function selection(page: Page): Promise<[string, string]> {
     await settle(page);
-    const sel = await page.evaluate(() => (window as any).__lastSel);
-    expect(sel, 'a SELECTION_CHANGED was observed').toBeTruthy();
-    return [at(sel.range.start as Pos), at(sel.range.end as Pos)];
+    const { range } = await toldSelection<{ range: { start: Pos; end: Pos } }>(page);
+    return [at(range.start), at(range.end)];
 }
 
 /** The collapsed caret's position (fails when the selection is a range). */
@@ -268,12 +257,11 @@ test('Insert Table in a cell nests a table there; Tab past its last cell grows t
     await input.focus();
     for (let r = 0; r < 3; r++) {
         for (let c = 0; c < 3; c++) {
-            expect(await caretPos(page)).toBe(NESTED(r, c));
             await page.keyboard.type(`n${r * 3 + c + 1}`);
+            expect(await caretPos(page)).toBe(NESTED(r, c, 2));
             if (r < 2 || c < 2) await press(page, 'Tab');
         }
     }
-    expect(await caretPos(page)).toBe(NESTED(2, 2, 2));
 
     /* Tab in the nested table's last cell: a row for the NESTED table, the
        caret in its first new cell; the outer table keeps 3 rows. */

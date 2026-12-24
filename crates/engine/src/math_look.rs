@@ -32,9 +32,13 @@ impl SpanStyle {
         self.font_size
             .map(|pt| (clamp_font_size_pt(pt) * 2.0).round() as u16)
     }
+}
 
-    pub fn names_color(&self) -> bool {
-        self.color.is_some() || self.color_theme.is_some()
+impl MathFormat {
+    /// The colour the part is painted in; `None` where it says nothing or
+    /// "automatic".
+    pub fn named_color(&self) -> Option<[u8; 4]> {
+        crate::text_ground::painted(self.color)
     }
 }
 
@@ -81,7 +85,7 @@ impl MathFormula {
     /// The formula under a span that says `over`: what the span says holds for
     /// every part.
     pub fn in_look(&self, over: &SpanStyle) -> Cow<'_, MathFormula> {
-        self.without_look(over.font_size.is_some(), over.names_color())
+        self.without_look(over.font_size.is_some(), over.says_color())
     }
 
     fn without_look(&self, size: bool, color: bool) -> Cow<'_, MathFormula> {

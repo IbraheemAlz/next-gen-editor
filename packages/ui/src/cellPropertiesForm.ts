@@ -19,6 +19,12 @@ const NO_BORDERS: BridgeCellBorders = {
     left: undefined,
 };
 
+/** Issue #1116 - the engine's `left` is a cell's leading edge, the right one in
+ *  a right-to-left table; the form speaks of the edges one sees. Its own
+ *  inverse. */
+const asSeen = (edges: BridgeCellBorders, rtl: boolean): BridgeCellBorders =>
+    rtl ? { ...edges, left: edges.right, right: edges.left } : edges;
+
 /** Selected cells by their places in the table's grid (issue #484). */
 export type CellRange = Required<
     Pick<TableCellsPatch, 'from_row' | 'from_col' | 'to_row' | 'to_col'>
@@ -27,6 +33,7 @@ export type CellRange = Required<
 export interface CellPropertiesForm {
     /** The colour as it is typed; empty is no shading. */
     shading: Accessor<string>;
+    /** As one sees them: `left` is on the left of the page. */
     borders: Accessor<BridgeCellBorders>;
     setShading(hex: string): void;
     setBorders(next: BridgeCellBorders): void;
@@ -46,13 +53,15 @@ export function createCellPropertiesForm(
        stays every cell's own (they may differ). */
     let touched = { shading: false, borders: false };
     let opened = { shading: '', borders: '' };
+    let rtl = false;
 
     createComputed(
         on(open, (isOpen) => {
             if (!isOpen) return;
             const cell = shown();
             const hex = cell?.shading ? toHex(cell.shading) : '';
-            const edges = cell?.borders ?? NO_BORDERS;
+            rtl = cell?.table_bidi_visual === true;
+            const edges = asSeen(cell?.borders ?? NO_BORDERS, rtl);
             setShading(hex);
             setBorders(edges);
             opened = { shading: hex, borders: JSON.stringify(edges) };
@@ -88,7 +97,7 @@ export function createCellPropertiesForm(
             if (!fill && !lines) return { patch: undefined };
             const patch: TableCellsPatch = { ...cells };
             if (fill) patch.fill = color ? { kind: 'COLOR', color } : { kind: 'NONE' };
-            if (lines) patch.borders = edges;
+            if (lines) patch.borders = asSeen(edges, rtl);
             return { patch };
         },
     };

@@ -29,6 +29,7 @@ import { methodRefusal, type ProtectionRefusal } from './protection';
 import type {
     Alignment,
     AttrsMixed,
+    BorderEdges,
     BridgeCellBorders,
     BridgeDropCap,
     BridgeStoryRef,
@@ -64,6 +65,7 @@ import type {
     ProtectionMode,
     RecoveryReport,
     Rect,
+    RendererChoice,
     RendererDowngrade,
     SelectionKind,
     StyleGalleryEntry,
@@ -315,6 +317,9 @@ export interface EditorState {
      * how `cellProperties` feeds the cell border editor).
      */
     paragraphBorders: Accessor<BridgeCellBorders | undefined>;
+    /** Issue #657 — the edges where the selected paragraphs have other lines,
+     *  or some have none. */
+    paragraphBordersMixed: Accessor<BorderEdges | undefined>;
     /** Issue #865 — the caret's paragraph stays out of its section's line
      *  numbering (its own setting, else its style's). */
     lineNumbersSuppressed: Accessor<boolean>;
@@ -385,6 +390,8 @@ export interface EditorState {
      * Shared like `zoom`.
      */
     rendererDowngrade: Accessor<RendererDowngrade | undefined>;
+    /** Issue #444 - the renderer chosen in Settings, and what became of it. */
+    rendererChoice: Accessor<RendererChoice>;
     /**
      * Issue #315 — the report of the most recent completed crash recovery
      * (`engine.onRecovery`), `undefined` before any or when the engine
@@ -601,6 +608,7 @@ interface ViewState {
     changeBars: (page: number) => readonly Rect[];
     deviceScale: Accessor<number | undefined>;
     rendererDowngrade: Accessor<RendererDowngrade | undefined>;
+    rendererChoice: Accessor<RendererChoice>;
     lastRecovery: Accessor<RecoveryReport | undefined>;
     checkpointFailing: Accessor<boolean>;
     checkpointState: Accessor<CheckpointHealth>;
@@ -680,6 +688,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
             RendererDowngrade | undefined
         >(engine.rendererDowngrade);
         engine.onRendererDowngrade?.((d) => setRendererDowngrade(d));
+        const [rendererChoice, setRendererChoice] = createSignal<RendererChoice>(
+            engine.rendererChoice ?? { chosen: undefined },
+        );
+        engine.onRendererChoice?.((choice) => setRendererChoice(choice));
         /* Issue #315 — fed AFTER the client folded the worker reply into
            its report (the RECOVERED event arrives before that). */
         const [lastRecovery, setLastRecovery] = createSignal<RecoveryReport | undefined>(
@@ -921,6 +933,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             changeBars: (page: number) => changeBars().get(page) ?? NO_RECTS,
             deviceScale,
             rendererDowngrade,
+            rendererChoice,
             lastRecovery,
             checkpointFailing,
             checkpointState,
@@ -1011,6 +1024,8 @@ export function createEditorState(): EditorState {
     const [protection, setProtection] = createSignal<ProtectionMode | undefined>(undefined);
     const [paragraphBorders, setParagraphBorders] =
         createSignal<BridgeCellBorders | undefined>(undefined);
+    const [paragraphBordersMixed, setParagraphBordersMixed] =
+        createSignal<BorderEdges | undefined>(undefined);
     const [lineNumbersSuppressed, setLineNumbersSuppressed] = createSignal(false);
     const [dropCap, setDropCap] = createSignal<BridgeDropCap | undefined>(undefined);
     const [editingStory, setEditingStory] =
@@ -1061,6 +1076,7 @@ export function createEditorState(): EditorState {
                 setHasChanges(evt.has_changes === true);
                 setProtection(evt.protection);
                 setParagraphBorders(evt.paragraph_borders);
+                setParagraphBordersMixed(evt.paragraph_borders_mixed);
                 setLineNumbersSuppressed(evt.line_numbers_suppressed === true);
                 setDropCap(evt.drop_cap);
                 setEditingStory(evt.editing_story);
@@ -1185,6 +1201,7 @@ export function createEditorState(): EditorState {
                 ...methods,
             ),
         paragraphBorders,
+        paragraphBordersMixed,
         lineNumbersSuppressed,
         dropCap,
         editingStory,
@@ -1196,6 +1213,7 @@ export function createEditorState(): EditorState {
         zoom: view.zoom,
         deviceScale: view.deviceScale,
         rendererDowngrade: view.rendererDowngrade,
+        rendererChoice: view.rendererChoice,
         lastRecovery: view.lastRecovery,
         checkpointFailing: view.checkpointFailing,
         checkpointState: view.checkpointState,
