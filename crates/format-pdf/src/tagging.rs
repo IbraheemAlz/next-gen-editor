@@ -679,7 +679,7 @@ impl Builder<'_, '_> {
         let mut kids: Vec<Kid> = self.kids(Owner::Para(id)).to_vec();
         /* Logical reading order (stable: equal positions keep paint
         order — a sequence split across pages, a label before text). */
-        kids.sort_by_key(Kid::byte);
+        engine::sort::by_key(&mut kids, Kid::byte);
         for kid in kids {
             match kid {
                 Kid::Mcr { page, mcid, .. } => {
@@ -977,7 +977,7 @@ impl Collected<'_> {
             .copied()
             .filter(|o| !b.owner_node.contains_key(o))
             .collect();
-        orphans.sort_by_key(|o| match *o {
+        engine::sort::by_key(&mut orphans, |o| match *o {
             Owner::Para(id) => (0, id, 0),
             Owner::Label(id) => (0, id, 1),
             Owner::Link(id, l) => (1, id, l),

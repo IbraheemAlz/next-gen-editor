@@ -354,7 +354,7 @@ fn cell_text(table: &Table, row: usize, col: u32) -> String {
 /// `values` is what each compares by, one for a key.
 fn sorted_order(values: Vec<Vec<Value>>, descending: &[bool]) -> Option<Vec<usize>> {
     let mut units: Vec<(usize, Vec<Value>)> = values.into_iter().enumerate().collect();
-    units.sort_by(|(_, a), (_, b)| {
+    crate::sort::by(&mut units, |(_, a), (_, b)| {
         descending
             .iter()
             .zip(a.iter().zip(b))
@@ -474,7 +474,7 @@ impl DocumentTree {
             let mut sorted: Vec<_> = order.iter().map(|r| t.rows[first + r].clone()).collect();
             let shared = shared_envelopes(t.rows.iter());
             if !shared.is_empty() {
-                for (row, was) in sorted.iter_mut().zip(&t.rows[first..=last]) {
+                for (row, was) in sorted.iter_mut().zip(t.rows.range(first..=last)) {
                     take_envelopes(row, was, &shared);
                 }
             }

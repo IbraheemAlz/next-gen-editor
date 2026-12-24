@@ -71,7 +71,7 @@ fn text_boxes_in<'a>(blocks: &[&'a Block]) -> Vec<(BlockPath, u32, &'a [Block])>
             .iter()
             .filter(|io| matches!(io.kind, InlineKind::TextBox { .. }))
             .collect();
-        boxes.sort_by_key(|io| io.at);
+        crate::sort::by_key(&mut boxes, |io| io.at);
         for io in boxes {
             if let InlineKind::TextBox { story, .. } = &io.kind {
                 out.push((path.clone(), io.at, story.body.as_slice()));
@@ -209,7 +209,7 @@ impl DocumentTree {
             .collect();
         rest.sort_unstable_by_key(|a| a.id);
         out.extend(rest);
-        out.sort_by_key(|a| a.kind == NoteKind::Endnote);
+        crate::sort::by_key(&mut out, |a| a.kind == NoteKind::Endnote);
         out
     }
 

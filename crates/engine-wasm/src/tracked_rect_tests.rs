@@ -306,7 +306,8 @@ fn a_cell_holding_only_a_nested_table_loses_it() {
             rows: vec![engine::TableRow {
                 cells: vec![cell(vec![para("n1")]), cell(vec![para("n2")])],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         })

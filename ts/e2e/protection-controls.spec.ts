@@ -89,7 +89,7 @@ async function enabledControls(page: Page): Promise<string[]> {
                 if ((el as HTMLButtonElement).disabled) continue;
                 if (el.getAttribute('aria-disabled') === 'true') continue;
                 if (el.matches('[role="tab"], .nge-ribbon__others > button')) continue;
-                if (el.matches('.nge-ribbon__dots, .nge-ribbon__fold')) continue;
+                if (el.matches('.nge-ribbon__dots, .nge-ribbon__fold, .nge-ribbon__switch')) continue;
                 const name =
                     el.getAttribute('aria-label') ||
                     (el.textContent ?? '').trim() ||
@@ -242,7 +242,7 @@ test('tracked-changes: formatting and comments stay enabled, structure is locked
     );
 });
 
-test('tracked-changes: inside a header formatting and typing are recorded, comments lock (#368)', async ({
+test('tracked-changes: inside a header formatting and typing are recorded, no new comment (#368)', async ({
     page,
 }) => {
     test.setTimeout(60_000);
@@ -256,10 +256,11 @@ test('tracked-changes: inside a header formatting and typing are recorded, comme
 
     await expect(bold(page)).toBeEnabled();
     await expect(sizeBox(page)).toBeEnabled();
+    /* Comments are allowed, but none can be made here, as in Word. */
     await expect(newComment(page)).toBeDisabled();
     await expect(newComment(page)).toHaveAttribute(
         'title',
-        'Not available inside headers, footers, notes and text boxes: this document is protected (tracked changes only)',
+        'Not available while editing a header, footer, note or text box',
     );
 
     /* What is typed there is a tracked change of the header. */

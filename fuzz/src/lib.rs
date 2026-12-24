@@ -12,6 +12,7 @@ pub mod command_gen;
 pub mod doc_gen;
 pub mod docx_gen;
 pub mod layout_gen;
+pub mod package_check;
 pub mod snapshot_gen;
 pub mod util;
 
@@ -461,7 +462,11 @@ pub fn run_rpc_command(data: &[u8]) {
     let mut engine = engine_wasm::Engine::new_headless(engine::DocumentTree::from_text(&seed_text));
     let commands = command_gen::gen_command_sequence(&mut u, MAX_COMMAND_SEQUENCE);
     let trace = trace_enabled();
+    /* Issue #107 - what a session makes from its own text is saved as a
+    package Word takes. Of a file somebody else made the faults are kept. */
+    let mut own = true;
     for (step, cmd) in commands.into_iter().enumerate() {
+        own &= !brings_a_document(&cmd);
         if trace {
             eprintln!(
                 "[rpc_command] step {step}: {}",
@@ -620,6 +625,13 @@ pub fn run_rpc_command(data: &[u8]) {
     if let bridge::Event::DocumentSaved { bytes, .. } = engine.apply_sync(bridge::Command::SaveDocx)
     {
         assert_no_forbidden_character(&bytes, "SaveDocx after the sequence");
+        if own {
+            let faults = package_check::package_faults(&bytes);
+            let new = |f: &&String| !STILL_OPEN.iter().any(|known| f.contains(known));
+            if let Some(fault) = faults.iter().find(new) {
+                panic!("the saved package is not one Word takes: {fault}");
+            }
+        }
     }
     // Layout + the native (browser-free) rasterizer, exercised end to end
     // over whatever the command sequence left the document as.
@@ -667,6 +679,19 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::PasteHtml { .. }
             | C::LoadDocx { .. }
             | C::OpenDocument { .. }
+    )
+}
+
+/// Faults of a saved package the tracker has: the picture of a deleted note
+/// (issue #1117).
+const STILL_OPEN: [&str; 1] = ["nothing refers to word/media/"];
+
+/// The commands that put another document in the place of the session's own.
+fn brings_a_document(cmd: &bridge::Command) -> bool {
+    use bridge::Command as C;
+    matches!(
+        cmd,
+        C::OpenDocument { .. } | C::LoadDocx { .. } | C::Recover { .. }
     )
 }
 

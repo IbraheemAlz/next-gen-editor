@@ -451,7 +451,8 @@ fn tagged_doc() -> DocumentTree {
             row(vec![cell("Region", Plain), cell("Sales", Plain)], true),
             row(vec![cell("North", Restart), cell("12", Plain)], false),
             row(vec![cell("", Continue), cell("15", Plain)], false),
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let mut doc = doc_of(vec![
@@ -586,7 +587,7 @@ fn repeated_header_rows_are_tagged_once() {
     rows.extend((0..body_rows).map(|_| row(false, cell("North", Plain), cell("", Plain))));
     let table = engine::Table {
         grid: vec![2400, 2400],
-        rows,
+        rows: rows.into(),
         ..Default::default()
     };
     let picture = EngineBlockPath {

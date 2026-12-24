@@ -17,7 +17,7 @@ pub(super) struct Child {
 /// Where things sit in a source part (byte offsets into it).
 pub(super) struct PartLayout {
     /// The root start tag's range; `self_closing` for `<w:settings/>`.
-    root: (usize, usize),
+    pub root: (usize, usize),
     self_closing: bool,
     pub children: Vec<Child>,
     /// Where the root's content ends: before its end tag.
@@ -123,11 +123,12 @@ pub(super) struct Edit {
 
 impl Edit {
     pub fn replace(child: &Child, text: String) -> Self {
-        Self {
-            start: child.start,
-            end: child.end,
-            text,
-        }
+        Self::at(child.start, child.end, text)
+    }
+
+    /// `[start, end)` lies inside one child: its start tag.
+    pub fn at(start: usize, end: usize, text: String) -> Self {
+        Self { start, end, text }
     }
 }
 
@@ -177,7 +178,7 @@ impl PartLayout {
                 text: open_up(tag, &inside),
             });
         }
-        edits.sort_by_key(|e| (e.start, e.end));
+        engine::sort::by_key(&mut edits, |e| (e.start, e.end));
         let mut out = Vec::with_capacity(xml.len() + 64);
         let mut cursor = 0usize;
         for e in &edits {

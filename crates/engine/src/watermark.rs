@@ -249,7 +249,7 @@ impl DocumentTree {
         let mut next = self.clone();
         let mut changed = false;
         let mut parts: Vec<String> = next.headers.keys().cloned().collect();
-        parts.sort();
+        crate::sort::natural(&mut parts);
         for rid in parts {
             if let Some(blocks) = next.headers.get_mut(&rid)
                 && remove_watermarks(blocks)

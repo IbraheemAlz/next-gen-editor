@@ -53,7 +53,7 @@ fn pen(style: BridgeBorderStyle, size: u16) -> BridgeBorderStroke {
     BridgeBorderStroke {
         style,
         size_eighth_pt: size,
-        color: None,
+        ..Default::default()
     }
 }
 
@@ -70,6 +70,7 @@ fn paragraph_borders(borders: BridgeCellBorders) -> Command {
     Command::SetParagraphBorders {
         range: Some(whole()),
         borders,
+        edges: None,
     }
 }
 
@@ -272,6 +273,7 @@ fn the_first_bad_edge_is_named() {
         left: Some(pen(BridgeBorderStyle::Single, 4)),
         bottom: Some(pen(BridgeBorderStyle::Single, 4000)),
         right: Some(pen(BridgeBorderStyle::Single, 4000)),
+        between: None,
     }));
     assert_refused(
         &e,

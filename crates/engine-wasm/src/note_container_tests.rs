@@ -87,7 +87,7 @@ pub(super) fn add_footnote(d: &mut DocumentTree, id: u32, text: &str) {
     );
 }
 
-fn one_cell_table(p: engine::Paragraph) -> engine::Table {
+pub(super) fn one_cell_table(p: engine::Paragraph) -> engine::Table {
     engine::Table {
         props: engine::TableProperties {
             cell_margins: engine::CellMargins::STOCK,
@@ -99,13 +99,14 @@ fn one_cell_table(p: engine::Paragraph) -> engine::Table {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         dirty: true,
         ..Default::default()
     }
 }
 
-fn inline_text_box(story_para: engine::Paragraph) -> engine::InlineKind {
+pub(super) fn inline_text_box(story_para: engine::Paragraph) -> engine::InlineKind {
     engine::InlineKind::TextBox {
         width_emu: 2 * 914_400,
         height_emu: 914_400,

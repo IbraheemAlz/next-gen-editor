@@ -90,6 +90,8 @@ pub(crate) struct Anchors {
     pub(crate) comments: Vec<Comment>,
     /// By place.
     marks: Vec<Mark>,
+    /// The end characters of the locked fields, by place.
+    locked_fields: Vec<u32>,
 }
 
 impl Anchors {
@@ -103,7 +105,8 @@ impl Anchors {
         ] {
             report.add(class, u32::from(read.is_err()));
         }
-        anchors.marks.sort_by_key(|m| (m.cp, m.rank));
+        engine::sort::by_key(&mut anchors.marks, |m| (m.cp, m.rank));
+        anchors.read_locked_fields(table, fib);
         anchors
     }
 
@@ -124,6 +127,40 @@ impl Anchors {
         let i = self.notes.partition_point(|n| n.cp < cp);
         let note = self.notes.get(i)?;
         (note.cp == cp && !note.custom).then_some(i)
+    }
+
+    /// Whether the field that ends with the character at `cp` is locked.
+    pub(crate) fn ends_locked_field(&self, cp: u32) -> bool {
+        self.locked_fields.binary_search(&cp).is_ok()
+    }
+
+    /// Issue #1205 — the fields that keep their result: a part's `Plcfld`
+    /// (2.8.25) holds a `Fld` (2.9.88) per field character, and that of an end
+    /// character says so (`grffldEnd.fLocked`). A damaged list locks nothing:
+    /// the fields themselves are read off the text.
+    fn read_locked_fields(&mut self, table: &[u8], fib: &Fib) {
+        const END: u8 = 0x15;
+        const LOCKED: u8 = 0x10;
+        for (list, part) in [
+            (pair::PLCF_FLD_MOM, &fib.parts.main),
+            (pair::PLCF_FLD_FTN, &fib.parts.footnotes),
+            (pair::PLCF_FLD_HDR, &fib.parts.headers),
+            (pair::PLCF_FLD_EDN, &fib.parts.endnotes),
+            (pair::PLCF_FLD_TXBX, &fib.parts.text_boxes),
+            (pair::PLCF_FLD_HDR_TXBX, &fib.parts.header_text_boxes),
+        ] {
+            let list = Plc::read(table, fib.pair(list), 2).unwrap_or_default();
+            let locked = (0..list.len()).filter_map(|i| {
+                let &[character, flags] = list.data(i)? else {
+                    return None;
+                };
+                let locks = character & 0x1F == END && flags & LOCKED != 0;
+                let cp = part.start.checked_add(list.cp(i)?)?;
+                (locks && part.contains(&cp)).then_some(cp)
+            });
+            self.locked_fields.extend(locked);
+        }
+        engine::sort::natural(&mut self.locked_fields);
     }
 
     fn mark(&mut self, cp: u32, rank: Rank, what: What) {
@@ -176,7 +213,7 @@ impl Anchors {
                 });
             }
         }
-        notes.sort_by_key(|n| n.cp);
+        engine::sort::by_key(&mut notes, |n| n.cp);
         for (i, note) in notes.iter().enumerate().filter(|(_, n)| n.custom) {
             self.mark(note.cp, Rank::Note, What::CustomNote(i));
         }

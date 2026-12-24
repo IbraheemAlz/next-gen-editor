@@ -300,7 +300,7 @@ pub(crate) fn split_row_in_cells(
     }
     let build = |cells: Vec<TableCellBox>, h: f32| {
         let mut r = row.clone();
-        r.cells = cells;
+        r.cells = cells.into();
         r.size.height = h;
         for c in r.cells.iter_mut() {
             c.size.height = h;
@@ -334,7 +334,7 @@ pub(crate) fn split_row_in_cells(
 }
 
 /// Re-stack `rows` from `y = 0`; returns the total height.
-pub(crate) fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
+pub fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
     let mut y = 0.0_f32;
     for r in rows.iter_mut() {
         r.origin.y = y;
@@ -348,17 +348,7 @@ pub(crate) fn restack_rows(rows: &mut [TableRowBox]) -> f32 {
 /// but strictly loses lines, so a legitimate multi-page row never reads
 /// as churn.
 pub(crate) fn table_progress_units(rows: &[TableRowBox]) -> u64 {
-    let mut lines = 0u64;
-    for r in rows {
-        for c in &r.cells {
-            if matches!(c.v_merge, engine::VMergeRole::Continue) {
-                continue;
-            }
-            crate::boxes::for_each_paragraph_in_blocks(&c.content, &mut |p| {
-                lines += p.lines.len() as u64;
-            });
-        }
-    }
+    let lines: u64 = rows.iter().map(|r| r.cells.facts().lines).sum();
     ((rows.len() as u64) << 32) | (lines & 0xffff_ffff)
 }
 
@@ -395,7 +385,7 @@ pub(crate) fn cut_depths(rows: &[TableRowBox], limit: f32) -> Vec<f32> {
         depths.push(top + row.closing_room());
     }
     depths.retain(|d| *d <= limit);
-    depths.sort_by(f32::total_cmp);
+    engine::sort::by(&mut depths, f32::total_cmp);
     depths.dedup_by(|b, a| *b - *a < CUT_SLACK);
     /* Heights add up in another order in the row than here. */
     for d in &mut depths {

@@ -5,7 +5,8 @@
 //! paragraph, and every edit in front of it moves the paragraph, the byte or
 //! both. A consumer that holds on to a box across an Undo / Redo (the open
 //! text-box story) re-addresses it through [`text_box_after_history_step`],
-//! as it does a section ([`crate::section_after_history_step`]).
+//! as it does a section ([`crate::section_after_history_step`]), and across a
+//! field update through [`text_box_after_update`].
 
 use crate::{
     Block, BlockPath, DocumentTree, InlineKind, PathStep, TextBoxStory, for_each_paragraph_nested,
@@ -56,7 +57,7 @@ fn read<'a>(blocks: &[&'a Block]) -> Vec<Reading<'a>> {
                 });
             }
         }
-        boxes[first..].sort_by_key(|b| b.at);
+        crate::sort::by_key(&mut boxes[first..], |b| b.at);
     });
     out.into_iter()
         .map(|(hasher, boxes)| Reading {
@@ -126,6 +127,45 @@ fn follow(
     out.extend(follow(
         &was.story.body.iter().collect::<Vec<_>>(),
         &found.story.body.iter().collect::<Vec<_>>(),
+        nested,
+    )?);
+    Some(out)
+}
+
+/// [`text_box_after_history_step`], where `after` is `before` with its fields
+/// updated: their results have other lengths, a table of contents has other
+/// paragraphs and the boxes say other numbers, but each stays in its turn.
+pub fn text_box_after_update(
+    before: &DocumentTree,
+    after: &DocumentTree,
+    hops: &[(BlockPath, u32)],
+) -> Option<Vec<(BlockPath, u32)>> {
+    in_turn(
+        &before.blocks.iter().collect::<Vec<_>>(),
+        &after.blocks.iter().collect::<Vec<_>>(),
+        hops,
+    )
+}
+
+fn in_turn(
+    before: &[&Block],
+    after: &[&Block],
+    hops: &[(BlockPath, u32)],
+) -> Option<Vec<(BlockPath, u32)>> {
+    let Some(((host, at), nested)) = hops.split_first() else {
+        return Some(Vec::new());
+    };
+    let (old, new) = (read(before), read(after));
+    let was: Vec<&TextBox> = old.iter().flat_map(|r| &r.boxes).collect();
+    let is: Vec<&TextBox> = new.iter().flat_map(|r| &r.boxes).collect();
+    if was.len() != is.len() {
+        return None;
+    }
+    let idx = was.iter().position(|b| b.at == *at && b.host == *host)?;
+    let mut out = vec![(is[idx].host.clone(), is[idx].at)];
+    out.extend(in_turn(
+        &was[idx].story.body.iter().collect::<Vec<_>>(),
+        &is[idx].story.body.iter().collect::<Vec<_>>(),
         nested,
     )?);
     Some(out)

@@ -117,7 +117,7 @@ fn look(d: &DocumentTree, block: u32, offset: u32) -> SpanStyle {
     }
     s.underline.get_or_insert(UnderlineStyle::None);
     s.vert_align.get_or_insert(VertAlign::Baseline);
-    s.color.get_or_insert([0, 0, 0, 255]);
+    s.color.get_or_insert(crate::text_ground::AUTOMATIC);
     SpanStyle {
         char_style: None,
         lang: None,
@@ -329,7 +329,7 @@ fn painting_writes_no_redundant_formatting() {
     );
     let s = para(&painted, 0).style_at(0);
     assert_eq!((s.bold, s.font_size), (Some(false), Some(24.0)));
-    assert_eq!(s.color, Some([0, 0, 0, 255]));
+    assert_eq!(s.color, Some(crate::text_ground::AUTOMATIC));
 }
 
 /// The first character's formatting is what is copied, never an object's.
@@ -515,12 +515,47 @@ fn a_whole_paragraph_carries_its_paragraph_formatting() {
     let painted = paint(&d, &copied, target(1, 0, 7, true));
     assert_eq!(para(&painted, 1).style_id, None);
     assert_eq!(para(&painted, 1).list_item, None);
-    /* A caret never carries the paragraph. */
+    /* A bare caret carries its letters and its paragraph. */
     let caret = d
         .copy_caret_formatting(&pos(0, 2), SpanStyle::default(), &defaults())
         .expect("copied");
-    assert!(!caret.has_paragraph());
-    assert_eq!(caret, copied);
+    assert_eq!(caret, copy(&d, target(0, 0, 5, false)));
+    let p = paint(&d, &caret, target(1, 0, 3, false));
+    assert_eq!(para(&p, 1).style_id.as_deref(), Some("Heading1"));
+}
+
+/// Word for the web and Google Docs, 2026-12-24: a caret in a bold word of a
+/// centred paragraph, one click on a word of a plain one: that word is bold
+/// and its paragraph centred. The word itself selected: its letters only.
+#[test]
+fn a_bare_caret_copies_letters_and_paragraph_a_selected_word_its_letters() {
+    let d = edit(&doc(&["one bold word", "left and plain"]), 0, |p| {
+        *p = p.set_style(
+            4,
+            8,
+            SpanStyle {
+                bold: Some(true),
+                ..Default::default()
+            },
+        );
+        p.props.alignment = Some(Alignment::Center);
+        p.direct_overrides.alignment = Some(Alignment::Center);
+    });
+    let caret = d
+        .copy_caret_formatting(&pos(0, 6), para(&d, 0).typing_style_at(6), &defaults())
+        .expect("copied");
+    for (copied, align) in [
+        (caret, Some(Alignment::Center)),
+        (copy(&d, target(0, 4, 8, false)), None),
+    ] {
+        let painted = paint(&d, &copied, target(1, 5, 8, false));
+        let p = para(&painted, 1);
+        assert_eq!(p.props.alignment, align);
+        let bold: Vec<bool> = [0, 5, 7, 9]
+            .map(|at| p.style_at(at).bold == Some(true))
+            .into();
+        assert_eq!(bold, [false, true, true, false]);
+    }
 }
 
 /// A right-to-left STYLE painted onto a left-to-right paragraph gives its

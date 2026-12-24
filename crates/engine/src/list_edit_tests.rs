@@ -480,7 +480,8 @@ fn every_named_list_is_found() {
                     ..Default::default()
                 }],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     };

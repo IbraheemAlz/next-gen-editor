@@ -246,3 +246,34 @@ test('a key that leaves the caret where it was does not scroll back to it', asyn
     await settle(page);
     await expect.poll(async () => (await viewportScroll(page)).scrollTop).toBeGreaterThan(400);
 });
+
+/* Word for the web and Google Docs draw no caret while something is selected
+ * (measured 2026-12-24); it comes back where the selection is left. */
+test('the caret is not drawn inside a selection, and stands at its end once it is left', async ({
+    page,
+}) => {
+    await boot(page);
+    await open(page, 'alpha beta\n\ngamma delta', 'plain_text');
+    await caretOf(page, 0);
+    const drawn = page.locator('.caret');
+    await expect(drawn).toBeVisible();
+
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight');
+    await settle(page);
+    await expect(page.locator('.selection-rect')).toHaveCount(1);
+    await expect(drawn).toBeHidden();
+    /* It keeps the place of the moving end, which the view follows. */
+    const end = await caret(page);
+
+    await page.keyboard.press('ArrowRight');
+    await settle(page);
+    await expect(drawn).toBeVisible();
+    expect(await caret(page)).toEqual(end);
+
+    /* The end of an empty paragraph shows nothing: the caret stays. */
+    await caretOf(page, 1);
+    await page.keyboard.press('Shift+ArrowRight');
+    await settle(page);
+    await expect(page.locator('.selection-rect')).toHaveCount(0);
+    await expect(drawn).toBeVisible();
+});

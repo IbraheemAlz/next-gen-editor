@@ -135,8 +135,9 @@ export function countJournalGap(
     let prev = base.seq;
     for (const c of commands) {
         if (c.seq <= base.seq) continue;
-        /* Bounded: a hole this wide is a different failure (pruning). */
-        for (let s = prev + 1; s < c.seq && s - prev <= 10_000; s++) missing.add(s);
+        /* A hole this wide is no failed write: the numbers went on from the time
+           of day once, behind a storage nobody could read (#653). */
+        if (c.seq - prev <= 10_000) for (let s = prev + 1; s < c.seq; s++) missing.add(s);
         prev = c.seq;
     }
     return missing.size;

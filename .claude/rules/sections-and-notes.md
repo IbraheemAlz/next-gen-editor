@@ -82,6 +82,7 @@ paths:
   `note_numbers_moved` after a repaint and the screen reader's mirror follows (#237).
 - **Room for a footer's notes is kept from the top of its page** (`paginate/band_notes.rs`), they are placed when it is
   turned; one that finds a note going on in front of it waits for the next page.
-- **A page break in a band, a note or a text box does nothing (#930),** as in a cell: `cell_breaks::in_story`.
+- **A page break in a band, a note or a text box ends its line (#930, measured in Word),** nothing more; in a table
+  cell it does nothing (#256): `cell_breaks::{in_story, Place}`.
 - A new field of `Paginator`, `PendingNote` or `NoteCarry` that changes the layout is part of a `FlowPoint`
   (`paginate/flow_point.rs`), or the incremental layout joins pages that differ.

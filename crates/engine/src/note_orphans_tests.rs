@@ -74,7 +74,7 @@ fn a_reference_counts_wherever_it_stands() {
         ..Default::default()
     };
     let table = crate::Table {
-        rows: vec![row],
+        rows: vec![row].into(),
         ..Default::default()
     };
     let more = [Block::Table(table), boxed(vec![boxed(vec![block(3)])])];

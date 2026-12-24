@@ -1,5 +1,6 @@
-//! Issue #922 — the document's list of top-level blocks: a persistent list
-//! whose elements are shared ONE BY ONE.
+//! Issues #922 / #1071 — the document's list of top-level blocks, and a
+//! table's list of rows: a persistent list whose elements are shared ONE BY
+//! ONE.
 //!
 //! `im::Vector` shares chunks of 64 elements and keeps the elements inside
 //! them. A chunk an edit reaches is copied whole, so a letter copied 64
@@ -16,11 +17,13 @@
 //! place, and its address says nothing.
 
 use im::vector as chunks;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
+use std::ops::{Bound, Range, RangeBounds};
 use std::sync::Arc;
 
-/// See the module docs. The methods are those of [`im::Vector`].
+/// See the module docs. The methods are those of [`im::Vector`], and those of
+/// [`Vec`] that a list of rows is changed with.
 pub struct Vector<T> {
     items: im::Vector<Arc<T>>,
 }
@@ -41,7 +44,7 @@ impl<T> Vector<T> {
     }
 
     pub fn iter(&self) -> Iter<'_, T> {
-        Iter(self.items.iter())
+        Iter(Some(self.items.iter()))
     }
 
     /// The elements with their identity (see the module docs).
@@ -65,8 +68,38 @@ impl<T> Vector<T> {
         self.items.get(index)
     }
 
+    /// The elements of `range`, without walking to its start.
+    ///
+    /// # Panics
+    /// When the range reaches past the end.
+    pub fn range(&self, range: impl RangeBounds<usize>) -> Iter<'_, T> {
+        let range = self.bounds(range);
+        assert!(range.end <= self.len(), "past the end: {range:?}");
+        /* `im` narrows to no empty range. */
+        let some = !range.is_empty();
+        Iter(some.then(|| self.items.focus().narrow(range).into_iter()))
+    }
+
+    fn bounds(&self, range: impl RangeBounds<usize>) -> std::ops::Range<usize> {
+        let from = match range.start_bound() {
+            Bound::Included(&i) => i,
+            Bound::Excluded(&i) => i + 1,
+            Bound::Unbounded => 0,
+        };
+        let to = match range.end_bound() {
+            Bound::Included(&i) => i + 1,
+            Bound::Excluded(&i) => i,
+            Bound::Unbounded => self.len(),
+        };
+        from..to
+    }
+
     pub fn front(&self) -> Option<&T> {
         self.items.front().map(|item| &**item)
+    }
+
+    pub fn first(&self) -> Option<&T> {
+        self.front()
     }
 
     pub fn last(&self) -> Option<&T> {
@@ -81,6 +114,15 @@ impl<T> Vector<T> {
         self.items.push_back(Arc::new(value));
     }
 
+    pub fn push(&mut self, value: T) {
+        self.push_back(value);
+    }
+
+    /// An element of another list, shared with it.
+    pub fn push_shared(&mut self, value: Arc<T>) {
+        self.items.push_back(value);
+    }
+
     pub fn push_front(&mut self, value: T) {
         self.items.push_front(Arc::new(value));
     }
@@ -93,6 +135,57 @@ impl<T> Vector<T> {
 
     pub fn truncate(&mut self, len: usize) {
         self.items.truncate(len);
+    }
+
+    /// The elements `at..`, taken out of the list.
+    ///
+    /// # Panics
+    /// When `at` is past the end.
+    pub fn split_off(&mut self, at: usize) -> Self {
+        Self {
+            items: self.items.split_off(at),
+        }
+    }
+
+    pub fn swap(&mut self, a: usize, b: usize) {
+        self.items.swap(a, b);
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        self.items.retain(|item| keep(item));
+    }
+
+    /// Put `with` in the place of the elements of `range`; the others stay the
+    /// very ones they were.
+    ///
+    /// # Panics
+    /// When the range reaches past the end.
+    pub fn splice(&mut self, range: impl RangeBounds<usize>, with: impl IntoIterator<Item = T>) {
+        let range = self.bounds(range);
+        let mut behind = self.items.split_off(range.start);
+        let rest = behind.split_off(range.len());
+        self.extend(with);
+        self.items.append(rest);
+    }
+
+    /// The elements in `range`, shared with `self`.
+    pub fn part(&self, range: Range<usize>) -> Self {
+        let mut part = self.clone();
+        part.truncate(range.end);
+        part.split_off(range.start)
+    }
+
+    /// Issue #1071 — what an edit changed: the elements that `self` and
+    /// `before` do not share, counted from both ends; the range here and the
+    /// one there.
+    pub fn changed_since(&self, before: &Self) -> (Range<usize>, Range<usize>) {
+        let same = |(a, b): &(&Arc<T>, &Arc<T>)| Arc::ptr_eq(a, b);
+        let front = self.iter_shared().zip(before.iter_shared());
+        let front = front.take_while(same).count();
+        let most = self.len().min(before.len()) - front;
+        let back = self.iter_shared().rev().zip(before.iter_shared().rev());
+        let back = back.take(most).take_while(same).count();
+        (front..self.len() - back, front..before.len() - back)
     }
 
     /// Whether the two hold the very same elements: nothing changed from one
@@ -115,11 +208,23 @@ impl<T: Clone> Vector<T> {
         self.items.get_mut(index).map(Arc::make_mut)
     }
 
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(0)
+    }
+
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        self.items.back_mut().map(Arc::make_mut)
+    }
+
     /// Every element handed out is copied first when another list holds it
     /// too: to change a few, walk with [`Self::iter`] and take those with
     /// [`Self::get_mut`].
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.items.iter_mut().map(Arc::make_mut)
+    pub fn iter_mut(&mut self) -> IterMut<'_, T> {
+        IterMut(self.items.iter_mut())
+    }
+
+    pub fn to_vec(&self) -> Vec<T> {
+        self.iter().cloned().collect()
     }
 
     /// Put `value` at `index`; answers what was there.
@@ -128,6 +233,14 @@ impl<T: Clone> Vector<T> {
     /// When `index` is past the end.
     pub fn set(&mut self, index: usize, value: T) -> T {
         Arc::unwrap_or_clone(self.items.set(index, Arc::new(value)))
+    }
+
+    /// [`Self::set`] of an element another list holds: it stays the same one.
+    ///
+    /// # Panics
+    /// When `index` is past the end.
+    pub fn share(&mut self, index: usize, value: Arc<T>) {
+        self.items.set(index, value);
     }
 
     /// # Panics
@@ -142,6 +255,10 @@ impl<T: Clone> Vector<T> {
 
     pub fn pop_back(&mut self) -> Option<T> {
         self.items.pop_back().map(Arc::unwrap_or_clone)
+    }
+
+    pub fn pop(&mut self) -> Option<T> {
+        self.pop_back()
     }
 }
 
@@ -218,22 +335,28 @@ impl<T: Serialize> Serialize for Vector<T> {
     }
 }
 
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Vector<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::deserialize(deserializer).map(Self::from)
+    }
+}
+
 /// [`Vector::iter`].
-pub struct Iter<'a, T>(chunks::Iter<'a, Arc<T>>);
+pub struct Iter<'a, T>(Option<chunks::Iter<'a, Arc<T>>>);
 
 impl<'a, T> Iterator for Iter<'a, T> {
     type Item = &'a T;
     fn next(&mut self) -> Option<&'a T> {
-        self.0.next().map(|item| &**item)
+        self.0.as_mut()?.next().map(|item| &**item)
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
+        self.0.as_ref().map_or((0, Some(0)), Iterator::size_hint)
     }
 }
 
 impl<T> DoubleEndedIterator for Iter<'_, T> {
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.0.next_back().map(|item| &**item)
+        self.0.as_mut()?.next_back().map(|item| &**item)
     }
 }
 
@@ -244,6 +367,35 @@ impl<'a, T> IntoIterator for &'a Vector<T> {
     type IntoIter = Iter<'a, T>;
     fn into_iter(self) -> Iter<'a, T> {
         self.iter()
+    }
+}
+
+/// [`Vector::iter_mut`].
+pub struct IterMut<'a, T>(chunks::IterMut<'a, Arc<T>>);
+
+impl<'a, T: Clone> Iterator for IterMut<'a, T> {
+    type Item = &'a mut T;
+    fn next(&mut self) -> Option<&'a mut T> {
+        self.0.next().map(Arc::make_mut)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<T: Clone> DoubleEndedIterator for IterMut<'_, T> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back().map(Arc::make_mut)
+    }
+}
+
+impl<T: Clone> ExactSizeIterator for IterMut<'_, T> {}
+
+impl<'a, T: Clone> IntoIterator for &'a mut Vector<T> {
+    type Item = &'a mut T;
+    type IntoIter = IterMut<'a, T>;
+    fn into_iter(self) -> IterMut<'a, T> {
+        self.iter_mut()
     }
 }
 
@@ -346,6 +498,24 @@ mod tests {
                     plain.push(format!("back {round}"));
                     shared.push_back(format!("back {round}"));
                 }
+                6 if round % 5 == 1 => {
+                    let to = at + rnd(plain.len() + 1 - at);
+                    let with = (0..rnd(70)).map(|i| format!("{round}:{i}"));
+                    let with = with.collect::<Vec<_>>();
+                    plain.splice(at..to, with.clone());
+                    shared.splice(at..to, with);
+                }
+                6 if round % 5 == 2 => {
+                    let mut rest = shared.split_off(at);
+                    assert!(plain[at..].iter().eq(rest.iter()));
+                    rest.push("end".into());
+                    plain.push("end".into());
+                    shared.splice(at.., rest);
+                }
+                6 if round % 5 == 3 => {
+                    plain.retain(|s| s.len() % 7 != 3);
+                    shared.retain(|s| s.len() % 7 != 3);
+                }
                 6 if round % 5 == 0 => {
                     plain.truncate(at);
                     shared.truncate(at);
@@ -362,6 +532,8 @@ mod tests {
             assert!(plain.iter().rev().eq(shared.iter().rev()));
             for from in [0, 1, plain.len() / 2, plain.len()] {
                 assert!(plain[from..].iter().eq(shared.iter_from(from)));
+                assert!(plain[from..].iter().eq(shared.range(from..)));
+                assert!(plain[..from].iter().rev().eq(shared.range(..from).rev()));
             }
             assert_eq!(plain, shared.into_iter().collect::<Vec<_>>());
         }

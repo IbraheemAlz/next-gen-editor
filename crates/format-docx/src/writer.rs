@@ -17,9 +17,6 @@ use crate::opc::rows::{
 use crate::opc::splice::{
     NUMBERING_CONTENT_TYPE, NUMBERING_REL_TYPE, STYLES_CONTENT_TYPE, STYLES_REL_TYPE,
 };
-use crate::parts::comments::{
-    build_comments_extended_xml, build_comments_extended_xml_with_overrides, build_comments_xml,
-};
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
@@ -89,6 +86,10 @@ mod drawing;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
+
+/// Issues #1180 / #1181 / #386 — the comments parts.
+#[path = "writer_comments.rs"]
+mod comments;
 
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
 
@@ -284,7 +285,7 @@ impl PrChildren {
     /// pre-sink emitters produced for a non-default struct whose set
     /// fields have no element of their own.
     fn finish(mut self, elem: &str, out: &mut String) {
-        self.items.sort_by_key(|(rank, _)| *rank);
+        engine::sort::by_key(&mut self.items, |(rank, _)| *rank);
         out.push('<');
         out.push_str(elem);
         out.push('>');
@@ -424,27 +425,16 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
             None => {}
         }
     }
-    if style.color.is_some() || style.color_theme.is_some() {
-        /* Issue #355 — `w:val` stays the cached RGB (`auto` when only the
-        theme half is known); the theme attributes follow as read. */
-        let mut s = match style.color {
+    if style.says_color() {
+        /* Issue #355 — `w:val` stays the cached RGB (`auto` for the automatic
+        colour and when only the theme half is known); the theme attributes
+        follow as read. */
+        let mut s = match style.named_color() {
             Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
             None => String::from("<w:color w:val=\"auto\""),
         };
         if let Some(t) = style.color_theme.as_deref() {
-            for (attr, value) in [
-                ("w:themeColor", Some(&t.color)),
-                ("w:themeTint", t.tint.as_ref()),
-                ("w:themeShade", t.shade.as_ref()),
-            ] {
-                if let Some(v) = value {
-                    s.push(' ');
-                    s.push_str(attr);
-                    s.push_str("=\"");
-                    push_escaped_attr(v, &mut s);
-                    s.push('"');
-                }
-            }
+            push_theme_color(t, &mut s);
         }
         s.push_str("/>");
         ch.push(rank(b"w:color"), s);
@@ -618,6 +608,24 @@ fn push_text_element(text: &str, delete_kind: bool, src: Option<&SourceRun>, out
     out.push('>');
 }
 
+/// The attributes that say a colour is the theme's, as read (issue #355) or as
+/// picked in a palette (issue #938).
+pub(crate) fn push_theme_color(theme: &engine::ThemeColorRef, out: &mut String) {
+    for (attr, value) in [
+        ("w:themeColor", Some(&theme.color)),
+        ("w:themeTint", theme.tint.as_ref()),
+        ("w:themeShade", theme.shade.as_ref()),
+    ] {
+        if let Some(v) = value {
+            out.push(' ');
+            out.push_str(attr);
+            out.push_str("=\"");
+            push_escaped_attr(v, out);
+            out.push('"');
+        }
+    }
+}
+
 /// Escape `&` `<` `>` `"` for an XML attribute value. Quotes matter here
 /// (unlike character data) because attribute values are quote-delimited.
 ///
@@ -678,12 +686,18 @@ fn revision_tag(kind: RevisionKind) -> &'static str {
     }
 }
 
-/// `<w:jc w:val="…"/>` token for an `Alignment`. Word emits writing-direction-
-/// relative `start` / `end` in modern docs; we match that.
+/// `<w:jc w:val="…"/>` token for an `Alignment`, in Word's own spelling
+/// (issue #1203): `left` is the leading edge and `right` the trailing one,
+/// right-to-left paragraphs included. Word for the web does not read `start`
+/// / `end` in the Transitional namespace: the paragraph stands as if it had
+/// none. A Strict package has only the two of its own schema.
 fn jc_val(a: Alignment) -> &'static str {
+    let strict = writes_strict();
     match a {
-        Alignment::Start => "start",
-        Alignment::End => "end",
+        Alignment::Start if strict => "start",
+        Alignment::End if strict => "end",
+        Alignment::Start => "left",
+        Alignment::End => "right",
         Alignment::Center => "center",
         Alignment::Justify => "both",
     }
@@ -713,7 +727,7 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     ));
     emit_doc_defaults(doc, &mut out);
     let mut ids: Vec<&String> = doc.styles.keys().collect();
-    ids.sort();
+    engine::sort::natural(&mut ids);
     for id in ids {
         emit_paragraph_style(id, &doc.styles[id], &mut out);
     }
@@ -752,11 +766,13 @@ fn character_styles_to_write(doc: &DocumentTree) -> BTreeMap<String, Cow<'_, Cha
         {
             continue;
         }
-        let style = builtin_character_style(id, parent).unwrap_or_else(|| CharacterStyle {
-            id: id.to_owned(),
-            name: id.to_owned(),
-            ..CharacterStyle::default()
-        });
+        let style = doc
+            .builtin_char_style(id, parent)
+            .unwrap_or_else(|| CharacterStyle {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                ..CharacterStyle::default()
+            });
         based_on_default |= style.based_on.is_some();
         out.insert(id.to_owned(), Cow::Owned(style));
     }
@@ -785,7 +801,7 @@ fn emit_builtin_table_styles(
         .keys()
         .filter(|id| !in_source(id))
         .collect();
-    ids.sort();
+    engine::sort::natural(&mut ids);
     for id in ids {
         use engine::builtin_table_styles::{TABLE_NORMAL, builtin_table_style_xml};
         let Some(mut xml) = builtin_table_style_xml(id, doc.theme.as_deref()) else {
@@ -1061,7 +1077,7 @@ fn ppr_children(
             (2, "w:bottom", &b.bottom),
             (name_rank(right_name), right_name, &b.right),
         ];
-        edges.sort_by_key(|(rank, _, _)| *rank);
+        engine::sort::by_key(&mut edges, |(rank, _, _)| *rank);
         for (_, name, stroke) in edges {
             emit_border_edge(name, stroke, &mut s);
         }
@@ -1169,9 +1185,9 @@ fn ppr_children(
     if let Some(a) = props.alignment {
         ch.push(rank(b"w:jc"), format!("<w:jc w:val=\"{}\"/>", jc_val(a)));
     }
-    /* Issue #81 — a style's `<w:outlineLvl>` (the TOC heading cascade).
-    Paragraph callers clear the field (their direct element rides the
-    grab bag; a style-inherited level must not be baked in). */
+    /* Issue #81 — `<w:outlineLvl>` (the TOC heading cascade): a style's, or
+    a paragraph's own where its bag does not spell it ([`keep_own_values`]:
+    an inherited level must not be baked in). */
     if let Some(l) = props.outline_level
         && !engine::GrabBag::fragments_of(&props.grab_bag)
             .iter()
@@ -1182,9 +1198,8 @@ fn ppr_children(
             format!("<w:outlineLvl w:val=\"{l}\"/>"),
         );
     }
-    /* Issue #95 — a style's `<w:widowControl>`; same contract as
-    `outlineLvl` above (paragraph callers clear it, the direct element
-    rides the grab bag). */
+    /* Issue #95 — `<w:widowControl>`; same contract as `outlineLvl`
+    above. */
     if let Some(on) = props.widow_control
         && !engine::GrabBag::fragments_of(&props.grab_bag)
             .iter()
@@ -1199,7 +1214,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #818 — a style's `<w:contextualSpacing>`; same contract as
+    /* Issue #818 — `<w:contextualSpacing>`; same contract as
     `widowControl` above. */
     if let Some(on) = props.contextual_spacing
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1215,7 +1230,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #326 — a style's `<w:suppressAutoHyphens>`; same contract as
+    /* Issue #326 — `<w:suppressAutoHyphens>`; same contract as
     `widowControl` above. */
     if let Some(on) = props.suppress_auto_hyphens
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1231,7 +1246,7 @@ fn ppr_children(
             },
         );
     }
-    /* Issue #487 — a style's `<w:suppressLineNumbers>`; same contract as
+    /* Issue #487 — `<w:suppressLineNumbers>`; same contract as
     `suppressAutoHyphens` above. */
     if let Some(on) = props.suppress_line_numbers
         && !engine::GrabBag::fragments_of(&props.grab_bag)
@@ -1257,6 +1272,18 @@ fn ppr_children(
     }
     ch.push_bag(&props.grab_bag, ppr_child_rank);
     ch
+}
+
+/// `props` with nothing inherited in the children the reader keeps as bytes
+/// ([`crate::schema::ct_ppr::ppr_child_is_read_only`]): what the paragraph
+/// says of them itself, `own`. Its bag spells it already where it was read
+/// from a file; a pasted paragraph has no bag (issue #1103).
+fn keep_own_values(props: &mut ParaProperties, own: &ParaProperties) {
+    props.outline_level = own.outline_level;
+    props.widow_control = own.widow_control;
+    props.contextual_spacing = own.contextual_spacing;
+    props.suppress_auto_hyphens = own.suppress_auto_hyphens;
+    props.suppress_line_numbers = own.suppress_line_numbers;
 }
 
 /// Serialize one paragraph. A span-free paragraph with default `props` emits
@@ -1285,30 +1312,12 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     let body_from = out.len();
     let source_ppr = markup.and_then(|m| m.ppr.as_ref());
     let inherited_bidi = direction_is_inherited(para);
-    let props = if para.props.outline_level.is_some()
-        || para.props.widow_control.is_some()
-        || para.props.contextual_spacing.is_some()
-        || para.props.suppress_auto_hyphens.is_some()
-        || para.props.suppress_line_numbers.is_some()
-        || inherited_bidi
-    {
-        let mut p = para.props.clone();
-        p.outline_level = None;
-        p.widow_control = None;
-        /* Issue #818 — read-only likewise. */
-        p.contextual_spacing = None;
-        /* Issue #326 — read-only like the two above (the direct element
-        rides the grab bag; a style-inherited value is not baked in). */
-        p.suppress_auto_hyphens = None;
-        /* Issue #487 — read-only likewise. */
-        p.suppress_line_numbers = None;
-        if inherited_bidi {
-            p.direction = None;
-        }
-        std::borrow::Cow::Owned(p)
-    } else {
-        std::borrow::Cow::Borrowed(&para.props)
-    };
+    let mut own = para.props.clone();
+    keep_own_values(&mut own, &para.direct_overrides);
+    if inherited_bidi {
+        own.direction = None;
+    }
+    let props = std::borrow::Cow::Owned::<ParaProperties>(own);
     /* Issue #293 — the mark's rPr spells the modeled mark style. */
     let props = match with_mark_style(&props, para.mark_style.as_deref()) {
         Some(p) => std::borrow::Cow::Owned(p),
@@ -1625,7 +1634,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
             // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
             // element itself rides `grab_bag`.
             change: _,
-            // Read-only, cleared by `serialize_paragraph_body`.
+            // The paragraph's own already ([`keep_own_values`]).
             outline_level: _,
             widow_control: _,
             contextual_spacing: _,
@@ -1683,16 +1692,26 @@ fn own_tab_stops(shown: &[TabStop], direct: &[TabStop], inherited: &[TabStop]) -
 /// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
 /// set to zero on purpose is written as `"0"`: it holds an inherited indent
 /// off. Shared by paragraphs, styles and the numbering levels.
+///
+/// Issue #1203 — `w:left` / `w:right` (the leading and the trailing side) are
+/// Word's own spelling and the only one Word for the web reads: a list saved
+/// with `w:start` stood there without its indent. `w:start` / `w:end` belong
+/// to a Strict package.
 pub(crate) fn ind_xml(ind: &engine::Indent) -> Option<String> {
     if !(ind.names_start() || ind.names_end() || ind.names_first_line()) {
         return None;
     }
+    let (start, end) = if writes_strict() {
+        ("w:start", "w:end")
+    } else {
+        ("w:left", "w:right")
+    };
     let mut s = String::from("<w:ind");
     if ind.names_start() {
-        s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
+        s.push_str(&format!(" {start}=\"{}\"", ind.start_twips));
     }
     if ind.names_end() {
-        s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
+        s.push_str(&format!(" {end}=\"{}\"", ind.end_twips));
     }
     if ind.hanging_twips != 0 {
         s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
@@ -1766,12 +1785,10 @@ fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) ->
         para.direct_list_binding(),
         para.section_end.as_deref(),
     );
-    rec.outline_level = None;
-    rec.widow_control = None;
-    rec.contextual_spacing = None;
-    /* Issue #326 — cleared on the live side too (read-only). */
-    rec.suppress_auto_hyphens = None;
-    rec.suppress_line_numbers = None;
+    keep_own_values(
+        &mut rec,
+        sp.direct.as_deref().unwrap_or(&Default::default()),
+    );
     /* The live direction was dropped as inherited from the style
     (issue #202): the same value recorded is inherited too. */
     if live.direction.is_none()
@@ -1876,7 +1893,7 @@ fn with_mark_revisions(props: &ParaProperties, revs: &[Revision]) -> ParaPropert
         .iter()
         .filter(|r| r.kind != RevisionKind::FormatChange)
         .collect();
-    ordered.sort_by_key(|r| rank(r.kind));
+    engine::sort::by_key(&mut ordered, |r| rank(r.kind));
     let mut head = String::new();
     for rev in ordered {
         let mut one = String::new();
@@ -2145,7 +2162,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     /* Issue #247 — two wrappers over the SAME range (`<w:moveTo><w:del>`
     in Tika-792) open in source order: the reader records a wrapper when
     it CLOSES, so the outer one sits later in `revisions`. */
-    sorted_revs.sort_by(|(ia, a), (ib, b)| {
+    engine::sort::by(&mut sorted_revs, |(ia, a), (ib, b)| {
         a.start
             .cmp(&b.start)
             .then(b.end.cmp(&a.end))
@@ -2161,7 +2178,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     boundary and the hyperlink close emits *after* the revision close —
     the reverse of the field/revision relationship above. */
     let mut sorted_hyperlinks: Vec<&Hyperlink> = para.hyperlinks.iter().collect();
-    sorted_hyperlinks.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    engine::sort::by(&mut sorted_hyperlinks, |a, b| {
+        a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+    });
 
     /* Fields sorted the same way. Nesting model: revisions wrap fields
     (i.e. `<w:ins><w:r><w:fldChar/></w:r></w:ins>`), so the field
@@ -2170,7 +2189,9 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     are independent — interleaving by open / close order in the walk
     naturally produces well-formed XML. */
     let mut sorted_fields: Vec<&Field> = para.fields.iter().filter(|f| f.is_local()).collect();
-    sorted_fields.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    engine::sort::by(&mut sorted_fields, |a, b| {
+        a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+    });
     /* Issue #81 — multi-paragraph field ends are POINT events, not a
     wrapper: a Head emits begin + instrText + separate at `start`, a
     Tail emits the end fldChar at `end`. They sit outside the hyperlink
@@ -2186,7 +2207,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             None => None,
         })
         .collect();
-    span_events.sort_by_key(|(at, order, _)| (*at, *order));
+    engine::sort::by_key(&mut span_events, |(at, order, _)| (*at, *order));
     let mut span_cursor = 0usize;
 
     /* Inline object lookup by anchor byte. */
@@ -2807,7 +2828,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     let bidi = bidi_wrapper_markers(&para.text);
     if !bidi.is_empty() {
         kept.extend(bidi);
-        kept.sort_by_key(|mk| mk.at);
+        engine::sort::by_key(&mut kept, |mk| mk.at);
     }
     if kept.is_empty() {
         return Vec::new();
@@ -2876,7 +2897,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     };
     if !conflict(&pairs) {
         /* Natural source order: stack-balanced, and monotone in offset. */
-        placed.sort_by_key(|p| p.at);
+        engine::sort::by_key(&mut placed, |p| p.at);
         return placed.into_iter().map(OutMarker::from).collect();
     }
     /* Widen to a fixpoint (ranges only grow, bounded by [0, len]; the
@@ -2953,7 +2974,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
             (key, PlacedMarker { at, ..p })
         })
         .collect();
-    keyed.sort_by_key(|(k, _)| *k);
+    engine::sort::by_key(&mut keyed, |(k, _)| *k);
     keyed.into_iter().map(|(_, p)| OutMarker::from(p)).collect()
 }
 
@@ -3050,7 +3071,7 @@ fn open_field<'a>(
         /* No source form, a changed instruction, or a simple field that
         would cross a wrapper: the standard complex form. */
         _ => {
-            emit_field_prologue(&f.instruction, in_del, out);
+            emit_field_prologue(f, in_del, out);
             None
         }
     }
@@ -3100,7 +3121,7 @@ fn emit_span_event(f: &Field, out: &mut String) {
             Some(s) if s.is_current(&f.instruction) && !s.open.is_empty() => {
                 push_utf8(&s.open, out)
             }
-            _ => emit_field_prologue(&f.instruction, false, out),
+            _ => emit_field_prologue(f, false, out),
         },
         Some(engine::FieldSpan::Tail) => match src {
             Some(s) if !s.close.is_empty() => push_utf8(&s.close, out),
@@ -3117,15 +3138,19 @@ fn emit_span_event(f: &Field, out: &mut String) {
 /// field for deletion). Each component lives in its own `<w:r>` because
 /// Word emits it that way and round-tripping a file with the prologue
 /// fused into one run would visibly drift on byte-stable harnesses.
-fn emit_field_prologue(instruction: &str, delete_kind: bool, out: &mut String) {
-    out.push_str("<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>");
+fn emit_field_prologue(f: &Field, delete_kind: bool, out: &mut String) {
+    out.push_str("<w:r><w:fldChar w:fldCharType=\"begin\"");
+    if f.is_locked() {
+        out.push_str(" w:fldLock=\"1\"");
+    }
+    out.push_str("/></w:r>");
     let tag = if delete_kind {
         "w:delInstrText"
     } else {
         "w:instrText"
     };
     out.push_str(&format!("<w:r><{tag} xml:space=\"preserve\">"));
-    push_escaped(instruction, out);
+    push_escaped(&f.instruction, out);
     out.push_str(&format!("</{tag}></w:r>"));
     out.push_str("<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
 }
@@ -4533,7 +4558,11 @@ fn build_document_xml_with_root(
             &bindings_used_by(&body, needs_wps),
         ));
         push_utf8(
-            &crate::page_background::patched(&envelope.root_to_body, doc.settings.page_color),
+            &crate::page_background::patched(
+                &envelope.root_to_body,
+                &doc.settings,
+                doc.theme.as_deref(),
+            ),
             &mut out,
         );
         push_utf8(&envelope.body_tag, &mut out);
@@ -4559,10 +4588,10 @@ fn build_document_xml_with_root(
             `<w:body>`; splice the carried declarations in there. */
             out.push_str(&header.replacen("><w:body>", &format!("{extra}><w:body>"), 1));
         }
-        if let Some(c) = doc.settings.page_color {
+        if doc.settings.page_color.is_some() {
             debug_assert!(out.ends_with("<w:body>"));
             out.truncate(out.len() - "<w:body>".len());
-            out.push_str(&crate::page_background::element(c));
+            out.push_str(&crate::page_background::element(&doc.settings));
             out.push_str("<w:body>");
         }
         out.push_str(&body);
@@ -4856,6 +4885,11 @@ pub(crate) fn doc_family(doc: &DocumentTree) -> NsFamily {
         .unwrap_or_default()
 }
 
+/// Whether the current write is one of a Strict package.
+fn writes_strict() -> bool {
+    WRITE_FAMILY.with(|f| f.get()) == NsFamily::Strict
+}
+
 /// A minted string (Transitional spelling in source) in the current
 /// write's namespace family.
 fn fam(s: &str) -> Cow<'_, str> {
@@ -5096,20 +5130,17 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
         tw(g.width),
         tw(g.height)
     ));
-    /* Issue #610 — the binding gutter, only when there is one (absent
-    reads as 0). */
-    let gutter = match tw(g.gutter) {
-        0 => String::new(),
-        gutter => format!(" w:gutter=\"{gutter}\""),
-    };
+    /* CT_PageMar asks for all seven, the binding gutter (issue #610) of
+    nothing too. */
     push(format!(
-        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"{gutter}/>",
+        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"{}\"/>",
         tw(g.margin_top),
         tw(g.margin_right),
         tw(g.margin_bottom),
         tw(g.margin_left),
         tw(g.header_offset),
-        tw(g.footer_offset)
+        tw(g.footer_offset),
+        tw(g.gutter)
     ));
     /* Issue #328 — CT_SectPr order: pgMar, paperSrc, pgBorders,
     lnNumType, pgNumType. */
@@ -5234,129 +5265,6 @@ fn write_docx_raw(
         let opts = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .unix_permissions(0o644);
-
-        let comments_already_present = archive
-            .other_entries
-            .iter()
-            .any(|(n, _)| n == names.comments.as_str());
-        let extended_already_present = archive
-            .other_entries
-            .iter()
-            .any(|(n, _)| n == names.comments_extended.as_str());
-
-        /* L1.2 (#18) — synthesize `word/comments.xml` only when the
-        archive carries no `comments.xml` AND the engine holds at least
-        one comment that NEEDS the extended part but has no captured
-        paraId: a resolved comment, or (issue #27) a threaded reply —
-        both round-trip through `<w15:commentEx>` rows that key on
-        `w14:paraId`. The synthesis path mints fresh `w14:paraId` /
-        `w14:textId` values per `<w:p>` so the matching
-        `commentsExtended.xml` row can refer to them. Existing
-        Word-authored `comments.xml` is never overwritten — the writer
-        continues to ride the OPC passthrough. */
-        /* Issue #282 — every comment the tree holds must reach the file:
-        a fresh document synthesizes the part for ANY comment (an anchor
-        whose comment is missing from `comments.xml` is a dangling
-        reference), and a source `comments.xml` is patched in place — the
-        comments added in the editor appended, the deleted ones
-        ([`DocumentTree::deleted_comments`]) removed, every other byte
-        kept. */
-        let comments_src = archive
-            .other_entries
-            .iter()
-            .find(|(n, _)| n == names.comments.as_str())
-            .map(|(_, b)| b.as_slice());
-        let deleted_comments: Vec<u32> = doc
-            .deleted_comments
-            .iter()
-            .copied()
-            .filter(|id| !doc.comment_defs.contains_key(id))
-            .collect();
-        let comments_patch = comments_src.and_then(|src| {
-            crate::parts::comments::patch_comments_xml(src, &doc.comment_defs, &deleted_comments)
-        });
-        let removed_para_ids: std::collections::HashSet<String> = comments_patch
-            .as_ref()
-            .map(|p| p.removed_para_ids.clone())
-            .unwrap_or_default();
-        let (comments_bytes, minted_paraids): (Option<Vec<u8>>, HashMap<u32, String>) =
-            match comments_patch {
-                Some(p) => (Some(p.bytes), p.minted),
-                None if !comments_already_present && !doc.comment_defs.is_empty() => {
-                    let (bytes, map) = build_comments_xml(&doc.comment_defs);
-                    (Some(mint_root(bytes)), map)
-                }
-                None => (None, HashMap::new()),
-            };
-
-        /* Sprint 9 — regenerate `word/commentsExtended.xml` only when
-        the document carries at least one resolved comment or (issue
-        #27) at least one threaded reply. Untouched comments fall
-        through the passthrough so unrelated documents stay
-        byte-identical. The mint map populates first_para_id for
-        engine-minted comments synthesized above. */
-        let extended_bytes = if doc
-            .comment_defs
-            .values()
-            .any(|c| c.resolved || c.parent_id.is_some())
-        {
-            if minted_paraids.is_empty() {
-                build_comments_extended_xml(&doc.comment_defs)
-            } else {
-                build_comments_extended_xml_with_overrides(&doc.comment_defs, &minted_paraids)
-            }
-        } else {
-            None
-        };
-        /* Issue #282 — a removed comment's rows in the side parts keyed by
-        its paragraphs' paraIds (`commentsExtended.xml` when it rides the
-        passthrough, `commentsIds.xml`) and, through the latter's durable
-        ids, `commentsExtensible.xml`. */
-        let mut comment_side_parts: HashMap<&str, Vec<u8>> = HashMap::new();
-        if !removed_para_ids.is_empty() {
-            let part = |name: &str| {
-                archive
-                    .other_entries
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, b)| b.as_slice())
-            };
-            use crate::parts::comments::remove_comment_rows;
-            if extended_bytes.is_none()
-                && let Some(src) = part(&names.comments_extended)
-                && let Some((bytes, _)) = remove_comment_rows(
-                    src,
-                    b"w15:commentEx",
-                    b"w15:paraId",
-                    &removed_para_ids,
-                    None,
-                )
-            {
-                comment_side_parts.insert(names.comments_extended.as_str(), bytes);
-            }
-            if let Some(src) = part(&names.comments_ids)
-                && let Some((bytes, durable)) = remove_comment_rows(
-                    src,
-                    b"w16cid:commentId",
-                    b"w16cid:paraId",
-                    &removed_para_ids,
-                    Some(b"w16cid:durableId"),
-                )
-            {
-                comment_side_parts.insert(names.comments_ids.as_str(), bytes);
-                if let Some(src) = part(&names.comments_extensible)
-                    && let Some((bytes, _)) = remove_comment_rows(
-                        src,
-                        b"w16cex:commentExtensible",
-                        b"w16cex:durableId",
-                        &durable,
-                        None,
-                    )
-                {
-                    comment_side_parts.insert(names.comments_extensible.as_str(), bytes);
-                }
-            }
-        }
 
         /* Sprint 13 (#12) / issue #765 — `word/numbering.xml` with what the
         list commands added or changed; `None` keeps the package's part (or
@@ -5509,8 +5417,7 @@ fn write_docx_raw(
         )?;
         let synth_footnotes = !footnotes_present && footnotes_bytes.is_some();
         let synth_endnotes = !endnotes_present && endnotes_bytes.is_some();
-        let synth_comments = !comments_already_present && comments_bytes.is_some();
-        let synth_extended = !extended_already_present && extended_bytes.is_some();
+        let mut comment_parts = comments::plan(archive, doc, &mut part_rels)?;
         let synth_styles = !styles_already_present && styles_bytes.is_some();
         let synth_numbering = existing_numbering.is_none() && numbering_bytes.is_some();
 
@@ -5540,19 +5447,9 @@ fn write_docx_raw(
         new list's `numbering.xml` and an edited `styles.xml` were written
         with neither, reachable only through our own reader's fixed-name
         fallback. */
-        let implicit_parts: Vec<(String, &str, &str, &str)> = [
-            (
-                synth_comments,
-                names.comments.as_str(),
-                COMMENTS_REL_TYPE,
-                COMMENTS_CONTENT_TYPE,
-            ),
-            (
-                synth_extended,
-                names.comments_extended.as_str(),
-                COMMENTS_EXT_REL_TYPE,
-                COMMENTS_EXT_CONTENT_TYPE,
-            ),
+        let of_comments =
+            (comment_parts.new.iter()).map(|p| (true, p.name.as_str(), p.rel_type, p.content_type));
+        let others = [
             /* Issue #74 (design review M2) / #354. */
             (
                 synth_settings,
@@ -5585,11 +5482,11 @@ fn write_docx_raw(
                 NUMBERING_REL_TYPE,
                 NUMBERING_CONTENT_TYPE,
             ),
-        ]
-        .into_iter()
-        .filter(|(new, ..)| *new)
-        .map(|(_, part, rel_type, content_type)| (rel_ids.mint(), part, rel_type, content_type))
-        .collect();
+        ];
+        let implicit_parts: Vec<(String, &str, &str, &str)> = (of_comments.chain(others))
+            .filter(|(new, ..)| *new)
+            .map(|(_, part, rel_type, content_type)| (rel_ids.mint(), part, rel_type, content_type))
+            .collect();
 
         /* Issue #60 — resolve the links of every paragraph the body
         regenerates to an `r:id` of the main part. */
@@ -5711,7 +5608,7 @@ fn write_docx_raw(
                     .filter(|(rid, _)| referenced.contains(&rid.as_str()))
                     .filter(|(rid, _)| dirty.contains(*rid) || existing_rels.by_id(rid).is_none())
                     .collect();
-                to_write.sort_by_key(|(rid, _)| *rid);
+                engine::sort::by_key(&mut to_write, |(rid, _)| *rid);
                 for (rid, blocks) in to_write {
                     plan(rid, blocks, header, &mut planned)?;
                 }
@@ -5772,7 +5669,7 @@ fn write_docx_raw(
                     || (name == names.footnotes.as_str() && footnotes_bytes.is_some())
                     || (name == names.endnotes.as_str() && endnotes_bytes.is_some())
                     || (name == names.styles.as_str() && styles_bytes.is_some())
-                    || (name == names.comments.as_str() && comments_bytes.is_some());
+                    || comment_parts.replaced.contains_key(name);
                 if !regenerated
                     && name.starts_with(main_dir_prefix.as_str())
                     && name.ends_with(".xml")
@@ -5788,11 +5685,12 @@ fn write_docx_raw(
                         .map(|(_, name, bytes, ..)| (&*name, bytes)),
                 )
                 .collect();
-            hf.sort_by(|a, b| a.0.cmp(b.0));
+            engine::sort::by(&mut hf, |a, b| a.0.cmp(b.0));
             let mut parts: Vec<&mut Vec<u8>> = vec![&mut doc_xml];
             parts.extend(hf.into_iter().map(|(_, bytes)| bytes));
             parts.extend(footnotes_bytes.as_mut());
             parts.extend(endnotes_bytes.as_mut());
+            parts.extend(comment_parts.replaced.get_mut(&names.comments));
             revision_ids::finalize(&mut parts, &reserved);
         }
 
@@ -5888,18 +5786,7 @@ fn write_docx_raw(
                 continue;
             }
             zip.start_file(name, opts)?;
-            if name == names.comments_extended.as_str()
-                && let Some(new_bytes) = extended_bytes.as_deref()
-            {
-                zip.write_all(new_bytes)?;
-            } else if name == names.comments.as_str()
-                && let Some(new_bytes) = comments_bytes.as_deref()
-            {
-                /* Issue #282 — the source part, patched (comments added /
-                deleted in the editor). */
-                zip.write_all(new_bytes)?;
-            } else if let Some(new_bytes) = comment_side_parts.get(name.as_str()) {
-                /* Issue #282 — a deleted comment's side-part rows. */
+            if let Some(new_bytes) = comment_parts.replaced.get(name) {
                 zip.write_all(new_bytes)?;
             } else if name == names.numbering.as_str()
                 && let Some(new_bytes) = numbering_bytes.as_deref()
@@ -5962,15 +5849,9 @@ fn write_docx_raw(
             zip.start_file(names.numbering.as_str(), opts)?;
             zip.write_all(new_bytes)?;
         }
-        /* L1.2 (#18) — append comments.xml when synthesized fresh. */
-        if synth_comments && let Some(new_bytes) = comments_bytes.as_deref() {
-            zip.start_file(names.comments.as_str(), opts)?;
-            zip.write_all(new_bytes)?;
-        }
-        /* Append `commentsExtended.xml` when synthesized fresh. */
-        if synth_extended && let Some(new_bytes) = extended_bytes.as_deref() {
-            zip.start_file(names.comments_extended.as_str(), opts)?;
-            zip.write_all(new_bytes)?;
+        for part in &comment_parts.new {
+            zip.start_file(part.name.as_str(), opts)?;
+            zip.write_all(&part.bytes)?;
         }
         /* Issue #80 — append fresh note parts. */
         if synth_footnotes && let Some(new_bytes) = footnotes_bytes.as_deref() {
@@ -6148,17 +6029,6 @@ const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"#;
 
-/* L1.2 (#18) — OPC plumbing constants for `comments.xml` and
-`commentsExtended.xml`. Content-type names + rel-type IRIs match the
-OOXML spec; targets are relative to `word/`. */
-const COMMENTS_CONTENT_TYPE: &str =
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
-const COMMENTS_EXT_CONTENT_TYPE: &str =
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml";
-const COMMENTS_REL_TYPE: &str =
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
-const COMMENTS_EXT_REL_TYPE: &str =
-    "http://schemas.microsoft.com/office/2011/relationships/commentsExtended";
 /// Issue #60 — rel-type IRI for an external `<w:hyperlink r:id>` target.
 const HYPERLINK_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
@@ -9926,11 +9796,10 @@ mod tests {
         };
         let bytes = write_docx(&archive, &doc).expect("initial write");
 
-        /* Re-open: the reader should attach the paraId + populate
-        resolved = false from the extended part. */
+        /* Re-open: the reader takes resolved = false from the extended
+        part. */
         let opened = read_docx(&bytes).expect("read");
         let cdef = opened.document.comment_defs.get(&1).expect("comment def 1");
-        assert_eq!(cdef.first_para_id.as_deref(), Some(para_id));
         assert!(
             !cdef.resolved,
             "comment starts un-resolved (extended part says done=0)"
@@ -9970,8 +9839,7 @@ mod tests {
     }
 
     /// L1.2 (#18) — synthesize a fresh `.docx` that holds an engine-
-    /// minted comment (`first_para_id = None`), mark it resolved, save,
-    /// reopen. The writer must mint a `w14:paraId`, emit
+    /// minted comment, mark it resolved, save, reopen. The writer must mint a `w14:paraId`, emit
     /// `commentsExtended.xml`, and splice the matching `<Override>` +
     /// `<Relationship>` rows into `[Content_Types].xml` and
     /// `word/_rels/document.xml.rels` so the round-trip carries the
@@ -9990,14 +9858,6 @@ mod tests {
             "needs review".into(),
             "tester".into(),
             "2026-05-26T12:00:00Z".into(),
-        );
-        /* Sanity: engine-minted comment has no paraId yet. */
-        assert!(
-            doc.comment_defs
-                .get(&comment_id)
-                .expect("inserted comment")
-                .first_para_id
-                .is_none()
         );
         /* Mark it resolved. */
         if let Some(c) = doc.comment_defs.get_mut(&comment_id) {
@@ -10053,7 +9913,7 @@ mod tests {
             "rels missing commentsExtended.xml: {rels_raw}"
         );
 
-        /* Reopen — the resolved bit survives and first_para_id is now set. */
+        /* Reopen — the resolved bit survives. */
         let reopened = read_docx(&bytes).expect("re-read");
         let cdef = reopened
             .document
@@ -10063,10 +9923,6 @@ mod tests {
         assert!(
             cdef.resolved,
             "resolved bit survived round-trip on engine-minted comment"
-        );
-        assert!(
-            cdef.first_para_id.is_some(),
-            "first_para_id was minted: {cdef:?}"
         );
     }
 
@@ -10130,10 +9986,6 @@ mod tests {
         assert_eq!(reply.paragraphs, vec!["reply body".to_string()]);
         assert_eq!(reply.author, "Bob");
         assert!(!reply.resolved);
-        assert!(
-            parent.first_para_id.is_some() && reply.first_para_id.is_some(),
-            "paraIds minted for both thread members"
-        );
     }
 
     /// L1.2 (#18) — invariant guard: when no comment carries the
@@ -10534,7 +10386,8 @@ mod tests {
             rows: vec![engine::TableRow {
                 cells: vec![cell],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             dirty: true,
             ..Default::default()
         };
@@ -10833,7 +10686,7 @@ mod tests {
         let doc = parsed
             .document
             .insert_text(engine::LogicalPos::new(engine::BlockPath::top(4), 4), "Two");
-        let (doc, changed) = doc.regenerate_tocs(&|ord| Some((ord + 3).to_string()));
+        let (doc, changed) = doc.regenerate_tocs(&|at| Some((at.paragraph + 3).to_string()));
         assert!(changed);
         let entries: Vec<String> = (0..2)
             .map(|i| doc.nth_paragraph(i).unwrap().text.clone())
@@ -10872,7 +10725,7 @@ mod tests {
             "#_Toc222"
         );
         /* A second regeneration with the same numbers is a no-op. */
-        let (_, changed) = d2.regenerate_tocs(&|ord| Some((ord + 3).to_string()));
+        let (_, changed) = d2.regenerate_tocs(&|at| Some((at.paragraph + 3).to_string()));
         assert!(!changed, "a read-back regenerated TOC is already current");
     }
 
@@ -10899,7 +10752,7 @@ mod tests {
         let doc = &parsed.document;
         let r = &doc.toc_regions()[0];
         assert_eq!((r.first, r.last, r.tail_kept), (0, 2, true));
-        let (doc, changed) = doc.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        let (doc, changed) = doc.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
         assert!(changed);
         let texts: Vec<String> = (0..doc.blocks.len() as u32)
             .map(|i| doc.nth_paragraph(i).unwrap().text.clone())
@@ -10936,7 +10789,7 @@ mod tests {
             d2.nth_paragraph(2).unwrap().style_id.as_deref(),
             Some("Heading1")
         );
-        let (_, again_changed) = d2.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+        let (_, again_changed) = d2.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
         assert!(!again_changed, "the saved TOC is current");
     }
 
@@ -12078,6 +11931,16 @@ mod revision_id_tests;
 #[path = "writer_comment_patch_tests.rs"]
 mod comment_patch_tests;
 
+/// Issues #1181 / #386 / #1141 / #385 — the parts beside `comments.xml`.
+#[cfg(test)]
+#[path = "writer_comment_sides_tests.rs"]
+mod comment_sides_tests;
+
+/// Issue #1180 — the text of a comment changed here.
+#[cfg(test)]
+#[path = "writer_comment_edit_tests.rs"]
+mod comment_edit_tests;
+
 /// Issues #857 / #855 — hidden text, character spacing / scale / position.
 #[cfg(test)]
 #[path = "writer_char_effects_tests.rs"]
@@ -12137,6 +12000,14 @@ mod table_toggle_tests;
 #[cfg(test)]
 #[path = "writer_regen_tests.rs"]
 mod regen_tests;
+
+#[cfg(test)]
+#[path = "writer_toc_tests.rs"]
+mod toc_tests;
+
+#[cfg(test)]
+#[path = "writer_lock_tests.rs"]
+mod lock_tests;
 
 /// Issue #419 — per-child verified reuse inside a regenerated `<w:pPr>`.
 #[cfg(test)]
@@ -12239,3 +12110,7 @@ mod link_tests;
 #[cfg(test)]
 #[path = "writer_note_tests.rs"]
 mod note_tests;
+/// Issue #1103 — a paragraph's own values that no source bytes say.
+#[cfg(test)]
+#[path = "writer_own_values_tests.rs"]
+mod own_values_tests;

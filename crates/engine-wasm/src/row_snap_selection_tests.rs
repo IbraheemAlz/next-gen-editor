@@ -216,7 +216,7 @@ fn a_selection_from_the_body_into_a_cell_snaps_to_whole_rows() {
 }
 
 #[test]
-fn every_covered_cell_line_paints_its_full_width() {
+fn every_covered_cell_is_highlighted_whole() {
     let mut e = engine();
     let rects = match apply(
         &mut e,
@@ -239,9 +239,11 @@ fn every_covered_cell_line_paints_its_full_width() {
                 .iter()
                 .find(|l| l.path == path)
                 .expect("a line per cell");
-            let filled = rects
-                .iter()
-                .any(|r| r.x == line.hit_left && r.w == line.hit_width && r.y == line.y_top);
+            let cell = line.cells[0];
+            let filled = rects.iter().any(|r| {
+                [r.x, r.y, r.x + r.w, r.y + r.h]
+                    == [cell.x0, cell.y0, cell.x1, cell.y1].map(f32::round)
+            });
             assert_eq!(filled, row < 2, "cell ({row},{col}) filled: {filled}");
         }
     }

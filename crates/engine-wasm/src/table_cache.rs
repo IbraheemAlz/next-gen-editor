@@ -594,7 +594,7 @@ fn intrinsic_key(content: u64, depth: u32, layer: Option<u64>) -> u64 {
 /// Run `f` and return, with its result, the degradation notes it
 /// emitted that a cache hit must replay (everything but cache
 /// mismatches, which describe the cache, not the content).
-fn with_captured_notes<R>(f: impl FnOnce() -> R) -> (R, Vec<LayoutDegradeReason>) {
+pub(crate) fn with_captured_notes<R>(f: impl FnOnce() -> R) -> (R, Vec<LayoutDegradeReason>) {
     let start = LAYOUT_NOTES.with(|n| n.borrow().len());
     let out = f();
     let notes = LAYOUT_NOTES.with(|n| {

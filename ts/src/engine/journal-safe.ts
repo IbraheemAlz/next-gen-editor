@@ -31,6 +31,25 @@ export function journalSafe(cmd: Command): Command {
     return cmd;
 }
 
+/** Issue #909 - what the page tells every engine anew, the one after a crash too
+ *  (`setupEngine`), and no document holds. A row of each put the font files into
+ *  the browser's storage: 3 MB per session, 11 for the first emoji. */
+const TOLD_ANEW: ReadonlySet<Command['type']> = new Set(['LOAD_FONT', 'SET_FONT_PRIORITY']);
+
+/**
+ * Whether the log keeps a command the engine has run. Recovery replays the tail,
+ * so anything that moves engine state a later command depends on is kept:
+ * document changes, moves of the selection (what is typed goes where the caret
+ * is), compositions, view state. Read-back queries are not (one `HIT_TEST` per
+ * pointer move would grow the log without bound), nor are the recovery's own
+ * `SNAPSHOT` / `RECOVER` (issue #85). `PING` is: the D2.6 gate counts with it.
+ * Which is which says `CommandMeta.logged`, the one list in
+ * `crates/bridge/src/meta.rs` (issue #342).
+ */
+export function isJournalled(cmd: Command): boolean {
+    return commandMeta(cmd.type).logged && !TOLD_ANEW.has(cmd.type);
+}
+
 /** The engine's resolved form of a command it has just applied
  *  (`Engine.journal_entry(cmd, ok)`). */
 export type ResolveJournalEntry = (cmd: Command, ok: boolean) => Command;

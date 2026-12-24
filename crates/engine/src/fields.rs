@@ -42,9 +42,10 @@ use crate::Vector;
 use crate::captions::sequence_name;
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
+use crate::tc_fields::CONTENTS_LIST;
 use crate::{
-    Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph,
-    PathStep, SourceMarkup, StoryRef, TextEdit,
+    Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, InlineKind, InlineObject,
+    LogicalPos, Paragraph, PathStep, SourceMarkup, StoryRef, TextEdit,
 };
 
 /* ================================================================
@@ -180,6 +181,7 @@ fn switch_argument(keyword: &str, name: &str) -> SwitchArgument {
         "HYPERLINK" => matches!(name, "m" | "n"),
         "DATE" | "TIME" => matches!(name, "h" | "l" | "s" | "u"),
         "SEQ" => matches!(name, "c" | "h" | "n"),
+        "TC" => name == "n",
         _ => false,
     };
     if flag {
@@ -281,20 +283,29 @@ pub struct TocCaptions {
     pub with_number: bool,
 }
 
-/// Issue #81 — the `TOC` switches the engine honours. TC-entry switches
-/// (`\f`, `\l`) and bookmark scoping (`\b`) are out of scope and
-/// round-trip verbatim in the instruction.
+/// Issue #148 — the `TC` fields a table of contents lists: those of one
+/// list (`\f`), of some levels (`\l`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TocMarked {
+    pub list: String,
+    pub levels: (u8, u8),
+}
+
+/// Issue #81 — the `TOC` switches the engine honours. The chapter number in
+/// front of a page number (`\s`, `\d`) is not one of them; it stays in the
+/// instruction as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocSwitches {
-    /// `\o "a-b"` — heading outline levels, 1-based inclusive. `None`
-    /// when `\o` is absent (only `\t` / `\u` sources contribute).
+    /// `\o "a-b"` — the built-in heading styles of these levels, 1-based
+    /// inclusive. `None` when `\o` is absent.
     pub outline_levels: Option<(u8, u8)>,
     /// `\h` — entries are internal hyperlinks to `_Toc*` bookmarks.
     pub hyperlinks: bool,
     /// `\z` — hide tab leaders and page numbers in Web layout. Carried
     /// verbatim; print layout (the only view) ignores it.
     pub hide_in_web: bool,
-    /// `\u` — also collect paragraphs by their DIRECT outline level.
+    /// `\u` — also collect paragraphs by their outline level, their own or
+    /// their style's.
     pub use_outline_levels: bool,
     /// `\n "a-b"` — omit page numbers for these levels (1-based). A
     /// bare `\n` omits them for every level.
@@ -304,6 +315,16 @@ pub struct TocSwitches {
     /// `\c` / `\a`: a table of figures. It lists these captions, no
     /// headings.
     pub captions: Option<TocCaptions>,
+    /// `\f` / `\l` — entries marked in the text.
+    pub marked: Option<TocMarked>,
+    /// `\b Name` — only what this bookmark covers is listed.
+    pub bookmark: Option<String>,
+    /// `\p "x"` — stands between an entry and its page number instead of
+    /// the tab.
+    pub separator: Option<String>,
+    /// `\w` / `\x` — tabs, and line breaks, stay in the entries.
+    pub keep_tabs: bool,
+    pub keep_breaks: bool,
 }
 
 impl Default for TocSwitches {
@@ -317,9 +338,17 @@ impl Default for TocSwitches {
             no_page_numbers: None,
             custom_styles: Vec::new(),
             captions: None,
+            marked: None,
+            bookmark: None,
+            separator: None,
+            keep_tabs: false,
+            keep_breaks: false,
         }
     }
 }
+
+/// The longest text `\p` puts in front of a page number, in characters.
+const MAX_TOC_SEPARATOR_CHARS: usize = 5;
 
 fn parse_level_range(arg: Option<&str>) -> Option<(u8, u8)> {
     let a = arg?.trim();
@@ -359,9 +388,10 @@ impl TocSwitches {
         };
         let mut custom_styles = Vec::new();
         if let Some(arg) = ins.switch_arg("t") {
-            /* Word writes `Style,level` pairs with the list separator
-            (`,` or `;`). */
-            let parts: Vec<&str> = arg.split([',', ';']).map(str::trim).collect();
+            /* `Style,level` pairs with the list separator of whoever wrote
+            it: where that is `;`, a comma belongs to a style's name. */
+            let separator = if arg.contains(';') { ';' } else { ',' };
+            let parts: Vec<&str> = arg.split(separator).map(str::trim).collect();
             for pair in parts.chunks(2) {
                 let Some(name) = pair.first() else {
                     continue;
@@ -379,6 +409,10 @@ impl TocSwitches {
                 with_number: switch == "c",
             })
         };
+        let marked = (ins.has_switch("f") || ins.has_switch("l")).then(|| TocMarked {
+            list: ins.switch_arg("f").unwrap_or(CONTENTS_LIST).to_owned(),
+            levels: parse_level_range(ins.switch_arg("l")).unwrap_or((1, 9)),
+        });
         Self {
             captions: captions("c").or_else(|| captions("a")),
             outline_levels,
@@ -387,6 +421,13 @@ impl TocSwitches {
             use_outline_levels: ins.has_switch("u"),
             no_page_numbers,
             custom_styles,
+            marked,
+            bookmark: ins.switch_arg("b").map(str::to_owned),
+            separator: ins
+                .switch_arg("p")
+                .map(|p| p.chars().take(MAX_TOC_SEPARATOR_CHARS).collect()),
+            keep_tabs: ins.has_switch("w"),
+            keep_breaks: ins.has_switch("x"),
         }
     }
 
@@ -417,6 +458,23 @@ impl TocSwitches {
                 .map(|(n, l)| format!("{n},{l}"))
                 .collect();
             out.push_str(&format!(" \\t \"{}\"", joined.join(",")));
+        }
+        if let Some(m) = &self.marked {
+            out.push_str(&format!(" \\f {}", m.list));
+            if m.levels != (1, 9) {
+                out.push_str(&format!(" \\l \"{}-{}\"", m.levels.0, m.levels.1));
+            }
+        }
+        if let Some(name) = &self.bookmark {
+            out.push_str(&format!(" \\b {name}"));
+        }
+        if let Some(separator) = &self.separator {
+            out.push_str(&format!(" \\p \"{separator}\""));
+        }
+        for (on, switch) in [(self.keep_tabs, 'w'), (self.keep_breaks, 'x')] {
+            if on {
+                out.push_str(&format!(" \\{switch}"));
+            }
         }
         if self.use_outline_levels {
             out.push_str(" \\u");
@@ -514,6 +572,9 @@ impl Field {
     /// through it ([`TypedField::evaluate_in`] for a caller that already
     /// dispatched the keyword).
     pub fn evaluate_in(&self, env: &FieldEnv) -> Option<String> {
+        if self.is_locked() {
+            return None;
+        }
         self.typed().evaluate_in(env)
     }
 }
@@ -563,18 +624,21 @@ impl TypedField {
 }
 
 /// The markup around a result of `instruction`, every run marked `<w:rtl/>`.
-fn right_to_left_code(instruction: &str) -> crate::FieldSource {
+fn right_to_left_code(instruction: &str, locked: bool) -> crate::FieldSource {
     let run = |content: &str| format!("<w:r><w:rPr><w:rtl/></w:rPr>{content}</w:r>");
     let mark = |kind: &str| run(&format!("<w:fldChar w:fldCharType=\"{kind}\"/>"));
+    let begin = match locked {
+        true => run("<w:fldChar w:fldCharType=\"begin\" w:fldLock=\"1\"/>"),
+        false => mark("begin"),
+    };
     let mut code = String::from("<w:instrText xml:space=\"preserve\">");
     crate::html::escape_text_into(instruction, &mut code);
     code.push_str("</w:instrText>");
     crate::FieldSource {
         instruction: instruction.to_string(),
-        open: [mark("begin"), run(&code), mark("separate")]
-            .concat()
-            .into_bytes(),
+        open: [begin, run(&code), mark("separate")].concat().into_bytes(),
         close: mark("end").into_bytes(),
+        locked,
     }
 }
 
@@ -988,7 +1052,7 @@ impl Paragraph {
             return self.clone();
         }
         let mut order: Vec<usize> = self.code_view_field_indices();
-        order.sort_by_key(|&i| std::cmp::Reverse(self.fields[i].start));
+        crate::sort::by_key(&mut order, |&i| std::cmp::Reverse(self.fields[i].start));
         let mut para = self.clone();
         for i in order {
             let f = &self.fields[i];
@@ -1025,7 +1089,7 @@ impl Paragraph {
             without building it on every caret mapping (issue #697). */
             .map(|f| (f.start, f.end, f.instruction.len() as u32 + 4))
             .collect();
-        v.sort_by_key(|t| t.0);
+        crate::sort::by_key(&mut v, |t| t.0);
         v
     }
 
@@ -1081,6 +1145,8 @@ pub enum FieldStory<'a> {
     Body,
     Header(&'a str),
     Footer(&'a str),
+    /// A text box, wherever it is anchored.
+    TextBox(&'a StoryRef),
 }
 
 /// One field visited by [`DocumentTree::with_field_results`].
@@ -1090,6 +1156,7 @@ pub(crate) struct StoryField<'a> {
     pub path: &'a BlockPath,
     pub index: usize,
     pub field: &'a Field,
+    pub paragraph: &'a Paragraph,
 }
 
 /// One field visited by [`DocumentTree::restamp_fields`].
@@ -1106,13 +1173,14 @@ pub struct FieldSite<'a> {
 }
 
 impl DocumentTree {
-    /// `true` when any paragraph anywhere (body, cells, referenced or
-    /// unreferenced parts) carries a field overlay.
+    /// `true` when any paragraph [`Self::restamp_fields`] visits (body,
+    /// cells, referenced or unreferenced parts, text boxes) carries a field
+    /// overlay.
     pub fn has_any_fields(&self) -> bool {
         let mut found = false;
-        for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= !p.fields.is_empty());
+        for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= holds_fields(p));
         for blocks in self.headers.values().chain(self.footers.values()) {
-            for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= !p.fields.is_empty());
+            for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= holds_fields(p));
         }
         found
     }
@@ -1180,7 +1248,8 @@ impl DocumentTree {
         if right_to_left {
             crate::mutate_paragraph_in_top(&mut self.blocks, path, |p| {
                 if let Some(f) = p.fields.get_mut(index) {
-                    f.source = Some(Box::new(right_to_left_code(&f.instruction)));
+                    let code = right_to_left_code(&f.instruction, f.is_locked());
+                    f.source = Some(Box::new(code));
                 }
             });
         }
@@ -1212,13 +1281,38 @@ impl DocumentTree {
     }
 
     /// The positional update pass. Visits every field site in document
-    /// order (body first, then header parts, then footer parts — parts
-    /// in rid order) and asks `resolve` for a new result; a `Some`
+    /// order (the text boxes, then the body, then header parts, then footer
+    /// parts — parts in rid order) and asks `resolve` for a new result; a `Some`
     /// that differs from the cached result is spliced between the
     /// sentinels (the paragraph is dirtied, the part marked for
     /// re-emission). Paragraphs whose every field resolves to its
     /// cached value are left untouched — byte-stable for the writer.
     pub fn restamp_fields(
+        &self,
+        resolve: &mut impl FnMut(FieldSite<'_>) -> Option<String>,
+    ) -> DocumentTree {
+        /* Issue #1006 — the text boxes first: a result in one moves nothing
+        outside it, one in the paragraph it hangs on moves its anchor. */
+        let boxes = self.with_field_results(|site| {
+            if site.story.boxes.is_empty() {
+                return None;
+            }
+            resolve(FieldSite {
+                story: FieldStory::TextBox(site.story),
+                path: site.path,
+                index: site.index,
+                field: site.field,
+                paragraph: site.paragraph,
+            })
+        });
+        boxes
+            .as_ref()
+            .unwrap_or(self)
+            .restamp_outside_boxes(resolve)
+    }
+
+    /// [`Self::restamp_fields`] of the body, the headers and the footers.
+    fn restamp_outside_boxes(
         &self,
         resolve: &mut impl FnMut(FieldSite<'_>) -> Option<String>,
     ) -> DocumentTree {
@@ -1246,7 +1340,7 @@ impl DocumentTree {
             next.remap_text_edit_record(path, *edit);
         }
         let mut header_rids: Vec<&String> = self.headers.keys().collect();
-        header_rids.sort();
+        crate::sort::natural(&mut header_rids);
         for rid in header_rids {
             let blocks = &self.headers[rid];
             let src: Vector<Block> = blocks.iter().cloned().collect();
@@ -1269,7 +1363,7 @@ impl DocumentTree {
             }
         }
         let mut footer_rids: Vec<&String> = self.footers.keys().collect();
-        footer_rids.sort();
+        crate::sort::natural(&mut footer_rids);
         for rid in footer_rids {
             let blocks = &self.footers[rid];
             let src: Vector<Block> = blocks.iter().cloned().collect();
@@ -1326,12 +1420,13 @@ impl DocumentTree {
             let mut edits = Vec::new();
             let Some(changed) = restamp_blocks(
                 &blocks,
-                &mut |path, index, field, _| {
+                &mut |path, index, field, paragraph| {
                     value(StoryField {
                         story: &story,
                         path,
                         index,
                         field,
+                        paragraph,
                     })
                 },
                 &mut edits,
@@ -1453,7 +1548,7 @@ fn restamp_table(
 /// start first). The ONE rule for every result splice: the F9 / save
 /// restamp and the layout-clone substitution.
 pub fn field_splice_order<T>(mut subs: Vec<(u32, u32, T)>) -> Vec<(u32, u32, T)> {
-    subs.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
+    crate::sort::by_key(&mut subs, |(s, e, _)| (*s, std::cmp::Reverse(*e)));
     let mut keep: Vec<(u32, u32, T)> = Vec::with_capacity(subs.len());
     for sub in subs {
         if !keep.iter().any(|(s, e, _)| sub.0 < *e && *s < sub.1) {
@@ -1475,10 +1570,10 @@ fn restamp_paragraph(
     }
     /* Resolve against the ORIGINAL paragraph (stable indices + ranges). */
     let mut subs: Vec<(u32, u32, String)> = Vec::new();
-    for (i, f) in p.fields.iter().enumerate() {
-        /* Issue #81 — multi-paragraph fields regenerate structurally
-        (`DocumentTree::regenerate_tocs`), never by a string splice. */
-        if f.start >= f.end || !f.is_local() {
+    /* Issue #81 — multi-paragraph fields regenerate structurally
+    (`DocumentTree::regenerate_tocs`), never by a string splice. */
+    for (i, f) in p.live_fields() {
+        if f.start >= f.end {
             continue;
         }
         if let Some(v) = resolve(path, i, f, p)
@@ -1543,6 +1638,50 @@ pub fn for_each_paragraph_deep(blocks: &Vector<Block>, f: &mut impl FnMut(BlockP
 
 fn for_each_paragraph_deep_slice(blocks: &[Block], f: &mut impl FnMut(BlockPath, &Paragraph)) {
     crate::for_each_paragraph_nested(blocks.iter(), &mut |path, p| f(path, p));
+}
+
+impl Paragraph {
+    /// Issue #1205 — the local fields whose value is worked out, by index:
+    /// not one that is locked, and none in the result of a locked one, which
+    /// stays as it is (ECMA-376 §17.16.18).
+    pub fn live_fields(&self) -> impl Iterator<Item = (usize, &Field)> {
+        let locked = self.fields.iter().filter(|f| f.is_local() && f.is_locked());
+        let mut locked: Vec<(u32, u32)> = locked.map(|f| (f.start, f.end)).collect();
+        /* Of ranges inside each other the outermost, in order. */
+        crate::sort::by_key(&mut locked, |&(start, end)| (start, std::cmp::Reverse(end)));
+        locked.dedup_by(|next, kept| next.1 <= kept.1);
+        self.fields.iter().enumerate().filter(move |(_, f)| {
+            let outer = locked.partition_point(|&(start, _)| start <= f.start);
+            let within = outer.checked_sub(1).is_some_and(|i| f.end <= locked[i].1);
+            f.is_local() && !within
+        })
+    }
+
+    /// Where the byte `offset` is in `updated`, the same paragraph with other
+    /// results in its fields: as far behind the last field in front of it.
+    pub fn offset_after_update(&self, updated: &Paragraph, offset: u32) -> u32 {
+        if self.fields.len() != updated.fields.len() {
+            return offset;
+        }
+        let pairs = self.fields.iter().zip(&updated.fields);
+        let in_front = pairs.filter(|(was, _)| was.end <= offset);
+        let last = in_front.max_by_key(|(was, _)| was.end);
+        last.map_or(offset, |(was, is)| is.end + (offset - was.end))
+    }
+}
+
+/// Whether `p` has a field, or a text box anchored in it does. A box stands
+/// in a box as deep as the readers let it.
+fn holds_fields(p: &Paragraph) -> bool {
+    let in_box = |io: &InlineObject| match &io.kind {
+        InlineKind::TextBox { story, .. } => {
+            let mut found = false;
+            for_each_paragraph_deep_slice(&story.body, &mut |_, p| found |= holds_fields(p));
+            found
+        }
+        _ => false,
+    };
+    !p.fields.is_empty() || p.inline_objects.iter().any(in_box)
 }
 
 fn map_paragraphs_deep(
@@ -1657,9 +1796,7 @@ mod tests {
                     hyperlinks: false,
                     hide_in_web: false,
                     use_outline_levels: false,
-                    no_page_numbers: None,
-                    custom_styles: vec![],
-                    captions: None,
+                    ..Default::default()
                 }
             }
         );

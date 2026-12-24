@@ -19,7 +19,7 @@ use crate::html::{
 use crate::html_cell_text::{self, GivenBy};
 use crate::html_char_style::CharStyleSpan;
 use crate::html_css::Sheet;
-use crate::html_field::{FieldPart, OpenField, declared_code, field_parts};
+use crate::html_field::{FieldPart, OpenField, declared_code, declared_lock, field_parts};
 use crate::html_grid::{Fill, TableBuild};
 use crate::html_hidden::{Hiding, hides};
 use crate::html_list_read::{ListElement, innermost_item, innermost_list, is_list_element};
@@ -511,7 +511,7 @@ impl<'h> Reader<'h, '_, '_> {
         for part in parts {
             let open = &mut self.scope().fields;
             match (part, open.last_mut()) {
-                (FieldPart::Begin, _) => open.push(OpenField::default()),
+                (FieldPart::Begin { locked }, _) => open.push(OpenField::begun(locked)),
                 (FieldPart::Code(text), Some(field)) if field.result.is_none() => {
                     field.push_code(&text);
                 }
@@ -539,8 +539,9 @@ impl<'h> Reader<'h, '_, '_> {
         };
         let end = self.cur.text.len();
         let (number, start) = field.result.unwrap_or((self.number, end));
+        let source = FieldSource::of_lock(field.locked);
         if number == self.number {
-            self.cur.push_field((start, end), code, None, None);
+            self.cur.push_field((start, end), code, None, source);
             return;
         }
         /* Its result has several paragraphs. */
@@ -552,7 +553,7 @@ impl<'h> Reader<'h, '_, '_> {
                 end: p.text.len() as u32,
                 instruction: code,
                 span: Some(FieldSpan::Head),
-                source: None,
+                source,
             });
             self.cur.line.blank();
             self.cur
@@ -842,10 +843,11 @@ impl<'h> Reader<'h, '_, '_> {
         }
         let css = self.sheet.declared("span", body);
         if let Some(code) = declared_code(body, &css) {
+            let form = self.target.carried_form(body, &code);
             self.open[open].field = Some(HeldField {
                 number: self.number,
                 start: self.cur.text.len(),
-                source: self.target.carried_form(body, &code),
+                source: form.or_else(|| FieldSource::of_lock(declared_lock(&css))),
                 code,
             });
         } else if self.replaced(body, &css) {
@@ -1160,7 +1162,9 @@ impl<'h> Reader<'h, '_, '_> {
             return;
         };
         self.open.truncate(cell.base);
-        if cell.blocks.is_empty() {
+        /* A cell ends with a paragraph (ECMA-376 §17.4.65), also behind a
+        table inside it: Word does not open the file otherwise. */
+        if !matches!(cell.blocks.last(), Some(Block::Paragraph(_))) {
             let mut blank = Para::default();
             blank.line.blank();
             blank.mark = Some(Rc::clone(&cell.look));

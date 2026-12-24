@@ -20,7 +20,7 @@ use crate::text_input::is_break;
 use crate::toc::{HeadingLevels, entry_text, entry_text_at};
 use crate::{
     BlockPath, BookmarkRange, DocumentTree, Field, FieldInstruction, LogicalPos, NoteAnchor,
-    NoteKind, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
+    NoteKind, PageLabels, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
 };
 use std::collections::HashMap;
 
@@ -72,8 +72,8 @@ pub enum ReferenceContent {
 /// What a reference needs to know that the document does not say.
 #[derive(Default)]
 pub struct ReferenceEnv {
-    /// The page each paragraph starts on, as its number shows.
-    pub pages: HashMap<BlockPath, String>,
+    /// The page the text is on, as its number shows.
+    pub pages: PageLabels,
     /// The number each note shows.
     pub notes: HashMap<NoteAnchor, String>,
 }
@@ -341,7 +341,7 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            p.fields.sort_by_key(|f| f.start);
+            crate::sort::by_key(&mut p.fields, |f| f.start);
         })?;
         let filled = match content {
             ReferenceContent::NoteMark => filled.apply_style(
@@ -445,7 +445,7 @@ impl DocumentTree {
                 if has("p") || !home.is_body() {
                     return None;
                 }
-                return env.pages.get(&mark.start.path).cloned();
+                return env.pages.at(&mark.start).map(str::to_owned);
             }
             "NOTEREF" => {
                 let p = self.story_paragraph(home, &mark.start.path)?;
