@@ -92,10 +92,10 @@ test("a reviewer's record in a file is decided with its card", async ({ page }) 
     const ann = 'w:id="7" w:author="Ann" w:date="2026-03-01T00:00:00Z"';
     const now = '<w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>';
     const was = '<w:shd w:val="clear" w:color="auto" w:fill="DDEBF7"/>';
-    const plain = FRUIT.match(/<w:tcPr>(.*?)<\/w:tcPr>/)![1]!;
-    const cell = (props: string) => `<w:tcPr>${plain}${props}</w:tcPr>`;
+    const cell = (props: string) => `<w:tcPr>${props}</w:tcPr>`;
     const record = `<w:tcPrChange ${ann}>${cell(was)}</w:tcPrChange>`;
-    await open(page, FRUIT.replace(cell(''), cell(now + record)));
+    const first: [string, string] = [now + record, p('Apple')];
+    await open(page, tbl([3000, 3000], [[first, p('red')], [p('Kiwi'), p('green')]]));
     const opened = await saved(page);
     expect(opened).toContain(cell(now + record));
     await expect(reviewRows(page)).toHaveCount(1);

@@ -29,8 +29,8 @@ pub enum LegacyContent {
     /// The style sheet or the font table is damaged: the styles (or the
     /// font names) it could not read were not imported.
     Styles,
-    /// Tracked changes of a table's formatting, which the model does not hold
-    /// (issue #660), or the names of the authors, which are damaged.
+    /// Tracked changes of a table's formatting, which this reader only notices
+    /// (issue #1285), or the names of the authors, which are damaged.
     TrackedChanges,
 }
 
