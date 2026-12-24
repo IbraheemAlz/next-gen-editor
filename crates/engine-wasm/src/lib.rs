@@ -38935,6 +38935,10 @@ mod review_page_number_tests;
 #[cfg(test)]
 mod review_table_tests;
 
+/// ... of a new line that runs on in an old one (issue #1219).
+#[cfg(test)]
+mod review_join_tests;
+
 /// ... of many commands after one another, chosen at random.
 #[cfg(test)]
 mod review_random_tests;

@@ -285,6 +285,16 @@ impl Paragraph {
         }
         self.settle_props_change(was, Some(stamp));
     }
+
+    /// Issue #1219 — [`Self::settle_replaced_props`] of a paragraph put in under
+    /// review that runs on in `was`, whose mark stays. What was recorded of the
+    /// paragraph whose mark went says nothing any more.
+    pub(crate) fn settle_joined_props(&mut self, was: &Paragraph, stamp: ReviewStamp<'_>) {
+        if self.props_change().is_some() && self.props_change() != was.props_change() {
+            accept(self);
+        }
+        self.settle_replaced_props(was, stamp);
+    }
 }
 
 /// Issue #662 × #747 — did the edit change the character formatting of

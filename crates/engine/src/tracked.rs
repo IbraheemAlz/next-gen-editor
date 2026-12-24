@@ -847,7 +847,21 @@ impl DocumentTree {
             .mark_revisions
             .iter()
             .any(|r| matches!(r.kind, RevisionKind::Delete | RevisionKind::MoveFrom));
+        /* Issue #1219 — the mark that stays was there before: how its paragraph
+        was set is recorded where that runs on in one that is set otherwise. */
+        let stays = self
+            .paragraph_at_path(&child(container, i + 1))
+            .filter(|p| {
+                let new = |r: &Revision| r.kind == RevisionKind::Insert && r.author == author;
+                own && !p.mark_revisions.iter().any(new)
+            })
+            .cloned();
         if own && self.take_back_mark(container, i) {
+            if let Some(was) = stays {
+                let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
+                    p.settle_joined_props(&was, ReviewStamp { author, date });
+                });
+            }
             return true;
         }
         if !dead {

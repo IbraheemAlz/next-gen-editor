@@ -433,15 +433,18 @@ impl DocumentTree {
                 line = stamped;
             }
             /* The mark that a rejection takes away is the new line's, or the
-            one in front of it when nothing it could join follows. */
+            one in front of it when nothing it could join follows. The line
+            has the old mark then, with what is still to be decided of it; so
+            it has where it took over a section break (issue #1216). */
             let inserted = vec![mark_change(RevisionKind::Insert, stamp.author, stamp.date)];
             let next = doc.block_at(&block_path_in(container, slot));
-            if caption.above || matches!(next, Some(Block::Paragraph(_))) || !is_paragraph {
+            let joins = matches!(next, Some(Block::Paragraph(_))) && line.section_end.is_none();
+            if caption.above || joins || !is_paragraph {
                 line.mark_revisions = inserted;
             } else {
-                doc = doc
-                    .with_paragraph(beside, |p| p.mark_revisions = inserted)
-                    .unwrap_or(doc);
+                doc = doc.with_paragraph(beside, |p| {
+                    line.mark_revisions = std::mem::replace(&mut p.mark_revisions, inserted);
+                })?;
             }
         }
         let caret = LogicalPos::new(block_path_in(container, slot), line.text.len() as u32);

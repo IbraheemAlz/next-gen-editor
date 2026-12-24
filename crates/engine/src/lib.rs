@@ -334,6 +334,8 @@ mod resolve_map_tests;
 mod review_view;
 pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
+mod review_marks_tests;
+#[cfg(test)]
 mod review_view_tests;
 mod revisions;
 /// Issue #852 — which runs are marked right-to-left, and who marks them.

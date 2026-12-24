@@ -1119,11 +1119,16 @@ impl DocumentTree {
             return self.clone();
         };
         /* Rejecting takes a mark away with each paragraph: its own, or the
-        one in front of it when nothing it could join follows. */
-        let joins = matches!(
-            self.blocks.get(r.last as usize + 1),
-            Some(Block::Paragraph(_))
-        );
+        one in front of it when nothing it could join follows. One that ends a
+        section was there before and stays (issue #1216). */
+        let before = first
+            .checked_sub(1)
+            .and_then(|b| self.blocks.get(b as usize)?.as_paragraph());
+        let joins = before.is_some_and(|p| p.section_end.is_some())
+            || matches!(
+                self.blocks.get(r.last as usize + 1),
+                Some(Block::Paragraph(_))
+            );
         let mut doc = self.clone();
         for b in r.first..=r.last {
             let mark = joins || b < r.last;
@@ -1136,12 +1141,21 @@ impl DocumentTree {
         if (split || !joins)
             && let Some(before) = first.checked_sub(1)
         {
+            /* What was still to be decided of the mark goes with it: the list
+            ends with the old one. */
+            let mut pending = Vec::new();
             doc = doc
                 .with_paragraph(&BlockPath::top(before), |p| {
                     let kind = RevisionKind::Insert;
-                    p.mark_revisions = vec![mark_change(kind, review.author, review.date)];
+                    let new = vec![mark_change(kind, review.author, review.date)];
+                    pending = std::mem::replace(&mut p.mark_revisions, new);
                 })
                 .unwrap_or(doc);
+            if !joins {
+                doc = doc
+                    .with_paragraph(&BlockPath::top(r.last), |p| p.mark_revisions = pending)
+                    .unwrap_or(doc);
+            }
         }
         doc
     }
