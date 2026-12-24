@@ -151,19 +151,32 @@ fn both_halves_of_a_move_are_decided_together_in_a_table_too() {
     };
     let ([a, from, b], [c, to, d]) = (half("From", 10), half("To", 30));
     let plain = p("plain");
-    /* `mark` in front of the text of `line`. */
+    /* `mark` in front of the text of `line`, or behind it. */
     let first = |mark: &str, line: &str| {
         let at = ["</w:pPr>", "<w:p>"].into_iter().find(|t| line.contains(t));
         let at = at.expect("a line");
         line.replacen(at, &format!("{at}{mark}"), 1)
     };
+    let last = |mark: &str, line: &str| line.replace("</w:p>", &format!("{mark}</w:p>"));
+    let halves = [(&a, &from, &b), (&c, &to, &d)];
     /* Word's way: opened in the first line, closed in the one behind it. */
-    let [words_from, words_to] = [(&a, &from, &b), (&c, &to, &d)]
-        .map(|(open, line, close)| first(open, line) + &first(close, &plain));
+    let [words_from, words_to] =
+        halves.map(|(open, line, close)| first(open, line) + &first(close, &plain));
+    /* LibreOffice's: closed in the last line, behind its text. */
+    let [libre_from, libre_to] = halves.map(|(open, line, close)| first(open, &last(close, line)));
+    let [two_from, two_to] = halves.map(|(open, line, close)| {
+        let second = line
+            .replace(">first<", ">second<")
+            .replace("w:id=\"", "w:id=\"7");
+        first(open, line) + &last(close, &second)
+    });
     let bodies = [
         format!("{words_from}{words_to}"),
         table(&format!("@{words_from}{words_to}")),
         table(&format!("@{words_to}#@{plain}{words_from}")),
+        format!("{libre_to}{plain}{libre_from}{plain}"),
+        table(&format!("@{libre_from}{plain}#@{plain}{libre_to}{plain}")),
+        table(&format!("@{two_from}{plain}{two_to}{plain}")),
         /* From the text into a cell. */
         format!("{a}{from}{b}{}", table(&format!("@{c}{to}{d}"))),
         /* The marks between the rows, and around the table. */
@@ -173,6 +186,13 @@ fn both_halves_of_a_move_are_decided_together_in_a_table_too() {
             table(&format!("@{from}")),
             table(&format!("@{to}"))
         ),
+        /* The moved line behind a table, both between its marks. */
+        halves
+            .map(|(open, line, close)| {
+                let above = table(&format!("@{plain}"));
+                format!("{open}{above}{line}{close}{plain}")
+            })
+            .concat(),
         /* Between the cells of a row. */
         beside_the_cell(&table(&format!("@{from}")), &a, &b)
             + &beside_the_cell(&table(&format!("@{to}")), &c, &d),
@@ -182,10 +202,11 @@ fn both_halves_of_a_move_are_decided_together_in_a_table_too() {
     for body in bodies {
         let mut e = open(&docx_with_styles(&body, ""));
         let before = main_part(&mut e);
-        let halves = e.undo.stored().changes();
-        assert_eq!(halves.len(), 2, "one card each: {halves:?}");
+        let cards = e.undo.stored().changes();
+        assert_eq!(cards.len(), 2, "one for each half: {cards:?} {body}");
         let records = records_of(&e, "move1");
-        assert_eq!(records.len(), 4, "a line and its mark, twice: {body}");
+        let written = |way: &str| body.matches(&format!("<w:move{way} ")).count();
+        assert_eq!(records.len(), written("From") + written("To"), "{body}");
         for accept in [true, false] {
             done(apply(
                 &mut e,

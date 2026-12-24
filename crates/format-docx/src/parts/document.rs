@@ -4470,10 +4470,18 @@ fn walk_document_xml(
                             direct_list_item,
                         );
                         /* Issue #1312 — the mark stands at the end of its
-                        line and went with it, in the range that is open there
-                        (Word opens one behind the `<w:pPr>`). */
+                        line and went with it: in the range that is open there
+                        (Word opens one behind the `<w:pPr>`), else in that of
+                        the text in front of it (LibreOffice closes it before
+                        the `</w:p>`). */
                         for mark in &mut para_mark_revisions {
-                            mark.move_name = moves.name(mark.kind);
+                            let end = para_text.len() as u32;
+                            let beside =
+                                |r: &&engine::Revision| r.kind == mark.kind && r.end == end;
+                            mark.move_name = moves.name(mark.kind).or_else(|| {
+                                let text = para_revisions.iter().rev().find(beside);
+                                text.and_then(|r| r.move_name.clone())
+                            });
                         }
                         /* Issues #262 / #303 — the recorded pPr bytes carry
                         the mark revisions: verified against them on write. */
