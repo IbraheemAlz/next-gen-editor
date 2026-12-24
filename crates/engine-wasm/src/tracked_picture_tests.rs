@@ -26,7 +26,7 @@ fn insert_picture(e: &mut Engine, offset: u32) {
     ok(
         e,
         Command::InsertImage {
-            at: bpos_top(0, offset),
+            at: Some(bpos_top(0, offset)),
             image: bridge::ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
                 mime: "image/png".to_string(),

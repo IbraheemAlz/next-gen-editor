@@ -266,7 +266,8 @@ fn a_comment_covers_its_rows_after_the_sort() {
         comment(2, at(0, 0, 1), at(1, 0, 1)),
         comment(3, at(1, 0, 1), at(2, 0, 1)),
         comment(4, at(1, 1, 0), below.clone()),
-    ];
+    ]
+    .into();
     let out = doc
         .try_sort_rows(&path, (0, 3), &[key(0, SortKind::Text)], false)
         .unwrap()
@@ -299,7 +300,11 @@ fn a_control_around_several_rows_stays_in_place() {
     let close = |id| BodyFragment::Close { id };
     let around = |before, after| {
         Some(Box::new(RowSourceMarkup {
-            body_xml: Some(Box::new(BodyPassthrough { before, after })),
+            body_xml: Some(Box::new(BodyPassthrough {
+                before,
+                after,
+                placeholders: Vec::new(),
+            })),
             ..RowSourceMarkup::default()
         }))
     };
@@ -325,7 +330,11 @@ fn a_control_around_several_rows_stays_in_place() {
             *around.unwrap_or_default()
         })
         .collect();
-    let of = |before, after| BodyPassthrough { before, after };
+    let of = |before, after| BodyPassthrough {
+        before,
+        after,
+        placeholders: Vec::new(),
+    };
     assert_eq!(
         markup,
         [

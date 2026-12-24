@@ -128,7 +128,7 @@ fn with_next(mut d: DocumentTree, next: Option<&str>) -> DocumentTree {
     d
 }
 
-fn toolbar_bold(e: &Engine) -> bool {
+fn toolbar_bold(e: &mut Engine) -> bool {
     let Event::SelectionChanged { attrs_at_caret, .. } = e.selection_changed() else {
         panic!("expected SelectionChanged");
     };
@@ -152,7 +152,7 @@ fn enter_at_heading_end_applies_the_next_style() {
     assert_eq!(doc.nth_paragraph(0).unwrap().props.keep_next, Some(true));
     assert_eq!(doc.nth_paragraph(1).unwrap().props.keep_next, None);
     /* The toolbar reads the new paragraph's cascade: Normal is not bold. */
-    assert!(!toolbar_bold(&e));
+    assert!(!toolbar_bold(&mut e));
 
     /* Mid-heading still keeps Heading1 on both halves, even with a next. */
     let mut e = engine_with(with_next(heading_doc(), Some("Normal")));
@@ -172,7 +172,7 @@ fn enter_at_heading_end_without_next_keeps_the_style() {
         apply(&mut e, Command::SplitParagraph { at: None });
         assert_eq!(style_of(&e, 0).as_deref(), Some("Heading1"), "{next:?}");
         assert_eq!(style_of(&e, 1).as_deref(), Some("Heading1"), "{next:?}");
-        assert!(toolbar_bold(&e), "still a heading {next:?}");
+        assert!(toolbar_bold(&mut e), "still a heading {next:?}");
     }
 }
 
@@ -243,7 +243,7 @@ fn style_at(e: &Engine, offset: u32) -> SpanStyle {
     e.undo.current().nth_paragraph(0).unwrap().style_at(offset)
 }
 
-fn toolbar(e: &Engine) -> TextAttrs {
+fn toolbar(e: &mut Engine) -> TextAttrs {
     let Event::SelectionChanged { attrs_at_caret, .. } = e.selection_changed() else {
         panic!("expected SelectionChanged");
     };
@@ -255,7 +255,7 @@ fn typing_after_a_bold_run_is_bold() {
     let mut e = engine_with(formatted_doc());
     caret(&mut e, 0, 10);
     /* Engine and toolbar agree BEFORE the keystroke … */
-    assert!(toolbar(&e).bold, "toolbar previews the inherited bold");
+    assert!(toolbar(&mut e).bold, "toolbar previews the inherited bold");
     type_text(&mut e, "ER");
     let p = e.undo.current().nth_paragraph(0).unwrap().clone();
     assert_eq!(p.text, "plain BOLDER italic");
@@ -264,7 +264,7 @@ fn typing_after_a_bold_run_is_bold() {
     /* … one span, not a bold run followed by a plain one … */
     assert_eq!((p.spans[0].start, p.spans[0].end), (6, 12));
     /* … and after it. */
-    assert!(toolbar(&e).bold);
+    assert!(toolbar(&mut e).bold);
     /* The italic span slid right untouched; the space stays plain. */
     assert_eq!(style_at(&e, 13).italic, Some(true));
     assert_eq!(style_at(&e, 12), SpanStyle::default());
@@ -274,7 +274,7 @@ fn typing_after_a_bold_run_is_bold() {
 fn typing_after_plain_text_before_a_bold_run_stays_plain() {
     let mut e = engine_with(formatted_doc());
     caret(&mut e, 0, 6);
-    assert!(!toolbar(&e).bold);
+    assert!(!toolbar(&mut e).bold);
     type_text(&mut e, "x");
     assert_eq!(style_at(&e, 6), SpanStyle::default());
     assert_eq!(style_at(&e, 7).bold, Some(true));
@@ -293,7 +293,7 @@ fn typing_at_paragraph_start_before_italic_text_is_italic() {
     let mut e = engine_with(d);
     caret(&mut e, 0, 0);
     assert!(
-        toolbar(&e).italic,
+        toolbar(&mut e).italic,
         "toolbar previews the char after the caret"
     );
     type_text(&mut e, "An ");
@@ -332,7 +332,10 @@ fn pending_bold_off_then_typing_is_plain() {
             },
         },
     );
-    assert!(!toolbar(&e).bold, "toolbar previews the pending bold-off");
+    assert!(
+        !toolbar(&mut e).bold,
+        "toolbar previews the pending bold-off"
+    );
     type_text(&mut e, "x");
     assert_ne!(style_at(&e, 10).bold, Some(true), "pending wins");
     assert_eq!(
@@ -340,7 +343,7 @@ fn pending_bold_off_then_typing_is_plain() {
         Some(true),
         "the run itself is untouched"
     );
-    assert!(!toolbar(&e).bold);
+    assert!(!toolbar(&mut e).bold);
 }
 
 /// Typing over a selection takes the FIRST replaced character's
@@ -359,7 +362,10 @@ fn typing_over_a_selection_takes_the_first_replaced_characters_style() {
             caret: bpos_top(0, 10),
         },
     );
-    assert!(toolbar(&e).bold, "range toolbar reads the selection start");
+    assert!(
+        toolbar(&mut e).bold,
+        "range toolbar reads the selection start"
+    );
     type_text(&mut e, "HEAVY");
     assert_eq!(
         e.undo.current().nth_paragraph(0).unwrap().text,
@@ -444,13 +450,13 @@ fn backspace_after_a_heading_keeps_the_heading_and_the_overlays() {
     let mut e = engine_with(heading_doc_with_overlays());
     caret(&mut e, 1, 0);
     backspace(&mut e);
+    assert!(toolbar_bold(&mut e), "the merged text paints as a heading");
     let doc = e.undo.current();
     assert_eq!(doc.blocks.len(), 1);
     let p = doc.nth_paragraph(0).unwrap();
     assert_eq!(p.text, "Chapter OneBody");
     assert_eq!(style_of(&e, 0).as_deref(), Some("Heading1"));
     assert_eq!(p.props.keep_next, Some(true));
-    assert!(toolbar_bold(&e), "the merged text paints as a heading");
     let h = &p.hyperlinks[0];
     assert_eq!(&p.text[h.start as usize..h.end as usize], "Body");
     let r = &p.revisions[0];
@@ -545,12 +551,12 @@ fn enter_at_the_end_of_a_bold_run_then_typing_is_bold() {
     apply(&mut e, Command::SplitParagraph { at: None });
     assert_eq!(e.undo.current().nth_paragraph(1).unwrap().text, "");
     assert_eq!(mark_bold(&e, 1), Some(true));
-    assert!(toolbar(&e).bold, "the empty paragraph previews bold");
+    assert!(toolbar(&mut e).bold, "the empty paragraph previews bold");
     type_text(&mut e, "Next");
     assert_eq!(e.undo.current().nth_paragraph(1).unwrap().text, "Next");
     assert_eq!(para_style_at(&e, 1, 0).bold, Some(true));
     assert_eq!(para_style_at(&e, 1, 3).bold, Some(true));
-    assert!(toolbar(&e).bold);
+    assert!(toolbar(&mut e).bold);
 }
 
 /// #293 — sticky bold-off armed in that empty bold-marked paragraph wins

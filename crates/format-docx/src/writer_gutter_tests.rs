@@ -1,7 +1,7 @@
 //! Issue #610 — the binding gutter: `<w:pgMar w:gutter>`,
 //! `<w:rtlGutter/>` and settings.xml's `<w:gutterAtTop/>` through the reader
 //! and the writer. A zero-edit save keeps the `<w:sectPr>` bytes; a page
-//! setup change regenerates them with the gutter in, where they used to lose
+//! setup change writes `<w:pgMar>` with the gutter in, where it used to lose
 //! it.
 
 use super::tests::{build_docx_with_styles, document_xml_of};
@@ -106,8 +106,8 @@ fn a_hostile_gutter_leaves_a_text_area() {
 
 /// The defect: any page-setup change rebuilt `<w:pgMar>` from the margins
 /// alone, so the binding edge was lost with the first margin typed. The
-/// regenerated element says the gutter and its side; one that has none
-/// writes no attribute.
+/// changed element says the gutter; one that has none says what the file
+/// said about it, a zero or nothing.
 #[test]
 fn a_page_setup_change_writes_the_gutter_back() {
     let edit = |archive: &DocxArchive| {
@@ -139,13 +139,17 @@ fn a_page_setup_change_writes_the_gutter_back() {
     );
     assert!((a.gutter - b.gutter).abs() < 1e-3 && a.rtl_gutter == b.rtl_gutter);
 
-    let plain = open(&sect_pr(r#" w:gutter="0""#, ""));
-    let saved = write_docx(&plain, &edit(&plain)).expect("write");
-    let xml = document_xml_of(&saved);
-    assert!(
-        xml.contains(r#"w:left="1800" w:header="720" w:footer="720"/>"#),
-        "no gutter, no attribute: {xml}"
-    );
+    for none in [r#" w:gutter="0""#, ""] {
+        let plain = open(&sect_pr(none, ""));
+        let saved = write_docx(&plain, &edit(&plain)).expect("write");
+        let xml = document_xml_of(&saved);
+        assert!(
+            xml.contains(&format!(
+                r#"w:left="1800" w:header="720" w:footer="720"{none}/>"#
+            )),
+            "{xml}"
+        );
+    }
 }
 
 /// `<w:gutterAtTop/>` lives in settings.xml, applies to every section of

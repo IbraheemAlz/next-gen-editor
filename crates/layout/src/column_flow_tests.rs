@@ -92,7 +92,8 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
                 metrics_font: None,
                 reads_as: None,
                 math: None,
-            }],
+            }]
+            .into(),
             alignment: text_pipeline::Alignment::Start,
             source_start: at as u32,
             segments: Vec::new(),
@@ -458,7 +459,8 @@ fn uneven_balance_keeps_paragraph_spacing_and_stays_on_the_page() {
     fragments of ONE paragraph (the flow split it across the columns)
     stacked in one column continue without a gap. */
     let mut last: [Option<(f32, u32)>; 2] = [None, None];
-    let top = paragraphs(page)[0].origin.y;
+    /* The space before the section's first paragraph is column 1's alone. */
+    let tops = [6.0, 0.0];
     for p in paragraphs(page) {
         let col = layout.index_of_origin(p.origin.x);
         match last[col] {
@@ -474,7 +476,10 @@ fn uneven_balance_keeps_paragraph_spacing_and_stays_on_the_page() {
                     p.origin.y
                 );
             }
-            None => assert!(approx(p.origin.y, top), "column {col} opens at the top"),
+            None => assert!(
+                approx(p.origin.y, tops[col]),
+                "column {col} opens at the top"
+            ),
         }
         last[col] = Some((p.origin.y + p.size.height, p.source_paragraph_id));
         assert!(

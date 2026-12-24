@@ -9,7 +9,7 @@
 //! ([`Engine::refuse_untracked`]) instead of slipping past the reviewer.
 //! The suppression is paragraph formatting and is recorded like the rest.
 
-use crate::{Engine, bridge_path_to_engine, bridge_to_engine_stroke, ordered, to_engine_pos};
+use crate::{Engine, bridge_path_to_engine, bridge_to_engine_stroke, ordered};
 use bridge::{
     BlockPath, BorderColor, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders,
     BridgeLineNumbering, ErrorKind, Event, LineNumberRestart, LineNumberingPatch, LogicalPos,
@@ -133,12 +133,16 @@ impl Engine {
     /// `Command::SetPageBorders`.
     pub(crate) fn do_set_page_borders(
         &mut self,
-        at: LogicalPos,
+        at: Option<LogicalPos>,
         borders: PageBordersPatch,
         pages: PageBorderPages,
     ) -> Event {
+        let scope = match self.section_scope("SetPageBorders", at) {
+            Ok(scope) => scope,
+            Err(e) => return *e,
+        };
         let new_doc = self.undo.current().try_set_page_borders_at(
-            &to_engine_pos(at),
+            scope,
             &patch_to_engine(borders),
             pages_to_engine(pages),
         );
@@ -148,25 +152,30 @@ impl Engine {
     /// `Command::SetLineNumbering`.
     pub(crate) fn do_set_line_numbering(
         &mut self,
-        at: LogicalPos,
+        at: Option<LogicalPos>,
         numbering: Option<LineNumberingPatch>,
     ) -> Event {
+        let scope = match self.section_scope("SetLineNumbering", at) {
+            Ok(scope) => scope,
+            Err(e) => return *e,
+        };
         let patch = numbering.map(|n| engine::LineNumberingPatch {
             restart: n.restart.map(restart_to_engine),
             count_by: n.count_by,
             start_at: n.start_at,
             distance_pt: n.distance_pt,
         });
-        let new_doc = self
-            .undo
-            .current()
-            .try_set_line_numbering_at(&to_engine_pos(at), patch);
+        let new_doc = self.undo.current().try_set_line_numbering_at(scope, patch);
         self.commit_section_decor(new_doc, "SetLineNumbering: a section's line numbers")
     }
 
     /// A change of nothing is nothing to track; any other is refused in
     /// review mode.
-    fn commit_section_decor(&mut self, new_doc: Option<engine::DocumentTree>, what: &str) -> Event {
+    pub(crate) fn commit_section_decor(
+        &mut self,
+        new_doc: Option<engine::DocumentTree>,
+        what: &str,
+    ) -> Event {
         if new_doc.is_some()
             && let Some(refused) = self.refuse_untracked(what)
         {

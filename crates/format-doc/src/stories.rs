@@ -130,8 +130,8 @@ impl Bands {
             .hf_dirty
             .footers
             .extend(self.footers.keys().cloned());
-        document.headers = self.headers;
-        document.footers = self.footers;
+        document.headers = self.headers.into();
+        document.footers = self.footers.into();
     }
 }
 

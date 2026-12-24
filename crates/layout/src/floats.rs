@@ -323,8 +323,11 @@ fn place_float(
     let odd = is_odd_page(page);
     let pw = page.size.width;
     let ph = page.size.height;
-    let ml = page.margins.left;
-    let mr = page.margins.right;
+    /* Issue #1003 — a section on a page it shares has its own margins. */
+    let (ml, mr) = match anchor {
+        FloatAnchorRef::Body { block, .. } => page.side_margins_of(block),
+        _ => (page.margins.left, page.margins.right),
+    };
     let mt = page.margins.top;
     let mb = page.margins.bottom;
 
@@ -530,7 +533,8 @@ mod tests {
                 metrics_font: None,
                 reads_as: None,
                 math: None,
-            }],
+            }]
+            .into(),
             alignment: Alignment::Start,
             source_start: 0,
             segments: Vec::new(),

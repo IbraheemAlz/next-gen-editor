@@ -1,0 +1,46 @@
+import { readFileSync } from 'node:fs';
+import type { Locator, Page } from '@playwright/test';
+import { settle } from './editor';
+import { replyTo } from './replies';
+
+/* File > Open and File > Save, for every spec: a path or `{ name, mimeType,
+ * buffer }` in, the saved package out. */
+
+export type PickedFile = Parameters<Locator['setInputFiles']>[0];
+
+/**
+ * File > Open: picks `file` in the menu's own file input and returns when the
+ * document on the page is that one, its caret, its mirror and its pages
+ * included. A file the engine refuses throws the engine's words.
+ *
+ * The shell answers a pick in its own time. A spec that went on at once, or
+ * that waited for something the old document showed too, acted on the old
+ * document whenever the machine was busy (issue #961).
+ */
+export async function openFile(page: Page, file: PickedFile): Promise<void> {
+    const reply = await replyTo(page, ['OPEN_DOCUMENT'], () =>
+        page.locator('.nge-fm input[type="file"]').setInputFiles(file),
+    );
+    if (reply.type === 'ERROR') throw new Error(`File > Open was refused: ${reply.message}`);
+    /* The worker sends the caret, the mirror and the paint of the new document
+       right behind the answer, before it takes another command. */
+    await settle(page);
+}
+
+/** The file `act` makes the browser download, complete. */
+export async function downloaded(
+    page: Page,
+    act: () => Promise<unknown>,
+): Promise<{ name: string; bytes: Buffer }> {
+    const [file] = await Promise.all([page.waitForEvent('download'), act()]);
+    return { name: file.suggestedFilename(), bytes: readFileSync(await file.path()) };
+}
+
+/** File > Save: the saved package. */
+export async function saveFile(page: Page): Promise<Buffer> {
+    const { bytes } = await downloaded(page, async () => {
+        await page.locator('.nge-fm__trigger').click();
+        await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
+    });
+    return bytes;
+}

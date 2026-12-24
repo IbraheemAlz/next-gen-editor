@@ -69,7 +69,7 @@ fn insert_at(e: &mut Engine, at: BridgeLogicalPos) -> Event {
     apply(
         e,
         Command::InsertImage {
-            at,
+            at: Some(at),
             image: png(160, 100),
             fit: bridge::ImageFit::FitWidth,
         },

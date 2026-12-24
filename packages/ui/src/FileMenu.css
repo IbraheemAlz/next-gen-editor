@@ -115,8 +115,8 @@
     letter-spacing: 0.04em;
 }
 
-/* The File menu's messages, bottom-centre: what a print is doing (issue
-   #849) above the banner for a refused open / save / export. */
+/* The File menu's messages, bottom-centre: what a print, an export or a save
+   is doing (issues #849, #1025, #895) above the banner for a refused one. */
 .nge-fm__messages {
     position: fixed;
     bottom: var(--nge-space-4);
@@ -132,6 +132,9 @@
 }
 
 .nge-fm__error {
+    display: flex;
+    align-items: center;
+    gap: var(--nge-space-3);
     padding: var(--nge-space-2) var(--nge-space-4);
     background: var(--nge-color-bg);
     border: 1px solid var(--nge-color-danger);
@@ -141,6 +144,10 @@
     color: var(--nge-color-danger);
     font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
     word-break: break-word;
+}
+
+.nge-fm__error .nge-btn {
+    flex: none;
 }
 
 .nge-fm__note {

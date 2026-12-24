@@ -1,10 +1,11 @@
 /**
  * MarginsMenu — Word's Layout > Margins: Normal, Narrow, Moderate, Wide,
  * Office 2003 Default, then "Custom Margins" (the Page Setup dialog, which
- * the owner opens). A choice sets the four margins of the section containing
- * the caret (`Command::SetPageMargins`). Word for the web has no "Mirrored"
- * entry here; mirrored margins are set in Page Setup (issue #610), and the
- * side margins of such a document are called Inside and Outside.
+ * the owner opens). A choice sets the four margins of every section the
+ * selection touches, a caret's own (`Command::SetPageMargins`, issue #998);
+ * nothing is checked while their margins differ. Word for the web has no
+ * "Mirrored" entry here; mirrored margins are set in Page Setup (issue #610),
+ * and the side margins of such a document are called Inside and Outside.
  */
 import { createMemo, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
@@ -19,6 +20,7 @@ import {
     type Margins,
 } from './marginPresets';
 import { measureLabel } from './measure';
+import { differ, sectionWords } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
 import './LayoutMenu.css';
 
@@ -39,6 +41,15 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
         state.editingStory() === undefined ? state.sectionGeometry() : undefined,
     );
 
+    const isCurrent = (m: Margins) => {
+        const g = section();
+        return (
+            g !== undefined &&
+            !differ(g, 'MarginTop', 'MarginRight', 'MarginBottom', 'MarginLeft') &&
+            sameMargins(sectionMargins(g), m)
+        );
+    };
+
     const choose = async (m: Margins) => {
         menu.close();
         await cmd.setPageMarginsAtCaret(m.top, m.right, m.bottom, m.left);
@@ -49,7 +60,7 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
             <button
                 class="nge-btn nge-layout__btn"
                 type="button"
-                title={gate.title('Set the margins of the section')}
+                title={gate.title(`Set the margins of ${sectionWords(section())}`)}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
@@ -73,7 +84,7 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
                                     <li role="none">
                                         <button
                                             role="menuitemradio"
-                                            aria-checked={sameMargins(sectionMargins(g()), m)}
+                                            aria-checked={isCurrent(m)}
                                             class="nge-layout-menu__item nge-layout-menu__item--icon"
                                             type="button"
                                             disabled={!fits()}

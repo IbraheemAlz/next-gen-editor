@@ -839,9 +839,9 @@ the writer replays:
   (`InlineObject::source_xml` — `<w:drawing>`, `<mc:AlternateContent>`,
   `<w:pict>`, `<w:object>`; `schema::drawing::scan_drawing` lowers them)
   are re-emitted only while a re-parse of the bytes still yields the live
-  typed fields; a page-setup change regenerates (#102), a section that only got
-  another header or footer keeps the rest of its `<w:sectPr>`
-  (`section_source::with_references`). Issue #191 — a resized or
+  typed fields; a changed section is its source element with only the changed
+  children in it (#102, `ppr_splice::splice_sect_pr`, read back before it is
+  used). Issue #191 — a resized or
   dragged picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
   `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
   `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
@@ -1037,9 +1037,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   the style and says nothing itself about what the style gives, so the look
   shows; coming off, only what repeats the style goes with it.
 - **Content spans (issue #244).** A complex field with no result that
-  the model does not represent (legacy form fields: `FORMCHECKBOX`,
-  `FORMDROPDOWN`, an empty `FORMTEXT`, `<w:ffData>` in the begin
-  `fldChar`) is ONE marker with `MarkerRole::Content`: the whole `begin …
+  the model does not represent (an empty `FORMTEXT`, a zero-result field
+  of an unknown kind) is ONE marker with `MarkerRole::Content`: the whole `begin …
   end` run range (balanced, root-bound), replacing the markers captured
   inside it (name bookmark, text-less runs). Kept out of the field model.
   A field nested in another field's *instruction* is never a span of its
@@ -1047,6 +1046,40 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   Tier 3: when the offsets go stale they are still written, at the offset
   clamped to the text, and `write_docx_with_notes` reports
   `WriteNote::StaleMarkupClamped` (verbatim markers stay dropped).
+- **Legacy form fields are objects (issues #275 / #448).** A
+  `FORMCHECKBOX` / `FORMDROPDOWN` with `<w:ffData>` is one
+  `InlineKind::FormField` on a U+FFFC; its runs `begin … end` are
+  `InlineObject::source_xml`, written back as they are (no `<w:r>` around
+  them), and comment anchors in them count as carried
+  (`comment_anchors.rs`). `engine::form_field` reads and patches the bytes:
+  a tick writes `<w:checked>`, a choice `<w:result>`, nothing else. They
+  take values only under `forms` protection
+  (`Engine::form_fields_live`), where they answer as a control without a
+  frame; `DocumentTree::form_stops` is the Tab order of a protected form.
+  Fixture `form_fields.docx`.
+- **Content controls (issue #862).** The bytes of an `<w:sdt>`'s opener are
+  the only truth: `engine::content_control` reads a `ContentControl` from
+  them on demand (run level: the `MarkerRole::Open` marker; block / row /
+  cell level: the `BodyFragment::Open`) and every change patches only the
+  elements it is about (`with_checked`, `with_full_date`,
+  `with_last_value`, `with_placeholder_flag`), the rest of the `sdtPr`
+  verbatim. Never keep a second copy of a control's properties in the
+  model. The placeholder's text comes from the glossary part
+  (`parts/glossary.rs`), else from what the control showed when it was
+  opened. `control_refusal` is the ONE rule for locks and for controls that
+  take no typing. `tools/roundtrip` step 220, fixture
+  `content_controls.docx`.
+- **A control around blocks or rows outlives its first and last one (issue
+  #862, `engine/src/envelope.rs`).** Its opener rides the first block, its
+  closer the last: whoever removes a block or a row goes through
+  `envelope::remove_handing_over` / `remove_block` (the neighbour takes the
+  half over), a 1:1 replacement through `in_place_of`, never a bare
+  `blocks.remove`; a lost closer lets the control swallow the rest of its
+  container. Its edge is a wall for text: `envelope::seam` decides whether
+  the two ends of a deletion join, one goes because it is empty, or both
+  stay (`delete_range`, accepted paragraph marks; `step_stops_at_control` for
+  the keys, `delete_range_for_text` for what is typed over it). Custom XML,
+  which nobody sees, grows instead.
 - **Run-level wrappers (issue #245).** An in-paragraph `<w:sdt>` keeps
   its runs as paragraph content; its wrapper rides as a marker pair —
   `MarkerRole::Open { id, close_xml }` (`<w:sdt>…<w:sdtContent>`, the

@@ -30,6 +30,7 @@ test('the words of a selection stand in front of the total', async ({ page }) =>
     /* A part of a word counts, and the number follows the selection. */
     await page.keyboard.press('Control+Home');
     await page.keyboard.press('Shift+ArrowRight');
+    await settle(page);
     await expect(words(page)).toHaveText('1 of 5 words');
     await page.keyboard.press('Shift+End');
     await expect(words(page)).toHaveText('4 of 5 words');

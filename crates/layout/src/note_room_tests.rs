@@ -28,7 +28,7 @@ fn paginator<'r>(notes: &[NoteBody], rule: GapRule) -> Paginator<'r> {
     Paginator::with_default_bands(a4_geometry(), None, None)
         .with_strict_watchdog(true)
         .with_gap_rule(rule)
-        .with_note_bodies(bodies.collect())
+        .with_note_bodies(bodies.collect::<std::collections::HashMap<_, _>>())
 }
 
 /// `lead` plain lines, one line for each of `notes`, one page.

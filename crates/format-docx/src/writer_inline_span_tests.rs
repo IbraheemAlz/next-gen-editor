@@ -67,26 +67,42 @@ fn checkbox_paragraph() -> String {
     )
 }
 
-/// The field is ONE content marker at its offset; the markers inside it
+/// Issue #275 — the field is ONE object of the text; the markers inside it
 /// (the name bookmark, the text-less run) are part of its bytes, not
 /// separate markers; nothing reaches the field model.
 #[test]
-fn form_field_reads_as_one_content_span() {
+fn form_field_reads_as_one_object() {
     let (_, archive) = open(&checkbox_paragraph());
     let p = archive.document.nth_paragraph(0).unwrap();
-    assert_eq!(p.text, "unchecked:  after");
+    assert_eq!(p.text, "unchecked: \u{FFFC} after\u{FFFC}");
     assert!(p.fields.is_empty(), "{:?}", p.fields);
     let m = p.source_markup.as_deref().unwrap();
-    let content: Vec<_> = m
-        .markers
+    assert!(!m.markers.iter().any(|mk| mk.role.must_survive()));
+    let fields: Vec<_> = p
+        .inline_objects
         .iter()
-        .filter(|mk| mk.role == engine::MarkerRole::Content)
+        .map(|o| {
+            let InlineKind::FormField { field } = &o.kind else {
+                panic!("{:?}", o.kind);
+            };
+            (o.at as usize, field.shown_text(), o.source_xml.as_deref())
+        })
         .collect();
-    assert_eq!(content.len(), 2, "{:?}", m.markers);
-    assert_eq!(content[0].at, "unchecked: ".len() as u32);
-    assert_eq!(content[0].xml, CHECKBOX.as_bytes());
-    assert_eq!(content[1].at, p.text.len() as u32);
-    assert_eq!(content[1].xml, DROPDOWN.as_bytes());
+    assert_eq!(
+        fields,
+        [
+            (
+                "unchecked: ".len(),
+                "\u{2610}".to_owned(),
+                Some(CHECKBOX.as_bytes())
+            ),
+            (
+                p.text.len() - 3,
+                "one".to_owned(),
+                Some(DROPDOWN.as_bytes())
+            ),
+        ]
+    );
     assert!(
         !m.markers
             .iter()
@@ -118,18 +134,61 @@ fn form_field_survives_edits_around_it() {
     );
     let edited = archive
         .document
-        .insert_text(at(0, "unchecked:  aft".len()), "Y");
+        .insert_text(at(0, "unchecked: \u{FFFC} aft".len()), "Y");
     assert_eq!(
         save(&archive, &edited),
         xml.replacen(" after", " aftYer", 1)
     );
-    /* Deleting the text on both sides keeps both fields. */
+    /* Deleting the text on both sides keeps both fields; a range over one
+    takes it along, as in Word. */
     let len = archive.document.nth_paragraph(0).unwrap().text.len();
-    let edited = archive.document.delete_range(at(0, 0), at(0, len));
+    let before = "unchecked: ".len();
+    let edited = archive
+        .document
+        .delete_range(at(0, before + 3), at(0, len - 3))
+        .delete_range(at(0, 0), at(0, before));
     let out = save(&archive, &edited);
     assert!(out.contains(CHECKBOX) && out.contains(DROPDOWN), "{out}");
     let back = read_docx(&write_docx(&archive, &edited).unwrap()).unwrap();
-    assert_eq!(back.document.paragraph_text(0), Some(""));
+    assert_eq!(back.document.paragraph_text(0), Some("\u{FFFC}\u{FFFC}"));
+    let edited = archive.document.delete_range(at(0, 0), at(0, len - 3));
+    let out = save(&archive, &edited);
+    assert!(
+        !out.contains("FORMCHECKBOX") && out.contains(DROPDOWN),
+        "{out}"
+    );
+}
+
+/// Issue #275 — a ticked box and another list entry rewrite `<w:checked>` /
+/// `<w:result>` alone.
+#[test]
+fn a_changed_form_field_rewrites_its_value_alone() {
+    use engine::form_field::{with_checked, with_selected};
+    let (xml, archive) = open(&checkbox_paragraph());
+    let changed = |i: usize, f: &dyn Fn(&[u8]) -> Option<Vec<u8>>| {
+        let mut doc = archive.document.clone();
+        let Some(engine::Block::Paragraph(mut p)) = doc.blocks.get(0).cloned() else {
+            panic!("paragraph");
+        };
+        let o = &mut p.inline_objects[i];
+        o.source_xml = f(o.source_xml.as_deref().expect("bytes"));
+        p.dirty = true;
+        p.source_xml = None;
+        doc.blocks.set(0, engine::Block::Paragraph(p));
+        save(&archive, &doc)
+    };
+    assert_eq!(
+        changed(0, &|x| with_checked(x, true)),
+        xml.replacen(
+            r#"<w:default w:val="0"/>"#,
+            r#"<w:default w:val="0"/><w:checked/>"#,
+            1
+        )
+    );
+    assert_eq!(
+        changed(1, &|x| with_selected(x, 1)),
+        xml.replacen("<w:ddList>", r#"<w:ddList><w:result w:val="1"/>"#, 1)
+    );
 }
 
 /// A form field inside a table cell survives a cell edit (cells parse
@@ -152,12 +211,56 @@ fn form_field_in_a_table_cell_survives_a_cell_edit() {
     assert!(out.contains(">Zcell<"), "{out}");
 }
 
+/// Issue #275 — a tracked deletion over a form field: its code is spelled
+/// `<w:delInstrText>` there, reads back as the same field, and is itself
+/// again when the deletion is rejected.
+#[test]
+fn a_deleted_form_field_says_so_in_its_code() {
+    let (xml, archive) = open(&checkbox_paragraph());
+    let box_at = "unchecked: ".len();
+    let deleted = archive.document.tracked_delete_range(
+        at(0, box_at),
+        at(0, box_at + 3),
+        "A".into(),
+        "2026-12-24T00:00:00Z".into(),
+    );
+    let bytes = write_docx(&archive, &deleted).expect("write");
+    crate::check_document_xml_well_formed(&bytes).expect("well-formed");
+    let out = document_xml_of(&bytes);
+    let runs = CHECKBOX.replace("w:instrText", "w:delInstrText");
+    assert!(out.contains(&runs) && !out.contains(CHECKBOX), "{out}");
+    let back = read_docx(&bytes).expect("re-read");
+    let p = back.document.nth_paragraph(0).unwrap();
+    assert!(matches!(
+        p.inline_objects[0].kind,
+        InlineKind::FormField { .. }
+    ));
+    assert_eq!(
+        (p.revisions[0].start, p.revisions[0].end),
+        (box_at as u32, box_at as u32 + 3)
+    );
+    let rejected = back
+        .document
+        .reject_revision_at(0, box_at as u32, box_at as u32 + 3);
+    let saved = write_docx(&back, &rejected).expect("write");
+    assert_eq!(document_xml_of(&saved), xml);
+}
+
+/// A text field with no result: nothing to draw, so it stays markup.
+const EMPTY_TEXT: &str = concat!(
+    r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Text1"/><w:enabled/><w:textInput/></w:ffData></w:fldChar></w:r>"#,
+    r#"<w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r>"#,
+    r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+);
+
 /// Stale offsets (an edit path that does not remap the markup) never drop
-/// a form field: it is written at its offset clamped to the text, and
-/// the write records a note.
+/// a form field kept as markup: it is written at its offset clamped to the
+/// text, and the write records a note.
 #[test]
 fn stale_markup_keeps_the_form_field_and_notes_it() {
-    let (_, archive) = open(&checkbox_paragraph());
+    let (_, archive) = open(&format!(
+        r#"<w:p><w:r><w:t>a</w:t></w:r>{EMPTY_TEXT}<w:bookmarkEnd w:id="0"/><w:r><w:t>b</w:t></w:r></w:p>"#
+    ));
     let mut doc = archive.document.clone();
     let Some(engine::Block::Paragraph(mut p)) = doc.blocks.get(0).cloned() else {
         panic!("paragraph");
@@ -170,12 +273,12 @@ fn stale_markup_keeps_the_form_field_and_notes_it() {
     let (bytes, notes) = write_docx_with_notes(&archive, &doc).expect("write");
     crate::check_document_xml_well_formed(&bytes).expect("well-formed");
     let out = document_xml_of(&bytes);
-    assert!(out.contains(CHECKBOX) && out.contains(DROPDOWN), "{out}");
+    assert!(out.contains(EMPTY_TEXT), "{out}");
     assert!(
         !out.contains(r#"<w:bookmarkEnd w:id="0"/>"#),
         "verbatim markers stay dropped when stale"
     );
-    assert_eq!(notes, vec![WriteNote::StaleMarkupClamped { markers: 2 }]);
+    assert_eq!(notes, vec![WriteNote::StaleMarkupClamped { markers: 1 }]);
     /* The plain write path records nothing and leaks nothing. */
     assert_eq!(write_docx(&archive, &doc).unwrap(), bytes);
 }
@@ -210,6 +313,158 @@ fn only_unmodeled_zero_result_fields_become_spans() {
             .xml
             .ends_with(br#"<w:fldChar w:fldCharType="end"/></w:r>"#)
     );
+}
+
+/* ==================== issue #1051 — page numbers without a result === */
+
+/// Word for the web's Insert > Page Numbers, one piece to a run.
+const WEB_PAGE: &str = concat!(
+    r#"<w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>"#,
+    r#"<w:r><w:rPr><w:b/></w:rPr><w:instrText xml:space="preserve">PAGE</w:instrText></w:r>"#,
+    r#"<w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>"#,
+    r#"<w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>"#,
+);
+
+/// The field characters of `code` in one run, with or without a `separate`.
+fn bare_field(code: &str, separate: bool) -> String {
+    let separate = if separate {
+        r#"<w:fldChar w:fldCharType="separate"/>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<w:fldChar w:fldCharType="begin"/><w:instrText xml:space="preserve">{code}</w:instrText>{separate}<w:fldChar w:fldCharType="end"/>"#
+    )
+}
+
+/// `(text, [(start, end, instruction)])` of the paragraph at `path`.
+fn read_fields(doc: &engine::DocumentTree, path: &BlockPath) -> (String, Vec<(u32, u32, String)>) {
+    let p = doc.paragraph_at_path(path).expect("a paragraph");
+    let fields = p.fields.iter();
+    let fields = fields.map(|f| (f.start, f.end, f.instruction.clone()));
+    (p.text.clone(), fields.collect())
+}
+
+/// `paragraph` read, saved as it is, and with `X` typed in front of it.
+fn page_number_forms(paragraph: &str, expected: (&str, &[(u32, u32, &str)])) {
+    let fields = |by: u32| -> Vec<(u32, u32, String)> {
+        let of = |&(s, e, code): &(u32, u32, &str)| (s + by, e + by, code.to_owned());
+        expected.1.iter().map(of).collect()
+    };
+    let (xml, archive) = open(paragraph);
+    let top = BlockPath::top(0);
+    let read = read_fields(&archive.document, &top);
+    assert_eq!(read, (expected.0.to_owned(), fields(0)), "{paragraph}");
+    assert_eq!(save(&archive, &archive.document), xml, "zero-edit");
+
+    let edited = archive.document.insert_text(at(0, 0), "X");
+    let (_, back) = open_saved(&archive, &edited);
+    let read = read_fields(&back.document, &top);
+    assert_eq!(read, (format!("X{}", expected.0), fields(1)), "{paragraph}");
+}
+
+/// Save and read again.
+fn open_saved(archive: &DocxArchive, doc: &engine::DocumentTree) -> (String, DocxArchive) {
+    let bytes = write_docx(archive, doc).expect("write");
+    crate::check_document_xml_well_formed(&bytes).expect("well-formed");
+    (document_xml_of(&bytes), read_docx(&bytes).expect("read"))
+}
+
+#[test]
+fn a_page_number_without_a_result_is_a_field() {
+    /* Word for the web. */
+    page_number_forms(&format!("<w:p>{WEB_PAGE}</w:p>"), ("1", &[(0, 1, "PAGE")]));
+    /* docx.js: a whole line in one run. */
+    let line = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t>{}<w:t xml:space="preserve"> of </w:t>{}</w:r></w:p>"#,
+        bare_field("PAGE", true),
+        bare_field("NUMPAGES", true)
+    );
+    page_number_forms(
+        &line,
+        ("Page 1 of 1", &[(5, 6, "PAGE"), (10, 11, "NUMPAGES")]),
+    );
+    /* python-docx recipes: no `separate`. */
+    page_number_forms(
+        &format!(
+            r#"<w:p><w:r>{}</w:r><w:r><w:t>!</w:t></w:r></w:p>"#,
+            bare_field(" page \\* MERGEFORMAT ", false)
+        ),
+        ("1!", &[(0, 1, "page \\* MERGEFORMAT")]),
+    );
+    /* The simple form, empty in both spellings. */
+    for simple in [
+        r#"<w:fldSimple w:instr=" PAGE "/>"#,
+        r#"<w:fldSimple w:instr=" PAGE "></w:fldSimple>"#,
+    ] {
+        page_number_forms(
+            &format!(r#"<w:p><w:r><w:t>a</w:t></w:r>{simple}<w:r><w:t>b</w:t></w:r></w:p>"#),
+            ("a1b", &[(1, 2, "PAGE")]),
+        );
+    }
+}
+
+/// Only what the layout works out by itself: any other field without a result
+/// has nothing to show, and one inside another field's code is code.
+#[test]
+fn other_fields_without_a_result_stay_markup() {
+    for (body, text) in [
+        (bare_field("REF a", true), ""),
+        (bare_field("MERGEFIELD x", false), ""),
+        (bare_field("SECTIONPAGES", true), ""),
+    ] {
+        let (_, archive) = open(&format!("<w:p><w:r>{body}</w:r></w:p>"));
+        let read = read_fields(&archive.document, &BlockPath::top(0));
+        assert_eq!(read, (text.to_owned(), vec![]), "{body}");
+    }
+    let nested = format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF </w:instrText></w:r><w:r>{}</w:r><w:r><w:instrText> = 1 "a" "b" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>a</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        bare_field("PAGE", true)
+    );
+    let (_, archive) = open(&nested);
+    let (text, fields) = read_fields(&archive.document, &BlockPath::top(0));
+    assert_eq!((text.as_str(), fields.len()), ("a", 1));
+    assert_eq!(fields[0].2, r#"IF { PAGE } = 1 "a" "b""#);
+}
+
+/// The canonical header is a table, and the number takes the look of the run
+/// that holds it.
+#[test]
+fn a_page_number_without_a_result_in_a_cell() {
+    let (_, archive) = open(&format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p>{WEB_PAGE}</w:p><w:p><w:fldSimple w:instr="NUMPAGES"/></w:p></w:tc></w:tr></w:tbl><w:p/>"#
+    ));
+    let cell = |n| {
+        BlockPath::top(0)
+            .push(PathStep::Cell { row: 0, col: 0 })
+            .push(PathStep::Block(n))
+    };
+    let doc = &archive.document;
+    let one = |code: &str| ("1".to_owned(), vec![(0, 1, code.to_owned())]);
+    assert_eq!(read_fields(doc, &cell(0)), one("PAGE"));
+    assert_eq!(read_fields(doc, &cell(1)), one("NUMPAGES"));
+    let p = doc.paragraph_at_path(&cell(0)).unwrap();
+    assert_eq!(p.spans.len(), 1);
+    assert_eq!(p.spans[0].style.bold, Some(true));
+}
+
+/// An edit elsewhere in the line keeps the bytes of the field that can be
+/// kept: its begin, code and separate runs, and the simple form's element.
+#[test]
+fn an_edited_line_keeps_the_bytes_of_its_page_number() {
+    let (_, archive) = open(&format!("<w:p><w:r><w:t>a</w:t></w:r>{WEB_PAGE}</w:p>"));
+    let out = save(&archive, &archive.document.insert_text(at(0, 0), "X"));
+    let (prologue, end) = WEB_PAGE.split_at(WEB_PAGE.rfind("<w:r>").unwrap());
+    assert!(out.contains(prologue), "{out}");
+    assert_eq!(out.matches("fldCharType=\"end\"").count(), 1, "{out}");
+    assert!(end.contains("end"));
+
+    let simple = r#"<w:fldSimple w:instr="PAGE"/>"#;
+    let (_, archive) = open(&format!("<w:p><w:r><w:t>a</w:t></w:r>{simple}</w:p>"));
+    let out = save(&archive, &archive.document.insert_text(at(0, 0), "X"));
+    let kept =
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t xml:space="preserve">1</w:t></w:r></w:fldSimple>"#;
+    assert!(out.contains(kept), "{out}");
 }
 
 /* ======================= issue #245 — run-level content controls ==== */

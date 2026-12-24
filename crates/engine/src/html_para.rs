@@ -1,0 +1,514 @@
+//! A paragraph of pasted HTML or of a `.html` file: what the block elements
+//! around it make of it ([`ParaLook`]), and its text while it is read
+//! ([`Para`]).
+
+use crate::html::{FragmentList, HtmlTarget, NO_DIRECTION, css_background_color};
+use crate::html_css::{declarations, value_of};
+use crate::html_reader::Look;
+use crate::html_run::settle;
+use crate::html_tags::{attr, raw_attr};
+use crate::html_text::{Ending, LineText};
+use crate::text_input::OBJECT_SENTINEL;
+use crate::{
+    Alignment, Field, FieldSpan, Hyperlink, InlineObject, ParaProperties, Paragraph, SpanStyle,
+    StyleRun, TextDirection,
+};
+use std::rc::Rc;
+
+/// What the open block elements declare for a paragraph in them; the
+/// innermost one that says something wins.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ParaLook {
+    /// `dir` / CSS `direction` (issue #339): `Some(None)` is `dir="auto"`.
+    pub dir: Option<Option<TextDirection>>,
+    /// Issue #714 — CSS `text-align`, or the legacy `align` attribute.
+    pub align: Option<CssAlign>,
+    /// Issue #714 — `data-nge-style`, else a heading element's `HeadingN`.
+    pub style: Option<Rc<str>>,
+    /// Issue #714 — the innermost `<ul>` / `<ol>`: numbered?, and the source
+    /// list (`data-nge-list`, our own clipboard).
+    pub list: Option<(bool, Option<u32>)>,
+    /// How many lists are open.
+    pub depth: u8,
+    /// An `<li>` is open in the innermost of them, and the level it says it
+    /// has (Word for the web gives every item a list of its own).
+    pub item: Option<u8>,
+    /// Issue #749 — a Word list paragraph (`mso-list:l0 level2 lfo1`).
+    pub mso_list: Option<MsoList>,
+    /// What stands behind its text from margin to margin.
+    pub shade: Option<[u8; 4]>,
+    /// Where a table in it goes: `<div align="center">` moves one, CSS
+    /// `text-align` only its text.
+    pub tables: Option<CssAlign>,
+}
+
+impl ParaLook {
+    /// The paragraphs in the block element `name` (its tag `body`, its
+    /// declarations `css`).
+    pub(crate) fn enter(&mut self, name: &str, body: &str, css: &str) {
+        if raw_attr(body, NO_DIRECTION).is_some() {
+            self.dir = Some(None);
+        } else if let Some(dir) = declared_direction(body, css) {
+            self.dir = Some(dir);
+        }
+        /* A header cell is centred where nothing around it says better. */
+        if name == "center" || (name == "th" && self.align.is_none()) {
+            self.align = Some(CssAlign::Center);
+        }
+        if let Some(align) = declared_alignment(body, css) {
+            self.align = Some(align);
+        }
+        if name == "center" {
+            self.tables = Some(CssAlign::Center);
+        } else if let Some(side) = attr(body, "align").and_then(|v| CssAlign::parse(&v)) {
+            self.tables = Some(side);
+        }
+        let heading = match name.as_bytes() {
+            [b'h', d @ b'1'..=b'6'] => Some(format!("Heading{}", char::from(*d))),
+            _ => None,
+        };
+        if let Some(style) = attr(body, "data-nge-style")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.into_owned())
+            .or(heading)
+        {
+            self.style = Some(style.into());
+        }
+        match name {
+            "ul" | "ol" => {
+                let own = attr(body, "data-nge-list").and_then(|v| v.trim().parse().ok());
+                self.list = Some((name == "ol", own));
+                self.depth = self.depth.saturating_add(1);
+                self.item = None;
+            }
+            "li" => {
+                let says = attr(body, "data-aria-level").and_then(|v| v.trim().parse().ok());
+                self.item = Some(self.depth.max(says.unwrap_or(0)).clamp(1, 9) - 1);
+            }
+            _ => {}
+        }
+        if let Some(list) = declared_mso_list(css) {
+            self.mso_list = Some(list);
+        }
+        /* The page's own background is the page's. */
+        if !matches!(name, "html" | "body")
+            && let Some(shade) = declared_background(css)
+        {
+            self.shade = (shade != [255; 4]).then_some(shade);
+        }
+    }
+
+    /// Into a table: the cells begin their paragraphs over, in the direction
+    /// of what is around the table (as the text, [`crate::html_run`]).
+    pub(crate) fn enter_table(&self) -> Self {
+        ParaLook {
+            dir: self.dir,
+            ..ParaLook::default()
+        }
+    }
+}
+
+/// The colour an element's background is painted in; `None`: it says nothing
+/// or paints nothing.
+pub(crate) fn declared_background(css: &str) -> Option<[u8; 4]> {
+    declarations(css)
+        .filter(|(name, _)| matches!(name.as_ref(), "background" | "background-color"))
+        .map(|(_, v)| css_background_color(v))
+        .last()
+        .flatten()
+}
+
+/// The base direction a start tag declares: `dir="rtl|ltr"` (any case),
+/// else a CSS `direction: rtl|ltr` declaration. `Some(None)` is an explicit
+/// `dir="auto"` (first-strong); `None` declares nothing.
+pub(crate) fn declared_direction(body: &str, css: &str) -> Option<Option<TextDirection>> {
+    let parse = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
+        "rtl" => Some(Some(TextDirection::Rtl)),
+        "ltr" => Some(Some(TextDirection::Ltr)),
+        "auto" => Some(None),
+        _ => None,
+    };
+    attr(body, "dir")
+        .and_then(|v| parse(&v))
+        .or_else(|| value_of(css, "direction").and_then(parse))
+}
+
+/// A CSS `text-align` value: logical (`start` / `end`), physical (`left`
+/// / `right`, resolved against the paragraph's direction) or neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CssAlign {
+    Start,
+    End,
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
+impl CssAlign {
+    pub(crate) fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "start" => Some(CssAlign::Start),
+            "end" => Some(CssAlign::End),
+            "left" | "-webkit-left" => Some(CssAlign::Left),
+            "right" | "-webkit-right" => Some(CssAlign::Right),
+            "center" | "middle" | "-webkit-center" => Some(CssAlign::Center),
+            "justify" => Some(CssAlign::Justify),
+            _ => None,
+        }
+    }
+}
+
+/// The alignment a start tag declares: CSS `text-align`, else the legacy
+/// `align` attribute (`<p align=center>`, Word's clipboard HTML).
+fn declared_alignment(body: &str, css: &str) -> Option<CssAlign> {
+    value_of(css, "text-align")
+        .and_then(CssAlign::parse)
+        .or_else(|| attr(body, "align").and_then(|v| CssAlign::parse(&v)))
+}
+
+/// Issue #749 — Word's list membership of a paragraph in its clipboard /
+/// "Save as Web Page" HTML: `mso-list: l<list> level<level> lfo<lfo>`.
+/// Word writes no `<ul>` / `<ol>`: every item is a `<p class=MsoListParagraph…>`,
+/// its kind is declared per level in the `<style>` sheet (`@list l0:level1
+/// { mso-level-number-format: bullet; … }`, [`crate::html::mso_list_kinds`])
+/// and `lfo` names the list instance (a restarted list is another `lfo`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MsoList {
+    pub list: u32,
+    /// 1-based, as Word writes it.
+    pub level: u8,
+    pub lfo: u32,
+}
+
+/// The [`MsoList`] a CSS declaration list declares, or `None` (no
+/// `mso-list`, or `mso-list: none` / `Ignore` / `skip`).
+fn declared_mso_list(css: &str) -> Option<MsoList> {
+    let mut list = None;
+    let mut level = 1u8;
+    let mut lfo = 0u32;
+    for tok in value_of(css, "mso-list")?.split_ascii_whitespace() {
+        let tok = tok.to_ascii_lowercase();
+        let number = |prefix: &str| tok.strip_prefix(prefix).and_then(|n| n.parse::<u32>().ok());
+        if let Some(n) = number("level") {
+            level = n.clamp(1, 9) as u8;
+        } else if let Some(n) = number("lfo") {
+            lfo = n;
+        } else if let Some(n) = number("l") {
+            list = Some(n);
+        }
+    }
+    Some(MsoList {
+        list: list?,
+        level,
+        lfo,
+    })
+}
+
+/// Issue #749 — `true` for a CSS declaration list holding
+/// `mso-list: Ignore`: Word's list marker text (`·`, `1.`, `o` + padding)
+/// for applications that do not draw list markers. The engine draws the
+/// marker from the numbering, so that text is dropped.
+pub(crate) fn declares_mso_list_ignore(css: &str) -> bool {
+    value_of(css, "mso-list").is_some_and(|v| v.eq_ignore_ascii_case("ignore"))
+}
+
+/// Issue #714 — the first strong direction of `text`, for reading a
+/// physical `text-align: left / right` on a paragraph that declares no
+/// direction (Google Docs writes `right` on an Arabic paragraph): a
+/// character of the Hebrew / Arabic / Syriac / Thaana / NKo blocks (and
+/// their presentation forms) is right-to-left, any other letter
+/// left-to-right. A reading of foreign markup only — never a paragraph's
+/// layout direction (that is the bidi pipeline's, `.claude/rules/render.md`).
+fn first_strong_is_rtl(text: &str) -> bool {
+    text.chars()
+        .find_map(|c| {
+            let rtl = matches!(u32::from(c),
+                0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x1_0800..=0x1_0FFF | 0x1_E800..=0x1_EFFF);
+            (rtl || c.is_alphabetic()).then_some(rtl)
+        })
+        .unwrap_or(false)
+}
+
+/// Make `p` what the elements around it declare: its direction (issue #339 —
+/// an explicit, DIRECT direction, so `ApplyStyle` keeps it, issue #218, and
+/// the `.docx` writer emits `<w:bidi>`), and, issue #714, its alignment
+/// (direct), its paragraph style, and — inside a list item — its list
+/// membership at the list's nesting depth. The target's style cascade then
+/// re-derives the resolved properties ([`HtmlTarget::cascade`]).
+pub(crate) fn finish_paragraph(p: &mut Paragraph, look: &ParaLook, target: &mut HtmlTarget<'_>) {
+    let declared = look.dir.flatten();
+    if let Some(d) = declared {
+        p.props.direction = Some(d);
+        p.direct_overrides.direction = Some(d);
+    }
+    if let Some(align) = look.align {
+        let rtl =
+            declared.map_or_else(|| first_strong_is_rtl(&p.text), |d| d == TextDirection::Rtl);
+        let a = match align {
+            CssAlign::Start => Alignment::Start,
+            CssAlign::End => Alignment::End,
+            CssAlign::Center => Alignment::Center,
+            CssAlign::Justify => Alignment::Justify,
+            CssAlign::Left if rtl => Alignment::End,
+            CssAlign::Left => Alignment::Start,
+            CssAlign::Right if rtl => Alignment::Start,
+            CssAlign::Right => Alignment::End,
+        };
+        p.props.alignment = Some(a);
+        p.direct_overrides.alignment = Some(a);
+    }
+    if let Some(shade) = look.shade {
+        p.props.shading = Some(shade);
+        p.direct_overrides.shading = Some(shade);
+    }
+    p.style_id = look.style.as_deref().map(str::to_owned);
+    let mut list = None;
+    if let Some(level) = look.item
+        && let Some((ordered, source)) = look.list
+    {
+        let source = source.map_or(FragmentList::Unnamed, FragmentList::Own);
+        list = target.list_item(ordered, level, source, p.style_id.as_deref());
+    } else if let Some(mso) = look.mso_list {
+        /* Issue #749 — a Word list paragraph: its level is Word's
+        (1-based), its kind the style sheet's. */
+        let ordered = !target.is_mso_bullet(mso);
+        let source = FragmentList::Word {
+            list: mso.list,
+            lfo: mso.lfo,
+        };
+        list = target.list_item(ordered, mso.level - 1, source, p.style_id.as_deref());
+    }
+    target.cascade(p, list);
+}
+
+/// A paragraph while its text is read.
+#[derive(Default)]
+pub(crate) struct Para {
+    pub line: LineText,
+    pub text: String,
+    /// The looks of the text, each from its start to the next.
+    runs: Vec<(usize, Rc<Look>)>,
+    objects: Vec<InlineObject>,
+    links: Vec<Hyperlink>,
+    fields: Vec<Field>,
+    /// The look of its `<o:p>`: Word writes the paragraph's mark as one.
+    pub mark: Option<Rc<Look>>,
+    /// The look of its last line break, the only thing a blank line has.
+    blank: Option<Rc<Look>>,
+    /// White space in its `<o:p>`: the line of an empty paragraph, unless
+    /// something follows in the paragraph.
+    held: Option<(String, Rc<Look>)>,
+}
+
+impl Para {
+    /// `raw`, text of the markup, in `look`.
+    pub(crate) fn push_text(&mut self, raw: &str, look: &Rc<Look>) {
+        if raw.contains(|c: char| !c.is_ascii_whitespace()) {
+            self.release();
+        }
+        let start = self.line.read(raw, look.white, &mut self.text);
+        self.dress(start, look);
+    }
+
+    /// `blank`, white space in an `<o:p>`.
+    pub(crate) fn hold(&mut self, blank: &str, look: &Rc<Look>) {
+        self.line.blank();
+        self.held
+            .get_or_insert_with(|| (String::new(), Rc::clone(look)))
+            .0
+            .push_str(blank);
+    }
+
+    /// Something follows: it was text.
+    fn release(&mut self) {
+        if let Some((blank, look)) = self.held.take() {
+            let start = self.line.read(&blank, look.white, &mut self.text);
+            self.dress(start, &look);
+        }
+    }
+
+    /// A character the markup has no text for: a tab.
+    pub(crate) fn push_char(&mut self, c: char, look: &Rc<Look>) {
+        self.release();
+        let start = self.text.len();
+        self.line.ink(&mut self.text);
+        self.text.push(c);
+        self.dress(start, look);
+    }
+
+    /// A `<br>` of `kind`.
+    pub(crate) fn push_break(&mut self, kind: char, look: &Rc<Look>) {
+        self.release();
+        let start = self.line.line_break(kind, &mut self.text);
+        self.dress(start, look);
+        self.blank = Some(Rc::clone(look));
+    }
+
+    /// An object in the text, its anchor in `look`.
+    pub(crate) fn push_object(&mut self, mut object: InlineObject, look: &Rc<Look>) {
+        self.release();
+        let start = self.text.len();
+        self.line.ink(&mut self.text);
+        object.at = self.text.len() as u32;
+        self.text.push(OBJECT_SENTINEL);
+        self.objects.push(object);
+        self.dress(start, look);
+    }
+
+    /// A field whose result is `start..end` of the text so far.
+    pub(crate) fn push_field(
+        &mut self,
+        (start, end): (usize, usize),
+        instruction: String,
+        span: Option<FieldSpan>,
+    ) {
+        self.fields.push(Field {
+            start: start as u32,
+            end: end as u32,
+            instruction,
+            span,
+            source: None,
+        });
+    }
+
+    /// `text[start..]` is new, in `look`; what was there is gone.
+    fn dress(&mut self, start: usize, look: &Rc<Look>) {
+        while self.runs.last().is_some_and(|(at, _)| *at >= start) {
+            self.runs.pop();
+        }
+        for link in self.links.iter_mut().rev() {
+            if link.end as usize <= start {
+                break;
+            }
+            link.end = start as u32;
+        }
+        if start == self.text.len() {
+            return;
+        }
+        if !matches!(self.runs.last(), Some((_, last)) if Rc::ptr_eq(last, look)) {
+            self.runs.push((start, Rc::clone(look)));
+        }
+        /* Issue #714 — a link covers its text and its pictures; adjacent
+        pieces of one link (a style change inside it, a picture in it) are
+        one. */
+        let Some(to) = &look.link else {
+            return;
+        };
+        let (start, end) = (start as u32, self.text.len() as u32);
+        match self.links.last_mut() {
+            Some(l) if l.end == start && l.target == to.target => l.end = end,
+            _ => self.links.push(Hyperlink {
+                start,
+                end,
+                ..Hyperlink::with_tip(&to.target, to.tip.as_deref())
+            }),
+        }
+    }
+
+    /// The paragraph, its text finished; `None`: there was only white space
+    /// between two elements. `block` is what the block element around it
+    /// makes of its text, `space` learns whether a space the page does not
+    /// show stood at its end.
+    pub(crate) fn finish(
+        mut self,
+        block: &Look,
+        para: &ParaLook,
+        target: &mut HtmlTarget<'_>,
+        space: &mut bool,
+    ) -> Option<Paragraph> {
+        *space = self.line.finish(&mut self.text)? == Ending::Space;
+        let len = self.text.len();
+        let mut spans: Vec<StyleRun> = Vec::new();
+        for (i, (start, look)) in self.runs.iter().enumerate() {
+            let end = self.runs.get(i + 1).map_or(len, |next| next.0).min(len);
+            let style = look.style(target);
+            if *start >= end || style == SpanStyle::default() {
+                continue;
+            }
+            match spans.last_mut() {
+                Some(last) if last.end as usize == *start && last.style == style => {
+                    last.end = end as u32;
+                }
+                _ => spans.push(StyleRun {
+                    start: *start as u32,
+                    end: end as u32,
+                    style,
+                }),
+            }
+        }
+        let mut links = self.links;
+        for link in &mut links {
+            link.end = link.end.min(len as u32);
+        }
+        links.retain(|l| l.start < l.end);
+        /* A line break can have taken the space a field began behind. */
+        let mut fields = self.fields;
+        for field in &mut fields {
+            field.start = crate::snap_offset(&self.text, field.start);
+            field.end = crate::snap_offset(&self.text, field.end).max(field.start);
+        }
+        let mut p = Paragraph {
+            text: self.text,
+            spans,
+            props: ParaProperties::default(),
+            list_item: None,
+            resolved_marker: None,
+            resolved_list_indent: None,
+            /* HTML paste creates fresh paragraphs; never inherits source. */
+            dirty: false,
+            source_xml: None,
+            inline_objects: self.objects,
+            hyperlinks: links,
+            revisions: Vec::new(),
+            fields,
+            style_id: None,
+            direct_overrides: ParaProperties::default(),
+            section_end: None,
+            bookmarks: Vec::new(),
+            body_xml: None,
+            source_markup: None,
+            mark_revisions: Vec::new(),
+            changed: Vec::new(),
+            mark_style: None,
+        };
+        let mut mark = match self.mark.or(self.blank.filter(|_| p.text.is_empty())) {
+            Some(look) => look.style(target),
+            None => implied_mark(&p),
+        };
+        if block.hides {
+            mark.vanish = Some(true);
+        }
+        finish_paragraph(&mut p, para, target);
+        /* What is off where the paragraph's style has it off says nothing. */
+        for run in &mut p.spans {
+            let named = run.style.char_style.clone();
+            settle(&mut run.style, || {
+                target.text_base(p.style_id.as_deref(), named.as_deref())
+            });
+        }
+        p.spans.retain(|run| run.style != SpanStyle::default());
+        settle(&mut mark, || target.text_base(p.style_id.as_deref(), None));
+        if mark != SpanStyle::default() {
+            p.mark_style = Some(Box::new(mark));
+        }
+        Some(p)
+    }
+}
+
+/// The look of a paragraph's mark when the markup does not say it: as tall
+/// as the text it ends, so its line is no taller for it. The writer spells
+/// every other mark.
+pub(crate) fn implied_mark(p: &Paragraph) -> SpanStyle {
+    let last = p
+        .spans
+        .last()
+        .filter(|run| run.end as usize == p.text.len() && !p.text.ends_with(OBJECT_SENTINEL));
+    last.map_or_else(SpanStyle::default, |run| SpanStyle {
+        font_size: run.style.font_size,
+        font_size_cs: run.style.font_size_cs,
+        font_family: run.style.font_family.clone(),
+        font_family_cs: run.style.font_family_cs.clone(),
+        ..SpanStyle::default()
+    })
+}

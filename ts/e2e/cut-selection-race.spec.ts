@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { burst, documentText } from './helpers/editor';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #650 - the asynchronous cut deletes what it COPIED.
  *
@@ -81,5 +82,5 @@ test('a click during the clipboard write: the cut removes the copied text, not t
     /* Exactly the copied word is gone; "charlie", where the click put the
        caret, is whole. The old delete-at-caret left "alpha bravo charli". */
     await expect.poll(() => documentText(page), { timeout: 10_000 }).toBe('alpha  charlie');
-    await expect(page.locator('.ui-error-banner[role="alert"]')).toHaveCount(0);
+    await expectNoMessage(page.locator('.ui-error-banner[role="alert"]'));
 });

@@ -44,6 +44,7 @@ pub(crate) fn push_attrs(own: &SpanStyle, out: &mut String) {
 }
 
 /// A `<span>` that puts its text in a character style the target knows.
+#[derive(Clone, Debug)]
 pub(crate) struct CharStyleSpan {
     /// The target's id for the style.
     id: String,

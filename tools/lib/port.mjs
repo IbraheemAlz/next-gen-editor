@@ -12,10 +12,11 @@
  * main checkout, run Vite side by side. A fixed port let one tree's
  * already-running server answer for another, so specs and harnesses measured
  * the wrong code. The port is a stable hash of the checkout's absolute path,
- * so every checkout lands on its own port. If you change the algorithm, the
- * salt or a range, `port.test.mjs` pins the old values and fails on purpose:
- * every consumer derives the port independently from this one function, so a
- * silent change would strand a running server on the old port.
+ * so a checkout keeps its port. Two of them can hash to the same one (issue
+ * #621), so a server takes the first port of a list that nobody holds
+ * (`./listen.mjs`), and whoever starts it is told which. If you change the
+ * algorithm, the salt or a range, `port.test.mjs` pins the old values and fails
+ * on purpose: a silent change would strand a running server on the old port.
  */
 import { createHash } from 'node:crypto';
 
@@ -42,21 +43,31 @@ export function parsePort(value, label) {
     return port;
 }
 
-/** The checkout's editor dev-server port: `PW_PORT` when set (and
- *  non-empty), else the path-derived one. */
-export function devServerPort(repoRoot, env = process.env) {
-    if (env.PW_PORT) return parsePort(env.PW_PORT, 'PW_PORT');
-    return stablePortFor(repoRoot, DEV_SERVER_PORT_RANGE.start, DEV_SERVER_PORT_RANGE.size);
+/** How many ports a server tries before it gives up. */
+const CANDIDATES = 20;
+
+/** The path-derived port and the ones after it, within the range. */
+function portsFrom(seed, { start, size }) {
+    const first = stablePortFor(seed, start, size) - start;
+    return Array.from({ length: CANDIDATES }, (_, i) => start + ((first + i) % size));
 }
 
-/** The checkout's telemetry-sink port (`tools/telemetry-sink`). */
-export function telemetrySinkPort(repoRoot) {
-    return stablePortFor(
-        `${repoRoot}::telemetry-sink`,
-        TELEMETRY_SINK_PORT_RANGE.start,
-        TELEMETRY_SINK_PORT_RANGE.size,
-    );
+/** The ports the checkout's editor dev server may take, in this order: only
+ *  `PW_PORT` when it is set (and non-empty), else the path-derived ones. */
+export function devServerPorts(repoRoot, env = process.env) {
+    if (env.PW_PORT) return [parsePort(env.PW_PORT, 'PW_PORT')];
+    return portsFrom(repoRoot, DEV_SERVER_PORT_RANGE);
 }
+
+/** The same for the checkout's telemetry sink (`tools/telemetry-sink`) and
+ *  `PW_TELEMETRY_PORT` (issue #792). */
+export function telemetrySinkPorts(repoRoot, env = process.env) {
+    if (env.PW_TELEMETRY_PORT) return [parsePort(env.PW_TELEMETRY_PORT, 'PW_TELEMETRY_PORT')];
+    return portsFrom(`${repoRoot}::telemetry-sink`, TELEMETRY_SINK_PORT_RANGE);
+}
+
+export const devServerPort = (repoRoot, env = process.env) => devServerPorts(repoRoot, env)[0];
+export const telemetrySinkPort = (repoRoot, env = process.env) => telemetrySinkPorts(repoRoot, env)[0];
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 

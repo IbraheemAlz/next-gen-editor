@@ -60,7 +60,7 @@ function docx(body: string): number[] {
     ];
     const eocd = new Uint8Array(22);
     new DataView(eocd.buffer).setUint32(0, 0x06054b50, true);
-    let zip = eocd;
+    let zip: Uint8Array = eocd;
     for (const [name, text] of entries) {
         zip = appendStoredEntry(zip, name, new TextEncoder().encode(text));
     }

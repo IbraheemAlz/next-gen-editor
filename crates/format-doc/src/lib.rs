@@ -268,20 +268,20 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
 
     let mut document = DocumentTree::from_blocks(blocks);
     document.body_section = body_section;
-    document.comment_ranges = comment_ranges;
+    document.comment_ranges = comment_ranges.into();
     document.settings = dop::settings(dop);
     (document.footnote_props, document.endnote_props) = dop::notes(dop, fib.version);
     bands.install(&mut document);
     stories::notes_and_comments(&mut walk, &mut document)?;
-    document.media = std::mem::take(&mut walk.media);
+    document.media = std::mem::take(&mut walk.media).into();
     let not_imported = walk.finish();
     *document.numbering_mut() = lists;
 
     /* The style table and the document defaults, exactly where the
     `.docx` reader puts its `styles.xml` (set after the tree is built: the
     constructors start with an empty table). */
-    document.styles = styles.paragraph_styles;
-    document.char_styles = styles.character_styles;
+    document.styles = styles.paragraph_styles.into();
+    document.char_styles = styles.character_styles.into();
     document.style_defaults = styles.para_defaults;
     document.style_run_defaults = styles.run_defaults;
     document.refold_derived_char_styles();

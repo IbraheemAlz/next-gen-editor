@@ -60,7 +60,7 @@ fn hide(e: &mut Engine, hidden: bool) -> Event {
 }
 
 /// The effects at the caret, and whether the selection is partly hidden.
-fn read(e: &Engine) -> (TextEffects, bool) {
+fn read(e: &mut Engine) -> (TextEffects, bool) {
     match e.selection_changed() {
         Event::SelectionChanged {
             attrs_at_caret,
@@ -92,7 +92,7 @@ fn a_hidden_selection_comes_back_by_clearing_the_box_over_it() {
     assert_eq!(seen(&e), "one three");
     // Still selected, so the box shows it on; one undo step.
     assert_eq!(
-        read(&e),
+        read(&mut e),
         (
             TextEffects {
                 hidden: true,
@@ -107,10 +107,10 @@ fn a_hidden_selection_comes_back_by_clearing_the_box_over_it() {
 
     // Selected across: neither on nor off, and clearing the box shows it.
     select(&mut e, 0, 13);
-    assert!(read(&e).1);
+    assert!(read(&mut e).1);
     hide(&mut e, false);
     assert_eq!(seen(&e), "one two three");
-    assert_eq!(read(&e), (TextEffects::default(), false));
+    assert_eq!(read(&mut e), (TextEffects::default(), false));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn spacing_scale_and_position_are_set_and_read_back() {
         scale_pct: 150.0,
         position_pt: -2.5,
     };
-    assert_eq!(read(&e).0, want);
+    assert_eq!(read(&mut e).0, want);
     // Setting what is there is no edit.
     let steps = e.undo.current_step();
     set(
@@ -184,7 +184,7 @@ fn values_beyond_words_range_are_held_inside_it() {
             position_pt: Some(-1.0e9),
         },
     );
-    let got = read(&e).0;
+    let got = read(&mut e).0;
     assert_eq!(got.spacing_pt, engine::MAX_CHAR_OFFSET_PT);
     assert_eq!(got.scale_pct, 1.0);
     assert_eq!(got.position_pt, -engine::MAX_CHAR_OFFSET_PT);

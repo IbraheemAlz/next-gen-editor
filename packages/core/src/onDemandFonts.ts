@@ -45,13 +45,17 @@ export function parseUnicodeRanges(ranges: string): [number, number][] {
     return out;
 }
 
-/** Choose the faces for `report` among the `faces` not in `asked`;
- *  `resident` are the loaded ones. */
+/** Choose the faces for `report` among the `faces` not in `asked`.
+ *
+ *  `standIns` are the loaded faces of last resort: a colour one, the one for
+ *  formulas (#1029). The engine names what only they draw as well, because a
+ *  face made for text may have it; when none is left to ask, the reader still
+ *  sees no box. */
 export function planOnDemand(
     report: Pick<MissingGlyphs, 'text' | 'emoji'>,
     faces: readonly OnDemandFont[],
     asked: ReadonlySet<string>,
-    resident: ReadonlySet<string> = new Set(),
+    standIns: ReadonlySet<string> = new Set(),
 ): OnDemandPlan {
     const all = faces.map((f) => {
         const ranges = parseUnicodeRanges(f.ranges);
@@ -59,9 +63,7 @@ export function planOnDemand(
         return { id: f.id, color: f.color === true, has };
     });
     const open = all.filter((f) => !asked.has(f.id));
-    /* Text only a colour face has is named too: a picture, but no box. */
-    const pictured = (c: number): boolean =>
-        all.some((f) => f.color && resident.has(f.id) && f.has(c));
+    const shown = (c: number): boolean => all.some((f) => standIns.has(f.id) && f.has(c));
     const load = new Set<string>();
     let unavailable = '';
     const choose = (chars: string, emoji: boolean): void => {
@@ -71,7 +73,7 @@ export function planOnDemand(
             const c = ch.codePointAt(0) ?? 0;
             const face = order.find((f) => f.has(c));
             if (face) load.add(face.id);
-            else if (!emoji && pictured(c)) continue;
+            else if (!emoji && shown(c)) continue;
             else if (!unavailable.includes(ch)) unavailable += ch;
         }
     };

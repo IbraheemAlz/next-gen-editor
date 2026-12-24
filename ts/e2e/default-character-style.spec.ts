@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText } from './helpers/editor';
+import { openFile } from './helpers/files';
 
 /* Issue #558 — the DEFAULT CHARACTER style (`DefaultParagraphFont`,
  * `w:type="character" w:default="1"`) formats every run that names no
@@ -52,7 +53,7 @@ test('runs naming no character style take the default one', async ({ page }) => 
     test.setTimeout(60_000);
     await boot(page);
 
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'default_char_style.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(FIXTURE),

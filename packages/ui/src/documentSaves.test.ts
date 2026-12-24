@@ -75,7 +75,7 @@ describe('createDocumentSaves', () => {
         const r = rig();
         const refused = r.saves.exportAs('plain_text');
         r.refuse();
-        await refused;
+        expect(await refused, 'the caller says why').toMatchObject({ type: 'ERROR' });
         expect(r.files).toEqual([]);
 
         const exported = r.saves.exportAs('plain_text');

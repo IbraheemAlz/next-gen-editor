@@ -166,6 +166,7 @@ fn bookmarks_between_blocks_are_read_moved_and_deleted() {
             "\n  <w:bookmarkStart w:id=\"3\" w:name=\"Two\"/>\n  ",
         )],
         after: vec![verbatim("<w:bookmarkEnd w:id=\"3\"></w:bookmarkEnd>")],
+        placeholders: Vec::new(),
     }));
     assert_eq!(list(&doc), ["Two 1:0..2:0"]);
     let gone = doc.without_bookmark("Two").expect("it is there");

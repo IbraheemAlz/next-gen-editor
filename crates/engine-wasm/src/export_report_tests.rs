@@ -66,6 +66,7 @@ fn note(kind: ExportNoteKind, count: u32, formats: &[&str]) -> ExportNote {
         kind,
         count,
         formats: formats.iter().map(|f| (*f).to_string()).collect(),
+        characters: vec![],
     }
 }
 
@@ -89,7 +90,7 @@ fn a_complete_export_carries_no_notes() {
 
 /// A metafile (nothing converts it), a damaged picture and a character no
 /// loaded face draws each leave a blank place; each is one line for the
-/// user, with how many.
+/// user, with how many and, for characters, which.
 #[test]
 fn blank_places_are_counted_per_kind() {
     let mut truncated = test_images::png_rgba(4, 4, &[7; 64]);
@@ -114,7 +115,10 @@ fn blank_places_are_counted_per_kind() {
         vec![
             note(ExportNoteKind::PictureFormatUnsupported, 2, &["EMF"]),
             note(ExportNoteKind::PictureDamaged, 1, &[]),
-            note(ExportNoteKind::TextNotDrawable, 2, &[]),
+            ExportNote {
+                characters: vec!["\u{1F600}".into(), "\u{1F601}".into()],
+                ..note(ExportNoteKind::TextNotDrawable, 2, &[])
+            },
         ]
     );
 }

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import { snapshotted } from './helpers/event-log';
 import { caretBox, pixels } from './helpers/images';
 
 /* Issues #861 / #763 - every character a user types is visible. The symbols
@@ -154,6 +155,29 @@ test('emoji are painted in colour; a family is one arrow press and one Backspace
     expect(await documentText(page)).toBe('ok \u{1F600}!\u2714');
 });
 
+test('a mathematical symbol in ordinary text is drawn, by one more face', async ({ page }) => {
+    const fonts = watchFonts(page);
+    await boot(page);
+    expect(fonts.filter((f) => f.includes('Math')), 'never at boot').toEqual([]);
+    await emptyPage(page);
+    await page.keyboard.insertText('x ');
+    const from = (await caretBox(page))!;
+    await page.keyboard.insertText('\u2208');
+    await expect.poll(() => fonts.includes('DejaVuMathTeXGyre.ttf')).toBe(true);
+    await fontsSettled(page);
+    const glyph = await glyphFrom(page, from.x);
+    expect(glyph.ink).toBeGreaterThan(20);
+    expect(glyph.filled, 'the bar of the sign, not a box').toBe(true);
+    expect((await caretBox(page))!.h, 'the line stays as it is').toBe(from.h);
+
+    await page.keyboard.insertText(' \u211d \u21d2 y');
+    await settle(page);
+    await fontsSettled(page);
+    expect(fonts.filter((f) => /Math|Symbols|Emoji/.test(f))).toEqual(['DejaVuMathTeXGyre.ttf']);
+    await expect(page.locator('[data-kind="missing-font"]')).toHaveCount(0);
+    expect(await documentText(page)).toBe('x \u2208 \u211d \u21d2 y');
+});
+
 test('text in a script no font here has is named, and kept', async ({ page }) => {
     await boot(page);
     await emptyPage(page);
@@ -210,10 +234,9 @@ test('the face comes back after a crash, for the restored document', async ({ pa
     await page.keyboard.insertText('x \u0633\u0644\u0627\u0645 \u2122 \u2714');
     await settle(page);
     await fontsSettled(page);
-    /* Past the idle snapshot (1.5 s): the replayed tail then holds no
-       LOAD_FONT, so the face can only come from the recovered engine naming
-       the character again. */
-    await page.waitForTimeout(2_500);
+    /* With a snapshot the replayed tail holds no LOAD_FONT, so the face can
+       only come from the recovered engine naming the character again. */
+    await snapshotted(page);
     await page.evaluate(async () => {
         const w = window as any;
         await w.__engineClient.armTrap(1);

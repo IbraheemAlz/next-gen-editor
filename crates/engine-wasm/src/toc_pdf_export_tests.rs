@@ -81,7 +81,7 @@ fn body_para(text: &str) -> engine::Block {
 /// carries a FORM FEED so "Background" and "Conclusion" land on p2 — the
 /// established pagination-fixture idiom (`crates/engine/src/toc.rs`'s own
 /// `five_heading_doc`, and `mod tests::five_heading_doc` above), not
-/// `set_page_break_before` (that property forces a break on the paragraph
+/// `<w:pageBreakBefore/>` (that property forces a break on the paragraph
 /// it is set on, one indirection further from "this exact byte offset
 /// starts a new page" than a literal FORM FEED in the text).
 fn three_heading_toc_doc() -> DocumentTree {

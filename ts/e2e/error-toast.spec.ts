@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #364 - a typed `Event::Error` from a keyboard path must be VISIBLE.
  *
@@ -67,6 +68,22 @@ async function deliverRefusal(page: Page): Promise<void> {
     });
 }
 
+/** The page's clock stands still from here on; `runFor` moves it. */
+async function stopClock(page: Page): Promise<void> {
+    await page.clock.install();
+    await page.clock.pauseAt(Date.now() + 60_000);
+}
+
+/** With the clock stopped since before it came: the toast stays for 4 s and
+ *  then leaves by itself. */
+async function expectToastFor4s(page: Page): Promise<void> {
+    const toast = page.locator('.nge-toast');
+    await page.clock.runFor(3_900);
+    await expect(toast).not.toHaveText('');
+    await page.clock.runFor(200);
+    await expect(toast).toHaveText('');
+}
+
 test('Backspace across a table in review mode is recorded, not refused - no toast (#364 x #365)', async ({
     page,
 }) => {
@@ -107,13 +124,9 @@ test('Backspace across a table in review mode is recorded, not refused - no toas
         )
         .toEqual([['delete', 0]]);
     expect(await documentText(page)).toBe(before);
-    /* Absence is asserted AFTER a positive marker (issue #699): `settle` is a
-       worker round trip queued behind the Backspace's commands - whose
-       replies, an `Event::Error` among them, were therefore handled before
-       it resolves - plus two animation frames for the toast to render. A
-       fixed sleep passed vacuously whenever the refusal arrived late. */
-    await settle(page);
-    await expect(toast).toHaveText('');
+    /* Absence is asserted behind the answers to the Backspace's commands
+       (issue #699), an `Event::Error` among them. */
+    await expectNoMessage(toast.locator('.nge-toast__message'));
     /* Accepting removes the deleted text, the table and the mark. */
     await page.evaluate(() => (window as any).__dispatch({ type: 'ACCEPT_ALL_REVISIONS' }));
     expect(await documentText(page)).toBe('beter');
@@ -126,6 +139,7 @@ test('a typed refusal shows the toast, and it auto-dismisses (#364)', async ({ p
     await expect(toast).toHaveAttribute('role', 'status');
     await expect(toast).toHaveText('');
 
+    await stopClock(page);
     await deliverRefusal(page);
     await expect(toast).toContainText('could not be tracked');
     await expect(toast).toContainText('turn off Track Changes');
@@ -133,8 +147,7 @@ test('a typed refusal shows the toast, and it auto-dismisses (#364)', async ({ p
        (implicitly polite, announced when its text changes). */
     await expect(toast).toHaveAttribute('aria-atomic', 'true');
 
-    /* Auto-dismisses (4 s). */
-    await expect(toast).toHaveText('', { timeout: 8_000 });
+    await expectToastFor4s(page);
 });
 
 test('the Dev HUD records the last error with its command, kind and count (#364)', async ({
@@ -169,8 +182,7 @@ test('an untracked delete across the same range is allowed - no toast (#364)', a
     );
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Backspace');
-    await settle(page); /* positive marker first, then the absence (#699) */
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(page.locator('.nge-toast__message'));
 });
 
 /* Issue #427 - the remaining refusals are typed too: a footnote inside a
@@ -180,6 +192,7 @@ test('an untracked delete across the same range is allowed - no toast (#364)', a
 test('InsertFootnote inside a table cell shows a typed toast (#427)', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
+    await stopClock(page);
     const reply = await page.evaluate(async () => {
         const dispatch = (cmd: unknown): Promise<any> => (window as any).__dispatch(cmd);
         await dispatch({ type: 'SELECT_ALL' });
@@ -209,5 +222,5 @@ test('InsertFootnote inside a table cell shows a typed toast (#427)', async ({ p
     expect(reply.kind).toBe('InTableCell');
     const toast = page.locator('.nge-toast');
     await expect(toast).toContainText('not supported inside a table cell');
-    await expect(toast).toHaveText('', { timeout: 8_000 });
+    await expectToastFor4s(page);
 });
