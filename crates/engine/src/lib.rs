@@ -5757,13 +5757,18 @@ impl Paragraph {
 
     /// Issue #776 — the byte offset ONE Backspace at `o` deletes back to:
     /// the start of the combining mark right before `o` (a haraka, a Hebrew
-    /// point, a combining accent goes alone, its letter stays), else the
-    /// start of the grapheme cluster, like [`Self::prev_offset`]. The rule
-    /// and what stays whole (emoji, objects, …): the `backspace` module.
+    /// point, a combining accent goes alone, its letter stays; issue #811 —
+    /// so does a ZWNJ / ZWJ), else the start of the grapheme cluster, like
+    /// [`Self::prev_offset`]. The rule and what stays whole (emoji,
+    /// objects, …): the `backspace` module.
     pub fn backspace_offset(&self, o: u32) -> u32 {
         let o = self.snap_offset(o);
         let start = self.prev_offset(o);
-        start + backspace::backspace_start(&self.text[start as usize..o as usize]) as u32
+        let (cluster, rest) = (
+            &self.text[start as usize..o as usize],
+            &self.text[o as usize..],
+        );
+        start + backspace::backspace_start(cluster, rest.chars().next()) as u32
     }
 
     /// Byte offset of the UAX-#29 extended grapheme cluster boundary
