@@ -114,33 +114,41 @@ const press = async (page: Page, ...keys: string[]): Promise<void> => {
     await settle(page);
 };
 
+const BEFORE = ['9000x9000', '9000x9000'];
 const PASTED = ['8000x10000', '10000x8000', '9000x9000', '9000x9000'];
 const WORDS = 'B one\nB two A one\nA two\nA threetwo\nB three';
 
-test('a landscape page with its header goes into another document', async ({ context }) => {
-    test.setTimeout(180_000);
+/** All of `from`, pasted into the second line of `into`. */
+async function pastedInto(context: BrowserContext): Promise<Page> {
     const a = await opened(context, from, 'A three');
     expect(await pages(a)).toEqual(['8000x10000', '10000x8000', '8000x10000']);
     await press(a, 'Control+a');
     await copied(a, () => a.keyboard.press('Control+c'));
-
     const b = await opened(context, into, 'B three');
-    const before = await pages(b);
-    expect(before).toEqual(['9000x9000', '9000x9000']);
+    expect(await pages(b)).toEqual(BEFORE);
     await press(b, 'ArrowDown', 'Home', ...Array<string>(6).fill('ArrowRight'));
     await press(b, 'Control+v');
     await expect.poll(() => pages(b)).toEqual(PASTED);
+    return b;
+}
+
+test('a landscape page with its header goes into another document', async ({ context }) => {
+    test.setTimeout(120_000);
+    const b = await pastedInto(context);
     expect(await documentText(b)).toBe(WORDS);
     expect(await headers(b)).toEqual(['HEAD A1', 'HEAD A2', 'HEAD B']);
 
     /* One step back, one forward. */
     await press(b, 'Control+z');
-    await expect.poll(() => pages(b)).toEqual(before);
+    await expect.poll(() => pages(b)).toEqual(BEFORE);
     expect(await headers(b)).toEqual(['HEAD B']);
     await press(b, 'Control+y');
     await expect.poll(() => pages(b)).toEqual(PASTED);
+});
 
-    /* After a crash, and from the file. */
+test('it is there after a crash, and in the file', async ({ context }) => {
+    test.setTimeout(180_000);
+    const b = await pastedInto(context);
     await crash(b);
     await expect.poll(() => pages(b)).toEqual(PASTED);
     const file = await saveFile(b);

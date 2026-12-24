@@ -254,20 +254,23 @@ fn a_page_that_lies_brings_its_text() {
     let out = pasted(&doc, at(0, 0), html);
     assert_eq!(out.effective_sections().len(), 1);
     assert_eq!(out.to_plain_text(), "one\ntwo\nthreehere");
-    /* A header that is not what its mark says is a text like any other. */
+    /* A header that is not what its mark says is a text like any other. The
+    text behind the break has an empty one then: it shows none, as before. */
+    let says = |part: &&Vec<Block>| matches!(&part[..], [Block::Paragraph(p)] if p.text == "said");
     let markup = engine::base64::encode(b"<w:sectPr/>");
     let head = engine::base64::encode("<p>said</p>".as_bytes());
     for (band, count) in [
         (format!("0 cklk {head}"), 1),
         ("0 cklk".to_owned(), 0),
         ("nothing".to_owned(), 0),
-        (format!("0 cklk {head}%%"), 0),
+        (format!("0 cklk %%{head}"), 0),
     ] {
         let html = format!(
             "<p>one<span data-nge-section=\"{markup}\" data-nge-header=\"{band}\"></span></p><p>two</p>"
         );
         let out = pasted(&doc, at(0, 0), &html);
         assert_eq!(out.effective_sections().len(), 2, "{band}");
-        assert_eq!(out.headers.len(), count, "{band}");
+        assert_eq!(out.headers.values().filter(says).count(), count, "{band}");
+        assert_eq!(out.headers.len(), 2 * count, "{band}");
     }
 }
