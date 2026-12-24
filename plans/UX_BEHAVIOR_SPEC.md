@@ -485,7 +485,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 
 ### IX.4 — Change Case
 
-`[DONE]` Word for the web has the key (measured 2026-12-24) and no menu; Google Docs has the menu and no key.
+`[DONE]` Word for the web has the key and a menu under Home > "..." (measured 2026-12-24); Google Docs has the menu and no key.
 - **Shift+F3** goes lowercase → Capitalize Each Word → UPPERCASE → lowercase, over whole sentences too: Sentence case is no step of it (Word for the web; Windows takes it there). Text in none of the three becomes UPPERCASE. The "Aa" menu sets one of the five cases (Windows). A bare caret changes its word (Windows; Word for the web does nothing).
 - Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
 
