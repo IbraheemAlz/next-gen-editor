@@ -127,8 +127,10 @@ paths:
   markup. The main part is tried as it is, mended, then as its words alone.
   What a lost part leaves behind is made good, or Word refuses the saved file: a
   grey picture, an empty header or note, no relationship that leads nowhere. A
-  picture, shape, chart or formula the text breaks off in goes as a whole
-  (`mend.rs`, #1422) and is reported as a missing picture.
+  picture, shape, chart or formula that lost a part (the text breaks off in it,
+  a tag or an attribute cannot be read, its start is gone) goes as a whole
+  (`mend.rs`, #1422) and is reported as a missing picture; the text of its
+  boxes stays, behind the paragraph.
   The limits hold as in any open. Each kind of loss is ONE warning
   (`DocxWarning::Damaged`, `DamagedPart`) that names the parts; a file without
   any text left is refused. The shell opens the result under a new name

@@ -12,7 +12,10 @@
 //! A picture, a shape, a chart or a formula has children it cannot be without
 //! (ECMA-376 Part 1 §20.2.2.5, §20.4.2.8), and a save writes its bytes as they
 //! are. So one that lost a part of itself goes as a whole (issue #1422), and
-//! [`Mended::lost_object`] says so.
+//! [`Mended::lost_object`] says so. A part can be a tag, an attribute, or the
+//! start of the object: then its other half goes ([`Mender::is_loose`]). The
+//! text of its boxes stays, behind the paragraph the object stood in: where the
+//! end of a box is lost, that is all the text behind it.
 //!
 //! Bounds: the reading starts again behind a tag that cannot be read at most
 //! [`MAX_STARTS`] times, and stops where elements stand deeper than the
@@ -22,6 +25,7 @@ use crate::opc::well_formed::{first_invalid_name, is_xml_name, readable_text};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// How often the reading starts again behind a `<` that opens nothing: each
 /// start may cost a look at all that is left.
@@ -81,6 +85,30 @@ const STRUCTURE: &[Kind] = &[
     Kind::Run,
 ];
 
+/// `<wp:extent>`, `<v:shape>`, `<m:f>`: what stands in an object and nowhere
+/// else in a text.
+fn is_of_an_object(name: &[u8]) -> bool {
+    let Some(colon) = name.iter().position(|&b| b == b':') else {
+        return false;
+    };
+    let theirs = matches!(
+        &name[..colon],
+        b"wp"
+            | b"a"
+            | b"pic"
+            | b"wps"
+            | b"wpg"
+            | b"wpc"
+            | b"c"
+            | b"dgm"
+            | b"v"
+            | b"o"
+            | b"w10"
+            | b"m"
+    );
+    theirs && !matches!(name, b"m:oMath" | b"m:oMathPara")
+}
+
 struct Open {
     name: Vec<u8>,
     kind: Kind,
@@ -94,6 +122,12 @@ struct Open {
     object: bool,
     /// An object that lost a part of itself.
     broken: bool,
+    /// The blocks of each box in an object, as they stand in what is written;
+    /// `true`: of its `<mc:Fallback>`, which says the same again.
+    boxes: Vec<(Range<usize>, bool)>,
+    /// The blocks of boxes whose object went, for behind this paragraph or the
+    /// end of this cell or story.
+    words: Vec<u8>,
 }
 
 struct Mender {
@@ -141,19 +175,69 @@ impl Mender {
         }
     }
 
+    /// The outermost object that is open here. The text of a box is in none.
+    fn object_around(&self) -> Option<usize> {
+        let story = self.open.iter().rposition(|o| o.kind == Kind::Story);
+        let from = story.map_or(0, |at| at + 1);
+        let object = self.open[from..].iter().position(|o| o.object)?;
+        Some(from + object)
+    }
+
+    /// Whether an element `name` is a part of an object whose start is lost.
+    fn is_loose(&self, name: &[u8]) -> bool {
+        is_of_an_object(name)
+            && self.object_around().is_none()
+            && self.nearest(STRUCTURE, &[]).is_some()
+    }
+
+    /// The blocks of a box are written, from `from` on: its object can yet go.
+    fn note_box(&mut self, from: usize) {
+        let Some(at) = self.object_around() else {
+            return;
+        };
+        let blocks = from..self.out.len();
+        let run = |w: &[u8]| matches!(w, b"<w:r>" | b"<w:r ");
+        if self.out[blocks.clone()].windows(5).any(run) {
+            let again = self.open[at..].iter().any(|o| o.name == b"mc:Fallback");
+            self.open[at].boxes.push((blocks, again));
+        }
+    }
+
+    /// `object` is not whole and goes, all but the text of its boxes.
+    fn leave_out(&mut self, object: &Open) {
+        let first = object.boxes.iter().any(|(_, again)| !again);
+        let boxes = object.boxes.iter().filter(|(_, again)| !(first && *again));
+        let mut words = Vec::new();
+        for (blocks, _) in boxes {
+            words.extend_from_slice(&self.out[blocks.clone()]);
+        }
+        self.out.truncate(object.at);
+        self.lost_object = true;
+        if let Some(at) = self.nearest(&[Kind::Paragraph, Kind::Cell, Kind::Story], &[]) {
+            self.open[at].words.append(&mut words);
+        }
+    }
+
     /// Closes the innermost element, with its own end tag or a new one. A cell
     /// and a story end with a paragraph; a row without a cell and a table
     /// without a row say nothing and go, and so does half an object.
     fn close(&mut self, tag: Option<&[u8]>) {
-        let Some(top) = self.open.pop() else { return };
+        let Some(mut top) = self.open.pop() else {
+            return;
+        };
         if tag.is_none() {
             self.breaks_objects();
         }
-        let nothing_in_it = tag.is_none() && self.out.len() == top.content;
-        if top.object && (top.broken || nothing_in_it) {
-            self.out.truncate(top.at);
-            self.lost_object = true;
+        let blank = |xml: &[u8]| xml.iter().all(u8::is_ascii_whitespace);
+        let nothing_in_it = tag.is_none() && blank(&self.out[top.content..]);
+        /* One in another object goes with that, which lost a part as well. */
+        if top.object && (top.broken || nothing_in_it) && self.object_around().is_none() {
+            self.leave_out(&top);
             return;
+        }
+        if matches!(top.kind, Kind::Cell | Kind::Story) && !top.words.is_empty() {
+            self.out.append(&mut top.words);
+            top.last = Some(Kind::Paragraph);
         }
         match top.kind {
             Kind::Row if top.last != Some(Kind::Cell) => {
@@ -169,6 +253,9 @@ impl Mender {
             }
             _ => {}
         }
+        if top.kind == Kind::Story {
+            self.note_box(top.content);
+        }
         match tag {
             Some(tag) => self.out.extend_from_slice(tag),
             None => {
@@ -177,6 +264,7 @@ impl Mender {
                 self.out.push(b'>');
             }
         }
+        self.out.append(&mut top.words);
         self.closed(top.kind, top.last, &top.name);
     }
 
@@ -205,6 +293,7 @@ impl Mender {
 
     /// The element `name` is open; its start tag, at `at`, is written.
     fn push(&mut self, name: &[u8], at: usize) {
+        let loose = self.is_loose(name);
         let object = match name {
             b"w:drawing" | b"w:pict" | b"w:object" | b"m:oMath" | b"m:oMathPara" => true,
             /* Around paragraphs, rows or runs it holds text. */
@@ -212,7 +301,7 @@ impl Mender {
                 let around = self.nearest(STRUCTURE, &[]);
                 around.is_some_and(|at| self.open[at].kind == Kind::Run)
             }
-            _ => false,
+            _ => loose,
         };
         self.open.push(Open {
             name: name.to_vec(),
@@ -221,7 +310,9 @@ impl Mender {
             last: None,
             content: self.out.len(),
             object,
-            broken: false,
+            broken: loose,
+            boxes: Vec::new(),
+            words: Vec::new(),
         });
     }
 
@@ -268,6 +359,20 @@ impl Mender {
         true
     }
 
+    /// A run is next. No drawing holds one but in a box, and a formula holds
+    /// runs of its own: an object that is open here lost its end.
+    fn leave_object(&mut self) {
+        let Some(at) = self.object_around() else {
+            return;
+        };
+        /* `<w:sdtContent>`, `<w:hyperlink>` in one. */
+        let formula = self.open[at].name.starts_with(b"m:");
+        let holds_runs = |o: &Open| formula && o.name.starts_with(b"w:");
+        if self.open.last().is_none_or(|o| !holds_runs(o)) {
+            self.close_down_to(at);
+        }
+    }
+
     fn room_for_run(&mut self) {
         let Some(at) = self.nearest(STRUCTURE, &[]) else {
             return;
@@ -303,6 +408,18 @@ impl Mender {
         }
     }
 
+    /// One reading of a choice is next; in a run a choice that lost its start
+    /// gets another.
+    fn room_for_reading(&mut self) {
+        let Some(at) = self.nearest(STRUCTURE, &[]) else {
+            return;
+        };
+        let mut inside = self.open[at + 1..].iter();
+        if self.open[at].kind == Kind::Run && !inside.any(|o| o.name == b"mc:AlternateContent") {
+            self.begin(b"mc:AlternateContent");
+        }
+    }
+
     fn room_for_section(&mut self) {
         let there = [&b"w:pPr"[..], b"w:body", b"w:sectPrChange"];
         if self
@@ -310,7 +427,11 @@ impl Mender {
             .last()
             .is_none_or(|o| !there.contains(&o.name.as_slice()))
         {
-            self.room_for_block();
+            /* That of the body, whatever lost its end in front of it. */
+            match self.open.iter().position(|o| o.name == b"w:body") {
+                Some(body) => self.close_down_to(body + 1),
+                None => self.room_for_block(),
+            }
         }
     }
 
@@ -322,6 +443,20 @@ impl Mender {
             self.breaks_objects();
             return true;
         };
+        if matches!(tag, Cow::Owned(_)) {
+            /* An attribute is gone. */
+            self.breaks_objects();
+        }
+        let reading = matches!(name, b"mc:Choice" | b"mc:Fallback");
+        let choice = |o: &Open| o.name == b"mc:AlternateContent";
+        if !reading && self.open.last().is_some_and(choice) {
+            /* Nothing else stands right in a choice: its end is missing. */
+            self.close(None);
+        }
+        if empty && self.is_loose(name) {
+            self.lost_object = true;
+            return true;
+        }
         let is_open = |name: &[u8]| self.open.iter().any(|o| o.name == name);
         let fits = match kind(name) {
             /* A second document or body goes on in the first one. */
@@ -333,6 +468,7 @@ impl Mender {
             Kind::Row => self.room_for_row(),
             Kind::Cell => self.room_for_cell(),
             Kind::Run => {
+                self.leave_object();
                 self.room_for_run();
                 true
             }
@@ -344,8 +480,13 @@ impl Mender {
                 self.room_for_section();
                 true
             }
-            /* Nothing stands beside the root. */
-            _ => !self.rooted || !self.open.is_empty(),
+            _ => {
+                if reading {
+                    self.room_for_reading();
+                }
+                /* Nothing stands beside the root. */
+                !self.rooted || !self.open.is_empty()
+            }
         };
         if !fits {
             return true;
@@ -457,11 +598,21 @@ fn whole_characters(text: &[u8]) -> &[u8] {
     }
 }
 
-/// Every piece of markup of `body` in order, `(event, its bytes, nothing
-/// follows)`, until `each` answers `false`. Behind a `<` that opens nothing
-/// readable it goes on with the next one.
-pub(crate) fn walk(body: &[u8], mut each: impl FnMut(&Event<'_>, &[u8], bool) -> bool) {
+/// Where a piece of markup stands.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    /// Nothing follows.
+    pub(crate) last: bool,
+    /// What stood in front of it cannot be read.
+    pub(crate) behind_a_gap: bool,
+}
+
+/// Every piece of markup of `body` in order, `(event, its bytes, its place)`,
+/// until `each` answers `false`. Behind a `<` that opens nothing readable it
+/// goes on with the next one.
+pub(crate) fn walk(body: &[u8], mut each: impl FnMut(&Event<'_>, &[u8], Place) -> bool) {
     let mut from = 0;
+    let mut behind_a_gap = false;
     for _ in 0..MAX_STARTS {
         let part = &body[from..];
         let mut reader = Reader::from_reader(part);
@@ -476,11 +627,16 @@ pub(crate) fn walk(body: &[u8], mut each: impl FnMut(&Event<'_>, &[u8], bool) ->
                 return;
             }
             let pos = reader.buffer_position() as usize;
-            if !each(&event, &part[prev..pos], pos == part.len()) {
+            let place = Place {
+                last: pos == part.len(),
+                behind_a_gap: std::mem::take(&mut behind_a_gap),
+            };
+            if !each(&event, &part[prev..pos], place) {
                 return;
             }
             prev = pos;
         }
+        behind_a_gap = true;
         from += prev + 1;
         match body
             .get(from..)
@@ -510,12 +666,15 @@ pub(crate) fn mended(xml: &[u8], max_depth: usize) -> Option<Mended> {
         rooted: false,
         lost_object: false,
     };
-    walk(&body, |event, raw, last| {
+    walk(&body, |event, raw, place| {
+        if place.behind_a_gap {
+            mender.breaks_objects();
+        }
         match event {
             Event::Start(e) => return mender.start(e, raw, false),
             Event::Empty(e) => return mender.start(e, raw, true),
             Event::End(e) => mender.end(e.name().as_ref(), raw),
-            other => mender.other(other, raw, last),
+            other => mender.other(other, raw, place.last),
         }
         true
     });
@@ -543,7 +702,7 @@ pub(crate) fn words_only(xml: &[u8]) -> Option<Vec<u8>> {
             out.extend_from_slice(b"</w:r></w:p>");
         }
     };
-    walk(&readable_text(xml), |event, raw, last| {
+    walk(&readable_text(xml), |event, raw, place| {
         match event {
             Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref() {
                 b"p" => paragraph(&mut run),
@@ -558,7 +717,11 @@ pub(crate) fn words_only(xml: &[u8]) -> Option<Vec<u8>> {
                 _ => {}
             },
             Event::Text(_) if in_text => {
-                let text = if last { whole_characters(raw) } else { raw };
+                let text = if place.last {
+                    whole_characters(raw)
+                } else {
+                    raw
+                };
                 found |= !text.is_empty();
                 run.extend_from_slice(b"<w:t xml:space=\"preserve\">");
                 run.extend_from_slice(text);
@@ -619,14 +782,20 @@ mod tests {
             let (kept, lost) = mend_and_say(&format!("{whole}{TAIL}"));
             assert_eq!((kept.as_str(), lost), (&*whole, false), "{name}");
 
-            /* Wherever it breaks off: all of it, or nothing of it. */
+            /* Wherever it breaks off: all of it, or nothing but the text of its
+            box as far as that came, behind the paragraph. */
             let from = IN_FRONT.len() + open.len();
             let to = from + format!("<{name}>{inside}").len();
             let gone = format!("{IN_FRONT}{open}{close}</w:p>");
             for cut in from + 1..to {
                 let (left, lost) = mend_and_say(&whole[..cut]);
-                if left == whole || !left.contains(&format!("<{name}>")) {
-                    assert_eq!(left == whole, !lost && left != gone, "{cut}: {left}");
+                if !left.contains(&format!("<{name}>")) {
+                    let text = left.strip_prefix(&gone).expect(&left);
+                    let texts = text.matches("<w:p>").count();
+                    assert!(texts <= usize::from(inside.contains("<w:t>")), "{left}");
+                    assert!(text.is_empty() || text.starts_with("<w:p><w:r>"), "{left}");
+                    let begun = cut >= from + name.len() + 2;
+                    assert_eq!(lost, begun, "{cut}: {left}");
                     continue;
                 }
                 /* What broke off between two of its children is whole. */
@@ -646,6 +815,121 @@ mod tests {
                 format!("{IN_FRONT}<w:r></w:r><w:r><w:t>c</w:t></w:r></w:p>"),
                 true
             )
+        );
+    }
+
+    /// An object can lose a part and still be closed: a tag, an attribute, its
+    /// own start. Word opens none of them.
+    #[test]
+    fn an_object_that_lost_a_tag_goes_and_the_text_beside_it_stays() {
+        let inline = "<wp:inline><wp:extent cx=\"1\" cy=\"1\"/><wp:docPr id=\"1\"/><a:graphic>\
+                      <pic:pic><pic:spPr/></pic:pic></a:graphic></wp:inline>";
+        let line = |object: &str| {
+            format!(
+                "<w:p><w:r><w:t>a</w:t></w:r><w:r>{object}</w:r><w:r><w:t>c</w:t></w:r></w:p>{TAIL}"
+            )
+        };
+        let whole = line(&format!("<w:drawing>{inline}</w:drawing>"));
+        let without = line("").strip_suffix(TAIL).expect("a tail").to_string();
+        for (part, damaged) in [
+            ("cx=", "c;x="),
+            /* The quote that is gone hides the tag up to the end. */
+            ("cx=\"1\"", "cx=\"1"),
+            ("<wp:docPr", "<!p:docPr"),
+            ("<w:drawing>", "<w;drawing>"),
+            ("<w:drawing><wp:inline><wp:extent", "<w;"),
+            ("<w:drawing><wp:inline>", ""),
+            /* The end of the object and of its run are gone. */
+            ("</a:graphic></wp:inline></w:drawing></w:r>", ""),
+        ] {
+            assert!(whole.contains(part), "{part}");
+            let hit = whole.replacen(part, damaged, 1);
+            assert_eq!(
+                mend_and_say(&hit),
+                (without.clone(), true),
+                "{part} -> {damaged}"
+            );
+        }
+        for shape in ["<v:shape/>", "<w:pict><v:shape/></w:pict>"] {
+            let lost = shape.starts_with("<v:");
+            let (left, said) = mend_and_say(&line(shape));
+            assert_eq!((left.contains("<v:shape/>"), said), (!lost, lost), "{left}");
+        }
+        assert_eq!(
+            mend_and_say("<w:p><w:r><w:drawing>\n  "),
+            ("<w:p><w:r></w:r></w:p>".to_string(), true),
+            "nothing but white space is nothing"
+        );
+        /* Only end tags are gone: all of it is there. */
+        let open = whole.replacen("</w:drawing></w:r>", "", 1);
+        let sound = whole.strip_suffix(TAIL).expect("a tail").to_string();
+        assert_eq!(mend_and_say(&open), (sound, false));
+    }
+
+    /// The frame around two readings: another one for a lost start, and where
+    /// its end is lost the text behind it is not in it.
+    #[test]
+    fn a_choice_that_lost_a_tag_is_whole_again() {
+        let readings = "<mc:Choice Requires=\"wps\"><w:drawing><wp:inline/></w:drawing></mc:Choice>\
+                        <mc:Fallback><w:pict><v:rect/></w:pict></mc:Fallback>";
+        let whole =
+            format!("<w:p><w:r><mc:AlternateContent>{readings}</mc:AlternateContent></w:r></w:p>");
+        for tag in ["<mc:AlternateContent>", "</mc:AlternateContent>"] {
+            let hit = whole.replacen(tag, &tag.replace(':', ";"), 1);
+            assert_eq!(
+                mend_and_say(&format!("{hit}{TAIL}")),
+                (whole.clone(), false),
+                "{tag}"
+            );
+        }
+        let around = "<mc:AlternateContent><mc:Choice><w:p/></mc:Choice></mc:AlternateContent>\
+                      <w:p><w:r><w:t>b</w:t></w:r></w:p>";
+        let hit = around.replacen("</mc:A", "</mc;A", 1);
+        assert_eq!(
+            mend_and_say(&format!("{hit}{TAIL}")),
+            (around.to_string(), false)
+        );
+    }
+
+    /// Where the end of a box is lost the rest of the document stands in the
+    /// box: the box goes, and not one word with it.
+    #[test]
+    fn the_text_behind_a_box_without_an_end_stays() {
+        let text = |t: &str| format!("<w:p><w:r><w:t>{t}</w:t></w:r></w:p>");
+        let section = "<w:sectPr><w:pgSz w:w=\"1\"/></w:sectPr>";
+        let rest = format!("{}{}", text("b"), text("c"));
+        let boxed = |fallback: &str| {
+            format!(
+                "<w:p><w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:drawing><wps:txbx>\
+                 <w:txbxContent>{}</w:txbxContent></wps:txbx></w:drawing></mc:Choice>{fallback}",
+                text("a"),
+            )
+        };
+        let ends = "</w:txbxContent></wps:txbx></w:drawing></mc:Choice>";
+        let gone = "<w:p><w:r></w:r></w:p>";
+        let open = boxed("").replacen(ends, "", 1);
+        assert_eq!(
+            mend_and_say(&format!("{open}{rest}{section}{TAIL}")),
+            (format!("{gone}{}{rest}{section}", text("a")), true)
+        );
+        /* In a cell it is the text of the cell. */
+        let cell = |inside: &str| format!("<w:tbl><w:tr><w:tc>{inside}</w:tc></w:tr></w:tbl>");
+        assert_eq!(
+            mend_and_say(&format!("<w:tbl><w:tr><w:tc>{open}{rest}{section}{TAIL}")),
+            (
+                format!("{}{section}", cell(&format!("{gone}{}{rest}", text("a")))),
+                true
+            )
+        );
+        /* The older reading of the box says the same: once is enough. */
+        let twice = boxed(&format!(
+            "<mc:Fallback><w:pict><w:txbxContent>{}</w:txbxContent></w:pict><v;rect/></mc:Fallback>\
+             </mc:AlternateContent></w:r></w:p>",
+            text("a"),
+        ));
+        assert_eq!(
+            mend_and_say(&format!("{twice}{rest}{TAIL}")),
+            (format!("{gone}{}{rest}", text("a")), true)
         );
     }
 
