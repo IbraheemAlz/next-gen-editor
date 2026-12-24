@@ -960,6 +960,12 @@ export const ARABIC: Words = {
         other:
             'لا يمكن وضع {n} مربع نص في حاشية سفلية أو تعليق ختامي أو مربع نص آخر؛ لُصق النص فقط.',
     },
+    '{n} pictures cannot stand in a form field that holds only text.': {
+        one: 'لا يمكن وضع صورة في حقل نموذج لا يقبل إلا النص.',
+        two: 'لا يمكن وضع صورتين في حقل نموذج لا يقبل إلا النص.',
+        few: 'لا يمكن وضع {n} صور في حقل نموذج لا يقبل إلا النص.',
+        other: 'لا يمكن وضع {n} صورة في حقل نموذج لا يقبل إلا النص.',
+    },
     '{files} are larger than 64 MiB. Make them smaller first.': {
         one: '{files} أكبر من 64 MiB. صغّر الملف أولًا.',
         two: '{files} أكبر من 64 MiB. صغّر الملفين أولًا.',

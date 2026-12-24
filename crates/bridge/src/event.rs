@@ -1636,6 +1636,9 @@ pub enum PictureSkipReason {
     /// Issue #1084 - a text box pasted into a text box or a note, which hold
     /// none (as in Word); its text is pasted.
     TextBox,
+    /// Issue #1120 - a picture pasted into a content control that holds text
+    /// alone.
+    TextOnly,
 }
 
 /// Issue #616 - `count` pictures of one paste that did not come across for

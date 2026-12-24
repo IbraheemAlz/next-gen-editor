@@ -427,7 +427,7 @@ impl DocumentTree {
             let mut numbering = doc.numbering.clone();
             let num_id = doc
                 .list_to_join(paths, shows)
-                .unwrap_or_else(|| Arc::make_mut(&mut numbering).start_list(format.levels()));
+                .unwrap_or_else(|| Arc::make_mut(&mut numbering).start_list_of(format.levels()));
             if let Some(next) = doc.bound_to_list(&plain, num_id, numbering) {
                 return Some(next);
             }

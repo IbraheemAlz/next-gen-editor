@@ -101,6 +101,12 @@ const LINES: Record<LeftOutReason, (n: number) => string> = {
             '{n} text boxes cannot stand in a footnote, an endnote or another text box; ' +
                 'only the text was pasted.',
         ),
+    TEXT_ONLY: (n) =>
+        tn(
+            n,
+            '1 picture cannot stand in a form field that holds only text.',
+            '{n} pictures cannot stand in a form field that holds only text.',
+        ),
 };
 
 /** What can be said of files, with their names. */

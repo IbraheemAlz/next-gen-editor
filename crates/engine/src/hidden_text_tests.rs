@@ -584,7 +584,7 @@ fn hidden_text_typed_into_an_empty_paragraph_leaves_its_mark_shown() {
     let top = BlockPath::top(0);
     let mut secret = runs(&[(SECRET, true)]);
     secret.spans[0].style.bold = Some(true);
-    let d = doc(vec![secret]).mark_follows_text(&top);
+    let d = doc(vec![secret]).mark_follows_text(&top, None);
     let p = d.paragraph_at_path(&top).unwrap();
     let mark = p.mark_style.as_deref().unwrap();
     assert_eq!((mark.bold, mark.vanish), (Some(true), None));

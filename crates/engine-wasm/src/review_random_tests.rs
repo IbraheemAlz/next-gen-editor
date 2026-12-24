@@ -175,11 +175,6 @@ fn any_edits_can_be_taken_back_or_kept() {
                 {
                     continue;
                 }
-                /* Issue #1094: without review mode the last line looks like the
-                text behind the selection. */
-                Command::PastePlain { .. } if range.start != range.end => {
-                    Command::SplitParagraph { at: None }
-                }
                 cmd => cmd,
             };
             made.push(format!("{:?}..{:?} {cmd:?}", range.start, range.end));
