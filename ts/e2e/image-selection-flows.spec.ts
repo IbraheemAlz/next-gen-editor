@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { clipboardFlavours, clipboardText } from './helpers/clipboard';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import {
     RED,
@@ -311,16 +312,6 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         await seed(page);
     });
 
-    /** Every MIME type on the system clipboard, as text. */
-    const clipboard = (page: Page): Promise<Record<string, string>> =>
-        page.evaluate(async () => {
-            const out: Record<string, string> = {};
-            for (const item of await navigator.clipboard.read()) {
-                for (const t of item.types) out[t] = await (await item.getType(t)).text();
-            }
-            return out;
-        });
-
     /** Insert the picture, then leave a TEXT selection over `above` in the
      *  engine (setup) and click the picture: the engine's selection is the
      *  stale text range, the shell shows the object selection. */
@@ -344,9 +335,9 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         await selectPictureOverStaleText(page);
         await page.keyboard.press('Control+c');
         await expect
-            .poll(async () => (await clipboard(page))['text/html'] ?? '', { timeout: 10_000 })
+            .poll(() => clipboardText(page, 'text/html'), { timeout: 10_000 })
             .toContain('<img');
-        const clip = await clipboard(page);
+        const clip = await clipboardFlavours(page);
         expect(clip['text/html']).not.toContain('above');
         /* Issue #579 — a picture has no plain-text form (no U+FFFC). */
         expect(clip['text/plain'] ?? '').toBe('');
@@ -368,7 +359,7 @@ test.describe('copy / cut with a picture selected (#506 item 2)', () => {
         const text = await documentText(page);
         expect(text, 'the stale text selection was not cut').toContain('above');
         expect(text).not.toContain('\u{FFFC}');
-        expect((await clipboard(page))['text/html']).toContain('<img');
+        expect(await clipboardText(page, 'text/html')).toContain('<img');
 
         /* The caret sits at the picture's old anchor: paste puts it back. */
         const p = (offset: number) => ({ path: { steps: [{ kind: 'BLOCK', idx: 1 }] }, offset });

@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { boot, settle } from './helpers/editor';
 import { holdReplies, heldSent, releaseReplies } from './helpers/print';
+import { openFile } from './helpers/files';
 
 /* Issue #850 (second half) - the status bar's "Page 3 of 12" opens a small
  * box: Enter puts the caret on that page's first line and shows the page, also
@@ -18,7 +19,7 @@ const message = (page: Page) => box(page).locator('.nge-page-box__message');
 
 async function openLong(page: Page): Promise<void> {
     await boot(page);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles(PERF_50P);
+    await openFile(page, PERF_50P);
     await settle(page);
     /* Only the top is laid out. */
     await expect(counter(page)).toHaveText(/^Page 1 of \d+\+$/);

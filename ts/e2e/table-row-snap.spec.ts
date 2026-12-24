@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { bandBox, pageCard } from './helpers/bands';
+import { clipboardText } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
 
 /* Issue #615 — the Word for the web oracle (2026-12-23), through the REAL
@@ -244,23 +245,7 @@ test('Cut over a selection snapped to whole rows copies them and removes them', 
     await selectIntoB2(page, p);
     await page.keyboard.press('Control+x');
     await expect
-        .poll(
-            () =>
-                page.evaluate(async () => {
-                    /* A read racing the shell's write throws: poll again. */
-                    try {
-                        for (const item of await navigator.clipboard.read()) {
-                            if (item.types.includes('text/plain')) {
-                                return (await item.getType('text/plain')).text();
-                            }
-                        }
-                    } catch {
-                        /* fall through */
-                    }
-                    return '';
-                }),
-            { timeout: 10_000 },
-        )
+        .poll(() => clipboardText(page), { timeout: 10_000 })
         .toBe('Before\na1\ta2\ta3\nb1\tb2\tb3');
     await expect.poll(async () => (await mirror(page)).body).toEqual(['After']);
     expect(rows((await mirror(page)).cells)).toEqual([['c1', 'c2', 'c3']]);

@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { boot } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { REL, docxPackage, sectPr } from './helpers/picture-docx';
+import { openFile } from './helpers/files';
 
 /* Issue #730 — Word's default bullet is `lvlText` U+F0B7 in the `Symbol`
  * font; the editor ships no Symbol face, so every Word-authored bulleted
@@ -63,7 +64,7 @@ function bulletDocx(first: string, numbering: string): Uint8Array {
 /** File > Open, through the real input; waits for the first paragraph. */
 async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void> {
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'symbol-bullets.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(bytes),

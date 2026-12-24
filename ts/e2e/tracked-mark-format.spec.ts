@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { readZipEntry } from './zip-append';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #372 — formatting a whole paragraph with Track Changes on records
  * the paragraph MARK's change too. Since #489 Ctrl+A formats every mark,
@@ -20,16 +20,13 @@ const input = (page: Page): Locator => page.locator('textarea[data-nge-hidden-in
 
 /** File → Save; the downloaded `.docx` bytes. */
 async function saveThroughFileMenu(page: Page): Promise<Buffer> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return readFileSync(await (await download).path());
+    return saveFile(page);
 }
 
 /** File → Open of `bytes`. */
 async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'tracked-marks.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: bytes,

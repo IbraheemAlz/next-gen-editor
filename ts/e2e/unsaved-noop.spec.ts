@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText, settle } from './helpers/editor';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #742 - an accepted command that changed nothing must not mark the
  * document unsaved.
@@ -138,10 +139,7 @@ async function typeSomething(page: Page, text: string): Promise<void> {
 /** File -> Save, through the real menu; resolves once the download landed
  *  and the worker's marker followed. */
 async function saveThroughFileMenu(page: Page): Promise<void> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    await (await download).path();
+    await saveFile(page);
     await expect.poll(() => hasUnsaved(page)).toBe(false);
     await expect.poll(async () => cleanMarker(page, await logDbOf(page))).toBe(true);
 }
@@ -219,7 +217,7 @@ test('a document opened from a file is clean until a real edit', async ({ page }
     test.setTimeout(90_000);
     watchDialogs(page);
     await boot(page);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'simple_text.docx',
         mimeType: DOCX,
         buffer: readFileSync(FIXTURE),

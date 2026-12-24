@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { buildDoc, docSprm } from './helpers/doc';
+import { openFile } from './helpers/files';
 
 /* Issue #567 — a legacy Word 97-2003 binary document (`.doc`) opens through
  * the REAL File menu: its hidden file input accepts `.doc`, the @nge/core
@@ -41,7 +42,7 @@ async function openDoc(page: Page, name: string, bytes: Uint8Array): Promise<voi
     const menu = page.locator('.nge-fm__menu').first();
     await expect(menu).toContainText('.doc ');
     await expect(menu).not.toContainText('Engine pending');
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name,
         mimeType: 'application/msword',
         buffer: Buffer.from(bytes),
@@ -148,7 +149,7 @@ test('a styled .doc opens with the direction and formatting its styles give', as
     await boot(page);
 
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'styled.doc',
         mimeType: 'application/msword',
         buffer: Buffer.from(STYLED_DOC),

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { firePaste } from './helpers/clipboard';
 import { boot, scrollViewportTo, settle } from './helpers/editor';
 
 /* Epic #555 — the NAVIGATION / STORY rows of the cursor-behaviour matrix,
@@ -730,10 +731,8 @@ async function pasteText(page: Page, plain: string): Promise<void> {
             ],
             configurable: true,
         });
-        document
-            .querySelector('textarea[data-nge-hidden-input]')!
-            .dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true }));
     }, plain);
+    await firePaste(page);
 }
 
 test('row 35: paste leaves the caret after the pasted content; Undo / Redo restore the caret of their snapshot', async ({

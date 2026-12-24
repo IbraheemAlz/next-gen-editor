@@ -1,6 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
+import { firePaste } from './helpers/clipboard';
 import { boot, documentText } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
+import { openFile } from './helpers/files';
 
 /* Issue #599 - `&nbsp;` in pasted / opened HTML decoded to an ASCII space and
  * the parser's whitespace collapse then merged a run of them into one, so
@@ -52,16 +54,7 @@ async function paste(page: Page, payload: { plain?: string; html?: string }): Pr
         stub.plain = p.plain ?? '';
         stub.html = p.html;
     }, payload);
-    await page.locator('textarea[data-nge-hidden-input]').focus();
-    await page.evaluate(() => {
-        document
-            .querySelector('textarea[data-nge-hidden-input]')!
-            .dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true }));
-    });
-    /* `paste()` is fire-and-forget in the handler: wait for the worker. */
-    await page.evaluate(async () => {
-        await (window as any).__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
-    });
+    await firePaste(page);
 }
 
 /** Save through the engine and return the saved `word/document.xml`. */
@@ -121,7 +114,7 @@ test('the numeric spellings and ordinary spaces beside them paste the same', asy
 
 test('an opened .html file keeps its &nbsp; runs', async ({ page }) => {
     test.setTimeout(60_000);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'spaced.html',
         mimeType: 'text/html',
         buffer: Buffer.from(

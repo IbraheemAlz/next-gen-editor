@@ -1,8 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
 import { boot, documentText, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, type PackageParts } from './helpers/docx';
 import { RED, expectPainted, insertPng, waitForImages } from './helpers/images';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #636 — a picture inserted into a document whose relationships part
  * declares nothing yet (`<Relationships xmlns="…"/>`, legal and what a plain
@@ -24,7 +24,7 @@ const TYPES_NS = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const IMAGE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
 
 async function open(page: Page, name: string, bytes: Uint8Array): Promise<void> {
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name,
         mimeType: DOCX,
         buffer: Buffer.from(bytes),
@@ -33,10 +33,7 @@ async function open(page: Page, name: string, bytes: Uint8Array): Promise<void> 
 
 /** File → Save, the downloaded package's bytes. */
 async function save(page: Page): Promise<Uint8Array> {
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    return new Uint8Array(readFileSync(await (await download).path()));
+    return saveFile(page);
 }
 
 /** Every element with the local name `local`, as its attributes. */

@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issues #662 / #677 / #755 — paragraph formatting and structure made with
  * Track Changes on, resolved from the review UI.
@@ -35,17 +35,14 @@ const INPUT = 'textarea[data-nge-hidden-input]';
 
 /** File → Save; the downloaded `word/document.xml`. */
 async function savedDocumentXml(page: Page): Promise<string> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const bytes = readFileSync(await (await download).path());
+    const bytes = await saveFile(page);
     return readZipEntry(new Uint8Array(bytes), 'word/document.xml');
 }
 
 /** File → Open of an in-memory package. */
 async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void> {
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'tracked-paragraph.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(bytes),

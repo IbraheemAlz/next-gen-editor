@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, settle } from './helpers/editor';
 import { readZipEntry } from './zip-append';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #381 — a formatting change made with Track Changes on survives a
  * save. Before the fix the engine recorded the change in memory only: the
@@ -32,17 +32,13 @@ async function seed(page: Page): Promise<void> {
 
 /** File → Save; the downloaded `.docx` bytes. */
 async function saveThroughFileMenu(page: Page): Promise<Buffer> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const path = await (await download).path();
-    return readFileSync(path);
+    return saveFile(page);
 }
 
 /** File → Open of `bytes`. */
 async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'tracked.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: bytes,

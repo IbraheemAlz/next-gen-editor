@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
+import { openFile } from './helpers/files';
 
 /* Issues #484 and #175 — the table context menu acts on the cell the user
  * clicked, through the REAL UI. Issues #641 / #642 / #634 / #635 (bottom of
@@ -619,7 +620,7 @@ test('#741: Delete row renumbers every later list marker at once', async ({ page
     await page.locator(INPUT).focus();
     await page.keyboard.type('Z');
     await expect.poll(() => documentText(page)).toContain('ZIntro');
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'renumbered.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(saved),
