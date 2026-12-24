@@ -6128,10 +6128,7 @@ type Written = (Vec<u8>, Vec<WriteNote>);
 /// The file of a digitally signed document in which nothing changed, its
 /// signature with it: every part is the one that was read. `None` when one is
 /// not, or without a signature (issue #1197).
-pub fn save_as_signed(
-    doc: &DocumentTree,
-    kind: WordFile,
-) -> Result<Option<Written>, DocxError> {
+pub fn save_as_signed(doc: &DocumentTree, kind: WordFile) -> Result<Option<Written>, DocxError> {
     let package = doc.source_package.as_deref();
     let Some(read) = package.and_then(|p| p.signed_as.as_ref()) else {
         return Ok(None);
