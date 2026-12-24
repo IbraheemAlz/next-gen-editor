@@ -135,6 +135,13 @@ interface JournalGapRow {
     seqs: number[];
 }
 const JOURNAL_GAP_ID = 'journal-gap';
+/** Issue #1156 - `meta` row: the first words of the document in the log
+ *  (`first-words.ts`), by which the recovery bar names it once it is set aside. */
+interface FirstWordsRow {
+    id: 'first-words';
+    text: string;
+}
+const FIRST_WORDS_ID = 'first-words';
 /** Issue #268 — options of `persistSnapshot`. */
 export interface PersistSnapshotOptions {
     /** Make this snapshot the document's pinned base (see the header). */
@@ -280,6 +287,7 @@ export async function openEventLog(documentId: string): Promise<void> {
     tx.objectStore('meta').put({ id: PRUNED_ID, through: 0 } satisfies PrunedRow);
     tx.objectStore('meta').delete(PINNED_ID);
     tx.objectStore('meta').delete(JOURNAL_GAP_ID);
+    tx.objectStore('meta').delete(FIRST_WORDS_ID);
     /* Issue #388 - a freshly opened log describes a document that equals
        what is on screen (nothing to lose yet). */
     tx.objectStore('meta').put({ id: CLEAN_ID, clean: true, at: Date.now() } satisfies CleanRow);
@@ -316,7 +324,14 @@ const ARCHIVE_STORE = 'archive';
 export const ARCHIVE_RING_SIZE = 3;
 
 /** The `meta` rows an archived session carries back with it. */
-const ARCHIVED_META_IDS = ['document', PRUNED_ID, PINNED_ID, CLEAN_ID, 'journal-gap'];
+const ARCHIVED_META_IDS = [
+    'document',
+    PRUNED_ID,
+    PINNED_ID,
+    CLEAN_ID,
+    JOURNAL_GAP_ID,
+    FIRST_WORDS_ID,
+];
 
 /** Issue #426 - whether the user has seen the offer and moved on:
  *  `undecided` = never offered, or offered and still open; `seen` = the
@@ -363,6 +378,9 @@ export interface ArchiveInfo {
     /** Issue #1022 - no unsaved edits: a document that New, Close or Open
      *  replaced after it was saved as a download. */
     replaced?: true;
+    /** Issue #1156 - the first words of the document; '' = it has no text.
+     *  Absent on a session logged before they were noted. */
+    firstWords?: string;
 }
 
 /** Persist the clean marker (the worker's off-critical-path write). */
@@ -370,6 +388,14 @@ export async function writeCleanMarker(clean: boolean): Promise<void> {
     const db = await getDb();
     const tx = db.transaction('meta', 'readwrite');
     tx.objectStore('meta').put({ id: CLEAN_ID, clean, at: Date.now() } satisfies CleanRow);
+    await txDone(tx);
+}
+
+/** Issue #1156 - note the first words of the document in the log. */
+export async function writeFirstWords(text: string): Promise<void> {
+    const db = await getDb();
+    const tx = db.transaction('meta', 'readwrite');
+    tx.objectStore('meta').put({ id: FIRST_WORDS_ID, text } satisfies FirstWordsRow);
     await txDone(tx);
 }
 
@@ -494,6 +520,11 @@ export async function archiveLog(
     return row.id;
 }
 
+function firstWordsOf(row: ArchiveRow): Pick<ArchiveInfo, 'firstWords'> {
+    const words = row.meta.find((m) => m['id'] === FIRST_WORDS_ID)?.['text'];
+    return typeof words === 'string' ? { firstWords: words } : {};
+}
+
 /** The archived previous sessions waiting for a decision, newest first. */
 export async function listArchive(): Promise<ArchiveInfo[]> {
     const db = await getDb(PRIMARY_DB);
@@ -508,6 +539,7 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
             commandCount: row.commands.length,
             decision: row.decision ?? 'undecided',
             ...(row.replaced ? { replaced: true as const } : {}),
+            ...firstWordsOf(row),
         }))
         .sort((a, b) => b.archivedAt - a.archivedAt);
 }

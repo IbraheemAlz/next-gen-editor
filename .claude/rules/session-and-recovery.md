@@ -7,6 +7,7 @@ paths:
   - "crates/engine-wasm/src/snapshot*"
   - "crates/engine/src/snapshot*"
   - "packages/ui/src/RecoveryBanner*"
+  - "packages/ui/src/KeptDocument*"
   - "packages/ui/src/TrapOverlay*"
   - "packages/core/src/createEditorState*"
   - "ts/e2e/crash*"
@@ -18,6 +19,10 @@ paths:
 ---
 
 # Event log, crash recovery, unsaved work, tabs
+
+- **The recovery bar names a kept document by its first words (#1156).** The worker folds them out of the
+  accessibility patches it sends anyway (`first-words.ts`) into the log's `meta` row `first-words`. What a kept
+  session needs of `meta` is listed in `ARCHIVED_META_IDS` and cleared by `openEventLog`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

@@ -369,6 +369,28 @@ describe('clean marker and archived session (#388)', () => {
         expect((await log.listArchive()).map((e) => e.id)).toEqual([newest!.id]);
     });
 
+    it('an entry has the first words of its document (#1156)', async () => {
+        await log.appendCommand(1, insert('a'));
+        await log.writeFirstWords('Minutes');
+        await log.writeFirstWords('Minutes of the meeting…');
+        const minutes = await log.archiveLog();
+        /* Another document in the same log has none yet, nor had an older version. */
+        await log.openEventLog('doc-2');
+        await log.appendCommand(1, insert('b'));
+        const none = await log.archiveLog();
+        const words = async (id: string): Promise<unknown> =>
+            (await log.listArchive()).find((e) => e.id === id);
+        expect(await words(minutes)).toHaveProperty('firstWords', 'Minutes of the meeting…');
+        expect(await words(none)).not.toHaveProperty('firstWords');
+
+        /* What is recovered can be kept again. */
+        await log.restoreArchive(minutes);
+        expect(await words(await log.archiveLog())).toHaveProperty(
+            'firstWords',
+            'Minutes of the meeting…',
+        );
+    });
+
     it('restoreArchive with no archive leaves the active log alone', async () => {
         await log.appendCommand(1, insert('keep'));
         expect(await log.restoreArchive()).toBe(false);

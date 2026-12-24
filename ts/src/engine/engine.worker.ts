@@ -2,6 +2,7 @@
 
 import init, { Engine, detect_backend } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type {
+    A11yPatch,
     Command,
     Event,
     RendererDowngrade,
@@ -15,6 +16,7 @@ import {
     archiveLog,
     persistSnapshot,
     writeCleanMarker,
+    writeFirstWords,
     loadCleanMarker,
     writeJournalGap,
     clearJournalGap,
@@ -28,6 +30,7 @@ import {
     realTimers,
 } from './checkpoint-retry';
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
+import { FirstWords } from './first-words';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { journalEntry } from './journal-safe';
 import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
@@ -1819,6 +1822,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' });
             if (delta.type === 'ACCESSIBILITY_TREE_DELTA') {
                 self.postMessage({ evt: delta });
+                noteFirstWords(delta.patches);
                 /* Issue #194 — the replace covers every replayed edit. */
                 broadcastPageSeq = engine.page_text_seq();
                 /* Issue #231 — same idea for the geometry counter: whatever
@@ -2034,6 +2038,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             broadcastPageSeq = pageSeq;
             const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' } as Command);
             self.postMessage({ evt: delta });
+            if (delta.type === 'ACCESSIBILITY_TREE_DELTA') noteFirstWords(delta.patches);
             /* Bug-fix sprint after Phase 8b — every mutating command rendered
                the document but never emitted `Painted`, so the TS shell's
                `documentHeight` signal stuck at 0 and a multi-page document
@@ -2311,6 +2316,21 @@ function noteCleanMark(next: CleanMark): void {
     if (next.clean === clean) return;
     const write = writeCleanMarker(next.clean).catch((e: unknown) =>
         console.warn('[worker] clean marker not persisted', e),
+    );
+    pendingLogWrites = pendingLogWrites.then(() => write);
+}
+
+/* Issue #1156 - by its first words the recovery bar names this document, should
+   the page go away without a save. */
+const firstWords = new FirstWords();
+let notedWords: string | undefined;
+
+function noteFirstWords(patches: readonly A11yPatch[]): void {
+    const words = firstWords.apply(patches);
+    if (words === notedWords) return;
+    notedWords = words;
+    const write = writeFirstWords(words).catch((e: unknown) =>
+        console.warn('[worker] the first words are not noted', e),
     );
     pendingLogWrites = pendingLogWrites.then(() => write);
 }
