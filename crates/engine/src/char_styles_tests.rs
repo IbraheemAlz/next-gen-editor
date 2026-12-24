@@ -431,3 +431,98 @@ fn the_gallery_lists_a_documents_own_character_styles() {
     assert_eq!(half, Some("Heading1Char"));
     assert_eq!(of("Quote").character_half, None);
 }
+
+/// `d`'s first paragraph copied and pasted into `target`: what arrives, and
+/// the styles the target takes on for it.
+fn pasted(d: &DocumentTree, target: &DocumentTree) -> (Paragraph, Option<DocumentTree>) {
+    let html = crate::html::to_clipboard_html(&[d.blocks[0].clone()], d).html;
+    let mut into = crate::html::HtmlTarget::new(target);
+    let blocks = crate::html::from_html_blocks_into(&html, &mut into);
+    let p = blocks[0].as_paragraph().expect("a paragraph").clone();
+    (p, into.finish().styled)
+}
+
+/// `d` with its first paragraph's text in `runs`, two characters each.
+fn in_pairs(mut d: DocumentTree, runs: &[SpanStyle]) -> DocumentTree {
+    let Some(Block::Paragraph(p)) = d.blocks.get_mut(0) else {
+        panic!("a paragraph");
+    };
+    p.spans = (0u32..)
+        .step_by(2)
+        .zip(runs)
+        .map(|(start, style)| StyleRun {
+            start,
+            end: start + 2,
+            style: style.clone(),
+        })
+        .collect();
+    d
+}
+
+/// The clipboard names the style of copied text and says which formatting is
+/// the text's own: a target that knows the style, and every target for a Word
+/// built-in, takes just that.
+#[test]
+fn a_copy_is_in_its_character_style_where_the_target_knows_it() {
+    let own = [
+        SpanStyle {
+            color: Some([0xC0, 0, 0, 0xFF]),
+            bold: Some(false),
+            ..named("Strong")
+        }
+        .with_cs_twins(),
+        named("Emphasis"),
+        bold(),
+    ];
+    let d = in_pairs(doc("abcdef"), &own);
+    let runs = |p: &Paragraph| [0, 2, 4].map(|at| p.style_at(at));
+
+    let (p, styled) = pasted(&d, &d);
+    assert_eq!(runs(&p), own);
+    assert!(styled.is_none(), "it has both styles");
+
+    let (p, styled) = pasted(&d, &DocumentTree::from_text(""));
+    assert_eq!(runs(&p), own);
+    let styled = styled.expect("it takes both on");
+    assert!(styled.styles_dirty);
+    for id in ["Strong", "Emphasis"] {
+        assert_eq!(
+            styled.char_styles.get(id),
+            builtin_character_style(id, DEFAULT_CHARACTER_STYLE).as_ref()
+        );
+    }
+
+    /* A Word in another language has the style under an id of its own. */
+    let mut german = DocumentTree::from_text("");
+    let mut emphasis = character("Hervorhebung", None, italic());
+    emphasis.name = "Emphasis".into();
+    german.char_styles.insert(emphasis.id.clone(), emphasis);
+    let (p, _) = pasted(&d, &german);
+    assert_eq!(p.style_at(2), named("Hervorhebung"));
+}
+
+#[test]
+fn a_copy_keeps_the_look_of_a_character_style_the_target_does_not_know() {
+    let mut d = doc("abcd");
+    let red = SpanStyle {
+        color: Some([0xC0, 0, 0, 0xFF]),
+        ..bold()
+    };
+    let code = character("Code", None, red.clone());
+    d.char_styles.insert(code.id.clone(), code);
+    let d = in_pairs(
+        d,
+        &[
+            named("Code"),
+            SpanStyle {
+                underline: Some(UnderlineStyle::Single),
+                ..named("Code")
+            },
+        ],
+    );
+    let (p, styled) = pasted(&d, &DocumentTree::from_text(""));
+    assert_eq!(p.style_at(0), red);
+    assert_eq!(p.style_at(2).underline, Some(UnderlineStyle::Single));
+    assert_eq!(p.style_at(2).char_style, None);
+    assert!(styled.is_none());
+}

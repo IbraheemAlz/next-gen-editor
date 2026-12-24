@@ -488,3 +488,53 @@ fn a_name_without_a_definition_gets_one() {
     let reply = style(&mut e, Some("Emphasis"));
     assert_eq!(shown(&reply), (Some("Emphasis"), false, true, [0, 0, 0]));
 }
+
+/// Copied text is in its style in another document too: the text names it, a
+/// built-in one arrives with its definition, in the paste's one undo step.
+/// The `.docx` flavour defines it as well.
+#[test]
+fn a_copy_takes_its_style_along() {
+    let mut e = engine_with(doc(&["take this"]));
+    select_text(&mut e, 0, 0, 4);
+    style(&mut e, Some("Emphasis"));
+    ok(&mut e, red());
+    let Event::ClipboardPayload {
+        html,
+        docx_fragment,
+        ..
+    } = ok(
+        &mut e,
+        Command::GetSelectionAsClipboard { include_docx: None },
+    )
+    else {
+        panic!("expected ClipboardPayload");
+    };
+    let fragment = format_docx::read_docx(&docx_fragment)
+        .expect("the fragment reads back")
+        .document;
+    assert_eq!(
+        fragment.char_styles["Emphasis"].run,
+        e.undo.current().char_styles["Emphasis"].run
+    );
+
+    let mut other = engine_with(doc(&["into "]));
+    select_text(&mut other, 0, 5, 5);
+    let steps = other.undo.depth();
+    let pasted = ok(&mut other, Command::PasteHtml { html });
+    assert_eq!(other.undo.depth(), steps + 1);
+    let p = paragraph(&other, 0);
+    assert_eq!(
+        runs(&p),
+        in_styles(&[("into ", None), ("take", Some("Emphasis"))])
+    );
+    let own = p.style_at(5);
+    assert_eq!((own.color, own.italic), (Some(RED), None));
+    assert_eq!(
+        shown(&pasted),
+        (Some("Emphasis"), false, true, [RED[0], RED[1], RED[2]])
+    );
+    let saved = other.undo.current();
+    assert!(saved.styles_dirty && saved.char_styles.contains_key("Emphasis"));
+    ok(&mut other, Command::Undo);
+    assert!(other.undo.current().char_styles.is_empty());
+}

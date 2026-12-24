@@ -11272,6 +11272,9 @@ impl Engine {
                             let mut doc = DocumentTree::from_blocks(parsed.blocks);
                             doc.media.extend(parsed.media);
                             doc.numbering = parsed.numbering;
+                            if let Some(styled) = &parsed.styled {
+                                doc.adopt_styles_of(styled);
+                            }
                             doc.with_list_markers_refreshed()
                         }
                     } else {
@@ -21679,6 +21682,10 @@ impl Engine {
         base.media.extend(adopted.media);
         if let Some(numbering) = adopted.numbering {
             base.numbering = numbering;
+        }
+        /* Issue #801 — likewise the character styles its text is in. */
+        if let Some(styled) = &adopted.styled {
+            base.adopt_styles_of(styled);
         }
         /* Issue #731 — the first pasted paragraph's text lands in the
         paragraph at the caret: the typing rule decides that paragraph's

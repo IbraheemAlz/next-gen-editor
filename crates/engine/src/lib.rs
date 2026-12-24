@@ -268,6 +268,7 @@ pub mod date_language;
 pub use date_language::{ArabicMonths, DateLanguage};
 pub mod html;
 /// Issue #617 — a table's own formatting across the HTML clipboard.
+mod html_char_style;
 mod html_table;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).

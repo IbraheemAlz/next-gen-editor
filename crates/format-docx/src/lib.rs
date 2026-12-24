@@ -71,7 +71,7 @@ pub fn build_clipboard_fragment_docx(
 ) -> Result<Vec<u8>, DocxError> {
     let minimal = writer::build_minimal_docx(doc)?;
     match source_package {
-        Some(package) => opc::splice::add_style_parts(&minimal, package),
+        Some(package) => opc::splice::add_style_parts(&minimal, package, doc),
         None => Ok(minimal),
     }
 }

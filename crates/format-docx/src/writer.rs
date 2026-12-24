@@ -733,6 +733,21 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// Issue #801 — the `styles.xml` of a clipboard fragment cut from the document
+/// `source` came with: the source's bytes, or, once a style was edited or
+/// added, the source patched as a save patches it. `None` when it cannot be
+/// patched (what [`build_styles_xml`] wrote for the fragment stands).
+pub(crate) fn fragment_styles_xml<'a>(
+    source: &'a [u8],
+    doc: &DocumentTree,
+) -> Option<Cow<'a, [u8]>> {
+    if doc.styles_dirty {
+        styles_patch::patch_styles_xml(source, doc).map(Cow::Owned)
+    } else {
+        Some(Cow::Borrowed(source))
+    }
+}
+
 /// Issues #801 / #627 — the character styles a `styles.xml` built from the
 /// model defines, by id: the document's own and, so that no `<w:rStyle>` of
 /// the package dangles, every other one its text names — as Word defines it

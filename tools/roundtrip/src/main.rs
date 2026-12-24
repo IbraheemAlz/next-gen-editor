@@ -29,6 +29,7 @@
 //!
 //! Exit 0 on PASS, non-zero on FAIL.
 
+mod char_styles;
 mod comments;
 mod complex_script;
 mod default_char_style;
@@ -470,6 +471,9 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
+    /* Steps 247 - 249 — issue #801: a run names its character style,
+    `styles.xml` changes only where one is first used or edited. */
+    char_styles::run_character_styles_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
