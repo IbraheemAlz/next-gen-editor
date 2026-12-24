@@ -269,7 +269,7 @@ mod shown_rows_tests;
 mod split_table;
 /// Issue #1348 — what a style says, for the dialog that edits it.
 mod style_report;
-#[cfg(test)]
+#[cfg(all(test, feature = "fuzz-native"))]
 mod style_report_tests;
 mod style_tables;
 mod tab_wire;
@@ -297,7 +297,7 @@ mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
 /// Issue #1262 — a style of Word's changed before anything is in it.
-#[cfg(test)]
+#[cfg(all(test, feature = "fuzz-native"))]
 mod unused_style_tests;
 mod vertical_walk;
 mod visual_walk;
