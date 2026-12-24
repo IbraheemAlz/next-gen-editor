@@ -72,8 +72,8 @@ pub mod regen_check;
 mod ppr_splice;
 
 /// Issue #408 — a field's code, with the fields inside it.
-#[path = "writer_field_code.rs"]
-mod field_code;
+#[path = "writer_nested_code.rs"]
+mod nested_code;
 
 /// Issues #112 / #136 — the start tag of a regenerated part's root.
 #[path = "writer_roots.rs"]
@@ -3302,7 +3302,7 @@ fn emit_field_prologue(f: &Field, delete_kind: bool, out: &mut String) {
     } else {
         "w:instrText"
     };
-    field_code::push(&f.instruction, tag, out);
+    nested_code::push(&f.instruction, tag, out);
     out.push_str("<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
 }
 

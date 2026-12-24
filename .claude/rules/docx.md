@@ -1573,7 +1573,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   (`MarkupCapture::close_field_spans`). Result-part fields still span
   paragraphs (TOC). Each case is a `DocxWarning`. Written
   from the model, `{ CODE }` in an instruction is a field again
-  (`writer_field_code.rs`, #408); a picture or a note mark in field code is no
+  (`writer_nested_code.rs`, #408); a picture or a note mark in field code is no
   object.
 - Offsets are remapped by `delete_text`, `split_at`, `concat` and — for
   every in-place text change — `Paragraph::splice_text` (`engine::

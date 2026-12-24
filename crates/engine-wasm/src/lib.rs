@@ -38170,11 +38170,6 @@ mod font_readback_tests;
 #[cfg(test)]
 mod document_lifecycle_tests;
 
-#[cfg(all(test, feature = "fuzz-native"))]
-mod odd_files_open_tests;
-#[cfg(all(test, feature = "fuzz-native"))]
-mod open_repaired_tests;
-
 /// Issue #1190 — content controls that show a value of a data part.
 #[cfg(test)]
 mod bound_data_tests;
@@ -38188,6 +38183,10 @@ mod early_open_tests;
 /// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
 #[cfg(test)]
 mod export_report_tests;
+#[cfg(all(test, feature = "fuzz-native"))]
+mod odd_files_open_tests;
+#[cfg(all(test, feature = "fuzz-native"))]
+mod open_repaired_tests;
 /// Issues #1193 / #1197 — templates, macro files and signed files.
 #[cfg(test)]
 mod word_files_tests;
