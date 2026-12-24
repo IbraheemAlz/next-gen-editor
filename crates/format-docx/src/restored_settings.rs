@@ -113,13 +113,16 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
 /// command of such a build changed any of it.
 fn complete_section(section: &mut SectionProps, page: PageGeometry, format: u8) {
     let complete = |s: &mut SectionProps| {
-        if let Some(xml) = s.source_xml.as_deref() {
-            let read = parse_recorded_sect_pr(xml, page);
+        let Some(xml) = s.source_xml.as_deref() else {
+            return;
+        };
+        let read = parse_recorded_sect_pr(xml, page);
+        if format < RECORDS_VERTICAL_ALIGNMENT {
+            s.v_align = read.v_align;
+        }
+        if format < RECORDS_NOTE_NUMBERING {
             s.footnote_props = read.footnote_props;
             s.endnote_props = read.endnote_props;
-            if format < RECORDS_VERTICAL_ALIGNMENT {
-                s.v_align = read.v_align;
-            }
         }
     };
     complete(section);
