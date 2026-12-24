@@ -13,19 +13,27 @@
 //! - `atoms`: what a character is (a relation, an opening bracket, …) and the
 //!   space between two of them;
 //! - `glyphs`: characters and words become glyphs, brackets grow;
-//! - `setter`: the objects.
+//! - `setter`: the objects;
+//! - `places`: where a caret stands in it, and what a click means (#898).
 //!
 //! A formula nests at most `engine::math::MAX_MATH_DEPTH` objects, so the
 //! setter may recurse; every glyph, rule and repeated part is bounded by the
 //! formula's own bounds.
 
 mod atoms;
+#[cfg(test)]
+mod break_tests;
 mod glyphs;
 #[cfg(test)]
 mod line_tests;
+mod places;
+#[cfg(test)]
+mod places_tests;
 mod setter;
 #[cfg(test)]
 mod tests;
+
+pub use places::{MathPlace, MathRow, MathStroke};
 
 use engine::math::{MathFormula, MathJustify};
 use text_pipeline::{FontId, FontStack};
@@ -47,6 +55,8 @@ pub struct MathBox {
     pub lead: Option<f32>,
     pub runs: Vec<MathGlyphRun>,
     pub rules: Vec<MathRule>,
+    /// Where a caret can stand (#898).
+    pub rows: Vec<MathRow>,
     /// What it reads as ([`MathFormula::linear_text`]).
     pub text: String,
 }
@@ -107,6 +117,8 @@ impl MathBox {
                 .map(|r| r.font.capacity() + r.glyphs.capacity() * std::mem::size_of::<MathGlyph>())
                 .sum::<usize>()
             + self.rules.capacity() * std::mem::size_of::<MathRule>()
+            + self.rows.capacity() * std::mem::size_of::<MathRow>()
+            + self.rows.iter().map(MathRow::heap_bytes).sum::<usize>()
             + self.text.capacity()
     }
 
@@ -125,6 +137,9 @@ impl MathBox {
         }
         for rule in &mut set.rules {
             rule.x += x;
+        }
+        for row in &mut set.rows {
+            row.shift(x, 0.0);
         }
         set.width = width;
         set.slack = empty;
@@ -163,7 +178,7 @@ pub fn layout_formula(formula: &MathFormula, fonts: &FontStack, base: &MathBase<
             MathJustify::Center => mark.is_some(),
             justify => justify == MathJustify::CenterGroup,
         };
-    let (gap, leading) = (0.3 * base.px_size, set.leading());
+    let (gap, leading) = (setter::LINE_GAP * base.px_size, set.leading());
     let mut out = setter::Piece::default();
     let mut previous: Option<(f32, f32)> = None;
     for line in lines {

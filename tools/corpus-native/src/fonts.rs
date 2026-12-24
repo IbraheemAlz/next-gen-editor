@@ -66,6 +66,7 @@ pub fn register_editor_fonts(engine: &mut engine_wasm::Engine) -> Result<(), Str
                 Script::Arabic => Wire::Arabic,
                 /* Issue #490 - the explicit script-neutral default. */
                 Script::Common => Wire::Common,
+                Script::EastAsian => Wire::Han,
                 Script::Other => return None,
             };
             Some(FontPriority {

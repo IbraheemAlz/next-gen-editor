@@ -265,6 +265,8 @@ fn hostile_borders(u: &mut Unstructured) -> BridgeCellBorders {
         left: border_stroke(u),
         bottom: border_stroke(u),
         right: border_stroke(u),
+        tl2br: border_stroke(u),
+        tr2bl: border_stroke(u),
         between: border_stroke(u),
     }
 }
@@ -1796,6 +1798,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                         },
                         false => CellMarginsPatch::Table,
                     }),
+                    text_direction: some(u).then(|| u.arbitrary().unwrap_or_default()),
                 }),
                 cell_margins: some(u).then(|| cell_margins(u)),
             },
@@ -1985,7 +1988,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 5) {
+    Some(match small(u, 6) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2071,6 +2074,21 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             decorative: u.ratio(1, 2).unwrap_or(false),
             story: story_chain(u),
         },
+        /* Issue #934 - in every header, often in place of the last one. */
+        6 => Command::SetPictureWatermark {
+            image: ImageBlob {
+                bytes: vec![0x89, b'P', b'N', b'G'],
+                mime: "image/png".to_string(),
+                width: small(u, 2000),
+                height: u32::arbitrary(u).ok()?,
+            },
+            scale: match small(u, 3) {
+                0 => None,
+                1 => f32::arbitrary(u).ok(),
+                n => Some(n as f32 / 2.0),
+            },
+            washout: u.ratio(1, 2).unwrap_or(true),
+        },
         _ => {
             let at = pos(u);
             Command::SetImageWrap {
@@ -2095,6 +2113,105 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
                 },
             }
         }
+    })
+}
+
+/// Issue #898 - an equation is made and worked in: text that builds up, half
+/// of a structure, signs in any order, and the keys inside.
+fn gen_equation_command(u: &mut Unstructured) -> Option<Command> {
+    let linear = |u: &mut Unstructured| {
+        if u.ratio(1, 2).unwrap_or(false) {
+            let signs = [
+                "a",
+                "x",
+                "1",
+                " ",
+                "+",
+                "-",
+                ",",
+                "^",
+                "_",
+                "/",
+                "(",
+                ")",
+                "[",
+                "|",
+                "\"",
+                "\\",
+                "&",
+                "@",
+                "!",
+                "\u{221A}",
+                "\u{2211}",
+                "\u{25A0}(",
+                "\u{2588}(",
+                "\u{2592}",
+                "\u{2B1A}",
+                "\u{2534}",
+                "\u{AF}",
+                "\u{302}",
+                "\u{3016}",
+                "\u{3017}",
+                "sin ",
+                "lim",
+            ];
+            let mut text = String::new();
+            for _ in 0..=small(u, 9) {
+                text.push_str(u.choose(&signs).ok()?);
+            }
+            return Some(text);
+        }
+        let texts = [
+            "",
+            "x^2 ",
+            "a_1^b ",
+            "(a+b)/c ",
+            "\\sqrt(x) ",
+            "\\sum_(i=1)^n ",
+            "\u{25A0}(\u{2B1A}&\u{2B1A}@\u{2B1A}&\u{2B1A})",
+            "\u{2B1A}/\u{2B1A}",
+            "\u{2588}(a&=b@c)",
+            "((((",
+            "^_/",
+            " ",
+            "\u{2028}",
+            "\u{645}\u{301}\u{1D465}",
+        ];
+        Some((*u.choose(&texts).ok()?).to_string())
+    };
+    Some(match small(u, 9) {
+        0 | 1 => Command::InsertEquation {
+            linear: linear(u)?,
+            replace: u.ratio(1, 4).unwrap_or(false),
+        },
+        2..=4 => Command::InsertText {
+            at: None,
+            text: linear(u)?,
+        },
+        5 | 6 => Command::MoveCaret {
+            direction: *u
+                .choose(&[
+                    MoveDirection::Left,
+                    MoveDirection::Right,
+                    MoveDirection::Up,
+                    MoveDirection::Down,
+                    MoveDirection::LineHome,
+                    MoveDirection::LineEnd,
+                    MoveDirection::NextCell,
+                    MoveDirection::PrevCell,
+                    MoveDirection::OutOfEquation,
+                ])
+                .ok()?,
+            extend: u.ratio(1, 3).unwrap_or(false),
+        },
+        7 | 8 => Command::DeleteAtCaret {
+            forward: u.ratio(1, 2).unwrap_or(false),
+            by_word: u.ratio(1, 4).unwrap_or(false),
+        },
+        _ => Command::SetEquationLayout {
+            display: u.ratio(1, 2).unwrap_or(false),
+            align: u.arbitrary().ok()?,
+        },
     })
 }
 
@@ -2132,6 +2249,7 @@ fn story_chain(u: &mut Unstructured) -> Vec<TextBoxHop> {
 /// - ~5% page / paragraph point commands (`gen_measure_command`, issue
 ///   #503): margins, tab stops, style paragraph patches at Word's bound.
 /// - ~4% bookmarks and references (`gen_reference_command`, issue #866).
+/// - ~4% equations and the keys in them (`gen_equation_command`, issue #898).
 /// - ~24% blind `Command::arbitrary` — full wire-schema breadth, including
 ///   variants the curated generator never touches (`LoadDocx`, `Recover`,
 ///   `SaveDocument`, viewport / zoom / IME commands, …) and out-of-range
@@ -2175,6 +2293,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             67..=71 => gen_measure_command(u),
             72..=76 => gen_table_command(u),
             77..=80 => gen_reference_command(u),
+            81..=84 => gen_equation_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2510,13 +2629,19 @@ classify_variants! {
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
     SetImageAltText { .. } => true, // gen_image_command (#896)
+    InsertEquation { .. } => true, // gen_equation_command (#898)
+    SetEquationLayout { .. } => true, // gen_equation_command (#898)
     DeleteTableSelection { .. } => true, // gen_table_command (#1064)
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
     GoToNote => true, // gen_note_command (#133)
+    StepOut => false, // #167 - the blind draw reaches both
+    StepIn => false,
     GetThemeColors => false,
     SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     EditComment { .. } => false,
+    SetDocumentPassword { .. } => false,
+    SetPictureWatermark { .. } => true, // gen_image_command (#934)
     SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
 }
 
@@ -3320,7 +3445,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 177;
+        const EXPECTED_VARIANT_COUNT: usize = 183;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

@@ -425,6 +425,33 @@ describe('header / footer pictures (#573)', () => {
         expect(pictureHittable(body(), { area: 'TextBox', rid: '1@0' })).toBe(true);
     });
 
+    /* Issue #162 - the text boxes of a header are part of it. */
+    it('a text box of the edited header, and what stands in it, are the header\'s', () => {
+        const BOX = { area: 'TextBox', rid: 'rId7:0@0', band: 'Header' };
+        const inBox = body({
+            story: boxed.story,
+            storyRid: 'rId7:0@0',
+            storyArea: 'TextBox',
+            band: 'Header',
+        });
+        expect(storyOfImage(inBox)).toEqual(BOX);
+        expect(storyMatches(inBox, BOX)).toBe(true);
+        expect(storyMatches(inBox, HEADER), 'the click enters the box first').toBe(false);
+        expect(pictureHittable(inBox, HEADER)).toBe(true);
+        expect(pictureHittable(inHeader, BOX), 'from the text of the box').toBe(true);
+        expect(pictureHittable(inBox, { ...BOX, rid: 'rId7:3@12/0@5' })).toBe(true);
+        for (const other of [
+            undefined,
+            { area: 'TextBox', rid: '0@0' },
+            { area: 'Header', rid: 'rId9' },
+            { area: 'TextBox', rid: 'rId9:0@0', band: 'Header' },
+            { area: 'TextBox', rid: 'rId7:0@0', band: 'Footer' },
+        ]) {
+            expect(pictureHittable(inBox, other), JSON.stringify(other)).toBe(false);
+        }
+        expect(pictureHittable(boxed, BOX), 'a box of the body').toBe(false);
+    });
+
     it('a note\'s pictures are its own, and from a note one click gets to a body picture (#853)', () => {
         const NOTE = { area: 'Footnote', rid: '3' };
         const inNote = body({ storyArea: 'Footnote', storyRid: '3' });

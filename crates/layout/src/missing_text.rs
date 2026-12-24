@@ -1,11 +1,15 @@
-//! Issues #861 / #763 — which characters no loaded face draws.
+//! Issues #861 / #763 / #474 / #1196 — what the loaded faces cannot draw:
+//! characters, the weights and slants of a family, and whole families.
 //!
 //! A shell does not load every face it ships at boot: the symbols and emoji
-//! faces are megabytes most documents never need. The layout is the one that
+//! faces are megabytes most documents never need, and a family's bold and
+//! italic files wait for text that asks for them. The layout is the one that
 //! finds out, while it shapes: every place that paints the visible stand-in
 //! (`glyph_fallback`, a symbol piece, a list marker) names the characters it
-//! stands for here, and `Engine::drain_missing_glyphs` hands them to the
-//! shell, which loads a face that has them (or tells the user there is none).
+//! stands for here, every text drawn thickened or slanted names its style, and
+//! every text drawn in another font than its own names that ([`text_face`]).
+//! `Engine::missing_glyphs_event` hands them to the shell, which loads a face
+//! that has them (or tells the user there is none).
 //!
 //! A thread-local set, like the engine's layout notes: a paragraph is laid
 //! out many calls below the engine, and the set must not become an input of
@@ -16,8 +20,20 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use text_pipeline::{
-    FontStack, LoadedFont, emoji_presentation, grapheme_boundaries, may_hold_emoji, needs_glyph,
+    FamilyMatch, FontId, FontStack, LoadedFont, Resolved, Script, Synthesis, emoji_presentation,
+    grapheme_boundaries, may_hold_emoji, needs_glyph,
 };
+
+/// Issue #474 — a weight and slant text asks for that no loaded face of its
+/// family has. The text is drawn thickened / slanted, in letters of another
+/// width, until the shell loads the family's own file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MissingStyle {
+    /// The family's regular face ([`FontStack::regular_face`]).
+    pub face: FontId,
+    pub bold: bool,
+    pub italic: bool,
+}
 
 /// Characters no loaded face draws as they are meant to be seen: the ones
 /// painted as the stand-in, and text only a face of last resort has
@@ -27,20 +43,79 @@ use text_pipeline::{
 pub struct MissingText {
     /// Meant as text: a text face will do, a colour one if there is no other.
     pub text: BTreeSet<char>,
-    /// Meant as colour emoji, and no loaded colour face has them.
-    pub emoji: BTreeSet<char>,
+    /// Meant as colour emoji, and no loaded colour face has them: of each the
+    /// characters that are meant to be seen, which ONE face must have
+    /// ([`FontStack::resolve_color_cluster`]; issue #908, the emoji face comes
+    /// in parts).
+    pub emoji: BTreeSet<String>,
+    /// The styles that are made up.
+    pub styles: BTreeSet<MissingStyle>,
+    /// Issue #1196 — the font families, as the text names them, that no loaded
+    /// face is of: another one draws the text.
+    pub families: BTreeSet<String>,
 }
 
 impl MissingText {
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.emoji.is_empty()
+        self.text.is_empty()
+            && self.emoji.is_empty()
+            && self.styles.is_empty()
+            && self.families.is_empty()
     }
 }
 
 thread_local! {
     static MISSING: RefCell<MissingText> = const {
-        RefCell::new(MissingText { text: BTreeSet::new(), emoji: BTreeSet::new() })
+        RefCell::new(MissingText {
+            text: BTreeSet::new(),
+            emoji: BTreeSet::new(),
+            styles: BTreeSet::new(),
+            families: BTreeSet::new(),
+        })
     };
+}
+
+/// The face text is set in ([`FontStack::resolve_detailed`]), with what is
+/// not loaded named: the style its family's faces lack (issue #474), and the
+/// family itself when it is another one that is drawn (issue #1196). A page
+/// must be the same whichever file arrived first. Whoever shapes or measures
+/// text asks here; a read-back that draws nothing asks the stack.
+pub fn text_face<'f>(
+    fonts: &'f FontStack,
+    script: Script,
+    family: Option<&str>,
+    bold: bool,
+    italic: bool,
+) -> Option<Resolved<'f>> {
+    let resolved = fonts.resolve_detailed(script, family, bold, italic)?;
+    note_style(fonts, &resolved, bold, italic);
+    if let Some(family) = family
+        && !matches!(
+            resolved.matched,
+            Some(FamilyMatch::Exact | FamilyMatch::Name)
+        )
+    {
+        MISSING.with_borrow_mut(|m| {
+            if !m.families.contains(family) {
+                m.families.insert(family.to_string());
+            }
+        });
+    }
+    Some(resolved)
+}
+
+/// Name the weight and slant `face`, chosen for text that asks for `bold` /
+/// `italic`, does not have.
+pub(crate) fn note_style(fonts: &FontStack, face: &Resolved, bold: bool, italic: bool) {
+    if face.synthesis == Synthesis::default() {
+        return;
+    }
+    let style = MissingStyle {
+        face: fonts.regular_face(face.id).to_string(),
+        bold,
+        italic,
+    };
+    MISSING.with_borrow_mut(|m| m.styles.insert(style));
 }
 
 /// Name the characters of `text` that are meant to be seen and `drawn`
@@ -62,8 +137,11 @@ pub(crate) fn note_undrawn(text: &str, face: &LoadedFont) {
 /// digit of a keycap is not one of them: every text face has it, and a shell
 /// that looks it up among its emoji and symbols faces finds none.
 pub(crate) fn note_emoji(cluster: &str) {
-    let named = cluster.chars().filter(|&c| c > '\u{7e}' && needs_glyph(c));
-    MISSING.with_borrow_mut(|m| m.emoji.extend(named));
+    let seen = cluster.chars().filter(|&c| c > '\u{7e}' && needs_glyph(c));
+    let named: String = seen.collect();
+    if !named.is_empty() {
+        MISSING.with_borrow_mut(|m| m.emoji.insert(named));
+    }
 }
 
 /// Name what no face of `fonts` draws of a text that is not laid out yet (a

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     COPY_LIFE_MS,
     forgetCopies,
+    forgetCopy,
     forgetOldCopies,
     keepCopy,
     keptPictures,
@@ -46,6 +47,16 @@ describe('the kept copy', () => {
         expect(await keptPictures('two', NOW + 1000)).toHaveLength(1);
         await forgetCopies(NOW + 2000);
         expect(await keptPictures('two', NOW + 2000)).toBeUndefined();
+    });
+
+    it('goes when its document gets a password, one from elsewhere stays (#446)', async () => {
+        await forgetCopy('one');
+        expect(await names(), 'nothing is made for that').toEqual([]);
+        await keepCopy('one', NOW, [picture('a', 1)]);
+        await forgetCopy('two');
+        expect(await keptPictures('one', NOW)).toHaveLength(1);
+        await forgetCopy('one');
+        expect(await keptPictures('one', NOW)).toBeUndefined();
     });
 
     it('is not replaced by an older one that was written later', async () => {

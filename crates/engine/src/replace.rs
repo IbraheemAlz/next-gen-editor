@@ -220,11 +220,7 @@ fn edit_in_box<R, F: FnOnce(&mut Vector<Block>) -> R>(
             }
         }
     };
-    if host.steps.len() == 1 {
-        let _ = crate::mutate_paragraph_keep_source(blocks, host, update);
-    } else {
-        let _ = crate::mutate_paragraph_in_top(blocks, host, update);
-    }
+    let _ = crate::mutate_paragraph_keep_source(blocks, host, update);
     out
 }
 

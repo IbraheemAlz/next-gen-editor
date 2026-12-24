@@ -284,15 +284,15 @@ pub(crate) fn run_picture_wrap_roundtrip() -> Result<()> {
                 continue;
             };
             let first = p.inline_objects.iter().find(|io| {
-                /* Issue #941 - VML is saved as it came. */
-                let source = io.source_xml.as_deref().unwrap_or_default();
-                io.anchor.is_none()
-                    && matches!(io.kind, engine::InlineKind::Image { .. })
-                    && !source.starts_with(b"<w:pict")
+                io.anchor.is_none() && matches!(io.kind, engine::InlineKind::Image { .. })
             });
             let Some(at) = first.map(|io| io.at) else {
                 continue;
             };
+            /* Issue #941 - VML says it in its style and its `<w10:wrap>`. */
+            let vml = first
+                .and_then(|io| io.source_xml.as_deref())
+                .is_some_and(|s| s.starts_with(b"<w:pict"));
             let path = BlockPath::top(block as u32);
             let set = |doc: &DocumentTree, wrap| {
                 doc.try_set_picture_wrap_at(&path, at, wrap, PLACE)
@@ -307,7 +307,11 @@ pub(crate) fn run_picture_wrap_roundtrip() -> Result<()> {
                     bail!("step 268a: {what}, block {block} re-read as {got:?}");
                 }
                 let graphic = |xml: &str| xml.matches("<a:graphic ").count();
-                if graphic(&xml) != graphic(&source) || !xml.contains("<wp:wrapSquare ") {
+                let wrap = match vml {
+                    true => "type=\"square\"",
+                    false => "<wp:wrapSquare ",
+                };
+                if graphic(&xml) != graphic(&source) || !xml.contains(wrap) {
                     bail!("step 268a: {what}, block {block}: the drawing is not the same");
                 }
             }

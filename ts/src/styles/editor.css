@@ -97,6 +97,11 @@
     touch-action: manipulation;
 }
 
+/* Issue #167 — a press here takes hold of a text box by its border. */
+.editor-canvas--border {
+    cursor: move;
+}
+
 /* Issue #847 — the Format Painter is armed: a brush beside the text cursor
    (white outline, so it shows on dark text and pictures). */
 .editor-viewport--painting .editor-canvas {
@@ -191,6 +196,25 @@
     pointer-events: auto;
     touch-action: none;
     z-index: 2;
+}
+
+/* Issue #167 — a text box is moved by its border (`BORDER_REACH` on either
+   side of the edge): inside it a press is for its text. */
+.image-body-drag--border {
+    inset: -4px;
+    clip-path: polygon(
+        evenodd,
+        0 0,
+        100% 0,
+        100% 100%,
+        0 100%,
+        0 0,
+        min(8px, 25%) min(8px, 25%),
+        min(8px, 25%) calc(100% - min(8px, 25%)),
+        calc(100% - min(8px, 25%)) calc(100% - min(8px, 25%)),
+        calc(100% - min(8px, 25%)) min(8px, 25%),
+        min(8px, 25%) min(8px, 25%)
+    );
 }
 
 /* Issue #853 — the angle stands above the turned picture's bounding box. */
@@ -496,15 +520,17 @@
     unicode-range: U+20C1, U+FD40-FD4F, U+FDFE-FDFF;
 }
 
-/* Issue #863 - the same for Insert > Emoji: the face the page paints them
-   with. Until it is there the system's own emoji stand in. */
+/* Issue #898 - the ribbon's equations are drawn in the face the page sets
+   formulas in; until it is there, in the system's own. */
 @font-face {
-    font-family: "NGE Emoji";
-    src: url("/fonts/NotoColorEmoji.ttf") format("truetype");
+    font-family: "NGE Math";
+    src: url("/fonts/DejaVuMathTeXGyre.ttf") format("truetype");
     font-display: swap;
 }
 
+/* "NGE Emoji" is the same for Insert > Emoji: `emojiFaces.ts` declares it. */
 :root {
     --nge-font-symbols: "NGE Symbols", ui-sans-serif, system-ui, sans-serif;
     --nge-font-emoji: "NGE Emoji", ui-sans-serif, system-ui, sans-serif;
+    --nge-font-math: "NGE Math", math;
 }

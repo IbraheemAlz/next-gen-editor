@@ -36,8 +36,7 @@
 //! runs one pass with an empty plan, exactly the pre-#82 pipeline.
 
 use crate::boxes::{
-    CellAnchorRef, FloatAnchorRef, FloatBox, LayoutBlock, LineSegment, PageBox, ParagraphBox,
-    Point, WrapSide,
+    FloatAnchorRef, FloatBox, LayoutBlock, LineSegment, PageBox, ParagraphBox, Point, WrapSide,
 };
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::WrapKind;
@@ -406,11 +405,12 @@ pub const FOOTER_ANCHOR_ID: u32 = u32::MAX - 2;
 /// The place of an anchor in its band as one number: its sentinel byte, and
 /// which paragraph of the band that byte is in (two logos in two cells both
 /// stand at byte 0).
-fn band_spot(block: usize, cell: Option<CellAnchorRef>, at: u32) -> u32 {
-    let cell = cell.map_or(0, |c| {
-        [c.row, c.col, c.inner]
-            .iter()
-            .fold(1u32, |n, &i| n.wrapping_mul(1_009).wrapping_add(i as u32))
+fn band_spot(anchor: &FloatAnchorRef, at: u32) -> u32 {
+    let (block, cell) = anchor.place();
+    let cell = cell.map_or(0_u32, |c| {
+        c.0.iter()
+            .flat_map(|step| [step.row, step.col, step.inner])
+            .fold(1, |n: u32, i| n.wrapping_mul(1_009).wrapping_add(i as u32))
     });
     at.wrapping_add((block as u32).wrapping_mul(0x9E37_79B1))
         .wrapping_add(cell.wrapping_mul(0x85EB_CA77))
@@ -418,28 +418,11 @@ fn band_spot(block: usize, cell: Option<CellAnchorRef>, at: u32) -> u32 {
 
 /// Resolve a float's [`FloatKey`] on its page.
 pub fn float_key(page: &PageBox, f: &FloatBox) -> Option<FloatKey> {
-    let id = match f.anchor {
-        FloatAnchorRef::Header { block, cell } => {
-            return Some((HEADER_ANCHOR_ID, band_spot(block, cell, f.at)));
-        }
-        FloatAnchorRef::Footer { block, cell } => {
-            return Some((FOOTER_ANCHOR_ID, band_spot(block, cell, f.at)));
-        }
-        FloatAnchorRef::Body { block, cell } => {
-            let b = page.blocks.get(block)?;
-            match (b, cell) {
-                (LayoutBlock::Paragraph(p), None) => p.source_paragraph_id,
-                (LayoutBlock::Table(t), Some(c)) => {
-                    let row = t.rows.get(c.row)?;
-                    let inner = row.cells.get(c.col)?.content.get(c.inner)?;
-                    row.first_paragraph
-                        .wrapping_add(inner.as_paragraph()?.source_paragraph_id)
-                }
-                _ => return None,
-            }
-        }
-    };
-    Some((id, f.at))
+    Some(match f.anchor {
+        FloatAnchorRef::Header { .. } => (HEADER_ANCHOR_ID, band_spot(&f.anchor, f.at)),
+        FloatAnchorRef::Footer { .. } => (FOOTER_ANCHOR_ID, band_spot(&f.anchor, f.at)),
+        FloatAnchorRef::Body { .. } => (f.anchor.paragraph_id(&page.blocks)?, f.at),
+    })
 }
 
 /// Read a finished page list and produce the plan the next pass should

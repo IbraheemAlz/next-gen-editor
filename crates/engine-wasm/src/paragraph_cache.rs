@@ -217,7 +217,10 @@ fn glyph_heap_bytes(g: &layout::PositionedGlyph) -> usize {
         + match &g.inline_picture {
             Some(layout::InlinePicture::Media(key)) => str_bytes(key),
             Some(layout::InlinePicture::Framed(p)) => {
-                size_of::<layout::FramedPicture>() + ALLOC_OVERHEAD + str_bytes(&p.media_key)
+                size_of::<layout::FramedPicture>()
+                    + ALLOC_OVERHEAD
+                    + str_bytes(&p.media_key)
+                    + p.drawn.as_deref().map_or(0, drawing_bytes)
             }
             Some(layout::InlinePicture::Drawing(d)) => drawing_bytes(d),
             None => 0,
@@ -260,6 +263,7 @@ fn drawing_bytes(d: &layout::DrawingBox) -> usize {
                     size_of::<layout::PathItem>() + ALLOC_OVERHEAD + path.heap_bytes()
                 }
                 layout::DrawingItem::Image(image) => str_bytes(&image.media_key),
+                layout::DrawingItem::Clip(_) | layout::DrawingItem::Unclip => 0,
                 layout::DrawingItem::Text(text) => {
                     alloc_bytes::<LayoutBlock>(text.blocks.len())
                         + text.blocks.iter().map(block_bytes).sum::<usize>()

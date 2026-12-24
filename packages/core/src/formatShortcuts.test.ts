@@ -76,6 +76,7 @@ const TABLE: readonly (readonly [FormatShortcutId, string, string, string, unkno
     ['optional-hyphen', 'Minus', 'CA', 'Ctrl+Alt+-', insert('\u00ad')],
     ['page-break', 'Enter', 'C', 'Ctrl+Enter', { type: 'INSERT_PAGE_BREAK' }],
     ['column-break', 'Enter', 'CS', 'Ctrl+Shift+Enter', { type: 'INSERT_COLUMN_BREAK' }],
+    ['equation', 'Equal', 'A', 'Alt+=', { type: 'INSERT_EQUATION' }],
     ['formatting-marks', 'KeyP', 'CS', 'Ctrl+Shift+P', 'formatting-marks'],
 ];
 
@@ -124,6 +125,17 @@ describe('formatShortcut', () => {
         expect(formatShortcut(press('KeyI', 'CA', 'c'), false)).toEqual({
             type: 'COPY_FORMATTING',
         });
+    });
+
+    it('takes Alt+= where the layout types it', () => {
+        const equation = { type: 'INSERT_EQUATION' };
+        expect(formatShortcut(press('Equal', 'A', '='), false)).toEqual(equation);
+        expect(formatShortcut(press('Digit0', 'AS', '='), false)).toEqual(equation);
+        expect(formatShortcut(press('Equal', 'AS', '+'), false)).toBeUndefined();
+        expect(formatShortcut(press('Equal', 'CA', '='), false)).toBeUndefined();
+        /* Option types a character on a Mac: this one is the not-equal sign. */
+        expect(formatShortcut(press('Equal', 'A', '\u2260'), true)).toBeUndefined();
+        expect(formatShortcutLabel('equation', true)).toBeUndefined();
     });
 
     it('leaves the browser its zoom, on every layout', () => {

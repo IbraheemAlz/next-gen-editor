@@ -218,6 +218,7 @@ pub(crate) fn media_extension_and_type(content_type: &str) -> (&'static str, &'s
         "image/tiff" => ("tiff", "image/tiff"),
         "image/x-emf" | "image/emf" => ("emf", "image/x-emf"),
         "image/x-wmf" | "image/wmf" => ("wmf", "image/x-wmf"),
+        "image/x-pict" | "image/pict" => ("pict", "image/x-pict"),
         "image/svg+xml" => ("svg", "image/svg+xml"),
         _ => ("bin", "application/octet-stream"),
     }

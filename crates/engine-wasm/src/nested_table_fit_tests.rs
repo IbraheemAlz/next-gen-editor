@@ -223,3 +223,58 @@ fn a_grid_wider_than_the_page_keeps_its_widths() {
     assert_eq!(t.columns, vec![400.0, 200.0]);
     assert!(t.size.width > page_w);
 }
+
+/// Issue #184 — the indent of a nested table is room it takes in its cell:
+/// the host's column grows by it, and where the host cannot grow the table
+/// narrows by it. In a right-to-left table it is the other side's.
+#[test]
+fn an_indented_table_fits_its_cell_with_its_indent() {
+    let indented = |twips: i32, rtl: bool| {
+        let mut t = level([2000, 2400], "in", None);
+        t.props.indent_twips = twips;
+        t.props.bidi_visual = rtl;
+        t
+    };
+    let nested = |outer: &TableBox| {
+        let inside = &outer.rows[0].cells[0].content;
+        let t = inside.iter().find_map(LayoutBlock::as_table);
+        t.expect("the nested table").clone()
+    };
+    for rtl in [false, true] {
+        let host = |t| level([1200, 1200], "host", Some(t));
+        let (plain, _) = lay_out(host(indented(0, rtl)));
+        let (outer, page_w) = lay_out(host(indented(900, rtl)));
+        assert_eq!(assert_contained(&outer, 0), 1, "rtl {rtl}");
+        let inner = nested(&outer);
+        assert!(inner.columns[0] >= 100.0 && inner.columns[1] >= 120.0);
+        assert!(outer.columns[0] > plain.columns[0] + 1.0, "rtl {rtl}");
+        assert!(outer.size.width <= page_w + 0.01);
+        let cell = &outer.rows[0].cells[0];
+        let room = cell.size.width - cell.padding_left - cell.padding_right;
+        let before = if rtl {
+            room - inner.origin.x - inner.size.width
+        } else {
+            inner.origin.x
+        };
+        assert!((before - 45.0).abs() < 0.01, "rtl {rtl}: {before} in");
+
+        let (outer, _) = lay_out(fixed(level([3000, 3000], "host", Some(indented(900, rtl)))));
+        assert_eq!(outer.columns, vec![150.0, 150.0], "the host keeps its grid");
+        assert_eq!(assert_contained(&outer, 0), 1, "rtl {rtl}: it narrows");
+    }
+    /* One that hangs out of its cell still asks for its whole width. */
+    let (out, _) = lay_out(level([1200, 1200], "host", Some(indented(-300, false))));
+    let (flush, _) = lay_out(level([1200, 1200], "host", Some(indented(0, false))));
+    assert_eq!(out.columns, flush.columns);
+}
+
+/// ... and the page it makes, pinned.
+#[test]
+fn the_geometry_of_an_indented_nested_table_is_pinned() {
+    let mut inner = level([2000, 2400], "in", None);
+    inner.props.indent_twips = 900;
+    let e = tests::test_engine_with_doc(doc_with(level([1200, 1200], "host", Some(inner))));
+    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    let fp = layout::geometry_fingerprint(&pages);
+    assert_eq!(fp, 0x1bd8_c2fe_c622_4d63, "got {fp:#018x}");
+}
