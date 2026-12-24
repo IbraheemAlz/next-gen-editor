@@ -215,3 +215,93 @@ fn a_cells_borders_say_what_it_shows_over_the_tables_own_lines() {
     assert_eq!(own(&out), Some(top));
     assert_eq!(own(&set(&out, &CellBorders::default()).unwrap()), None);
 }
+
+/// Issue #1405 — a row an edit is not about stays the very same one: the undo
+/// step holds no copy of it, and the layout knows it again.
+#[test]
+fn an_edit_copies_only_the_rows_it_changes() {
+    let path = BlockPath::top(0);
+    let mut doc = DocumentTree::from_text("after").insert_table(path.clone(), 40, 2);
+    /* Row 30 stands and pads otherwise than its table. */
+    let own = RowExceptions {
+        props: StyledTableProps {
+            alignment: Some(Alignment::Center),
+            cell_margins: CellMargins {
+                top_twips: Some(100),
+                ..CellMargins::default()
+            },
+            ..StyledTableProps::default()
+        },
+        ..RowExceptions::default()
+    };
+    let mut t = table(&doc, &path).clone();
+    t.rows[30].props.exceptions = Some(Box::new(own));
+    doc.blocks = [Block::Table(t), doc.blocks[1].clone()]
+        .into_iter()
+        .collect();
+
+    let rect = GridRect {
+        top: 20,
+        left: 1,
+        bottom: 20,
+        right: 1,
+    };
+    let cells = |cells: CellPropsEdit| TablePropsEdit {
+        cells: Some(CellPropsEdit { rect, ..cells }),
+        ..TablePropsEdit::default()
+    };
+    let edits = [
+        (
+            cells(CellPropsEdit {
+                fill: Some(Some([255, 255, 0, 255])),
+                ..CellPropsEdit::default()
+            }),
+            20..21,
+        ),
+        (
+            cells(CellPropsEdit {
+                v_align: Some(VerticalAlign::Bottom),
+                ..CellPropsEdit::default()
+            }),
+            20..21,
+        ),
+        (
+            TablePropsEdit {
+                rows: Some(RowPropsEdit {
+                    rows: (5, 6),
+                    height: Some(RowHeight::AtLeast { twips: 600 }),
+                    ..RowPropsEdit::default()
+                }),
+                ..TablePropsEdit::default()
+            },
+            5..7,
+        ),
+        (
+            TablePropsEdit {
+                alignment: Some(Alignment::End),
+                ..TablePropsEdit::default()
+            },
+            30..31,
+        ),
+        (
+            TablePropsEdit {
+                cell_margins: Some(CellMargins {
+                    top_twips: Some(40),
+                    ..CellMargins::default()
+                }),
+                ..TablePropsEdit::default()
+            },
+            30..31,
+        ),
+    ];
+    let was = &table(&doc, &path).rows;
+    for (edit, rows) in edits {
+        let out = doc.try_edit_table_props(&path, &edit).expect("changes");
+        let now = table(&out, &path).rows.changed_since(was);
+        assert_eq!(now, (rows.clone(), rows), "{edit:?}");
+    }
+    let measured: Vec<i32> = (0..40).map(|r| 300 + r).collect();
+    let out = doc.try_distribute_rows(&path, (12, 14), &measured);
+    let now = table(&out.expect("changes"), &path).rows.changed_since(was);
+    assert_eq!(now, (12..15, 12..15));
+}
