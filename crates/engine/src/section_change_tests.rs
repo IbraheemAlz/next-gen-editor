@@ -74,7 +74,7 @@ const EDITS: [(&str, Edit); 7] = [
         d.try_set_section_title_pg_at(pos(0, 0), true)
     }),
     ("line numbers", |d| {
-        d.try_set_line_numbering_at(&pos(0, 0), Some(LineNumberingPatch::default()))
+        d.try_set_line_numbering_at(pos(0, 0), Some(LineNumberingPatch::default()))
     }),
     ("page borders", |d| {
         let patch = PageBordersPatch {
@@ -87,7 +87,7 @@ const EDITS: [(&str, Edit); 7] = [
             }),
             ..PageBordersPatch::default()
         };
-        d.try_set_page_borders_at(&pos(0, 0), &patch, PageBorderScope::Document)
+        d.try_set_page_borders_at(pos(0, 0), &patch, PageBorderScope::Document)
     }),
 ];
 

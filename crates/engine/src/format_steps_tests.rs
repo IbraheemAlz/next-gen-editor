@@ -59,12 +59,7 @@ fn every_run_steps_from_its_own_size() {
     );
     let targets = d.range_targets(&pos(0, 0), &pos(0, 10));
     let up = d
-        .try_step_font_size(
-            &targets,
-            FontSizeStep::Larger,
-            &defaults(),
-            FormatReview::default(),
-        )
+        .try_step_font_size(&targets, FontSizeStep::Larger, &defaults(), None)
         .expect("stepped");
     let p = para(&up, 0);
     assert_eq!(p.style_at(0).font_size, Some(14.0));
@@ -81,13 +76,8 @@ fn every_run_steps_from_its_own_size() {
         },
     );
     assert!(
-        tiny.try_step_font_size(
-            &targets,
-            FontSizeStep::PointDown,
-            &defaults(),
-            FormatReview::default()
-        )
-        .is_none()
+        tiny.try_step_font_size(&targets, FontSizeStep::PointDown, &defaults(), None)
+            .is_none()
     );
 }
 

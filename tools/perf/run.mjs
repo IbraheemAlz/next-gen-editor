@@ -16,6 +16,16 @@
  * canvases whose display list changed (issue #497). Its p95 is gated by a
  * measured regression pin (`PINS`) under --strict.
  *
+ * And, issue #922, typing in a LONG document: `500p.docx`, with only its
+ * first pages laid out and laid out to its end, a letter, an arrow key,
+ * Enter, Backspace and undo four fifths down, each timed until the engine is
+ * free for the next key. What a key costs follows from what it changes and
+ * from the pages on screen, never from the length of the document: --strict
+ * gates both the time (`PINS`) and the ratio of the two states
+ * (`LONG_DOC_GROWTH`), which does not depend on the machine. The same keys in
+ * a table of 5,000 rows (`table-5000r.docx`), which is one block and still
+ * laid out whole for every edit in it.
+ *
  * Usage:
  *   node run.mjs                    — report only, Tier-2 budgets
  *   node run.mjs --hardware tier-1  — Tier-1 (stricter) budgets
@@ -39,9 +49,7 @@
  * silently turning "open a 50-page document" into something else.
  *
  * Insert latency is measured on the one-page seeded document — the case the
- * §6 <8/16 ms budget targets. Per-keystroke cost on a multi-page document is
- * bounded by the deferred incremental-relayout work (see CLAUDE.md / BACKLOG):
- * the engine relays out the whole document on every edit.
+ * §6 <8/16 ms budget targets.
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -53,6 +61,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PERF_DOC = join(HERE, '..', '..', 'tests', 'perf', '50p.docx');
 /* Issue #379 — the table-heavy repaint fixture. */
 const TABLES_DOC = join(HERE, '..', '..', 'tests', 'perf', 'tables-30p.docx');
+/* Issue #922 — the long document and the long table. */
+const LONG_DOC = join(HERE, '..', '..', 'tests', 'perf', '500p.docx');
+const LONG_TABLE = join(HERE, '..', '..', 'tests', 'perf', 'table-5000r.docx');
 
 const argv = process.argv.slice(2);
 const argValue = (flag, fallback) => {
@@ -110,12 +121,105 @@ const TABLE_REPAINT_KEYSTROKES = 40;
    Re-pin after an INTENDED cost change: run `node run.mjs` three times on a
    quiet machine (load average < 8) and apply the rule above; never to
    silence a breach. */
-const PINS = { tableRepaintP95Ms: 35 };
+const PINS = {
+    tableRepaintP95Ms: 35,
+    /* Issue #922 - a letter and an arrow on page 400 of `500p.docx`, laid out
+       to its end: the MEDIAN of forty, the slowest of three release runs
+       (2026-12-24, a busy machine: load average 53-69) x 1.5, rounded up to
+       5 ms. The p95 of these runs says what else the machine did (9-58 ms).
+       measured p50 ms : letter 19.1 / 12.7 / 14.5 · arrow 10.9 / 3.6 / 7.3
+       before #922     : letter 138 · arrow 123 (load average 35-42)
+       Re-pin by the rule above. */
+    longDocLetterP50Ms: 30,
+    longDocArrowP50Ms: 20,
+};
+
+/* Issue #922 - rounds of the six keys timed in each long document. */
+const LONG_ROUNDS = 40;
+/* ... and what makes them the same on any machine: with all 500 pages laid
+   out a key may cost twice what it costs with the first pages only, plus
+   8 ms (then, before #922: 138 ms against 15, 123 against 5). */
+const LONG_DOC_GROWTH = { factor: 2, plusMs: 8 };
+const NOMINAL_LONG_PAGES = 500;
+/* The table is reported, not gated: it is still laid out whole (#1071).
+   Every undo step keeps a copy of it: forty rounds run out of memory. */
+const LONG_TABLE_ROUNDS = 6;
+const LONG_KEYS = {
+    letter: { type: 'INSERT_TEXT', text: 'x' },
+    arrow: { type: 'MOVE_CARET', direction: 'Right', extend: false },
+    down: { type: 'MOVE_CARET', direction: 'Down', extend: false },
+    Enter: { type: 'SPLIT_PARAGRAPH' },
+    Backspace: { type: 'DELETE_AT_CARET', forward: false, by_word: false },
+    undo: { type: 'UNDO' },
+};
 
 function percentile(samples, p) {
     const sorted = [...samples].sort((a, b) => a - b);
     const rank = Math.ceil((p / 100) * sorted.length) - 1;
     return sorted[Math.min(sorted.length - 1, Math.max(0, rank))];
+}
+
+/**
+ * Issue #922 — type in a long document: open `file` in a page of its own, lay
+ * it out to its end (`whole`) or leave it at its first pages, put the caret
+ * where `caret` says (a command, given the page count) and time each of
+ * `LONG_KEYS` until the engine has answered it AND is free again (a `PING`
+ * behind it): the next key waits for that, not for the reply alone.
+ */
+async function keysInLongDocument(browser, origin, file, { whole, caret, rounds }) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+        await page.goto(origin, { waitUntil: 'load', timeout: 60000 });
+        await page.waitForFunction(() => window.__paintIdle === true, { timeout: 60000 });
+        const pages = await page.evaluate(
+            async ({ bytes, whole }) => {
+                const opened = await window.__dispatch({
+                    type: 'OPEN_DOCUMENT',
+                    bytes: new Uint8Array(bytes),
+                    format: 'docx',
+                    name: 'long.docx',
+                });
+                if (opened.type === 'ERROR') throw new Error(JSON.stringify(opened));
+                const laidOut = await window.__dispatch({
+                    type: 'EXPAND_LAYOUT',
+                    target_y: whole ? 1e9 : 10,
+                });
+                return laidOut.type === 'PAINTED' && laidOut.is_full_layout === whole
+                    ? laidOut.page_count
+                    : null;
+            },
+            { bytes: Array.from(readFileSync(file)), whole },
+        );
+        if (pages === null) return { pages, samples: null };
+        /* The shell mounts its page cards and paints what is on screen. */
+        await page.waitForTimeout(whole ? 3000 : 1500);
+        const samples = await page.evaluate(
+            async ({ caret, keys, rounds }) => {
+                const send = async (cmd) => {
+                    const reply = await window.__dispatch(cmd);
+                    if (reply.type === 'ERROR') throw new Error(JSON.stringify(reply));
+                };
+                await send(caret);
+                await new Promise((done) => setTimeout(done, 1000));
+                const samples = Object.fromEntries(Object.keys(keys).map((k) => [k, []]));
+                for (let round = 0; round <= rounds; round += 1) {
+                    for (const [name, cmd] of Object.entries(keys)) {
+                        const start = performance.now();
+                        await send(cmd);
+                        await send({ type: 'PING' });
+                        /* The first round fills the caches. */
+                        if (round > 0) samples[name].push(performance.now() - start);
+                    }
+                }
+                return samples;
+            },
+            { caret: caret(pages), keys: LONG_KEYS, rounds },
+        );
+        return { pages, samples };
+    } finally {
+        await context.close();
+    }
 }
 
 const devServer = await ensureDevServerOrExit({ label: 'perf' });
@@ -133,6 +237,8 @@ let samples = [];
 let openDocMs = null;
 let openDocPages = null;
 let tables = null;
+let longDoc = null;
+let longTable = null;
 try {
     /* A server this run just booted has transformed nothing yet: its first
        page load pays Vite's one-off module transforms (and the dependency
@@ -267,6 +373,26 @@ try {
     } else {
         console.warn(`[perf] ${TABLES_DOC} missing — skipping table repaint metric (run tools/perf-fixtures)`);
     }
+
+    /* --- Issue #922: typing in a long document --- */
+    const onPage = (pages) => ({ type: 'GO_TO_PAGE', page: Math.max(1, Math.floor((pages * 4) / 5)) });
+    longDoc = {
+        first: await keysInLongDocument(browser, ORIGIN, LONG_DOC, {
+            whole: false,
+            caret: onPage,
+            rounds: LONG_ROUNDS,
+        }),
+        all: await keysInLongDocument(browser, ORIGIN, LONG_DOC, {
+            whole: true,
+            caret: onPage,
+            rounds: LONG_ROUNDS,
+        }),
+    };
+    longTable = await keysInLongDocument(browser, ORIGIN, LONG_TABLE, {
+        whole: true,
+        caret: onPage,
+        rounds: LONG_TABLE_ROUNDS,
+    });
 } finally {
     await browser.close();
     await devServer.stop();
@@ -322,6 +448,24 @@ if (tables !== null) {
     }
 }
 
+const keyTimes = (samples) =>
+    Object.entries(samples)
+        .map(([k, v]) => `${k} ${percentile(v, 50).toFixed(1)} (p95 ${percentile(v, 95).toFixed(1)})`)
+        .join(' · ');
+for (const [name, run] of [
+    ['500p, first pages (#922)  ', longDoc?.first],
+    ['500p, all pages (#922)    ', longDoc?.all],
+    ['5,000-row table (#922)    ', longTable],
+]) {
+    if (!run) continue;
+    console.log(
+        `[perf] ${name}: ` +
+            (run.samples === null
+                ? 'did not open or did not lay out as asked'
+                : `${run.pages} pages · p50 ms ${keyTimes(run.samples)}`),
+    );
+}
+
 /* Gated budgets: cold start, worker boot, SAB transfer, the command burst,
    insert p95 and (issue #476) open-50p - the achievable §6 numbers a
    regression must fail on. */
@@ -373,12 +517,38 @@ if (tables !== null && tables.openMs >= 0) {
     }
 }
 
+/* Issue #922 - a key in a long document: against its pin, and against the
+   same key with only the first pages laid out. */
+if (longDoc !== null) {
+    const { first, all } = longDoc;
+    if (first.samples === null || all.samples === null) {
+        breaches.push('500p.docx did not open or did not lay out as asked');
+    } else {
+        for (const [key, pin] of [
+            ['letter', PINS.longDocLetterP50Ms],
+            ['arrow', PINS.longDocArrowP50Ms],
+        ]) {
+            const few = percentile(first.samples[key], 50);
+            const whole = percentile(all.samples[key], 50);
+            const most = few * LONG_DOC_GROWTH.factor + LONG_DOC_GROWTH.plusMs;
+            const shown = `500p ${key} p50 ${whole.toFixed(1)}ms`;
+            if (whole >= pin) breaches.push(`${shown} (pin ${pin}ms)`);
+            if (whole >= most) {
+                breaches.push(`${shown} against ${few.toFixed(1)}ms with the first pages only`);
+            }
+        }
+        if (Math.abs(all.pages - NOMINAL_LONG_PAGES) > NOMINAL_LONG_PAGES * NOMINAL_PAGE_TOLERANCE) {
+            breaches.push(`500p.docx lays out to ${all.pages} pages, not ~${NOMINAL_LONG_PAGES}`);
+        }
+    }
+}
+
 if (breaches.length) {
     console.error(`[perf] OVER ${hardware} BUDGET — ${breaches.join('; ')}`);
     process.exit(strict ? 1 : 0);
 }
 console.log(
     `[perf] PASS — cold start, worker boot, SAB, command burst, insert p95 and open-doc within ${hardware} budgets; ` +
-        'table-heavy repaint p95 within its pin',
+        'table-heavy repaint p95 and the keys in a 500-page document within their pins',
 );
 process.exit(0);

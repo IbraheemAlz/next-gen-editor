@@ -86,12 +86,30 @@ pub(crate) fn prls(grpprl: &[u8]) -> impl Iterator<Item = Prl<'_>> {
 pub(crate) fn sprm_of_isprm(isprm: u8) -> Option<u16> {
     Some(match isprm {
         0x05 => 0x2403, // sprmPJc80
+        0x07 => 0x2405, // sprmPFKeep
+        0x08 => 0x2406, // sprmPFKeepFollow
+        0x09 => 0x2407, // sprmPFPageBreakBefore
+        0x0C => 0x260A, // sprmPIlvl
+        0x0E => 0x240C, // sprmPFNoLineNumb
+        0x18 => 0x2416, // sprmPFInTable
+        0x19 => 0x2417, // sprmPFTtp
+        0x2C => 0x242A, // sprmPFNoAutoHyph
+        0x33 => 0x2431, // sprmPFWidowControl
+        0x47 => 0x0806, // sprmCFData
+        0x4D => 0x2A0C, // sprmCHighlight
+        0x53 => 0x2A33, // sprmCPlain
         0x55 => 0x0835, // sprmCFBold
         0x56 => 0x0836, // sprmCFItalic
         0x57 => 0x0837, // sprmCFStrike
+        0x5A => 0x083A, // sprmCFSmallCaps
+        0x5B => 0x083B, // sprmCFCaps
         0x5C => 0x083C, // sprmCFVanish
         0x5E => 0x2A3E, // sprmCKul
         0x62 => 0x2A42, // sprmCIco
+        0x68 => 0x2A48, // sprmCIss
+        0x73 => 0x2A53, // sprmCFDStrike
+        0x75 => 0x0855, // sprmCFSpec
+        0x78 => 0x2640, // sprmPOutLvl
         _ => return None,
     })
 }

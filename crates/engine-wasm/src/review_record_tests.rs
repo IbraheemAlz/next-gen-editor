@@ -65,7 +65,7 @@ pub(super) fn save(e: &mut Engine) -> Vec<u8> {
     }
 }
 
-fn track(e: &mut Engine, enabled: bool) {
+pub(super) fn track(e: &mut Engine, enabled: bool) {
     let evt = apply(e, Command::ToggleTrackChanges { enabled });
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
 }
@@ -100,8 +100,8 @@ pub(super) fn assert_same_package(a: &Parts, b: &Parts, what: &str) {
 }
 
 /// `xml` without what a save spells anew for an unchanged document: the cut an
-/// insertion left between two halves of a run, the root's bindings, and
-/// `xml:space`.
+/// insertion left between two halves of a run, the root's bindings,
+/// `xml:space`, and which word names the start side of an indent.
 fn plain_spelling(xml: &str) -> String {
     const END: &str = "</w:r>";
     let body = xml
@@ -126,11 +126,12 @@ fn plain_spelling(xml: &str) -> String {
         }
     }
     out.replace("</w:t><w:t>", "")
+        .replace("<w:ind w:start=", "<w:ind w:left=")
 }
 
 /// The main part and every header and footer read the same in `a` and `b`.
 #[track_caller]
-fn assert_reads_the_same(a: &Parts, b: &Parts, what: &str) {
+pub(super) fn assert_reads_the_same(a: &Parts, b: &Parts, what: &str) {
     for (name, xml) in a {
         let read = ["word/document", "word/header", "word/footer", "word/styles"];
         if read.iter().any(|r| name.starts_with(r)) {

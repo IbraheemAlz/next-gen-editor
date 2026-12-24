@@ -440,11 +440,27 @@ fn a_date_in_an_arabic_sentence_is_marked() {
     assert_eq!(screen(&back), screen(&e));
 }
 
-/// Review mode: the text comes in marked, and "Reject all" gives back the very
-/// document it was typed into.
+/// Review mode: the text comes in marked, and rejecting it gives back the very
+/// document it was typed into, all at once or change by change from either end.
 #[test]
 fn rejecting_typed_arabic_leaves_nothing_behind() {
-    for before in ["word.", "@ word.", "word (@)."] {
+    let all = |e: &mut Engine| {
+        ok(e, Command::RejectAllRevisions);
+    };
+    let one = |e: &mut Engine, pick: fn(&[engine::Change]) -> Option<&engine::Change>| {
+        while let Some(change) = pick(&e.undo.current().changes()) {
+            let changes = Some(change.ids.clone());
+            let accept = false;
+            ok(e, Command::ResolveSelectedChanges { accept, changes });
+        }
+    };
+    let first = |e: &mut Engine| one(e, |changes| changes.first());
+    let last = |e: &mut Engine| one(e, |changes| changes.last());
+    let ways: [&dyn Fn(&mut Engine); 3] = [&all, &first, &last];
+    for (before, reject) in ["word.", "@ word.", "word (@)."]
+        .into_iter()
+        .flat_map(|before| ways.map(|way| (before, way)))
+    {
         let mut e = new_document();
         keys(&mut e, before);
         let was = e.undo.current().clone();
@@ -454,7 +470,7 @@ fn rejecting_typed_arabic_leaves_nothing_behind() {
         ok(&mut e, select(pos(0, end - 1), pos(0, end - 1)));
         keys(&mut e, " @ x @");
         assert_ne!(body(&e), marks);
-        ok(&mut e, Command::RejectAllRevisions);
+        reject(&mut e);
         assert_eq!(body(&e), marks);
         let (now, was) = (e.undo.current(), &was);
         let (now, was) = (now.nth_paragraph(0), was.nth_paragraph(0));

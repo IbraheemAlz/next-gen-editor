@@ -6,12 +6,7 @@
 import type { Command } from '../engine/types';
 import type { EngineClient } from '../engine/engine-client';
 import { insertPictures, readPictures } from '@nge/core/picture-files';
-import {
-    clearSelectedImage,
-    deviceRatio,
-    editingStoryForPointer,
-    headerFooterZoneAt,
-} from '../state/engine-store';
+import { deviceRatio, editingStoryForPointer, headerFooterZoneAt } from '../state/engine-store';
 
 /** A point of a page, in the page's own device pixels. */
 export interface PagePoint {
@@ -75,7 +70,6 @@ export async function dropPictures(
     const insert = insertPictures(pictures);
     if (!insert) return;
     if (to) {
-        clearSelectedImage();
         for (const step of wayTo(to, editingStoryForPointer())) void client.dispatch(step);
     }
     await client.dispatch(insert.command, insert.transfer);

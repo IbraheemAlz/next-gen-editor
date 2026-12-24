@@ -31,10 +31,6 @@ const FIT_MODES: readonly { fit: ImageFit; label: string; hint: string }[] = [
 export interface InsertImageButtonProps {
     /** Default fit mode applied at insert. Default: `FitWidth`. */
     defaultFit?: ImageFit;
-    /** Called right before the pictures go in, like `SymbolPicker`'s: a host
-     *  that keeps a selection of its own (a selected picture) moves the caret
-     *  behind it first; `false`: nothing can go there. */
-    beforeInsert?: () => boolean;
 }
 
 export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
@@ -54,7 +50,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
         try {
             const { pictures, leftOut } = await readPictures(files);
             engine.reportPasteNotes?.(leftOut);
-            if (pictures.length === 0 || props.beforeInsert?.() === false) return;
+            if (pictures.length === 0) return;
             await cmd.insertImageAtCaret(pictures, fit());
         } finally {
             setBusy(false);

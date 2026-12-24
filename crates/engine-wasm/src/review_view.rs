@@ -512,15 +512,20 @@ impl Engine {
     }
 
     /// The flavour of the selection `anchor` / `caret` of the story `at` of
-    /// the document in front.
+    /// the document in front, which was one of `was` on the other side: a
+    /// picture that is there too stays selected as one (issue #1024).
     fn selection_kind_in(
         &self,
         at: &StoryRef,
+        was: &SelectionKind,
         anchor: &BridgeLogicalPos,
         caret: &BridgeLogicalPos,
     ) -> SelectionKind {
         if anchor == caret {
             return SelectionKind::Linear;
+        }
+        if matches!(was, SelectionKind::Object { .. }) {
+            return was.clone();
         }
         let doc = self.undo.current();
         if at.is_body() {
@@ -547,7 +552,7 @@ impl Engine {
             anchor = caret.clone();
         }
         let shown = lens.story_shown(at).unwrap_or_default();
-        let kind = self.selection_kind_in(&shown, &anchor, &caret);
+        let kind = self.selection_kind_in(&shown, &sel.kind, &anchor, &caret);
         let ideal_x = sel.ideal_x;
         let out = SelectionState {
             anchor,
@@ -571,7 +576,7 @@ impl Engine {
             lens,
             story: at.clone(),
         };
-        let (anchor, caret) = if !matches!(sel.kind, SelectionKind::Linear) {
+        let (anchor, caret) = if matches!(sel.kind, SelectionKind::TableCells { .. }) {
             (
                 way.pos(&sel.anchor, Reach::Caret),
                 way.pos(&sel.caret, Reach::Caret),
@@ -588,7 +593,7 @@ impl Engine {
             if backward { (to, from) } else { (from, to) }
         };
         SelectionState {
-            kind: self.selection_kind_in(at, &anchor, &caret),
+            kind: self.selection_kind_in(at, &sel.kind, &anchor, &caret),
             anchor,
             caret,
             ideal_x: sel.ideal_x,

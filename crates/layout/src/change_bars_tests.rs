@@ -262,3 +262,45 @@ fn a_bar_stands_outside_of_line_numbers() {
     assert_eq!(bar_at(30.0, true), 586.0);
     assert_eq!(bar_at(48.0, false), 1.0, "still on the page");
 }
+
+/// Issue #722 — a note in a column has its bar beside that column, also where
+/// the text of the page stands in one.
+#[test]
+fn a_note_in_a_column_has_its_bar_there() {
+    let layout =
+        engine::ColumnLayout::resolve(&engine::ColumnSpec::equal(2, 20.0), 500.0, 1.0, false);
+    let entry = |id: u32, column: usize| crate::FootnoteEntry {
+        id,
+        kind: engine::NoteKind::Footnote,
+        marker: String::new(),
+        origin: Point {
+            x: layout.column(column).x,
+            y: 0.0,
+        },
+        width: layout.column(column).width,
+        blocks: vec![LayoutBlock::Paragraph(para(0.0, 1, &[(0, 10)]))],
+        first_block_index: 0,
+        continued_from_previous: false,
+        continues_on_next: false,
+    };
+    let mut page = page(vec![LayoutBlock::Paragraph(para(0.0, 1, &[(0, 10)]))]);
+    page.footnotes.y = 700.0;
+    page.footnotes.entries = vec![entry(1, 0), entry(2, 1)];
+    page.footnotes.columns = vec![ColumnRegion {
+        first_block: 0,
+        last_column: 1,
+        top: 0.0,
+        bottom: 10.0,
+        layout: layout.clone(),
+    }];
+    mark_changed_lines(&mut page, STYLE);
+    let at: Vec<(f32, f32)> = page
+        .decor
+        .change_bars
+        .bars
+        .iter()
+        .map(|b| (b.0, b.1))
+        .collect();
+    /* 24 from the text; in the middle of the gap of 20. */
+    assert_eq!(at, [(25.0, 50.0), (25.0, 700.0), (299.0, 700.0)]);
+}

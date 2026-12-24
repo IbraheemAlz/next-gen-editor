@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, documentText, openTab, settle } from './helpers/editor';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
+import { newDocument } from './helpers/files';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 
 /* Issue #852 — Arabic typed here is Arabic in Word. Word reads the direction
@@ -50,7 +51,7 @@ async function stops(page: Page, forward: string, n: number): Promise<number[]> 
 
 test('Arabic typed on the keyboard is saved the way Word saves it', async ({ page }) => {
     await boot(page);
-    await clear(page);
+    await newDocument(page);
     const line = 'نص word (نص) 12 نص.';
     await page.locator(INPUT).focus();
     await page.keyboard.type(line);

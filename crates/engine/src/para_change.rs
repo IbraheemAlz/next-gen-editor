@@ -141,28 +141,6 @@ pub(crate) fn reject(para: &mut Paragraph, cascade: &StyleCascade<'_>, defaults:
     para.dirty = true;
 }
 
-/// Issue #847 — who records what a formatting command changed when it
-/// changes characters AND paragraphs in one step (Clear Formatting, the
-/// Format Painter): `runs` the character half (`<w:rPrChange>`),
-/// `paragraphs` the paragraph half (`<w:pPrChange>`). Both `None`: review
-/// mode is off. A story records its character half only (issue #368:
-/// paragraph properties changed inside a story are not recorded).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FormatReview<'a> {
-    pub runs: Option<ReviewStamp<'a>>,
-    pub paragraphs: Option<ReviewStamp<'a>>,
-}
-
-impl<'a> FormatReview<'a> {
-    /// Both halves recorded under `stamp` (`None`: neither) — the body.
-    pub fn both(stamp: Option<ReviewStamp<'a>>) -> Self {
-        Self {
-            runs: stamp,
-            paragraphs: stamp,
-        }
-    }
-}
-
 /// Issue #662 — the paragraph-property state a `<w:pPrChange>` records and
 /// a rejection restores: the style and the direct properties with the
 /// paragraph's OWN list binding ([`Paragraph::direct_list_binding`]). Left
@@ -328,14 +306,14 @@ impl DocumentTree {
     /// `self` is what it made of `before` (same blocks, same text). The
     /// character half of a target is its covered bytes and mark
     /// ([`Paragraph::settle_run_changes`]), the paragraph half its properties
-    /// ([`Paragraph::settle_props_change`]); [`FormatReview`] says which is
-    /// recorded. A record the command returned its text, mark or paragraph
+    /// ([`Paragraph::settle_props_change`]); both are recorded with
+    /// `review`. A record the command returned its text, mark or paragraph
     /// to is dropped either way.
     pub(crate) fn settle_format_changes(
         &self,
         before: &DocumentTree,
         targets: &[RangeTarget],
-        review: FormatReview<'_>,
+        review: Option<ReviewStamp<'_>>,
     ) -> Self {
         /* Only the paragraphs with something to settle are visited, as in
         [`Self::settle_paragraph_changes`]. */
@@ -345,10 +323,10 @@ impl DocumentTree {
                 let now = self.paragraph_at_path(&target.path)?;
                 let was = before.paragraph_at_path(&target.path)?;
                 let runs = runs_moved(now, was)
-                    && (review.runs.is_some()
+                    && (review.is_some()
                         || !now.revisions.is_empty()
                         || !now.mark_revisions.is_empty());
-                let props = (review.paragraphs.is_some() || now.props_change().is_some())
+                let props = (review.is_some() || now.props_change().is_some())
                     && now.props_state() != was.props_state();
                 (runs || props).then_some((target, was))
             })
@@ -367,8 +345,8 @@ impl DocumentTree {
                 para.style_id.as_deref(),
             );
             let covered = (para.snap_offset(target.lo), para.snap_offset(target.hi));
-            let props = para.settle_props_change(was, review.paragraphs);
-            let runs = para.settle_run_changes_in(was, covered, review.runs, &look);
+            let props = para.settle_props_change(was, review);
+            let runs = para.settle_run_changes_in(was, covered, review, &look);
             props || runs
         });
         if changed {

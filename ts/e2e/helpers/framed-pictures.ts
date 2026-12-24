@@ -35,6 +35,9 @@ export const PAPER = [255, 255, 255];
 export const FRAME = { w: 1_828_800, h: 914_400 };
 
 export type Framed = Img & {
+    /** What a floating picture's distances are measured from. */
+    frame_x: number;
+    frame_y: number;
     rotation_deg: number;
     floating: boolean;
     framing?: {

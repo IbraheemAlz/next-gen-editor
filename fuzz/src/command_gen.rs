@@ -2447,6 +2447,7 @@ classify_variants! {
     SetPageColor { .. } => false,
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
+    SelectObject { .. } => false, // #1024 - the blind draw reaches it
     InsertPageNumbers { .. } => true, // gen_reference_command (#1050)
     RemovePageNumbers => true, // gen_reference_command (#1050)
     SetPageNumbering { .. } => true, // gen_reference_command (#1050)
@@ -3259,7 +3260,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 169;
+        const EXPECTED_VARIANT_COUNT: usize = 170;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

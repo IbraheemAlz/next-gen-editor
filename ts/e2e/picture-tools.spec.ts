@@ -502,14 +502,18 @@ test('a floating picture is resized from the handle, its opposite corner stays; 
     const stays = at(larger, 1, 1);
     expect(Math.hypot(stays.x - opposite.x, stays.y - opposite.y)).toBeLessThan(2);
 
-    /* A step of the grid is 1/8 in, with Ctrl one pixel. */
+    /* A step of the grid is 1/8 in, with Ctrl one pixel. Measured from the
+       paragraph it belongs to: the text above runs around it too, and takes a
+       line more or less as it moves. */
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const offset = (im: Framed): [number, number] => [
+        im.rect.x - im.frame_x,
+        im.rect.y - im.frame_y,
+    ];
+    const start = offset(larger);
     const place = async (): Promise<[number, number]> => {
-        const { rect } = (await framed(page))[4]!;
-        return [
-            Math.round((rect.x - larger.rect.x) / dpr),
-            Math.round((rect.y - larger.rect.y) / dpr),
-        ];
+        const [x, y] = offset((await framed(page))[4]!);
+        return [Math.round((x - start[0]) / dpr), Math.round((y - start[1]) / dpr)];
     };
     const zoom = larger.rect.w / dpr / (larger.width_emu / 9_525);
     for (const key of ['ArrowRight', 'ArrowRight', 'ArrowDown']) await page.keyboard.press(key);

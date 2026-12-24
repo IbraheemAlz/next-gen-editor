@@ -8,8 +8,6 @@
 import { batch, createSignal, getOwner, onCleanup } from 'solid-js';
 import type { EngineClient } from '../engine/engine-client';
 import type {
-    A11yNode,
-    A11yTable,
     Alignment,
     AttrsMixed,
     BlockPath,
@@ -30,14 +28,13 @@ import { topPos } from '../engine/types';
 import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
-    SENTINEL_LEN,
     adjacentPicture,
-    leavesPicture,
     pictureHittable,
     storyMatches,
     storyOfImage,
     type ActiveStory,
 } from '../input/image-keys';
+import { ObjectSelection, type SelectedObject } from './object-selection';
 import { onFrame } from '../input/picture-frame';
 import {
     applyCaretAtOnce,
@@ -142,18 +139,37 @@ export function enginePageTopDevice(idx: number): number | null {
     return latestPageTops?.[idx] ?? null;
 }
 
+/** A top and a bottom edge per page (page-local device px). */
+interface PageEdges {
+    tops: number[];
+    bottoms: number[];
+}
+
+/** Whether `a` and `b` hold the same numbers in each of `keys`. */
+function sameColumns<K extends string>(
+    a: Record<K, number[]> | null,
+    b: Record<K, number[]> | null,
+    keys: readonly K[],
+): boolean {
+    if (!a || !b) return a === b;
+    return keys.every((k) => {
+        const [x, y] = [a[k], b[k]];
+        return x.length === y.length && x.every((v, i) => v === y[i]);
+    });
+}
+
 /* Phase 3 (#39) — per-page margins + heights (device px) mirrored for
  * the non-reactive pointer path's header/footer zone gate, and the
  * active story ref for its already-in-this-story exemption. Margins
  * ride every `Painted` (real + synthetic), so the gate stays exact for
  * mixed-geometry sections without a mid-gesture worker round-trip. */
-let latestPageMargins: { tops: number[]; bottoms: number[] } | null = null;
+let latestPageMargins: PageEdges | null = null;
 let latestPageHeights: number[] | null = null;
 /* Issue #71 — per-page EFFECTIVE body extents (page-local device px).
  * Once a band spills past its margin the paginator pushes the body
  * edge, and the whole painted band must stay double-clickable — these
  * supersede the raw margins for the zone gate when present. */
-let latestContentExtents: { tops: number[]; bottoms: number[] } | null = null;
+let latestContentExtents: PageEdges | null = null;
 
 const [editingStorySig, setEditingStorySig] = createSignal<
     BridgeStoryRef | undefined
@@ -221,8 +237,9 @@ export function selectionViewForPointer(): { rects: Rect[]; kind: SelectionKind 
 
 /* Issue #44 — inline-image geometry + selection. `imageRectsSig` holds
  * every image's CSS-px rect + resize address (refreshed after each paint
- * via GET_IMAGE_RECTS); `selectedImageSig` is the image the user clicked,
- * driving the resize-handle overlay. Both are module-level Solid signals
+ * via GET_IMAGE_RECTS); `selectedImageSig` is the one the engine has selected
+ * (`ObjectSelection`, issue #1024), driving the resize-handle overlay. Both
+ * are module-level Solid signals
  * (one editor instance) so the non-reactive pointer path can select an
  * image on pointerdown and the reactive overlay can render its handles. */
 export interface ImageRectCss {
@@ -287,26 +304,27 @@ export interface ImageAddr {
     storyArea?: HeaderFooterArea | undefined;
     storyRid?: string | undefined;
     /** Issue #506 — set while the picture is selected but no
-     *  `GET_IMAGE_RECTS` reply has listed it yet (the object selection an
-     *  `INSERT_IMAGE` leaves behind, until the paint's rect query answers):
-     *  what the key path needs meanwhile. The first refresh that lists the
-     *  picture drops it; one that does not drops the selection. */
+     *  `GET_IMAGE_RECTS` reply has listed it yet (one just put in): what the
+     *  key path needs meanwhile. */
     unlisted?: { rtl: boolean };
-    /** Issue #789 — the picture is selected because it was just put in (a
-     *  paste, the toolbar), not because the user selected it: a paste goes
-     *  in behind it instead of replacing it (`pasteOver`). A click or Tab
-     *  selects it for good (`selectImage` leaves this out). */
+    /** Issue #789 — `SelectedObject.inserted`. */
     inserted?: true;
 }
 const [imageRectsSig, setImageRectsSig] = createSignal<ImageRectCss[]>([]);
-const [selectedImageSig, setSelectedImageSig] = createSignal<ImageAddr | null>(null);
-/* Issue #506 — the caret overlay stays hidden while this is set: a key that
- * LEAVES the object selection posts the command that places the caret, and
- * until its reply lands the engine's caret is still the stale one the
- * object selection had replaced (the parked caret flashed there for a
- * frame). Released in the same task as that reply's caret update. */
+const [selectedImageSig, setSelectedImageSig] = createSignal<ImageAddr | null>(null, {
+    equals: (a, b) =>
+        a === b ||
+        (a !== null &&
+            b !== null &&
+            sameImageAddr(a, b) &&
+            a.inserted === b.inserted &&
+            a.unlisted?.rtl === b.unlisted?.rtl),
+});
+/* Issue #506 — the caret overlay stays hidden while this is set: a command
+ * has left the object selection, and until it is answered the last caret is
+ * the one the object selection had replaced. Released in the task of that
+ * answer, together with the caret it brings. */
 const [caretHeldSig, setCaretHeldSig] = createSignal(false);
-let caretHoldToken = 0;
 
 /** Latest image rects (CSS px) for the non-reactive pointer path. */
 export function imageRectsForPointer(): ImageRectCss[] {
@@ -335,15 +353,6 @@ const storyKey = (a: ImageAddr): string =>
 export const sameImageAddr = (a: ImageAddr, b: ImageAddr): boolean =>
     a.at === b.at && samePath(a.path, b.path) && storyKey(a) === storyKey(b);
 
-/** The address of a listed picture. */
-const addrOf = (im: ImageRectCss): ImageAddr => ({
-    path: im.path,
-    at: im.at,
-    story: im.story,
-    storyArea: im.storyArea,
-    storyRid: im.storyRid,
-});
-
 /** The picture under a document-absolute CSS point that a click may select
  *  while the engine edits `active` (`pictureHittable`, issue #573: only
  *  the active story's drawings when a header / footer is edited, never a
@@ -367,26 +376,48 @@ export function imageAtPoint(
     return hits[hits.length - 1];
 }
 
-/** Object-select `im` (resize handles, the caret hidden). */
-export function selectImage(im: ImageRectCss): void {
-    setSelectedImageSig(addrOf(im));
+/** Select `im` as an object, for the next command and on the page (handles, no
+ *  caret). Its story is the one being edited, or the caller has just sent the
+ *  engine there. */
+export function selectImage(
+    client: Pick<EngineClient, 'dispatch'>,
+    im: Omit<SelectedImageForKeys, 'rtl' | 'floating'>,
+): void {
+    const story = storyOfImage(im);
+    const { path, at } = im;
+    client
+        .dispatch({
+            type: 'SELECT_OBJECT',
+            path,
+            at,
+            ...(story && { story_area: story.area as HeaderFooterArea, story_rid: story.rid }),
+        })
+        .catch((e: unknown) => console.error('select the picture failed', e));
 }
 
-/** Select the image under a document-absolute CSS point, if any. Returns
- *  the picture when one was hit (and selected); `undefined` clears the
- *  selection. Called synchronously by the pointer path before it places a
- *  caret. Issue #506 — a body or text-box picture can be hit from the body
- *  or a text box; the pointer path enters the picture's story in the same
- *  click when it is not the active one. Issue #573 — while a header /
- *  footer is edited only its own pictures (`imageAtPoint`). */
-export function selectImageByPoint(cssX: number, cssY: number): ImageRectCss | undefined {
-    const hit = imageAtPoint(cssX, cssY, activeStoryForKeys());
-    if (hit) {
-        selectImage(hit);
-        return hit;
+/** The address of the object the engine has selected, from the list of
+ *  pictures; `null` when the list, being `listed`, does not have it. A picture
+ *  in a text box needs the list, which names the boxes around it. */
+function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
+    const { path, at, story, rtl } = object;
+    const inserted = object.inserted && { inserted: true as const };
+    const im = imageRectsSig().find(
+        (r) => r.at === at && samePath(r.path, path) && storyMatches(r, story),
+    );
+    if (im) {
+        const { storyArea, storyRid } = im;
+        return { path, at, story: im.story, storyArea, storyRid, ...inserted };
     }
-    setSelectedImageSig(null);
-    return undefined;
+    if (listed || story?.area === 'TextBox') return null;
+    return {
+        path,
+        at,
+        story: [],
+        storyArea: story?.area as HeaderFooterArea | undefined,
+        storyRid: story?.rid,
+        unlisted: { rtl },
+        ...inserted,
+    };
 }
 
 /** What the key path needs of the selected picture (`input/image-keys.ts`
@@ -405,9 +436,8 @@ export function selectedObject(): ImageRectCss | undefined {
 
 /** Issue #554 — the selected picture's current rect, for the non-reactive
  *  key path (`undefined` when nothing is selected or the engine no longer
- *  lists it). Issue #506 — a picture selected by its own insert answers
- *  from its address until the rect query lists it, so a key typed in that
- *  window still resolves against the picture. */
+ *  lists it). Issue #506 — one the rect query has not listed yet answers
+ *  from its address. */
 export function selectedImageForKeys(): SelectedImageForKeys | undefined {
     const sel = selectedImageSig();
     if (!sel) return undefined;
@@ -427,51 +457,6 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
     return undefined;
 }
 
-/** Issue #866 — the selected picture's place in the text, while the engine
- *  edits the story the picture is in. */
-export function selectedPictureRange(): LogicalRange | undefined {
-    const img = selectedImageForKeys();
-    if (!img || !storyMatches(img, editingStoryForKeys())) return undefined;
-    const at = (offset: number): LogicalPos => ({ path: img.path, offset });
-    return { start: at(img.at), end: at(img.at + SENTINEL_LEN) };
-}
-
-/** Issue #789 — whether the selected picture is selected only because it was
- *  just put in (`ImageAddr.inserted`). */
-export const pictureJustInserted = (): boolean => selectedImageSig()?.inserted === true;
-
-/** Issue #789 — whether `range` covers exactly the picture's sentinel. */
-export const coversPicture = (range: LogicalRange, im: Pick<ImageAddr, 'path' | 'at'>): boolean =>
-    range.start.offset === im.at &&
-    range.end.offset === im.at + SENTINEL_LEN &&
-    samePath(range.start.path, im.path) &&
-    samePath(range.end.path, im.path);
-
-/** Clear any selected-image state (e.g. on a caret-placing click). */
-export function clearSelectedImage(): void {
-    setSelectedImageSig(null);
-}
-
-/** Issue #506 — leave the object selection. With `settled` (the reply to
- *  the command that places the caret, posted by the key that left it) the
- *  caret overlay stays hidden until that reply lands, instead of flashing
- *  the stale engine caret for a frame; the release runs in the same task
- *  as the reply's caret update. Without it the caret shows at once (the
- *  engine caret is where the next command acts). */
-export function leaveImageSelection(settled?: Promise<unknown>): void {
-    batch(() => {
-        if (settled) {
-            const token = ++caretHoldToken;
-            setCaretHeldSig(true);
-            const release = (): void => {
-                if (token === caretHoldToken) setCaretHeldSig(false);
-            };
-            settled.then(release, release);
-        }
-        setSelectedImageSig(null);
-    });
-}
-
 /* Issue #506 — a press on a picture of a story that is NOT the active one
  * (a text-box picture from the body or from another box, a body picture
  * from inside a box: #220) enters the picture's story and selects it in
@@ -489,17 +474,14 @@ export { storyOfImage };
 
 /** Record that `settled` (a `PLACE_CARET_AT_POINT`) enters `target`. When
  *  it lands in another story (the press was on a part of a box picture
- *  outside the box's frame, or on a body picture under a box), the
- *  selected picture of that story cannot stay selected: only the active
- *  story's pictures are selectable. */
+ *  outside the box's frame, or on a body picture under a box), the engine
+ *  refuses to select the picture: only the active story's pictures are
+ *  selectable. */
 export function noteStoryEntry(target: ActiveStory | undefined, settled: Promise<unknown>): void {
     const token = ++storyEntryToken;
     pendingStoryEntry = { target, token };
     const done = (): void => {
-        if (pendingStoryEntry?.token !== token) return;
-        pendingStoryEntry = null;
-        const sel = selectedImageForKeys();
-        if (sel && !storyMatches(sel, editingStoryForKeys())) setSelectedImageSig(null);
+        if (pendingStoryEntry?.token === token) pendingStoryEntry = null;
     };
     settled.then(done, done);
 }
@@ -611,12 +593,6 @@ export function createEngineStore(client: EngineClient) {
     const [uiError, setUiError] = createSignal<string | null>(null, {
         equals: false,
     });
-    /* Mirror of every table in the document — extracted from the a11y
-       delta stream so the Table panel can list/target tables by
-       BlockPath::top(block_index). The current paragraph-flat
-       LogicalPos can't address a cell, so PR 3b targets tables by
-       block index rather than by caret position. */
-    const [tables, setTables] = createSignal<A11yTable[]>([]);
     /* PR 4 — selection flavour. Linear by default; `TableCells` when the
        drag stayed inside a single table and covered multiple cells. */
     const [selectionKind, setSelectionKind] = createSignal<SelectionKind>({ kind: 'LINEAR' });
@@ -637,39 +613,43 @@ export function createEngineStore(client: EngineClient) {
        block; gates the shell's scroll-driven EXPAND_LAYOUT dispatches
        (an expand past a fully-laid-out tail would repaint for nothing). */
     const [isFullLayout, setIsFullLayout] = createSignal(false);
-    const [pageGeometry, setPageGeometry] = createSignal<PageGeometry | null>(null);
+    /* Issue #922 — the geometry signals move only with the numbers: every
+       keystroke paints, and each page card reads them. */
+    const [pageGeometry, setPageGeometry] = createSignal<PageGeometry | null>(null, {
+        equals: (a, b) => a?.ratio === b?.ratio && sameColumns(a, b, ['tops', 'heights', 'widths']),
+    });
+    const sameEdges = {
+        equals: (a: PageEdges | null, b: PageEdges | null) => sameColumns(a, b, ['tops', 'bottoms']),
+    };
     /* Phase 3 (#39) — reactive per-page margins (device px) for the
        StoryModeOverlay's dim + band-outline geometry. */
-    const [marginGeometry, setMarginGeometry] = createSignal<{
-        tops: number[];
-        bottoms: number[];
-    } | null>(null);
+    const [marginGeometry, setMarginGeometry] = createSignal<PageEdges | null>(null, sameEdges);
     /* Issue #505 — reactive twin of `latestContentExtents` (page-local
        device px of each page's EFFECTIVE body top / bottom edge: the
        margins pushed inward by a band that overflows them). The story
        overlay outlines the band the zone gate tests against, so the
        band you double-click, the band that lights up and the band the
        entry caret sits in are one region. */
-    const [contentGeometry, setContentGeometry] = createSignal<{
-        tops: number[];
-        bottoms: number[];
-    } | null>(null);
-    let nodes: A11yNode[] = [];
+    const [contentGeometry, setContentGeometry] = createSignal<PageEdges | null>(null, sameEdges);
     let announced = false;
-
-    const recomputeTables = (): void => {
-        const out: A11yTable[] = [];
-        for (const n of nodes) if (n.kind === 'TABLE') out.push(n);
-        setTables(out);
-    };
 
     /** `PAINTED.image_count`: every picture of the body and its text boxes
      *  (and of the header, footer or note being edited), laid out or not. */
     let imageCount = 0;
+    /* Issue #1024 — the picture the engine has selected, on the page. */
+    const objects = new ObjectSelection((what, listed) => {
+        const object = typeof what === 'object' ? what : undefined;
+        const addr = object ? imageAddr(object, listed) : null;
+        batch(() => {
+            setCaretHeldSig(what === 'waiting');
+            setSelectedImageSig(addr);
+        });
+        if (object && !listed && (!addr || addr.unlisted)) void refreshImageRects();
+    });
+    client.observeCommands(objects);
+
     /* Issue #44 — query image geometry and mirror it (device px → CSS
-       px) into the module-level signal the overlay + pointer path read.
-       If the currently-selected image vanished (deleted / undo), drop the
-       selection so stale handles never linger. */
+       px) into the module-level signal the overlay + pointer path read. */
     const refreshImageRects = async (): Promise<void> => {
         try {
             const evt = await client.dispatch({ type: 'GET_IMAGE_RECTS' });
@@ -698,39 +678,11 @@ export function createEngineStore(client: EngineClient) {
             }));
             batch(() => {
                 setImageRectsSig(rects);
-                reselectUndonePicture(rects);
-                const sel = selectedImageSig();
-                const listed = sel && rects.find((r) => sameImageAddr(r, sel));
-                if (sel && !listed) {
-                    setSelectedImageSig(null);
-                } else if (listed && sel?.unlisted) {
-                    /* Issue #506 — the inserted picture is listed now. */
-                    setSelectedImageSig({ ...addrOf(listed), inserted: true });
-                }
+                objects.listed();
             });
         } catch (e) {
             console.error('refreshImageRects failed', e);
         }
-    };
-
-    /* Issue #789 — Ctrl+Z after a paste over a picture (or its cut): the
-       engine restores the selection the step replaced, which is exactly the
-       picture's sentinel, and Word shows the picture selected. It is matched
-       against the first picture list after the undo - never guessed from the
-       range alone - and only while nothing else is on its way to the engine
-       (a key pressed meanwhile acts on the restored text selection). */
-    let undone = false;
-    client.onCommandReply((cmd, evt) => {
-        if (evt.type === 'SELECTION_CHANGED') undone = cmd.type === 'UNDO';
-    });
-    const reselectUndonePicture = (rects: ImageRectCss[]): void => {
-        if (!undone) return;
-        undone = false;
-        if (selectedImageSig() || client.writesInFlight > 0) return;
-        const range = selection().range;
-        const active = editingStoryForKeys();
-        const back = rects.find((r) => coversPicture(range, r) && storyMatches(r, active));
-        if (back) selectImage(back);
     };
 
     /** Issue #789 — Tab / Shift+Tab with a picture selected: select the next /
@@ -760,41 +712,9 @@ export function createEngineStore(client: EngineClient) {
             if (documentHeight() <= laidOut) break;
         }
         if (!next) return;
-        selectImage(next);
+        selectImage(client, next);
         onSelected();
     };
-
-    /* Issue #506 — after inserting a picture, the picture is object-selected
-       (clean-room memo `onlyoffice-cursor-memo.md` §9), exactly as if it had
-       been clicked: handles, no caret. The command names no place (it goes to
-       the engine's caret, in the story being edited, issues #964 / #897), so
-       the picture's is read off the REPLY, which leaves the caret right behind
-       it (of several, behind the last); an address that names no
-       picture is dropped by the first rect refresh that does not list it.
-       Runs before the reply fans out, so the caret the reply moves is never
-       drawn behind the new picture. */
-    client.onCommandReply((cmd, evt) => {
-        if (cmd.type !== 'INSERT_IMAGE' || evt.type !== 'SELECTION_CHANGED') return;
-        const behind = evt.range.end;
-        const at = cmd.at ?? { path: behind.path, offset: behind.offset - SENTINEL_LEN };
-        setSelectedImageSig({
-            path: at.path,
-            at: at.offset,
-            story: [],
-            storyArea: evt.editing_story?.area,
-            storyRid: evt.editing_story?.rid,
-            unlisted: { rtl: evt.paragraph_direction === 'Rtl' },
-            inserted: true,
-        });
-    });
-
-    /* Issue #845 — a match, a page, a comment the user went to is selected,
-       not the picture that was; before the reply fans out, so its caret and
-       rects are drawn. */
-    client.onCommandReply((cmd, evt) => {
-        const picture = selectedImageSig();
-        if (picture && leavesPicture(cmd, evt, picture, selection().range)) clearSelectedImage();
-    });
 
     client.onCommandReply((cmd, evt) => {
         verticalMoveReply =
@@ -803,7 +723,10 @@ export function createEngineStore(client: EngineClient) {
             isVerticalMove(cmd.direction);
     });
 
-    client.subscribe((ev: Event) => {
+    const onEvent = (ev: Event): void => {
+        /* No caret on the page until now: the next one is drawn at once. */
+        const caretHidden = caretHeldSig() || selectedImageSig() !== null;
+        objects.event(ev);
         if (ev.type === 'SELECTION_CHANGED') {
             /* Issue #280 — the zoom rides this very event; adopt it BEFORE
                converting its rects so they use the ratio they were
@@ -824,7 +747,7 @@ export function createEngineStore(client: EngineClient) {
                 caretRect,
                 applyCaretAtOnce({
                     vertical: verticalMoveReply,
-                    overlayHidden: caretHeldSig() || selectedImageSig() !== null,
+                    overlayHidden: caretHidden || selectedImageSig() !== null,
                     storyChanged,
                 }),
             );
@@ -863,7 +786,7 @@ export function createEngineStore(client: EngineClient) {
                     css,
                     applyCaretAtOnce({
                         vertical: false,
-                        overlayHidden: caretHeldSig() || selectedImageSig() !== null,
+                        overlayHidden: caretHidden || selectedImageSig() !== null,
                         storyChanged: false,
                     }),
                 );
@@ -932,22 +855,6 @@ export function createEngineStore(client: EngineClient) {
                 void refreshImageRects();
             }
         } else if (ev.type === 'ACCESSIBILITY_TREE_DELTA') {
-            /* Mirror the patch stream into the local `nodes` array so the
-               Table panel sees the same view the reconciler renders. */
-            for (const patch of ev.patches) {
-                if (patch.type === 'REPLACE') {
-                    nodes = [...patch.tree.nodes];
-                } else if (patch.type === 'UPDATE') {
-                    nodes[patch.index] = patch.node;
-                } else if (patch.type === 'INSERT') {
-                    nodes.splice(patch.index, 0, patch.node);
-                } else if (patch.type === 'REMOVE') {
-                    nodes.splice(patch.index, 1);
-                }
-                /* `RELABEL` (issue #758) moves no node and names paragraphs
-                   only: nothing here reads their list markers. */
-            }
-            recomputeTables();
             /* The first delta from a fresh engine is a single REPLACE; use its
                node count for the one-time "document loaded" announcement. */
             if (!announced) {
@@ -978,7 +885,9 @@ export function createEngineStore(client: EngineClient) {
             setAssertiveAnnouncement('');
             queueMicrotask(() => setAssertiveAnnouncement(`Error: ${ev.message}`));
         }
-    });
+    };
+    /* What one event says is drawn in one go. */
+    client.subscribe((ev) => batch(() => onEvent(ev)));
 
     return {
         caret,
@@ -997,7 +906,6 @@ export function createEngineStore(client: EngineClient) {
         assertiveAnnouncement,
         uiError,
         setUiError,
-        tables,
         selectionKind,
         documentHeight,
         estimatedDocumentHeight,
@@ -1011,7 +919,6 @@ export function createEngineStore(client: EngineClient) {
         /** Issue #506 — the caret overlay waits for the reply that places
          *  the caret after a key left the object selection. */
         caretHeld: caretHeldSig,
-        setSelectedImage: setSelectedImageSig,
         refreshImageRects,
         stepSelectedImage,
         /* Phase 3 (#39) — active story for overlays + control gating. */

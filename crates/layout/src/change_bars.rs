@@ -90,22 +90,26 @@ fn flows(page: &PageBox) -> Vec<(engine::ColumnBand, Lines)> {
         x: 0.0,
         width: page.size.width - page.margins.left - page.margins.right,
     };
-    let mut story = |blocks: &[LayoutBlock], top: f32| {
+    let mut story = |blocks: &[LayoutBlock], top: f32, band: engine::ColumnBand| {
         let mut lines = Lines::default();
         for block in blocks {
             lines.block(block, top, f32::MAX, false);
         }
-        flows.push((whole, lines));
+        flows.push((band, lines));
     };
     if let Some(hf) = &page.header {
-        story(&hf.blocks, page.header_band_top());
+        story(&hf.blocks, page.header_band_top(), whole);
     }
     if let Some(hf) = &page.footer {
-        story(&hf.blocks, page.footer_band_top());
+        story(&hf.blocks, page.footer_band_top(), whole);
     }
     for band in [&page.endnotes, &page.footnotes] {
         for note in &band.entries {
-            story(&note.blocks, band.y + note.origin.y);
+            let column = engine::ColumnBand {
+                x: note.origin.x,
+                width: note.width,
+            };
+            story(&note.blocks, band.y + note.origin.y, column);
         }
     }
     for float in &page.floats {
@@ -122,7 +126,7 @@ fn flows(page: &PageBox) -> Vec<(engine::ColumnBand, Lines)> {
 fn beside(page: &PageBox, band: engine::ColumnBand, right: bool, width: f32) -> f32 {
     let left = page.margins.left;
     let (from, to) = (left + band.x, left + band.right());
-    let regions = page.decor.columns.iter();
+    let regions = page.decor.columns.iter().chain(&page.footnotes.columns);
     let columns = regions.flat_map(|region| region.layout.bands());
     let room = if right {
         let others = columns.map(|c| left + c.x).filter(|&x| x >= to);

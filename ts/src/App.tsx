@@ -32,9 +32,9 @@ import {
     createEngineStore,
     SCREEN_DPI_SCALE,
     selectedObject,
-    selectedPictureRange,
     type EngineStore,
 } from './state/engine-store';
+import { createMountedPages } from './state/mounted-pages';
 import { createPageInView } from './state/page-in-view';
 import { createPictureDesk } from './state/picture-desk';
 import { startTelemetry } from './state/telemetry';
@@ -282,6 +282,8 @@ export function App() {
 
     /* Issue #850 — the status bar's page counter follows the view. */
     const pageInView = createPageInView(store, () => viewportEl);
+    /* Issue #922 — a canvas and overlays only for the pages around the view. */
+    const pageMounted = createMountedPages(store, () => viewportEl);
 
     /* Issue #254 — the comments rail selected a comment's text: bring the
        caret into view. The caret overlay is mounted on the page holding
@@ -415,7 +417,6 @@ export function App() {
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
                 selectedObject={selectedObject}
-                selectedPicture={selectedPictureRange}
                 pageInView={pageInView}
             >
                 <div
@@ -517,6 +518,7 @@ export function App() {
                                         store={store}
                                         crop={crop}
                                         pageIdx={idx}
+                                        mounted={pageMounted(idx)}
                                     />
                                 )}
                             </For>

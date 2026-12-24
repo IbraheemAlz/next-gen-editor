@@ -213,12 +213,21 @@ fn a_picture_inserted_at_the_live_selection_replaces_it_in_one_undo_step() {
     let reply = insert_png_at(&mut e, pos(0, 4));
     assert_eq!(first_text(&e), "a\u{FFFC}ef");
     assert_eq!(e.undo.depth(), depth + 1, "one undo step");
-    let Event::SelectionChanged { range, .. } = reply else {
+    let Event::SelectionChanged {
+        range,
+        selection_kind,
+        ..
+    } = reply
+    else {
         panic!("expected SelectionChanged");
     };
-    /* The caret follows the picture. */
-    assert_eq!(range.start, pos(0, 4));
-    assert_eq!(range.end, pos(0, 4));
+    /* The picture is selected (issue #1024): what is typed or pasted next
+    goes behind it. */
+    assert_eq!((range.start, range.end), (pos(0, 1), pos(0, 4)));
+    assert_eq!(
+        selection_kind,
+        bridge::SelectionKind::Object { inserted: true }
+    );
     ok(&mut e, Command::Undo);
     assert_eq!(first_text(&e), "abcdef");
     /* The anchor end addresses the selection too. */

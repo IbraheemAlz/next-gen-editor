@@ -7,7 +7,6 @@
 import { createMemo, onCleanup } from 'solid-js';
 import { pictureToolsFor, type ToolPicture } from '@nge/ui/picture-tools';
 import type { EngineClient } from '../engine/engine-client';
-import { isModifierOnly } from '../input/image-keys';
 import { sameImageAddr, type EngineStore, type ImageRectCss } from './engine-store';
 import { createCropMode, type CropMode } from './picture-crop-mode';
 
@@ -38,6 +37,9 @@ const asToolPicture = (im: ImageRectCss): ToolPicture => {
         alignedV: im.alignedV,
     };
 };
+
+/** Keys that are only on the way to a chord. */
+const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock']);
 
 /** The tools' own buttons end a crop themselves, before they do their work. */
 const TOOLS = '.nge-picture-tools';
@@ -101,7 +103,7 @@ export function createPictureDesk(store: EngineStore, client: EngineClient): Cro
         crop.finish();
     };
     const onKeyDown = (e: KeyboardEvent): void => {
-        if (!cropping() || e.isComposing || isModifierOnly(e.key)) return;
+        if (!cropping() || e.isComposing || MODIFIERS.has(e.key)) return;
         const ends = e.key === 'Escape' || e.key === 'Enter';
         /* Enter and Space press the button that has the focus. */
         if (e.key !== 'Escape' && e.target instanceof Element && e.target.closest(TOOLS)) return;

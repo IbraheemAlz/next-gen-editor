@@ -17,6 +17,7 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub use crate::html_cell_text::{CellText, push_in_cell};
 use crate::html_css::{Sheet, style_sheets, value_of};
 use crate::html_field;
 use crate::html_hidden::displayed;
@@ -456,6 +457,13 @@ fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 /// where a reader would take it for something else: Word's `<o:p>`. An empty
 /// paragraph has nothing but that, and a line for a browser to show.
 fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
+    let (given, doc) = (w.cell.clone(), w.source);
+    push_in_cell(given.as_ref(), p, doc, true, out, |out| {
+        emit_own_content(p, w, out);
+    });
+}
+
+fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     push_inline(p, w.source, w, out);
     let own = p.mark_style.as_deref().cloned().unwrap_or_default();
     let blank = p.text.is_empty();
@@ -687,17 +695,17 @@ fn emit_table(t: &Table, w: &mut Writer<'_>, out: &mut String) {
         around: w.rtl,
         lists: true,
     };
-    let around = w.rtl;
+    let around = (w.rtl, w.cell.take());
     push_table(
         t,
         how,
         &mut |cell, out| {
-            w.rtl = cell.rtl;
+            (w.rtl, w.cell) = (cell.rtl, cell.text);
             emit_blocks_into(cell.blocks, w, out);
         },
         out,
     );
-    w.rtl = around;
+    (w.rtl, w.cell) = around;
 }
 
 /// Render a block sequence as semantic HTML — paragraphs become `<p>`,
@@ -808,6 +816,7 @@ fn clipboard_html(
         named: Vec::new(),
         notes: OnceCell::new(),
         rtl: false,
+        cell: None,
     };
     let mut html = String::new();
     /* The copy ends with the mark of a paragraph: the empty one behind it is
@@ -857,6 +866,8 @@ struct Writer<'a> {
     notes: OnceCell<HashMap<crate::NoteAnchor, String>>,
     /// The markup around the next element runs from the right.
     rtl: bool,
+    /// What the table around it gives the text (issue #836).
+    cell: Option<CellText>,
 }
 
 /// What [`Writer::embed_into`] wrote for one picture.
@@ -885,6 +896,7 @@ impl Writer<'_> {
             named: Vec::new(),
             notes: OnceCell::new(),
             rtl: false,
+            cell: None,
         }
     }
 

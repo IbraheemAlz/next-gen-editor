@@ -346,6 +346,14 @@ fn paint_note_band(
             paint: Paint::solid(Color::from_rgba8(0x55, 0x55, 0x55, 0xff)),
         });
     }
+    /* Issue #722 — the lines between columns of notes. */
+    for (x, y, w, h) in band.column_rules(page) {
+        let (x, y) = (f64::from(x), f64::from(page_top + y));
+        cmds.push(DisplayCmd::FillRect {
+            rect: Rect::new(x, y, x + f64::from(w), y + f64::from(h)),
+            paint: Paint::solid(Color::from_rgba8(0, 0, 0, 0xff)),
+        });
+    }
     for entry in &band.entries {
         let entry_top = band_top + entry.origin.y;
         let entry_x = content_x + entry.origin.x;

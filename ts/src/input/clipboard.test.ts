@@ -168,52 +168,66 @@ describe('cut()', () => {
     });
 });
 
-/* Issue #789 - a paste over a selected picture: what it replaces is selected
- * right before the command that inserts, in the same task. */
-describe('paste() with `replacing` (#789)', () => {
+/* The reply to the command that inserted: the caller of a paste learns that it
+ * was refused (issue #789). A picture file: `clipboard-picture.test.ts`. */
+describe('paste() answers the reply to its command', () => {
     const transfer = (flavours: Record<string, string>): DataTransfer =>
         ({
             types: Object.keys(flavours),
             items: [],
             getData: (t: string) => flavours[t] ?? '',
         }) as unknown as DataTransfer;
-    const run = (flavours: Record<string, string>, forcePlain = false) => {
-        const order: string[] = [];
-        const done = paste(
-            {
-                dispatch: async (cmd: Command) => {
-                    order.push(cmd.type);
-                    return { type: 'SELECTION_CHANGED' } as unknown as Event;
-                },
-            },
-            {
-                data: transfer(flavours),
-                forcePlain,
-                replacing: () => {
-                    order.push('replacing');
-                    return undefined;
-                },
-            },
-        );
-        return { order, done };
+    const run = async (flavours: Record<string, string>, forcePlain = false) => {
+        const sent: string[] = [];
+        const dispatch = async (cmd: Command) => {
+            sent.push(cmd.type);
+            return { type: 'ERROR', message: cmd.type } as unknown as Event;
+        };
+        const reply = await paste({ dispatch }, { data: transfer(flavours), forcePlain });
+        return { sent, reply };
     };
 
-    it('runs in the same task as the insert, just ahead of it', async () => {
+    it('whichever flavour goes in', async () => {
         for (const [flavours, plain, command] of [
             [{ 'text/plain': 'x' }, false, 'PASTE_PLAIN'],
             [{ 'text/plain': 'x', 'text/html': '<p>x</p>' }, false, 'PASTE_HTML'],
             [{ 'text/plain': 'x', 'text/html': '<p>x</p>' }, true, 'PASTE_PLAIN'],
         ] as const) {
-            const { order, done } = run(flavours, plain);
-            expect(order, 'before anything was awaited').toEqual(['replacing', command]);
-            await done;
-            expect(order).toHaveLength(2);
+            const { sent, reply } = await run(flavours, plain);
+            expect(sent).toEqual([command]);
+            expect(reply).toMatchObject({ type: 'ERROR', message: command });
         }
     });
 
-    it('is not called when there is nothing to paste: the picture stays', async () => {
-        const { order, done } = run({ 'text/plain': '' });
-        await done;
-        expect(order).toEqual([]);
+    /* The file is read and decoded first: whoever has something to say about
+       the picture it takes the place of says it right before the command. */
+    it('a picture file, which names no place', async () => {
+        /* The bytes say what it is, not the label (issue #897). */
+        const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        const png = new Blob([bytes], { type: 'image/png' });
+        const size = { width: 4, height: 3, close: () => undefined };
+        vi.stubGlobal('createImageBitmap', async () => size);
+        const sent: unknown[] = [];
+        const dispatch = async (cmd: Command) => {
+            sent.push(cmd);
+            return { type: 'SELECTION_CHANGED' } as unknown as Event;
+        };
+        const item = { kind: 'file', type: 'image/png', getAsFile: () => png };
+        const data = { types: ['Files'], items: [item], getData: () => '' };
+        const reply = await paste(
+            { dispatch },
+            {
+                data: data as unknown as DataTransfer,
+                beforePicture: () => void sent.push('before'),
+            },
+        );
+        vi.unstubAllGlobals();
+        const image = { bytes, mime: 'image/png', width: 4, height: 3 };
+        expect(sent).toEqual(['before', { type: 'INSERT_IMAGE', image, fit: 'FitWidth' }]);
+        expect(reply).toEqual({ type: 'SELECTION_CHANGED' });
+    });
+
+    it('nothing to paste: no command, no reply', async () => {
+        expect(await run({ 'text/plain': '' })).toEqual({ sent: [], reply: undefined });
     });
 });

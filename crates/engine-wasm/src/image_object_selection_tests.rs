@@ -1,11 +1,9 @@
-//! Issue #506 — the engine facts the shell's picture OBJECT selection rests
-//! on (clean-room memo `onlyoffice-cursor-memo.md` §2 / §9). The object
-//! selection itself is shell-side (`ts/src/state/engine-store.ts`); these
-//! tests pin what it derives from the engine:
+//! Issue #506 — the engine facts the picture OBJECT selection rests on
+//! (clean-room memo `onlyoffice-cursor-memo.md` §2 / §9; the selection
+//! itself: `object_selection_tests.rs`):
 //!
-//! 1. after `InsertImage` the picture sits at the command's `at` and the
-//!    reply's caret is just past it — the shell object-selects the picture
-//!    at that address, exactly as if it had been clicked;
+//! 1. after `InsertImage` the picture sits at the command's `at` and is
+//!    selected, exactly as if it had been clicked, the caret just past it;
 //! 2. a picture copied through its sentinel range carries its media key in
 //!    the clipboard HTML, a cut of that range is ONE undo step, and pasting
 //!    the HTML back in the same document re-inserts the picture (the media
@@ -14,9 +12,9 @@
 //!    the box that OWNS the picture (innermost box for a nested one), so
 //!    one click can enter the box and select its picture;
 //! 4. issue #780 — typing and Enter with a picture object-selected act
-//!    AFTER it (Word for the web): the shell collapses the engine caret to
-//!    the sentinel's end (`at + 3`) and the key proceeds, so the text goes
-//!    in behind the picture and a split keeps the picture in the first half.
+//!    AFTER it (Word for the web): from the sentinel's end (`at + 3`) the
+//!    text goes in behind the picture and a split keeps the picture in the
+//!    first half.
 
 use super::*;
 
@@ -100,8 +98,8 @@ fn undo_depth(evt: &Event) -> u32 {
     }
 }
 
-/// Case 1 — the address the shell object-selects after an insert is the insert's
-/// own `at`, and the reply's caret sits just past the 3-byte sentinel.
+/// Case 1 — the picture selected after an insert is at the insert's own `at`,
+/// and the reply's caret sits just past the 3-byte sentinel.
 #[test]
 fn insert_image_puts_the_picture_at_its_at_and_answers_with_the_caret_past_it() {
     for (text, offset) in [("", 0_u32), ("abcd", 2)] {
@@ -114,7 +112,7 @@ fn insert_image_puts_the_picture_at_its_at_and_answers_with_the_caret_past_it() 
         let Event::SelectionChanged { range, caret, .. } = &evt else {
             panic!("InsertImage answers SelectionChanged, got {evt:?}");
         };
-        assert_eq!(range.start, range.end, "a collapsed caret ({text:?})");
+        assert_eq!(range.start, pos(1, offset), "the picture ({text:?})");
         assert_eq!(
             range.end,
             pos(1, offset + 3),

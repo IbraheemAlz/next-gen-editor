@@ -36,11 +36,13 @@ use crate::opc::archive::media_entry;
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::{Relationship, TargetMode, parse_relationships};
 use crate::opc::rows::{NewType, RelIds};
+use engine::drawing::{Drawing, ShapeFill};
 use engine::media::SharedBytes;
-use engine::{Block, DocumentTree, ImageBlob, InlineKind};
+use engine::{Block, DocumentTree, ImageBlob, InlineKind, InlineObject};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 pub(crate) const IMAGE_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -298,6 +300,9 @@ fn collect<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut BTreeSet<Refer
                         _ => {}
                     }
                     open.extend(io.stories().flat_map(|story| &story.body));
+                    if let Some(drawing) = minted_drawing(io) {
+                        out.extend(drawing.media_keys().map(|key| Reference::Key(key.into())));
+                    }
                     named(io.source_xml.as_deref().unwrap_or_default(), out);
                 }
             }
@@ -307,6 +312,16 @@ fn collect<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut BTreeSet<Refer
             }
         }
     }
+}
+
+/// The drawing of an object that is written from it: one without source
+/// bytes, which would name their pictures by the ids of their own package.
+fn minted_drawing(io: &InlineObject) -> Option<&Drawing> {
+    let source = match &io.kind {
+        InlineKind::TextBox { story, .. } => story.source_xml.is_some(),
+        _ => io.source_xml.is_some(),
+    };
+    io.drawing.as_deref().filter(|_| !source)
 }
 
 /// `(story part, its references)` for every part the writer can emit: the
@@ -653,6 +668,7 @@ fn put_ids(blocks: &mut [Block], ids: &BTreeMap<Reference, String>) -> bool {
         match b {
             Block::Paragraph(p) => {
                 for io in &mut p.inline_objects {
+                    let minted = minted_drawing(io).is_some();
                     match &mut io.kind {
                         InlineKind::Image {
                             rel_id, media_key, ..
@@ -683,6 +699,20 @@ fn put_ids(blocks: &mut [Block], ids: &BTreeMap<Reference, String>) -> bool {
                             here |= inside || named;
                         }
                         _ => {}
+                    }
+                    if let Some(drawing) = io.drawing.as_mut().filter(|_| minted) {
+                        let drawing = Arc::make_mut(drawing);
+                        for shape in &mut drawing.shapes {
+                            if let ShapeFill::Picture { key, .. } = &mut shape.fill
+                                && let Some(id) = ids.get(&Reference::Key(key.clone()))
+                            {
+                                key.clone_from(id);
+                                here = true;
+                            }
+                        }
+                        for story in drawing.stories_mut() {
+                            here |= put_ids(&mut story.body, ids);
+                        }
                     }
                     if let Some(xml) = io.source_xml.as_mut() {
                         here |= with_ids(xml, ids);

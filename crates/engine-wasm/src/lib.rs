@@ -53,6 +53,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+mod a11y_memory;
 mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
@@ -88,6 +89,8 @@ mod live_place;
 mod media_registry;
 mod missing_glyphs;
 mod note_separators;
+/// Issues #1024 / #903 — a picture, shape or line selected as an object.
+mod object_selection;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
 /// Issue #922 — what is asked of every laid-out page, read off it once.
@@ -1594,7 +1597,7 @@ pub struct Engine {
     /// keystroke emits only the changed paragraph. `None` until the first
     /// delta — that one is a full `Replace`, so a fresh engine after crash
     /// recovery hands the mirror a clean rebuild.
-    a11y_cache: Option<Vec<A11yNode>>,
+    a11y_cache: Option<a11y_memory::A11yMemory>,
     /// Phase 7 — decoded inline-image cache keyed by archive relationship
     /// id. The TS shell decodes every `word/media/*` blob into an
     /// `ImageBitmap` after the document loads and installs the result
@@ -2014,6 +2017,16 @@ impl Engine {
         /* Issue #497 — a fresh surface has nothing painted on it. */
         self.page_ctxs[target] = Some(PageCanvas::new(ctx));
         Ok(())
+    }
+
+    /// Issue #922 — the shell took page `idx`'s canvas out of the document.
+    /// Page 0's is the boot canvas, which stays.
+    pub fn release_page_canvas(&mut self, idx: u32) {
+        if idx > 0
+            && let Some(slot) = self.page_ctxs.get_mut(idx as usize)
+        {
+            *slot = None;
+        }
     }
 
     /// Issue #502 - forget what page `idx`'s canvas shows, so the next
@@ -5048,6 +5061,8 @@ fn layout_story_blocks_cut(
                     field_layout::layout_fields(para, sctx)
                 };
                 paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                /* Issue #722 — asked where a note is cut between columns. */
+                p.flow.widow_control = sctx.widow_control(para);
                 LayoutBlock::Paragraph(p)
             }
             engine::Block::Table(t) => LayoutBlock::Table(layout_table_box(
@@ -5231,6 +5246,15 @@ type NoteTable = (
     Arc<HashMap<engine::NoteAnchor, layout::NoteBody>>,
     Option<layout::NoteBody>,
 );
+
+/// Issue #722 — how wide the footnotes of `section` are laid out: as its
+/// columns. Columns of different widths hold notes of the narrowest one.
+fn footnote_width(section: &engine::Section, scale: f32) -> f32 {
+    let text = section.page_geometry().content_width() * scale;
+    let columns = engine::ColumnLayout::resolve(&section.columns, text, scale, section.bidi);
+    let widths = columns.bands().iter().map(|b| b.width);
+    widths.fold(text, f32::min)
+}
 
 /// Issue #130 — the note table for `width` (layout px), laid out on
 /// first use and memoised in `tables` by the width's bits for the rest
@@ -6088,8 +6112,23 @@ fn typed_text_direction(
 /// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
 /// the mark and a space, Word's empty-note shape).
 fn holds_no_text(text: &str) -> bool {
-    text.chars()
-        .all(|c| c == '\u{FFFC}' || engine::text_input::is_space_or_break(c))
+    text.chars().all(is_no_text)
+}
+
+fn is_no_text(c: char) -> bool {
+    c == '\u{FFFC}' || engine::text_input::is_space_or_break(c)
+}
+
+/// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
+/// marked as deleted is on its way out, so a paragraph typed over in review
+/// mode turns as it does without.
+fn keeps_no_text(p: &engine::Paragraph, from: usize) -> bool {
+    let gone = |at: usize| {
+        let mut deletions = p.revisions.iter().filter(|r| r.kind.removes_on_accept());
+        deletions.any(|r| (r.start as usize..r.end as usize).contains(&at))
+    };
+    let mut kept = p.text.char_indices().filter(|(at, _)| *at >= from);
+    kept.all(|(at, c)| is_no_text(c) || gone(at))
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`
@@ -6100,7 +6139,7 @@ fn typed_direction_at(
     text: &str,
 ) -> Option<engine::TextDirection> {
     let p = doc.paragraph_at_path(&bridge_to_engine_path(at.clone()))?;
-    typed_text_direction(holds_no_text(&p.text), p.props.direction, text)
+    typed_text_direction(keeps_no_text(p, 0), p.props.direction, text)
 }
 
 /// The base direction an IME composition previews with: the direction the
@@ -6114,7 +6153,7 @@ fn composition_base_direction(
     cfg: &RenderConfig,
     sctx: StyleContext,
 ) -> ShapingDirection {
-    match typed_text_direction(holds_no_text(&para.text), para.props.direction, composition) {
+    match typed_text_direction(keeps_no_text(para, 0), para.props.direction, composition) {
         Some(engine::TextDirection::Rtl) => ShapingDirection::Rtl,
         Some(engine::TextDirection::Ltr) | None => resolve_base_direction(para, cfg, sctx),
     }
@@ -6123,7 +6162,7 @@ fn composition_base_direction(
 /// Stamp a [`typed_text_direction`] answer on the paragraphs `from..=to`
 /// (one paragraph when equal) as a direct override — `set_direction`, the
 /// toolbar's own write, so `ApplyStyle` keeps it and the writer emits it.
-/// Issue #662 — with `review` (review mode on, in the body) the stamp is a
+/// Issue #662 — with `review` (review mode on) the stamp is a
 /// paragraph-property change like the toolbar's: recorded through the ONE
 /// recorder ([`DocumentTree::paragraph_command`]), so rejecting the typing
 /// gives the paragraph its direction back too.
@@ -6161,13 +6200,10 @@ fn multiline_typed_direction(
     text: &str,
 ) -> Option<(u32, engine::TextDirection)> {
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    let tail_empty = p
-        .text
-        .get(start.offset as usize..)
-        .is_none_or(holds_no_text);
+    let tail_empty = keeps_no_text(p, start.offset as usize);
     text.split('\n').enumerate().find_map(|(i, line)| {
         let was_empty = if i == 0 {
-            holds_no_text(&p.text)
+            keeps_no_text(p, 0)
         } else {
             tail_empty
         };
@@ -6188,7 +6224,9 @@ impl Engine {
     /// Issue #932 — `doc` for a package of its own, saying what the screen
     /// shows: a page a host seeds with `RenderPage` names no size and no
     /// font, and is laid out with the configured ones. A reader of the file
-    /// would take its own ([`engine::word_defaults`]).
+    /// would take its own ([`engine::word_defaults`]). One thing no file can
+    /// say: digits between the Arabic words of such a page show in the face
+    /// for signs, in the file they have the Arabic one.
     fn with_shown_look(&self, mut doc: DocumentTree) -> DocumentTree {
         let named = &doc.style_run_defaults;
         if doc.source_package.is_some() || named.font_size.is_some() {
@@ -10809,7 +10847,7 @@ struct A11ySentinelMark {
 /// first reference).
 struct A11yNotes<'d> {
     doc: &'d DocumentTree,
-    markers: HashMap<engine::NoteAnchor, String>,
+    markers: &'d HashMap<engine::NoteAnchor, String>,
     emitted: RefCell<std::collections::HashSet<engine::NoteAnchor>>,
 }
 
@@ -11110,17 +11148,26 @@ fn build_a11y_nodes_of<'b>(
 ) -> Vec<A11yNode> {
     let mut out = Vec::new();
     for (i, b) in blocks.into_iter().enumerate() {
-        let path = format!("{}{i}", scope.path_prefix);
-        match b {
-            engine::Block::Paragraph(p) => {
-                push_a11y_paragraph(&mut out, p, dirs, scope, &path);
-            }
-            engine::Block::Table(t) => out.push(A11yNode::Table(build_a11y_table(
-                t, i as u32, dirs, scope, &path,
-            ))),
-        }
+        push_a11y_block(&mut out, i, b, dirs, scope);
     }
     out
+}
+
+/// The nodes of block `i` of its list.
+fn push_a11y_block(
+    out: &mut Vec<A11yNode>,
+    i: usize,
+    b: &engine::Block,
+    dirs: A11yDirs<'_>,
+    scope: A11yScope<'_>,
+) {
+    let path = format!("{}{i}", scope.path_prefix);
+    match b {
+        engine::Block::Paragraph(p) => push_a11y_paragraph(out, p, dirs, scope, &path),
+        engine::Block::Table(t) => out.push(A11yNode::Table(build_a11y_table(
+            t, i as u32, dirs, scope, &path,
+        ))),
+    }
 }
 
 /// One paragraph node, then its text-box regions (issue #165). `path` is
@@ -11489,7 +11536,7 @@ impl Engine {
             .steps
             .iter()
             .any(|s| matches!(s, BridgePathStep::Cell { .. }));
-        let cell_span = !matches!(sel.kind, SelectionKind::Linear)
+        let cell_span = matches!(sel.kind, SelectionKind::TableCells { .. })
             || (in_cell
                 && !engine::same_parent(
                     &bridge_to_engine_path(start.path.clone()),
@@ -11603,6 +11650,7 @@ impl Engine {
         /* Epic #555 row 35 — the caret before the command, for the undo
         step it may push. */
         let step_before = self.undo.current_step();
+        let object = self.object_before(&cmd);
         let was = self.before_step(&cmd);
         /* Issue #774 — a keystroke that continues the burst the current
         step collects amends that step instead of pushing one. */
@@ -11620,6 +11668,7 @@ impl Engine {
         /* Issue #857 — a caret never stays in a paragraph that takes no
         line (the reply already says where it is). */
         self.settle_selection();
+        self.object_after(object, cmd_kind, &mut evt);
         if matches!(evt, Event::Error { .. }) {
             /* A refused command leaves the caret where it was drawn. */
             self.caret_line_hint = hint_before;
@@ -12378,6 +12427,12 @@ impl Engine {
             Command::SetPageColor { color } => self.do_set_page_color(color),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
+            Command::SelectObject {
+                path,
+                at,
+                story_area,
+                story_rid,
+            } => self.do_select_object(path, at, story_area.map(|a| (a, story_rid))),
             Command::InsertPageNumbers {
                 area,
                 place,
@@ -12829,7 +12884,7 @@ impl Engine {
             .undo
             .current()
             .paragraph_at_path(&pos.path)
-            .and_then(|p| typed_text_direction(holds_no_text(&p.text), p.props.direction, &text));
+            .and_then(|p| typed_text_direction(keeps_no_text(p, 0), p.props.direction, &text));
         let at_path = engine_to_bridge_path(pos.path.clone());
         let new_doc = self.undo.current().insert_text(pos, &text);
         let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed, None);
@@ -14049,6 +14104,7 @@ impl Engine {
                 kind: sel.kind,
             });
             self.selection = Some(clamped);
+            self.check_object();
         }
         if let Some(sel) = self.stashed_body_selection.clone() {
             let body = self.undo.current();
@@ -14721,12 +14777,10 @@ impl Engine {
         let separators =
             note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
         /* The width of the table the live paginator draws from. */
-        let mut note_width = sections
-            .first()
-            .map_or(engine::PageGeometry::a4().content_width(), |s| {
-                s.page_geometry().content_width()
-            })
-            * scale;
+        let mut note_width = sections.first().map_or_else(
+            || engine::PageGeometry::a4().content_width() * scale,
+            |s| footnote_width(s, scale),
+        );
         let mut endnotes_placed: std::collections::HashSet<engine::NoteAnchor> =
             std::collections::HashSet::new();
         /* Each top-level block is covered by at most one effective section. The
@@ -15013,7 +15067,7 @@ impl Engine {
                 /* Issue #130 — the page now flushes with this section's
                 geometry: notes committed from here on lay out at its
                 width (a same-width swap keeps the installed table). */
-                let w = section.page_geometry().content_width() * scale;
+                let w = footnote_width(section, scale);
                 if w.to_bits() != note_width.to_bits() {
                     note_width = w;
                     let (bodies, notice) = note_table_at(
@@ -15032,7 +15086,7 @@ impl Engine {
                 }
             } else {
                 /* Issue #130 — this section's note table. */
-                note_width = section.page_geometry().content_width() * scale;
+                note_width = footnote_width(section, scale);
                 let (note_bodies, continuation_notice) = note_table_at(
                     &mut note_tables,
                     note_width,
@@ -15465,6 +15519,7 @@ impl Engine {
                 .resolved_note_props(engine::NoteKind::Endnote, Some(section))
                 .position;
             if endnote_pos == engine::NotePosition::SectEnd
+                && !doc.endnote_stories.is_empty()
                 && let Some(pag) = paginator.as_mut()
             {
                 let entries = endnote_entries_for(
@@ -15474,7 +15529,7 @@ impl Engine {
                     section.end_block,
                     &note_table_at(
                         &mut note_tables,
-                        note_width,
+                        section.page_geometry().content_width() * scale,
                         &doc,
                         &font_stack,
                         &cfg,
@@ -15500,7 +15555,15 @@ impl Engine {
         every endnote not collected at a section end trails the body.
         A culled (viewport) build never reaches the document end, so
         it never places them — the full layout does. */
-        if !culled && let Some(pag) = paginator.as_mut() {
+        if !culled
+            && !doc.endnote_stories.is_empty()
+            && let Some(pag) = paginator.as_mut()
+        {
+            let text_width = sections
+                .last()
+                .map_or(engine::PageGeometry::a4().content_width(), |s| {
+                    s.page_geometry().content_width()
+                });
             let entries = endnote_entries_for(
                 &doc,
                 sctx.hidden,
@@ -15508,7 +15571,7 @@ impl Engine {
                 u32::MAX,
                 &note_table_at(
                     &mut note_tables,
-                    note_width,
+                    text_width * scale,
                     &doc,
                     &font_stack,
                     &cfg,
@@ -16529,21 +16592,19 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
-        self.fold_pieces_in(self.undo.current(), start, end, true, &mut f)
+        self.fold_pieces_in(self.undo.current(), start, end, &mut f)
     }
 
     /// [`Self::fold_changed_pieces`] over `doc`, the tree the selection
-    /// addresses (issue #848: the edited story's too); `record`: with review
-    /// mode on each changed paragraph records its change (the body's do).
+    /// addresses (issue #848: the edited story's too).
     fn fold_pieces_in(
         &self,
         doc: &DocumentTree,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
-        record: bool,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
-        let date = (record && self.tracking_changes).then(|| self.current_review_date());
+        let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
         let mut changed: Option<DocumentTree> = None;
         for (s, e) in self.format_pieces(doc, start, end) {
@@ -16556,8 +16617,7 @@ impl Engine {
     }
 
     /// [`Self::fold_changed_pieces`] for the story being edited, committed:
-    /// one undo step, the selection kept, none when `f` changed nothing. (A
-    /// story's paragraph changes are not recorded in review mode, #368.)
+    /// one undo step, the selection kept, none when `f` changed nothing.
     fn format_story_paragraphs(
         &mut self,
         start: &BridgeLogicalPos,
@@ -16567,7 +16627,7 @@ impl Engine {
         let Some(doc) = self.story_doc() else {
             return self.story_vanished();
         };
-        let changed = self.fold_pieces_in(&doc, start, end, false, f);
+        let changed = self.fold_pieces_in(&doc, start, end, f);
         self.story_mutate_changed(move |_| changed, start.clone(), true)
     }
 
@@ -18686,6 +18746,8 @@ impl Engine {
                     selection_rects_geom(&geom, &start, &end)
                 }
             }
+            /* The handles show it. */
+            SelectionKind::Object { .. } => Vec::new(),
         };
         /* Issue #552 — the DOCUMENT's default direction. */
         let direction = match self.document_direction() {
@@ -18776,10 +18838,13 @@ impl Engine {
             /* Issue #845 — set by the replacement it answers. */
             replaced: None,
             link_at_caret: self.link_at_caret(&geom, &sel),
-            /* Issue #788 — counted only while something is selected. */
-            selection_words: (start != end).then(|| {
-                self.with_selection_doc(|d| d.words_in(&self.format_targets_in(d, &start, &end)))
-            }),
+            /* Issue #788 — counted only while text is selected. */
+            selection_words: (start != end && !matches!(sel.kind, SelectionKind::Object { .. }))
+                .then(|| {
+                    self.with_selection_doc(|d| {
+                        d.words_in(&self.format_targets_in(d, &start, &end))
+                    })
+                }),
             control: self.control_state(&geom),
             markup_view: self.markup_view(),
             has_changes: self.has_changes(),
@@ -19983,7 +20048,7 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
-            CollapsedDelete::Outdent(para) => match temp.backspace_outdent_at(&para) {
+            CollapsedDelete::Outdent(para) => match self.outdented(&temp, &para) {
                 Some(new_doc) => self.commit_story_edit(&new_doc, sel.caret),
                 None => self.selection_changed(),
             },
@@ -20005,6 +20070,14 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// [`CollapsedDelete::Outdent`] in `doc`; review mode records what it
+    /// takes away (issue #867).
+    fn outdented(&self, doc: &DocumentTree, para: &EngineBlockPath) -> Option<DocumentTree> {
+        let after = doc.backspace_outdent_at(para)?;
+        let path = std::slice::from_ref(para);
+        Some(self.with_review(|review| after.settle_paragraph_changes(doc, path, review)))
     }
 
     /// [`Self::format_text`] in a story — span patch over the selection (or
@@ -20086,15 +20159,12 @@ impl Engine {
         if typed. */
         let typed = multiline_typed_direction(&base, &start, &text);
         /* Issue #368 — recorded like the body's paste (#366). */
-        let (new_doc, caret_pos) = if self.tracking_changes {
-            base.tracked_insert_multiline(
-                to_engine_pos(start.clone()),
-                &text,
-                &self.review_author,
-                &self.current_review_date(),
-            )
-        } else {
-            base.insert_multiline(to_engine_pos(start.clone()), &text)
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let at = to_engine_pos(start.clone());
+        let (new_doc, caret_pos) = match review {
+            Some(r) => base.tracked_insert_multiline(at, &text, r.author, r.date),
+            None => base.insert_multiline(at, &text),
         };
         let caret = BridgeLogicalPos {
             path: engine_to_bridge_path(caret_pos.path),
@@ -20107,7 +20177,7 @@ impl Engine {
                 &block_path_plus(&start.path, line),
                 &caret.path,
                 Some(d),
-                None,
+                review,
             ),
             None => new_doc,
         };
@@ -20145,7 +20215,6 @@ impl Engine {
         let mut page_top = 0.0_f32;
         for page in &snap.pages {
             let content_x = page.margins.left;
-            let content_w = page.size.width - page.margins.left - page.margins.right;
             for band in [&page.footnotes, &page.endnotes] {
                 for entry in &band.entries {
                     if entry.kind != kind || i32::try_from(entry.id) != Ok(id) {
@@ -20166,7 +20235,7 @@ impl Engine {
                                     x: entry_x,
                                     y: entry_top,
                                     left: entry_x,
-                                    width: content_w,
+                                    width: entry.width,
                                     claim: claims.get(j).copied().unwrap_or(NO_CLAIM),
                                     cells: &[],
                                 },
@@ -20199,19 +20268,33 @@ impl Engine {
         let snap_cell = self.layout_snapshot.borrow();
         let snap = snap_cell.as_ref()?;
         let page = snap.pages.get(page_idx as usize)?;
-        let content_x = page.margins.left;
-        let content_w = page.size.width - page.margins.left - page.margins.right;
+        let x = at.x - page.margins.left;
+        let off = |from: f32, size: f32, v: f32| (from - v).max(v - from - size).max(0.0);
         for band in [&page.footnotes, &page.endnotes] {
-            for entry in &band.entries {
-                let x0 = content_x + entry.origin.x;
-                let y0 = band.y + entry.origin.y;
-                let y1 = y0 + entry.content_height();
-                if at.x >= x0 && at.x <= x0 + content_w && at.y >= y0 && at.y <= y1 {
-                    return Some(engine::NoteAnchor {
-                        kind: entry.kind,
-                        id: entry.id,
-                    });
-                }
+            let y = at.y - band.y;
+            /* Beside and below the point, how far away the note is. */
+            let distance = |e: &layout::FootnoteEntry| {
+                let across = off(e.origin.x, e.width, x);
+                (across, off(e.origin.y, e.content_height(), y))
+            };
+            let near = band.entries.iter().min_by(|a, b| {
+                let (a, b) = (distance(a), distance(b));
+                a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+            });
+            let Some(near) = near else { continue };
+            /* Issue #722 — between two columns of notes, or below the shorter
+            one, a press is still among the notes. */
+            let among = |r: &layout::ColumnRegion| {
+                let bands = r.layout.bands();
+                let left = bands.iter().map(|b| b.x).fold(f32::MAX, f32::min);
+                let right = bands.iter().map(|b| b.right()).fold(0.0, f32::max);
+                (left..=right).contains(&x) && (r.top..=r.bottom).contains(&y)
+            };
+            if distance(near) == (0.0, 0.0) || band.columns.iter().any(among) {
+                return Some(engine::NoteAnchor {
+                    kind: near.kind,
+                    id: near.id,
+                });
             }
         }
         None
@@ -21767,10 +21850,8 @@ impl Engine {
         } else {
             base.insert_text(at.clone(), text)
         };
-        /* Issue #662 — with review mode on the direction is recorded too, but
-        not in a story yet (#368). */
-        let recorded = self.tracking_changes && !self.story_active();
-        let review = recorded.then_some(engine::ReviewStamp {
+        /* Issue #662 — with review mode on the direction is recorded too. */
+        let review = self.tracking_changes.then_some(engine::ReviewStamp {
             author: &author,
             date: &date,
         });
@@ -21916,17 +21997,11 @@ impl Engine {
         };
         /* Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list
         item ends the list there instead of splitting. Issue #662 — with
-        review mode on too, in the body: the numbering change is recorded
-        as the paragraph's `<w:pPrChange>`. A story records no tracked
-        change (the review pane resolves the body only), so there the
-        tracked split stays. */
+        review mode on too: the numbering change is recorded as the
+        paragraph's `<w:pPrChange>`. */
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
-        let date = self.tracking_changes.then(|| self.current_review_date());
-        let review = self.review_stamp(date.as_deref());
-        if collapsed
-            && (review.is_none() || !self.story_active())
-            && let Some(exited) = self.with_selection_doc(|d| empty_list_item_exit(d, &at, review))
-        {
+        let exited = |d: &DocumentTree| self.with_review(|r| empty_list_item_exit(d, &at, r));
+        if collapsed && let Some(exited) = self.with_selection_doc(exited) {
             self.layout_cache.get_mut().clear();
             if self.story_active() {
                 return self.commit_story_edit(&exited, at);
@@ -22036,8 +22111,7 @@ impl Engine {
                     None => self.selection_changed(),
                 }
             }
-            CollapsedDelete::Outdent(para) => match self.undo.current().backspace_outdent_at(&para)
-            {
+            CollapsedDelete::Outdent(para) => match self.outdented(self.undo.current(), &para) {
                 Some(new_doc) => {
                     /* The marker / indent moved: the layout caches key
                     paragraphs by content, but a renumbered tail is
@@ -22908,94 +22982,6 @@ impl Engine {
         }
     }
 
-    /// Build the accessibility node list for the current document — one node
-    /// per top-level block (PHASE_4_HEADLESS_UI.md §10). Paragraphs emit
-    /// `A11yNode::Paragraph`; tables emit `A11yNode::Table` with resolved
-    /// `rowSpan` / `colSpan` per cell so the DOM can stamp ARIA spans
-    /// directly. Phase 5 PR 3b: nested tables inside cells stay flat — the
-    /// recursive `nodes` slot is empty for nested tables until PR 4.
-    fn build_a11y_nodes(&self) -> Vec<A11yNode> {
-        let doc = self.undo.current();
-        /* Issues #552 / #731 — the DOCUMENT's default direction, and what
-        each paragraph resolves its own from. */
-        let headings = engine::toc::HeadingLevels::of(doc);
-        let direction = A11yDirs {
-            headings: &headings,
-            document: match self.document_direction() {
-                ShapingDirection::Rtl => Direction::Rtl,
-                ShapingDirection::Ltr => Direction::Ltr,
-            },
-            styles: doc.style_cascade(),
-            base: self.layout_base_direction(),
-            charts: doc.charts.as_deref(),
-        };
-        /* Issue #203 — the body walk carries the note context: reference
-        marks read as their document-order markers, and each footnote's
-        region follows the paragraph of its first reference. */
-        let notes = A11yNotes {
-            doc,
-            markers: if doc.footnote_stories.is_empty() && doc.endnote_stories.is_empty() {
-                HashMap::new()
-            } else {
-                self.painted_note_markers(doc)
-            },
-            emitted: RefCell::new(std::collections::HashSet::new()),
-        };
-        /* Issue #356 — runs read the formatting the renderer paints. */
-        let sctx = StyleContext::of(doc);
-        let mut nodes = build_a11y_nodes_of(
-            doc.blocks.iter(),
-            direction,
-            A11yScope {
-                notes: Some(&notes),
-                sctx: Some(sctx),
-                ..A11yScope::BODY
-            },
-        );
-        /* Issue #73 — mirror every REFERENCED header/footer part so
-        screen readers can reach band text (deduped by rid, stable
-        body → headers → footers order; the delta differ handles the
-        rest). */
-        doc.for_each_referenced_story(&mut |is_header, rid, blocks| {
-            let id_prefix = format!("{rid}:");
-            nodes.push(A11yNode::Story(bridge::A11yStory {
-                header: is_header,
-                rid: rid.to_string(),
-                nodes: build_a11y_nodes_of(
-                    blocks,
-                    direction,
-                    A11yScope {
-                        id_prefix: &id_prefix,
-                        /* Issue #278 — header / footer references are
-                        numbered with the document's notes: marks read
-                        as their markers and a footnote not already
-                        mirrored after a body reference gets its region
-                        after the band paragraph. */
-                        notes: Some(&notes),
-                        sctx: Some(sctx),
-                        ..A11yScope::BODY
-                    },
-                ),
-            }));
-        });
-        /* Issue #203 — endnotes: one region each, in first-reference
-        order, as the contiguous tail of the tree (the mirror wraps it in
-        a `role="doc-endnotes"` section). */
-        if !doc.endnote_stories.is_empty() {
-            let mut seen = std::collections::HashSet::new();
-            for r in doc.note_references() {
-                if r.anchor.kind != engine::NoteKind::Endnote || !seen.insert(r.anchor) {
-                    continue;
-                }
-                let marker = notes.markers.get(&r.anchor).cloned().unwrap_or_default();
-                if let Some(node) = build_a11y_note(doc, r.anchor, &marker, direction) {
-                    nodes.push(node);
-                }
-            }
-        }
-        nodes
-    }
-
     /// Issue #129 — the note labels as PAINTED: the document-order
     /// markers, with every `eachPage` footnote relabelled from the head
     /// entry of the current layout snapshot (the label its band entry and
@@ -23027,25 +23013,6 @@ impl Engine {
         markers
     }
 
-    /// Build an incremental accessibility delta (Backlog #10). The first call
-    /// on an engine instance emits a single `Replace` — there is no prior tree
-    /// to diff, and a post-recovery engine must hand the UI a clean rebuild.
-    /// Every later call diffs against the cached tree, so a keystroke that
-    /// touches one paragraph emits exactly one `Update`.
-    fn build_a11y_delta(&mut self) -> Vec<A11yPatch> {
-        let next = self.in_view(|e| e.build_a11y_nodes());
-        let patches = match &self.a11y_cache {
-            None => vec![A11yPatch::Replace {
-                tree: A11yTree {
-                    nodes: next.clone(),
-                },
-            }],
-            Some(prev) => a11y_delta::diff_a11y(prev, &next),
-        };
-        self.a11y_cache = Some(next);
-        patches
-    }
-
     /// `Command::GetSelectionAsClipboard` — snapshot the selection as the
     /// three clipboard MIME payloads (Backlog #12): plain text, semantic
     /// HTML, and a minimal standalone `.docx`. An empty selection yields all
@@ -23064,7 +23031,7 @@ impl Engine {
         let Some(sel) = self.selection.clone() else {
             return empty;
         };
-        let linear = matches!(sel.kind, SelectionKind::Linear);
+        let linear = !matches!(sel.kind, SelectionKind::TableCells { .. });
         let (start, end) = ordered(sel.anchor, sel.caret);
         if start == end {
             return empty;
@@ -24126,7 +24093,8 @@ impl Engine {
     /// `at` (`Command::ShiftListIndent`, `Command::SetListNumbering`), in
     /// the body or in the edited story: `edit` answers the new tree, or
     /// `None` when nothing changes — then no undo step, no repaint, the
-    /// selection answered (#690).
+    /// selection answered (#690). Review mode records every paragraph that
+    /// goes to another list (issue #867).
     fn list_edit_at(
         &mut self,
         at: BridgeLogicalPos,
@@ -24134,11 +24102,15 @@ impl Engine {
         announcement: &str,
     ) -> Event {
         let path = bridge_to_engine_path(at.path.clone());
+        let Some(doc) = self.format_doc() else {
+            return self.story_vanished();
+        };
+        let new_doc = edit(&doc, &path)
+            .map(|after| self.with_review(|review| after.settle_list_changes(&doc, review)));
         if self.story_active() {
             /* Story branches skip `announce`. */
-            return self.story_mutate_changed(move |d| edit(d, &path), at, true);
+            return self.story_mutate_changed(move |_| new_doc, at, true);
         }
-        let new_doc = edit(self.undo.current(), &path);
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
@@ -24694,15 +24666,7 @@ impl Engine {
             d.paragraph_at_path(path).and_then(|p| {
                 p.inline_objects
                     .iter()
-                    .find(|io| {
-                        /* Issue #860 — a horizontal line has handles too. */
-                        io.at == at
-                            && matches!(
-                                io.kind,
-                                engine::InlineKind::Image { .. }
-                                    | engine::InlineKind::HorizontalLine(_)
-                            )
-                    })
+                    .find(|io| io.at == at && object_selection::is_object(&io.kind))
                     .cloned()
             })
         };
@@ -25611,6 +25575,9 @@ impl Engine {
         }
         if !self.selection_is_valid() {
             return Err("the live selection escaped its document".to_string());
+        }
+        if self.object_is_gone() {
+            return Err("the object selection covers no picture, shape or line".to_string());
         }
         if let Some(sel) = &self.stashed_body_selection {
             let body = self.undo.current();
@@ -26565,7 +26532,7 @@ mod tests {
             } => {
                 assert_eq!((from_row, from_col, to_row, to_col), (0, 0, 1, 1));
             }
-            SelectionKind::Linear => panic!("cross-cell endpoints must promote"),
+            other => panic!("cross-cell endpoints must promote, not {other:?}"),
         }
         assert!(matches!(
             derive_selection_kind(&doc, &pos(0, 0), &pos(0, 0)),
@@ -37178,6 +37145,9 @@ mod clipboard_fidelity_tests;
 /// Issue #914 — hidden text through a cut and a paste (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_hidden_tests;
+/// Issue #836 — a styled table's text formatting in another document.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_table_text_tests;
 
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -37490,6 +37460,10 @@ mod shared_page_tests;
 /// Issue #1056 — the columns of a section that ends on its page.
 #[cfg(test)]
 mod balanced_columns_tests;
+
+/// Issue #722 — the footnotes of a section in columns.
+#[cfg(test)]
+mod note_columns_tests;
 
 /// Issue #928 — the separator over a page's notes.
 #[cfg(test)]
@@ -38922,13 +38896,25 @@ mod undo_story_tests;
 #[cfg(test)]
 mod live_place_tests;
 
+/// Issues #1024 / #903 — what every command does with a picture selected.
+#[cfg(test)]
+mod object_selection_tests;
+
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]
 mod review_record_tests;
 
+/// ... of a command that changes a paragraph's properties (issue #867).
+#[cfg(test)]
+mod review_paragraph_tests;
+
 /// ... of a command that changes sections (issue #967).
 #[cfg(test)]
 mod review_section_tests;
+
+/// ... of many commands after one another, chosen at random.
+#[cfg(test)]
+mod review_random_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]

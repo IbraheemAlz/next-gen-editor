@@ -69,16 +69,9 @@ const SECTION_BREAKS: readonly {
     },
 ];
 
-export interface BreakProps {
-    /** Runs right before a break is inserted, in the same task: the host puts
-     *  the engine's caret where the user sees it (behind a selected picture,
-     *  issue #1024). `false`: there is no place for a break, insert none. */
-    beforeInsert?: () => boolean;
-}
-
 /** Where a break can go: the body, outside its tables (the engine rejects a
  *  cell-anchored one: Word never paginates it). */
-function createBreaks(props: BreakProps) {
+function createBreaks() {
     const cmd = createEditorCommands();
     const state = createEditorState();
     /* Issue #449 - breaks are refused by every protection mode. */
@@ -91,8 +84,7 @@ function createBreaks(props: BreakProps) {
     const inBody = () => state.selection() !== undefined && state.editingStory() === undefined;
     const inTable = createMemo(() => state.cellProperties() !== undefined);
     const insert = (send: () => Promise<Event>) => {
-        if (!inBody() || inTable() || props.beforeInsert?.() === false) return;
-        void send();
+        if (inBody() && !inTable()) void send();
     };
     return {
         gate,
@@ -116,8 +108,8 @@ const COLUMN_BREAK_TITLE = withShortcut(
     'column-break',
 );
 
-export const PageBreakButton: Component<BreakProps> = (props) => {
-    const breaks = createBreaks(props);
+export const PageBreakButton: Component = () => {
+    const breaks = createBreaks();
     return (
         <button
             class="nge-btn"
@@ -132,8 +124,8 @@ export const PageBreakButton: Component<BreakProps> = (props) => {
     );
 };
 
-export const BreaksMenu: Component<BreakProps> = (props) => {
-    const breaks = createBreaks(props);
+export const BreaksMenu: Component = () => {
+    const breaks = createBreaks();
     /* Issue #682 - the shared menu primitive owns the popup's open state,
      * focus, arrow-key model, Escape / Tab and dismissal. */
     const menu = createMenu();

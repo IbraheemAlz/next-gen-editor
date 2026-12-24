@@ -316,12 +316,13 @@ pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod review_view_tests;
 mod revisions;
-/// Issue #715 — a section re-addressed across one Undo / Redo.
+/// Issue #852 — which runs are marked right-to-left, and who marks them.
 mod run_direction;
 /// Issue #967 — a tracked change of a section's page setup.
 mod section_change;
 #[cfg(test)]
 mod section_change_tests;
+/// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
 mod section_scope;
@@ -410,7 +411,7 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::{FormatReview, ParaPropsChange};
+pub use para_change::ParaPropsChange;
 pub use recorded::ReviewStamp;
 pub use section_change::SectionChange;
 use text_remap::join_at_seam;
@@ -451,6 +452,8 @@ mod drop_cap;
 mod drop_cap_tests;
 pub mod horizontal_line;
 pub mod html;
+/// Issue #836 — what a table's style makes of the text in its cells, in HTML.
+mod html_cell_text;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
 /// Issue #1042 — the class rules of a page's style sheets.
@@ -504,9 +507,10 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+/// Issues #1019 / #1026 — the colours behind text, and that of text without one.
+pub mod text_ground;
 /// Issue #467 — the input boundary's text normalisation (one table for
 /// every door text enters the model by).
-pub mod text_ground;
 pub mod text_input;
 pub mod theme;
 
@@ -8851,6 +8855,15 @@ impl DocumentTree {
             walk_block_note_refs(b, idx as u32, NoteContainer::Body, hidden, &mut out);
         }
         emit_parts_up_to(u32::MAX, &mut out);
+        out
+    }
+
+    /// The notes body block `block` refers to, as [`Self::note_references`]
+    /// lists them (`top_block` is 0).
+    pub fn note_references_in(&self, block: &Block) -> Vec<NoteReference> {
+        let mut out = Vec::new();
+        let hidden = Some(self.hidden_text());
+        walk_block_note_refs(block, 0, NoteContainer::Body, hidden, &mut out);
         out
     }
 

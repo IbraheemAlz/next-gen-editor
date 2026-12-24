@@ -75,7 +75,7 @@ impl Engine {
         if at_caret {
             self.selection = Some(SelectionState {
                 anchor: behind.clone(),
-                caret: behind,
+                caret: behind.clone(),
                 ideal_x: None,
                 kind: SelectionKind::Linear,
             });
@@ -87,6 +87,7 @@ impl Engine {
             }
         }
         self.reclamp_selection();
+        self.select_inserted_object(&behind);
         self.announce(
             AnnouncementPriority::Polite,
             match count {

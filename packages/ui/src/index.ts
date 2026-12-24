@@ -205,7 +205,6 @@ export { InsertTableButton } from './InsertTableButton';
 export { InsertTableDialog } from './InsertTableDialog';
 export type { InsertTableDialogProps } from './InsertTableDialog';
 export { EmojiPicker, SymbolPicker } from './SymbolPicker';
-export type { SymbolPickerProps } from './SymbolPicker';
 export { TableDesignButton } from './TableDesignButton';
 export { TableCellButtons, TableLayoutButton } from './TableLayoutButton';
 export { TablePropertiesDialog } from './TablePropertiesDialog';
@@ -232,7 +231,6 @@ export {
     FiguresButton,
     ReferenceDialogs,
 } from './ReferenceButtons';
-export type { ReferenceDialogsProps } from './ReferenceButtons';
 export { LinkButton } from './LinkButton';
 export { LinkDialog } from './LinkDialog';
 export type { LinkDialogProps } from './LinkDialog';

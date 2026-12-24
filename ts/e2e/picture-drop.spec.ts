@@ -3,6 +3,7 @@ import { boot, documentText, openTab, settle } from './helpers/editor';
 import { pageCard } from './helpers/bands';
 import { protectionSettingsXml } from './helpers/docx';
 import { REL, docxPackage, png, sectPr } from './helpers/picture-docx';
+import { outline, savedXml } from './helpers/outline';
 import { PLACES, open } from './helpers/picture-places';
 import {
     GREEN,
@@ -89,11 +90,10 @@ test('a picture dropped between two words goes in there, selected, as one step',
     const [img] = await waitForImages(page, 1);
     await expect(page.locator('.image-handles')).toBeVisible();
     await colour(page, img!, RED);
-    expect(await textWithPictures(page)).toBe('left \u{FFFC}right');
+    expect(outline(await savedXml(page))).toEqual(['left [picture]right']);
     /* What is typed next goes behind it. */
     await page.keyboard.type('and ');
-    await settle(page);
-    expect(await textWithPictures(page)).toBe('left \u{FFFC}and right');
+    expect(outline(await savedXml(page))).toEqual(['left [picture]and right']);
     await page.keyboard.press('ControlOrMeta+z');
     await page.keyboard.press('ControlOrMeta+z');
     await settle(page);

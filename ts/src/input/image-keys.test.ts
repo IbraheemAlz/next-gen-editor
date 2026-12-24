@@ -1,18 +1,13 @@
-/* Issues #554 / #506 / #789 - the keyboard with a picture object-selected. */
+/* Issues #554 / #506 / #789 / #1024 - the keyboard with a picture selected. */
 import { describe, expect, it, vi } from 'vitest';
 import type { Command, Event } from '../engine/types';
 import {
     adjacentPicture,
     caretAtEdge,
-    isModifierOnly,
-    isTextKey,
-    leavesPicture,
-    pasteOver,
     pictureHittable,
     pictureSelection,
     planImageKey,
     runImageKey,
-    selectsPicture,
     storyMatches,
     storyOfImage,
     type ImageKeyClient,
@@ -32,64 +27,7 @@ const key = (k: string, mods: Partial<KeyInfo> = {}): KeyInfo => ({
 const LTR = { rtl: false };
 const RTL = { rtl: true };
 
-describe('leavesPicture', () => {
-    const path = (idx: number) => ({ steps: [{ kind: 'BLOCK' as const, idx }] });
-    const range = (idx: number, from: number, to = from) => ({
-        start: { path: path(idx), offset: from },
-        end: { path: path(idx), offset: to },
-    });
-    const img = { path: path(4), at: 7 };
-    const before = range(0, 5);
-    const answered = (cmd: Command, to = before, type = 'SELECTION_CHANGED'): boolean =>
-        leavesPicture(cmd, { type, range: to } as unknown as Event, img, before);
-
-    it('going to a page, a place or a match does, also where the caret is already', () => {
-        const page: Command = { type: 'GO_TO_PAGE', page: 3 };
-        expect(answered(page, range(9, 0))).toBe(true);
-        expect(answered(page)).toBe(true);
-        expect(answered({ type: 'GO_TO_PLACE', place: { type: 'HEADING', path: path(2) } })).toBe(true);
-        expect(answered(page, before, 'ERROR'), 'there is no such page').toBe(false);
-    });
-
-    it('a value chosen for a content control does: the control is selected', () => {
-        const choose: Command = {
-            type: 'SET_CONTROL_VALUE',
-            at: range(1, 4).start,
-            value: { type: 'ITEM', index: 1 },
-        };
-        expect(answered(choose, range(1, 4, 9))).toBe(true);
-        expect(answered(choose, before, 'ERROR'), 'its content is locked').toBe(false);
-    });
-
-    it('a comment that is selected does; its own selection and a key that left it do not', () => {
-        const comment = range(1, 2, 8);
-        const select = (r: typeof comment): Command => ({
-            type: 'SET_SELECTION',
-            range: r,
-            caret: r.end,
-        });
-        expect(answered(select(comment), comment)).toBe(true);
-        expect(answered(select(range(1, 7, 10))), 'the same bytes elsewhere').toBe(true);
-        expect(answered(pictureSelection(img))).toBe(false);
-        expect(answered(caretAtEdge({ path: path(2), at: 1 }, 'after'))).toBe(false);
-    });
-
-    it('an undone step elsewhere does; one that moves no caret was its own', () => {
-        expect(answered({ type: 'UNDO' }, range(2, 1))).toBe(true);
-        expect(answered({ type: 'REDO' }, range(2, 1))).toBe(true);
-        expect(answered({ type: 'UNDO' })).toBe(false);
-        expect(answered({ type: 'REQUEST_STATS' })).toBe(false);
-    });
-});
-
 describe('planImageKey (#554)', () => {
-    it('Delete and Backspace remove the picture', () => {
-        expect(planImageKey(key('Delete'), LTR)).toEqual({ kind: 'delete' });
-        expect(planImageKey(key('Backspace'), LTR)).toEqual({ kind: 'delete' });
-        expect(planImageKey(key('Backspace', { ctrlKey: true }), LTR)).toEqual({ kind: 'delete' });
-        expect(planImageKey(key('Delete', { altKey: true }), LTR)).toEqual({ kind: 'keep' });
-    });
-
     it('Left / Right collapse to the visual edge in the direction of travel, no further motion', () => {
         expect(planImageKey(key('ArrowLeft'), LTR)).toEqual({
             kind: 'caret',
@@ -194,9 +132,9 @@ describe('planImageKey (#554)', () => {
             kind: 'caret',
             motion: { direction: 'Right', extend: true },
         });
-        expect(moved('ArrowRight', { altKey: true })).toEqual({ kind: 'keep' });
+        expect(moved('ArrowRight', { altKey: true })).toEqual({ kind: 'pass' });
         /* Every other key is what it is for a picture in the line. */
-        expect(moved('Delete')).toEqual({ kind: 'delete' });
+        expect(moved('Delete')).toEqual({ kind: 'pass' });
         expect(moved('Tab')).toEqual({ kind: 'step', forward: true });
     });
 
@@ -208,33 +146,39 @@ describe('planImageKey (#554)', () => {
         });
     });
 
-    it('typing, Enter and IME keys put the caret AFTER the picture and go on (#780: Word acts behind it)', () => {
-        /* A letter, a capital, an Arabic letter, a digit, a space, a
-           supplementary-plane character (one scalar, two UTF-16 units), the
-           Enter key, and the placeholders an input method reports. */
-        for (const k of ['a', 'A', 'ي', '7', ' ', '\u{1F600}', 'Enter', 'Process', 'Dead', 'Unidentified']) {
+    /* Issue #1024 - the engine knows the picture: a letter goes in behind it,
+     * Delete removes it, a chord is about it, all without a word from here. */
+    it('every key that does not move is an ordinary key', () => {
+        const chord = { ctrlKey: true };
+        const pass = [
+            ...['a', 'A', 'ي', '7', ' ', '\u{1F600}', 'Enter'].map((k) => key(k)),
+            /* What an input method reports. */
+            ...['Process', 'Dead', 'Unidentified'].map((k) => key(k)),
+            key('Enter', { shiftKey: true }),
+            key('Delete'),
+            key('Backspace', chord),
+            ...['c', 'x', 'v', 'z', 'b'].flatMap((k) => [key(k, chord), key(k, { metaKey: true })]),
+            /* AltGr reaches the page as Ctrl+Alt and types (issue #678). */
+            key('@', { ctrlKey: true, altKey: true }),
+            ...['F9', 'Insert', 'ContextMenu'].map((k) => key(k)),
+            ...['Shift', 'Control', 'Alt', 'Meta', 'AltGraph'].map((k) => key(k)),
+            /* The browser's own chords with the keys that move. */
+            key('ArrowLeft', { altKey: true }),
+            key('Tab', chord),
+            key('PageDown', chord),
+        ];
+        for (const k of pass) {
             for (const img of [LTR, RTL]) {
-                /* LOGICAL end whatever the direction: the character is
-                   inserted behind the picture's sentinel. */
-                expect(planImageKey(key(k, { shiftKey: k === 'A' }), img), k).toEqual({
-                    kind: 'caret',
-                    edge: 'after',
-                    consume: false,
-                });
+                expect(planImageKey(k, img), k.key).toEqual({ kind: 'pass' });
             }
         }
-        /* Shift+Enter (a line break) is still Enter. */
-        expect(planImageKey(key('Enter', { shiftKey: true }), LTR)).toEqual({
-            kind: 'caret',
-            edge: 'after',
-            consume: false,
-        });
     });
 
-    it('Home / End and the other named keys put the caret BEFORE the picture and go on', () => {
+    it('Home / End put the caret BEFORE the picture and go on', () => {
         const before = { kind: 'caret', edge: 'before', consume: false };
-        for (const k of ['Home', 'End', 'Insert', 'ContextMenu']) {
+        for (const k of ['Home', 'End']) {
             expect(planImageKey(key(k), LTR), k).toEqual(before);
+            expect(planImageKey(key(k, { ctrlKey: true }), LTR), k).toEqual(before);
         }
         /* Shift+PageUp / PageDown extend a text selection from there. */
         for (const k of ['PageUp', 'PageDown']) {
@@ -252,77 +196,6 @@ describe('planImageKey (#554)', () => {
             expect(planImageKey(key('PageDown'), img)).toEqual({ kind: 'scroll', forward: true });
             expect(planImageKey(key('PageUp'), img)).toEqual({ kind: 'scroll', forward: false });
         }
-        /* The browser's and the editor's other chords stay what they are. */
-        expect(planImageKey(key('Tab', { ctrlKey: true }), LTR)).toEqual({ kind: 'keep' });
-        expect(planImageKey(key('PageDown', { ctrlKey: true }), LTR)).toEqual({ kind: 'keep' });
-    });
-
-    it('isTextKey: one scalar or an input-method placeholder, never a named key', () => {
-        for (const k of ['a', 'Z', 'ي', '1', ' ', '@', '\u{1F600}', 'Process', 'Dead', 'Unidentified']) {
-            expect(isTextKey(k), k).toBe(true);
-        }
-        for (const k of ['Enter', 'Tab', 'Home', 'F1', 'ArrowLeft', 'Escape', 'Delete', '']) {
-            expect(isTextKey(k), k).toBe(false);
-        }
-    });
-
-    it('AltGr (Ctrl+Alt) types a character, so it is typing: after the picture', () => {
-        const typing = { kind: 'caret', edge: 'after', consume: false };
-        expect(planImageKey(key('@', { ctrlKey: true, altKey: true }), LTR)).toEqual(typing);
-        /* Issue #678 - by the browser's AltGraph state too, whichever of
-           Ctrl / Alt it reports beside it: AltGr+V (`@` on a Czech layout)
-           pastes nothing, AltGr+C (`&`) copies nothing. */
-        const altGraph = { getModifierState: (k: string) => k === 'AltGraph' };
-        for (const mods of [{}, { ctrlKey: true }, { ctrlKey: true, altKey: true }]) {
-            expect(planImageKey(key('@', { code: 'KeyV', ...mods, ...altGraph }), LTR)).toEqual(typing);
-            expect(planImageKey(key('&', { code: 'KeyC', ...mods, ...altGraph }), LTR)).toEqual(typing);
-        }
-    });
-
-    it('Ctrl/Cmd+V and Ctrl/Cmd+Shift+V keep the picture selected: the paste replaces it (#789)', () => {
-        for (const mods of [{ ctrlKey: true }, { metaKey: true }]) {
-            expect(planImageKey({ ...key('v', mods), code: 'KeyV' }, LTR)).toEqual({ kind: 'clipboard' });
-            expect(
-                planImageKey({ ...key('V', { ...mods, shiftKey: true }), code: 'KeyV' }, RTL),
-            ).toEqual({ kind: 'clipboard' });
-        }
-    });
-
-    it('Ctrl/Cmd+C and Ctrl/Cmd+X act on the picture itself (#506)', () => {
-        expect(planImageKey({ ...key('c', { ctrlKey: true }), code: 'KeyC' }, LTR)).toEqual({
-            kind: 'clipboard',
-        });
-        expect(planImageKey({ ...key('x', { metaKey: true }), code: 'KeyX' }, RTL)).toEqual({
-            kind: 'clipboard',
-        });
-        /* Layout-independent: an Arabic layout reports another `key` at the
-           C position. */
-        /* Issue #971 - Dvorak has C where US has I. */
-        expect(planImageKey({ ...key('c', { ctrlKey: true }), code: 'KeyI' }, LTR)).toEqual({
-            kind: 'clipboard',
-        });
-        expect(planImageKey({ ...key('ؤ', { ctrlKey: true }), code: 'KeyC' }, LTR)).toEqual({
-            kind: 'clipboard',
-        });
-        /* Ctrl+Shift+C is not copy. */
-        expect(
-            planImageKey({ ...key('C', { ctrlKey: true, shiftKey: true }), code: 'KeyC' }, LTR),
-        ).toEqual({ kind: 'keep' });
-    });
-
-    it('other chords and function keys are not the picture\'s: the selection just drops', () => {
-        expect(planImageKey({ ...key('f', { ctrlKey: true }), code: 'KeyF' }, LTR)).toEqual({ kind: 'keep' });
-        expect(planImageKey(key('b', { metaKey: true }), LTR)).toEqual({ kind: 'keep' });
-        expect(planImageKey(key('F9'), LTR)).toEqual({ kind: 'keep' });
-        expect(planImageKey(key('ArrowLeft', { altKey: true }), LTR)).toEqual({ kind: 'keep' });
-    });
-
-    it('a bare modifier press changes nothing (it must not drop the selection)', () => {
-        for (const k of ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph']) {
-            expect(isModifierOnly(k)).toBe(true);
-            expect(planImageKey(key(k), LTR)).toEqual({ kind: 'ignore' });
-        }
-        expect(isModifierOnly('a')).toBe(false);
     });
 });
 
@@ -361,39 +234,11 @@ describe('caretAtEdge', () => {
     });
 });
 
-describe('pictureSelection / selectsPicture (#506)', () => {
-    const start = { path: body().path, offset: 5 };
-    const end = { path: body().path, offset: 8 };
-
-    it('selects exactly the sentinel, caret after it', () => {
+describe('pictureSelection (#789)', () => {
+    it('selects exactly the sentinel as text, caret after it', () => {
+        const start = { path: body().path, offset: 5 };
+        const end = { path: body().path, offset: 8 };
         expect(pictureSelection(body())).toEqual({ type: 'SET_SELECTION', range: { start, end }, caret: end });
-    });
-
-    const reply = (s: number, e: number, story?: { area: string; rid: string }): Event =>
-        ({
-            type: 'SELECTION_CHANGED',
-            ...(story ? { editing_story: story } : {}),
-            range: { start: { ...start, offset: s }, end: { ...end, offset: e } },
-        }) as unknown as Event;
-
-    it('accepts only the engine selecting that very picture, in its own story', () => {
-        expect(selectsPicture(reply(5, 8), body())).toBe(true);
-        expect(selectsPicture(reply(5, 5), body()), 'clamped elsewhere').toBe(false);
-        expect(selectsPicture(reply(5, 8, { area: 'TextBox', rid: '1@0' }), body()), 'in a box').toBe(false);
-        expect(selectsPicture(reply(5, 8, { area: 'TextBox', rid: '1@0' }), boxed)).toBe(true);
-        expect(selectsPicture(reply(5, 8, { area: 'TextBox', rid: '2@0' }), boxed)).toBe(false);
-        expect(selectsPicture(reply(5, 8), boxed), 'still in the body').toBe(false);
-        expect(selectsPicture({ type: 'PONG' } as Event, body())).toBe(false);
-    });
-});
-
-describe('pasteOver (#789)', () => {
-    it('replaces a picture the user selected: its sentinel', () => {
-        expect(pasteOver(body(), false)).toEqual(pictureSelection(body()));
-    });
-
-    it('keeps a picture that was only just put in: the paste goes to the caret behind it', () => {
-        expect(pasteOver(body(), true)).toBeUndefined();
     });
 });
 
@@ -452,94 +297,39 @@ describe('storyMatches', () => {
     });
 });
 
-function fakeClient(replies: Event[] = []): ImageKeyClient & { sent: Command[] } {
+function fakeClient(): ImageKeyClient & { sent: Command[] } {
     const sent: Command[] = [];
     return {
         sent,
         dispatch: vi.fn(async (cmd: Command) => {
             sent.push(cmd);
-            return replies.shift() ?? ({ type: 'PONG' } as Event);
+            return { type: 'PONG' } as Event;
         }),
     };
 }
 
 describe('runImageKey (#554)', () => {
-    it('Delete on a body picture is ONE DELETE_RANGE over its sentinel, and the key is consumed', () => {
-        const c = fakeClient();
-        const plan = planImageKey(key('Delete'), LTR);
-        const res = runImageKey(plan, body(), c, undefined);
-        expect(res.outcome).toBe('consumed');
-        expect(res.keepObject).toBe(false);
-        /* The caret stays hidden until the delete's reply placed it. */
-        expect(res.settled).toBeInstanceOf(Promise);
-        expect(c.sent).toEqual([
-            {
-                type: 'DELETE_RANGE',
-                range: {
-                    start: { path: body().path, offset: 5 },
-                    end: { path: body().path, offset: 8 },
-                },
-            },
-        ]);
-    });
-
     it('Left posts only the caret placement; Up posts the placement THEN the motion', () => {
         const left = fakeClient();
-        expect(runImageKey(planImageKey(key('ArrowLeft'), LTR), body(), left, undefined).outcome).toBe(
-            'consumed',
-        );
-        expect(left.sent.map((c) => c.type)).toEqual(['SET_SELECTION']);
+        expect(runImageKey(planImageKey(key('ArrowLeft'), LTR), body(), left, undefined)).toBe('consumed');
+        expect(left.sent).toEqual([caretAtEdge(body(), 'before')]);
 
         const up = fakeClient();
-        expect(runImageKey(planImageKey(key('ArrowUp'), LTR), body(), up, undefined).outcome).toBe(
-            'consumed',
-        );
-        expect(up.sent.map((c) => c.type)).toEqual(['SET_SELECTION', 'MOVE_CARET']);
-        expect(up.sent[1]).toEqual({ type: 'MOVE_CARET', direction: 'Up', extend: false });
-    });
-
-    it('the caret hold waits for the LAST command the key posted (#506)', async () => {
-        let release!: (e: Event) => void;
-        const order: string[] = [];
-        const c: ImageKeyClient = {
-            dispatch: (cmd: Command) => {
-                order.push(cmd.type);
-                return cmd.type === 'MOVE_CARET'
-                    ? new Promise<Event>((r) => (release = r))
-                    : Promise.resolve({ type: 'PONG' } as Event);
-            },
-        };
-        const res = runImageKey(planImageKey(key('ArrowDown'), LTR), body(), c, undefined);
-        let settled = false;
-        void res.settled!.then(() => (settled = true));
-        await new Promise((r) => setTimeout(r, 0));
-        expect(order).toEqual(['SET_SELECTION', 'MOVE_CARET']);
-        expect(settled, 'not before the motion answered').toBe(false);
-        release({ type: 'PONG' } as Event);
-        await vi.waitFor(() => expect(settled).toBe(true));
-    });
-
-    it('typing and Enter place the caret AFTER the sentinel (at + 3) and let the key go on (#780)', () => {
-        for (const k of ['x', 'Enter']) {
-            const c = fakeClient();
-            const res = runImageKey(planImageKey(key(k), LTR), body(), c, undefined);
-            expect(res.outcome, k).toBe('continue');
-            expect(res.keepObject, k).toBe(false);
-            expect(c.sent, k).toEqual([caretAtEdge(body(), 'after')]);
-            /* The sentinel is at 5..8: the caret is past it, at 8. */
-            expect(c.sent[0], k).toMatchObject({ caret: { offset: 8 } });
-        }
+        expect(runImageKey(planImageKey(key('ArrowUp'), LTR), body(), up, undefined)).toBe('consumed');
+        expect(up.sent).toEqual([
+            caretAtEdge(body(), 'before'),
+            { type: 'MOVE_CARET', direction: 'Up', extend: false },
+        ]);
     });
 
     it('Home places the caret before the picture and lets the key go on', () => {
         const c = fakeClient();
-        const res = runImageKey(planImageKey(key('Home'), LTR), body(), c, undefined);
-        expect(res.outcome).toBe('continue');
+        expect(runImageKey(planImageKey(key('Home'), LTR), body(), c, undefined)).toBe('continue');
         expect(c.sent).toEqual([caretAtEdge(body(), 'before')]);
         expect(c.sent[0]).toMatchObject({ caret: { offset: 5 } });
     });
 
-    it('Tab, PageUp / PageDown and a nudge act on the page: no caret, still selected, key consumed (#789, #853)', () => {
+    it('Tab, PageUp / PageDown and a nudge act on the page: no caret, key consumed (#789, #853)', () => {
         const c = fakeClient();
         const calls: string[] = [];
         const view = {
@@ -548,17 +338,15 @@ describe('runImageKey (#554)', () => {
             nudge: (dx: number, dy: number, fine: boolean) => calls.push(`nudge ${dx} ${dy} ${fine}`),
         };
         const img = body({ floating: true });
-        const press = (k: string, mods: Partial<KeyInfo> = {}) =>
-            runImageKey(planImageKey(key(k, mods), img), img, c, undefined, undefined, view);
-        for (const res of [
-            press('Tab'),
-            press('Tab', { shiftKey: true }),
-            press('PageUp'),
-            press('PageDown'),
-            press('ArrowUp'),
-            press('ArrowRight', { ctrlKey: true }),
+        for (const k of [
+            key('Tab'),
+            key('Tab', { shiftKey: true }),
+            key('PageUp'),
+            key('PageDown'),
+            key('ArrowUp'),
+            key('ArrowRight', { ctrlKey: true }),
         ]) {
-            expect(res).toEqual({ outcome: 'consumed', keepObject: true });
+            expect(runImageKey(planImageKey(k, img), img, c, undefined, undefined, view)).toBe('consumed');
         }
         expect(calls).toEqual([
             'step true',
@@ -571,85 +359,28 @@ describe('runImageKey (#554)', () => {
         expect(c.sent).toEqual([]);
     });
 
-    it('typing in a story the engine is not editing posts nothing (the key goes on at the engine caret)', () => {
+    it('a key that types, deletes or formats goes on, with nothing said about the picture (#1024)', () => {
         const c = fakeClient();
-        expect(runImageKey(planImageKey(key('x'), LTR), boxed, c, undefined).outcome).toBe('continue');
-        expect(c.sent).toEqual([]);
-    });
-
-    it('typing in a box the engine IS editing places the caret after the sentinel in that box', () => {
-        const c = fakeClient();
-        runImageKey(planImageKey(key('x'), LTR), boxed, c, { area: 'TextBox', rid: '1@0' });
-        expect(c.sent).toEqual([caretAtEdge(boxed, 'after')]);
-        expect(c.sent[0]).toMatchObject({ caret: { path: boxed.path, offset: 8 } });
-    });
-
-    it('a chord the picture does not own posts nothing and holds no caret', () => {
-        const c = fakeClient();
-        const plan = planImageKey({ ...key('f', { ctrlKey: true }), code: 'KeyF' }, LTR);
-        expect(runImageKey(plan, body(), c, undefined)).toEqual({ outcome: 'continue', keepObject: false });
-        expect(c.sent).toEqual([]);
-    });
-
-    it('Ctrl+C / Ctrl+X / Ctrl+V keep the object selection and let the clipboard event run; the handler posts the selection (#506, #789)', () => {
-        for (const code of ['KeyC', 'KeyX', 'KeyV']) {
-            const c = fakeClient();
-            const plan = planImageKey({ ...key(code.slice(3).toLowerCase(), { ctrlKey: true }), code }, LTR);
-            expect(runImageKey(plan, body(), c, undefined)).toEqual({ outcome: 'continue', keepObject: true });
-            expect(c.sent).toEqual([]);
+        for (const k of [key('x'), key('Enter'), key('Delete'), key('b', { ctrlKey: true })]) {
+            expect(runImageKey(planImageKey(k, LTR), body(), c, undefined), k.key).toBe('continue');
         }
-    });
-
-    it('a box picture selected from outside its box cannot be addressed: Delete is swallowed, never continued', () => {
-        const c = fakeClient();
-        expect(runImageKey(planImageKey(key('Delete'), LTR), boxed, c, undefined).outcome).toBe('consumed');
         expect(c.sent).toEqual([]);
     });
 
-    it('a box picture\'s arrows fall through when its box is not the active story', () => {
+    it('nothing is posted into a story that is not the picture\'s', () => {
         const c = fakeClient();
-        expect(runImageKey(planImageKey(key('ArrowLeft'), LTR), boxed, c, undefined).outcome).toBe(
-            'continue',
-        );
+        const left = planImageKey(key('ArrowLeft'), LTR);
+        expect(runImageKey(left, boxed, c, undefined)).toBe('continue');
         expect(c.sent).toEqual([]);
-    });
-
-    const boxSel = (offsets: [number, number], rid = '1@0'): Event =>
-        ({
-            type: 'SELECTION_CHANGED',
-            editing_story: { area: 'TextBox', rid },
-            range: {
-                start: { path: boxed.path, offset: offsets[0] },
-                end: { path: boxed.path, offset: offsets[1] },
-            },
-        }) as unknown as Event;
-
-    it('Delete on a box picture selects the sentinel in its story, then deletes the selection', async () => {
-        const c = fakeClient([boxSel([5, 8])]);
-        const active = { area: 'TextBox', rid: '1@0' };
-        expect(runImageKey(planImageKey(key('Delete'), LTR), boxed, c, active).outcome).toBe('consumed');
-        await vi.waitFor(() => expect(c.sent.map((x) => x.type)).toEqual(['SET_SELECTION', 'DELETE_AT_CARET']));
-    });
-
-    it('nothing is deleted when the engine selected the offsets in ANOTHER story (#506: a click that did not enter the box)', async () => {
-        const c = fakeClient([boxSel([5, 8], '2@0')]);
-        const res = runImageKey(planImageKey(key('Delete'), LTR), boxed, c, { area: 'TextBox', rid: '1@0' });
-        await res.settled;
-        expect(c.sent.map((x) => x.type)).toEqual(['SET_SELECTION']);
-    });
-
-    it('never deletes at a stale caret: if the engine did not select exactly the picture, nothing is deleted', async () => {
-        const c = fakeClient([boxSel([0, 0])]);
-        runImageKey(planImageKey(key('Backspace'), LTR), boxed, c, { area: 'TextBox', rid: '1@0' });
-        await new Promise((r) => setTimeout(r, 10));
-        expect(c.sent.map((x) => x.type)).toEqual(['SET_SELECTION']);
+        runImageKey(left, boxed, c, { area: 'TextBox', rid: '1@0' });
+        expect(c.sent).toEqual([caretAtEdge(boxed, 'before')]);
     });
 
     it('a rejected dispatch is reported, not thrown', async () => {
         const err = vi.fn();
         const c: ImageKeyClient = { dispatch: () => Promise.reject(new Error('boom')) };
-        runImageKey(planImageKey(key('Delete'), LTR), body(), c, undefined, err);
-        await vi.waitFor(() => expect(err).toHaveBeenCalledWith('delete image', expect.any(Error)));
+        runImageKey(planImageKey(key('Escape'), LTR), body(), c, undefined, err);
+        await vi.waitFor(() => expect(err).toHaveBeenCalledWith('place caret at image', expect.any(Error)));
     });
 });
 
@@ -706,56 +437,10 @@ describe('header / footer pictures (#573)', () => {
         expect(pictureHittable(inHeader, NOTE)).toBe(false);
     });
 
-    it('selectsPicture accepts the sentinel only in the part', () => {
-        const sel = (story?: { area: string; rid: string }): Event =>
-            ({
-                type: 'SELECTION_CHANGED',
-                ...(story ? { editing_story: story } : {}),
-                range: {
-                    start: { path: inHeader.path, offset: 7 },
-                    end: { path: inHeader.path, offset: 10 },
-                },
-            }) as unknown as Event;
-        expect(selectsPicture(sel(HEADER), inHeader)).toBe(true);
-        expect(selectsPicture(sel(), inHeader), 'the body').toBe(false);
-        expect(selectsPicture(sel({ area: 'Header', rid: 'rId9' }), inHeader)).toBe(false);
-    });
-
-    it('Delete selects the sentinel IN the part, then deletes the selection - never a body DELETE_RANGE', async () => {
-        const reply = {
-            type: 'SELECTION_CHANGED',
-            editing_story: HEADER,
-            range: {
-                start: { path: inHeader.path, offset: 7 },
-                end: { path: inHeader.path, offset: 10 },
-            },
-        } as unknown as Event;
-        const c = fakeClient([reply]);
-        const res = runImageKey(planImageKey(key('Delete'), LTR), inHeader, c, HEADER);
-        expect(res.outcome).toBe('consumed');
-        await res.settled;
-        expect(c.sent.map((x) => x.type)).toEqual(['SET_SELECTION', 'DELETE_AT_CARET']);
-        expect(c.sent[0]).toEqual(pictureSelection(inHeader));
-    });
-
-    it('from outside its part (the body) Delete is swallowed and nothing is posted', () => {
-        const c = fakeClient();
-        expect(runImageKey(planImageKey(key('Delete'), LTR), inHeader, c, undefined).outcome).toBe('consumed');
-        expect(c.sent).toEqual([]);
-    });
-
-    it('typing with a header picture selected places the caret after the sentinel in the part', () => {
-        const c = fakeClient();
-        runImageKey(planImageKey(key('x'), LTR), inHeader, c, HEADER);
-        expect(c.sent).toEqual([caretAtEdge(inHeader, 'after')]);
-        expect(c.sent[0]).toMatchObject({ caret: { offset: 10 } });
-    });
-
     it('the first Escape only drops the object selection: the caret goes before the picture IN the part', () => {
         const c = fakeClient();
-        const res = runImageKey(planImageKey(key('Escape'), LTR), inHeader, c, HEADER);
-        expect(res.outcome, 'consumed: the header is not left').toBe('consumed');
-        expect(res.keepObject).toBe(false);
+        const outcome = runImageKey(planImageKey(key('Escape'), LTR), inHeader, c, HEADER);
+        expect(outcome, 'the header is not left').toBe('consumed');
         expect(c.sent).toEqual([caretAtEdge(inHeader, 'before')]);
     });
 });

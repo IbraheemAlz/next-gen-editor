@@ -30,8 +30,8 @@ use std::sync::Arc;
 
 use crate::builtin_styles::LIST_PARAGRAPH;
 use crate::{
-    BlockPath, DocumentTree, Indent, ListItem, Paragraph, mutate_changed_paragraphs_in_top,
-    numbering, visit_rendered_paragraphs,
+    BlockPath, DocumentTree, Indent, ListItem, Paragraph, ReviewStamp,
+    mutate_changed_paragraphs_in_top, numbering, visit_rendered_paragraphs,
 };
 
 /// Word's default tab stop, 0.5 in (twips): a Backspace at the start of
@@ -211,6 +211,17 @@ impl DocumentTree {
             return None;
         }
         Some(out.with_list_markers_refreshed())
+    }
+
+    /// Issue #867 — [`Self::settle_paragraph_changes`] of a command that
+    /// moves paragraphs to another list and finds them itself ("Restart at
+    /// 1": the item and every later one of its list).
+    pub fn settle_list_changes(&self, before: &Self, review: Option<ReviewStamp<'_>>) -> Self {
+        let was = before.rendered_list_bindings();
+        let now = self.rendered_list_bindings();
+        let moved = now.into_iter().zip(was).filter(|(now, was)| now != was);
+        let paths: Vec<BlockPath> = moved.map(|((path, _), _)| path).collect();
+        self.settle_paragraph_changes(before, &paths, review)
     }
 
     /// Issue #744 — "Restart at 1" on the item at `path`: it and every

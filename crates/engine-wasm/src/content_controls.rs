@@ -143,6 +143,22 @@ pub(crate) fn clear_placeholder(
     Some((out, to_bridge_pos(at)))
 }
 
+/// `rects`, a line's from left to right, with those that touch as one: a line
+/// has one for each directional run, five for the date `15/07/1448` in
+/// right-to-left text (issue #959).
+fn joined(rects: Vec<BridgeRect>) -> Vec<BridgeRect> {
+    let mut out: Vec<BridgeRect> = Vec::with_capacity(rects.len());
+    for r in rects {
+        match out.last_mut() {
+            Some(last) if last.y == r.y && (last.x + last.w - r.x).abs() < 0.5 => {
+                last.w = r.x + r.w - last.x;
+            }
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
 fn contains(r: &BridgeRect, p: BridgePoint) -> bool {
     p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
 }
@@ -166,7 +182,7 @@ impl Engine {
     /// The innermost control the selection is in.
     fn control_at_selection(&self) -> Option<PlacedControl> {
         let sel = self.selection.as_ref()?;
-        if !matches!(sel.kind, SelectionKind::Linear) {
+        if matches!(sel.kind, SelectionKind::TableCells { .. }) {
             return None;
         }
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
@@ -398,7 +414,7 @@ impl Engine {
                 .collect();
         }
         if start != end {
-            return selection_rects_geom(geom, start, end);
+            return joined(selection_rects_geom(geom, start, end));
         }
         vec![caret_rect_geom(
             geom,
@@ -598,7 +614,8 @@ impl Engine {
 
     /// What a command that is no typing takes the place of when it puts
     /// something in: the selection, as typing does, or nothing (the range is
-    /// empty). `None`: it puts nothing in.
+    /// empty). `None`: it puts nothing in. A command that names no place acts
+    /// where `live_place` says.
     fn insertion_range(&self, cmd: &Command) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let selection = self.selection.as_ref();
         let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));

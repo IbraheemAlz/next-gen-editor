@@ -39,8 +39,8 @@ use crate::bounds_repair::{repair_para_props, repair_span_style_sizes};
 use crate::clear_format::{paragraph_look_fragments, repainted_run};
 use crate::text_ground::NO_COLOR;
 use crate::{
-    BlockPath, CharAdvanced, DocumentTree, FormatReview, LogicalPos, ParaProperties, Paragraph,
-    RangeTarget, SpanStyle, StyleCascade, UnderlineStyle, VertAlign, mutate_format_in_top,
+    BlockPath, CharAdvanced, DocumentTree, LogicalPos, ParaProperties, Paragraph, RangeTarget,
+    ReviewStamp, SpanStyle, StyleCascade, UnderlineStyle, VertAlign, mutate_format_in_top,
 };
 
 /// Issue #847 — what the Format Painter carries (module docs).
@@ -151,6 +151,13 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.rtl = None;
     s.grab_bag = None;
     s
+}
+
+/// The properties in which text that looks like `look` differs from text that
+/// looks like `base`.
+pub(crate) fn beyond(look: SpanStyle, base: &SpanStyle) -> SpanStyle {
+    let own = SpanStyle::default();
+    direct_formatting(&CopiedText { own, look }, base)
 }
 
 /// The direct formatting that makes text over `base` (what its paragraph
@@ -327,7 +334,7 @@ impl DocumentTree {
         targets: &[RangeTarget],
         copied: &CopiedFormat,
         defaults: &SpanStyle,
-        review: FormatReview<'_>,
+        review: Option<ReviewStamp<'_>>,
     ) -> Option<Self> {
         /* A built-in style this document no longer defines (its definition
         was undone, issue #785) is defined again; one it never had is the
@@ -394,7 +401,7 @@ impl DocumentTree {
                 /* A mark's unmodeled children ride the paragraph's bag. */
                 look.grab_bag = None;
                 para.mark_style = para.mark_from(look);
-                if review.runs.is_none() {
+                if review.is_none() {
                     para.clear_unmodeled_mark();
                 }
             }

@@ -577,9 +577,7 @@ impl Engine {
             }),
         };
         let epath = bridge_to_engine_path(path);
-        /* Paragraph formatting inside a story is not recorded yet. */
-        let date =
-            (self.tracking_changes && !self.story_active()).then(|| self.current_review_date());
+        let date = self.tracking_changes.then(|| self.current_review_date());
         let author = self.review_author.clone();
         self.apply_table_edit(
             |d| {

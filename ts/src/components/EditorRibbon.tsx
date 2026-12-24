@@ -99,8 +99,6 @@ import type { ImageRectCss } from '../state/engine-store';
 export interface EditorRibbonProps {
     /** The picture or shape that is selected in the page. */
     selectedObject: () => ImageRectCss | undefined;
-    /** Something is about to go in at the caret: is there a place for it? */
-    beforeTyping: () => boolean;
     /** Picture files were dropped on the page (issue #897). */
     onDropPictures: NonNullable<FileMenuProps['onDropPictures']>;
 }
@@ -190,11 +188,11 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
 
             <RibbonTab label="Insert">
                 <RibbonGroup label="Pages" icon={<Icon name="page-break" />} keep={2}>
-                    <PageBreakButton beforeInsert={props.beforeTyping} />
+                    <PageBreakButton />
                 </RibbonGroup>
                 <RibbonGroup label="Objects" icon={<Icon name="picture" />} keep={5}>
                     <InsertTableButton />
-                    <InsertImageButton beforeInsert={props.beforeTyping} />
+                    <InsertImageButton />
                 </RibbonGroup>
                 <RibbonGroup
                     label="Links"
@@ -221,8 +219,8 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     <PageNumbersMenu />
                 </RibbonGroup>
                 <RibbonGroup label="Symbols" icon={<Icon name="symbol" />} keep={3}>
-                    <SymbolPicker beforeInsert={props.beforeTyping} />
-                    <EmojiPicker beforeInsert={props.beforeTyping} />
+                    <SymbolPicker />
+                    <EmojiPicker />
                 </RibbonGroup>
                 <RibbonGroup
                     label="Text"
@@ -253,7 +251,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 >
                     <PageSetupMenus />
                     <ColumnsMenu />
-                    <BreaksMenu beforeInsert={props.beforeTyping} />
+                    <BreaksMenu />
                 </RibbonGroup>
                 <RibbonGroup label="Indent" icon={<Icon name="indent" />} keep={2}>
                     <IndentBoxes />

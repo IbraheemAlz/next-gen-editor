@@ -1752,6 +1752,19 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
             content.restore_state();
             artifact_end(&mut content, res);
         }
+        /* Issue #722 — the lines between columns of notes. */
+        let rules = band.column_rules(page);
+        if !rules.is_empty() {
+            artifact_begin(&mut content, res, ArtifactKind::Layout);
+            content.save_state();
+            content.set_fill_rgb(0.0, 0.0, 0.0);
+            for (x, y, w, h) in rules {
+                content.rect(x, page_h - (y + h), w, h);
+            }
+            content.fill_nonzero();
+            content.restore_state();
+            artifact_end(&mut content, res);
+        }
         for entry in &band.entries {
             let entry_x = content_x + entry.origin.x;
             let entry_top = band_top + entry.origin.y;
@@ -5597,6 +5610,7 @@ mod tests {
                 kind: engine::NoteKind::Footnote,
                 marker: "1".into(),
                 origin: layout::Point { x: 0.0, y: 0.0 },
+                width: page.size.width - page.margins.left - page.margins.right,
                 blocks: vec![LayoutBlock::Paragraph(note_para)],
                 first_block_index: 0,
                 continued_from_previous: false,

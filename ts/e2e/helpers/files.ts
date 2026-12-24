@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { settle } from './editor';
 import { replyTo } from './replies';
 
-/* File > Open and File > Save, for every spec: a path or `{ name, mimeType,
+/* File > New, Open and Save, for every spec: a path or `{ name, mimeType,
  * buffer }` in, the saved package out. */
 
 export type PickedFile = Parameters<Locator['setInputFiles']>[0];
@@ -24,6 +24,16 @@ export async function openFile(page: Page, file: PickedFile): Promise<void> {
     if (reply.type === 'ERROR') throw new Error(`File > Open was refused: ${reply.message}`);
     /* The worker sends the caret, the mirror and the paint of the new document
        right behind the answer, before it takes another command. */
+    await settle(page);
+}
+
+/** File > New: the empty page a user starts on (the tests boot on the demo
+ *  line). The document that is open has no unsaved changes. */
+export async function newDocument(page: Page): Promise<void> {
+    await replyTo(page, ['CLOSE_DOCUMENT'], async () => {
+        await page.locator('.nge-fm__trigger').click();
+        await page.getByRole('menuitem', { name: /^New/ }).click();
+    });
     await settle(page);
 }
 

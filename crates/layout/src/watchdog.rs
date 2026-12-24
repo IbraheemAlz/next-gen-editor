@@ -778,6 +778,16 @@ fn hash_note_band(h: &mut impl Hasher, band: &NoteBand) {
     for f in &band.entries {
         hash_note_entry(h, f);
     }
+    /* Issue #722 — nothing for a band as wide as its text. */
+    for region in &band.columns {
+        0x722_u64.hash(h);
+        region.first_block.hash(h);
+        for (x, y0, y1) in region.separator_rules() {
+            hash_f32(h, x);
+            hash_f32(h, y0);
+            hash_f32(h, y1);
+        }
+    }
 }
 
 fn hash_note_entry(h: &mut impl Hasher, f: &FootnoteEntry) {

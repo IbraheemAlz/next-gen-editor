@@ -47,7 +47,7 @@ impl FontTable {
     /// Parse the `SttbfFfn` at `table[fc .. fc + lcb]`. `lcb` 0 is an empty
     /// table. The second value is `true` when the table lies outside the
     /// stream or ends inside an entry (what was read stays usable).
-    pub(crate) fn parse(table: &[u8], fc: u32, lcb: u32) -> (FontTable, bool) {
+    pub(crate) fn parse(table: &[u8], (fc, lcb): (u32, u32)) -> (FontTable, bool) {
         if lcb == 0 {
             return (FontTable::default(), false);
         }
@@ -172,7 +172,7 @@ mod tests {
         ]);
         let mut table = vec![0xAAu8; 6];
         table.extend_from_slice(&t);
-        let (fonts, damaged) = FontTable::parse(&table, 6, t.len() as u32);
+        let (fonts, damaged) = FontTable::parse(&table, (6, t.len() as u32));
         assert!(!damaged);
         assert_eq!(fonts.len(), 3);
         assert_eq!(fonts.name(0), Some("Times New Roman"));
@@ -190,17 +190,17 @@ mod tests {
         let t = sttb(&[ffn("Arial", None), ffn("Tahoma", None)]);
         /* Cut inside the second entry. */
         let cut = &t[..t.len() - 3];
-        let (fonts, damaged) = FontTable::parse(cut, 0, cut.len() as u32);
+        let (fonts, damaged) = FontTable::parse(cut, (0, cut.len() as u32));
         assert!(damaged);
         assert_eq!(fonts.name(0), Some("Arial"));
         assert_eq!(fonts.name(1), None);
         /* Outside the stream. */
-        let (fonts, damaged) = FontTable::parse(&t, 4, t.len() as u32);
+        let (fonts, damaged) = FontTable::parse(&t, (4, t.len() as u32));
         assert!(damaged);
         assert_eq!(fonts.name(0), None);
         /* A short entry (no name) and a name of control characters. */
         let t = sttb(&[vec![0u8; 10], ffn("\u{1}\u{2}", None), ffn(" Arial ", None)]);
-        let (fonts, damaged) = FontTable::parse(&t, 0, t.len() as u32);
+        let (fonts, damaged) = FontTable::parse(&t, (0, t.len() as u32));
         assert!(!damaged);
         assert_eq!((fonts.name(0), fonts.name(1)), (None, None));
         assert_eq!(fonts.name(2), Some("Arial"));
@@ -214,7 +214,7 @@ mod tests {
         t.extend_from_slice(&0u16.to_le_bytes());
         t.extend_from_slice(&((entry.len() / 2) as u16).to_le_bytes());
         t.extend_from_slice(&entry[..entry.len() / 2 * 2]);
-        let (fonts, _) = FontTable::parse(&t, 0, t.len() as u32);
+        let (fonts, _) = FontTable::parse(&t, (0, t.len() as u32));
         assert_eq!(fonts.name(0), Some("Tahoma"));
     }
 }

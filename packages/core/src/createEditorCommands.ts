@@ -263,7 +263,7 @@ export interface CaptionOptions {
     number?: CaptionNumber;
     above?: boolean;
     withoutLabel?: boolean;
-    /** The selected picture's place: a picture is selected in the host. */
+    /** Caption the picture at this place instead of what is selected. */
     picture?: LogicalPos | undefined;
 }
 
@@ -707,7 +707,7 @@ export interface EditorCommands {
     deleteBookmark(name: string): Promise<Event>;
     /** Issue #866 — what a caption made now would stand beside, and the
      *  number each label in use takes there; replies `CAPTION_CONTEXT`.
-     *  `picture` is the selected picture's place. */
+     *  `picture`: beside that picture instead of what is selected. */
     getCaptionContext(picture?: LogicalPos): Promise<Event>;
     /** Issue #866 — Word's Insert Caption: a `Caption` paragraph with the
      *  label, its next number (a `SEQ` field) and the text. */

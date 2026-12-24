@@ -52,7 +52,9 @@ export const sectPr = (top: number, refs = ''): string =>
 export type Rel = [id: string, type: string, target: string];
 
 /** A minimal STORED `.docx`: `body` (already holding its `<w:sectPr>`),
- *  an optional header part, and media parts. */
+ *  an optional header part, and media parts. It has no `word/styles.xml`
+ *  unless `styles` is given: Word shows such a file in the look of a new
+ *  document (8 pt after a paragraph), one with silent styles without gaps. */
 export function docxPackage(p: {
     body: string;
     docRels?: Rel[];
@@ -63,6 +65,8 @@ export function docxPackage(p: {
     numbering?: string;
     /** A `word/settings.xml` part, on the same terms. */
     settings?: string;
+    /** … and a `word/styles.xml` part. */
+    styles?: string;
     /** Any other part (`word/footnotes.xml`), on the same terms, with the
      *  content type it is declared under and its own relationships. */
     parts?: Array<{ name: string; type: string; xml: string; rels?: Rel[] }>;
@@ -90,6 +94,9 @@ export function docxPackage(p: {
                     (p.settings
                         ? '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>'
                         : '') +
+                    (p.styles
+                        ? '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+                        : '') +
                     (p.parts ?? [])
                         .map((x) => `<Override PartName="/${x.name}" ContentType="${x.type}"/>`)
                         .join('') +
@@ -106,6 +113,7 @@ export function docxPackage(p: {
     }
     if (p.numbering) entries.push(['word/numbering.xml', text(p.numbering)]);
     if (p.settings) entries.push(['word/settings.xml', text(p.settings)]);
+    if (p.styles) entries.push(['word/styles.xml', text(p.styles)]);
     for (const part of p.parts ?? []) {
         entries.push([part.name, text(part.xml)]);
         const at = part.name.lastIndexOf('/') + 1;

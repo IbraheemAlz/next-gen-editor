@@ -3,6 +3,7 @@
 use super::*;
 use crate::find::{FindQuery, FindResults, FindView};
 use crate::replace::{Replacement, follow_case, within_a_paragraph};
+use crate::text_remap::TextEdit;
 
 fn para(text: &str) -> Paragraph {
     Paragraph {
@@ -746,6 +747,199 @@ fn one_pass_comes_to_what_one_replacement_at_a_time_does() {
         }
     }
     assert!(made > 1000, "{made} replacements");
+}
+
+/// Every range of `p` moved along with `edit`, a character put in.
+fn carry(p: &mut Paragraph, edit: TextEdit) {
+    let to = |at: u32| {
+        if at >= edit.at {
+            at + edit.inserted
+        } else {
+            at
+        }
+    };
+    for s in &mut p.spans {
+        (s.start, s.end) = (to(s.start), to(s.end));
+    }
+    for f in &mut p.fields {
+        (f.start, f.end) = (to(f.start), to(f.end));
+    }
+    for o in &mut p.inline_objects {
+        o.at = to(o.at);
+    }
+    p.remap_range_overlays(edit);
+}
+
+/// What [`overlaid`] lays over a paragraph, with tracked changes of the
+/// reviewer's own, hidden text and notes among them. Source runs and one
+/// author's changes of one kind lie side by side, as in every document.
+fn reviewed_paragraph(words: usize, next: &mut impl FnMut(usize) -> usize) -> Paragraph {
+    let mut p = overlaid(words, next);
+    let mut stops: Vec<u32> = (p.text.char_indices().map(|(i, _)| i as u32))
+        .chain([p.text.len() as u32])
+        .collect();
+    /* Notes: each has its character in the text. */
+    for _ in 0..next(3) {
+        let at = stops[next(stops.len())];
+        let edit = p.splice_text(at, 0, "\u{FFFC}");
+        carry(&mut p, edit);
+        p.inline_objects.push(InlineObject {
+            at,
+            kind: InlineKind::FootnoteRef {
+                id: at,
+                custom_mark_follows: false,
+            },
+            anchor: None,
+            source_xml: None,
+            drawing: None,
+        });
+        stops = (p.text.char_indices().map(|(i, _)| i as u32))
+            .chain([p.text.len() as u32])
+            .collect();
+    }
+    p.inline_objects.sort_by_key(|o| o.at);
+    let apart = |least: usize, next: &mut dyn FnMut(usize) -> usize| {
+        let (mut out, mut at) = (Vec::new(), next(4));
+        while at + 1 < stops.len() {
+            let to = (at + 1 + next(5)).min(stops.len() - 1);
+            out.push((stops[at], stops[to]));
+            at = to + least + next(4);
+        }
+        out
+    };
+    let ids = [None, None, Some(7)];
+    for (kind, author) in [
+        (RevisionKind::Insert, "Me"),
+        (RevisionKind::Delete, "Me"),
+        (RevisionKind::Delete, "Other"),
+        (RevisionKind::MoveFrom, "Other"),
+        (RevisionKind::FormatChange, "Me"),
+    ] {
+        if next(3) == 0 {
+            continue;
+        }
+        /* Two deletions of one author that meet are one already. */
+        let least = usize::from(kind == RevisionKind::Delete);
+        for (start, end) in apart(least, next) {
+            p.revisions.push(Revision {
+                id: ids[next(3)],
+                ..revision(kind, start, end, author)
+            });
+        }
+    }
+    for (start, end) in apart(0, next) {
+        if next(4) == 0 {
+            p = p.set_style(start, end, hidden());
+        }
+    }
+    let runs = apart(0, next);
+    let markup = p.source_markup.as_mut().expect("source markup");
+    markup.runs = (runs.into_iter().enumerate())
+        .map(|(i, (start, end))| SourceRun {
+            start,
+            end,
+            lead: vec![i as u8],
+            ..Default::default()
+        })
+        .collect();
+    let bookmark = |i: usize| format!("<w:bookmarkStart w:id=\"{i}\" w:name=\"b{i}\"/>");
+    for (i, (start, end)) in apart(0, next).into_iter().enumerate() {
+        let ends = format!("<w:bookmarkEnd w:id=\"{i}\"/>");
+        for (at, xml) in [(start, bookmark(i)), (end, ends)] {
+            markup.markers.push(SourceMarker {
+                at,
+                xml: xml.into_bytes(),
+                ..Default::default()
+            });
+        }
+    }
+    markup.markers.sort_by_key(|m| m.at);
+    p
+}
+
+/// `p` in one spelling: neighbours that look the same are one span, and
+/// ranges that overlap come in one order.
+fn in_order(p: &Paragraph) -> String {
+    let mut p = p.apply_style(0, p.text.len() as u32, SpanStyle::default());
+    p.hyperlinks.sort_by_key(|h| (h.start, h.end));
+    p.fields.sort_by_key(|f| (f.start, f.end));
+    p.revisions.sort_by_key(|r| {
+        let who = (r.kind as u8, r.author.clone(), r.date.clone(), r.id);
+        (r.start, r.end, who)
+    });
+    if let Some(m) = p.source_markup.as_mut() {
+        m.markers.sort_by_key(|m| m.at);
+    }
+    format!("{p:#?}")
+}
+
+/// Issue #1036 — with Track Changes on, one pass records what replacing the
+/// matches one by one does.
+#[test]
+fn one_tracked_pass_comes_to_what_one_replacement_at_a_time_does() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let (mut made, mut several) = (0, 0);
+    for round in 0..250 {
+        let p = reviewed_paragraph(3 + round % 30, &mut next);
+        let hides = |s: &StyleRun| s.style.vanish == Some(true);
+        let hidden: Vec<(u32, u32)> = (p.spans.iter().filter(|s| hides(s)))
+            .map(|s| (s.start, s.end))
+            .collect();
+        for (query, text) in [
+            ("cat", "x"),
+            ("ca", "longer"),
+            ("t", ""),
+            ("قطة", "cat cat"),
+            ("a", "é"),
+            ("cat", ""),
+            ("cat", "o"),
+            ("قطة", ""),
+            ("قطة", "ق"),
+        ] {
+            let changes: Vec<(u32, u32, &str)> = (p.text.match_indices(query))
+                .map(|(i, m)| (i as u32, (i + m.len()) as u32, text))
+                .collect();
+            if p.is_pending(&changes, &hidden, "Me") {
+                continue;
+            }
+            made += changes.len();
+            several += usize::from(changes.len() > 2);
+            let mut want = p.clone();
+            let one_by_one: Vec<TextEdit> = (changes.iter().rev())
+                .flat_map(|c| want.tracked_replace(*c, &hidden, ME))
+                .collect();
+            let mut got = p.clone();
+            let edits = got.tracked_replace_all(&changes, &hidden, ME);
+            assert_eq!(edits, one_by_one, "{query:?} -> {text:?} in {:?}", p.text);
+            assert_eq!(
+                in_order(&got),
+                in_order(&want),
+                "{query:?} -> {text:?} in {p:#?}"
+            );
+        }
+    }
+    assert!(
+        made > 1000 && several > 100,
+        "{made} replacements, {several}"
+    );
+}
+
+#[test]
+fn a_hundred_thousand_tracked_matches_in_one_paragraph_are_one_pass() {
+    const N: usize = 100_000;
+    let doc = DocumentTree::from_text(&"a ".repeat(N));
+    let r = find(&doc, " ");
+    let out = doc.replace_matches(&r, &all(&r, "_"), Some(ME));
+    let p = first(&out.doc);
+    assert_eq!(p.text, "a_ ".repeat(N));
+    assert_eq!(p.revisions.len(), 2 * N);
+    assert_eq!(out.moved(0, 2 * N as u32), 3 * N as u32);
 }
 
 #[test]

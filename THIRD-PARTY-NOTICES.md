@@ -32,18 +32,18 @@ Microsoft Open Specifications) is the reference each structure cites.
 
 | File in this repository | Modified from (WordCraft) | Main changes |
 |---|---|---|
-| `crates/format-doc/src/fib.rs` | `crates/docbin/src/fib.rs` | Encryption checked on the cleartext `FibBase` first; only the pairs read are named; a short `RgFcLcb` blob is read as far as it goes. |
+| `crates/format-doc/src/fib.rs` | `crates/docbin/src/fib.rs` | Encryption checked on the cleartext `FibBase` first; only the pairs read are named; a short `RgFcLcb` blob is read as far as it goes; the document's parts as ranges of characters, the version of the later Words (issue #578). |
 | `crates/format-doc/src/piece.rs` | `crates/docbin/src/piece.rs` | Pieces exposed whole and walked in CP order; true byte offsets; a non-ascending CP table is a typed error. |
-| `crates/format-doc/src/fkp.rs` | `crates/docbin/src/fkp.rs` | A lookup returns its FC run (the reader caches one run's formatting) and a PAPX entry's `istd` (issue #575); spec `crun` caps; typed errors. |
-| `crates/format-doc/src/sprm.rs` | `crates/docbin/src/sprm.rs` | Prm0 table limited to the applied sprms, `isprm` 0x05 mapped to `sprmPJc80`. |
-| `crates/format-doc/src/props.rs` | `crates/docbin/src/fmt.rs`, `crates/docbin/src/sections.rs` | Onto this engine's model; RTL sprms and complex-script twins added; physical vs logical justification against the cascaded direction; toggle operands resolved against the style chain and fonts kept as font-table indices (issue #575); text columns, section direction and gutter read into the `.docx` model (issue #729); every measure clamped to Word's bounds. |
-| `crates/format-doc/src/sections.rs` | `crates/docbin/src/sections.rs` | Section table only (no header / footer stories); typed errors. |
-| `crates/format-doc/src/reader.rs` | `crates/docbin/src/lib.rs` (the main-document walk) | Piece-order walk; paragraph `Prm` applied; fields kept as their result; special characters mapped through `engine::text_input`; unmodelled content counted for the import report; character budget and paragraph cap; paragraphs formatted through the engine's one style cascade (issue #575). |
+| `crates/format-doc/src/fkp.rs` | `crates/docbin/src/fkp.rs` | A lookup answers with the bytes it holds for, also where the page says nothing (the reader asks once per run, issue #655), and with a PAPX entry's `istd` (issue #575); spec `crun` caps; typed errors. |
+| `crates/format-doc/src/sprm.rs` | `crates/docbin/src/sprm.rs` | Prm0 table limited to the sprms this importer reads, `isprm` 0x05 mapped to `sprmPJc80`. |
+| `crates/format-doc/src/props.rs` | `crates/docbin/src/fmt.rs` | Onto this engine's model; RTL sprms and complex-script twins added; physical vs logical justification against the cascaded direction; toggle operands resolved against the style chain and fonts kept as font-table indices (issue #575); what a special character stands for (issue #578); every measure clamped to Word's bounds. |
+| `crates/format-doc/src/sepx.rs` | `crates/docbin/src/sections.rs` | The section sprms onto the `.docx` model: text columns, direction and gutter (issue #729), page numbering, title page, line numbers, page borders, note numbering (issues #578, #873), every measure clamped. |
+| `crates/format-doc/src/sections.rs` | `crates/docbin/src/sections.rs` | Section table only; typed errors. |
+| `crates/format-doc/src/reader.rs` | `crates/docbin/src/lib.rs` (the main-document walk) | Piece-order walk of any story; paragraph `Prm` applied; fields, notes, bookmarks and comment ranges onto this engine's model (issues #577, #578); special characters mapped through `engine::text_input`; unmodelled content counted for the import report; bounded work; paragraphs formatted through the engine's one style cascade (issue #575). |
 
 Not borrowed: WordCraft's `crypt.rs`, drawing, list, table, note, media,
-metadata and style-sheet modules (this project's style sheet and font table
-readers, `stsh.rs`, `styles.rs` and `ffn.rs`, issue #575, are written from
-[MS-DOC]); its fonts, icons and other assets; and its
+metadata and style-sheet modules (every other file of this importer is
+written from [MS-DOC] and [MS-ODRAW]); its fonts, icons and other assets; and its
 `cfb` crate dependency — the OLE compound-file container is read with this
 project's own bounded reader (`crates/format-docx/src/opc/cfb.rs`), so the
 importer adds no third-party crate.
