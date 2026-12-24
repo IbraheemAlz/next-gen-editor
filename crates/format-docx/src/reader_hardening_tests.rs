@@ -659,6 +659,46 @@ fn unclosed_begins_close_at_the_paragraph_end() {
     assert!(saved.contains(">code<"));
 }
 
+/// Issue #408 — a field that never ends is none: its result is plain text, a
+/// save keeps its code, and the report of the open says it. One that ends in a
+/// table has an end.
+#[test]
+fn a_field_without_an_end_is_reported() {
+    let start = [fld("begin"), instr(" DATE "), fld("separate")].concat();
+    let body = format!(
+        "<w:p>{start}{}</w:p><w:p>{}</w:p>",
+        text("today"),
+        text("next")
+    );
+    let xml = document(&body, SECT);
+    let archive = assert_zero_edit_identity(&xml);
+    let blocks = archive.document.blocks.iter();
+    let blocks: Vec<_> = blocks.map(|b| b.as_paragraph().unwrap()).collect();
+    assert_eq!([&blocks[0].text, &blocks[1].text], ["today", "next"]);
+    assert!(blocks[0].fields.is_empty());
+    assert_eq!(archive.warnings, [DocxWarning::UnclosedField { count: 1 }]);
+    let edited = archive
+        .document
+        .insert_text(archive.document.end_of_document(), "X");
+    let saved = document_xml_of(&write_docx(&archive, &edited).expect("write"));
+    assert_eq!(saved, xml.replacen(">next<", ">nextX<", 1));
+
+    let body = format!(
+        "<w:p>{start}{}</w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"900\"/></w:tblGrid><w:tr>\
+         <w:tc><w:tcPr/><w:p>{}{}</w:p></w:tc></w:tr></w:tbl><w:p/>",
+        text("a"),
+        text("b"),
+        fld("end")
+    );
+    let archive = assert_zero_edit_identity(&document(&body, SECT));
+    let unclosed = |w: &DocxWarning| matches!(w, DocxWarning::UnclosedField { .. });
+    assert!(
+        !archive.warnings.iter().any(unclosed),
+        "{:?}",
+        archive.warnings
+    );
+}
+
 /* ------------------------------------------------------------------ */
 /* Issue #351 — markup compatibility                                   */
 /* ------------------------------------------------------------------ */

@@ -1735,6 +1735,7 @@ pub fn parse_document_xml_with_warnings(
     field machinery) reach `warnings` through the read's sink. */
     crate::error::collect_read_warnings(warnings, |warnings| {
         let walked = walk_document_xml(xml, resolver, warnings, default_page_geometry)?;
+        report_endless_fields(xml, walked.open_fields);
         let mut tree = walked.tree;
         if let Some(last) = walked.empty_last_section {
             end_section_at_last_paragraph(&mut tree, *last);
@@ -1761,6 +1762,36 @@ struct Walked {
     comments: Vec<CommentEvent>,
     /// See [`end_section_at_last_paragraph`].
     empty_last_section: Option<Box<engine::SectionProps>>,
+    /// How many fields the last paragraph left open.
+    open_fields: usize,
+}
+
+/// Issue #408 — the report of the fields of `xml`, a part or a text box, that
+/// have no `end`: `open` of them were still open behind its last paragraph. A
+/// field that ends in a table is open there too, and has one.
+fn report_endless_fields(xml: &[u8], open: usize) {
+    if open == 0 {
+        return;
+    }
+    let mut reader = Reader::from_reader(xml);
+    let (mut begun, mut ended) = (0usize, 0usize);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Start(e) | Event::Empty(e)) if e.name().as_ref() == b"w:fldChar" => {
+                match attr_val(&e, b"w:fldCharType").as_deref() {
+                    Some("begin") => begun += 1,
+                    Some("end") => ended += 1,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    let count = open.min(begun.saturating_sub(ended)) as u32;
+    if count > 0 {
+        crate::error::warn(DocxWarning::UnclosedField { count });
+    }
 }
 
 /// [`parse_document_xml_with_warnings`] without opening a warnings scope:
@@ -1773,8 +1804,9 @@ fn parse_document_xml_inner(
     warnings: &mut Vec<DocxWarning>,
     default_page_geometry: PageGeometry,
 ) -> Result<DocumentTree, DocxError> {
-    parse_document_xml_with_events(xml, resolver, warnings, default_page_geometry)
-        .map(|(tree, _)| tree)
+    let walked = walk_document_xml(xml, resolver, warnings, default_page_geometry)?;
+    report_endless_fields(xml, walked.open_fields);
+    Ok(walked.tree)
 }
 
 /// Issues #282 / #284 — one comment anchor piece the reader met: a
@@ -4564,6 +4596,7 @@ fn walk_document_xml(
         tree,
         comments: comment_events,
         empty_last_section,
+        open_fields: field_stack.len(),
     })
 }
 

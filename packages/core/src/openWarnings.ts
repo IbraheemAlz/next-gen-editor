@@ -21,7 +21,7 @@ export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
         'A table is nested too deeply to edit; it is kept as-is and saved unchanged.',
     InvalidMeasure: 'A measurement could not be read; the default value is used instead.',
     MeasureClamped: 'A measurement was out of range and has been limited to the nearest valid value.',
-    UnclosedField: 'A field was not closed properly; it was closed at the end of its paragraph.',
+    UnclosedField: 'A field has no end in the file; its text stays as it is and is not updated.',
     StrayFieldChar: 'A stray field marker with no field was ignored.',
     FieldNestingTooDeep: 'Fields are nested too deeply; the innermost levels are shown as code.',
     NonCanonicalNamespaces:
