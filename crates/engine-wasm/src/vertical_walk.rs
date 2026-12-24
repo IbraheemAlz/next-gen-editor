@@ -1,12 +1,15 @@
 //! Where Up and Down lead (epic #555, issue #1072).
 //!
-//! The text of a story flows through parts: a page, or one column of it.
-//! Within a part the next line is the nearest one on the way; from the foot of
-//! a part Down goes to the first line of the next one, from its top Up to the
-//! last line of the one in front. The sticky column goes along: as far from
-//! the left edge of the new part as it was from the edge of the old one, so a
-//! table that goes on in the next column, or on a page with mirrored margins,
-//! is left in the column of cells it was entered in.
+//! The text of a story flows through parts: a page, a section on it, a column
+//! of that. Within a part the next line is the nearest one on the way. From its
+//! foot Down goes to the first line behind the section's part of the page, from
+//! its top Up to the last one in front of it: the columns beside are passed, as
+//! in Word, where "Use reading order for arrow key navigation" is an option
+//! that is off by default
+//! (<https://techcommunity.microsoft.com/t5/microsoft-365-insider-blog/more-logical-navigation-through-word-documents-for-screen/ba-p/4471937>).
+//! The sticky column keeps its distance from the left edge of the page's text
+//! area, so a table that goes on on a page with mirrored margins is left in the
+//! column of cells it was entered in.
 //!
 //! The copies of a table's heading rows are no lines here
 //! ([`layout::TableBox::own_rows`]).
@@ -20,8 +23,18 @@ pub(super) struct FlowPart {
     /// The page, the section on it and the column of the section: parts in the
     /// order the text goes through them.
     pub(super) order: (usize, usize, usize),
-    /// The left edge of its text area.
-    pub(super) left: f32,
+    /// The left edge of the page's text area.
+    pub(super) text_left: f32,
+    /// The left and the right edge of the column.
+    pub(super) column: (f32, f32),
+}
+
+impl FlowPart {
+    /// Whether the two are columns of one section on one page.
+    fn is_beside(&self, other: &FlowPart) -> bool {
+        let (a, b) = (self.order, other.order);
+        (a.0, a.1) == (b.0, b.1) && a.2 != b.2
+    }
 }
 
 /// The steps down to a table.
@@ -150,12 +163,18 @@ fn on_the_way(line: &LineGeom, of: &LineGeom, going_up: bool) -> Ordering {
     if going_up { way.reverse() } else { way }
 }
 
+/// Whether a step from `of` can go to `line`: further on, in no column beside.
+pub(super) fn is_ahead(line: &LineGeom, of: &LineGeom, going_up: bool) -> bool {
+    !line.part.is_beside(&of.part) && on_the_way(line, of, going_up) == Ordering::Greater
+}
+
 /// Epic #555 (cursor memo §4) — the line an Up (`going_up`) / Down press lands
-/// on from `cur` at the sticky column `ideal`, and that column in the part of
-/// the flow the line is in: the next line on the way (NOT by `geom` order — a
+/// on from `cur` at the sticky column `ideal`, and that column on the page the
+/// line is on: the next line on the way (NOT by `geom` order — a
 /// table interleaves its cells in document order, so cell(0,1) follows
 /// cell(0,0) although it sits beside it) among the ones the step can reach
-/// ([`reachable_at_x`]); of several side by side (a band cut by a float) the
+/// ([`reachable_at_x`]), in the nearest column of a section with several; of
+/// lines side by side (a band cut by a float) the
 /// nearest to the column. Falls back to the unrestricted scan when the caret's
 /// own line is not reachable (the reachability model does not describe this
 /// layout), and to [`table_exit_line`] when nothing is found from inside a
@@ -166,19 +185,18 @@ pub(super) fn vertical_target<'a>(
     ideal: f32,
     going_up: bool,
 ) -> Option<(&'a LineGeom, f32)> {
-    let x = |l: &LineGeom| ideal + (l.part.left - cur.part.left);
+    let x = |l: &LineGeom| ideal + (l.part.text_left - cur.part.text_left);
+    let off_column = |l: &LineGeom| beside(x(l), l.part.column.0, l.part.column.1);
     let reachable = reachable_at_x(geom, x);
     let is_cur = |l: &LineGeom| std::ptr::eq(l, cur);
     let cur_reachable = geom.iter().zip(&reachable).any(|(l, r)| *r && is_cur(l));
     let mut best: Option<&LineGeom> = None;
     for (line, ok) in geom.iter().zip(&reachable) {
-        if is_cur(line)
-            || (cur_reachable && !ok)
-            || on_the_way(line, cur, going_up) != Ordering::Greater
-        {
+        if is_cur(line) || (cur_reachable && !ok) || !is_ahead(line, cur, going_up) {
             continue;
         }
         let nearer = best.is_none_or(|b| match on_the_way(line, b, going_up) {
+            _ if line.part.is_beside(&b.part) => off_column(line) < off_column(b),
             Ordering::Less => true,
             Ordering::Equal => x_distance_to_line(line, x(line)) < x_distance_to_line(b, x(b)),
             Ordering::Greater => false,
@@ -212,8 +230,9 @@ fn table_exit_line<'a>(
     geom.iter()
         .filter(|l| {
             /* Body lines (no Cell step) whose top-level block index sits
-            on the correct side of the current table. */
+            on the correct side of the current table, in no column beside. */
             !in_cell(l)
+                && !l.part.is_beside(&cur_line.part)
                 && match block_idx(l) {
                     Some(i) if going_up => i < t_idx,
                     Some(i) => i > t_idx,

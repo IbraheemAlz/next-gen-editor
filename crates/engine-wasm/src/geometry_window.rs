@@ -115,15 +115,8 @@ impl Engine {
             |lines| {
                 let cur = caret_line(lines, caret, hint)?;
                 let (to, _) = vertical_target(lines, cur, ideal, going_up)?;
-                let (dy, on) = if going_up {
-                    (from - to.y_top, to.part.order < cur.part.order)
-                } else {
-                    (to.y_top - from, to.part.order > cur.part.order)
-                };
-                /* The next column begins higher up, and no other page has a
-                line in front of it. The way out of a table looks at both
-                sides. */
-                (on || dy > 0.0).then_some(dy.max(0.0))
+                /* The way out of a table looks at both sides. */
+                is_ahead(to, cur, going_up).then_some((to.y_top - from).abs())
             },
         )
     }
@@ -311,7 +304,8 @@ impl Engine {
             let (section, column) = page.flow_column_of(i);
             let part = FlowPart {
                 order: (number, section, column),
-                left: content_x + band.x,
+                text_left: content_x,
+                column: (content_x + band.x, content_x + band.x + band.width),
             };
             match layout_block {
                 LayoutBlock::Paragraph(para_box) => {

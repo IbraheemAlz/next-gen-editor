@@ -185,7 +185,7 @@ mod typed_links;
 mod undo_burst;
 mod vertical_walk;
 use undo_burst::OpenBurst;
-use vertical_walk::{FlowPart, reachable_at_x, vertical_target};
+use vertical_walk::{FlowPart, is_ahead, reachable_at_x, vertical_target};
 
 #[wasm_bindgen(start)]
 pub fn boot() {
