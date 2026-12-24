@@ -44,7 +44,7 @@ fn open(body: &str) -> Engine {
 }
 
 /// What `pb` paints, line by line.
-fn painted_lines(pb: &ParagraphBox, source: &engine::Paragraph) -> Vec<String> {
+pub(super) fn painted_lines(pb: &ParagraphBox, source: &engine::Paragraph) -> Vec<String> {
     let of_run = |run: &layout::VisualRun| match &run.reads_as {
         Some(layout::ReadsAs::Live(live)) => live.text.clone(),
         _ => source.text[run.source_range.start as usize..run.source_range.end as usize].to_owned(),

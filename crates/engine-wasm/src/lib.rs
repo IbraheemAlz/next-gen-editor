@@ -3859,6 +3859,9 @@ struct TextBoxLayoutCtx<'a> {
     scale: f32,
     sctx: StyleContext<'a>,
     page_number: u32,
+    /// Issue #1006 — what the fields of the story say on this page; `None`
+    /// shows the stored results.
+    fields: Option<&'a engine::FieldEnv>,
 }
 
 /// `true` when `blocks` (table cells included) carry an object the
@@ -3921,9 +3924,13 @@ fn lay_text_box_frame(
         run_defaults: defaults.as_ref().unwrap_or(ctx.sctx.run_defaults),
         ..ctx.sctx.on(tb.source.ground)
     };
+    /* A paragraph that shows a composition is laid out as it is stored: the
+    composition stands at a byte of it. */
+    let fields = ctx.fields.filter(|_| comp.is_none());
+    let live = field_layout::LiveStory::of(&story.body, sctx, fields);
     let lay = |plan: &layout::WrapPlan, cache: &mut LayoutCache| {
         layout_story_blocks_cut(
-            &story.body,
+            live.blocks(),
             inner_w,
             ctx.fonts,
             ctx.cfg,
@@ -3984,6 +3991,7 @@ fn lay_text_box_frame(
         }
         blocks = page.blocks;
         nested = page.floats;
+        live.address_stored(&mut blocks, &mut nested);
         for (bk, id) in blocks.iter_mut().zip(saved) {
             if let (LayoutBlock::Paragraph(p), Some(id)) = (bk, id) {
                 p.source_paragraph_id = id;
@@ -4001,6 +4009,8 @@ fn lay_text_box_frame(
             });
             lay_text_box_frame(nf, &inside, cache, inner_comp, None, depth + 1, notes);
         }
+    } else {
+        live.address_stored(&mut blocks, &mut []);
     }
     let used = blocks
         .iter()
@@ -14541,8 +14551,11 @@ impl Engine {
         let mut cache = self.layout_cache.borrow_mut();
         let active = self.active_text_box();
         let mut notes: Vec<layout::LayoutDegradation> = Vec::new();
+        let (env, total) = (self.field_env(), pages.len() as u32);
         for pi in unframed {
             let page = &mut pages[pi];
+            let number = page.decor.number.clone();
+            let fields = number.map(|number| env.with_page(Some(number), Some(total)));
             let page_paths = paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
             let page_number = page.page_number;
             for f in page.floats.iter_mut() {
@@ -14574,6 +14587,7 @@ impl Engine {
                         scale,
                         sctx,
                         page_number,
+                        fields: fields.as_ref(),
                     },
                     &mut cache,
                     comp,
@@ -37187,6 +37201,10 @@ mod visible_text_tests;
 /// test's `layout_paragraph`-simulated TOC-entry-shaped paragraph).
 #[cfg(test)]
 mod toc_pdf_export_tests;
+
+/// Issue #1006 — page numbers inside text boxes.
+#[cfg(test)]
+mod box_field_tests;
 
 /// Issues #1055 / #140 — live values that change the lines around them.
 #[cfg(test)]

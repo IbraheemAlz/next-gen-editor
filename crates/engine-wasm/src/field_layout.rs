@@ -88,9 +88,22 @@ pub(crate) fn fields_match(pb: &ParagraphBox, para: &engine::Paragraph) -> bool 
 }
 
 /// Whether any of `blocks` holds a field that needs the document's final
-/// page total, in a table cell of any depth included.
+/// page total, in a table cell of any depth and in a text box included.
 pub(crate) fn needs_page_total<'a>(blocks: impl IntoIterator<Item = &'a engine::Block>) -> bool {
-    let total = |p: &engine::Paragraph| p.fields.iter().any(|f| f.keyword() == "NUMPAGES");
+    needs_page_total_in(blocks, MAX_TEXT_BOX_LAYOUT_DEPTH)
+}
+
+/// [`needs_page_total`], `boxes` text boxes deep: what is laid out.
+fn needs_page_total_in<'a>(
+    blocks: impl IntoIterator<Item = &'a engine::Block>,
+    boxes: u32,
+) -> bool {
+    let total = |p: &engine::Paragraph| {
+        p.fields.iter().any(|f| f.keyword() == "NUMPAGES")
+            || boxes > 0
+                && (p.inline_objects.iter().flat_map(|io| io.stories()))
+                    .any(|story| needs_page_total_in(&story.body, boxes - 1))
+    };
     blocks.into_iter().any(|b| match b {
         engine::Block::Paragraph(p) => total(p),
         engine::Block::Table(t) => flatten_table_paragraphs(t).into_iter().any(total),
@@ -517,6 +530,118 @@ pub(crate) fn address_stored(
     let local = source.fields.iter().filter(|f| f.is_local());
     for (overlay, field) in pb.fields.iter_mut().zip(local) {
         overlay.byte_range = field.start..field.end;
+    }
+}
+
+/// Issue #1006 — the story of a text box with the values its fields have on
+/// the page of the box. Nothing flows behind it, so they stand in its text
+/// before it is laid out.
+pub(crate) struct LiveStory<'a> {
+    stored: &'a [engine::Block],
+    /// [`Self::stored`] with [`Self::values`] in it, where there are any.
+    laid: Vec<engine::Block>,
+    values: HashMap<EngineBlockPath, FieldValues>,
+}
+
+impl<'a> LiveStory<'a> {
+    /// `env` knows the page; `None` lays the story out as it is stored.
+    pub(crate) fn of(
+        stored: &'a [engine::Block],
+        sctx: StyleContext,
+        env: Option<&engine::FieldEnv>,
+    ) -> Self {
+        let mut asked: HashMap<EngineBlockPath, FieldValues> = HashMap::new();
+        if let Some(env) = env {
+            engine::for_each_paragraph_nested(stored, &mut |path, p| {
+                let fields = layout_fields(p, sctx).into_iter().enumerate();
+                let values = fields.filter_map(|(i, f)| Some((i, f.value(env)?)));
+                let values: FieldValues = values.collect();
+                if !splices_of(p, &values).is_empty() {
+                    asked.insert(path, values);
+                }
+            });
+        }
+        let mut out = Self {
+            stored,
+            laid: Vec::new(),
+            values: HashMap::new(),
+        };
+        if asked.is_empty() {
+            return out;
+        }
+        let story = engine::DocumentTree {
+            blocks: stored.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let paths: Vec<EngineBlockPath> = asked.keys().cloned().collect();
+        let mut values = HashMap::new();
+        let laid = story.with_paragraphs(&paths, |path, p| {
+            if let Some(asked) = asked.get(path) {
+                let (live, used) = laid_with(p, asked);
+                *p = live;
+                values.insert(path.clone(), used);
+            }
+        });
+        if let Some(laid) = laid {
+            out.laid = laid.blocks.iter().cloned().collect();
+            out.values = values;
+        }
+        out
+    }
+
+    /// What to lay out.
+    pub(crate) fn blocks(&self) -> &[engine::Block] {
+        if self.values.is_empty() {
+            self.stored
+        } else {
+            &self.laid
+        }
+    }
+
+    /// Let the boxes and the floats of [`Self::blocks`] address the stored
+    /// text.
+    pub(crate) fn address_stored(
+        &self,
+        blocks: &mut [LayoutBlock],
+        floats: &mut [layout::FloatBox],
+    ) {
+        if self.values.is_empty() {
+            return;
+        }
+        let paths: Vec<EngineBlockPath> =
+            (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
+        for float in floats {
+            let host = float_host_path(&paths, float);
+            let values = host.as_ref().and_then(|host| self.values.get(host));
+            let host = host.and_then(|host| paragraph_in(self.stored, &host.steps));
+            if let (Some(values), Some(host)) = (values, host) {
+                float.at = stored_offset(host, values, float.at);
+            }
+        }
+        for ((block, source), path) in blocks.iter_mut().zip(self.stored).zip(&paths) {
+            for_each_placed_paragraph_mut(block, source, path, &mut |at, sp, pb| {
+                if let Some(values) = self.values.get(at) {
+                    address_stored(pb, sp, values);
+                }
+            });
+        }
+    }
+}
+
+/// The paragraph at `steps` in a story.
+fn paragraph_in<'a>(
+    blocks: &'a [engine::Block],
+    steps: &[EnginePathStep],
+) -> Option<&'a engine::Paragraph> {
+    let (EnginePathStep::Block(b), inner) = steps.split_first()? else {
+        return None;
+    };
+    match (blocks.get(*b as usize)?, inner.split_first()) {
+        (engine::Block::Paragraph(p), None) => Some(p),
+        (engine::Block::Table(t), Some((EnginePathStep::Cell { row, col }, inner))) => {
+            paragraph_in(&model_cell(t, *row, *col)?.blocks, inner)
+        }
+        _ => None,
     }
 }
 
