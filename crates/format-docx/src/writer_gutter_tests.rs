@@ -144,9 +144,7 @@ fn a_page_setup_change_writes_the_gutter_back() {
         let saved = write_docx(&plain, &edit(&plain)).expect("write");
         let xml = document_xml_of(&saved);
         assert!(
-            xml.contains(&format!(
-                r#"w:left="1800" w:header="720" w:footer="720"{none}/>"#
-            )),
+            xml.contains(r#"w:left="1800" w:header="720" w:footer="720" w:gutter="0"/>"#),
             "{xml}"
         );
     }

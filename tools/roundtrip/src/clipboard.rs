@@ -30,6 +30,7 @@ fn pasted(from: &DocumentTree, target: &DocumentTree) -> DocumentTree {
         from,
         &ObjectCopier::new(from, &StoryPart::Body),
         &from.copied_notes(&blocks, false),
+        &|| from.note_markers(),
     );
     let paster = ObjectPaster::new(target);
     let mut reader = HtmlTarget::new(target).with_object_reader(&paster);
