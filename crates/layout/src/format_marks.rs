@@ -42,6 +42,8 @@ pub struct ParagraphSource {
     pub text: Box<str>,
     /// Where the text a reader sees ends: what stands behind is hidden.
     pub end: u32,
+    /// Issue #1077 — its line breaks that lead below the floating objects.
+    pub clearing: Box<[u32]>,
     /// Size and colour of the text its mark stands behind.
     pub mark_px: f32,
     pub mark_color: [u8; 4],
@@ -54,6 +56,7 @@ impl ParagraphSource {
         std::sync::Arc::new(ParagraphSource {
             text: cfg.text.into(),
             end: cfg.text.len() as u32,
+            clearing: cfg.breaks.clearing.iter().map(|(at, _)| *at).collect(),
             mark_px: last.map_or(cfg.px_size_for_marker, |s| s.px_size),
             mark_color: last.map_or([0, 0, 0, 0xff], |s| s.color),
         })
@@ -170,7 +173,7 @@ impl<'a> MarkSheet<'a> {
                 _ if page => Some(BreakKind::Page),
                 Some(engine::text_input::COLUMN_BREAK) => Some(BreakKind::Column),
                 Some(engine::text_input::LINE_BREAK | engine::run_content::CARRIAGE_RETURN) => {
-                    row.line_break(px, signs.on(color));
+                    row.line_break(px, source.clearing.contains(&ended), signs.on(color));
                     None
                 }
                 _ => None,
@@ -436,16 +439,26 @@ impl Row {
         page_break
     }
 
-    /// The arrow back to the start of the next line.
-    fn line_break(&self, px: f32, path: &mut VectorPath) {
+    /// The arrow back to the start of the next line. One that leads below the
+    /// objects beside the line (`clears`) stands between two upright lines.
+    fn line_break(&self, px: f32, clears: bool, path: &mut VectorPath) {
         if is_tiny(px) {
             return;
         }
         let w = (0.55 * px).round();
-        let left = self.behind(0.12 * px, w);
         let t = thin(px);
         let y = (self.baseline - 0.2 * px).round();
         let top = (self.baseline - 0.52 * px).round();
+        let left = if clears {
+            let aside = t + (0.12 * px).round().max(1.0);
+            let left = self.behind(0.12 * px, w + 2.0 * aside);
+            for x in [left, left + 2.0 * aside + w - t] {
+                bar(path, [x, top, x + t, self.baseline.round()]);
+            }
+            left + aside
+        } else {
+            self.behind(0.12 * px, w)
+        };
         let (stem, tip, tail) = if self.rtl {
             (left, left + w, left)
         } else {

@@ -4,13 +4,14 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
-    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
+    Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, ChartData, Color,
+    ControlValue, Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode,
+    LogicalPos, LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
     RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
+use crate::event::ProtectionMode;
 use crate::paragraph::ParagraphPropertiesPatch;
-use crate::password::Password;
+use crate::password::{Password, ProtectionSeal};
 use crate::review::{ChangeTarget, MarkupView};
 use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
@@ -1367,6 +1368,12 @@ pub enum Command {
     SetReviewIdentity {
         author: String,
         date: String,
+        /// Issue #831 — `date` is the time of the next command alone: what a
+        /// crash recovery sends in front of a command that recorded something,
+        /// so that the replay records it at the same time.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        next_only: bool,
     },
     /// Sprint 12 (#11) — apply (or detach when `None`) a paragraph
     /// style on every paragraph the range spans. The engine sets
@@ -1913,9 +1920,9 @@ pub enum Command {
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section
     /// that shows this kind of page. It replaces the number that band has;
-    /// the same number again changes nothing. One undo step; refused in
-    /// review mode (`CannotTrackChange`). The caret stays where it is, unless
-    /// that header is being edited: then it stands behind the number.
+    /// the same number again changes nothing. One undo step, recorded in
+    /// review mode (issue #1054). The caret stays where it is, unless that
+    /// header is being edited: then it stands behind the number.
     InsertPageNumbers {
         /// `Header` or `Footer`; anything else is an `InvalidArgument`.
         area: HeaderFooterArea,
@@ -2260,6 +2267,73 @@ pub enum Command {
     /// [`crate::Event::SelectionChanged`]; `NoSuchTarget` for an unknown id.
     UpdateStyle {
         style_id: String,
+    },
+    /// Issue #1077 — Word's Breaks > Text Wrapping: the line break of
+    /// Shift+Enter, saved as `<w:br w:type="textWrapping" w:clear="all"/>`.
+    /// The text behind it goes on below the pictures and shapes beside the
+    /// line, or on the next line where nothing stands beside it. Goes wherever
+    /// text does, table cells and headers too, and replaces what is selected.
+    InsertTextWrappingBreak,
+    /// Issue #447 — Word's "Stop Protection": the document may be edited
+    /// again, and a save writes it without `<w:documentProtection>`. No undo
+    /// step. Replies [`crate::Event::SelectionChanged`]. `WrongPassword` when
+    /// the protection has a password and this is not it (or none is given),
+    /// `UnsupportedHere` when the file does not say in a way that can be
+    /// checked what it is.
+    StopProtection {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// The password was right and is not told here: what the journal
+        /// keeps of this command. Believed only while a recovery replays the
+        /// journal.
+        #[serde(default)]
+        #[tsify(optional)]
+        proven: bool,
+    },
+    /// Issue #1343 — Word's "Restrict Editing": from now on the document takes
+    /// only what `mode` allows, here and in the saved file. With a password
+    /// it takes the password to end it. No undo step, and the history ends
+    /// here: Undo would change a document that is not to be changed. Replies
+    /// [`crate::Event::SelectionChanged`]; refused while the document is
+    /// protected already.
+    ProtectDocument {
+        mode: ProtectionMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// What became of a password that is not told here: what the journal
+        /// keeps of this command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        seal: Option<ProtectionSeal>,
+        /// There was a password, and nobody can say what became of it: the
+        /// command does nothing, or anybody could end the protection.
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
+    },
+    /// Issue #947 — what the chart anchored at `(path, at)` shows: its kind,
+    /// title, legend, categories and numbers. A pure read; replies
+    /// [`crate::Event::ChartData`].
+    GetChart {
+        path: BlockPath,
+        at: u32,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #947 — that chart shows `data` now, and the workbook the document
+    /// holds for it says the same. What `data` does not name (colours, fonts,
+    /// axes) stays. One undo step, none when it says so already. Refused with
+    /// `UnsupportedHere` for a chart whose numbers cannot be changed
+    /// ([`crate::Event::ChartData`] says so before), with `OutOfRange` for
+    /// more than a chart holds.
+    SetChart {
+        path: BlockPath,
+        at: u32,
+        data: ChartData,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
     },
     /// Issue #1175 — the tables on page `page` (0-based) of the text that is
     /// being edited, for the pointer: its lines and its rows and columns.

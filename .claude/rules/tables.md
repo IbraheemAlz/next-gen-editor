@@ -88,9 +88,8 @@ paths:
   comments and bookmarks go with their rows, and one over several covers them
   afterwards too. Where rows or columns are deleted or cells pasted over, both
   stay around what is left (`set_down_cell_bookmarks`, `around_cells_left`,
-  #1134); one that lay wholly inside goes.
-  Table property changes are not tracked in review mode yet (#660). e2e:
-  `table-tools.spec.ts`.
+  #1134); one that lay wholly inside goes. In review mode all of it is recorded
+  (#660, `review.md`). e2e: `table-tools.spec.ts`, `tracked-table-format.spec.ts`.
 - **Selected cells are highlighted whole (#1130):** `CellBoxes` gives each cell's box once per page, in whole device
   pixels, for a cell rectangle and for a table the selection crosses alike. Never a union of its lines.
 - **Rows and columns go by the selection (#1064):** `DeleteTableSelection` takes
@@ -132,12 +131,13 @@ paths:
   of the row (`engine/src/row_exceptions.rs`) < regions of the style < cell.
 - **A row nothing of which shows (#915)** is left out of the layout
   (`HiddenText::shown_table`): find a row by `TableRowBox::source_row`, never by
-  the place of its box.
+  the place of its box. A head (or last) row that its table style hides takes
+  that part of the look along, or the next row would be hidden in turn (#1039).
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws
-  (`draws_heading_row`), never of the style's name. In review mode both sorts and
-  a change of the columns are refused: nothing could record them (#1095, #488).
+  (`draws_heading_row`), never of the style's name. In review mode a sort of rows
+  is recorded; one of paragraphs and a change of the columns are refused (#488).
 - **Text made a table, and back (#920, `engine/src/table_convert.rs`; not measured in Word for the web).** The fields are
   those of `paragraph_run.rs`, the table is Insert Table's (`fresh_table`). A cell keeps the formatting of the paragraph it
   came from, list number included; only the separators go. The rows beside the converted ones stay tables. A content

@@ -388,7 +388,9 @@ fn ids_are_free_whatever_the_case_and_never_words_own() {
     let package = SourcePackage {
         entries: vec![PackageEntry {
             name: "word/styles.xml".into(),
-            data: br#"<w:style w:type="numbering" w:styleId="Outline">"#.to_vec().into(),
+            data: br#"<w:style w:type="numbering" w:styleId="Outline">"#
+                .to_vec()
+                .into(),
             media_ref: None,
         }],
         ..SourcePackage::default()
@@ -476,9 +478,10 @@ fn bold_words_of_a_bold_paragraph_stay_bold() {
     let mut d = doc(&["Title words"]);
     let mut p = paragraph(&d, 0).clone();
     p.style_id = Some("Heading1".into());
+    /* A file says it like this; by hand, bold on a bold heading says nothing. */
+    let p = p.restyle_with(0, 5, |_| loud());
     d.blocks.set(0, Block::Paragraph(p));
     let d = d.with_styles_applied();
-    let d = format(&d, part(0, 0, 5), loud());
     let new = new_style("Own", "Own", StyleKind::Character);
     let made = d.try_new_style(&[part(0, 0, 5)], &new, None, &defaults(), None);
     let made = made.unwrap();

@@ -49,6 +49,21 @@ pub enum FilePasswordState {
     Forgotten,
 }
 
+/// Issue #447 — what a file and the journal hold of the password of a
+/// protected document ([`crate::Command::ProtectDocument`]): a hash of
+/// SHA-512, made as Word makes it.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ProtectionSeal {
+    #[serde(with = "serde_bytes")]
+    #[tsify(type = "Uint8Array")]
+    pub hash: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    #[tsify(type = "Uint8Array")]
+    pub salt: Vec<u8>,
+    pub rounds: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Command;
@@ -57,6 +72,10 @@ mod tests {
     fn no_debug_text_of_a_command_shows_a_password() {
         for wire in [
             serde_json::json!({ "type": "SET_DOCUMENT_PASSWORD", "password": "open sesame" }),
+            serde_json::json!({ "type": "STOP_PROTECTION", "password": "open sesame" }),
+            serde_json::json!({
+                "type": "PROTECT_DOCUMENT", "mode": "forms", "password": "open sesame",
+            }),
             serde_json::json!({
                 "type": "OPEN_DOCUMENT", "bytes": [1], "format": "docx", "password": "open sesame",
             }),

@@ -6,10 +6,13 @@
 //! the object, its other parts are the pictures and charts the object shows.
 //! Whatever else an object names (the data of a SmartArt graphic, an embedded
 //! workbook) stays behind; a note in its place says which part it was, so that
-//! a paste into the same document finds it there.
+//! a paste into the same document finds it there. A picture that is an `<img>`
+//! of the copy stays behind too (issue #1089): the `<img>` has it.
 
 mod filter;
 mod paste;
+#[cfg(test)]
+mod picture_tests;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +48,12 @@ fn note_of(part: &[u8]) -> Vec<u8> {
     let mut note = b"nge:sha256:".to_vec();
     note.extend(engine::package::sha256(part));
     note
+}
+
+/// What stands for the picture the `<img>` around the markup shows.
+fn shown_picture(bytes: &[u8]) -> Vec<u8> {
+    let mark = engine::media::media_fingerprint(bytes);
+    format!("nge:shown:{mark:016x}").into_bytes()
 }
 
 fn is_picture(rel_type: &str) -> bool {
@@ -91,12 +100,14 @@ impl<'a> ObjectCopier<'a> {
         self
     }
 
-    /// The main part around `runs` that leaves, and what goes with it.
+    /// The main part around `runs` that leaves, and what goes with it but the
+    /// picture `shown`.
     fn leaving(
         &self,
         what: Markup,
         runs: &str,
         links: Vec<(String, String)>,
+        shown: Option<&str>,
     ) -> Option<(Vec<u8>, Leaving<'_, 'a>)> {
         let markup = [
             &self.root,
@@ -108,6 +119,7 @@ impl<'a> ObjectCopier<'a> {
         let mut place = Leaving {
             copier: self,
             links,
+            shown: shown.map(str::to_owned),
             out: Brought::default(),
             lists: BTreeSet::new(),
         };
@@ -221,9 +233,13 @@ impl ObjectWriter for ObjectCopier<'_> {
         if object.external_picture().is_some() {
             return None;
         }
+        let shown = match &object.kind {
+            InlineKind::Image { rel_id, .. } if !rel_id.is_empty() => Some(rel_id.as_str()),
+            _ => None,
+        };
         let (runs, links) = writer::object_runs(self.doc, &self.with_named_pictures(object))?;
         let runs = self.with_shape_types(runs);
-        let (main, place) = self.leaving(Markup::Object, &runs, links)?;
+        let (main, place) = self.leaving(Markup::Object, &runs, links, shown)?;
         if place.out.size() + main.len() > MAX_CLIPBOARD_MEDIA_BYTES {
             return None;
         }
@@ -236,12 +252,12 @@ impl ObjectWriter for ObjectCopier<'_> {
         let open = writer::field_opening(field)?;
         let close = std::str::from_utf8(&field.source.as_deref()?.close).ok()?;
         let runs = [&open, "<w:r><w:t>x</w:t></w:r>", close].concat();
-        Some(self.leaving(Markup::Object, &runs, Vec::new())?.0)
+        Some(self.leaving(Markup::Object, &runs, Vec::new(), None)?.0)
     }
 
     fn control(&self, open: &[u8]) -> Option<CopiedControl> {
         let runs = [std::str::from_utf8(open).ok()?, CONTROL_END].concat();
-        let (markup, _) = self.leaving(Markup::Control, &runs, Vec::new())?;
+        let (markup, _) = self.leaving(Markup::Control, &runs, Vec::new(), None)?;
         let prompt = ContentControl::parse(open)?.placeholder_part;
         let prompt = prompt.and_then(|name| {
             let package = self.doc.source_package.as_deref()?;
@@ -336,6 +352,8 @@ fn shape_types<'a>(
 struct Leaving<'c, 'a> {
     copier: &'c ObjectCopier<'a>,
     links: Vec<(String, String)>,
+    /// The id of the picture that is the object.
+    shown: Option<String>,
     out: Brought,
     lists: BTreeSet<u32>,
 }
@@ -365,7 +383,9 @@ impl Place for Leaving<'_, '_> {
                 None => continue,
             };
             open.extend(Source::leads_on(part.rel_type, part.bytes));
-            if is_picture(part.rel_type) || is_chart(part.rel_type) {
+            if self.shown.as_ref() == Some(&next) {
+                self.out.add(&part.entry, shown_picture(part.bytes), None);
+            } else if is_picture(part.rel_type) || is_chart(part.rel_type) {
                 let bytes = part.bytes.to_vec();
                 self.out.add(&part.entry, bytes, part.content_type);
             } else {

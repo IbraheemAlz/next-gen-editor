@@ -74,6 +74,6 @@ fn a_caption_counts_with_leading_zeros() {
         source: None,
     });
     let doc = DocumentTree::from_blocks(vec![Block::Paragraph(p)]);
-    let doc = doc.renumber_sequences().expect("a new number");
+    let doc = doc.renumber_sequences(None).expect("a new number");
     assert_eq!(doc.nth_paragraph(0).expect("the caption").text, "Figure 01");
 }

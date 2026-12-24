@@ -28,6 +28,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'SAVE_DOCUMENT',
     /* Issue #445 - `FilePasswordDialog` says why in the box. */
     'SET_DOCUMENT_PASSWORD',
+    /* Issues #447 / #1343 - `RestrictEditing` does. */
+    'STOP_PROTECTION',
+    'PROTECT_DOCUMENT',
     /* Issue #866 - the dialogs of the References menu say why in the box. */
     'ADD_BOOKMARK',
     'DELETE_BOOKMARK',
@@ -36,6 +39,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'INSERT_REFERENCE',
     /* Issue #896 - `AltTextDialog` says why under its boxes. */
     'SET_IMAGE_ALT_TEXT',
+    /* Issue #947 - and so does `ChartDataDialog`. */
+    'GET_CHART',
+    'SET_CHART',
     /* Issue #454 - a font the engine cannot read: nobody asked for it by a
        command, and the bar under the ribbon names it (`missingFontNotice`). */
     'LOAD_FONT',

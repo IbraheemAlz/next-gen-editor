@@ -132,8 +132,8 @@ test('Accept and Reject decide the change at hand and go on', async ({ page }) =
     await page.keyboard.type(' Z');
     for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowLeft');
     for (let i = 0; i < 4; i++) await page.keyboard.press('Backspace');
-    const text = await documentText(page);
-    expect(text).toBe('A one two three Z');
+    /* What is copied holds no struck text (#1102). */
+    expect(await documentText(page)).toBe('A one three Z');
     await typing(page);
     await page.keyboard.press('Control+Home');
 
@@ -141,10 +141,11 @@ test('Accept and Reject decide the change at hand and go on', async ({ page }) =
     expect(await selected(page)).toBe('A ');
     await step(page, 'Accept and move to next');
     await expect(reviewRows(page)).toHaveCount(2);
-    const second = await selected(page);
+    /* The struck word: a copy of it holds nothing, and the text below has it
+     * back once it is rejected. */
+    expect(await selected(page)).toBe('');
     await step(page, 'Reject and move to next');
     await expect(reviewRows(page)).toHaveCount(1);
-    expect(second).toBe('two ');
     expect(await selected(page)).toBe(' Z');
     await step(page, 'Accept and move to next');
     await expect(reviewRows(page)).toHaveCount(0);

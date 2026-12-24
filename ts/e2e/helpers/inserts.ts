@@ -15,7 +15,7 @@ export type Insert = [string, RibbonTab, string[], (a: string, b: string) => str
 
 export const INSERTS: ReadonlyArray<Insert> = [
     ['a page break', 'Layout', [labelled('Insert break'), menuItem(1)], (a, b) => [a, '[page break]', b]],
-    ['a section break', 'Layout', [labelled('Insert break'), menuItem(4)], (a, b) => [`[section]${a}`, b]],
+    ['a section break', 'Layout', [labelled('Insert break'), menuItem(5)], (a, b) => [`[section]${a}`, b]],
     ['a page number', 'Insert', [FIELD, menuItem(1)], (a, b) => [`${a}[field]1${b}`]],
     [
         'a table of contents',

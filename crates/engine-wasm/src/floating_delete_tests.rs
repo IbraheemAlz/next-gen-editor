@@ -192,7 +192,7 @@ fn a_cut_word_comes_back_without_a_second_object() {
 }
 
 /// "one He<box>ad two" as Word writes it, and in the cell of a table.
-fn with_a_text_box() -> Vec<u8> {
+pub(super) fn with_a_text_box() -> Vec<u8> {
     let bound = "<mc:AlternateContent \
         xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
         xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \

@@ -96,6 +96,18 @@ fn a_change_is_seen_wherever_it_comes_in() {
             }),
         ),
         (
+            "the table itself",
+            Box::new(|d| {
+                if let Some(Block::Table(t)) = d.blocks.get_mut(1) {
+                    t.props.change = Some(Box::new(PropsChange {
+                        revision: insertion(),
+                        before: Default::default(),
+                        grid: Vec::new(),
+                    }));
+                }
+            }),
+        ),
+        (
             "a header",
             Box::new(|d| {
                 d.headers

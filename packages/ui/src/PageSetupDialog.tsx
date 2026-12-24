@@ -146,6 +146,8 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         ),
     );
 
+    /* The engine refuses what no section's record holds (issue #814). */
+    const onlyRecorded = () => state.protection() === 'trackedChanges';
     const edit = (next: PageSetup) => {
         setDraft(next);
         setError('');
@@ -380,8 +382,11 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                     <select
                         id="nge-page-multiple"
                         class="nge-form__select"
+                        disabled={onlyRecorded()}
                         title={t(
-                            'Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page',
+                            onlyRecorded()
+                                ? 'Mirrored margins cannot be recorded as a tracked change: this document is protected (tracked changes only)'
+                                : 'Mirror margins: for a document printed on both sides, the inside margin is at the binding of every page',
                         )}
                         value={draft().mirrorMargins ? 'mirror' : 'normal'}
                         onChange={(e) =>
