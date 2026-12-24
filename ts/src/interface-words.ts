@@ -181,6 +181,18 @@ function isHandedOn(node: ts.Node, text: string): boolean {
     return false;
 }
 
+/** `{span('Row', from, to)}`: whether the word goes into a call whose answer
+ *  is drawn. */
+function isDrawnByACall(node: ts.Node): boolean {
+    for (let up = node.parent; up; up = up.parent) {
+        if (isFunction(up)) return false;
+        if (ts.isJsxExpression(up)) {
+            return !ts.isJsxAttribute(up.parent) || isRead(up.parent.name.getText());
+        }
+    }
+    return false;
+}
+
 /** The property a value stands under, through arrays and choices. */
 function propertyOf(node: ts.Node): string | undefined {
     for (let up = node.parent; up; up = up.parent) {
@@ -257,7 +269,10 @@ export function wordsOf(file: string, source: string): Word[] {
         } else if (textOf(node as ts.Expression) !== undefined) {
             /* `'one line ' + 'and the next'` is one text. */
             const text = textOf(node as ts.Expression) ?? '';
-            const named = CAPITAL_WORD.test(text) && LABELLED.test(propertyOf(node) ?? '');
+            const named =
+                CAPITAL_WORD.test(text) &&
+                readsAsWords(text) &&
+                (LABELLED.test(propertyOf(node) ?? '') || isDrawnByACall(node));
             if ((named || WORDS.test(text)) && !CODE.test(text) && !unread(node)) {
                 add(node, text, isHandedOn(node, text) ? 'bare' : 'label');
             }

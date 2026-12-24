@@ -71,9 +71,9 @@ const SECTION_BREAKS: readonly {
 ];
 
 const NOT_IN_TABLE = {
-    Page: 'Page breaks cannot be inserted inside a table',
-    Column: 'Column breaks cannot be inserted inside a table',
-    Section: 'Section breaks cannot be inserted inside a table',
+    page: 'Page breaks cannot be inserted inside a table',
+    column: 'Column breaks cannot be inserted inside a table',
+    section: 'Section breaks cannot be inserted inside a table',
 } as const;
 
 /** Where a break can go: the body, outside its tables (the engine rejects a
@@ -123,7 +123,7 @@ export const PageBreakButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            title={breaks.gate.title(breaks.title('Page', pageBreakTitle()))}
+            title={breaks.gate.title(breaks.title('page', pageBreakTitle()))}
             disabled={!breaks.inBody() || breaks.inTable() || breaks.gate.locked()}
             onClick={breaks.page}
         >
@@ -181,13 +181,13 @@ export const BreaksMenu: Component = () => {
                 <ul class="nge-menu" {...menu.list}>
                     <Entry
                         label={t('Page Break')}
-                        title={breaks.title('Page', pageBreakTitle())}
+                        title={breaks.title('page', pageBreakTitle())}
                         aside={formatShortcutLabel('page-break')}
                         insert={breaks.page}
                     />
                     <Entry
                         label={t('Column Break')}
-                        title={breaks.title('Column', columnBreakTitle())}
+                        title={breaks.title('column', columnBreakTitle())}
                         aside={formatShortcutLabel('column-break')}
                         insert={breaks.column}
                     />
@@ -196,7 +196,7 @@ export const BreaksMenu: Component = () => {
                         {({ kind, label, what }) => (
                             <Entry
                                 label={t(label)}
-                                title={breaks.title('Section', t(what))}
+                                title={breaks.title('section', t(what))}
                                 insert={() => breaks.section(kind)}
                             />
                         )}

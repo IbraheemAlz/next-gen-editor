@@ -1933,6 +1933,9 @@ export const ARABIC: Words = {
     /* Units, where they stand alone */
     pt: 'نقطة',
     in: 'بوصة',
+    'Row {n}': 'الصف {n}',
+    'Rows {from}–{to}': 'الصفوف من {from} إلى {to}',
+    'Columns {from}–{to}': 'الأعمدة من {from} إلى {to}',
 
     /* The File menu */
     File: 'ملف',
