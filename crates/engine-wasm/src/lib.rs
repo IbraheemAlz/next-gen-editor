@@ -18105,12 +18105,15 @@ impl Engine {
                 }
                 /* Issues #856 / #1099 — a drawing carries its turn itself, a
                 picture with a border its crop (#1338); a text box is drawn
-                upright (#166). */
+                upright (#166). How far turned text (#1061) turns either is
+                the page's to say. */
                 let framing = io.framing();
                 im.can_turn = framing.is_some();
                 let drawn = io.drawing.is_some() || io.look.is_some();
                 if let Some(framing) = framing.filter(|_| drawn) {
-                    im.rotation_deg = framing.degrees() as f32;
+                    let laid_out = picture_commands::to_engine_framing(&im.framing);
+                    let around = im.rotation_deg - laid_out.degrees() as f32;
+                    im.rotation_deg = (around + framing.degrees() as f32).rem_euclid(360.0);
                     im.framing = picture_commands::to_bridge_framing(&framing);
                 }
                 /* Issue #82 — the wrap picker's checked state. */
