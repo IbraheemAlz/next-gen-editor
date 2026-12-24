@@ -10,7 +10,8 @@
 //! only text that shows a set is asked about it), of the paragraph everything
 //! it says itself, its list and its tab stops included. What is no look stays
 //! with the text: language, script direction, hidden text; and the highlight,
-//! which is a marker drawn over text.
+//! which is a marker drawn over text. So do kerning and ligatures: they are
+//! read, never written ([`crate::Typography`]), so no definition could say them.
 //!
 //! # What the text keeps
 //!
@@ -322,7 +323,7 @@ fn said_indent(shown: Indent, beneath: &Indent) -> Indent {
         0 => out.set_first_line(shown.first_line_twips),
         hanging => out.set_hanging(hanging),
     }
-    out.zeros_over(beneath)
+    out.zeros_over(beneath, &Indent::default())
 }
 
 /// What a style over `base` says for its paragraphs to look like `look`, both
@@ -368,8 +369,7 @@ fn half_beyond(
         contextual_spacing: own.contextual_spacing.or(base.contextual_spacing),
         keep_next: own.keep_next.or(base.keep_next),
         keep_lines: own.keep_lines.or(base.keep_lines),
-        page_break_before: base.page_break_before,
-        page_break_before_off: base.page_break_before_off,
+        page_break_before: own.page_break_before.or(base.page_break_before),
         outline_level: own.outline_level.or(base.outline_level),
         widow_control: own.widow_control.or(base.widow_control),
         suppress_auto_hyphens: own.suppress_auto_hyphens.or(base.suppress_auto_hyphens),
@@ -379,10 +379,6 @@ fn half_beyond(
         ..look.clone()
     };
     let mut half = ParaProperties::default().with_layer_delta(base, wanted);
-    if own.page_break_before || own.page_break_before_off {
-        half.page_break_before = own.page_break_before;
-        half.page_break_before_off = own.page_break_before_off;
-    }
     half.tab_stops = tab_stops::own_for(&look.tab_stops, &base.tab_stops, &[]);
     half.indent = match look.indent == base.indent {
         true => Indent::default(),
@@ -755,7 +751,7 @@ impl DocumentTree {
         let now = cascade.para(&self.style_defaults, Some(id)).indent;
         let now = now.over(level);
         let shown = para.shown_indent();
-        let bare = |i: Indent| i.zeros_over(&Indent::default());
+        let bare = |i: Indent| i.zeros_over(&Indent::default(), &Indent::default());
         if bare(now) != bare(shown)
             && let Some(style) = self.styles.get_mut(id)
         {
