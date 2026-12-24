@@ -1,11 +1,19 @@
 /* Issue #345 - the event log never sees an encrypted document's password.
  * Issue #708 - a layout-resolved command is journalled as the engine's
  * resolved form.
- * Issue #831 - a row says when its command recorded a change. */
+ * Issue #831 - a row says when its command recorded a change.
+ * Issue #1350 - and which clock an edit of a date read. */
 import { describe, expect, it, vi } from 'vitest';
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
-import { isJournalled, journalEntry, journalSafe, recordedAt, replayOf } from './journal-safe';
+import {
+    isJournalled,
+    journalEntry,
+    journalSafe,
+    readAt,
+    recordedAt,
+    replayOf,
+} from './journal-safe';
 
 describe('journalSafe (#345)', () => {
     it('strips OPEN_DOCUMENT.password and keeps every other field', () => {
@@ -205,5 +213,39 @@ describe('the time of a tracked change (#831)', () => {
     it('is in no row of a command that recorded nothing', () => {
         expect(recordedAt(letter, undefined)).toBe(letter);
         expect(replayOf(letter)).toEqual([letter]);
+    });
+});
+
+describe('the clock an edit of a date read (#1350)', () => {
+    const erase: Command = { type: 'DELETE_AT_CARET', forward: false, by_word: false };
+    const clock: Command = {
+        type: 'SET_RENDER_DATE',
+        year: 2026,
+        month: 12,
+        day: 24,
+        hour: 9,
+        minute: 5,
+        second: 7,
+    };
+
+    it('stands in its row, and in front of it in a replay', () => {
+        const row = readAt(erase, clock);
+        expect(erase, 'what was sent stays as it is').not.toHaveProperty('read_clock');
+        expect(replayOf(row)).toEqual([clock, erase]);
+    });
+
+    it('stands beside the time of a tracked change', () => {
+        const row = readAt(recordedAt(erase, '2026-12-24T09:00:00Z'), clock);
+        const replayed = replayOf(row);
+        expect(replayed.map((cmd) => cmd.type)).toEqual([
+            'SET_RENDER_DATE',
+            'SET_REVIEW_IDENTITY',
+            'DELETE_AT_CARET',
+        ]);
+        expect(replayed.at(-1)).toEqual(erase);
+    });
+
+    it('is in no row of a command that read none', () => {
+        expect(readAt(erase, undefined)).toBe(erase);
     });
 });

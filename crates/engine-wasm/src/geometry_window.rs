@@ -370,7 +370,7 @@ impl Engine {
                 }
             }
             let mut column = LineColumn::new(idx, column, content_x);
-            column.beside = BesideText::of(page, i, content_x);
+            column.beside = BesideText::of(page, i, (content_x, content_y));
             for line in &mut out[first..] {
                 line.column = column;
             }

@@ -333,10 +333,46 @@ fn scan_element(fragment: &[u8]) -> DrawingScan {
     out
 }
 
+/// The four edges of an `<a:srcRect>` or an `<a:fillRect>`.
+pub(crate) fn rect_edges(e: &BytesStart) -> ImageCrop {
+    ImageCrop {
+        left: attr_crop_edge(e, b"l"),
+        top: attr_crop_edge(e, b"t"),
+        right: attr_crop_edge(e, b"r"),
+        bottom: attr_crop_edge(e, b"b"),
+    }
+}
+
+/// Issue #869 — `<a:fillRect>` stretches what `crop` leaves of a picture over a
+/// part of its frame, or past it. That is a crop as well: one that pads, or one
+/// that cuts more. A side that is cut AND moved in would show again what was
+/// cut away: it stays as if the rectangle said nothing about its direction.
+pub(crate) fn stretched(crop: ImageCrop, fill: ImageCrop) -> ImageCrop {
+    const FULL: f64 = engine::CROP_FULL as f64;
+    let along = |own: [i32; 2], to: [i32; 2]| {
+        let [near, far, from, until] = [own[0], own[1], to[0], to[1]].map(f64::from);
+        let part = FULL - from - until;
+        if part <= 0.0 || (near > 0.0 && from > 0.0) || (far > 0.0 && until > 0.0) {
+            return own;
+        }
+        let share = (FULL - near - far) / part;
+        let (min, max) = (engine::MIN_CROP as f64, engine::MAX_CROP as f64);
+        [near - from * share, far - until * share].map(|v| v.round().clamp(min, max) as i32)
+    };
+    let [left, right] = along([crop.left, crop.right], [fill.left, fill.right]);
+    let [top, bottom] = along([crop.top, crop.bottom], [fill.top, fill.bottom]);
+    ImageCrop {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
 /// Issue #191 — the walk's place inside the drawing's own `<pic:pic>`: its
-/// crop is the `<a:srcRect>` of its `<pic:blipFill>`, its rotation and flips
-/// the attributes of its `<a:xfrm>`. Its frame, unturned, is the drawing's
-/// `<wp:extent>` (issue #868, measured).
+/// crop is the `<a:srcRect>` of its `<pic:blipFill>` with its `<a:fillRect>`,
+/// its rotation and flips the attributes of its `<a:xfrm>`. Its frame,
+/// unturned, is the drawing's `<wp:extent>` (issue #868, measured).
 #[derive(Default)]
 struct PicFrame {
     /// A group, canvas or shape was opened: the pictures inside are framed
@@ -346,6 +382,7 @@ struct PicFrame {
     /// The first picture is the object ([`DrawingScan::rel_id`]'s rule).
     done: bool,
     crop_read: bool,
+    fill_read: bool,
     xfrm_read: bool,
 }
 
@@ -356,6 +393,7 @@ impl PicFrame {
             b"wpg:wgp" | b"wpg:grpSp" | b"wpc:wpc" | b"wps:wsp" | b"lc:lockedCanvas"
             | b"pic:pic" => true,
             b"a:srcRect" => self.in_pic && !self.crop_read,
+            b"a:fillRect" => self.in_pic && !self.fill_read,
             b"a:xfrm" => self.in_pic && !self.xfrm_read,
             _ => false,
         }
@@ -364,14 +402,14 @@ impl PicFrame {
     fn start(&mut self, e: &BytesStart, out: &mut DrawingScan) {
         match e.name().as_ref() {
             b"pic:pic" => self.in_pic = !self.grouped && !self.done,
-            b"a:srcRect" | b"a:xfrm" => self.read(e, out),
+            b"a:srcRect" | b"a:fillRect" | b"a:xfrm" => self.read(e, out),
             _ => self.grouped = true,
         }
     }
 
     /// A self-closing element: read, but nothing opens.
     fn empty(&mut self, e: &BytesStart, out: &mut DrawingScan) {
-        if matches!(e.name().as_ref(), b"a:srcRect" | b"a:xfrm") {
+        if matches!(e.name().as_ref(), b"a:srcRect" | b"a:fillRect" | b"a:xfrm") {
             self.read(e, out);
         }
     }
@@ -400,15 +438,15 @@ impl PicFrame {
         match e.name().as_ref() {
             b"a:srcRect" => {
                 self.crop_read = true;
-                out.framing.crop = ImageCrop {
-                    left: attr_crop_edge(e, b"l"),
-                    top: attr_crop_edge(e, b"t"),
-                    right: attr_crop_edge(e, b"r"),
-                    bottom: attr_crop_edge(e, b"b"),
-                };
+                out.framing.crop = rect_edges(e);
+            }
+            b"a:fillRect" => {
+                self.fill_read = true;
+                out.framing.crop = stretched(out.framing.crop, rect_edges(e));
             }
             b"a:xfrm" => {
-                self.xfrm_read = true;
+                /* It comes behind the picture's own fill. */
+                (self.xfrm_read, self.crop_read, self.fill_read) = (true, true, true);
                 out.framing.rotation = attr_angle(e, b"rot");
                 out.framing.flip_h = on_off(attr_val(e, b"flipH"));
                 out.framing.flip_v = on_off(attr_val(e, b"flipV"));

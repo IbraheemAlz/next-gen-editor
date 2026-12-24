@@ -61,9 +61,11 @@ async function shows(
 ): Promise<void> {
     const wrong = async (): Promise<string[]> => {
         const got = await pixels(page, want.map(([i, x, y]) => at(i, x, y)));
-        return want
-            .filter(([, , , colour], n) => colour.some((c, k) => Math.abs((got[n]?.[k] ?? -1) - c) > 12))
-            .map(([, , , colour, what], n) => `${what} is not ${colour} but ${got[n]}`);
+        const off = (colour: number[], n: number): boolean =>
+            colour.some((c, k) => Math.abs((got[n]?.[k] ?? -1) - c) > 12);
+        return want.flatMap(([, , , colour, what], n) =>
+            off(colour, n) ? [`${what} is not ${colour} but ${got[n]}`] : [],
+        );
     };
     await expect.poll(wrong, { timeout: 15_000 }).toEqual([]);
 }
@@ -93,6 +95,13 @@ test('a picture has its border, its shape and its shadow, and keeps them when it
         [3, -3, 36, WHITE, 'left of a picture with a shadow'],
     ];
     await shows(page, looks);
+
+    /* The edge of the oval is smooth: on most rows of its upper half there is a
+     * pixel between the picture and the page. */
+    const rows = Array.from({ length: 12 }, (_, k) => 4 + 2.25 * k);
+    const left = rows.flatMap((y) => Array.from({ length: 48 }, (_, k) => at(2, 0.75 * k, y)));
+    const between = (await pixels(page, left)).filter((p) => p![0]! > 60 && p![0]! < 230);
+    expect(between.length).toBeGreaterThan(rows.length / 2);
 
     /* Another wrap is another wrap and nothing else. */
     const before = readZipEntry(await saveFile(page), 'word/document.xml');

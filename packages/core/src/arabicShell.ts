@@ -73,6 +73,8 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'Heading 3': 'عنوان 3',
     'Clear the formatting of the text': 'مسح تنسيق النص',
     'Clear the formatting of the paragraph': 'مسح تنسيق الفقرة',
+    'Move the paragraph up, in a table the row': 'نقل الفقرة إلى الأعلى، وفي الجدول نقل الصف',
+    'Move the paragraph down, in a table the row': 'نقل الفقرة إلى الأسفل، وفي الجدول نقل الصف',
     'Copy the formatting': 'نسخ التنسيق',
     'Paste the formatting': 'لصق التنسيق',
     'Non-breaking space': 'مسافة غير فاصلة',
