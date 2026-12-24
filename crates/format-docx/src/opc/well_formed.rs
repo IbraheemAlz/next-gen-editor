@@ -90,7 +90,9 @@
 //! expanded).
 
 use crate::error::{DocxError, DocxWarning};
-use crate::opc::limits::{PackageLimit, PackageLimits};
+use crate::opc::limits::{
+    MAX_XML_ATTRIBUTES, PackageLimit, PackageLimits, has_too_many_attributes,
+};
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -648,6 +650,36 @@ fn bindable_prefix(qname: &[u8]) -> Option<&[u8]> {
     (is_ncname(p) && !is_implicit_prefix(p)).then_some(p)
 }
 
+/// The `xmlns:` declarations in scope. Every prefixed name of the part asks
+/// here, and elements inside one another can hold very many (issue #1393).
+#[derive(Default)]
+struct Declared {
+    /// `(nesting level, prefix)`, innermost last.
+    open: Vec<(usize, Vec<u8>)>,
+    /// How many of `open` declare a prefix.
+    times: std::collections::HashMap<Vec<u8>, usize>,
+}
+
+impl Declared {
+    fn declare(&mut self, level: usize, prefix: &[u8]) {
+        *self.times.entry(prefix.to_vec()).or_default() += 1;
+        self.open.push((level, prefix.to_vec()));
+    }
+
+    fn has(&self, prefix: &[u8]) -> bool {
+        self.times.get(prefix).is_some_and(|n| *n > 0)
+    }
+
+    /// The elements from `level` inwards are closed.
+    fn leave(&mut self, level: usize) {
+        while let Some((_, prefix)) = self.open.pop_if(|(l, _)| *l >= level) {
+            if let Some(n) = self.times.get_mut(&prefix) {
+                *n -= 1;
+            }
+        }
+    }
+}
+
 /// Issue #435 — record the `xmlns:` declarations of tag `e` (scoped to
 /// its nesting `level`) on `decls`, and every prefix the tag's name or
 /// attributes use that nothing in scope binds on `unbound` (first use
@@ -655,7 +687,7 @@ fn bindable_prefix(qname: &[u8]) -> Option<&[u8]> {
 fn check_prefixes(
     e: &BytesStart<'_>,
     level: usize,
-    decls: &mut Vec<(usize, Vec<u8>)>,
+    decls: &mut Declared,
     unbound: &mut Vec<String>,
 ) {
     /* Issue #468 — the attribute text after the element name: no `:` in it
@@ -668,12 +700,12 @@ fn check_prefixes(
     if has_colon {
         for a in e.attributes().with_checks(false).flatten() {
             if let Some(p) = a.key.as_ref().strip_prefix(b"xmlns:") {
-                decls.push((level, p.to_vec()));
+                decls.declare(level, p);
             }
         }
     }
-    let mut note = |p: &[u8], decls: &[(usize, Vec<u8>)]| {
-        if !decls.iter().any(|(_, d)| d == p) {
+    let mut note = |p: &[u8]| {
+        if !decls.has(p) {
             let p = lossy(p);
             if !unbound.iter().any(|u| *u == p) {
                 unbound.push(p.into_owned());
@@ -681,7 +713,7 @@ fn check_prefixes(
         }
     };
     if let Some(p) = bindable_prefix(e.name().as_ref()) {
-        note(p, decls);
+        note(p);
     }
     for a in e
         .attributes()
@@ -694,7 +726,7 @@ fn check_prefixes(
             continue;
         }
         if let Some(p) = bindable_prefix(key) {
-            note(p, decls);
+            note(p);
         }
     }
 }
@@ -799,9 +831,8 @@ fn scan(body: &[u8]) -> Scan {
     let mut patches: Vec<Patch> = Vec::new();
     /* `(offset, len)` of every open element's name in `body`. */
     let mut open: Vec<(usize, usize)> = Vec::new();
-    /* Issue #435 — `(nesting level, prefix)` of every `xmlns:` declaration
-    in scope, innermost last. */
-    let mut decls: Vec<(usize, Vec<u8>)> = Vec::new();
+    /* Issue #435 — the `xmlns:` declarations in scope. */
+    let mut decls = Declared::default();
     /* The root start tag: its range, whether it is empty, the index of
     the patch rewriting it (if any), and the namespace family its `w`
     binding names. */
@@ -828,6 +859,12 @@ fn scan(body: &[u8]) -> Scan {
                     return Scan::Structural(format!("a second root element at byte {prev}"));
                 }
                 root_seen = true;
+                /* Issue #1393 — a UTF-16 part comes here unmeasured. */
+                if has_too_many_attributes(e) {
+                    return Scan::Structural(format!(
+                        "more than {MAX_XML_ATTRIBUTES} attributes in the tag at byte {prev}"
+                    ));
+                }
                 if let Some(bad) = first_invalid_name(e) {
                     return Scan::Structural(format!(
                         "`{bad}` in the tag at byte {prev} is not a valid XML name"
@@ -862,17 +899,13 @@ fn scan(body: &[u8]) -> Scan {
                     open.push((prev + 1, e.name().as_ref().len()));
                 } else {
                     /* An empty element's declarations scope itself only. */
-                    while decls.last().is_some_and(|(l, _)| *l >= level) {
-                        decls.pop();
-                    }
+                    decls.leave(level);
                     root_closed = open.is_empty();
                 }
             }
             Event::End(e) => {
                 let name = e.name();
-                while decls.last().is_some_and(|(l, _)| *l >= open.len()) {
-                    decls.pop();
-                }
+                decls.leave(open.len());
                 match open.pop() {
                     Some((at, len)) if body[at..at + len] == *name.as_ref() => {}
                     Some((at, len)) => {

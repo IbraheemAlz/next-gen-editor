@@ -12,6 +12,8 @@
 //! way it takes one out or changes one (issue #1193).
 
 pub mod archive;
+#[cfg(test)]
+mod attribute_limit_tests;
 pub(crate) mod brought;
 pub mod cfb;
 pub mod cfb_write;
