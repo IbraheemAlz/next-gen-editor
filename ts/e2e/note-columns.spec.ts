@@ -140,6 +140,7 @@ test('a file gives its notes columns of their own, and a table in one stays in i
     expect(cell.x).toBeLessThan(INCH + (width * 3) / 4);
 
     /* What the file says about its notes is still there. */
+    await openTab(page, 'References');
     await closeNote(page);
     const saved = readZipEntry(await saveFile(page), 'word/document.xml');
     expect(saved).toContain(OWN_COLUMNS);
