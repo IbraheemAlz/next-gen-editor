@@ -166,6 +166,7 @@ paths:
 - **A press on the selection decides nothing** (`ts/src/input/text-drag.ts`, pure; `text-drag-pointer.ts`): whatever acts on a press in `pointer.ts` waits behind it, for the release (a click) or for the `mousedown` that says it was a double press (`giveBack`: the commands are those of an ordinary press then). While the text is on its way no key means anything to it but Escape and Ctrl / Option.
 - **Only text is held.** What the engine does not move (`dragged_text`) the page does not take hold of (`isText`): the first words and the box of a content control. A press for the menu holds nothing either: `forMenu` (`@nge/core`) says which one that is, on a Mac Control + click too; never compare `e.button === 2`.
 - Native: `drop_selection_tests.rs`; what the browser's events become: `pointer-on-selection.test.ts` (no browser needed); e2e: `drag-text.spec.ts`.
+- **A drag held at the edge of the view scrolls it (#1448): `ts/src/input/edge-scroll.ts`**, one clock for the drag that marks text and the one that takes it along; a third one uses it too. Behind every step the place under the pointer is asked for anew (`mark` in `pointer.ts`, `show` in `text-drag-pointer.ts`), and the next step waits for the answer. Two rules a change must keep: a pointer beyond the view marks up to its edge (`seenHeight`), never lines nobody sees; Escape ends the drag that marks text, or its next move would scroll on. Unit: `edge-scroll.test.ts`; e2e: `edge-scroll.spec.ts`.
 
 # A finger on the page (issue #1137)
 
