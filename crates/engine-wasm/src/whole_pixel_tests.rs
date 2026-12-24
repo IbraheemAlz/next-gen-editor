@@ -104,6 +104,61 @@ fn every_line_and_background_covers_whole_pixels() {
     }
 }
 
+/// Issue #1372 — Word's horizontal line is as thick and as grey in one place
+/// of the page as in the next.
+#[test]
+fn a_horizontal_line_covers_whole_pixels() {
+    let line = engine::InlineKind::HorizontalLine(Default::default());
+    let mut blocks = Vec::new();
+    for i in 0..12 {
+        blocks.push(engine::Block::Paragraph(engine::Paragraph {
+            text: format!("Line {i}").into(),
+            ..Default::default()
+        }));
+        blocks.push(engine::Block::Paragraph(engine::Paragraph {
+            text: "\u{FFFC}".into(),
+            inline_objects: vec![engine::InlineObject {
+                at: 0,
+                kind: line.clone(),
+                source_xml: None,
+                drawing: None,
+                look: None,
+                anchor: None,
+            }],
+            ..Default::default()
+        }));
+    }
+    let mut doc = engine::DocumentTree::new();
+    doc.blocks = blocks.into();
+    let engine = tests::test_engine_with_doc(doc);
+    let mut uneven = false;
+    for scale in SCALES {
+        let (pages, ..) = engine.build_pages(scale, false, None).expect("layout");
+        let scene = render::scene::build_document_scene(&pages, 0.0);
+        let mut lines = scene.cmds.iter().filter_map(|c| match c {
+            DisplayCmd::FillRect { rect, .. } => Some(*rect),
+            _ => None,
+        });
+        let first = lines.next().expect("a line");
+        let thick = (1.5 * f64::from(scale)).round();
+        assert_eq!(first.height(), thick, "at {scale}");
+        let mut count = 1;
+        for r in lines {
+            count += 1;
+            assert_eq!((r.x0, r.x1), (first.x0, first.x1), "at {scale}");
+            assert_eq!(r.height(), thick, "at {scale}");
+            assert_eq!(
+                [r.x0, r.x1, r.y0].map(f64::fract),
+                [0.0; 3],
+                "at {scale}: {r:?}"
+            );
+        }
+        assert_eq!(count, 12, "at {scale}");
+        uneven |= (1.5 * scale).fract() != 0.0;
+    }
+    assert!(uneven, "one of the sizes is no whole number of pixels");
+}
+
 /// A box around the only paragraph of a cell stands between the lines of the
 /// cell, wherever on the screen the table begins. Its upper line used to lie
 /// under the cell's in half of all places, a thin one always.
