@@ -403,6 +403,37 @@ fn a_page_that_cannot_be_painted_does_not_cost_the_file() {
     let mut e = crash(&e);
     e.fonts.clear();
     assert_eq!(said(&save(&mut e)).record.revision, Some(1));
+    ok(&mut e, clock(22));
+}
+
+/// The clock of a save is not that of the page: the shell puts the page's back
+/// behind it. TIME shows what it showed, SAVEDATE the save.
+#[test]
+fn a_save_leaves_the_time_on_the_page_alone() {
+    let field = |code: &str| {
+        format!(
+            "<w:p><w:fldSimple w:instr=\" {code} \\@ &quot;HH:mm&quot; \">\
+             <w:r><w:t>old</w:t></w:r></w:fldSimple></w:p>"
+        )
+    };
+    let text = "<w:p><w:r><w:t>text</w:t></w:r></w:p>".to_owned();
+    let body = [text, field("TIME"), field("SAVEDATE")].concat();
+    let mut e = open(&with_core(&docx_with_body(&body), &core_xml("T")));
+    typed(&mut e, "new ");
+    let painted = e.paint_geometry_seq;
+    ok(&mut e, clock(22));
+    save(&mut e);
+    assert_eq!(e.paint_geometry_seq, painted, "not with the save's clock");
+    ok(&mut e, clock(21));
+    assert_eq!(e.paint_geometry_seq, painted + 1);
+    let page = live_field_tests::painted(&e).concat();
+    assert!(page.ends_with("\n21:30\n22:30\n"), "{page}");
+
+    /* A save with nothing new in it has nothing new to show. */
+    ok(&mut e, clock(23));
+    save(&mut e);
+    ok(&mut e, clock(21));
+    assert_eq!(e.paint_geometry_seq, painted + 1);
 }
 
 #[test]

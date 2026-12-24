@@ -33,6 +33,9 @@ pub(crate) struct FileSays {
     /// How many minutes the clock in force is ahead of UTC.
     #[serde(skip)]
     pub(crate) utc_offset: Option<i32>,
+    /// A save changed what the page may show (issue #1068).
+    #[serde(skip)]
+    to_paint: bool,
 }
 
 impl FileSays {
@@ -94,7 +97,8 @@ impl Engine {
         };
     }
 
-    /// Set the clock with `set`; it is `east` minutes ahead of UTC.
+    /// Set the clock with `set`; it is `east` minutes ahead of UTC. The pages
+    /// that waited for theirs ([`Self::saving`]) are painted with it.
     pub(crate) fn with_utc_offset(
         &mut self,
         east: Option<i32>,
@@ -109,6 +113,11 @@ impl Engine {
         let reply = set(self);
         if !matches!(reply, Event::Error { .. }) {
             self.file_says.utc_offset = east;
+            if std::mem::take(&mut self.file_says.to_paint) {
+                self.dirty.invalidate(full_page_rect(self.scale()));
+                /* Behind a crash the fonts are still on their way. */
+                let _ = self.maybe_repaint_result();
+            }
         }
         reply
     }
@@ -151,6 +160,11 @@ impl Engine {
 
     /// Write a Word file with `save`, one save more than before when it has
     /// something new in it. A save that failed was none.
+    ///
+    /// Issue #1068 — SAVEDATE on the page is this save's then. But the clock in
+    /// force is this save's as well, and TIME on the page is not: the pages wait
+    /// for the clock they were painted with, which the shell puts back behind a
+    /// save (`clockAfter` in `render-clock.ts`).
     pub(crate) fn saving(&mut self, save: impl FnOnce(&Self) -> Event) -> Event {
         let before = self.file_says.clone();
         self.note_save();
@@ -158,12 +172,7 @@ impl Engine {
         if matches!(reply, Event::Error { .. }) {
             self.file_says = before;
         } else if self.file_says.record != before.record && self.undo.current().has_any_fields() {
-            /* Issue #1068 — SAVEDATE on the page is this save's now. The file
-            is there whatever becomes of the page: behind a crash the fonts
-            are still on their way. */
-            self.invalidate_layout_snapshot();
-            self.dirty.invalidate(full_page_rect(self.scale()));
-            let _ = self.maybe_repaint_result();
+            self.file_says.to_paint = true;
         }
         reply
     }
