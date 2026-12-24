@@ -2070,7 +2070,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         cuts.insert(at);
         cuts.insert((at + OBJECT_REPLACE_UTF8.len()).min(len));
     }
-    for r in &para.revisions {
+    /* The pieces of a tracked change too: a control that is written wider than
+    it was no longer cuts the text where the change is cut (issue #273). */
+    let wrapping_revs = wrapping_revisions(para);
+    for r in para.revisions.iter().chain(&wrapping_revs) {
         cuts.insert((r.start as usize).min(len));
         cuts.insert((r.end as usize).min(len));
     }
@@ -2221,7 +2224,6 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     `<w:ins>` / `<w:del>`; `FormatChange` rides on `<w:rPr>` via
     `<w:rPrChange>` (emitted by `serialize_run`'s rPr block, NOT
     here), so the text-wrap stack must filter it out. */
-    let wrapping_revs = wrapping_revisions(para);
     let mut sorted_revs: Vec<(usize, &Revision)> = wrapping_revs.iter().enumerate().collect();
     /* Issue #247 — two wrappers over the SAME range (`<w:moveTo><w:del>`
     in Tika-792) open in source order: the reader records a wrapper when
