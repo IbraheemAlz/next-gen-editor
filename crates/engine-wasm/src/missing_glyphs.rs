@@ -51,7 +51,7 @@ impl Engine {
     /// Name what the open document needs beyond the pages laid out so far:
     /// every paragraph a reader sees, those of text boxes and shapes too.
     fn read_document_glyphs(&mut self) {
-        if self.fonts.is_empty() || !std::mem::take(&mut self.document_unread) {
+        if !self.has_faces() || !std::mem::take(&mut self.document_unread) {
             return;
         }
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());
@@ -101,6 +101,7 @@ impl Engine {
             .families
             .into_iter()
             .filter(|f| self.reported_missing.families.insert(f.clone()))
+            .map(|f| self.document_fonts.spelled(f))
             .collect();
         let any =
             !(text.is_empty() && emoji.is_empty() && styles.is_empty() && families.is_empty());

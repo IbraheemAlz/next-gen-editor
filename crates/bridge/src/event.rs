@@ -58,6 +58,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         substituted: Vec<FontSubstitution>,
+        /// Issue #1307 — what the file says of itself; absent for a font that
+        /// was taken away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        face: Option<LoadedFace>,
     },
     GlyphPainted {
         font_id: String,
@@ -1104,6 +1109,17 @@ pub enum Event {
     DocumentPassword {
         state: FilePasswordState,
     },
+
+    /// Issue #1306 — the fonts the open document brings along. Broadcast ahead
+    /// of the reply to the command that changed them (another document, a
+    /// recovery).
+    DocumentFonts {
+        /// The families drawn with the document's own files, as it spells
+        /// them.
+        families: Vec<String>,
+        /// Those with a file that is not used.
+        refused: Vec<RefusedFont>,
+    },
 }
 
 /// Defines [`ErrorKind`], `ErrorKind::ALL` and `ErrorKind::name()` from ONE
@@ -1787,6 +1803,9 @@ pub enum ExportNoteKind {
     TextNotDrawable,
     /// Glyphs without a usable position or size (issue #681).
     TextNotPlaceable,
+    /// Text in a font that may not or cannot be put into a file (issues
+    /// #1307 / #632), written in another one: [`ExportNote::fonts`].
+    FontNotEmbeddable,
     /// See-through fills or lines of drawings (issue #856), written opaque
     /// because this kind of PDF allows no transparency (PDF/A-1b, PDF/X-3):
     /// what lies under them does not show.
@@ -1822,6 +1841,11 @@ pub struct ExportNote {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[tsify(optional)]
     pub characters: Vec<String>,
+    /// The families of an [`ExportNoteKind::FontNotEmbeddable`] entry. Never
+    /// sent anywhere. Skipped when empty (every other kind).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[tsify(optional)]
+    pub fonts: Vec<String>,
 }
 
 impl Event {
@@ -2226,6 +2250,31 @@ pub struct FontSubstitution {
     pub metric_compatible: bool,
 }
 
+/// Issue #1307 — which face of which family a font file is
+/// ([`Event::FontLoaded`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct LoadedFace {
+    /// The name a document says for it, as fonts are listed.
+    pub family: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// Issue #1306 — a font that is not used ([`Event::DocumentFonts`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct RefusedFont {
+    pub family: String,
+    pub reason: FontRefusal,
+}
+
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontRefusal {
+    /// Its maker does not let it travel in a document (`OS/2` `fsType`).
+    Restricted,
+    /// The file is damaged, missing or too large.
+    Unreadable,
+}
+
 /// Issue #474 — a weight and slant the document asks of a family and no loaded
 /// face of it has ([`Event::MissingGlyphs`]).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
@@ -2304,7 +2353,7 @@ pub struct BridgeSlotFormats {
 }
 
 /// Font vertical metrics, scaled to a requested pixel size.
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default)]
 pub struct FontMetrics {
     pub units_per_em: u16,
     pub ascent: f32,
@@ -3087,12 +3136,14 @@ mod a11y_note_wire_tests {
                     count: 2,
                     formats: vec!["EMF".into(), "SVG".into()],
                     characters: vec![],
+                    fonts: vec![],
                 },
                 ExportNote {
                     kind: ExportNoteKind::TextNotDrawable,
                     count: 7,
                     formats: vec![],
                     characters: vec!["\u{2714}".into()],
+                    fonts: vec![],
                 },
             ],
         })

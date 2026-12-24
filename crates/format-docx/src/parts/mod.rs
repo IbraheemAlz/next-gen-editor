@@ -8,6 +8,7 @@ pub mod chart;
 pub mod comments;
 pub mod core_props;
 pub mod document;
+pub mod embedded_fonts;
 pub mod endnotes;
 pub mod footer;
 pub mod footnotes;

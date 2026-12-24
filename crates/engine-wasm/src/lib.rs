@@ -75,6 +75,9 @@ use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
 mod content_controls;
 mod control_text;
+mod document_fonts;
+#[cfg(test)]
+mod document_fonts_tests;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
 mod export_report;
@@ -113,6 +116,8 @@ mod note_separators;
 mod object_selection;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
+#[cfg(test)]
+mod own_fonts_tests;
 /// Issue #922 — what is asked of every laid-out page, read off it once.
 mod page_facts;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
@@ -1767,6 +1772,8 @@ pub struct Engine {
     /// Issue #763 — a document came in and its text was not read for such
     /// characters yet.
     document_unread: bool,
+    /// Issue #1306 — the fonts the document brings along ([`document_fonts`]).
+    document_fonts: document_fonts::DocumentFonts,
     /// Sprint 14 (#14) — track-changes RECORDING flag. When `true`,
     /// every text-mutation handler gates its work into a tracked
     /// `Revision` instead of mutating in place. Toggled via
@@ -1945,6 +1952,7 @@ fn assemble_engine(
         pending_announcements: Vec::new(),
         reported_missing: layout::MissingText::default(),
         document_unread: false,
+        document_fonts: Default::default(),
         tracking_changes: false,
         review_author: "You".to_string(),
         review_date: String::new(),
@@ -2286,6 +2294,17 @@ impl Engine {
         match self.missing_glyphs_event() {
             Some(evt) => serde_wasm_bindgen::to_value(&evt)
                 .map_err(|e| JsValue::from_str(&format!("encode missing glyphs: {e}"))),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// Issue #1306 — the `Event::DocumentFonts` broadcast: the fonts the open
+    /// document brings along, when they changed since the last call, or
+    /// `undefined`. Read like [`Self::drain_missing_glyphs`].
+    pub fn drain_document_fonts(&mut self) -> Result<JsValue, JsValue> {
+        match self.document_fonts_event() {
+            Some(evt) => serde_wasm_bindgen::to_value(&evt)
+                .map_err(|e| JsValue::from_str(&format!("encode document fonts: {e}"))),
             None => Ok(JsValue::UNDEFINED),
         }
     }
@@ -12219,6 +12238,7 @@ impl Engine {
         self.undo = stack;
         self.mutation_seq += 1;
         self.file_password = Default::default();
+        self.take_document_fonts();
     }
 
     async fn apply_command(&mut self, mut cmd: Command) -> Event {
@@ -12310,35 +12330,7 @@ impl Engine {
             /* Issue #664 — answered above, before the gates. */
             Command::TabKey { .. } => self.selection_changed(),
 
-            Command::LoadFont { id, bytes } => match LoadedFont::parse(id.clone(), bytes) {
-                Ok(font) => {
-                    let m = font.metrics(1.0);
-                    let bridge_metrics = BridgeMetrics {
-                        units_per_em: m.units_per_em,
-                        ascent: m.ascent,
-                        descent: m.descent,
-                        leading: m.leading,
-                        cap_height: m.cap_height,
-                        x_height: m.x_height,
-                    };
-                    self.fonts.insert(id.clone(), Arc::new(font));
-                    self.forget_reported_glyphs();
-                    /* The font set feeds layout; stale boxes must not survive. */
-                    self.layout_cache.get_mut().clear();
-                    self.invalidate_layout_snapshot();
-                    /* Issue #497 — nor stale pixels: a face reloaded under
-                    the same id draws an unchanged scene differently. */
-                    self.forget_painted_pages();
-                    Event::FontLoaded {
-                        id,
-                        metrics: bridge_metrics,
-                        /* Issue #329 — a new face can start serving a
-                        family the open document names. */
-                        substituted: self.font_substitutions(),
-                    }
-                }
-                Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("LoadFont: {e}")),
-            },
+            Command::LoadFont { id, bytes } => self.do_load_font(id, bytes),
 
             Command::SetFontPriority { priorities } => self.do_set_font_priority(priorities),
 
@@ -12511,7 +12503,7 @@ impl Engine {
                 DocFormat::Html => self.save_html_bytes(),
                 DocFormat::PlainText => self.save_plain_text_bytes(),
             },
-            Command::ExportPdf { conformance } => self.do_export_pdf(match conformance {
+            Command::ExportPdf { conformance } => self.export_pdf(match conformance {
                 PdfConformance::Plain => format_pdf::PdfProfile::Plain,
                 PdfConformance::A1b => format_pdf::PdfProfile::A1b,
                 PdfConformance::A2u => format_pdf::PdfProfile::A2u,
@@ -16426,7 +16418,7 @@ impl Engine {
             vr.render(&scene, |id| {
                 fonts
                     .get(id)
-                    .map(|f| render::vello_backend::font_data(f.data_static()))
+                    .map(|f| render::vello_backend::font_data(f.shared_data()))
             })
             .map_err(|e| {
                 Box::new(Event::error_kind(
@@ -20085,7 +20077,7 @@ impl Engine {
     fn caret_mark_extents(&self, path: &BridgeBlockPath) -> Option<(f32, f32)> {
         let real = self.undo.current();
         let cfg = self.layout_cfg.clone()?;
-        if self.fonts.is_empty() {
+        if !self.has_faces() {
             return None;
         }
         let fonts = self.font_stack(&cfg.font_id);
@@ -20345,10 +20337,10 @@ impl Engine {
         /* Cheap exits first — this runs on every `SelectionChanged`: a
         loaded id, or a family the table has no row for, never
         substitutes, and needs no font stack. */
-        if self.fonts.is_empty()
-            || self.fonts.contains_key(family)
+        if self.fonts.contains_key(family)
             || text_pipeline::substitution_for(family, text_pipeline::ScriptClass::of(script))
                 .is_none()
+            || !self.has_faces()
         {
             return false;
         }
@@ -20374,7 +20366,7 @@ impl Engine {
         let Some(cfg) = self.layout_cfg.as_ref() else {
             return String::new();
         };
-        if self.fonts.is_empty() {
+        if !self.has_faces() {
             return cfg.font_id.clone();
         }
         let stack = stack.get_or_init(|| self.font_stack(&cfg.font_id));
@@ -26427,6 +26419,7 @@ mod tests {
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
             document_unread: false,
+            document_fonts: Default::default(),
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -27321,6 +27314,7 @@ mod tests {
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
             document_unread: false,
+            document_fonts: Default::default(),
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -27399,6 +27393,7 @@ mod tests {
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
             document_unread: false,
+            document_fonts: Default::default(),
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -27468,6 +27463,7 @@ mod tests {
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
             document_unread: false,
+            document_fonts: Default::default(),
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -27620,6 +27616,7 @@ mod tests {
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
             document_unread: false,
+            document_fonts: Default::default(),
             tracking_changes: false,
             review_author: "You".to_string(),
             review_date: String::new(),
@@ -28358,6 +28355,7 @@ mod tests {
                 pending_announcements: Vec::new(),
                 reported_missing: layout::MissingText::default(),
                 document_unread: false,
+                document_fonts: Default::default(),
                 tracking_changes: false,
                 review_author: "You".to_string(),
                 review_date: String::new(),
@@ -32196,6 +32194,7 @@ mod tests {
             pending_announcements: Vec::new(),
             reported_missing: layout::MissingText::default(),
             document_unread: false,
+            document_fonts: Default::default(),
             tracking_changes: false,
             review_author: "You".to_string(),
             /* A fixed date keeps stamped revisions deterministic in

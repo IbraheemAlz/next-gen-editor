@@ -63,16 +63,16 @@ fn span(text: &str, family: &str) -> StyleSpan {
 }
 
 /// One paragraph to lay out: text, face id, direction, alignment, width.
-struct Para<'a> {
+pub(super) struct Para<'a> {
     text: &'a str,
-    face: &'a str,
+    pub(super) face: &'a str,
     rtl: bool,
     justify: bool,
     width: f32,
 }
 
 impl<'a> Para<'a> {
-    fn ltr(text: &'a str) -> Self {
+    pub(super) fn ltr(text: &'a str) -> Self {
         Self {
             text,
             face: "liberation",
@@ -94,7 +94,7 @@ impl<'a> Para<'a> {
 }
 
 /// One A4 page holding `paras`, stacked; paragraph `i` has source id `i`.
-fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
+pub(super) fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
     let mut blocks = Vec::new();
     let mut y = 0.0_f32;
     for (i, p) in paras.iter().enumerate() {
@@ -154,7 +154,12 @@ fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
     }
 }
 
-fn export(page: &PageBox, stack: &FontStack, paras: &[Para<'_>], profile: PdfProfile) -> Vec<u8> {
+pub(super) fn export(
+    page: &PageBox,
+    stack: &FontStack,
+    paras: &[Para<'_>],
+    profile: PdfProfile,
+) -> Vec<u8> {
     let texts: Vec<&str> = paras.iter().map(|p| p.text).collect();
     let mut out = Vec::new();
     export_pdf(std::slice::from_ref(page), stack, &texts, profile, &mut out).expect("export");

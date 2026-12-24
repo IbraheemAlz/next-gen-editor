@@ -221,6 +221,9 @@ mod tagging;
 mod text_map;
 #[cfg(test)]
 mod text_map_tests;
+#[cfg(test)]
+mod whole_font_tests;
+pub use font_program::can_embed;
 #[doc(hidden)]
 pub use image::test_images;
 /// Issue #227 — the `format_pdf_image_decode` fuzz target drives
@@ -828,7 +831,12 @@ pub fn export_pdf_document(
                     file: alloc(),
                     to_unicode: alloc(),
                     resource: format!("F{i}"),
-                    codes: RefCell::new(GlyphCodes::subset()),
+                    /* Issue #1306 — a font may forbid that a part of it is
+                    embedded: then it goes whole. */
+                    codes: RefCell::new(match fonts.face(id) {
+                        Some(face) if !face.rights().may_be_cut => GlyphCodes::whole(face.data()),
+                        _ => GlyphCodes::subset(),
+                    }),
                 },
             )
         })
@@ -1001,13 +1009,15 @@ pub fn export_pdf_document(
                 .face(id)
                 .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
             let program = match &*fo.codes.borrow() {
-                GlyphCodes::Identity => Some(font_program::full_program(face.data())),
+                GlyphCodes::Identity | GlyphCodes::Cids(_) => {
+                    Some(font_program::full_program(face.data()))
+                }
                 GlyphCodes::Subset(r) => font_program::subset_program(id, face.data(), r).ok(),
             };
             match program {
                 Some(p) => programs.push(p),
                 None => {
-                    *fo.codes.borrow_mut() = GlyphCodes::Identity;
+                    *fo.codes.borrow_mut() = GlyphCodes::whole(face.data());
                     rejected = true;
                 }
             }
@@ -3460,9 +3470,10 @@ fn embed_font(
     program: &FontProgram,
     cid_set: Option<Ref>,
 ) {
+    let listed = listed_name(id, face);
     let name = match &program.subset_tag {
-        Some(tag) => format!("{tag}+{id}"),
-        None => id.to_string(),
+        Some(tag) => format!("{tag}+{listed}"),
+        None => listed,
     };
     let base = Name(name.as_bytes());
     let data = program.data.as_slice();
@@ -3501,6 +3512,15 @@ fn embed_font(
         match &*fo.codes.borrow() {
             GlyphCodes::Identity => {
                 cid.widths().consecutive(0, widths);
+            }
+            GlyphCodes::Cids(cids) => {
+                let last = cids.iter().max().map_or(0, |&c| usize::from(c));
+                let mut by_cid = vec![0.0; last + 1];
+                /* The first glyph of a CID is the one shown with it. */
+                for (&c, width) in cids.iter().zip(widths).rev() {
+                    by_cid[usize::from(c)] = width;
+                }
+                cid.widths().consecutive(0, by_cid);
             }
             GlyphCodes::Subset(r) => {
                 let width = |gid: u16| widths.get(usize::from(gid)).copied().unwrap_or(0.0);
@@ -3544,6 +3564,26 @@ fn embed_font(
         Outlines::TrueType => file.pair(Name(b"Length1"), data.len() as i32),
         Outlines::Cff => file.pair(Name(b"Subtype"), Name(b"CIDFontType0C")),
     };
+}
+
+/// What the file calls a font: the editor's by their id, one of the document's
+/// or of the user's by its own name, as a print shop looks for it. Cut to what
+/// PDF/A lets a name have (127 bytes, with the subset tag).
+fn listed_name(id: &str, face: &LoadedFont) -> String {
+    let own = text_pipeline::serves_its_name(id);
+    let Some(family) = face.family_name().filter(|_| own) else {
+        return id.to_string();
+    };
+    let mut name: String = family.chars().filter(|c| !c.is_whitespace()).collect();
+    while name.len() > 100 {
+        name.pop();
+    }
+    name + match (face.is_bold(), face.is_italic()) {
+        (false, false) => "",
+        (true, false) => "-Bold",
+        (false, true) => "-Italic",
+        (true, true) => "-BoldItalic",
+    }
 }
 
 /// zlib-compress `data` for a PDF `/FlateDecode` stream. Deterministic for a

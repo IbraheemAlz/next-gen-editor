@@ -2491,6 +2491,9 @@ let mathFontAsked = false;
 function broadcastWantedFaces(): void {
     if (!engine) return;
     try {
+        /* Issue #1306 - and which ones it brings along. */
+        const own = engine.drain_document_fonts() as Event | undefined;
+        if (own) self.postMessage({ evt: own });
         const evt = engine.drain_missing_glyphs() as Event | undefined;
         if (evt) self.postMessage({ evt });
         if (engine.take_math_font_wanted() && !mathFontAsked) {

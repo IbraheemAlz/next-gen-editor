@@ -1696,3 +1696,8 @@ pub use chart::*;
 #[path = "test_fixtures_notes.rs"]
 mod notes;
 pub use notes::*;
+
+/* Issue #1306 — documents that bring their fonts along. */
+#[path = "test_fixtures_embedded_fonts.rs"]
+mod embedded_fonts;
+pub use embedded_fonts::*;

@@ -22,7 +22,7 @@ impl Engine {
     /// document with the faces loaded now, sorted by (slot, family).
     /// Empty while no face is loaded.
     pub(crate) fn font_substitutions(&self) -> Vec<bridge::FontSubstitution> {
-        if self.fonts.is_empty() {
+        if !self.has_faces() {
             return Vec::new();
         }
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());

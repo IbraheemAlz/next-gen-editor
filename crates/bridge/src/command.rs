@@ -40,7 +40,8 @@ pub enum Command {
     /// Liveness probe; engine replies with `Event::Pong`.
     Ping,
 
-    /// Parse and register a TTF/OTF font buffer under `id`.
+    /// Parse and register a TTF/OTF font buffer under `id`. No bytes: the font
+    /// `id` is taken away (issue #1307).
     LoadFont {
         id: String,
         #[serde(with = "serde_bytes")]

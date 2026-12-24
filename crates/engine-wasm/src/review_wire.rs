@@ -174,6 +174,7 @@ impl Engine {
             | Event::Pong
             | Event::Log { .. }
             | Event::FontLoaded { .. }
+            | Event::DocumentFonts { .. }
             | Event::GlyphPainted { .. }
             | Event::ShapedAndPainted { .. }
             | Event::PageRendered { .. }

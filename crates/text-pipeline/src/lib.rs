@@ -10,6 +10,8 @@
 //! Issue #861: `coverage` (which characters a missing glyph would lose),
 //! `emoji` (which clusters are colour emoji) + `color_glyph` (their pictures).
 //! Issue #845: `normalize` (Unicode decomposition for comparing text).
+//! Issues #1306 / #1307: `named_face` (the fonts of a document and of the
+//! user, which serve only the text that names them).
 
 pub mod bidi;
 pub mod color_glyph;
@@ -21,7 +23,9 @@ pub mod justify;
 pub mod justify_kashida;
 pub mod line_break;
 pub mod math_font;
+pub mod named_face;
 pub mod normalize;
+mod owned_face;
 pub mod script;
 pub mod shape;
 #[cfg(test)]
@@ -49,6 +53,7 @@ pub use hyphenate::Hyphenator;
 pub use justify::{Alignment, JustifyMode};
 pub use line_break::{break_opportunities, grapheme_boundaries};
 pub use math_font::{GlyphExtents, KernCorner, MathConstants, Stretch, StretchPart};
+pub use named_face::{FontRights, serves_its_name};
 pub use script::{
     Script, complex_script_tag, is_complex_script, script_of, segment_by_script,
     segment_by_script_class, segment_by_script_class_in,
