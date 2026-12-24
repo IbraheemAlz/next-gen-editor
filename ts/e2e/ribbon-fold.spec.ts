@@ -11,6 +11,7 @@ import {
     viewportScroll,
     type RibbonTab,
 } from './helpers/editor';
+import { insertPng } from './helpers/images';
 
 /* Issue #1065 - only the tabs of the ribbon: its button, Ctrl+F1 and a double
  * click fold the row of controls away and bring it back, the browser keeps the
@@ -218,6 +219,38 @@ test('Escape closes what is open in the row, then the row, and only then means t
     await expect(rows(page)).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(inHeader).toHaveCount(0);
+});
+
+test('the tools of a selected picture: the row goes, the picture stays selected', async ({
+    page,
+}) => {
+    await startFolded(page, 'one');
+    await insertPng(page, 'teal');
+    /* Its tab is there for as long as it is selected. */
+    const picture = tab(page, 'Picture');
+    await expect(picture).toBeVisible();
+    await expect(rows(page), 'the tab that came did not open').toHaveCount(0);
+
+    await picture.click();
+    await row(page, 'Picture').getByRole('button', { name: 'Wrap Text' }).click();
+    await page.getByRole('menuitemradio', { name: 'Square', exact: true }).click();
+    await expect(rows(page)).toHaveCount(0);
+    await settle(page);
+
+    await picture.click();
+    const height = row(page, 'Picture').getByRole('spinbutton', { name: 'Height (inches)' });
+    await height.fill('1');
+    await height.press('Enter');
+    await expect(rows(page)).toHaveCount(0);
+    await settle(page);
+
+    await picture.click();
+    await expect(height).toHaveValue('1');
+    await page.keyboard.press('Escape');
+    await expect(rows(page)).toHaveCount(0);
+    await expect(picture, 'Escape was for the row').toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(picture, 'and this one for the picture').toHaveCount(0);
 });
 
 test('a dialog opened from the row hands the focus to the document when it closes', async ({
