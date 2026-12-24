@@ -147,8 +147,9 @@ pub fn published_line_metrics(family: &str) -> Option<LineMetrics> {
 /// Issue #1288 — the family of [`PUBLISHED`] whose lines text of `class` in
 /// `family` has while no loaded face stands in for it. It shows in the
 /// script's default face, and its lines are as high as in its own font all
-/// the same: a page in Aptos or Verdana ends where Word's does, and a line
-/// behind Word's bullet (`Symbol`) is as high as there.
+/// the same: a page in Aptos or Verdana holds as many lines as in Word (the
+/// widths, and so the line ends, are the default face's), and a line behind
+/// Word's bullet (`Symbol`) is as high as there.
 pub fn published_family(family: &str, class: ScriptClass) -> Option<&'static str> {
     let measured = match substitution_for(family, class) {
         Some(row) => row.metrics_from?,
