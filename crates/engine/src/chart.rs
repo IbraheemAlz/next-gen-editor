@@ -686,7 +686,7 @@ fn number_text(tokens: &[Tok], value: f64) -> Option<String> {
             .iter()
             .enumerate()
             .flat_map(|(i, c)| {
-                let sep = i > 0 && (digits.len() - i).is_multiple_of(3);
+                let sep = i > 0 && (digits.len() - i) % 3 == 0;
                 sep.then_some(',').into_iter().chain([*c])
             })
             .collect();

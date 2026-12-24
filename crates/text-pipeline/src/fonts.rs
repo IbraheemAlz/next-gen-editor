@@ -684,6 +684,24 @@ impl FontStack {
         self
     }
 
+    /// Issue #859 — which faces this stack holds and in which order it
+    /// tries them: two stacks with the same answer shape every text alike.
+    /// For caches of laid-out text that outlive one stack.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        for id in &self.fallback_chain {
+            id.hash(&mut h);
+            if let Some(face) = self.faces.get(id) {
+                (face.data().as_ptr() as usize, face.data().len()).hash(&mut h);
+            }
+        }
+        for script in [Script::Latin, Script::Arabic, Script::Common] {
+            self.priority.get(&script).hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// Issue #472 — [`Self::with_priority`] in place. An empty (or fully
     /// filtered-out) list clears the script's priority.
     pub fn set_priority<S: AsRef<str>>(&mut self, script: Script, ids: &[S]) {

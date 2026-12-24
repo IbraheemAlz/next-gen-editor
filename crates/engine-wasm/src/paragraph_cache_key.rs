@@ -395,8 +395,19 @@ pub(crate) fn paragraph_layout_key(
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
+        charts,
     } = sctx;
     theme_key.hash(&mut h);
+    /* Issue #859 — a chart object names a part; what it paints is the
+    chart read from it (two documents may both hold `chart1.xml`). Mixed in
+    only for charts, so every other paragraph keeps its key. */
+    for io in inline_objects {
+        let chart = chart_key(&io.kind, charts);
+        if chart != 0 {
+            0x859_u16.hash(&mut h);
+            chart.hash(&mut h);
+        }
+    }
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the
     pilcrow's size / face). Mixed in only for empty paragraphs, so every
     paragraph with text keeps its key. */

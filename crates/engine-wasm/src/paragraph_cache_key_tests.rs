@@ -17,6 +17,7 @@ fn sctx() -> StyleContext<'static> {
         settings: None,
         table_styles: Box::leak(Box::default()),
         para_defaults: Box::leak(Box::default()),
+        charts: None,
     }
 }
 

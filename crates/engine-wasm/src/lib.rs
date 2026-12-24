@@ -51,6 +51,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+mod chart;
+use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod error_reply;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
@@ -3185,6 +3187,7 @@ fn build_inline_object_infos(
     cfg: &RenderConfig,
     scale: f32,
     sctx: StyleContext,
+    fonts: &FontStack,
 ) -> Vec<layout::paragraph::InlineObjectInfo> {
     let _ = cfg;
     para.inline_objects
@@ -3214,11 +3217,15 @@ fn build_inline_object_infos(
                 Issue #191 — of a turned picture, the line reserves the
                 bounding box of its frame (`<wp:effectExtent>`: "the
                 appropriate line height for inline objects"). */
-                let picture = layout::InlinePicture::new(
-                    kind.image_media_key().unwrap_or_default().to_string(),
-                    size,
-                    *framing,
-                );
+                /* Issue #859 — a chart paints as a drawing of its own. */
+                let picture =
+                    chart_picture(kind, size, scale, fonts, sctx.charts).unwrap_or_else(|| {
+                        layout::InlinePicture::new(
+                            kind.image_media_key().unwrap_or_default().to_string(),
+                            size,
+                            *framing,
+                        )
+                    });
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
                         size,
@@ -3739,6 +3746,8 @@ struct StyleContext<'a> {
     /// Issue #356 — the document's `<w:pPrDefault>`: the base of a cell
     /// paragraph's layered properties (`StyleCascade::cell_props`).
     para_defaults: &'a engine::ParaProperties,
+    /// Issue #859 — the document's charts, by part name.
+    charts: Option<&'a engine::chart::ChartTable>,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3748,6 +3757,7 @@ impl<'a> StyleContext<'a> {
             settings: Some(&doc.settings),
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
+            charts: doc.charts.as_deref(),
             cascade: doc.style_cascade(),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
@@ -4597,7 +4607,7 @@ fn layout_note_paragraph_with_composition(
         scale,
     );
     let (text, spans) = (preview.text, preview.spans);
-    let mut infos = build_inline_object_infos(&preview.base, cfg, scale, sctx);
+    let mut infos = build_inline_object_infos(&preview.base, cfg, scale, sctx, fonts);
     for info in &mut infos {
         if info.at >= off {
             info.at += ins;
@@ -5280,6 +5290,7 @@ fn lay_out_header_footer_box(
                     cfg,
                     scale,
                     sctx,
+                    fonts,
                 );
                 if let Some(c) = comp {
                     for info in &mut inline_infos {
@@ -7150,7 +7161,7 @@ fn with_paragraph_config<R>(
 ) -> R {
     let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
-    let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
+    let inline_infos = build_inline_object_infos(para, cfg, scale, sctx, fonts);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
     let (spans, mark_lh) =
@@ -10204,6 +10215,7 @@ fn a11y_inline_marks(
     p: &engine::Paragraph,
     scope: A11yScope<'_>,
     path: &str,
+    charts: Option<&engine::chart::ChartTable>,
 ) -> Vec<A11ySentinelMark> {
     let mut marks: Vec<A11ySentinelMark> = Vec::new();
     for io in &p.inline_objects {
@@ -10218,6 +10230,9 @@ fn a11y_inline_marks(
             engine::InlineKind::Image { .. } => {
                 let id = io.kind.image_media_key().unwrap_or_default().to_string();
                 let (name, descr) = io.image_label().unwrap_or((None, None));
+                /* Issue #859 — a chart nobody described says its kind and
+                title, not "Chart 1". */
+                let name = chart_description(&io.kind, charts).or(name);
                 marks.push(A11ySentinelMark {
                     at: io.at,
                     text: String::new(),
@@ -10332,6 +10347,8 @@ struct A11yDirs<'a> {
     styles: engine::StyleCascade<'a>,
     base: ShapingDirection,
     headings: &'a engine::toc::HeadingLevels<'a>,
+    /// Issue #859 — the document's charts: what a chart object is called.
+    charts: Option<&'a engine::chart::ChartTable>,
 }
 
 /// Issue #165 — where a block list sits, for the text-box region ids its
@@ -10452,7 +10469,11 @@ fn push_a11y_paragraph(
         #758 — a list item with the marker the page shows. */
         heading: dirs.headings.level(p),
         list: a11y_delta::a11y_list_item(p),
-        runs: a11y_runs(p, &a11y_inline_marks(p, scope, path), scope.sctx),
+        runs: a11y_runs(
+            p,
+            &a11y_inline_marks(p, scope, path, dirs.charts),
+            scope.sctx,
+        ),
     }));
     push_a11y_text_boxes(out, p, dirs, scope, path);
     /* Issue #203 — the footnotes FIRST referenced in this paragraph
@@ -12797,6 +12818,9 @@ impl Engine {
                 }
             }
         }
+        /* Issue #859 — the charts are derived from the package: read them
+        back for every part any step of the history shows. */
+        restore_charts(&mut s.doc_history);
         let window_len = s.doc_history.len();
         self.install_undo_stack(UndoStack::from_history(
             s.doc_history,
@@ -21237,6 +21261,7 @@ impl Engine {
             },
             styles: doc.style_cascade(),
             base: self.layout_base_direction(),
+            charts: doc.charts.as_deref(),
         };
         /* Issue #203 — the body walk carries the note context: reference
         marks read as their document-order markers, and each footnote's
@@ -25967,6 +25992,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            charts: None,
         }
     }
 
@@ -26004,6 +26030,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            charts: None,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -26072,6 +26099,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            charts: None,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
