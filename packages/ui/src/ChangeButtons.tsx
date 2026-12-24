@@ -9,6 +9,7 @@
 import { type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 export const ChangeButtons: Component = () => {
@@ -29,31 +30,31 @@ export const ChangeButtons: Component = () => {
                 class="nge-btn"
                 type="button"
                 data-nge-again
-                aria-label="Accept and move to next"
+                aria-label={t('Accept and move to next')}
                 title={gate.title(title('Accept the change here, or all in the selection, and go to the next'))}
                 disabled={none() || gate.locked()}
                 onClick={() => resolve(true)}
             >
                 <Icon name="accept" />
-                <span class="nge-btn__word">Accept</span>
+                <span class="nge-btn__word">{t('Accept')}</span>
             </button>
             <button
                 class="nge-btn"
                 type="button"
                 data-nge-again
-                aria-label="Reject and move to next"
+                aria-label={t('Reject and move to next')}
                 title={gate.title(title('Reject the change here, or all in the selection, and go to the next'))}
                 disabled={none() || gate.locked()}
                 onClick={() => resolve(false)}
             >
                 <Icon name="reject" />
-                <span class="nge-btn__word">Reject</span>
+                <span class="nge-btn__word">{t('Reject')}</span>
             </button>
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
                 data-nge-again
-                aria-label="Previous change"
+                aria-label={t('Previous change')}
                 title={title('Go to the change before this place')}
                 disabled={none()}
                 onClick={() => void cmd.goToChange({ type: 'PREVIOUS' })}
@@ -64,7 +65,7 @@ export const ChangeButtons: Component = () => {
                 class="nge-btn nge-btn--icon"
                 type="button"
                 data-nge-again
-                aria-label="Next change"
+                aria-label={t('Next change')}
                 title={title('Go to the change after this place')}
                 disabled={none()}
                 onClick={() => void cmd.goToChange({ type: 'NEXT' })}

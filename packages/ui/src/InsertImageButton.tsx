@@ -18,6 +18,7 @@ import {
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
@@ -70,19 +71,19 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Insert image"
-                title={gate.title('Insert a picture from this device')}
+                aria-label={t('Insert image')}
+                title={gate.title(t('Insert a picture from this device'))}
                 disabled={disabled()}
                 onClick={() => inputEl?.click()}
             >
                 <Icon name="picture" />
-                <span class="nge-btn__word">Picture</span>
+                <span class="nge-btn__word">{t('Picture')}</span>
             </button>
             <button
                 class="nge-btn nge-split__arrow"
                 type="button"
-                aria-label="Picture size"
-                title={gate.title('How large the picture comes in')}
+                aria-label={t('Picture size')}
+                title={gate.title(t('How large the picture comes in'))}
                 disabled={disabled()}
                 {...menu.trigger}
             >
@@ -101,8 +102,8 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
                                     onClick={() => choose(mode.fit)}
                                 >
                                     <span>
-                                        {mode.label}
-                                        <span class="nge-menu__hint">{mode.hint}</span>
+                                        {t(mode.label)}
+                                        <span class="nge-menu__hint">{t(mode.hint)}</span>
                                     </span>
                                 </button>
                             </li>

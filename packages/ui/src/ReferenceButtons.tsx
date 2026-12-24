@@ -17,6 +17,7 @@ import { CaptionDialog } from './CaptionDialog';
 import { CrossReferenceDialog } from './CrossReferenceDialog';
 import { FiguresDialog } from './FiguresDialog';
 import { Icon, type IconName } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 const DIALOGS = ['bookmark', 'caption', 'table-of-figures', 'cross-reference'] as const;
@@ -54,8 +55,8 @@ export const CaptionButton: Component = () => {
         <AskButton
             dialog="caption"
             icon="caption"
-            word="Caption"
-            title="Number a picture, a table or an equation"
+            word={t('Caption')}
+            title={t('Number a picture, a table or an equation')}
             blocked={
                 /* It counts in the body. */
                 state.editingStory()
@@ -73,8 +74,8 @@ export const FiguresButton: Component = () => {
         <AskButton
             dialog="table-of-figures"
             icon="figures"
-            word="Table of Figures"
-            title="List the captions with their pages"
+            word={t('Table of Figures')}
+            title={t('List the captions with their pages')}
             blocked={
                 state.editingStory()
                     ? 'A table of figures belongs in the body of the document'
@@ -92,8 +93,8 @@ export const CrossReferenceButton: Component = () => {
         <AskButton
             dialog="cross-reference"
             icon="cross-reference"
-            word="Cross-reference"
-            title="Repeat a heading, a figure, a note or a bookmark, or its page"
+            word={t('Cross-reference')}
+            title={t('Repeat a heading, a figure, a note or a bookmark, or its page')}
             blocked={gate.refusal()?.title}
         />
     );
@@ -103,8 +104,8 @@ export const BookmarkButton: Component = () => (
     <AskButton
         dialog="bookmark"
         icon="bookmark"
-        word="Bookmark"
-        title="Name the selection, or go to a named place"
+        word={t('Bookmark')}
+        title={t('Name the selection, or go to a named place')}
     />
 );
 

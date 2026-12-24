@@ -26,6 +26,7 @@ import {
     openWarningSummary,
     type ReadWarning,
 } from '@nge/core';
+import { t, tn } from './language';
 import './OpenWarningsBanner.css';
 
 export const OpenWarningsBanner: Component = () => {
@@ -50,11 +51,11 @@ export const OpenWarningsBanner: Component = () => {
                 </span>
                 <div class="nge-open-warnings__body">
                     <strong class="nge-open-warnings__title">
-                        Opened with {count()} {count() === 1 ? 'issue' : 'issues'}
+                        {tn(count(), 'Opened with {n} issue', 'Opened with {n} issues')}
                     </strong>
                     <p class="nge-open-warnings__summary">{openWarningSummary(warnings())}</p>
                     <details class="nge-open-warnings__details">
-                        <summary class="nge-open-warnings__toggle">Details</summary>
+                        <summary class="nge-open-warnings__toggle">{t('Details')}</summary>
                         <ul class="nge-open-warnings__list">
                             <For each={warnings()}>
                                 {(w) => (
@@ -73,10 +74,10 @@ export const OpenWarningsBanner: Component = () => {
                 <button
                     class="nge-btn nge-open-warnings__dismiss"
                     type="button"
-                    aria-label="Dismiss open issues notice"
+                    aria-label={t('Dismiss open issues notice')}
                     onClick={() => setDismissed(() => warnings())}
                 >
-                    Dismiss
+                    {t('Dismiss')}
                 </button>
             </div>
         </Show>

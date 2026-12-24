@@ -17,6 +17,7 @@ import {
     type FormatShortcutId,
 } from '@nge/core';
 import { Icon, type IconName } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './AlignmentButtons.css';
 
@@ -67,7 +68,7 @@ export const AlignmentButtons: Component = () => {
     const rtl = () => state.paragraphDirection() === 'Rtl';
 
     return (
-        <div class="nge-align" dir="ltr" role="group" aria-label="Paragraph alignment">
+        <div class="nge-align" dir="ltr" role="group" aria-label={t('Paragraph alignment')}>
             <For each={PLACES}>
                 {(place) => {
                     const value = () => place.value(rtl());
@@ -76,10 +77,10 @@ export const AlignmentButtons: Component = () => {
                         <button
                             class="nge-btn nge-btn--icon nge-align__btn"
                             type="button"
-                            aria-label={NAMES[value()]}
+                            aria-label={t(NAMES[value()] ?? place.title)}
                             aria-pressed={on()}
                             data-active={on()}
-                            title={gate.title(withShortcut(place.title, place.shortcut))}
+                            title={gate.title(withShortcut(t(place.title), place.shortcut))}
                             disabled={!ready() || gate.locked()}
                             onClick={() => void cmd.setParagraphAlign(value())}
                         >
@@ -98,7 +99,7 @@ export const DirectionButtons: Component = () => {
     const gate = protectionGate(state, 'setParagraphDirection');
 
     return (
-        <div class="nge-align" dir="ltr" role="group" aria-label="Paragraph direction">
+        <div class="nge-align" dir="ltr" role="group" aria-label={t('Paragraph direction')}>
             <For each={DIRECTIONS}>
                 {(direction) => {
                     const on = () => state.paragraphDirection() === direction.value;
@@ -106,10 +107,10 @@ export const DirectionButtons: Component = () => {
                         <button
                             class="nge-btn nge-btn--icon nge-align__btn"
                             type="button"
-                            aria-label={direction.label}
+                            aria-label={t(direction.label)}
                             aria-pressed={on()}
                             data-active={on()}
-                            title={gate.title(direction.label)}
+                            title={gate.title(t(direction.label))}
                             disabled={state.selection() === undefined || gate.locked()}
                             onClick={() => void cmd.setParagraphDirection(direction.value)}
                         >
