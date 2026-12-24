@@ -38351,6 +38351,10 @@ mod mixed_formatting_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod seam_column_tests;
 
+/// Issue #508 — a full stop stands beside its word, on its line and baseline.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod full_stop_tests;
+
 /// Issue #893 — typed addresses become links.
 #[cfg(test)]
 mod typed_links_tests;
