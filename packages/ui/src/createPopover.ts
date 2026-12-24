@@ -5,8 +5,10 @@
  *
  *   - the trigger carries `aria-haspopup="dialog"` / `aria-expanded`;
  *   - the box stays inside the window (`keepInWindow`), also while that changes;
- *   - Escape closes it and gives the focus back; a press outside closes it and
- *     decides itself where the focus goes.
+ *   - Escape closes it wherever the focus is: opened with the mouse, the
+ *     document kept it, and there Escape would leave the header instead. What
+ *     is open inside the box closes first;
+ *   - a press outside closes it and decides itself where the focus goes.
  *
  * Usage — spread both onto the elements you own, and name the box:
  *
@@ -26,7 +28,7 @@ export type FocusAfter = 'document' | 'trigger' | 'leave';
 export interface PopoverOptions {
     /** The box is there: put the focus into it. */
     onOpen?: (box: HTMLElement) => void;
-    /** Whom Escape gives the focus to. Default: the document. */
+    /** Whom Escape gives the focus of the box to. Default: the document. */
     escapeTo?: FocusAfter;
 }
 
@@ -45,7 +47,6 @@ export interface PopoverController {
     readonly box: {
         ref: (el: HTMLElement) => void;
         role: 'dialog';
-        onKeyDown: (e: KeyboardEvent) => void;
     };
 }
 
@@ -74,10 +75,23 @@ export function createPopover(options: PopoverOptions = {}): PopoverController {
             if (at instanceof Node && (shown.contains(at) || trigger?.contains(at))) return;
             close('leave');
         };
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+            const at = e.target instanceof Element ? e.target : document.body;
+            /* A list in the box, or a dialog over the page, has its own Escape. */
+            const own = at.closest('[role="menu"], [role="dialog"]');
+            if (own !== null && own !== shown) return;
+            e.preventDefault();
+            e.stopPropagation();
+            close(shown.contains(at) ? options.escapeTo : 'leave');
+        };
         document.addEventListener('pointerdown', onPointerDown, true);
+        /* On the window: before the "…" box of the ribbon this one may be in. */
+        window.addEventListener('keydown', onKey, true);
         window.addEventListener('resize', place);
         onCleanup(() => {
             document.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('keydown', onKey, true);
             window.removeEventListener('resize', place);
         });
     });
@@ -98,12 +112,6 @@ export function createPopover(options: PopoverOptions = {}): PopoverController {
         box: {
             ref: (el) => (box = el),
             role: 'dialog',
-            onKeyDown: (e) => {
-                if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
-                e.preventDefault();
-                e.stopPropagation();
-                close(options.escapeTo);
-            },
         },
     };
 }

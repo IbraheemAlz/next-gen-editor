@@ -104,6 +104,37 @@ test('a click on a control keeps the selected text selected', async ({ page }) =
     expect(await documentText(page)).toBe('some X');
 });
 
+test('Escape closes a box the mouse opened, the inner one first, and nothing behind it', async ({
+    page,
+}) => {
+    await start(page);
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
+    const inHeader = tab(page, 'Header & Footer');
+    await expect(inHeader).toBeVisible();
+    await (await ribbonTool(page, 'Home', 'Text colour')).click();
+    const colours = page.getByRole('dialog', { name: 'Text colour' });
+    await expect(colours).toBeVisible();
+    /* The document kept the focus, and there Escape would leave the header. */
+    await expect(input(page)).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(colours).toHaveCount(0);
+    await settle(page);
+    await expect(inHeader).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(inHeader).toHaveCount(0);
+
+    /* In a narrow window the button is in the box its group became. */
+    await page.setViewportSize({ width: 390, height: 844 });
+    const button = await ribbonTool(page, 'Home', 'Text colour');
+    await button.click();
+    await expect(colours).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(colours).toHaveCount(0);
+    await expect(button).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(button).toBeHidden();
+});
+
 /** What is wrong with the open row: a control outside the window, two on top
  *  of each other, a control nobody can reach. */
 async function faults(page: Page): Promise<string[]> {
