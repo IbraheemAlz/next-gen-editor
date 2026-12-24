@@ -5753,13 +5753,13 @@ impl Paragraph {
     pub fn typing_style_at(&self, at: u32) -> SpanStyle {
         /* Issue #293 — an empty paragraph has no neighbouring character:
         Word types with the paragraph MARK's run properties. */
-        if self.text.is_empty() {
+        let Some(donor) = self.typing_donor(self.snap_offset(at)) else {
             return self
                 .mark_style
                 .as_deref()
                 .map_or_else(SpanStyle::default, SpanStyle::for_typing);
-        }
-        self.inheriting_span(self.snap_offset(at))
+        };
+        self.span_to_continue(donor)
             .map_or_else(SpanStyle::default, |i| self.spans[i].style.for_typing())
     }
 
@@ -5814,34 +5814,21 @@ impl Paragraph {
         }
     }
 
-    /// Issue #276 — index of the style span an insertion at (snapped)
-    /// byte `off` continues: the one holding the character BEFORE `off`
-    /// (`start < off <= end`), or at the paragraph start the one holding
-    /// the character after it (`start == 0`). `None` ⇒ that character is
-    /// unstyled, so the inserted text is too. Mirrors
-    /// `SourceMarkup::note_insert`'s run choice.
+    /// Issue #276 — index of the style span text continues whose donor
+    /// ([`Self::typing_donor`]) is the character at byte `donor`. `None` ⇒
+    /// that character is unstyled, so the inserted text is too.
     ///
     /// An inline-object anchor (image, note reference, text box — its
     /// U+FFFC sentinel) never passes its run formatting on: typing after
     /// a footnote reference must not come out superscript, nor text after
     /// a picture inherit its `noProof` / language tagging.
-    fn inheriting_span(&self, off: u32) -> Option<usize> {
-        let donor = if off == 0 {
-            0
-        } else {
-            let before = self.text[..off as usize].chars().next_back()?;
-            off - before.len_utf8() as u32
-        };
+    fn span_to_continue(&self, donor: u32) -> Option<usize> {
         if self.inline_objects.iter().any(|o| o.at == donor) {
             return None;
         }
-        if off == 0 {
-            self.spans.iter().position(|s| s.start == 0 && s.end > 0)
-        } else {
-            self.spans
-                .iter()
-                .position(|s| s.start < off && off <= s.end)
-        }
+        self.spans
+            .iter()
+            .position(|s| s.start <= donor && donor < s.end)
     }
 
     /// Issue #845 — insert `text` at byte `off` of this paragraph as typing
@@ -5856,13 +5843,17 @@ impl Paragraph {
     ) -> TextEdit {
         /* Issue #276 — pick the span to continue on the PRE-edit
         paragraph, at the offset `splice_text` snaps to. */
-        let grow = self.inheriting_span(self.snap_offset(off.min(self.text.len() as u32)));
+        let at = self.snap_offset(off.min(self.text.len() as u32));
+        let donor = self
+            .typing_donor(at)
+            .filter(|&donor| self.is_beside(donor, at));
+        let grow = donor.and_then(|donor| self.span_to_continue(donor));
         /* Issue #293 — an empty paragraph has no character to continue:
-        the typed text takes the paragraph mark's run properties. */
-        let from_mark = self
-            .text
-            .is_empty()
-            .then(|| self.typing_style_at(0))
+        the typed text takes the paragraph mark's run properties. Issue
+        #898 — nor can a span grow over the formula it is typed behind. */
+        let given = donor
+            .is_none()
+            .then(|| self.typing_style_at(at))
             .filter(|s| *s != SpanStyle::default());
         /* Issue #846 — text typed at either end of a link is not part of
         it (`map_range`), so it does not look like it either. */
@@ -5887,7 +5878,7 @@ impl Paragraph {
         /* Issues #477 / #481 — a span that STRADDLES the insertion
         point without continuing over it (the character before is an
         inline-object anchor, which never passes its formatting on —
-        see `inheriting_span`) splits around the unstyled new text.
+        see `span_to_continue`) splits around the unstyled new text.
         Leaving it alone kept its old `end`: the span then ended
         inside the inserted text (possibly mid-character, which
         panicked the layout's span slicing) and the text after the
@@ -5924,7 +5915,7 @@ impl Paragraph {
                 *self = self.set_style(off, off + len, typed);
             }
         }
-        if let Some(style) = from_mark.or(beside_link) {
+        if let Some(style) = beside_link.or(given) {
             *self = self.set_style(off, off + len, style);
         }
         /* Issue #43 — FIELD anchors shift too (they render live now;

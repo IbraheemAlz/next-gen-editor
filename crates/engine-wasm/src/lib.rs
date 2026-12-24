@@ -10177,7 +10177,9 @@ fn replaced_text_style(
         });
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    ((start.offset as usize) < p.text.len()).then(|| ReplacedStyle {
+    /* Issue #898 — a formula says nothing about text. */
+    let text = (start.offset as usize) < p.text.len() && !p.is_formula(start.offset);
+    text.then(|| ReplacedStyle {
         in_link: p.style_at(start.offset),
         outside: p.unlinked_style_at(start.offset, &doc.char_styles),
     })

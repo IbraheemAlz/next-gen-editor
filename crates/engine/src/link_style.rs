@@ -265,14 +265,11 @@ impl Paragraph {
     }
 
     /// The link whose formatting text typed at `offset` would continue
-    /// without being in it: the donor character (the one before `offset`, at
-    /// the paragraph start the one after it) is in a link, the insertion point
-    /// is at its edge.
+    /// without being in it: the donor character ([`Self::typing_donor`]) is
+    /// in a link, the insertion point is not.
     pub(crate) fn link_left_behind(&self, offset: u32) -> Option<(u32, u32)> {
         let at = self.snap_offset(offset);
-        let before = self.text[..at as usize].chars().next_back();
-        let donor = before.map_or(0, |c| at - c.len_utf8() as u32);
-        self.link_over(donor)
+        self.link_over(self.typing_donor(at)?)
             .filter(|&(start, end)| at <= start || end <= at)
     }
 

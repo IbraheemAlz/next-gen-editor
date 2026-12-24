@@ -962,14 +962,15 @@ impl Engine {
         };
         let armed = self.pending_format.clone();
         let doc = char_style::with_typing_format(doc, &start, FORMULA_LEN as usize, armed);
+        /* All of it for the paragraph mark: text goes on with it. */
+        let doc = match p.text.is_empty() {
+            true => doc.mark_follows_text(&behind.path),
+            false => doc,
+        };
         let style = doc
             .paragraph_at_path(&front.path)
             .map(|p| p.style_at(front.offset).of_formula());
-        let doc = doc.set_span_style(front, behind.offset, style.unwrap_or_default());
-        match p.text.is_empty() {
-            true => doc.mark_follows_text(&behind.path),
-            false => doc,
-        }
+        doc.set_span_style(front, behind.offset, style.unwrap_or_default())
     }
 
     /// `Command::SetEquationLayout`.
