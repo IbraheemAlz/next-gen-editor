@@ -1,6 +1,7 @@
 //! Issue #127 — what a saved file says of itself.
 
 use super::*;
+use crate::incremental_layout_tests::Twins;
 use engine::file_record::{FileRecord, Moment};
 use format_doc::test_builder::{DocSpec, Para, build};
 use format_docx::parts::core_props::{CoreProps, parse_core_props_xml};
@@ -433,6 +434,52 @@ fn a_letter_behind_a_save_lays_out_its_own_page() {
     let pages = after.pages - before.pages;
     let fresh = after.fresh_pages - before.fresh_pages;
     assert!(pages > 5 && fresh <= 3, "{fresh} of {pages}");
+}
+
+/// So a layout goes on from places that are older than the save: a date put in
+/// behind it is this save's all the same.
+#[test]
+fn a_date_put_in_behind_a_save_is_laid_out_as_in_full() {
+    let body = "<w:p><w:r><w:t>Some words.</w:t></w:r></w:p>".repeat(300);
+    let bytes = with_core(&docx_with_body(&body), &core_xml("T"));
+    let format = DocFormat::Docx;
+    let insert = |text: &str| Command::InsertText {
+        at: None,
+        text: text.into(),
+    };
+    let mut twins = Twins::new(DocumentTree::from_text(""), 1.0e9);
+    for (step, cmd) in [
+        clock(21),
+        Command::OpenDocument {
+            bytes,
+            format,
+            name: None,
+            defaults: None,
+            limits: None,
+            password: None,
+        },
+        insert("a"),
+        clock(22),
+        Command::SaveDocument { format },
+        clock(21),
+        insert("b"),
+        Command::InsertField {
+            at: Some(bpos_top(150, 4)),
+            kind: bridge::FieldKind::Date,
+        },
+        Command::SetFieldInstruction {
+            at: Some(bpos_top(150, 6)),
+            instruction: "SAVEDATE \\@ \"HH:mm\"".into(),
+        },
+        insert("c"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        twins.apply(cmd, &format!("step {step}"));
+    }
+    let pages = live_field_tests::painted(&twins.quick).concat();
+    assert!(pages.contains("\nSome22:30c words.\n"), "{pages}");
 }
 
 /// The clock of a save is not that of the page: the shell puts the page's back
