@@ -4,7 +4,7 @@ use super::*;
 use engine::file_record::{FileRecord, Moment};
 use format_docx::parts::core_props::{CoreProps, parse_core_props_xml};
 use format_docx::test_fixtures::bound::{bound_docx, core_xml};
-use format_docx::test_fixtures::{docx_with_body, zip_entries};
+use format_docx::test_fixtures::{docx_with_body, package_with_body, zip_entries};
 use std::collections::BTreeMap;
 use std::io::Read;
 
@@ -27,7 +27,7 @@ fn clock(hour: u32) -> Command {
 }
 
 fn apply(e: &mut Engine, cmd: Command) -> Event {
-    block_on(e.apply(cmd))
+    e.apply_sync(cmd)
 }
 
 fn ok(e: &mut Engine, cmd: Command) -> Event {
@@ -308,10 +308,7 @@ fn a_template_and_a_macro_document_say_it_too() {
 #[test]
 fn a_file_that_keeps_no_names_gets_none() {
     let settings = "<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:removePersonalInformation/></w:settings>";
-    let source = format_docx::test_fixtures::run_content::package_with_body(
-        "<w:p><w:r><w:t>text</w:t></w:r></w:p>",
-        Some(settings),
-    );
+    let source = package_with_body("<w:p><w:r><w:t>text</w:t></w:r></w:p>", Some(settings));
     let mut e = open(&with_core(&source, &core_xml("T")));
     called(&mut e, "Test Writer");
     typed(&mut e, "new ");
