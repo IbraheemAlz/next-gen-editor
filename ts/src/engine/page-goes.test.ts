@@ -439,4 +439,25 @@ describe('a document with a password', () => {
         await third.start();
         expect(texts(await third.recovers())).toBe('Mingeheimwort');
     });
+
+    it('is stored unreadable, too, where no engine starts for it', async () => {
+        const gone = await busyPage();
+        const [, typed] = FakeWorker.last.sent.filter((m) => m.cmd);
+        FakeWorker.last.answer(typed!, { row: 2, documentChanged: true }, said); // Its row is not stored.
+        FakeWorker.last.tell({ type: 'DOCUMENT_PASSWORD', state: 'Set' });
+        await soon(() => {
+            gone.goes();
+            expect(JSON.parse(note()!)).toHaveProperty('tail');
+        });
+
+        const next = await openPage();
+        await next.start();
+        const recover = await next.recovers();
+        FakeWorker.last.answer(recover, { ok: false, error: 'the engine file did not come' });
+        await soon(async () => {
+            const { commands } = await next.log.loadRecoveryLog();
+            expect(commands).toMatchObject([{ seq: 1 }, { seq: 2, cmd: insert('i') }]);
+            expect(commands[1]).toHaveProperty('sealed', true);
+        });
+    });
 });

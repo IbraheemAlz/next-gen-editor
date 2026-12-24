@@ -1172,7 +1172,7 @@ export class EngineClient {
             /* The rows of another session count from 1 as well (#1128). */
             if (!this.isOurs(await loadLogSession())) return false;
             /* Issue #446 - as the worker writes them. */
-            const now = sealedFor(this.passwordState);
+            const now = this.isSecret ? { sealed: true as const } : {};
             for (const { seq, cmd, ...keeping } of held) {
                 await appendCommand(seq, cmd, { ...keeping, ...now });
             }
