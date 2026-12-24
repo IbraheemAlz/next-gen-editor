@@ -492,6 +492,9 @@ pub(crate) fn paragraph_layout_key(
         charts,
         // Part of `StyleContext::break_rules`, hashed below.
         measuring: _,
+        // Issue #163 — only says whether a box fits its text: the height
+        // is hashed (`text_box_fit::keyed`).
+        boxes: _,
     } = sctx;
     theme_key.hash(&mut h);
     sctx.automatic_color(para).hash(&mut h);

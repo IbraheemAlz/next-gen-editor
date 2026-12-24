@@ -381,6 +381,8 @@ mod section_scope;
 #[cfg(test)]
 mod section_scope_tests;
 pub use section_scope::SectionScope;
+/// Issue #163 — the text boxes that are as high as their text.
+mod text_box_heights;
 /// Issue #787 — a text box re-addressed across one Undo / Redo.
 mod text_box_history;
 #[cfg(test)]
@@ -3983,9 +3985,9 @@ pub struct TextBoxStory {
     pub fill: Option<[u8; 4]>,
     /// `<wps:spPr><a:ln>` — `None` ⇒ no outline.
     pub outline: Option<ShapeOutline>,
-    /// `<a:spAutoFit/>` — the shape grows to fit its text. Word stores
-    /// the fitted extent on save, so layout uses the extent; the flag
-    /// only rides the round-trip and the synthesized XML.
+    /// `<a:spAutoFit/>` — the shape is as high as its text (issue #163,
+    /// [`InlineObject::fits_its_text`]). The height beside it in the model
+    /// is the file's; the shown one is the layout's.
     pub auto_fit: bool,
     /// Verbatim source container (see the type docs).
     pub source_xml: Option<String>,
@@ -9806,29 +9808,26 @@ impl DocumentTree {
         self.blocks.len() as u32
     }
 
-    /// Issue #44 — count of inline images across the whole document
-    /// (body + table cells). Lets the shell skip its `GetImageRects`
-    /// refresh for image-free documents. Cheap O(paragraphs) walk.
+    /// Issue #44 — count of the objects with handles
+    /// ([`InlineKind::has_frame`]) across the whole document (body + table
+    /// cells). Lets the shell skip its `GetImageRects` refresh for a
+    /// document without one. Cheap O(paragraphs) walk.
     ///
-    /// Issue #206 — pictures inside text-box stories (and boxes nested in
+    /// Issue #206 — those inside text-box stories (and boxes nested in
     /// them) count too: the image-geometry query lists them, so a document
     /// whose only pictures live in a box must still trigger the refresh.
     /// The walk is bounded by the tree's own (finite) story nesting.
     ///
     /// Issue #717 — every rendered paragraph is walked, nested tables
-    /// included ([`walk_paragraphs`]). Issue #860 — a horizontal line is
-    /// selected like a picture and counts.
-    pub fn count_inline_images(&self) -> u32 {
+    /// included ([`walk_paragraphs`]).
+    pub fn count_framed_objects(&self) -> u32 {
         fn count(p: &Paragraph, n: &mut u32) {
             for io in &p.inline_objects {
-                match &io.kind {
-                    InlineKind::Image { .. } | InlineKind::HorizontalLine(_) => {
-                        *n = n.saturating_add(1);
-                    }
-                    InlineKind::TextBox { story, .. } => {
-                        walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
-                    }
-                    _ => {}
+                if io.kind.has_frame() {
+                    *n = n.saturating_add(1);
+                }
+                if let InlineKind::TextBox { story, .. } = &io.kind {
+                    walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
                 }
             }
         }
@@ -12022,12 +12021,7 @@ impl DocumentTree {
         mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, para| {
             let mut changed = false;
             for io in &mut para.inline_objects {
-                if io.at == at
-                    && matches!(
-                        io.kind,
-                        InlineKind::Image { .. } | InlineKind::HorizontalLine(_)
-                    )
-                {
+                if io.at == at && io.kind.has_frame() {
                     changed |= f(io);
                 }
             }
@@ -12154,11 +12148,10 @@ impl DocumentTree {
 
     /// Issue #83 — replace the story of the text box at `(host, at)` and
     /// mark it dirty for the writer. The HOST paragraph keeps its
-    /// passthrough bytes when it is a top-level paragraph: the writer
-    /// splices the regenerated container in through
+    /// passthrough bytes, and the table it stands in too (issue #162): the
+    /// writer splices the regenerated container in through
     /// [`TextBoxStory::host_range`], so a story edit never regenerates
-    /// the surrounding runs. (A host inside a table cell dirties the
-    /// table, like every cell mutation.) Section markers are stripped —
+    /// what is around the box. Section markers are stripped —
     /// a story is not the body. A no-op clone when nothing is there.
     pub fn with_updated_text_box(&self, host: &BlockPath, at: u32, body: Vec<Block>) -> Self {
         let body = strip_section_markers(body);
@@ -12173,11 +12166,7 @@ impl DocumentTree {
                 }
             }
         };
-        if host.steps.len() == 1 {
-            let _ = mutate_paragraph_keep_source(&mut blocks, host, update);
-        } else {
-            let _ = mutate_paragraph_in_top(&mut blocks, host, update);
-        }
+        let _ = mutate_paragraph_keep_source(&mut blocks, host, update);
         Self {
             blocks,
             ..self.clone()
@@ -15181,24 +15170,34 @@ fn strip_section_markers(mut blocks: Vec<Block>) -> Vec<Block> {
     blocks
 }
 
-/// Issue #83 — [`mutate_paragraph_in_top`] for a TOP-LEVEL paragraph
-/// that keeps its passthrough capture (`dirty` / `source_xml` untouched):
-/// the only caller is a text-box story edit, whose writer path splices
-/// the regenerated container into the host bytes.
+/// Issue #83 — [`mutate_paragraph_in_top`] for a paragraph that keeps its
+/// passthrough capture (`dirty` / `source_xml` untouched), and so do the
+/// tables around it (issue #162): the only caller is a text-box story edit,
+/// whose writer path splices the regenerated container into the host bytes.
 fn mutate_paragraph_keep_source<F>(top: &mut Vector<Block>, path: &BlockPath, f: F) -> Option<()>
 where
     F: FnOnce(&mut Paragraph),
 {
-    let [PathStep::Block(n)] = path.steps.as_slice() else {
+    let (PathStep::Block(n), mut steps) = path.steps.split_first()? else {
         return None;
     };
-    let n = *n as usize;
-    let mut block = top.get(n)?.clone();
-    let Block::Paragraph(ref mut p) = block else {
-        return None;
-    };
-    f(p);
-    top.set(n, block);
+    let mut block = top.get_mut(*n as usize)?;
+    while let [PathStep::Cell { row, col }, PathStep::Block(n), rest @ ..] = steps {
+        let Block::Table(t) = block else {
+            return None;
+        };
+        let cell = t
+            .rows
+            .get_mut(*row as usize)?
+            .cells
+            .get_mut(*col as usize)?;
+        block = cell.blocks.get_mut(*n as usize)?;
+        steps = rest;
+    }
+    match block {
+        Block::Paragraph(p) if steps.is_empty() => f(p),
+        _ => return None,
+    }
     Some(())
 }
 
@@ -17108,7 +17107,7 @@ mod tests {
         let moved = d.move_floating_image_at(&BlockPath::top(0), 0, 5, 5);
         assert!(!first_object(&moved).is_floating());
         assert_eq!(moved.count_floating_images(), 0);
-        assert_eq!(moved.count_inline_images(), 1);
+        assert_eq!(moved.count_framed_objects(), 1);
     }
 
     /// Issue #82 — the wrap setter changes the mode, drops the verbatim
@@ -17223,9 +17222,9 @@ mod tests {
     }
 
     #[test]
-    fn count_inline_images_walks_body_and_cells() {
+    fn count_framed_objects_walks_body_cells_and_boxes() {
         let mut d = DocumentTree::from_text("plain");
-        assert_eq!(d.count_inline_images(), 0);
+        assert_eq!(d.count_framed_objects(), 0);
         d.blocks.push_back(Block::Paragraph(Paragraph {
             text: "\u{FFFC}\u{FFFC}".into(),
             inline_objects: vec![
@@ -17258,7 +17257,7 @@ mod tests {
             ],
             ..Default::default()
         }));
-        assert_eq!(d.count_inline_images(), 2);
+        assert_eq!(d.count_framed_objects(), 2);
         /* Issue #206 — a picture inside a text box's story counts too. */
         let (boxed, host, at) = d.insert_text_box_at(
             LogicalPos {
@@ -17285,9 +17284,10 @@ mod tests {
             });
         }
         let boxed = boxed.with_updated_text_box(&host, at, story.blocks.iter().cloned().collect());
-        assert_eq!(boxed.count_inline_images(), 3);
+        /* Issue #167 — and so does the box. */
+        assert_eq!(boxed.count_framed_objects(), 4);
         let tree = boxed.text_box_story_tree(&[(host, at)]).expect("story");
-        assert_eq!(tree.count_inline_images(), 1);
+        assert_eq!(tree.count_framed_objects(), 1);
     }
 
     /// Issue #80 — typing before an inline anchor slides it right with

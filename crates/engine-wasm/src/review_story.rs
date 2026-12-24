@@ -64,7 +64,15 @@ pub(crate) fn revision_story(
         } else {
             bridge::HeaderFooterArea::TextBox
         },
-        rid: part.into_iter().chain(boxes).collect::<Vec<_>>().join("/"),
+        rid: match (&at.root, part, boxes.join("/")) {
+            (_, None, boxes) => boxes,
+            (_, Some(part), boxes) if boxes.is_empty() => part,
+            /* As `StoryTarget::wire_rid` names it (issue #162). */
+            (StoryRoot::Header(_) | StoryRoot::Footer(_), Some(part), boxes) => {
+                format!("{part}:{boxes}")
+            }
+            (_, Some(part), boxes) => format!("{part}/{boxes}"),
+        },
         marker,
     })
 }

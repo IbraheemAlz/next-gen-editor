@@ -59,6 +59,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// its deltas.
 mod a11y_delta;
 mod a11y_memory;
+/// Issue #162 - the text boxes of headers and footers.
+mod band_boxes;
 mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
@@ -144,6 +146,8 @@ mod run_marks;
 mod save_report;
 mod section_start;
 mod shape_layout;
+mod text_box_fit;
+mod text_box_object;
 mod text_effects;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
@@ -1329,6 +1333,11 @@ enum StoryTarget {
         /// cap ([`MAX_TEXT_BOX_LAYOUT_DEPTH`]) is two.
         #[serde(default)]
         inner: Option<(EngineBlockPath, u32)>,
+        /// Issue #162 — the header or footer the box stands in: `host` is
+        /// rooted in that part, `page` and `section_block` are where it is
+        /// being edited. `None`: a box of the body.
+        #[serde(default)]
+        band: Option<band_boxes::BandPart>,
     },
     Note {
         kind: engine::NoteKind,
@@ -1346,17 +1355,15 @@ impl StoryTarget {
     /// The part of the package this story is written in: the ids in its
     /// markup are the ids of that part.
     fn package_part(&self) -> format_docx::StoryPart {
+        use engine::{NoteKind, StoryRoot};
         use format_docx::StoryPart;
-        match self {
-            /* A text box is part of the paragraph it stands in; only the body
-            has boxes that can be entered. */
-            StoryTarget::Body | StoryTarget::TextBox { .. } => StoryPart::Body,
-            StoryTarget::Header { rid, .. } => StoryPart::Header(rid.clone()),
-            StoryTarget::Footer { rid, .. } => StoryPart::Footer(rid.clone()),
-            StoryTarget::Note { kind, .. } => match kind {
-                engine::NoteKind::Footnote => StoryPart::Footnotes,
-                engine::NoteKind::Endnote => StoryPart::Endnotes,
-            },
+        /* A text box is part of the paragraph it stands in. */
+        match self.part().map(|story| story.root) {
+            None | Some(StoryRoot::Body) => StoryPart::Body,
+            Some(StoryRoot::Header(rid)) => StoryPart::Header(rid),
+            Some(StoryRoot::Footer(rid)) => StoryPart::Footer(rid),
+            Some(StoryRoot::Note(NoteKind::Footnote, _)) => StoryPart::Footnotes,
+            Some(StoryRoot::Note(NoteKind::Endnote, _)) => StoryPart::Endnotes,
         }
     }
 
@@ -1384,12 +1391,18 @@ impl StoryTarget {
             StoryTarget::Footer { rid, .. } => engine::StoryRef::of(StoryRoot::Footer(rid.clone())),
             StoryTarget::Note { kind, id, .. } => engine::StoryRef::of(StoryRoot::Note(*kind, *id)),
             StoryTarget::TextBox {
-                host, at, inner, ..
+                host,
+                at,
+                inner,
+                band,
+                ..
             } => engine::StoryRef {
-                root: StoryRoot::Body,
                 boxes: std::iter::once((host.clone(), *at))
                     .chain(inner.clone())
                     .collect(),
+                ..band
+                    .as_ref()
+                    .map_or_else(engine::StoryRef::body, band_boxes::BandPart::story_ref)
             },
         })
     }
@@ -3765,6 +3778,8 @@ fn build_inline_object_infos(
                 height_emu,
                 story,
             } => {
+                let height_emu =
+                    &text_box_fit::height_emu(obj, fonts, cfg, scale, sctx).unwrap_or(*height_emu);
                 let mut glyph = text_box_glyph(
                     story,
                     *width_emu,
@@ -3881,21 +3896,8 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
         return None;
     }
     let (origin, _) = f.text_box_content_rect()?;
-    let (x, y) = (at.x - origin.x, at.y - origin.y);
-    let mut hits: Vec<&layout::FloatBox> = tb
-        .floats
-        .iter()
-        .filter(|nf| {
-            nf.text_box.is_some()
-                && !nf.hidden
-                && x >= nf.origin.x
-                && x <= nf.origin.x + nf.size.width
-                && y >= nf.origin.y
-                && y <= nf.origin.y + nf.size.height
-        })
-        .collect();
-    engine::sort::by_key(&mut hits, |nf| (!nf.behind_doc, nf.z_order));
-    let nf = hits.last()?;
+    let at = (at.x - origin.x, at.y - origin.y);
+    let nf = picture_rects::text_box_under(&tb.floats, at, |_| true)?;
     /* The nested boxes resolved against the story's pseudo page, whose
     block `i` is story block `i`. */
     let story_paths: Vec<EngineBlockPath> = (0..tb.blocks.len() as u32)
@@ -3992,12 +3994,111 @@ fn story_has_frame_float(blocks: &[engine::Block], boxes: bool) -> bool {
     })
 }
 
+/// The story of a text box set into a content rectangle of `size`, in its own
+/// style context (`ctx.sctx`, [`StyleContext::in_box`]) and with what its shape
+/// gives text that names no `color`: the blocks from the top on, and the
+/// floats anchored in them (nested boxes still without a frame).
+fn flow_box_story(
+    story: &engine::TextBoxStory,
+    size: layout::Size,
+    color: Option<[u8; 4]>,
+    ctx: &TextBoxLayoutCtx<'_>,
+    cache: &mut LayoutCache,
+    comp: Option<&CompositionState>,
+    notes: &mut Vec<layout::LayoutDegradation>,
+) -> (Vec<LayoutBlock>, Vec<layout::FloatBox>) {
+    let defaults = shape_layout::text_defaults(ctx.sctx, color);
+    let sctx = StyleContext {
+        run_defaults: defaults.as_ref().unwrap_or(ctx.sctx.run_defaults),
+        ..ctx.sctx
+    };
+    /* A paragraph that shows a composition is laid out as it is stored: the
+    composition stands at a byte of it. */
+    let fields = ctx.fields.filter(|_| comp.is_none());
+    let live = field_layout::LiveStory::of(&story.body, sctx, fields);
+    let lay = |plan: &layout::WrapPlan, cache: &mut LayoutCache| {
+        layout_story_blocks_cut(
+            live.blocks(),
+            size.width,
+            ctx.fonts,
+            ctx.cfg,
+            ctx.scale,
+            sctx,
+            cache,
+            comp,
+            plan,
+        )
+    };
+    let mut plan = layout::WrapPlan::new();
+    let mut blocks = lay(&plan, cache);
+    let boxes = sctx.boxes < MAX_TEXT_BOX_LAYOUT_DEPTH;
+    if !story_has_frame_float(&story.body, boxes) {
+        live.address_stored(&mut blocks, &mut []);
+        return (blocks, Vec::new());
+    }
+    /* The pseudo page keys its wrap plan by top-level block index; the
+    story's own `source_paragraph_id`s are put back after. */
+    let saved: Vec<Option<u32>> = blocks
+        .iter()
+        .map(|bk| bk.as_paragraph().map(|p| p.source_paragraph_id))
+        .collect();
+    let build = |mut blocks: Vec<LayoutBlock>| {
+        for (i, bk) in blocks.iter_mut().enumerate() {
+            if let LayoutBlock::Paragraph(p) = bk {
+                p.source_paragraph_id = i as u32;
+            }
+        }
+        let mut page = layout::story_frame_page(blocks, size, ctx.page_number);
+        let mut floats = layout::resolve_page_floats(&page);
+        /* Nested text boxes (under the cap) and — issue #197 —
+        floating pictures: both are floats of the box story. A box
+        past the cap keeps its place in the story unresolved. */
+        floats.retain(|nf| boxes || nf.text_box.is_none());
+        page.floats = floats;
+        page
+    };
+    let mut page = build(blocks);
+    if page
+        .floats
+        .iter()
+        .any(|nf| nf.wrap.cuts_text() && !nf.hidden)
+    {
+        let mut conv = layout::WrapConvergence::new(ctx.cfg.line_height * ctx.scale);
+        loop {
+            match conv.observe(std::slice::from_mut(&mut page), &plan) {
+                layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
+                layout::WrapVerdict::Continue(next) => {
+                    plan = next;
+                    page = build(lay(&plan, cache));
+                }
+            }
+        }
+        notes.extend(conv.take_notes());
+    }
+    let (mut blocks, mut floats) = (page.blocks, page.floats);
+    live.address_stored(&mut blocks, &mut floats);
+    for (bk, id) in blocks.iter_mut().zip(saved) {
+        if let (LayoutBlock::Paragraph(p), Some(id)) = (bk, id) {
+            p.source_paragraph_id = id;
+        }
+    }
+    (blocks, floats)
+}
+
+/// How far down stacked `blocks` reach.
+fn flow_height(blocks: &[LayoutBlock]) -> f32 {
+    blocks
+        .iter()
+        .map(|bk| bk.origin().y + bk.size().height)
+        .fold(0.0_f32, f32::max)
+}
+
 /// Issue #83 / #165 — lay the story of the text-box float `f` into its
-/// [`layout::TextBoxFrame`] at `depth` (1 = a page float).
+/// [`layout::TextBoxFrame`]; `ctx` is the context the box is anchored in.
 ///
 /// The story's blocks stack at the content-rect width through the
-/// cached paragraph / table pipeline. When the story carries a nested
-/// box (and `depth` is under [`MAX_TEXT_BOX_LAYOUT_DEPTH`]) the content
+/// cached paragraph / table pipeline ([`flow_box_story`]). When the story
+/// carries a nested box (up to [`MAX_TEXT_BOX_LAYOUT_DEPTH`]) the content
 /// rect becomes a margin-less pseudo page (`layout::story_frame_page`):
 /// `resolve_page_floats` places the nested box against the parent (a
 /// nested box IS a float of its parent's story), and the body's own
@@ -4016,7 +4117,6 @@ fn lay_text_box_frame(
     cache: &mut LayoutCache,
     comp: Option<&CompositionState>,
     nested_comp: Option<(&EngineBlockPath, u32, &CompositionState)>,
-    depth: u32,
     notes: &mut Vec<layout::LayoutDegradation>,
 ) {
     let (width, height) = (f.size.width, f.size.height);
@@ -4027,103 +4127,36 @@ fn lay_text_box_frame(
     let inner_w = (width - l - r).max(1.0);
     let inner_h = (height - t - b).max(0.0);
     let story = Arc::clone(&tb.source.story);
-    let defaults = shape_layout::text_defaults(ctx.sctx, tb.source.text_color);
-    let sctx = StyleContext {
-        run_defaults: defaults.as_ref().unwrap_or(ctx.sctx.run_defaults),
-        ..ctx.sctx.on(tb.source.ground)
+    let inside = TextBoxLayoutCtx {
+        sctx: ctx.sctx.in_box(tb.source.ground),
+        ..*ctx
     };
-    /* A paragraph that shows a composition is laid out as it is stored: the
-    composition stands at a byte of it. */
-    let fields = ctx.fields.filter(|_| comp.is_none());
-    let live = field_layout::LiveStory::of(&story.body, sctx, fields);
-    let lay = |plan: &layout::WrapPlan, cache: &mut LayoutCache| {
-        layout_story_blocks_cut(
-            live.blocks(),
-            inner_w,
-            ctx.fonts,
-            ctx.cfg,
-            ctx.scale,
-            sctx,
-            cache,
-            comp,
-            plan,
-        )
+    let size = layout::Size {
+        width: inner_w,
+        height: inner_h,
     };
-    let mut plan = layout::WrapPlan::new();
-    let mut blocks = lay(&plan, cache);
-    let mut nested: Vec<layout::FloatBox> = Vec::new();
-    let boxes = depth < MAX_TEXT_BOX_LAYOUT_DEPTH;
-    if story_has_frame_float(&story.body, boxes) {
-        let size = layout::Size {
-            width: inner_w,
-            height: inner_h,
-        };
-        /* The pseudo page keys its wrap plan by top-level block index;
-        the story's own `source_paragraph_id`s are put back after. */
-        let saved: Vec<Option<u32>> = blocks
-            .iter()
-            .map(|bk| bk.as_paragraph().map(|p| p.source_paragraph_id))
-            .collect();
-        let build = |mut blocks: Vec<LayoutBlock>| {
-            for (i, bk) in blocks.iter_mut().enumerate() {
-                if let LayoutBlock::Paragraph(p) = bk {
-                    p.source_paragraph_id = i as u32;
-                }
-            }
-            let mut page = layout::story_frame_page(blocks, size, ctx.page_number);
-            let mut floats = layout::resolve_page_floats(&page);
-            /* Nested text boxes (under the cap) and — issue #197 —
-            floating pictures: both are floats of the box story. A box
-            past the cap keeps its place in the story unresolved. */
-            floats.retain(|nf| boxes || nf.text_box.is_none());
-            page.floats = floats;
-            page
-        };
-        let mut page = build(blocks);
-        if page
-            .floats
-            .iter()
-            .any(|nf| nf.wrap.cuts_text() && !nf.hidden)
-        {
-            let mut conv = layout::WrapConvergence::new(ctx.cfg.line_height * ctx.scale);
-            loop {
-                match conv.observe(std::slice::from_mut(&mut page), &plan) {
-                    layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
-                    layout::WrapVerdict::Continue(next) => {
-                        plan = next;
-                        page = build(lay(&plan, cache));
-                    }
-                }
-            }
-            notes.extend(conv.take_notes());
-        }
-        blocks = page.blocks;
-        nested = page.floats;
-        live.address_stored(&mut blocks, &mut nested);
-        for (bk, id) in blocks.iter_mut().zip(saved) {
-            if let (LayoutBlock::Paragraph(p), Some(id)) = (bk, id) {
-                p.source_paragraph_id = id;
-            }
-        }
-        let story_paths: Vec<EngineBlockPath> =
-            (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
-        let inside = TextBoxLayoutCtx {
-            sctx: ctx.sctx.on(tb.source.ground),
-            ..*ctx
-        };
-        for nf in nested.iter_mut().filter(|nf| nf.text_box.is_some()) {
-            let inner_comp = nested_comp.and_then(|(h, a, c)| {
-                (nf.at == a && float_host_path(&story_paths, nf).as_ref() == Some(h)).then_some(c)
-            });
-            lay_text_box_frame(nf, &inside, cache, inner_comp, None, depth + 1, notes);
-        }
-    } else {
-        live.address_stored(&mut blocks, &mut []);
+    let (mut blocks, mut nested) = flow_box_story(
+        &story,
+        size,
+        tb.source.text_color,
+        &inside,
+        cache,
+        comp,
+        notes,
+    );
+    let story_paths: Vec<EngineBlockPath> =
+        (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
+    for nf in nested.iter_mut().filter(|nf| nf.text_box.is_some()) {
+        let inner_comp = nested_comp.and_then(|(h, a, c)| {
+            (nf.at == a && float_host_path(&story_paths, nf).as_ref() == Some(h)).then_some(c)
+        });
+        lay_text_box_frame(nf, &inside, cache, inner_comp, None, notes);
     }
-    let used = blocks
-        .iter()
-        .map(|bk| bk.origin().y + bk.size().height)
-        .fold(0.0_f32, f32::max);
+    /* Issue #163 — a box that fits its text holds the space after it too. */
+    let used = match story.auto_fit {
+        true => layout::stacked_height(&blocks),
+        false => flow_height(&blocks),
+    };
     let spare = (inner_h - used).max(0.0);
     let shift = match tb.source.v_align {
         engine::TextBoxVAlign::Top => 0.0,
@@ -4308,6 +4341,9 @@ struct StyleContext<'a> {
     ground: Ground,
     /// See [`Self::measuring`].
     measuring: bool,
+    /// Issue #163 — how many text boxes the paragraphs stand in
+    /// ([`Self::in_box`]).
+    boxes: u32,
 }
 
 impl<'a> StyleContext<'a> {
@@ -4327,6 +4363,7 @@ impl<'a> StyleContext<'a> {
             note_markers: None,
             note_self_mark: None,
             measuring: false,
+            boxes: 0,
             theme,
             theme_key: theme.map_or(0, |t| {
                 use std::hash::{Hash, Hasher};
@@ -4344,6 +4381,21 @@ impl<'a> StyleContext<'a> {
         StyleContext {
             ground: fill.or(self.ground),
             ..self
+        }
+    }
+
+    /// Issue #163 — this context for the story of a text box anchored in it,
+    /// filled with `fill`: whatever the paragraph around the box stands in (a
+    /// table cell, a note) says nothing about the text inside it.
+    fn in_box(self, fill: Option<[u8; 4]>) -> Self {
+        StyleContext {
+            cascade: self.cascade.in_table_cell(None),
+            hidden: self.hidden.in_table_cell(None),
+            table_cell: false,
+            note_self_mark: None,
+            measuring: false,
+            boxes: self.boxes + 1,
+            ..self.on(fill)
         }
     }
 
@@ -7697,6 +7749,7 @@ fn layout_paragraph_cached(
     cache: &mut paragraph_cache::ParagraphCache,
 ) -> ParagraphBox {
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
+    let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
     if let Some(cached) = cache.get(&key) {
         /* Issue #87 — verified fast path at the paragraph tier. A cache
         hit predicts "this paragraph's layout is what it was"; check the
@@ -8717,6 +8770,7 @@ fn collect_paragraph_image_rects(
                         },
                         rotation_deg: framing.degrees() as f32,
                         framing: picture_commands::to_bridge_framing(&framing),
+                        can_turn: false,
                         /* Filled from the document model in
                         `image_geometry` — the layout box doesn't carry
                         the EMU extent. */
@@ -8737,7 +8791,9 @@ fn collect_paragraph_image_rects(
                         story_rid: String::new(),
                         rtl: false,
                         story_area: None,
+                        band: None,
                         line: false,
+                        text_box: false,
                     });
                 }
                 pen += g.x_advance;
@@ -8770,6 +8826,7 @@ fn float_image_rect(
         },
         rotation_deg: f.framing.degrees() as f32,
         framing: picture_commands::to_bridge_framing(&f.framing),
+        can_turn: false,
         width_emu: 0,
         height_emu: 0,
         floating: true,
@@ -8783,26 +8840,27 @@ fn float_image_rect(
         story_rid: String::new(),
         rtl: false,
         story_area: None,
+        band: None,
         line: false,
+        text_box: false,
     }
 }
 
-/// Issue #573 — every picture of the header (`header`) or footer band of
-/// `page` — the part being edited, on the story's anchor page, `page_top`
-/// its absolute top: inline pictures through the band's paragraph and
-/// table boxes (placed exactly as `story_geometry` places the band's
-/// lines), floating ones from the page floats anchored in the band.
-/// Paths are story-rooted (`Block(i)` = the part's i-th block); every rect
-/// is tagged with the band area and the part's `rid`. Text boxes in a
-/// band are not addressable stories, so neither they nor their pictures
-/// are listed.
+/// Issue #573 — every picture of the header or footer `part` of `page` — the
+/// part being edited, on the story's anchor page, `page_top` its absolute
+/// top: inline pictures through the band's paragraph and table boxes (placed
+/// exactly as `story_geometry` places the band's lines), floating ones from
+/// the page floats anchored in the band, a text box with the objects in its
+/// text (issue #162). Paths are story-rooted (`Block(i)` = the part's i-th
+/// block); every rect is tagged with the band and the part's `rid`. In paint
+/// order, as `image_geometry` lists the page's.
 fn collect_band_image_rects(
     page: &layout::PageBox,
-    header: bool,
+    part: &band_boxes::BandPart,
     page_top: f32,
-    rid: &str,
     out: &mut Vec<bridge::ImageRect>,
 ) {
+    let header = part.header;
     let band = if header { &page.header } else { &page.footer };
     let Some(band) = band else {
         return;
@@ -8815,6 +8873,15 @@ fn collect_band_image_rects(
         } else {
             page.footer_band_top()
         };
+    let floats = picture_rects::from_below(&page.floats);
+    let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
+        for f in floats.iter().filter(|f| f.behind_doc == behind) {
+            if let Some(host) = band_boxes::host_path_in(&[], f, Some(part)) {
+                picture_rects::list_float(f, host, (0.0, page_top), &[], out);
+            }
+        }
+    };
+    list(true, out);
     for (i, block) in band.blocks.iter().enumerate() {
         match block {
             LayoutBlock::Paragraph(p) => {
@@ -8837,38 +8904,27 @@ fn collect_band_image_rects(
             }
         }
     }
-    for f in &page.floats {
-        let here = match f.anchor {
-            layout::FloatAnchorRef::Header { .. } => header,
-            layout::FloatAnchorRef::Footer { .. } => !header,
-            layout::FloatAnchorRef::Body { .. } => false,
-        };
-        if !here || f.text_box.is_some() {
-            continue;
-        }
-        let path = engine_to_bridge_path(band_host_path(f));
-        out.push(float_image_rect(f, path, (0.0, page_top)));
-    }
-    let area = if header {
-        bridge::HeaderFooterArea::Header
-    } else {
-        bridge::HeaderFooterArea::Footer
-    };
+    list(false, out);
     for im in &mut out[start..] {
-        im.story_area = Some(area);
-        im.story_rid = rid.to_string();
+        im.band = Some(part.area());
+        if im.story.is_empty() {
+            im.story_area = Some(part.area());
+            im.story_rid = part.rid.clone();
+        } else {
+            im.story_rid = format!("{}:{}", part.rid, im.story_rid);
+        }
     }
 }
 
-/// Issue #206 — emit a rect for every picture inside the story of the
+/// Issue #206 — emit a rect for every object inside the story of the
 /// text-box float `f` (inline pictures through the story's paragraph
-/// boxes, floating ones from the frame's `floats`), then recurse into the
-/// boxes nested in that story. `base` is the absolute device-px origin of
-/// the space `f.origin` is relative to (the page top-left for a page
-/// float, the parent's content rect for a nested box); `chain` is the
+/// boxes, floating ones and nested boxes from the frame's `floats`, each
+/// box followed by what stands in it). `base` is the absolute device-px
+/// origin of the space `f.origin` is relative to (the page top-left for a
+/// page float, the parent's content rect for a nested box); `chain` is the
 /// `(host, at)` hop list down to and including `f`, host paths rooted in
-/// the enclosing story. Every rect it emits carries the chain as its
-/// `story` + the `outer/inner` rid and a path rooted in its story.
+/// the enclosing story. Every rect it emits carries the chain of its story,
+/// the `outer/inner` rid and a path rooted in that story.
 /// Bounded by the layout's nesting cap: a frame past it has no floats.
 fn collect_text_box_image_rects(
     f: &layout::FloatBox,
@@ -8880,29 +8936,6 @@ fn collect_text_box_image_rects(
         return;
     };
     let (cx, cy) = (base.0 + origin.x, base.1 + origin.y);
-    let start = out.len();
-    for (i, block) in tb.blocks.iter().enumerate() {
-        match block {
-            LayoutBlock::Paragraph(p) => {
-                let path = BridgeBlockPath::top(i as u32);
-                collect_paragraph_image_rects(p, (cx, cx), cy, &path, out);
-            }
-            LayoutBlock::Table(t) => {
-                collect_table_image_rects(t, i as u32, cx + t.origin.x, cy + t.origin.y, out);
-            }
-        }
-    }
-    /* The frame's floats resolved against the story's pseudo page, whose
-    block `i` is story block `i`. */
-    let story_paths: Vec<EngineBlockPath> = (0..tb.blocks.len() as u32)
-        .map(EngineBlockPath::top)
-        .collect();
-    for nf in tb.floats.iter().filter(|nf| nf.text_box.is_none()) {
-        let Some(host) = float_host_path(&story_paths, nf) else {
-            continue;
-        };
-        out.push(float_image_rect(nf, engine_to_bridge_path(host), (cx, cy)));
-    }
     let story: Vec<bridge::TextBoxHop> = chain
         .iter()
         .map(|(h, a)| bridge::TextBoxHop {
@@ -8915,23 +8948,45 @@ fn collect_text_box_image_rects(
         .map(|(h, a)| text_box_rid(h, *a))
         .collect::<Vec<_>>()
         .join("/");
-    for im in &mut out[start..] {
-        im.story = story.clone();
-        im.story_rid = rid.clone();
-        im.story_area = Some(bridge::HeaderFooterArea::TextBox);
+    let stamp = |rects: &mut [bridge::ImageRect]| {
+        for im in rects {
+            im.story = story.clone();
+            im.story_rid = rid.clone();
+            im.story_area = Some(bridge::HeaderFooterArea::TextBox);
+        }
+    };
+    /* The frame's floats resolved against the story's pseudo page, whose
+    block `i` is story block `i`. */
+    let story_paths: Vec<EngineBlockPath> = (0..tb.blocks.len() as u32)
+        .map(EngineBlockPath::top)
+        .collect();
+    let floats = picture_rects::from_below(&tb.floats);
+    let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
+        for nf in floats.iter().filter(|nf| nf.behind_doc == behind) {
+            let Some(host) = float_host_path(&story_paths, nf) else {
+                continue;
+            };
+            let start = out.len();
+            picture_rects::list_float(nf, host, (cx, cy), chain, out);
+            /* What stands in a nested box says its own story. */
+            stamp(out.get_mut(start..start + 1).unwrap_or_default());
+        }
+    };
+    list(true, out);
+    let start = out.len();
+    for (i, block) in tb.blocks.iter().enumerate() {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                let path = BridgeBlockPath::top(i as u32);
+                collect_paragraph_image_rects(p, (cx, cx), cy, &path, out);
+            }
+            LayoutBlock::Table(t) => {
+                collect_table_image_rects(t, i as u32, cx + t.origin.x, cy + t.origin.y, out);
+            }
+        }
     }
-    for nf in tb
-        .floats
-        .iter()
-        .filter(|nf| nf.text_box.is_some() && !nf.hidden)
-    {
-        let Some(host) = float_host_path(&story_paths, nf) else {
-            continue;
-        };
-        let mut next = chain.to_vec();
-        next.push((host, nf.at));
-        collect_text_box_image_rects(nf, (cx, cy), &next, out);
-    }
+    stamp(&mut out[start..]);
+    list(false, out);
 }
 
 /// Issue #44 — every picture in the cells of a table, nested ones included
@@ -11732,6 +11787,7 @@ impl Engine {
         the gates, the line-hint reset, the caret reveal and the error
         attribution all see the resolved command. */
         let cmd = self.resolve_tab_key(cmd);
+        let cmd = self.resolve_enter_on_box(cmd);
         /* Issue #893 — a keystroke that ends an address makes it a link, in
         a step of its own. */
         let address = self.address_ended_by(&cmd);
@@ -12569,6 +12625,8 @@ impl Engine {
                 story_area,
                 story_rid,
             } => self.do_select_object(path, at, story_area.map(|a| (a, story_rid))),
+            Command::StepOut => self.do_step_out(),
+            Command::StepIn => self.do_step_in(),
             Command::InsertPageNumbers {
                 area,
                 place,
@@ -13341,38 +13399,24 @@ impl Engine {
     /// fields, has swapped `before` for the current tree. `false` when the
     /// step took the box away.
     fn follow_text_box(&mut self, before: &DocumentTree, update: bool) -> bool {
-        let Some(story) = self.active_story.part() else {
+        let now = self.undo.current();
+        let Some(story) = self.active_story.box_after(before, now, update) else {
             return false;
         };
-        let after = self.undo.current();
-        let hops = if update {
-            engine::text_box_after_update(before, after, &story.boxes)
-        } else {
-            engine::text_box_after_history_step(before, after, &story.boxes)
-        };
-        let mut hops = hops.unwrap_or_default().into_iter();
-        let Some((new_host, new_at)) = hops.next() else {
-            return false;
-        };
-        if let StoryTarget::TextBox {
-            host,
-            at,
-            section_block,
-            inner,
-            ..
-        } = &mut self.active_story
-        {
-            *section_block = lazy_nav::top_block_of(&new_host).unwrap_or(0);
-            (*host, *at, *inner) = (new_host, new_at, hops.next());
-        }
+        self.active_story = story;
         true
     }
 
-    /// The open text box may be on another page after an edit or a history
-    /// step: re-read it.
+    /// The open text box of the body may be on another page after an edit or a
+    /// history step: re-read it.
     pub(crate) fn refresh_text_box_page(&mut self) {
         let now = match &self.active_story {
-            StoryTarget::TextBox { host, at, .. } => self.text_box_page(host, *at),
+            StoryTarget::TextBox {
+                host,
+                at,
+                band: None,
+                ..
+            } => self.text_box_page(host, *at),
             _ => None,
         };
         if let (Some(now), StoryTarget::TextBox { page, .. }) = (now, &mut self.active_story) {
@@ -13432,6 +13476,9 @@ impl Engine {
         }
         let (is_header, section_block, page, role) = match &self.active_story {
             StoryTarget::Body => return,
+            StoryTarget::TextBox { band: Some(_), .. } => {
+                return self.settle_band_box(history);
+            }
             StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
                 /* Issue #80 / #83 — the note (text box) either still
                 exists (clamp the selection to its story) or was undone
@@ -14837,10 +14884,14 @@ impl Engine {
         let sctx = StyleContext::of(doc).with_note_markers(note_markers);
         let mut cache = self.layout_cache.borrow_mut();
         let active = self.active_text_box();
+        let band = self.active_story.band().map(|band| band.part);
         let mut notes: Vec<layout::LayoutDegradation> = Vec::new();
         let (env, total) = (self.field_env(), pages.len() as u32);
         for pi in unframed {
             let page = &mut pages[pi];
+            /* Issue #162 — a header's box shows what is composed on every
+            page that shows the header. */
+            let edited_here = band.as_ref().is_none_or(|part| part.is_on(page));
             let number = page.decor.number.clone();
             let fields = number.map(|number| env.with_page(Some(number), Some(total)));
             let page_paths = paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
@@ -14849,10 +14900,10 @@ impl Engine {
                 if f.text_box.is_none() {
                     continue;
                 }
-                let host = float_host_path(page_paths, f);
+                let host = band_boxes::host_path_in(page_paths, f, band.as_ref());
                 let this = active
                     .as_ref()
-                    .filter(|(h, a, _)| Some(h) == host.as_ref() && *a == f.at);
+                    .filter(|(h, a, _)| edited_here && Some(h) == host.as_ref() && *a == f.at);
                 let live = if with_composition {
                     self.composition.as_ref()
                 } else {
@@ -14879,7 +14930,6 @@ impl Engine {
                     &mut cache,
                     comp,
                     nested_comp,
-                    1,
                     &mut frame_notes,
                 );
                 /* The nested wrap loop reports against its pseudo page;
@@ -17516,86 +17566,51 @@ impl Engine {
     /// unlink/relink/undo all change them without touching the
     /// StoryTarget, and the UI toggle must always reflect storage.
     fn bridge_story_ref(&self) -> Option<bridge::BridgeStoryRef> {
-        let (area, rid, page, section_block, role) = match &self.active_story {
+        let area = self.active_story.wire_area()?;
+        let (page, section_block) = match &self.active_story {
             StoryTarget::Body => return None,
-            /* Issue #83 — a text-box story: `rid` names the anchor
-            (`host path @ byte`), the slot fields take their defaults. */
-            StoryTarget::TextBox {
-                host,
-                at,
-                page,
-                section_block,
-                inner,
-            } => {
-                return Some(bridge::BridgeStoryRef {
-                    area: bridge::HeaderFooterArea::TextBox,
-                    /* Issue #196 — a nested story's rid is the a11y
-                    region id of the nested box (`outer/inner`). */
-                    rid: text_box_story_rid(host, *at, inner.as_ref()),
-                    page: *page,
-                    role: bridge::BridgeHfRole::Default,
-                    linked: false,
-                    section_index: self.section_index_of_block(*section_block) as u32,
-                });
-            }
-            /* Issue #80 — a note story: `rid` carries the note id, the
-            slot fields take their defaults (no inheritance for notes). */
-            StoryTarget::Note {
-                kind,
-                id,
-                page,
-                section_block,
-            } => {
-                return Some(bridge::BridgeStoryRef {
-                    area: match kind {
-                        engine::NoteKind::Footnote => bridge::HeaderFooterArea::Footnote,
-                        engine::NoteKind::Endnote => bridge::HeaderFooterArea::Endnote,
-                    },
-                    rid: id.to_string(),
-                    page: *page,
-                    role: bridge::BridgeHfRole::Default,
-                    linked: false,
-                    section_index: self.section_index_of_block(*section_block) as u32,
-                });
-            }
             StoryTarget::Header {
-                rid,
                 page,
                 section_block,
-                role,
-            } => (
-                bridge::HeaderFooterArea::Header,
-                rid.clone(),
-                *page,
-                *section_block,
-                *role,
-            ),
-            StoryTarget::Footer {
-                rid,
+                ..
+            }
+            | StoryTarget::Footer {
                 page,
                 section_block,
-                role,
-            } => (
-                bridge::HeaderFooterArea::Footer,
-                rid.clone(),
-                *page,
-                *section_block,
-                *role,
-            ),
+                ..
+            }
+            | StoryTarget::TextBox {
+                page,
+                section_block,
+                ..
+            }
+            | StoryTarget::Note {
+                page,
+                section_block,
+                ..
+            } => (*page, *section_block),
         };
-        let is_header = matches!(area, bridge::HeaderFooterArea::Header);
         let section_index = self.section_index_of_block(section_block);
-        let linked = self
-            .resolved_hf_rid(section_index, is_header, role)
-            .map(|(_, linked)| linked)
-            .unwrap_or(false);
+        /* The slot of the header or footer being edited, in its text boxes
+        too; the slot fields of any other story take their defaults (nothing
+        is inherited there). */
+        let band = self.active_story.band().map(|band| band.part);
+        let linked = band.as_ref().is_some_and(|part| {
+            self.resolved_hf_rid(section_index, part.header, part.role)
+                .is_some_and(|(_, linked)| linked)
+        });
         Some(bridge::BridgeStoryRef {
             area,
-            rid,
+            rid: self.active_story.wire_rid(),
             page,
-            role: hf_role_to_bridge(role),
+            role: band
+                .as_ref()
+                .map_or_else(Default::default, |part| hf_role_to_bridge(part.role)),
             linked,
             section_index: section_index as u32,
+            band: band
+                .filter(|_| area == bridge::HeaderFooterArea::TextBox)
+                .map(|part| part.area()),
         })
     }
 
@@ -17684,11 +17699,9 @@ impl Engine {
     /// Issue #569 — a layout input: re-anchoring the story on another page
     /// instance must miss the layout memo.
     fn story_band_skip(&self) -> Option<(u32, bool)> {
-        match &self.active_story {
-            StoryTarget::Header { page, .. } => Some((*page, true)),
-            StoryTarget::Footer { page, .. } => Some((*page, false)),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
-        }
+        self.active_story
+            .band()
+            .map(|band| (band.page, band.part.header))
     }
 
     /// Issue #505 — `(rid, is_header)` of the active header / footer
@@ -17795,13 +17808,8 @@ impl Engine {
         let pages = &snap.pages;
         let page_paths = &snap.page_paths;
         let gap = render::scene::PAGE_GAP_PT * self.scale();
-        /* Issue #573 — `(is_header, rid, anchor page)` of the part being
-        edited. */
-        let band_story: Option<(bool, &str, usize)> = match &self.active_story {
-            StoryTarget::Header { rid, page, .. } => Some((true, rid, *page as usize)),
-            StoryTarget::Footer { rid, page, .. } => Some((false, rid, *page as usize)),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
-        };
+        /* Issue #573 — the header or footer being edited. */
+        let band_story = self.active_story.band();
         /* Issue #853 — the footnote / endnote being edited. */
         let note_rid;
         let note_story = match &self.active_story {
@@ -17831,6 +17839,23 @@ impl Engine {
             let content_x = page.margins.left;
             let content_y = page_top + page.margins.top;
             let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
+            /* Issue #69 — floating objects were positioned by the
+            paginator (`PageBox::floats`, page-relative px). Map each
+            anchor back to a body block path so the shell can select and
+            drag it. Header / footer floats are objects only while their
+            part is edited (issue #573, below). Issues #83 / #167 — a text
+            box is one too, with the objects in its text on top of it (issue
+            #206). The whole list is in paint order: of the objects under a
+            point the last one is seen. */
+            let floats = picture_rects::from_below(&page.floats);
+            let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
+                for f in floats.iter().filter(|f| f.behind_doc == behind) {
+                    if let Some(host) = float_host_path(paths, f) {
+                        picture_rects::list_float(f, host, (0.0, page_top), &[], out);
+                    }
+                }
+            };
+            list(true, &mut out);
             for (i, layout_block) in page.blocks.iter().enumerate() {
                 let Some(path) = paths.get(i) else {
                     continue;
@@ -17858,44 +17883,11 @@ impl Engine {
                     }
                 }
             }
-            /* Issue #69 — floating images were positioned by the
-            paginator (`PageBox::floats`, page-relative px). Map each
-            anchor back to a body block path so the shell can select and
-            drag it. Header / footer floats are objects only while their
-            part is edited (issue #573, below). */
-            for f in &page.floats {
-                /* Issue #83 — text boxes are stories, not pictures: they
-                are entered by click (`route_text_box_click`), never
-                selected / resized as images. */
-                if f.text_box.is_some() {
-                    continue;
-                }
-                let Some(host) = float_host_path(paths, f) else {
-                    continue;
-                };
-                out.push(float_image_rect(
-                    f,
-                    engine_to_bridge_path(host),
-                    (0.0, page_top),
-                ));
-            }
-            /* Issue #206 — pictures inside text-box stories (and inside a
-            box nested in one): the box frames were laid out with the
-            page, so walk them. Header / footer boxes are not addressable
-            (no body path), like their pictures. */
-            for f in &page.floats {
-                if f.text_box.is_none() || f.hidden {
-                    continue;
-                }
-                let Some(host) = float_host_path(paths, f) else {
-                    continue;
-                };
-                collect_text_box_image_rects(f, (0.0, page_top), &[(host, f.at)], &mut out);
-            }
-            if let Some((header, rid, anchor)) = band_story
-                && anchor == pi
+            list(false, &mut out);
+            if let Some(band) = &band_story
+                && band.page as usize == pi
             {
-                collect_band_image_rects(page, header, page_top, rid, &mut out);
+                collect_band_image_rects(page, &band.part, page_top, &mut out);
             }
             if let Some(note) = note_story {
                 picture_rects::collect_note(page, page_top, note, &mut out);
@@ -17913,22 +17905,20 @@ impl Engine {
         each story tree once (keyed by its rid). Issue #573 — a band
         picture's in the part being edited. */
         let mut story_trees: HashMap<String, Option<DocumentTree>> = HashMap::new();
-        let part_tree = self
-            .editing_picture_part()
-            .then(|| self.story_doc())
-            .flatten();
+        let part = engine::StoryRef::of(self.picture_root());
+        let part_tree = (!part.is_body()).then(|| doc.story_tree(&part)).flatten();
+        let in_part = |im: &bridge::ImageRect| {
+            im.story_area
+                .is_some_and(|area| area != bridge::HeaderFooterArea::TextBox)
+        };
         if let Some(tree) = &part_tree {
             /* Issue #860 — the text watermark of the header being edited is
             changed from its menu: no command sizes or moves it. */
-            out.retain(|im| im.story_area.is_none() || !page_marks::is_text_mark(tree, im));
+            out.retain(|im| !in_part(im) || !page_marks::is_text_mark(tree, im));
         }
         for im in &mut out {
             let epath = bridge_path_to_engine(&im.path);
-            /* Of the header, footer or note being edited. */
-            let in_part = im
-                .story_area
-                .is_some_and(|area| area != bridge::HeaderFooterArea::TextBox);
-            let tree = if in_part {
+            let tree = if in_part(im) {
                 part_tree.as_ref()
             } else if im.story.is_empty() {
                 Some(doc)
@@ -17941,7 +17931,11 @@ impl Engine {
                             .iter()
                             .map(|h| (bridge_path_to_engine(&h.path), h.at))
                             .collect();
-                        doc.text_box_story_tree(&hops)
+                        let around = match im.band {
+                            Some(_) => part_tree.as_ref()?,
+                            None => doc,
+                        };
+                        around.text_box_story_tree(&hops)
                     })
                     .as_ref()
             };
@@ -17950,13 +17944,21 @@ impl Engine {
             #356: a table cell's style layer included). */
             let layer = tree.and_then(|t| t.table_layer_at(&epath));
             let cell_styles = styles.in_table_cell(layer.as_ref());
+            let io = para.and_then(|p| p.inline_objects.iter().find(|io| io.at == im.at));
+            /* Issue #167 — the layout places a text box that stands in the
+            line of text like a floating one. */
+            im.floating = io.map_or(im.floating, engine::InlineObject::is_floating);
             im.rtl = !im.floating
                 && para.is_some_and(|p| {
                     paragraph_base_direction(p, &cell_styles, fallback_dir) == ShapingDirection::Rtl
                 });
-            let io = para.and_then(|p| p.inline_objects.iter().find(|io| io.at == im.at));
             if let Some(io) = io
                 && let engine::InlineKind::Image {
+                    width_emu,
+                    height_emu,
+                    ..
+                }
+                | engine::InlineKind::TextBox {
                     width_emu,
                     height_emu,
                     ..
@@ -17964,9 +17966,19 @@ impl Engine {
             {
                 im.width_emu = *width_emu;
                 im.height_emu = *height_emu;
-                /* Issue #856 — a shape carries its turn in its own frame. */
-                if let Some(d) = io.drawing.as_deref() {
-                    im.rotation_deg = shape_layout::turn_degrees(d);
+                im.text_box = matches!(io.kind, engine::InlineKind::TextBox { .. });
+                /* Issue #163 — a box that fits its text is as high as it is
+                laid out. */
+                if io.fits_its_text() {
+                    im.height_emu = text_box_fit::shown_height_emu(im.rect.h, self.scale());
+                }
+                /* Issues #856 / #1099 — a drawing carries its turn itself; a
+                text box is drawn upright (#166). */
+                let framing = io.framing();
+                im.can_turn = framing.is_some();
+                if let Some(framing) = framing.filter(|_| io.drawing.is_some()) {
+                    im.rotation_deg = framing.degrees() as f32;
+                    im.framing = picture_commands::to_bridge_framing(&framing);
                 }
                 /* Issue #82 — the wrap picker's checked state. */
                 im.wrap = io.anchor.as_deref().map(image_wrap_mode);
@@ -18930,12 +18942,7 @@ impl Engine {
         let scale = self.scale();
         let w = CARET_WIDTH * scale;
         let h = self.layout_cfg.as_ref().map_or(16.0, |c| c.line_height) * scale;
-        let band = match &self.active_story {
-            StoryTarget::Header { page, .. } => Some((*page, true)),
-            StoryTarget::Footer { page, .. } => Some((*page, false)),
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
-        };
-        if let Some((page_idx, header)) = band {
+        if let Some((page_idx, header)) = self.story_band_skip() {
             let snap_cell = self.layout_snapshot.borrow();
             if let Some(pages) = snap_cell.as_ref().map(|s| &s.pages)
                 && let Some(last) = pages.len().checked_sub(1)
@@ -20548,10 +20555,7 @@ impl Engine {
     /// note when the press lands outside every band. Header/footer
     /// stories are untouched (their zone protocol lives in the shell).
     fn route_note_click(&mut self, page_idx: u32, at: BridgePoint) -> Result<(), Box<Event>> {
-        if matches!(
-            self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
-        ) {
+        if self.active_story.band().is_some() {
             return Ok(());
         }
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
@@ -20795,15 +20799,20 @@ impl Engine {
             .as_ref()
             .expect("ensure_layout_snapshot populated the memo");
         let gap = render::scene::PAGE_GAP_PT * self.scale();
+        /* Issue #162 — a box of a header stands on every page that shows the
+        header; the caret is on the page it is edited on. */
+        let band = self.active_story.band();
+        let here = |pi: usize| band.as_ref().is_none_or(|b| b.page as usize == pi);
+        let part = band.as_ref().map(|b| &b.part);
         let mut geom: Vec<LineGeom> = Vec::new();
         let mut page_top = 0.0_f32;
         for (pi, page) in snap.pages.iter().enumerate() {
             let paths = snap.page_paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
-            for f in &page.floats {
+            for f in page.floats.iter().filter(|_| here(pi)) {
                 let Some(tb) = f.text_box.as_deref() else {
                     continue;
                 };
-                if f.at != at || float_host_path(paths, f).as_ref() != Some(host) {
+                if f.at != at || band_boxes::host_path_in(paths, f, part).as_ref() != Some(host) {
                     continue;
                 }
                 let Some((origin, size)) = f.text_box_content_rect() else {
@@ -20867,10 +20876,11 @@ impl Engine {
         Ok(geom)
     }
 
-    /// Issue #83 — the body text box under a PAGE-LOCAL device-px point
+    /// Issue #83 — the text box under a PAGE-LOCAL device-px point
     /// on page `page_idx`, as `(host path, anchor byte)`: in-front boxes
-    /// before behind-text ones, higher z-order first. Header / footer
-    /// boxes are painted but not enterable (no body path).
+    /// before behind-text ones, higher z-order first. Issue #162 — while a
+    /// header or footer is edited its own boxes on that page, else the
+    /// body's: the others are painted, no more.
     ///
     /// Issue #196 — the third element is the box NESTED in that box's
     /// story under the point (same z rule, clipped to the outer box —
@@ -20885,36 +20895,23 @@ impl Engine {
             .get(page_idx as usize)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let mut hits: Vec<&layout::FloatBox> = page
-            .floats
-            .iter()
-            .filter(|f| {
-                f.text_box.is_some()
-                    && !f.hidden
-                    && at.x >= f.origin.x
-                    && at.x <= f.origin.x + f.size.width
-                    && at.y >= f.origin.y
-                    && at.y <= f.origin.y + f.size.height
-            })
-            .collect();
-        engine::sort::by_key(&mut hits, |f| (!f.behind_doc, f.z_order));
-        let f = hits.last()?;
-        let host = float_host_path(paths, f)?;
-        Some((host, f.at, nested_text_box_at(f, at)))
+        let band = self.active_story.band();
+        if band.as_ref().is_some_and(|b| b.page != page_idx) {
+            return None;
+        }
+        let part = band.as_ref().map(|b| &b.part);
+        let host = |f: &layout::FloatBox| band_boxes::host_path_in(paths, f, part);
+        let f = picture_rects::text_box_under(&page.floats, (at.x, at.y), |f| host(f).is_some())?;
+        Some((host(f)?, f.at, nested_text_box_at(f, at)))
     }
 
     /// Issue #83 — story routing for a pointer press: enter the text box
     /// under the point (from the body, a note or another box); leave an
     /// open box when the press lands outside every box. Returns `true`
-    /// when the press belongs to a text box. Header / footer stories
-    /// keep their own zone protocol.
+    /// when the press belongs to a text box. Issue #162 — while a header or
+    /// footer is edited the same goes for its boxes, and out of one the way
+    /// leads into that part.
     fn route_text_box_click(&mut self, page_idx: u32, at: BridgePoint) -> Result<bool, Box<Event>> {
-        if matches!(
-            self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
-        ) {
-            return Ok(false);
-        }
         let target_y = Some(self.lazy_layout.min_target_y * self.scale());
         self.ensure_layout_snapshot(self.scale(), false, target_y)?;
         let mut target = self.text_box_at_point(page_idx, at);
@@ -20940,17 +20937,15 @@ impl Engine {
         match target {
             Some(t) => {
                 if !is_active(self, &t) {
-                    let (host, box_at, inner) = t;
-                    let section_block = host.steps.first().map_or(0, |s| match s {
-                        EnginePathStep::Block(i) => *i,
-                        EnginePathStep::Cell { .. } => 0,
-                    });
-                    self.enter_text_box_story(host, box_at, inner, page_idx, section_block);
+                    let story = self.box_story(t, page_idx);
+                    self.enter_box(story);
                 }
                 Ok(true)
             }
             None => {
-                if matches!(self.active_story, StoryTarget::TextBox { .. }) {
+                if self.active_story.band().is_some() {
+                    self.leave_band_box();
+                } else if matches!(self.active_story, StoryTarget::TextBox { .. }) {
                     self.exit_story_to_body();
                     self.announce(AnnouncementPriority::Polite, "Returned to document body");
                 }
@@ -20959,85 +20954,23 @@ impl Engine {
         }
     }
 
-    /// Issue #83 — switch the caret into the text box at `(host, at)`:
-    /// stash the body selection (when coming from the body), home the
-    /// selection at the story's first paragraph, announce.
-    ///
-    /// Issue #196 — `inner` enters the box nested in that box's story.
-    fn enter_text_box_story(
-        &mut self,
-        host: EngineBlockPath,
-        at: u32,
-        inner: Option<(EngineBlockPath, u32)>,
-        page: u32,
-        section_block: u32,
-    ) {
+    /// Issue #83 — switch the caret into the text box `story` is about
+    /// ([`Self::box_story`]): stash the body selection (when coming from the
+    /// body), home the selection at the story's first paragraph, announce.
+    fn enter_box(&mut self, story: StoryTarget) {
         if !self.story_active() {
-            self.stashed_body_selection = self.selection.clone();
+            /* Issue #167 — who leaves the box again is behind it, not at it. */
+            self.stashed_body_selection = self.selection.clone().map(object_selection::behind);
         }
-        /* The label comes from the box being entered: the nested box's
-        `docPr` lives in the outer story. */
-        let label_source: Option<DocumentTree> = match &inner {
-            None => None,
-            Some(_) => self
-                .undo
-                .current()
-                .text_box_at(&host, at)
-                .map(|s| DocumentTree::from_blocks(s.body.clone())),
-        };
-        let (host_for_label, at_for_label) = match &inner {
-            None => (host.clone(), at),
-            Some((ih, ia)) => (ih.clone(), *ia),
-        };
-        self.active_story = StoryTarget::TextBox {
-            host,
-            at,
-            page,
-            section_block,
-            inner,
-        };
-        let home = self
-            .story_doc()
-            .as_ref()
-            .and_then(|d| d.path_to_first_paragraph_deep())
-            .map(|path| BridgeLogicalPos {
-                path: engine_to_bridge_path(path),
-                offset: 0,
-            })
-            .unwrap_or_else(|| bpos_top(0, 0));
-        self.selection = Some(SelectionState {
-            anchor: home.clone(),
-            caret: home,
-            ideal_x: None,
-            kind: SelectionKind::Linear,
-        });
-        self.caret_affinity = CaretAffinity::default();
-        self.pending_format = None;
-        /* Issue #165 — the live announcement names the region the a11y
-        mirror gives the box (its `docPr` name), so a screen-reader user
-        hears which group the caret entered. */
-        let label = label_source
-            .as_ref()
-            .unwrap_or_else(|| self.undo.current())
-            .paragraph_at_path(&host_for_label)
-            .and_then(|p| {
-                p.inline_objects
-                    .iter()
-                    .find(|io| io.at == at_for_label)
-                    .and_then(engine::InlineObject::text_box_label)
-                    .and_then(|(name, _)| name)
-            });
-        let message = match label {
-            Some(name) => format!("Editing text box: {name}"),
-            None => "Editing text box".to_string(),
-        };
-        self.announce(AnnouncementPriority::Polite, message);
+        self.active_story = story;
+        self.caret_to_story_start();
+        self.announce_box("Editing text box");
     }
 
     /// `Command::InsertTextBox` (issue #83) — splice a floating text box
     /// at `at`, then enter its story so typing lands in it. One undo step
-    /// (the insert); entering is caret state. Body paragraphs only — the
-    /// story gate rejects a story caret; table cells are a follow-up.
+    /// (the insert); entering is caret state. Paragraphs of the body and of
+    /// a table's cells only — the story gate rejects a story caret.
     fn do_insert_text_box(
         &mut self,
         at: BridgeLogicalPos,
@@ -21055,10 +20988,11 @@ impl Engine {
                 "Insert text box: text boxes can only be inserted from the document body",
             );
         }
-        if at.path.steps.len() != 1 {
+        /* What floats in a table inside a table is not laid out (#1100). */
+        if at.path.steps.len() > 3 {
             return Event::error_kind(
                 bridge::ErrorKind::InTableCell,
-                "Insert text box: text boxes inside table cells aren't supported yet",
+                "Insert text box: a table inside a table cannot hold one yet",
             );
         }
         if width_emu <= 0 || height_emu <= 0 || width_emu > MAX_EMU || height_emu > MAX_EMU {
@@ -21130,11 +21064,8 @@ impl Engine {
             return *e;
         }
         let page = self.anchor_page_of(&caret);
-        let section_block = host.steps.first().map_or(0, |s| match s {
-            EnginePathStep::Block(i) => *i,
-            EnginePathStep::Cell { .. } => 0,
-        });
-        self.enter_text_box_story(host, box_at, None, page, section_block);
+        let story = self.box_story((host, box_at, None), page);
+        self.enter_box(story);
         self.selection_changed()
     }
 
@@ -21472,26 +21403,18 @@ impl Engine {
     /// `Command::SetHeaderFooterLink` (issue #70) — Word's "Link to
     /// Previous" toggle for the active story's (section, area, role).
     fn do_set_header_footer_link(&mut self, linked: bool) -> Event {
-        let (is_header, page, section_block, role, cur_rid) = match &self.active_story {
-            StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {
-                return Event::error_kind(
-                    bridge::ErrorKind::NotInHeaderFooter,
-                    "SetHeaderFooterLink: no header or footer is being edited",
-                );
-            }
-            StoryTarget::Header {
-                rid,
-                page,
-                section_block,
-                role,
-            } => (true, *page, *section_block, *role, rid.clone()),
-            StoryTarget::Footer {
-                rid,
-                page,
-                section_block,
-                role,
-            } => (false, *page, *section_block, *role, rid.clone()),
+        let Some(band) = self.active_story.band() else {
+            return Event::error_kind(
+                bridge::ErrorKind::NotInHeaderFooter,
+                "SetHeaderFooterLink: no header or footer is being edited",
+            );
         };
+        let section_block = band.section_block;
+        let band_boxes::BandPart {
+            header: is_header,
+            rid: cur_rid,
+            role,
+        } = band.part;
         let section_idx = self.section_index_of_block(section_block);
         let section = self.section_for_block_cached(section_block);
         let sect_pos = EnginePos {
@@ -21513,12 +21436,7 @@ impl Engine {
             let with_ref =
                 with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
             self.push_edit(with_ref);
-            match &mut self.active_story {
-                StoryTarget::Header { rid, .. } | StoryTarget::Footer { rid, .. } => {
-                    *rid = new_rid;
-                }
-                StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => {}
-            }
+            self.active_story.set_band_rid(new_rid);
             self.dirty.invalidate(full_page_rect(self.scale()));
             self.announce(
                 AnnouncementPriority::Polite,
@@ -21541,14 +21459,9 @@ impl Engine {
             self.dirty.invalidate(full_page_rect(self.scale()));
             match self.resolved_hf_rid(section_idx, is_header, role) {
                 Some((resolved, _)) => {
-                    match &mut self.active_story {
-                        StoryTarget::Header { rid, .. } | StoryTarget::Footer { rid, .. } => {
-                            *rid = resolved;
-                        }
-                        StoryTarget::Body
-                        | StoryTarget::Note { .. }
-                        | StoryTarget::TextBox { .. } => {}
-                    }
+                    /* The box being edited stands in the other part. */
+                    self.leave_band_box();
+                    self.active_story.set_band_rid(resolved);
                     /* The inherited part may be shorter — clamp. */
                     if let Some(sel) = self.selection.clone() {
                         let clamped = self.with_selection_doc(|d| SelectionState {
@@ -21574,7 +21487,6 @@ impl Engine {
                     );
                 }
             }
-            let _ = page; // anchor page unchanged in both branches
         }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -21643,28 +21555,17 @@ impl Engine {
     /// its (page, area) for re-anchoring, or the caret's block in body
     /// mode.
     fn section_anchor_for_toggles(&self) -> (u32, Option<(u32, bridge::HeaderFooterArea)>) {
+        if let Some(band) = self.active_story.band() {
+            return (band.section_block, Some((band.page, band.part.area())));
+        }
         match &self.active_story {
-            StoryTarget::Header {
-                page,
-                section_block,
-                ..
-            } => (
-                *section_block,
-                Some((*page, bridge::HeaderFooterArea::Header)),
-            ),
-            StoryTarget::Footer {
-                page,
-                section_block,
-                ..
-            } => (
-                *section_block,
-                Some((*page, bridge::HeaderFooterArea::Footer)),
-            ),
             /* Issue #80 — a note story anchors the toggle to the
             reference's section but never re-anchors (no band slot). */
             StoryTarget::Note { section_block, .. }
             | StoryTarget::TextBox { section_block, .. } => (*section_block, None),
-            StoryTarget::Body => (self.caret_top_block(), None),
+            StoryTarget::Body | StoryTarget::Header { .. } | StoryTarget::Footer { .. } => {
+                (self.caret_top_block(), None)
+            }
         }
     }
 
@@ -23363,7 +23264,8 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice, notes));
+            let fragment = source.clipboard_fragment(block_slice, notes);
+            let fragment_doc = self.with_fitted_boxes(self.with_shown_look(fragment));
             let package = source.source_package.as_deref();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
@@ -24731,7 +24633,7 @@ impl Engine {
             doc = doc.with_run_marks(self.undo.current(), None);
         }
         doc.settings.track_revisions = track_revisions;
-        let doc = self.with_shown_look(doc);
+        let doc = self.with_fitted_boxes(self.with_shown_look(doc));
         /* Issue #134 — a document opened from `.docx` saves against its
         retained source package (`write_docx`: every sibling part
         byte-identical); an engine-authored one through the minimal-package
@@ -24897,25 +24799,14 @@ impl Engine {
         Event::Pong
     }
 
-    /// Issue #573 — `true` while a header / footer part, or (issue #853) a
-    /// footnote / endnote, is the active story: an image command's empty
-    /// `story` then addresses a picture of THAT part (`path` rooted in it),
-    /// the only drawings that are objects there (clean-room cursor memo §2).
-    fn editing_picture_part(&self) -> bool {
-        matches!(
-            self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. }
-        )
-    }
-
     /// Issue #206 — resolve an image command's `story` chain against the
     /// current tree: the engine hops plus a copy of the picture's inline
     /// object at `(path, at)` in that story (body when the chain is
     /// empty). `Err` is the honest reply for a chain past the nesting cap,
     /// a hop that names no text box, or an address holding no picture.
-    /// Issue #573 — while a header, footer or note is edited, the empty
-    /// chain is the part being edited (its text boxes are not addressable: a
-    /// chain is refused there).
+    /// Issues #573 / #162 — while a header or footer is edited the chain
+    /// starts in that part, in its text boxes too ([`Self::picture_root`]);
+    /// a note's boxes are not addressable.
     fn resolve_story_image(
         &self,
         origin: &str,
@@ -24931,24 +24822,12 @@ impl Engine {
                     .cloned()
             })
         };
-        if self.editing_picture_part() {
-            if !story.is_empty() {
-                return Err(Box::new(Event::error_kind(
-                    bridge::ErrorKind::NoSuchTarget,
-                    format!(
-                        "{origin}: a header, footer or note addresses its own pictures with an \
-                         empty story; its text boxes are not addressable"
-                    ),
-                )));
-            }
-            let io = self.story_doc().and_then(|tree| find(&tree));
-            if io.is_none() {
-                return Err(Box::new(Event::error_kind(
-                    bridge::ErrorKind::NoSuchTarget,
-                    format!("{origin}: no picture at that address in the header, footer or note"),
-                )));
-            }
-            return Ok((Vec::new(), io));
+        let root = self.picture_root();
+        if matches!(root, engine::StoryRoot::Note(..)) && !story.is_empty() {
+            return Err(Box::new(Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("{origin}: the text boxes of a note are not addressable"),
+            )));
         }
         if story.len() > MAX_TEXT_BOX_LAYOUT_DEPTH as usize {
             return Err(Box::new(Event::error_kind(
@@ -24961,27 +24840,33 @@ impl Engine {
             .map(|h| (bridge_path_to_engine(&h.path), h.at))
             .collect();
         let doc = self.undo.current();
-        let io = if hops.is_empty() {
-            find(doc)
-        } else {
-            let Some(tree) = doc.text_box_story_tree(&hops) else {
-                return Err(Box::new(Event::error_kind(
-                    bridge::ErrorKind::NoSuchTarget,
-                    format!("{origin}: the story chain addresses no text box"),
-                )));
-            };
-            find(&tree)
+        let part = engine::StoryRef { root, boxes: hops };
+        if part.is_body() {
+            return Ok((part.boxes, find(doc)));
+        }
+        let Some(tree) = doc.story_tree(&part) else {
+            return Err(Box::new(Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("{origin}: the story chain addresses no text box"),
+            )));
         };
-        Ok((hops, io))
+        let io = find(&tree);
+        if io.is_none() && part.boxes.is_empty() {
+            return Err(Box::new(Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("{origin}: no picture at that address in the header, footer or note"),
+            )));
+        }
+        Ok((part.boxes, io))
     }
 
     /// Issue #206 — push `edit` (run inside the story the hops address,
     /// the body for none) as ONE undo step and re-lay-out: the paragraph
     /// layout LRU is cleared (the image spec rides the sentinel glyph; a
     /// story edit re-keys its box) and the pages re-paginate + repaint.
-    /// Issue #573 — while a header, footer or note is edited the edit runs in
-    /// that part (`resolve_story_image` gave no hops), through the story
-    /// transaction, keeping the selection.
+    /// Issues #573 / #162 — while a header, footer or note is edited the hops
+    /// start in that part; for an object of the story being edited itself the
+    /// selection is kept.
     /// Issue #812 — `edit` answers `None` when the picture already is as
     /// asked: no undo step, nothing to save.
     fn commit_image_edit(
@@ -24989,7 +24874,11 @@ impl Engine {
         hops: &[(EngineBlockPath, u32)],
         edit: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
     ) -> Event {
-        if self.editing_picture_part() {
+        let part = engine::StoryRef {
+            root: self.picture_root(),
+            boxes: hops.to_vec(),
+        };
+        if hops.is_empty() && self.active_story.part().as_ref() == Some(&part) {
             self.layout_cache.get_mut().clear();
             self.invalidate_layout_snapshot();
             let caret = self
@@ -24998,24 +24887,19 @@ impl Engine {
                 .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
             return self.story_mutate_changed(edit, caret, true);
         }
-        let mut changed = false;
-        let edited = self
-            .undo
-            .current()
-            .with_text_box_story_edit(hops, |d| match edit(d) {
-                Some(next) => {
-                    changed = true;
-                    next
-                }
-                None => d.clone(),
-            });
-        let Some(new_doc) = edited else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSuchTarget,
-                "Image edit: the story chain addresses no text box",
-            );
+        let doc = self.undo.current();
+        let changed = if part.is_body() {
+            edit(doc)
+        } else {
+            let Some(tree) = doc.story_tree_on_page(&part) else {
+                return Event::error_kind(
+                    bridge::ErrorKind::NoSuchTarget,
+                    "Image edit: the story chain addresses no text box",
+                );
+            };
+            edit(&tree).map(|edited| write_story(doc, &part, &edited))
         };
-        if !self.push_edit_if_changed(changed.then_some(new_doc)) {
+        if !self.push_edit_if_changed(changed) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
@@ -27539,6 +27423,7 @@ mod tests {
             table_cell: false,
             ground: None,
             measuring: false,
+            boxes: 0,
         }
     }
 
@@ -27587,6 +27472,7 @@ mod tests {
             table_cell: false,
             ground: None,
             measuring: false,
+            boxes: 0,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -27668,6 +27554,7 @@ mod tests {
             table_cell: false,
             ground: None,
             measuring: false,
+            boxes: 0,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {
@@ -31146,7 +31033,10 @@ mod tests {
     #[test]
     fn image_geometry_reports_pictures_inside_text_box_stories() {
         let engine = test_engine_with_doc(boxed_pictures_doc());
-        let rects = engine.image_geometry().expect("image geometry");
+        let mut rects = engine.image_geometry().expect("image geometry");
+        /* The boxes themselves are `text_box_object_tests`' (#167). */
+        assert_eq!(rects.iter().filter(|r| r.text_box).count(), 2, "{rects:?}");
+        rects.retain(|r| !r.text_box);
         assert_eq!(rects.len(), 3, "{rects:?}");
 
         let outer = rect_of(&rects, "rIdBoxPic");
@@ -31230,9 +31120,9 @@ mod tests {
         );
         assert!((moved.rect.y - moved.frame_y - quarter / 2.0).abs() < 0.05);
 
-        /* Wrong chains: the body paragraph holds no floating picture; a
-        hop that names no box addresses nothing. */
-        let evt = engine.do_move_image(before.path.clone(), before.at, 1, 1, Vec::new());
+        /* Wrong chains: beside its text box the body paragraph holds no
+        object; a hop that names no box addresses nothing. */
+        let evt = engine.do_move_image(before.path.clone(), before.at + 3, 1, 1, Vec::new());
         assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
         let evt = engine.do_move_image(before.path.clone(), before.at, 1, 1, vec![hop(0, 9)]);
         assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -31240,13 +31130,9 @@ mod tests {
         assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
 
         /* Enter the NESTED box's story: the image commands still apply. */
-        engine.enter_text_box_story(
-            EngineBlockPath::top(0),
-            0,
-            Some((EngineBlockPath::top(1), 0)),
-            0,
-            0,
-        );
+        let nested = Some((EngineBlockPath::top(1), 0));
+        let nested = engine.box_story((EngineBlockPath::top(0), 0, nested), 0);
+        engine.enter_box(nested);
         let evt = apply_now(
             &mut engine,
             Command::ResizeImage {
@@ -31329,7 +31215,8 @@ mod tests {
         let archive = format_docx::read_docx(bytes).expect("fixture");
         let engine = test_engine_with_doc(archive.document);
         let px = |inches: f32| inches * 72.0 * engine.scale();
-        let rects = engine.image_geometry().expect("geometry");
+        let mut rects = engine.image_geometry().expect("geometry");
+        rects.retain(|r| !r.text_box);
         assert_eq!(rects.len(), 2, "{rects:?}");
         let near = |a: f32, b: f32| (a - b).abs() < 0.5;
         let outer = rects.iter().find(|r| r.story.len() == 1).expect("outer");
@@ -31461,7 +31348,8 @@ mod tests {
         let first = engine.build_a11y_delta();
         assert!(matches!(first.as_slice(), [A11yPatch::Replace { .. }]));
         engine.pending_announcements.clear();
-        engine.enter_text_box_story(EngineBlockPath::top(0), 0, None, 0, 0);
+        let story = engine.box_story((EngineBlockPath::top(0), 0, None), 0);
+        engine.enter_box(story);
         assert!(
             engine
                 .pending_announcements
@@ -37863,6 +37751,21 @@ mod tab_key_tests;
 /// Issue #787 — and inside an open text box, the box.
 #[cfg(test)]
 mod text_box_history_tests;
+
+/// Issue #162 — the text boxes of a header or footer while it is edited.
+#[cfg(test)]
+mod band_boxes_tests;
+/// Issue #163 — a text box that is as high as its text.
+#[cfg(test)]
+mod text_box_fit_tests;
+/// Issue #167 — a text box as an object: listed, selected, moved, sized,
+/// wrapped, and the way between the box and its text.
+#[cfg(test)]
+mod text_box_object_tests;
+/// Issue #162 — a text box in a table's cell, a header and a footer: put in,
+/// entered, edited.
+#[cfg(test)]
+mod text_box_places_tests;
 /// Issue #804 — a picture inserted or deleted in review mode.
 #[cfg(test)]
 mod tracked_picture_tests;
@@ -39207,6 +39110,9 @@ mod picture_command_tests;
 /* Issue #137 - Word's Wrap Text menu from both sides. */
 #[cfg(test)]
 mod picture_wrap_tests;
+/* Issue #1099 - a shape, a line and a group are turned and mirrored. */
+#[cfg(test)]
+mod shape_turn_tests;
 
 /* Issue #987 - the keys step over a floating object. */
 #[cfg(test)]

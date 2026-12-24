@@ -223,6 +223,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
     RESOLVE_SELECTED_CHANGES: 'resolveSelectedChanges',
+    STEP_OUT: 'internal', // key pipeline: Escape (issue #167)
+    STEP_IN: 'internal', // Enter on a text box, resolved engine-side from SPLIT_PARAGRAPH (issue #167)
     /* ---- Theme colours (#938) -------------------------------------------- */
     GET_THEME_COLORS: 'getThemeColors',
     SET_TEXT_THEME_COLOR: 'setTextThemeColor',

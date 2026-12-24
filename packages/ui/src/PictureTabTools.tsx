@@ -221,6 +221,14 @@ const TURNS: readonly { label: string; icon: IconName; next: (f: Framing) => Fra
     { label: 'Flip horizontal', icon: 'flip-horizontal', next: (f) => mirrored(f, 'horizontal') },
 ];
 
+/** Why the object stays upright; `undefined` when it need not. */
+const staysUpright = (p: ToolPicture | undefined): string | undefined => {
+    if (!p || p.canTurn) return undefined;
+    return p.textBox
+        ? 'A text box stays upright for now: its text cannot be turned yet'
+        : 'This cannot be turned';
+};
+
 export const RotateMenu: Component = () => {
     const tools = pictureToolsFor(useEngine());
     const state = createEditorState();
@@ -230,7 +238,7 @@ export const RotateMenu: Component = () => {
         menu.close();
         tools.finishCrop();
         const p = tools.picture();
-        if (p?.hasFile) void tools.change({ framing: next(p.framing) });
+        if (p?.canTurn) void tools.change({ framing: next(p.framing) });
         focusEditorInput();
     };
     return (
@@ -238,8 +246,8 @@ export const RotateMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title('Turn or mirror the picture')}
-                disabled={!tools.picture()?.hasFile || gate.locked()}
+                title={gate.title(staysUpright(tools.picture()) ?? 'Turn or mirror it')}
+                disabled={!tools.picture()?.canTurn || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="rotate-right" />

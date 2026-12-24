@@ -7,9 +7,11 @@
 //! `collect_table_line_geom_at`, the note walk `Engine::note_geometry`.
 
 use crate::{
-    BridgeBlockPath, BridgePathStep, Engine, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH, StoryTarget,
-    TableBox, collect_paragraph_image_rects,
+    BridgeBlockPath, BridgePathStep, Engine, EngineBlockPath, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH,
+    TableBox, collect_paragraph_image_rects, collect_text_box_image_rects, engine_to_bridge_path,
+    float_image_rect,
 };
+use layout::FloatBox;
 
 impl Engine {
     /// `Event::Painted::image_count`: the pictures `GetImageRects` can list
@@ -18,12 +20,64 @@ impl Engine {
     /// picture of its document is listed while its header is open.
     pub(crate) fn picture_count(&self) -> u32 {
         let body = self.shown_image_count();
-        match &self.active_story {
-            StoryTarget::Body | StoryTarget::TextBox { .. } => body,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. } => {
-                body.saturating_add(self.with_selection_doc(|d| d.count_inline_images()))
-            }
+        let part = engine::StoryRef::of(self.picture_root());
+        if part.is_body() {
+            return body;
         }
+        let tree = self.undo.current().story_tree(&part);
+        body.saturating_add(tree.map_or(0, |tree| tree.count_framed_objects()))
+    }
+}
+
+/// The floats of a page or of a text box as they are painted, the lowest
+/// first: the group behind the text, then the one in front of it, each by its
+/// layer.
+pub(crate) fn from_below(floats: &[FloatBox]) -> Vec<&FloatBox> {
+    let mut out: Vec<&FloatBox> = floats.iter().collect();
+    engine::sort::by_key(&mut out, |f| (!f.behind_doc, f.z_order));
+    out
+}
+
+/// Of the text boxes `of_story` the one seen at `(x, y)`, in the space the
+/// floats stand in.
+pub(crate) fn text_box_under(
+    floats: &[FloatBox],
+    (x, y): (f32, f32),
+    of_story: impl Fn(&FloatBox) -> bool,
+) -> Option<&FloatBox> {
+    let within = |at: f32, from: f32, size: f32| at >= from && at <= from + size;
+    from_below(floats).into_iter().rev().find(|f| {
+        f.text_box.is_some()
+            && !f.hidden
+            && within(x, f.origin.x, f.size.width)
+            && within(y, f.origin.y, f.size.height)
+            && of_story(f)
+    })
+}
+
+/// The float `f`, anchored in the paragraph `host` of the story `chain` leads
+/// to; of a text box also what stands in its text, on top of it. A hidden box
+/// shows nothing.
+pub(crate) fn list_float(
+    f: &FloatBox,
+    host: EngineBlockPath,
+    base: (f32, f32),
+    chain: &[(EngineBlockPath, u32)],
+    out: &mut Vec<bridge::ImageRect>,
+) {
+    let boxed = f.text_box.is_some();
+    if boxed && f.hidden {
+        return;
+    }
+    out.push(float_image_rect(
+        f,
+        engine_to_bridge_path(host.clone()),
+        base,
+    ));
+    if boxed {
+        let mut inside = chain.to_vec();
+        inside.push((host, f.at));
+        collect_text_box_image_rects(f, base, &inside, out);
     }
 }
 

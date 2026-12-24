@@ -884,9 +884,10 @@ pub enum Command {
         #[tsify(optional)]
         at: Option<LogicalPos>,
     },
-    /// Issue #83 — insert a floating text box anchored at `at` (a body
-    /// paragraph; rejected with `Event::Error` inside table cells and
-    /// while a story is being edited). `width_emu` × `height_emu` is the
+    /// Issue #83 — insert a floating text box anchored at `at` (a paragraph
+    /// of the body or of a table's cell; rejected with `Event::Error` in a
+    /// table inside a table and while a story is being edited).
+    /// `width_emu` × `height_emu` is the
     /// shape extent (914400 EMU per inch). The box gets Word's "Draw Text
     /// Box" defaults — white fill, 0.75 pt black outline, square wrap,
     /// column / paragraph-relative at zero offset — and the engine ENTERS
@@ -1902,10 +1903,11 @@ pub enum Command {
     /// go along because a crop makes the frame smaller by what it cuts, and
     /// what is left of a floating picture stays where it is: one crop, one
     /// resize by a corner, one dialog is one command and one undo step (none
-    /// when nothing changes). Refused with `OutOfRange` for a value no
-    /// document may hold and for a crop that leaves nothing of the picture,
-    /// with `NoSuchTarget` where no picture stands: a shape, a chart or a
-    /// line has no framing of its own.
+    /// when nothing changes). A shape, a line and a group are turned and
+    /// mirrored by it too (issue #1099, [`ImageRect::can_turn`]); only a
+    /// picture is cropped. Refused with `OutOfRange` for a value no document
+    /// may hold and for a crop that leaves nothing of the picture, with
+    /// `NoSuchTarget` where nothing stands that has such a framing to set.
     SetImageFraming {
         path: BlockPath,
         at: u32,
@@ -1988,6 +1990,16 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issue #167 — Escape: one step outwards. From the text of a text box to
+    /// the box as an object ([`crate::SelectionKind::Object`], in the story
+    /// it stands in); from a selected object to the caret in front of it; from
+    /// a header or footer to the body, from a note behind its reference. In
+    /// the body's text nothing happens. The engine says which: its selection
+    /// is the live one.
+    StepOut,
+    /// Issue #167 — the way back in: a selected text box gives its text the
+    /// caret, at the end. Nothing happens when none is selected.
+    StepIn,
     /// Issue #938 — the theme colours a palette offers for this document. A
     /// pure read; replies `Event::ThemeColors`.
     GetThemeColors,
