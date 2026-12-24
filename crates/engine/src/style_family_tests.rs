@@ -220,12 +220,8 @@ fn the_bytes_of_a_recorded_change_name_a_deleted_style_no_more() {
 #[test]
 fn the_name_of_a_style_is_changed_in_bytes_where_it_stands() {
     let lead = |to: Option<&str>, element: &str, xml: &str| {
-        let gone = Gone {
-            id: "R&D".into(),
-            to: to.map(str::to_owned),
-        };
         let mut bytes = xml.as_bytes().to_vec();
-        let left = gone.lead_in(element.as_bytes(), &mut bytes);
+        let left = style_family::rename_in_bytes(&mut bytes, element.as_bytes(), "R&D", to);
         assert_eq!(left, bytes != xml.as_bytes(), "{xml}");
         String::from_utf8(bytes).expect("still text")
     };

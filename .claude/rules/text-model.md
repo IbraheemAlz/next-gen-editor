@@ -120,8 +120,11 @@ paths:
     cuts out a style the document has no more. Both halves of a linked style go. Word's own stay (`is_own_style`). Every change
     of a definition passes `settled_change`: no style is based on itself or on one of its heirs, no name is taken twice.
     A recorded change read from a file stands in the model AND as bytes in the bag of its paragraph or run: whoever changes the
-    record takes the bytes away (`without_change_fragment`, `drop_format_change_records`), and the writer spells it. The bytes
-    of fields, runs without text and controls still name the style (#1378).
+    record takes the bytes away (`without_change_fragment`, `drop_format_change_records`), and the writer spells it. Bytes that
+    go back as they were read (around a field's result and a control, a run without text, an object) name the style too:
+    `rename_in_bytes` changes the name where it stands (#1378).
+  - What lists styles asks again when `SelectionChanged.styles_revision` moves (`createEditorState().stylesRevision`, #1377):
+    with an edit of a style, its undo and redo. It is a question of two pointers, so a letter costs nothing.
   - In the menu each row has a list of its own (`StyleRow`: "…", right click, forward arrow), opened UNDER the row: the menu
     scrolls and would cut off one beside it. A new thing to do with a style is an item there.
 

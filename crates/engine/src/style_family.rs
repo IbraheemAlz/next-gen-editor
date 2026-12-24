@@ -43,37 +43,43 @@ impl Gone {
     fn lead(&self, named: &mut Option<String>) -> bool {
         self.hand_over(named, self.to.as_ref())
     }
+}
 
-    /// [`Self::lead`] for the elements `<w:rStyle>` or `<w:pStyle>` of `xml`.
-    fn lead_in(&self, element: &[u8], xml: &mut Vec<u8>) -> bool {
-        /* Hardly any bytes name a style. */
-        if find(xml, 0, element).is_none() {
-            return false;
-        }
-        let to = self.to.as_deref().filter(|to| *to != self.id).map(encode);
-        let head = Head::of_field(xml);
-        let (mut out, mut done) = (Vec::with_capacity(xml.len()), 0);
-        for (i, node) in head.nodes.iter().enumerate() {
-            if head.name(i) != element || head.val(i).as_ref() != Some(&self.id) {
-                continue;
-            }
-            let cut = match &to {
-                Some(_) => head.val_range(i),
-                None => Some(node.tag.start..node.end),
-            };
-            if let Some(cut) = cut.filter(|cut| cut.start >= done) {
-                out.extend_from_slice(&xml[done..cut.start]);
-                out.extend_from_slice(to.as_deref().unwrap_or_default().as_bytes());
-                done = cut.end;
-            }
-        }
-        if done == 0 {
-            return false;
-        }
-        out.extend_from_slice(&xml[done..]);
-        *xml = out;
-        true
+/// `to` where the elements `element` (`rStyle`, `pStyle`) of `xml` name the
+/// style `id`, or without them when there is none; whether one did.
+pub(crate) fn rename_in_bytes(
+    xml: &mut Vec<u8>,
+    element: &[u8],
+    id: &str,
+    to: Option<&str>,
+) -> bool {
+    /* Hardly any bytes name a style. */
+    if find(xml, 0, element).is_none() {
+        return false;
     }
+    let to = to.filter(|to| *to != id).map(encode);
+    let head = Head::of_field(xml);
+    let (mut out, mut done) = (Vec::with_capacity(xml.len()), 0);
+    for (i, node) in head.nodes.iter().enumerate() {
+        if head.name(i) != element || head.val(i).as_deref() != Some(id) {
+            continue;
+        }
+        let cut = match &to {
+            Some(_) => head.val_range(i),
+            None => Some(node.tag.start..node.end),
+        };
+        if let Some(cut) = cut.filter(|cut| cut.start >= done) {
+            out.extend_from_slice(&xml[done..cut.start]);
+            out.extend_from_slice(to.as_deref().unwrap_or_default().as_bytes());
+            done = cut.end;
+        }
+    }
+    if done == 0 {
+        return false;
+    }
+    out.extend_from_slice(&xml[done..]);
+    *xml = out;
+    true
 }
 
 /// What goes together: the halves of a linked style are one style.
@@ -97,7 +103,7 @@ impl Leaving {
         ];
         halves.into_iter().fold(false, |left, (element, gone)| {
             let gone = gone.as_ref();
-            gone.is_some_and(|gone| gone.lead_in(element, xml)) || left
+            gone.is_some_and(|g| rename_in_bytes(xml, element, &g.id, g.to.as_deref())) || left
         })
     }
 
