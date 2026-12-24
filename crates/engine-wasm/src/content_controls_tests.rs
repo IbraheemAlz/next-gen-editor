@@ -745,6 +745,10 @@ mod field_code;
 #[path = "control_split_tests.rs"]
 mod split;
 
+/// Issue #1088 — copied, cut and pasted.
+#[path = "control_copy_tests.rs"]
+mod copied;
+
 /// Issue #1014 — their formatting in the file and their text in a PDF.
 #[path = "form_field_look_tests.rs"]
 mod form_field_look;

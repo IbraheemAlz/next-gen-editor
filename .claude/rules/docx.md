@@ -849,7 +849,8 @@ the writer replays:
   every envelope balanced whatever an edit did to its ends (a closer whose
   opener was deleted is skipped; an unclosed envelope closes at the
   container end). Travel rules: split keeps `before` left and `after`
-  right, merge keeps both blocks' markup, clipboard fragments carry none.
+  right, merge keeps both blocks' markup, a clipboard fragment keeps the
+  content controls it holds whole (`control_copy`) and nothing else.
   Never re-add an index-keyed side table for these.
 - **Self-closing `<w:p …/>`** is one `Empty` event: both walkers
   (`parts::document`, `parts::table`) must handle it, or the paragraph
@@ -923,7 +924,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
 - `<w:p>` / `<w:r>` / `<w:t>` attributes (rsids, `w14:paraId` /
   `w14:textId`, `xml:space`) re-emit verbatim; a split gives the paragraph
   identity (`w14:paraId` / `w14:textId`) to the LEFT half only; clipboard
-  fragments carry no markup.
+  fragments carry no markup but content controls (#1088).
 - Source run boundaries are writer cut points, so equally formatted
   source runs come back as their own `<w:r>`; consecutive tab / break /
   text segments of one source run share one `<w:r>`. A run's range grows

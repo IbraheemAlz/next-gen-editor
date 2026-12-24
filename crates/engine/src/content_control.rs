@@ -755,6 +755,8 @@ pub fn with_placeholder_flag(open_xml: &[u8], on: bool) -> Option<Vec<u8>> {
 pub(crate) enum Another {
     /// It is the rest of it, behind a cut.
     Half,
+    /// It is a copy of it.
+    Copy,
 }
 
 /// The ids a control made from one that says `unnamed` can get, the first one
@@ -775,8 +777,9 @@ pub(crate) fn hash(bytes: &[u8]) -> u64 {
 }
 
 /// The opener of a control that is made from this one: it gets an id that is
-/// not in `taken` (and is from now on), and no data binding (one node of the
-/// custom XML fills one control). `None` when it is no control.
+/// not in `taken` (and is from now on). The rest of a cut one has no data
+/// binding (one node of the custom XML is all of a control's text), a copy
+/// shows the same data. `None` when it is no control.
 pub(crate) fn as_another(
     open_xml: &[u8],
     why: Another,
@@ -785,12 +788,31 @@ pub(crate) fn as_another(
     let h = Head::parse(open_xml)?;
     let unnamed = h.without(&[b"id", b"dataBinding"]);
     let id = ids_of(why, &unnamed).find(|id| taken.insert(*id))?;
-    let xml = h.without(&[b"dataBinding"]);
+    let xml = match why {
+        Another::Half => h.without(&[b"dataBinding"]),
+        Another::Copy => open_xml.to_vec(),
+    };
     let h = Head::parse(&xml)?;
     match h.prop(b"id") {
         Some(i) => Some(h.with_attr(i, "val", Some(&id.to_string()))),
         None => h.with_prop(&format!("<w:id w:val=\"{id}\"/>"), b"tag"),
     }
+}
+
+/// The opener without what it names in other parts of its file: the data it is
+/// bound to, the entry its prompt is from.
+pub(crate) fn without_parts(open_xml: &[u8]) -> Vec<u8> {
+    let head = Head::parse(open_xml);
+    head.map_or_else(
+        || open_xml.to_vec(),
+        |h| h.without(&[b"dataBinding", b"placeholder"]),
+    )
+}
+
+/// Whether what the control shows is not its text but the control itself: its
+/// prompt, a check box, a picture. It goes where that goes.
+pub(crate) fn goes_with_content(open_xml: &[u8]) -> bool {
+    ContentControl::parse(open_xml).is_some_and(|k| k.placeholder || !k.has_placeholder())
 }
 
 /// Whether the control `second` was cut off `first`, perhaps before the file
@@ -1785,11 +1807,7 @@ pub(crate) fn drop_covered_controls(markers: &mut Vec<SourceMarker>, s: u32, e: 
         let drop = if a == b {
             s < a && b < e
         } else {
-            covered
-                && (s < a
-                    || b < e
-                    || ContentControl::parse(&markers[o].xml)
-                        .is_some_and(|k| k.placeholder || !k.has_placeholder()))
+            covered && (s < a || b < e || goes_with_content(&markers[o].xml))
         };
         if drop {
             gone.extend([o, c]);

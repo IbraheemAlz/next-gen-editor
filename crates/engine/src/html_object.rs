@@ -7,11 +7,12 @@
 
 use crate::chart::ChartSpec;
 use crate::html::{HtmlTarget, PictureSkip, escape_text_into, push_attr};
+use crate::html_control::CopiedControl;
 use crate::html_tags::attr;
 use crate::html_text::push_text;
 use crate::{Block, DocumentTree, Field, FieldSource, ImageBlob};
 use crate::{InlineKind, InlineObject, NoteKind, Paragraph};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
 /// The object an element stands for; empty for one that cannot travel.
@@ -36,6 +37,12 @@ pub trait ObjectWriter {
     /// What `field`, a text form field, was read from, its code as it is now.
     fn form(&self, field: &Field) -> Option<Vec<u8>>;
 
+    /// The content control that begins with the markup `open`, without what
+    /// is in it ([`crate::html_control`]).
+    fn control(&self, _open: &[u8]) -> Option<CopiedControl> {
+        None
+    }
+
     /// Writes what stands in the notes of `kind`, a part of their own.
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_>;
 }
@@ -48,6 +55,11 @@ pub trait ObjectReader {
     fn object(&self, bytes: &[u8], taken: &dyn Fn(&str) -> bool) -> Option<PastedObject>;
 
     fn form(&self, bytes: &[u8]) -> Option<FieldSource>;
+
+    /// The markup the content control in `bytes` begins with.
+    fn control(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// An object to put into a document, and what it needs there.
@@ -63,14 +75,19 @@ pub struct PastedObject {
 
 /// What the writer of a copy knows of its objects.
 pub(crate) struct Objects<'a> {
-    write: Option<&'a dyn ObjectWriter>,
+    pub(crate) write: Option<&'a dyn ObjectWriter>,
     written: Cell<usize>,
+    /// Which parts of its file a control may name, asked once.
+    pub(crate) parts: OnceCell<Option<String>>,
 }
 
 impl<'a> Objects<'a> {
     pub(crate) fn new(write: Option<&'a dyn ObjectWriter>) -> Self {
-        let written = Cell::new(0);
-        Objects { write, written }
+        Objects {
+            write,
+            written: Cell::new(0),
+            parts: OnceCell::new(),
+        }
     }
 
     /// From here on `write` writes them.
@@ -79,7 +96,7 @@ impl<'a> Objects<'a> {
     }
 
     /// Whether one more may travel.
-    fn one_more(&self) -> bool {
+    pub(crate) fn one_more(&self) -> bool {
         let written = self.written.get();
         self.written.set(written + 1);
         written < MAX_OBJECTS
@@ -181,7 +198,7 @@ pub fn travels_whole(kind: &InlineKind) -> bool {
 impl HtmlTarget<'_> {
     /// What the attribute `payload` holds, `most` bytes of it; `None` when
     /// this paste has read as many as it may.
-    fn payload(&mut self, payload: &str, most: usize) -> Option<Vec<u8>> {
+    pub(crate) fn payload(&mut self, payload: &str, most: usize) -> Option<Vec<u8>> {
         self.carried += 1;
         (self.carried <= MAX_OBJECTS && payload.len() / 4 * 3 <= most)
             .then(|| crate::base64::decode(payload.trim()))

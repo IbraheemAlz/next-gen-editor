@@ -23443,7 +23443,8 @@ impl Engine {
                 .with_text_width(room.width_twips())
                 .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
-                .with_object_reader(&objects);
+                .with_object_reader(&objects)
+                .without_controls(self.tracking_changes);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -23503,9 +23504,10 @@ impl Engine {
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
-        /* Issue #1120 — over a content control's first words: its text. */
+        /* Issue #1120 — over a content control's first words: its text (a
+        control of the copy stands beside it, issue #1088). */
         let new_doc = match blocks_in.first() {
-            Some(engine::Block::Paragraph(p0)) => {
+            Some(engine::Block::Paragraph(p0)) if p0.source_markup.is_none() => {
                 let len = p0.text.len() as u32;
                 into.text_in_its_control(new_doc, (&replaced.0, &replaced.1), &from, len)
             }

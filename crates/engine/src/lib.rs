@@ -75,6 +75,7 @@ mod backspace_tests;
 mod block_remap;
 pub mod chart;
 pub mod content_control;
+mod control_copy;
 pub mod control_date;
 mod control_locks;
 mod control_split;
@@ -539,6 +540,7 @@ pub mod html;
 mod html_cell_text;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
+pub mod html_control;
 /// Issue #1042 — the class rules of a page's style sheets.
 mod html_css;
 /// Issue #1002 — a field across the HTML clipboard.
@@ -3070,9 +3072,9 @@ pub enum BodyFragment {
 ///
 /// Travel rules mirror the paragraph mark: a split keeps `before` on the
 /// left half and `after` on the right (the envelope keeps wrapping both),
-/// a merge keeps the head's `before` and the tail's `after`, and
-/// clipboard fragments carry none (a paste never transplants a content
-/// control's envelope).
+/// a merge keeps the head's `before` and the tail's `after`, and of a
+/// clipboard fragment only the content controls it holds whole go along
+/// ([`control_copy`]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct BodyPassthrough {
@@ -12827,6 +12829,9 @@ impl DocumentTree {
         whose tables would nest past `MAX_TABLE_NESTING` cells at `at` is
         flattened to the room left there (the caret's cells count). Phase 3
         (#40) — no paste may transplant a section break. */
+        let roomy = control_copy::around_some(blocks_in)
+            .then(|| self.with_room_for_controls((&target, offset), blocks_in));
+        let blocks_in = roomy.as_deref().unwrap_or(blocks_in);
         let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
         let new_text = |b: &Block| match b {
             Block::Paragraph(p) => Block::Paragraph(strip_section_marker(p.clone())),
@@ -14914,12 +14919,10 @@ fn walk_paragraphs<'a, F: FnMut(&'a Paragraph)>(
 /// part of the document.
 fn strip_section_marker(mut p: Paragraph) -> Paragraph {
     p.section_end = None;
-    /* Issue #120 — a clipboard fragment never transplants the block-level
-    envelope markup (a content control's `<w:sdt>`, a bookmark) either. */
-    p.body_xml = None;
-    /* Issues #199 / #106 — nor the source paragraph's identity
-    (`w14:paraId`) and rsids: a pasted copy is a new paragraph. */
-    p.source_markup = None;
+    /* Issues #120 / #199 / #106 — nor the markup of its source, its identity
+    (`w14:paraId`) and rsids: a pasted copy is a new paragraph. Of all that
+    only its content controls go along (issue #1088). */
+    control_copy::keep_controls(&mut p);
     /* Issue #262 — nor a tracked change on the source paragraph's mark. */
     p.mark_revisions.clear();
     p

@@ -7,23 +7,23 @@ use super::*;
 use crate::review_record_tests::check;
 use format_docx::test_fixtures::docx_with_body;
 
-fn r(text: &str) -> String {
+pub(super) fn r(text: &str) -> String {
     format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
 }
 
-fn p(content: &str) -> String {
+pub(super) fn p(content: &str) -> String {
     format!("<w:p>{content}</w:p>")
 }
 
 /// A control of the kind `kind` says (nothing: rich text).
-fn control_of(id: u32, kind: &str, content: &str) -> String {
+pub(super) fn control_of(id: u32, kind: &str, content: &str) -> String {
     format!(
         "<w:sdt><w:sdtPr><w:id w:val=\"{id}\"/>{kind}</w:sdtPr>\
          <w:sdtContent>{content}</w:sdtContent></w:sdt>"
     )
 }
 
-fn rich(id: u32, content: &str) -> String {
+pub(super) fn rich(id: u32, content: &str) -> String {
     control_of(id, "", content)
 }
 
@@ -40,12 +40,12 @@ fn enter(e: &mut Engine) -> Event {
 
 /// The body of the saved file: `<` a control begins, `>` ends, `|` between two
 /// paragraphs, `~` for a line break.
-fn shape(e: &mut Engine) -> String {
+pub(super) fn shape(e: &mut Engine) -> String {
     let xml = saved(e);
     drawn(&xml[xml.find("<w:body>").expect("a body")..])
 }
 
-fn drawn(xml: &str) -> String {
+pub(super) fn drawn(xml: &str) -> String {
     let mut out = String::new();
     let mut rest = xml;
     let mut paragraphs = 0;
@@ -70,7 +70,7 @@ fn drawn(xml: &str) -> String {
     out
 }
 
-fn ids(xml: &str) -> Vec<&str> {
+pub(super) fn ids(xml: &str) -> Vec<&str> {
     let after = xml.split("<w:id w:val=\"").skip(1);
     after.filter_map(|s| s.split('"').next()).collect()
 }

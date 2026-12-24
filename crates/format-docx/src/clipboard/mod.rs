@@ -20,8 +20,11 @@ use crate::media_plan::{
 };
 use crate::opc::brought::{Brought, Row, Source};
 use crate::opc::zipped;
+use crate::parts::glossary::{GLOSSARY_PART, placeholder_text};
 use crate::schema::family::NsFamily;
 use crate::writer::{self, push_escaped_attr};
+use engine::content_control::ContentControl;
+use engine::html_control::CopiedControl;
 use engine::html_object::ObjectWriter;
 use engine::media::MAX_CLIPBOARD_MEDIA_BYTES;
 use engine::{DocumentTree, Field, InlineKind, InlineObject, NoteKind};
@@ -29,6 +32,8 @@ use filter::{Markup, Place, filtered};
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 
+/// What ends a content control.
+const CONTROL_END: &str = "</w:sdtContent></w:sdt>";
 const MAIN: &str = "word/document.xml";
 const MAIN_RELS: &str = "word/_rels/document.xml.rels";
 /// Which lists the text in the object is in: a line for each, its number and
@@ -89,6 +94,7 @@ impl<'a> ObjectCopier<'a> {
     /// The main part around `runs` that leaves, and what goes with it.
     fn leaving(
         &self,
+        what: Markup,
         runs: &str,
         links: Vec<(String, String)>,
     ) -> Option<(Vec<u8>, Leaving<'_, 'a>)> {
@@ -105,7 +111,7 @@ impl<'a> ObjectCopier<'a> {
             out: Brought::default(),
             lists: BTreeSet::new(),
         };
-        let main = filtered(markup.as_bytes(), Markup::Object, &mut place)?;
+        let main = filtered(markup.as_bytes(), what, &mut place)?;
         Some((main, place))
     }
 
@@ -211,7 +217,8 @@ impl<'a> ObjectCopier<'a> {
 impl ObjectWriter for ObjectCopier<'_> {
     fn object(&self, object: &InlineObject) -> Option<Vec<u8>> {
         let (runs, links) = writer::object_runs(self.doc, &self.with_named_pictures(object))?;
-        let (main, place) = self.leaving(&self.with_shape_types(runs), links)?;
+        let runs = self.with_shape_types(runs);
+        let (main, place) = self.leaving(Markup::Object, &runs, links)?;
         if place.out.size() + main.len() > MAX_CLIPBOARD_MEDIA_BYTES {
             return None;
         }
@@ -224,7 +231,18 @@ impl ObjectWriter for ObjectCopier<'_> {
         let open = writer::field_opening(field)?;
         let close = std::str::from_utf8(&field.source.as_deref()?.close).ok()?;
         let runs = [&open, "<w:r><w:t>x</w:t></w:r>", close].concat();
-        Some(self.leaving(&runs, Vec::new())?.0)
+        Some(self.leaving(Markup::Object, &runs, Vec::new())?.0)
+    }
+
+    fn control(&self, open: &[u8]) -> Option<CopiedControl> {
+        let runs = [std::str::from_utf8(open).ok()?, CONTROL_END].concat();
+        let (markup, _) = self.leaving(Markup::Control, &runs, Vec::new())?;
+        let prompt = ContentControl::parse(open)?.placeholder_part;
+        let prompt = prompt.and_then(|name| {
+            let package = self.doc.source_package.as_deref()?;
+            placeholder_text(package.entry(GLOSSARY_PART)?, &name)
+        });
+        Some(CopiedControl { markup, prompt })
     }
 
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_> {

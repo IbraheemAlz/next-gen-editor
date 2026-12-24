@@ -13,11 +13,13 @@
 //! The markup is untrusted: what is open, how far an end tag looks for its
 //! start tag and how deep tables nest is bounded, and nothing is read twice.
 
+use crate::control_copy::stand_around;
 use crate::html::{
     COPIED_MARK, HtmlTarget, LINK_TARGET, extract_attr, find_ci, parse_img, safe_link_target,
 };
 use crate::html_cell_text::{self, GivenBy};
 use crate::html_char_style::CharStyleSpan;
+use crate::html_control::HeldControl;
 use crate::html_css::Sheet;
 use crate::html_field::{FieldPart, OpenField, declared_code, declared_lock, field_parts};
 use crate::html_grid::{Fill, TableBuild};
@@ -268,6 +270,8 @@ struct Open<'h> {
     replaced: bool,
     /// Issue #1002 — it is the result of this field.
     field: Option<HeldField>,
+    /// Issue #1088 — it is what is in this content control.
+    control: Option<HeldControl>,
 }
 
 /// A field whose result an element holds.
@@ -365,6 +369,9 @@ pub(crate) fn read_html(
         p.text.push(' ');
         if let Some(run) = p.spans.last_mut().filter(|run| run.end == end) {
             run.end += 1;
+        }
+        if let Some(markup) = p.source_markup.as_deref_mut() {
+            markup.text_len += 1;
         }
     }
     blocks
@@ -800,6 +807,7 @@ impl<'h> Reader<'h, '_, '_> {
             list: None,
             replaced: false,
             field: None,
+            control: None,
         });
         /* Issue #1085 — what Word for the web says of the paragraph it is in. */
         if let Some(props) = attr(body, "data-ccp-props") {
@@ -827,6 +835,16 @@ impl<'h> Reader<'h, '_, '_> {
             return;
         }
         if self.look().shows != Shows::All {
+            return;
+        }
+        if let Some(control) = self.target.carried_control(body) {
+            self.cur.controls.begin(self.cur.text.len(), &control);
+            let (number, block) = (self.number, None);
+            self.open[open].control = Some(HeldControl {
+                control,
+                number,
+                block,
+            });
             return;
         }
         let css = self.sheet.declared("span", body);
@@ -932,11 +950,28 @@ impl<'h> Reader<'h, '_, '_> {
             .collect();
         while self.open.len() > at {
             self.forget(self.open.len() - 1);
-            let over = self.open.pop();
-            self.end_field(over.and_then(|o| o.field));
+            let Some(over) = self.open.pop() else { break };
+            self.end_field(over.field);
+            self.end_control(over.control);
         }
         for (name, body) in carried {
             self.push(name, body);
+        }
+    }
+
+    /// What stood in the content control `held` is over (issue #1088).
+    fn end_control(&mut self, held: Option<HeldControl>) {
+        let Some(held) = held else { return };
+        if let Some(from) = held.block {
+            let (open, prompt) = held.control.around_blocks();
+            if let Some(blocks) = self.scope().blocks.get_mut(from..) {
+                stand_around(blocks, open, prompt);
+            }
+        } else if held.number == self.number
+            && self.cur.controls.end(self.cur.text.len(), &held.control)
+        {
+            /* With nothing in it the control is there all the same. */
+            self.cur.line.blank();
         }
     }
 
@@ -1007,7 +1042,20 @@ impl<'h> Reader<'h, '_, '_> {
             return;
         }
         let (at, base) = (self.open.len(), self.base());
+        let control = (tag.name == "div")
+            .then(|| self.target.carried_control(tag.body))
+            .flatten();
         self.push(tag.name, tag.body);
+        if let Some(control) = control
+            && self.open.len() > at
+        {
+            let (number, block) = (self.number, Some(self.scope().blocks.len()));
+            self.open[at].control = Some(HeldControl {
+                control,
+                number,
+                block,
+            });
+        }
         let (around, own) = self.open.split_at_mut(at);
         if let [own] = own
             && is_list_element(&own.name)
