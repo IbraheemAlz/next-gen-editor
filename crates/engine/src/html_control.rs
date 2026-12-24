@@ -16,7 +16,7 @@ use crate::html_tags::attr;
 use crate::text_input::sanitize_input_text_lossy;
 use crate::{Block, BodyFragment, DocumentTree, MarkerRole, Paragraph, SourceMarker, SourceMarkup};
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -266,15 +266,15 @@ impl LineControls {
     /// The markup of the paragraph, whose text is `text` in the end: what came
     /// behind an end can have taken the space in front of it.
     pub(crate) fn finish(self, text: &str) -> Option<Box<SourceMarkup>> {
-        let whole = |c: &Rc<Carried>| {
-            let ends = self.0.iter().filter(|(_, other, _)| Rc::ptr_eq(c, other));
-            ends.count() == 2
-        };
+        let mut ends: HashMap<*const Carried, usize> = HashMap::new();
+        for (_, control, _) in &self.0 {
+            *ends.entry(Rc::as_ptr(control)).or_default() += 1;
+        }
         let mut upto = text.len() as u32;
         let mut markers: Vec<SourceMarker> = Vec::new();
         for (at, control, begins) in self.0.iter().rev() {
             upto = upto.min(crate::snap_offset(text, *at as u32));
-            if !whole(control) {
+            if ends.get(&Rc::as_ptr(control)) != Some(&2) {
                 continue;
             }
             let id = control.id;

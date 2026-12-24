@@ -257,7 +257,7 @@ impl Guided {
                 if over.is_none() || !open[k] || run.glyphs.is_empty() {
                     continue;
                 }
-                match here.iter_mut().find(|(of, ..)| *of == k) {
+                match here.iter_mut().rev().find(|(of, ..)| *of == k) {
                     Some((_, _, right)) => *right = x,
                     None => here.push((k, start, x)),
                 }
