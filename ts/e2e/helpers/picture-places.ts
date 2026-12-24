@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { settle } from './editor';
+import { ribbonTool, settle } from './editor';
 import { pageCard } from './bands';
 import { clickRect, images, type Img } from './images';
 import type { Framed } from './framed-pictures';
@@ -92,7 +92,7 @@ export const PLACES: Place[] = [
             const card = await pageCard(page, 0);
             await page.mouse.click(card.left + 96 + 4, card.bottom - 96 - 20);
             await expect(
-                page.getByRole('button', { name: 'Close footnote editing' }),
+                await ribbonTool(page, 'References', 'Close footnote editing'),
             ).toBeVisible();
         },
     },
