@@ -6,6 +6,7 @@ import {
     caretAtEdge,
     isModifierOnly,
     isTextKey,
+    pasteOver,
     pictureHittable,
     pictureSelection,
     planImageKey,
@@ -301,6 +302,19 @@ describe('pictureSelection / selectsPicture (#506)', () => {
         expect(selectsPicture(reply(5, 8, { area: 'TextBox', rid: '2@0' }), boxed)).toBe(false);
         expect(selectsPicture(reply(5, 8), boxed), 'still in the body').toBe(false);
         expect(selectsPicture({ type: 'PONG' } as Event, body())).toBe(false);
+    });
+});
+
+describe('pasteOver (#789)', () => {
+    it('replaces a picture the user selected: its sentinel, from where it starts', () => {
+        expect(pasteOver(body(), false)).toEqual({
+            select: pictureSelection(body()),
+            at: { path: body().path, offset: 5 },
+        });
+    });
+
+    it('keeps a picture that was only just put in: the paste goes to the caret behind it', () => {
+        expect(pasteOver(body(), true)).toBeUndefined();
     });
 });
 

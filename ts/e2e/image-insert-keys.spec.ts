@@ -428,6 +428,7 @@ test.describe('with a picture selected, typing and Enter act AFTER it (#780)', (
  * would show in front of the first `aa`. */
 test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the picture (#789)', () => {
     const PIC = '\u{FFFC}';
+    const PIC_BYTES = 3;
     const LINES = [`a1${PIC}b1`, `a2${PIC}b2`, `a3${PIC}b3`];
 
     test.beforeEach(async ({ page, context }) => {
@@ -595,6 +596,70 @@ test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the pict
         }
     });
 
+    /** A screenshot-like clipboard: a square picture and no text. */
+    async function copyScreenshot(page: Page, color: string, side: number): Promise<void> {
+        await page.evaluate(
+            async ({ color, side }) => {
+                const canvas = document.createElement('canvas');
+                canvas.width = side;
+                canvas.height = side;
+                const g = canvas.getContext('2d')!;
+                g.fillStyle = color;
+                g.fillRect(0, 0, side, side);
+                const blob = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), 'image/png'));
+                await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            },
+            { color, side },
+        );
+    }
+
+    /* Two screenshots in a row: the first one wears the handles because it was
+       just put in (#506), and the second paste must not take its place. Word's
+       caret is behind a new picture (K1). Between the pastes nothing reads the
+       text: `textWithPictures` selects the whole document, which a paste still
+       on its way would replace. */
+    test('a picture that was only just put in is kept: the next paste goes behind it', async ({
+        page,
+    }) => {
+        const handles = page.locator('.image-handles');
+        const lastLine = page.locator('.a11y-mirror p').last();
+        await page.keyboard.press('Control+End');
+        await copyScreenshot(page, RED, 80);
+        await page.keyboard.press('Control+v');
+        await waitForImages(page, 4);
+        await expect(handles).toHaveCount(1);
+        await copyScreenshot(page, GREEN, 40);
+        await page.keyboard.press('Control+v');
+        const pasted = (await waitForImages(page, 5)).slice(3).sort((a, b) => a.at - b.at);
+        expect(pasted.map((im) => Math.round((im.width_emu * 96) / 914_400))).toEqual([80, 40]);
+        await expectPainted(page, pasted[0]!.rect, RED);
+        await expectPainted(page, pasted[1]!.rect, GREEN);
+
+        /* Text goes behind it as well. */
+        await page.evaluate(() => navigator.clipboard.writeText('T'));
+        await page.keyboard.press('Control+v');
+        await expect(lastLine).toContainText('T');
+        await expect(handles).toHaveCount(0);
+        expect(await caretBox(page), 'the caret is back').not.toBeNull();
+
+        /* And behind a picture from the toolbar, pasted unformatted. */
+        await insertPng(page, RED, { width: 120, height: 60 });
+        await waitForImages(page, 6);
+        await expect(handles).toHaveCount(1);
+        await page.evaluate(() => navigator.clipboard.writeText('U'));
+        await page.keyboard.press('Control+Shift+v');
+        await expect(lastLine).toContainText('U');
+        const all = [LINES[0], LINES[1], `a3${PIC}b3${PIC}${PIC}T${PIC}U`].join('\n');
+        expect(await textWithPictures(page)).toBe(all);
+
+        /* Clicked, that same picture is replaced. */
+        const toolbar = (await images(page)).find((im) => im.at === 'a3b3T'.length + 3 * PIC_BYTES);
+        await clickPicture(page, toolbar!.rect);
+        await page.keyboard.press('Control+v');
+        await waitForImages(page, 5);
+        expect(await textWithPictures(page)).toBe(all.replace(`T${PIC}U`, 'TUU'));
+    });
+
     test('a pasted picture takes the selected one\'s place; an empty clipboard changes nothing', async ({
         page,
     }) => {
@@ -604,17 +669,7 @@ test.describe('with a picture selected, Tab, PageDown and Ctrl+V act on the pict
         expect(await selected(page), 'nothing to paste: still selected').toBe(1);
         expect(await textWithPictures(page)).toBe(LINES.join('\n'));
 
-        /* A screenshot-like clipboard: a picture and no text. */
-        await page.evaluate(async (fill) => {
-            const canvas = document.createElement('canvas');
-            canvas.width = 80;
-            canvas.height = 80;
-            const g = canvas.getContext('2d')!;
-            g.fillStyle = fill;
-            g.fillRect(0, 0, 80, 80);
-            const blob = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), 'image/png'));
-            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        }, RED);
+        await copyScreenshot(page, RED, 80);
         await page.keyboard.press('Control+v');
         await expect
             .poll(async () => (await images(page))[1]?.width_emu)
@@ -714,7 +769,13 @@ test.describe('a picture inside a text box (#554, #506)', () => {
         await expect.poll(rids).toEqual(['1@0/1@0']);
         await page.keyboard.press('Control+z');
         await expect.poll(rids).toEqual(['1@0', '1@0/1@0']);
-        /* Back in the body, its text is what it was. */
+        /* The undo shows the picture selected again (#789), so the first
+           Escape leaves the picture and the second its box. Back in the body,
+           its text is what it was. */
+        await expect(handles).toHaveCount(1);
+        await page.keyboard.press('Escape');
+        await expect(handles).toHaveCount(0);
+        expect(await editing(), 'still in the box').toBe('1@0');
         await page.keyboard.press('Escape');
         await expect.poll(editing).toBeNull();
         expect(await documentText(page)).toBe(before);

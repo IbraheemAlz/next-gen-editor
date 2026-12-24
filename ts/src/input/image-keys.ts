@@ -39,7 +39,10 @@
  *     paste REPLACES the picture, one undo step (`HiddenInput` puts the
  *     sentinel in the engine's selection right before the command that
  *     inserts; nothing to paste = nothing happens), and Ctrl+Z shows the
- *     picture selected again.
+ *     picture selected again. A picture that is selected only because it
+ *     was just put in is not replaced: the paste goes in behind it, where
+ *     Word's caret is after an insert (K1), so two screenshots pasted in a
+ *     row are two pictures (`pasteOver`).
  *   - Escape and Home / End leave the selection with the caret just BEFORE
  *     the anchor and go on (Escape stops there): the start / end of the
  *     picture's line, as in Word.
@@ -437,6 +440,18 @@ export function pictureSelection(img: Pick<KeyedImage, 'path' | 'at'>): Command 
     const start: LogicalPos = { path: img.path, offset: img.at };
     const end: LogicalPos = { path: img.path, offset: img.at + SENTINEL_LEN };
     return { type: 'SET_SELECTION', range: { start, end }, caret: end };
+}
+
+/** Issue #789 — what a paste replaces while `img` is object-selected: the
+ *  command that selects it and where it starts. `undefined` for a picture that
+ *  is selected only because it was just put in (`inserted`): it stays, and the
+ *  paste goes to the engine's caret, right behind it. */
+export function pasteOver(
+    img: Pick<KeyedImage, 'path' | 'at'>,
+    inserted: boolean,
+): { select: Command; at: LogicalPos } | undefined {
+    if (inserted) return undefined;
+    return { select: pictureSelection(img), at: { path: img.path, offset: img.at } };
 }
 
 /** Whether the engine's reply to `pictureSelection(img)` selected exactly

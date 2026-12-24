@@ -277,6 +277,11 @@ export interface ImageAddr {
      *  what the key path needs meanwhile. The first refresh that lists the
      *  picture drops it; one that does not drops the selection. */
     unlisted?: { rtl: boolean };
+    /** Issue #789 — the picture is selected because it was just put in (a
+     *  paste, the toolbar), not because the user selected it: a paste goes
+     *  in behind it instead of replacing it (`pasteOver`). A click or Tab
+     *  selects it for good (`selectImage` leaves this out). */
+    inserted?: true;
 }
 const [imageRectsSig, setImageRectsSig] = createSignal<ImageRectCss[]>([]);
 const [selectedImageSig, setSelectedImageSig] = createSignal<ImageAddr | null>(null);
@@ -404,6 +409,10 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
     }
     return undefined;
 }
+
+/** Issue #789 — whether the selected picture is selected only because it was
+ *  just put in (`ImageAddr.inserted`). */
+export const pictureJustInserted = (): boolean => selectedImageSig()?.inserted === true;
 
 /** Issue #789 — whether `range` covers exactly the picture's sentinel. */
 export const coversPicture = (range: LogicalRange, im: Pick<ImageAddr, 'path' | 'at'>): boolean =>
@@ -665,7 +674,12 @@ export function createEngineStore(client: EngineClient) {
                     setSelectedImageSig(null);
                 } else if (sel?.unlisted) {
                     /* Issue #506 — the inserted picture is listed now. */
-                    setSelectedImageSig({ path: sel.path, at: sel.at, story: sel.story });
+                    setSelectedImageSig({
+                        path: sel.path,
+                        at: sel.at,
+                        story: sel.story,
+                        inserted: true,
+                    });
                 }
             });
         } catch (e) {
@@ -739,6 +753,7 @@ export function createEngineStore(client: EngineClient) {
             at: cmd.at.offset,
             story: [],
             unlisted: { rtl: evt.paragraph_direction === 'Rtl' },
+            inserted: true,
         });
     });
 

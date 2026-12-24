@@ -328,6 +328,9 @@ impl Engine {
                 }
                 _ => TextIntent::Inert,
             },
+            /* Issue #789 — a paste that brings nothing edits nothing
+            (`do_paste_plain`), so it must not empty a selected field text. */
+            Command::PastePlain { text } if text.is_empty() => TextIntent::Inert,
             Command::PastePlain { text } => {
                 let caret = self
                     .selection

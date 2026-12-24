@@ -21488,6 +21488,13 @@ impl Engine {
     /// caret-relative path (so it still picks up any pending sticky style).
     fn do_paste_plain(&mut self, text: String) -> Event {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        /* Issue #789 — nothing to put in (every character was one a document
+        cannot hold, and the door dropped it): the document and the selection
+        stay, as for a rich paste without content below. Going on would
+        replace the selection by nothing, which deletes a selected picture. */
+        if normalized.is_empty() {
+            return self.selection_changed();
+        }
         if self.story_active() {
             return self.story_paste_plain(normalized);
         }

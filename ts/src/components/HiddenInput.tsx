@@ -17,6 +17,7 @@ import {
     editingStoryForPointer,
     fieldCodeViewForKeys,
     leaveImageSelection,
+    pictureJustInserted,
     sameImageAddr,
     selectImage,
     selectedImageForKeys,
@@ -25,6 +26,7 @@ import {
 import { editShortcut } from '../input/edit-shortcuts';
 import {
     isModifierOnly,
+    pasteOver,
     pictureSelection,
     planImageKey,
     runImageKey,
@@ -576,9 +578,10 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        engine's selection right before the command that inserts is posted, so
        nothing can come between the two, and nothing at all happens when there
        is nothing to paste. The object selection ends there; the caret and the
-       selection stay undrawn until the paste is answered. A refused paste (a
-       protected document) leaves the engine's selection on the picture, which
-       is then shown selected again. */
+       selection stay undrawn until the paste is answered. A paste that is
+       refused (a protected document) or brings nothing leaves the engine's
+       selection on the picture, which is then shown selected again. A picture
+       that was only just put in stays, the paste goes behind it (`pasteOver`). */
     const pasteHere = async (opts: Pick<PasteOptions, 'data' | 'forcePlain'>): Promise<void> => {
         const target = { ...opts, caret: props.store.caretLogical };
         const picture = selectedImageForKeys();
@@ -595,9 +598,10 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                        being read: paste where the caret is now. */
                     const now = selectedImageForKeys();
                     if (!now || !sameImageAddr(now, picture)) return undefined;
-                    void props.client.dispatch(pictureSelection(picture));
+                    const over = pasteOver(picture, pictureJustInserted());
+                    if (over) void props.client.dispatch(over.select);
                     leaveImageSelection(settled);
-                    return { path: picture.path, offset: picture.at };
+                    return over?.at;
                 },
             });
         } finally {
