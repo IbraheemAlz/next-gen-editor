@@ -301,6 +301,21 @@ export const parts = async (page: Page): Promise<Record<string, string>> =>
 export const documentXmlOf = async (page: Page): Promise<string> =>
     (await parts(page))['word/document.xml']!;
 
+/** The cells of a part's first table, one line a row: `a | b`. */
+export const cellsOf = (xml: string): string[] =>
+    (/<w:tbl>.*?<\/w:tbl>/s.exec(xml)?.[0] ?? '')
+        .split('</w:tr>')
+        .slice(0, -1)
+        .map((row) =>
+            row
+                .split('</w:tc>')
+                .slice(0, -1)
+                .map((cell) =>
+                    [...cell.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((t) => t[1]).join(''),
+                )
+                .join(' | '),
+        );
+
 /** What stands on every page, header, footer and notes with it: the text a
  *  reader takes out of the exported PDF, one string a page, a line of the page
  *  as `|`. */

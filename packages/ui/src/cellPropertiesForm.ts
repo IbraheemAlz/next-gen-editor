@@ -19,6 +19,12 @@ const NO_BORDERS: BridgeCellBorders = {
     left: undefined,
 };
 
+/** Issue #1116 - the engine's `left` is a cell's leading edge, the right one in
+ *  a right-to-left table; the form speaks of the edges one sees. Its own
+ *  inverse. */
+const asSeen = (edges: BridgeCellBorders, rtl: boolean): BridgeCellBorders =>
+    rtl ? { ...edges, left: edges.right, right: edges.left } : edges;
+
 /** A cell by its place in the table's grid (issue #484). */
 export interface GridCell {
     row: number;
@@ -31,6 +37,7 @@ export type CellEdit = GridCell & ({ shading: Color | undefined } | { borders: B
 export interface CellPropertiesForm {
     /** The colour as it is typed; empty is no shading. */
     shading: Accessor<string>;
+    /** As one sees them: `left` is on the left of the page. */
     borders: Accessor<BridgeCellBorders>;
     setShading(hex: string): void;
     setBorders(next: BridgeCellBorders): void;
@@ -49,13 +56,15 @@ export function createCellPropertiesForm(
        stays every cell's own (they may differ). */
     let touched = { shading: false, borders: false };
     let opened = { shading: '', borders: '' };
+    let rtl = false;
 
     createComputed(
         on(open, (isOpen) => {
             if (!isOpen) return;
             const cell = shown();
             const hex = cell?.shading ? toHex(cell.shading) : '';
-            const edges = cell?.borders ?? NO_BORDERS;
+            rtl = cell?.table_bidi_visual === true;
+            const edges = asSeen(cell?.borders ?? NO_BORDERS, rtl);
             setShading(hex);
             setBorders(edges);
             opened = { shading: hex, borders: JSON.stringify(edges) };
@@ -90,7 +99,7 @@ export function createCellPropertiesForm(
             const lines = touched.borders && (many || JSON.stringify(edges) !== opened.borders);
             return cells.flatMap(({ row, col }) => [
                 ...(fill ? [{ row, col, shading: color }] : []),
-                ...(lines ? [{ row, col, borders: edges }] : []),
+                ...(lines ? [{ row, col, borders: asSeen(edges, rtl) }] : []),
             ]);
         },
     };
