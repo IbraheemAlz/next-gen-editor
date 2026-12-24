@@ -65,6 +65,8 @@ export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
 /* Issue #847 - the Format Painter's state. */
 export { createFormatPainter, formatPainterFor } from './formatPainter';
+/* Issue #938 - the theme colours of the document, for the palettes. */
+export { createThemeColors } from './themeColors';
 export type { FormatPainter, PainterMode } from './formatPainter';
 export { errorCommand } from './errorCommand';
 export type { ErrorEventLike } from './errorCommand';
@@ -283,6 +285,7 @@ export type {
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
+    BorderEdges,
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
@@ -391,6 +394,8 @@ export type {
     TableStyleSection,
     TableStyleTile,
     TableWidth,
+    ThemeColor,
+    ThemeSwatch,
     CellVerticalAlignment,
     StylePreview,
     CaptionLabel,

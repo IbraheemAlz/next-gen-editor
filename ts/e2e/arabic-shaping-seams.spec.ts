@@ -77,7 +77,7 @@ test('colouring one letter of an Arabic word keeps the word joined (#701)', asyn
     /* Select the teh and paint it red through the toolbar. */
     await select(page, bytes(text, 1), bytes(text, 2));
     await page.getByRole('button', { name: 'Text colour' }).click();
-    await page.getByRole('gridcell', { name: '#ff0000' }).click();
+    await page.getByRole('radio', { name: 'Red', exact: true }).click();
     await settle(page);
 
     /* The red span really landed on the teh alone: the toolbar's colour

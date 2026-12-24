@@ -151,8 +151,8 @@ pub use point_bounds::{
 /// Issue #503 (residue) - Word's 2..=96 eighth-point border stroke width.
 mod border_bounds;
 pub use border_bounds::{
-    MAX_BORDER_EIGHTH_PT, MIN_BORDER_EIGHTH_PT, border_size_in_bound, border_size_range,
-    clamp_border_eighth_pt, first_border_beyond_bound,
+    MAX_BORDER_EIGHTH_PT, MAX_BORDER_SPACE_PT, MIN_BORDER_EIGHTH_PT, border_size_in_bound,
+    border_size_range, clamp_border_eighth_pt, first_border_beyond_bound,
 };
 /// Issue #503 (item 1) - the restore-side clamp of both bounds above
 /// (`DocumentTree::repair_bounds`).
@@ -170,6 +170,7 @@ mod change_case;
 mod change_case_tests;
 /// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
+pub use direct_borders::{BorderEdges, BordersApart};
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;
@@ -371,6 +372,8 @@ pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
+#[cfg(test)]
+mod style_stories_tests;
 /* Issue #846 - links: finding, making, changing, removing; their look. */
 mod link_style;
 #[cfg(test)]
@@ -568,6 +571,8 @@ pub mod text_ground;
 /// every door text enters the model by).
 pub mod text_input;
 pub mod theme;
+/// Issue #938 — the theme colours a palette offers.
+pub mod theme_palette;
 
 pub mod toc;
 /// Issue #860 — the text watermark of the headers.
@@ -1783,6 +1788,11 @@ pub struct DocumentSettings {
     /// [`Self::shown_page_color`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_color: Option<[u8; 3]>,
+    /// Issue #938 — the theme colour [`Self::page_color`] is the value of
+    /// (`w:themeColor` / `w:themeTint` / `w:themeShade` of the same
+    /// element). Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_color_theme: Option<ThemeColorRef>,
     /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
     /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
     /// for (15 = Word 2013 and later). `None` = the element is absent. Read
@@ -1871,6 +1881,7 @@ impl Default for DocumentSettings {
             gutter_at_top: false,
             display_background: false,
             page_color: None,
+            page_color_theme: None,
             compatibility_mode: None,
         }
     }
@@ -3197,6 +3208,8 @@ pub struct SpanStyle {
     /// as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size_cs: Option<f32>,
+    /// `<w:color w:val>`; `auto` is [`text_ground::AUTOMATIC`]. What text is
+    /// painted in is [`Self::resolve_color`]'s to say.
     pub color: Option<[u8; 4]>,
     pub bold: Option<bool>,
     /// Issue #104 — `<w:bCs>`: the complex-script twin of [`Self::bold`].
@@ -3540,6 +3553,7 @@ impl SpanStyle {
         `w:hAnsi`) claims those two, a complex-script one (`w:cs`) the
         `cs` slot, so a Latin-only font pick leaves the Arabic text on
         its theme face. */
+        let recolors = patch.says_color();
         let names_latin = patch.names_latin_family();
         let claims = theme::SlotClaims {
             latin: patch.font_bindings.is_none() && names_latin,
@@ -3565,7 +3579,7 @@ impl SpanStyle {
         };
         /* Issue #355 — a level that sets a colour (`<w:color>`, the colour
         picker) replaces the theme binding with its own (or none). */
-        let color_theme = if patch.color.is_some() || patch.color_theme.is_some() {
+        let color_theme = if recolors {
             patch.color_theme
         } else {
             self.color_theme
@@ -10527,15 +10541,22 @@ impl DocumentTree {
 
     /// Issue #860 — set (or clear) the page colour. Word turns
     /// `<w:displayBackgroundShape/>` on with the colour, and white paper
-    /// needs neither. `None` when the pages already look like that.
-    pub fn try_set_page_color(&self, color: Option<[u8; 3]>) -> Option<Self> {
+    /// needs neither. Issue #938 — `theme` is the theme colour it is the
+    /// value of. `None` when the pages already look like that.
+    pub fn try_set_page_color(
+        &self,
+        color: Option<[u8; 3]>,
+        theme: Option<ThemeColorRef>,
+    ) -> Option<Self> {
         if self.settings.shown_page_color() == color
             && (color.is_some() || self.settings.page_color.is_none())
+            && (theme.is_none() || self.settings.page_color_theme == theme)
         {
             return None;
         }
         let mut next = self.clone();
         next.settings.page_color = color;
+        next.settings.page_color_theme = theme.filter(|_| color.is_some());
         next.settings.display_background = color.is_some();
         next.settings_dirty = true;
         Some(next)
@@ -12223,9 +12244,23 @@ impl DocumentTree {
         end: LogicalPos,
         borders: Option<CellBorders>,
     ) -> Option<Self> {
+        let borders = borders.unwrap_or_default();
+        self.try_set_paragraph_border_edges(start, end, &borders, BorderEdges::SIDES)
+    }
+
+    /// Issue #657 — [`Self::try_set_paragraph_borders`] for some of the
+    /// edges, `<w:between>` (`inside_h`) included: `edges` look like
+    /// `borders` afterwards, the others stay every paragraph's own.
+    pub fn try_set_paragraph_border_edges(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        borders: &CellBorders,
+        edges: BorderEdges,
+    ) -> Option<Self> {
         let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_borders(para, &self.style_defaults, borders.as_ref());
+            cascade.set_direct_borders(para, &self.style_defaults, borders, edges);
         })
     }
 
@@ -14166,7 +14201,22 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Option<Self> {
-        self.try_edit_cell(&table_path, (row, col), |edit| edit.borders = Some(borders))
+        self.try_set_cell_border_edges(table_path, row, col, borders, BorderEdges::SIDES)
+    }
+
+    /// Issue #657 — [`Self::try_set_cell_borders`] for the sides `edges`; the
+    /// others stay the cell's own.
+    pub fn try_set_cell_border_edges(
+        &self,
+        table_path: BlockPath,
+        row: u32,
+        col: u32,
+        borders: CellBorders,
+        edges: BorderEdges,
+    ) -> Option<Self> {
+        self.try_edit_cell(&table_path, (row, col), |edit| {
+            edit.borders = Some((borders, edges));
+        })
     }
 
     /// One change of the cell that visually owns GRID position `(row, col)`.
@@ -14775,11 +14825,11 @@ impl<'a> StyleCascade<'a> {
                 let before = (p.props.clone(), p.list_item, recorded(p));
                 self.recompute(p, style_defaults);
                 changed = before != (p.props.clone(), p.list_item, recorded(p));
+                /* DrawingML text is in no style of the document. */
                 let objects = p.inline_objects.iter_mut();
-                for story in objects.flat_map(InlineObject::stories_mut) {
-                    for b in &mut story.body {
-                        changed |= self.recompute_block(b, style_defaults);
-                    }
+                let stories = objects.flat_map(InlineObject::stories_mut);
+                for b in stories.filter(|s| !s.unstyled).flat_map(|s| &mut s.body) {
+                    changed |= self.recompute_block(b, style_defaults);
                 }
             }
             Block::Table(t) => {

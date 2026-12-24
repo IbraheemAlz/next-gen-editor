@@ -417,6 +417,40 @@ pub struct Color {
     pub a: u8,
 }
 
+/// Issue #938 — the ten colours of a document's theme, in the order of a
+/// palette's columns (`engine::theme_palette::PALETTE_SLOTS`).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ThemeSlot {
+    Background1,
+    Text1,
+    Background2,
+    Text2,
+    Accent1,
+    Accent2,
+    Accent3,
+    Accent4,
+    Accent5,
+    Accent6,
+}
+
+/// Issue #938 — a colour of the document's theme, or a shade of it.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ThemeColor {
+    pub slot: ThemeSlot,
+    /// Percent lighter (above zero) or darker (below); 0 is the colour itself.
+    #[serde(default)]
+    pub shade: i8,
+}
+
+/// Issue #938 — one place of a palette and the colour it shows.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+pub struct ThemeSwatch {
+    pub theme: ThemeColor,
+    pub color: Color,
+}
+
 /// Issue #860 — a text watermark as Word's dialog describes it; the engine
 /// sizes it to the page.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
@@ -590,7 +624,13 @@ pub struct TextAttrs {
     pub strike: bool,
     pub font_family: String,
     pub font_size: f32,
+    /// The colour the text is shown in.
     pub color: Color,
+    /// Issue #1070 — nothing gives the text a colour, or it says "automatic":
+    /// `color` is black or white, by what the text stands on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub color_automatic: bool,
     pub bg_color: Option<Color>,
     pub script: VerticalScript,
     pub language: String,

@@ -736,6 +736,7 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::GetStyleGallery,
         ),
+        case("theme: colours", text_doc, vec![], Command::GetThemeColors),
         case(
             "table: properties",
             text_doc,
@@ -1195,16 +1196,14 @@ fn both_paragraphs() -> BridgeLogicalRange {
 fn single_border() -> BridgeCellBorders {
     let stroke = || {
         Some(bridge::BridgeBorderStroke {
-            style: bridge::BridgeBorderStyle::Single,
             size_eighth_pt: 4,
-            color: None,
+            ..Default::default()
         })
     };
     BridgeCellBorders {
         top: stroke(),
-        left: None,
         bottom: stroke(),
-        right: None,
+        ..Default::default()
     }
 }
 
@@ -1267,6 +1266,7 @@ fn formatting_families(r: BridgeLogicalRange) -> Vec<(&'static str, Command)> {
             Command::SetParagraphBorders {
                 range: Some(r.clone()),
                 borders: single_border(),
+                edges: None,
             },
         ),
         (

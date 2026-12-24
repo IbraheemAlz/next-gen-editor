@@ -4,8 +4,8 @@
 
 use super::*;
 use bridge::{
-    BorderColor, LineNumberRestart, LineNumberingPatch, PageBorderPages, PageBorderSides,
-    PageBordersPatch,
+    BorderColor, BridgeBorderStyle, LineNumberRestart, LineNumberingPatch, PageBorderPages,
+    PageBorderSides, PageBordersPatch,
 };
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {

@@ -101,7 +101,7 @@ impl Engine {
         let Some(doc) = self.format_doc() else {
             return self.story_vanished();
         };
-        let collapsed = start == end;
+        let collapsed = start == end && !self.holds_mark_alone(&start, &end);
         if collapsed && scope == S::Character {
             return self.arm_plain_typing(&start);
         }
@@ -325,7 +325,7 @@ impl Engine {
     /// One size step; at a bare caret it is armed for the text typed next.
     fn step_font_size(&mut self, (start, end): Span, step: FontSizeStep) -> Event {
         let defaults = self.default_text_look();
-        if start == end {
+        if start == end && !self.holds_mark_alone(&start, &end) {
             let look = self.caret_style(&start, true).full;
             let patch = step.apply(SpanStyle::default(), &look, &defaults);
             return if patch == SpanStyle::default() {

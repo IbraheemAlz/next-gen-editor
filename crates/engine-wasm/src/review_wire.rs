@@ -208,6 +208,7 @@ impl Engine {
             | Event::FindHighlights { .. }
             | Event::TableStyleGallery { .. }
             | Event::TextFields { .. }
+            | Event::ThemeColors { .. }
             | Event::ParagraphProperties { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }
