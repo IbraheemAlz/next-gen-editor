@@ -1986,7 +1986,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   document another way (clipboard, HTML, PDF, plain text) omits it.
 - Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).
 
-## Charts are read, and written only where their numbers were changed (issues #859 / #947)
+## Charts are read, changed where their numbers were, and made (issues #859 / #947)
 
 - `parts::chart` reads `word/charts/*.xml` into `engine::chart::ChartSpec`, held
   to `MAX_CHARTS` / `MAX_CHART_SERIES` / `MAX_CHART_POINTS` /
@@ -2005,7 +2005,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   written by hand come in pieces (`LabelPiece`): the text a file keeps for a
   field in them is literally `[VALUE]`, so it is worked out, never shown. Colours
   and fonts are resolved here (theme, `lumMod` …), layout never sees the theme.
-- **"Edit Data" patches, it never writes a chart** (`format-docx::chart_edit`,
+- **"Edit Data" patches, it never rewrites a chart** (`format-docx::chart_edit`,
   `Command::GetChart` / `SetChart`): `markup.rs` knows where every element of the
   part begins and ends, an edit replaces those ranges, so what this editor does
   not know stays. New elements keep the schema's order: Word refuses a chart
@@ -2019,6 +2019,15 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   it in the place of the package's (`saved_file`). So every reader of a chart
   file asks the media FIRST. Two charts over one workbook (a copy): the edited
   one gets its own.
+- **A new chart is an edited one** (`chart_edit/new.rs`, `Command::InsertChart`,
+  `@nge/ui` `ChartsMenu`): the smallest chart and the smallest workbook are made
+  in code and go through the edit of "Edit Data", so how a kind is written stays
+  in one place. Its object names the part by its name in the document
+  (`r:id="/word/charts/nge_chart_1.xml"`); part, rows and content types come with
+  the save (`media_plan`), only while an object names it. A series turned into
+  slices gives them colours (`dPt`), or LibreOffice draws them white; without a
+  theme in the document every colour is spelled out (`spelled_out`), because each
+  program has another theme in mind.
 - Harness: `tools/roundtrip` steps 205-209 (`charts.docx`, `report_charts.docx`,
   built in code by `test_fixtures::charts_docx` / `report_charts_docx`); fuzz:
   `docx_gen::build_chart_docx`, a generator of its own because the committed
