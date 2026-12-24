@@ -153,3 +153,12 @@ authorization of the copyright holder.
 
 SPDX-License-Identifier: Unicode-3.0
 ```
+
+## DejaVu Math TeX Gyre (font)
+
+`ts/public/fonts/DejaVuMathTeXGyre.ttf` (version 2.37, unmodified) is the face
+formulas are set in (issue #858). Copyright (c) 2003 by Bitstream, Inc. All
+Rights Reserved. Bitstream Vera is a trademark of Bitstream, Inc. The DejaVu
+changes and the math extensions are in the public domain. The license, which
+asks for this notice in every copy and forbids selling the font by itself, is
+in `ts/public/fonts/licenses/DejaVuMath-LICENSE.txt`.

@@ -7,7 +7,19 @@
 use crate::{FontStack, RenderConfig, StyleContext, effective_layout_indents};
 use layout::math::{MathBase, layout_formula};
 use layout::paragraph::{InlineObjectInfo, InlineObjectInfoKind};
+use std::cell::Cell;
 use std::sync::Arc;
+
+thread_local! {
+    /// A formula was set in the text faces since [`take_face_wanted`].
+    static FACE_WANTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a formula has been laid out without a math face since the last
+/// call: the worker asks after every command and has the shell load one.
+pub(crate) fn take_face_wanted() -> bool {
+    FACE_WANTED.take()
+}
 
 /// The formula anchored at byte `at` of `para`, which is laid out
 /// `max_width` wide.
@@ -22,6 +34,9 @@ pub(crate) fn formula_info(
     max_width: f32,
     sctx: StyleContext,
 ) -> InlineObjectInfo {
+    if fonts.math_face().is_none() {
+        FACE_WANTED.set(true);
+    }
     let base = sctx.run_base(para.style_id.as_deref());
     let style = sctx.text_style(&base, None);
     let (family, family_cs) = sctx.run_font_ids(&style, "");

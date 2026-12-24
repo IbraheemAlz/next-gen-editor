@@ -168,19 +168,22 @@ impl<'a> Faces<'a> {
             }
             for (range, script, complex) in segments {
                 let segment = &run_text[range];
+                /* A joined script is never slanted: `m:sty` speaks of the
+                mathematical letters. */
+                let italic = look.italic && !complex;
                 let own = self
                     .math
                     .filter(|m| in_math && segment.chars().all(|c| m.font.covers(c)));
                 let (face, faux_bold, faux_italic) = match own {
-                    Some(m) => (m, look.bold, look.italic),
+                    Some(m) => (m, look.bold, italic),
                     None => {
                         let family = match complex {
                             true => family_cs.or(self.family_cs),
                             false => family.or(self.family),
                         };
-                        let Some(r) =
-                            self.fonts
-                                .resolve_detailed(script, family, look.bold, look.italic)
+                        let Some(r) = self
+                            .fonts
+                            .resolve_detailed(script, family, look.bold, italic)
                         else {
                             continue;
                         };

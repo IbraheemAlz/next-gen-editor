@@ -72,6 +72,7 @@ fn every_formula_of_the_page_is_drawn() {
         assert!(line.baseline >= math.ascent - 0.01, "{says}: room above");
         assert!(line.height - line.baseline >= math.descent - 0.01, "{says}");
     }
+    assert!(!e.take_math_font_wanted(), "the math face is there");
     /* Ink reaches the display list: the runs and the rules of all of them. */
     let list = render::scene::build_document_scene(&pages, 0.0);
     let math_runs = list
@@ -216,6 +217,7 @@ fn it_is_drawn_in_the_text_faces_until_the_math_face_is_there() {
     let blocks = pages(&e).remove(0).blocks;
     let (_, math) = formulas(paragraph(&blocks, 0))[0];
     assert!(math.runs.iter().all(|r| r.font != "math"));
+    assert!(e.take_math_font_wanted() && !e.take_math_font_wanted());
     assert!(math.runs.iter().map(|r| r.glyphs.len()).sum::<usize>() > 8);
 }
 

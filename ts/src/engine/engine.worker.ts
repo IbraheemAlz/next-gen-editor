@@ -463,6 +463,27 @@ async function repaintAllPages(): Promise<void> {
     self.postMessage({ evt });
 }
 
+/* Issue #858 — the face formulas are set in is loaded when the first one is
+   laid out: until then the engine sets it in the text faces and says so. The
+   shell is told (`MATH_FONT_WANTED`), and the page is laid out and painted
+   again when a face arrives; one that was not made for formulas leaves the
+   engine asking, so nothing is missed. */
+let mathFontWanted = false;
+
+async function settleMathFont(command: Command['type'], reply: Event['type']): Promise<void> {
+    if (!engine) return;
+    if (mathFontWanted && command === 'LOAD_FONT' && reply !== 'ERROR') {
+        mathFontWanted = false;
+        await repaintAllPages();
+        broadcastPaintDims();
+        broadcastSelection();
+    }
+    if (engine.take_math_font_wanted() && !mathFontWanted) {
+        mathFontWanted = true;
+        self.postMessage({ evt: { type: 'MATH_FONT_WANTED' } satisfies Event });
+    }
+}
+
 async function fetchBytes(url: string): Promise<Uint8Array> {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`fetch ${url}: HTTP ${r.status}`);
@@ -1742,6 +1763,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR' && evt.type !== 'SELECTION_CHANGED') {
             broadcastSelection();
         }
+        await settleMathFont(msg.cmd.type, evt.type);
         /* Sprint 10 — drain queued aria-live announcements (queued by
            the engine's mutation handlers via `Engine::announce`). Each
            one rides the subscribe path (no `id`) so the

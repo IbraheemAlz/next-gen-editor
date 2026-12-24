@@ -123,9 +123,49 @@ pub fn editor_faces() -> Vec<(&'static str, &'static [u8])> {
         .collect()
 }
 
+/// Issue #858 — the face the shell loads when a document shows a formula
+/// (`fonts.json` `math`): `(manifest id, TTF bytes)`.
+pub const MATH_FACE: (&str, &[u8]) = (
+    "dejavu-math",
+    include_bytes!("../../../ts/public/fonts/DejaVuMathTeXGyre.ttf"),
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #858 — the math face is the manifest's, and text never takes a
+    /// glyph from it: ordinary text resolves as it does without it.
+    #[test]
+    fn the_math_face_is_the_shells_and_serves_no_text() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ts/public/fonts.json")).expect("json");
+        assert_eq!(manifest["math"]["id"], MATH_FACE.0);
+        let listed = manifest["fonts"].as_array().expect("fonts");
+        assert!(
+            listed.iter().all(|f| f["id"] != MATH_FACE.0),
+            "no picker offers it"
+        );
+        let with = stack_of(editor_faces().into_iter().chain([MATH_FACE]));
+        assert_eq!(
+            with.math_face().map(|(id, _)| id.as_str()),
+            Some(MATH_FACE.0)
+        );
+        let without = harness_stack_with_substitutes();
+        assert!(without.math_face().is_none());
+        for script in [Script::Latin, Script::Arabic, Script::Common] {
+            for family in [None, Some("Cambria"), Some("Times New Roman")] {
+                assert_eq!(
+                    id_of(&with, script, family),
+                    id_of(&without, script, family)
+                );
+            }
+        }
+        let covering = |s: &FontStack, c| s.resolve_covering(c).map(|(id, _)| id.clone());
+        for c in "aé٣•■".chars() {
+            assert_eq!(covering(&with, c), covering(&without, c), "{c}");
+        }
+    }
 
     fn id_of(stack: &FontStack, script: Script, family: Option<&str>) -> String {
         stack

@@ -27,6 +27,10 @@
  *     and the dual-script Amiri (`amiri` < `liberation`) wins Latin text.
  *     Call it after `loadDefaults()` / `loadSubstitutes()` and again after
  *     every recovery (`Command::Recover` wipes the engine's font setup).
+ *   - `loadMathFont()` (JIT, issue #858) loads the manifest's `math` face, the
+ *     one formulas are set in: the shell calls it when the engine reports a
+ *     formula it had to set in the text faces (`MATH_FONT_WANTED`). It is no
+ *     text face, so it is not in `fonts` and no picker offers it.
  *   - `reset()` clears the resident set — call it on crash recovery, since
  *     `Command::Recover` wipes the engine's font map and the boot `loadDefaults`
  *     must re-push.
@@ -75,6 +79,10 @@ export interface FontManifest {
      *  list (a bare id string is accepted). Optional: a manifest without
      *  the key leaves the engine's id-sorted fallback in force. */
     defaults_by_script?: Record<string, string | string[]>;
+    /** Issue #858 — the face formulas are set in (it has an OpenType `MATH`
+     *  table), loaded when a document holds one. Optional: without it they
+     *  are set in the text faces. */
+    math?: FontDescriptor;
     /** Every declared font. */
     fonts: FontDescriptor[];
 }
@@ -134,6 +142,10 @@ export interface FontRegistry {
      *  engine. Never rejects: a face that fails is warned about and skipped
      *  (its family falls back to the per-script default). */
     loadSubstitutes: () => Promise<void>;
+    /** Issue #858 — load the manifest's `math` face, once: a face that
+     *  fails is warned about and not asked for again before `reset()`
+     *  (formulas stay in the text faces). Never rejects. */
+    loadMathFont: () => Promise<void>;
     /** Forget every resident font — call on crash recovery (engine wiped them). */
     reset: () => void;
 }
@@ -215,7 +227,10 @@ export function createFontRegistry(
 
         const p = (async () => {
             const manifest = await loadManifest();
-            const desc = manifest.fonts.find((f) => f.id === id);
+            const desc =
+                manifest.math?.id === id
+                    ? manifest.math
+                    : manifest.fonts.find((f) => f.id === id);
             if (!desc) {
                 throw new Error(`[@nge/core] font '${id}' not in manifest`);
             }
@@ -263,6 +278,15 @@ export function createFontRegistry(
                 }),
             ),
         );
+    };
+
+    const loadMathFont = async (): Promise<void> => {
+        try {
+            const { math } = await loadManifest();
+            if (math && states[math.id] !== 'error') await ensureFont(math.id);
+        } catch (e) {
+            console.warn('[@nge/core] the font for formulas is not loaded:', e);
+        }
     };
 
     const applyScriptDefaults = async (): Promise<FontPriority[]> => {
@@ -313,6 +337,7 @@ export function createFontRegistry(
         loadDefaults,
         applyScriptDefaults,
         loadSubstitutes,
+        loadMathFont,
         reset,
     };
 }

@@ -1831,6 +1831,13 @@ impl Engine {
         }
     }
 
+    /// Issue #858 — whether a formula was laid out in the text faces since
+    /// the last call: no loaded face has a `MATH` table
+    /// (`Event::MathFontWanted`).
+    pub fn take_math_font_wanted(&self) -> bool {
+        formula::take_face_wanted()
+    }
+
     /// Last `render_document` output dimensions, exposed so the worker
     /// can side-channel a synthetic `Painted` event after every mutating
     /// command. Returns `{document_height, page_count}` (device px). The

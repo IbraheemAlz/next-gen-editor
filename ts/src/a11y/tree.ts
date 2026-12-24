@@ -95,7 +95,8 @@ function noteLabel(kind: A11yNoteKind, marker: string): string {
 /** Issue #215 — build the element for an inline object run: an
  *  `<img role="img">` for a picture (alt from the engine's `descr`/`name`,
  *  falling back to a generic label so an unlabeled picture is still
- *  discoverable rather than treated as decorative), or a plain `<a>`
+ *  discoverable rather than treated as decorative), (issue #858) a
+ *  `role="math"` whose label is the formula in one line, or a plain `<a>`
  *  referencing the `TEXT_BOX` region for a text box — the object IS the
  *  run's content, so `run.text` is empty and never rendered here. */
 function buildObjectRun(object: A11yObjectRef): HTMLElement {
@@ -104,6 +105,12 @@ function buildObjectRun(object: A11yObjectRef): HTMLElement {
         img.setAttribute('role', 'img');
         img.alt = object.alt ?? 'Image';
         return img;
+    }
+    if (object.kind === 'MATH') {
+        const math = document.createElement('span');
+        math.setAttribute('role', 'math');
+        math.setAttribute('aria-label', object.alt ?? 'Formula');
+        return math;
     }
     const a = document.createElement('a');
     a.href = `#${textBoxDomId(object.id)}`;

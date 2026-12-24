@@ -34,6 +34,7 @@ mod complex_script;
 mod default_char_style;
 mod default_style;
 mod field_updates;
+mod formulas;
 mod inline_spans;
 mod list_style;
 mod malformed;
@@ -463,6 +464,8 @@ fn run_default() -> Result<()> {
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
+    /* Step 155 — issue #858: formulas keep their bytes. */
+    formulas::run_formulas_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

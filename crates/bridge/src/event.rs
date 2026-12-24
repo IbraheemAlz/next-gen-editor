@@ -797,6 +797,14 @@ pub enum Event {
         #[serde(default)]
         restores: u32,
     },
+
+    /// Issue #858 — the page holds a formula and no loaded face is made for
+    /// formulas (none has a `MATH` table), so it is set in the text faces:
+    /// the shell loads its math face (`fonts.json` `math`). Broadcast
+    /// unsolicited on `subscribe()` (like `CanvasContext`; never a reply,
+    /// never produced by `Engine::apply`); once the face has loaded the
+    /// worker paints the page again.
+    MathFontWanted,
 }
 
 /// Defines [`ErrorKind`], `ErrorKind::ALL` and `ErrorKind::name()` from ONE
