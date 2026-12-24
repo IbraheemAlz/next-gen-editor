@@ -347,7 +347,7 @@ fn settle(named: Vec<Span>, strokes: &Strokes<'_>) -> Vec<Span> {
     cuts.sort_unstable();
     cuts.dedup();
     let mut order: Vec<usize> = (0..named.len()).collect();
-    order.sort_by_key(|&i| named[i].from);
+    engine::sort::by_key(&mut order, |&i| named[i].from);
     let mut coming = order.into_iter().peekable();
     /* What covers the stretch, in reading order. */
     let mut here: Vec<usize> = Vec::new();
@@ -408,7 +408,7 @@ impl<'a> Grid<'a> {
             })
             .filter(|x| x.is_finite())
             .collect();
-        xs.sort_by(f32::total_cmp);
+        engine::sort::by(&mut xs, f32::total_cmp);
         xs.dedup_by(|b, a| *b - *a < SAME_LINE);
         let mut ys: Vec<f32> = t.rows.iter().map(|r| r.origin.y).collect();
         let last = t.rows.last()?;
@@ -451,7 +451,7 @@ impl<'a> Grid<'a> {
             *line = settle(std::mem::take(line), &strokes);
         }
         for row in &mut down {
-            row.sort_by_key(|(at, _)| *at);
+            engine::sort::by_key(row, |(at, _)| *at);
             row.dedup_by(|(b, new), (a, old)| {
                 if a == b && strokes.outranks(*new, *old) {
                     *old = *new;

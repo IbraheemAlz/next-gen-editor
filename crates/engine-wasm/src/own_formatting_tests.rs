@@ -371,7 +371,7 @@ fn look_cases() -> Vec<Case> {
                     },
                 );
             },
-            after: "<w:jc w:val=\"end\"/>",
+            after: "<w:jc w:val=\"right\"/>",
         },
         Case {
             what: "the alignment of the style",
@@ -399,7 +399,7 @@ fn look_cases() -> Vec<Case> {
                     },
                 );
             },
-            after: "<w:ind w:start=\"360\"/>",
+            after: "<w:ind w:left=\"360\"/>",
         },
         Case {
             what: "start indent",
@@ -415,19 +415,19 @@ fn look_cases() -> Vec<Case> {
                     },
                 );
             },
-            after: "<w:ind w:start=\"1440\"/>",
+            after: "<w:ind w:left=\"1440\"/>",
         },
         Case {
             what: "bigger indent",
             before: "",
             edit: |e| step_indent(e, bridge::SelectionFormat::IndentMore),
-            after: "<w:ind w:start=\"1440\"/>",
+            after: "<w:ind w:left=\"1440\"/>",
         },
         Case {
             what: "smaller indent",
             before: "",
             edit: |e| step_indent(e, bridge::SelectionFormat::IndentLess),
-            after: "<w:ind w:start=\"0\"/>",
+            after: "<w:ind w:left=\"0\"/>",
         },
         Case {
             what: "space before",
@@ -773,7 +773,7 @@ fn a_page_break_switched_off_stays_off() {
     let want = swap(package(
         Place::Body,
         "Look",
-        &format!("{off}<w:jc w:val=\"end\"/>"),
+        &format!("{off}<w:jc w:val=\"right\"/>"),
     ));
     assert_eq!(part(&saved, MAIN), part(&want, MAIN));
     assert_eq!(breaks(&open(saved)), [true, false, true]);
@@ -812,7 +812,7 @@ fn rtl_cases() -> Vec<Case> {
             what: "bigger indent",
             before: "",
             edit: |e| step_indent(e, bridge::SelectionFormat::IndentMore),
-            after: "<w:ind w:start=\"1440\"/>",
+            after: "<w:ind w:left=\"1440\"/>",
         },
     ]
 }

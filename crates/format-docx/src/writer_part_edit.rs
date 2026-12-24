@@ -209,7 +209,7 @@ impl PartLayout {
                 text: open_up(tag, &inside),
             });
         }
-        edits.sort_by_key(|e| (e.start, e.end));
+        engine::sort::by_key(&mut edits, |e| (e.start, e.end));
         let mut out = Vec::with_capacity(xml.len() + 64);
         let mut cursor = 0usize;
         for e in &edits {

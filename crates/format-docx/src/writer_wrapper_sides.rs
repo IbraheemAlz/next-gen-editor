@@ -195,8 +195,8 @@ impl Crossed {
             .map(|(_, s, e, _)| (s, e))
             .collect();
         let mut ends: Vec<(u32, u32)> = starts.iter().map(|&(s, e)| (e, s)).collect();
-        starts.sort_unstable();
-        ends.sort_unstable();
+        engine::sort::natural(&mut starts);
+        engine::sort::natural(&mut ends);
         Self { starts, ends }
     }
 

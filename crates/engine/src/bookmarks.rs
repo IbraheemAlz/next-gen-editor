@@ -392,7 +392,7 @@ impl Walk {
         for m in markers.iter().filter(|m| m.toc_bookmark.is_none()) {
             here.extend(tags(&m.xml).into_iter().map(|(_, t)| (m.at, t, false)));
         }
-        here.sort_by_key(|(offset, _, _)| *offset);
+        crate::sort::by_key(&mut here, |(offset, _, _)| *offset);
         let marks = here.into_iter().map(|(offset, tag, owned)| Mark {
             tag,
             at: at(p.snap_offset(offset)),
@@ -891,7 +891,7 @@ pub(crate) fn drop_emptied(markers: &mut Vec<SourceMarker>, s: u32, e: u32) {
         .collect();
     let mut started: HashMap<String, u32> = HashMap::new();
     let mut emptied: HashSet<String> = HashSet::new();
-    inside.sort_by_key(|(at, _)| *at);
+    crate::sort::by_key(&mut inside, |(at, _)| *at);
     for (at, tag) in inside {
         match tag {
             Tag::Start { id, .. } => {
