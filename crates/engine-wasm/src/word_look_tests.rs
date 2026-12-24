@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "typography_tests.rs"]
+mod typography;
+
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let mut cx = Context::from_waker(Waker::noop());

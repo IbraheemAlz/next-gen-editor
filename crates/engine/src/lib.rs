@@ -443,6 +443,8 @@ pub use table_style::{
 };
 /// Issue #1073 — how the tab stops of the styles and the paragraph add up.
 pub mod tab_stops;
+mod typography;
+pub use typography::Typography;
 mod text_remap;
 mod tracked;
 mod tracked_format;
@@ -3271,6 +3273,10 @@ pub struct SpanStyle {
     /// snapshots while unset.
     #[serde(skip_serializing_if = "CharAdvanced::is_unset")]
     pub advanced: CharAdvanced,
+    /// Issue #912 — kerning and ligatures, READ-ONLY like [`Self::lang`]
+    /// (the elements ride the grab bag). Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Typography::is_unset")]
+    pub typography: Typography,
     /// Issue #852 — `<w:rtl/>`: the run's text reads from right to left. It
     /// picks the property set the text is formatted with
     /// ([`Self::forces_complex_script`]) and the order it stands in on a
@@ -3603,6 +3609,7 @@ impl SpanStyle {
             vert_align: patch.vert_align.or(self.vert_align),
             vanish: patch.vanish.or(self.vanish),
             advanced: self.advanced.merged_with(patch.advanced),
+            typography: self.typography.merged_with(patch.typography),
             rtl: patch.rtl.or(self.rtl),
             raw_font_family,
             font_theme,

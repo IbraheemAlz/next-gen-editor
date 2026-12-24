@@ -51,6 +51,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         vert_align,
         vanish,
         advanced,
+        typography,
         rtl,
         raw_font_family,
         font_theme,
@@ -82,6 +83,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
     vanish.hash(h);
     advanced.hash(h);
+    typography.hash(h);
     rtl.hash(h);
     lang.as_deref().and_then(|l| l.bidi.as_deref()).hash(h);
     raw_font_family.hash(h);

@@ -4537,7 +4537,8 @@ fn materialize_span(
 ) -> (StyleSpan, f32) {
     let text = para_text.get(start as usize..end as usize).unwrap_or("");
     let face = sctx.run_face(style, text);
-    let raw_base_px = face.size.unwrap_or(default_size) * scale;
+    let size = face.size.unwrap_or(default_size);
+    let raw_base_px = size * scale;
     let vert = style.vert_align.unwrap_or(engine::VertAlign::Baseline);
     let (px_factor, shift_factor) = match vert {
         engine::VertAlign::Baseline => (1.0_f32, 0.0_f32),
@@ -4549,6 +4550,8 @@ fn materialize_span(
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
     let ground = sctx.on(style.fill()).ground;
+    let family = face.family.as_deref();
+    let has_ligatures = family.is_none_or(text_pipeline::substitution::has_ligatures);
     let span = StyleSpan {
         start,
         end,
@@ -4570,6 +4573,8 @@ fn materialize_span(
             raise_px: style.advanced.raise_pt() * scale,
             order: Some(style.run_order()),
             automatic: named.is_none(),
+            unkerned: !style.typography.kerns(size),
+            unjoined: !style.typography.joins() || !has_ligatures,
             ..Default::default()
         },
     };
@@ -6328,6 +6333,7 @@ impl Engine {
             ..SpanStyle::default()
         }
         .merged_with(doc.style_run_defaults);
+        engine::word_defaults::say_shown_typography(&mut doc.style_run_defaults);
         doc
     }
 }
@@ -11457,6 +11463,7 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         small_caps: attrs.small_caps,
         vanish: None,
         advanced: Default::default(),
+        typography: Default::default(),
         /* Audit gap A.M1 — `<w:vertAlign>` toggles map from the
         existing `script: Option<VerticalScript>` patch field. The
         bridge enum's `Normal` variant ⇒ explicit `Baseline`
@@ -23958,6 +23965,7 @@ impl Engine {
                 small_caps: r.small_caps,
                 vanish: None,
                 advanced: Default::default(),
+                typography: Default::default(),
                 vert_align: None,
                 raw_font_family: r.font_family,
                 font_theme: None,
@@ -35199,9 +35207,9 @@ mod tests {
     ///   `PINNED_ENGINE_FINGERPRINTS`); were `0x57fb28b16c14ab90` /
     ///   `0xa38ba1345cb87735`.
     #[cfg(feature = "fuzz-native")]
-    const PINNED_HEADLESS_50P_FULL_X2: u64 = 0x60d8bd6c34337fe7;
+    const PINNED_HEADLESS_50P_FULL_X2: u64 = 0x4331a19d441a81a9;
     #[cfg(feature = "fuzz-native")]
-    const PINNED_HEADLESS_50P_BAND_2000_X2: u64 = 0xea3602c47060bb60;
+    const PINNED_HEADLESS_50P_BAND_2000_X2: u64 = 0x2f7c74b1b8e058a1;
 
     /* ================================================================
     Issue #81 — Table of Contents: insertion, F9 regeneration, the

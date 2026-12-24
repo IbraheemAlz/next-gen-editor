@@ -326,14 +326,15 @@ fn rfonts_theme_attrs(style: &SpanStyle) -> Vec<(&'static str, &str)> {
 /// regenerated children keep the source spelling of an unchanged element
 /// (issue #106, [`PrChildren::adopt`]).
 fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String) {
-    /* Issue #326 — `lang` is read-only (the `<w:lang>` bytes ride the
-    grab bag): a style that differs from the default only there has
-    nothing to write (text typed into an empty paragraph inherits the
-    mark's language). */
+    /* Issues #326 / #912 — `lang` and `typography` are read-only (their
+    elements ride the grab bag): a style that differs from the default only
+    there has nothing to write (text typed into an empty paragraph inherits
+    the mark's language). */
     if *style == SpanStyle::default()
-        || (style.lang.is_some()
+        || ((style.lang.is_some() || !style.typography.is_unset())
             && SpanStyle {
                 lang: None,
+                typography: Default::default(),
                 ..style.clone()
             } == SpanStyle::default())
     {
@@ -713,7 +714,11 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
     out.push_str(&crate::schema::family::to_family(
-        "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
+        concat!(
+            "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"",
+            " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"",
+            " xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" mc:Ignorable=\"w14\">",
+        ),
         doc_family(doc),
     ));
     emit_doc_defaults(doc, &mut out);

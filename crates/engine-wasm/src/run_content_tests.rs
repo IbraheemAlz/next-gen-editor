@@ -122,7 +122,7 @@ fn soft_hyphens_break_with_a_drawn_hyphen_and_non_breaking_ones_never_break() {
 /// moved it from `0x56ec09b23de0751b` (line breaks unchanged). Issue
 /// #702 — a justified line's trailing space hangs past the margin (the
 /// ink is flush, the space is not stretched); was `0xd9df663d94b73706`.
-const PINNED_SOFT_HYPHEN: u64 = 0xf23936e8314e2cc0;
+const PINNED_SOFT_HYPHEN: u64 = 0x3e295c009fc47fa0;
 
 /// The end-of-line caret of a hyphenated line stops at the last character,
 /// BEFORE the drawn hyphen (it is ink, not text); the hyphen itself is no
@@ -459,5 +459,5 @@ fn without_auto_hyphenation_nothing_moves() {
 /// `0x639724a73d29dacb`). Issue #861 — the Arabic paragraph has no face in
 /// this engine: its letters take the visible stand-in's advance instead of
 /// the empty `.notdef`'s; were `0x7ac200dabe9125eb` / `0xe8fab4a20862b03c`.
-const PINNED_HYPHENATION_ON: u64 = 0xa4d6d9410e223996;
-const PINNED_HYPHENATION_OFF: u64 = 0x38932f45f158f3ea;
+const PINNED_HYPHENATION_ON: u64 = 0xa751a04d16048196;
+const PINNED_HYPHENATION_OFF: u64 = 0xb7d2a3af624037dc;

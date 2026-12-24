@@ -80,8 +80,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   matrix), never the height. A raised / lowered run adds what it reaches
   past the line AFTER the line-spacing multiple (`char_fx::growth`) and
   shifts through `baseline_shift_px`. The paragraph cache key hashes all of
-  it (`hash_span_style`, exhaustive). `<w:em>` and the `<w:kern>` threshold
-  are transported, not laid out (#912).
+  it (`hash_span_style`, exhaustive). `<w:em>` is transported, not laid out
+  (#912).
+- **Pairs are kerned and letters joined where the document asks (#912,
+  measured in Word's PDF).** `engine::Typography`: `<w:kern>` (from which size
+  on), `<w14:ligatures>`; `SpanFx::{unkerned, unjoined}` hand it to the shaper,
+  for scripts outside the complex ones only (Arabic always joins and keeps lam
+  with alef). A FILE that says nothing means neither
+  (`Typography::OF_SILENCE`, laid under its styles by
+  `word_defaults::complete_run_defaults`); text no file speaks for has both.
+  What stands in for Arial, Times New Roman or Cambria joins nothing, as they
+  do in Word (`text_pipeline::substitution::has_ligatures`).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**
   `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
   cluster value), reads each cluster's joining off ALL its characters
@@ -140,7 +149,11 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   Justification stretches U+0020 and nothing else (#603,
   `break_rules::is_justify_space`, the ONE predicate for the shares of a
   Latin and of a mixed line): a no-break, em or ideographic space keeps its
-  width, and a Latin line without a U+0020 is not stretched. A soft break
+  width, and a Latin line without a U+0020 is not stretched. The same spaces
+  are SQUEEZED when that takes one more word on the line (#1241, measured on
+  2,800 line ends; compatibility mode 15): each by at most a quarter, and by
+  less than half of what it would gain without the word
+  (`break_rules::takes_by_squeezing`, the last line too). A soft break
   (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
   spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character
@@ -505,9 +518,14 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `paragraph_line_rule`): a line is the largest `ascent + line gap` plus
   the largest `descent` of its runs' faces under
   `LoadedFont::line_metrics` (Windows Word's rule: win extent + GDI
-  external leading, typo metrics when `USE_TYPO_METRICS`), × the `auto`
-  multiple / floored by `atLeast`, the extra space ABOVE the text; a
-  runless line takes the paragraph mark's face. A substituted run whose
+  external leading, typo metrics when `USE_TYPO_METRICS`). What a spacing makes
+  of it is `line_pitch::LineRoom::of` alone (#1231 / #1232, measured): an
+  `auto` multiple puts its extra space BELOW the text (`LineBox::spare`: a
+  page may end in it, never the notes begin in it), one below 1 cuts both
+  sides, `atLeast` adds above, `exact` has its baseline at four fifths. The
+  paragraph mark and white space count only on a line without text, a list
+  number with its ascent alone; a picture alone takes a line of its run at
+  least. A substituted run whose
   row names `metrics_from` measures that face
   (`VisualRun::metrics_font`). Only `exact` is absolute. The configured
   `RenderConfig::line_height` sets no line's pitch any more (it is the
@@ -516,9 +534,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   fuzz-native `a_typed_document_reopens_from_its_docx_with_identical_geometry`).
   Never re-introduce a per-document pitch switch.
 - The rule is the Windows one on purpose (Arabic documents are authored
-  there); Mac Word uses `hhea`. Whether Windows Word honours
-  `USE_TYPO_METRICS` is unverified (Amiri: 1.758 em typo vs 2.760 em win)
-  — `text_pipeline::fonts::word_line_metrics` is the one place to flip it.
+  there); Mac Word uses `hhea`. Word honours `USE_TYPO_METRICS` (measured on
+  Aptos); `text_pipeline::fonts::word_line_metrics` is the one place.
 
 ## Canvas2D backend
 

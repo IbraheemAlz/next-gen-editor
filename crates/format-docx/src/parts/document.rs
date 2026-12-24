@@ -20,7 +20,9 @@ use crate::schema::block_envelope::BlockEnvelopes;
 use crate::schema::breaks::BreakKind;
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::{apply_ppr, ppr_child_is_modeled, ppr_child_is_read_only};
-use crate::schema::ct_rpr::{apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled};
+use crate::schema::ct_rpr::{
+    apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, rpr_child_is_read,
+};
 use crate::schema::ct_tabs::TabsReader;
 use crate::schema::drawing::scan_drawing;
 use crate::schema::grab_bag::{
@@ -2711,10 +2713,7 @@ pub(crate) fn parse_document_xml_with_events(
                                         &e, &frag, &ns,
                                     ));
                             }
-                            /* Issue #326 — `<w:lang>` is also read
-                            (hyphenation); the bag stays the writer's
-                            source. */
-                            if n == b"w:lang" {
+                            if rpr_child_is_read(n) {
                                 apply_rpr(n, &e, &mut direct_rpr);
                             }
                             stash(&mut direct_rpr.grab_bag, frag, &ns);
@@ -3389,10 +3388,7 @@ pub(crate) fn parse_document_xml_with_events(
                                         &e, &frag, &ns,
                                     ));
                             }
-                            /* Issue #326 — `<w:lang>` is also read
-                            (hyphenation); the bag stays the writer's
-                            source. */
-                            if n == b"w:lang" {
+                            if rpr_child_is_read(n) {
                                 apply_rpr(n, &e, &mut direct_rpr);
                             }
                             stash(&mut direct_rpr.grab_bag, frag, &ns);

@@ -196,6 +196,12 @@ pub struct SpanFx {
     /// Issue #1019 — the run names no colour: [`StyleSpan::color`] is the one
     /// that shows on what it stands on, and an overlay's colour goes over it.
     pub automatic: bool,
+    /// Issue #912 — the pairs of its letters are not kerned (`<w:kern>`), and
+    /// no ligature forms that its script can do without
+    /// (`<w14:ligatures>`): see [`crate::char_fx`]. Off for text no document
+    /// says anything about.
+    pub unkerned: bool,
+    pub unjoined: bool,
 }
 
 impl SpanFx {
@@ -219,6 +225,8 @@ impl Default for SpanFx {
             raise_px: 0.0,
             order: None,
             automatic: false,
+            unkerned: false,
+            unjoined: false,
         }
     }
 }

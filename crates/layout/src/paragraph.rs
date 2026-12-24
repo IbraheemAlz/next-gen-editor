@@ -1804,6 +1804,7 @@ fn shape_stretch<'f, 'o>(
                     italic: sf.italic,
                     caps: piece.span.caps_transform,
                     apart: crate::char_fx::stands_apart(&piece.span.fx, piece.complex),
+                    unkerned: crate::char_fx::unkerned(&piece.span.fx, piece.complex),
                     formula: None,
                     name_missing: true,
                 };
@@ -1901,22 +1902,32 @@ fn shape_group(
             .next()
             .is_some_and(text_pipeline::continues_cluster)
     });
-    /* Issue #855 — the bytes of `text` whose letters stand apart. */
+    /* Issues #855 / #912 — the bytes of `text` whose letters stand apart,
+    and those whose pairs are not kerned. */
     let in_text = |byte: u32| {
         let src = byte - abs - g_start as u32;
         map.as_deref()
             .map_or(src, |m| m.partition_point(|&s| s < src) as u32)
     };
-    let apart: Vec<std::ops::Range<u32>> = members
-        .iter()
-        .filter(|p| crate::char_fx::stands_apart(&p.span.fx, p.complex))
-        .map(|p| in_text(p.range.start)..in_text(p.range.end))
-        .collect();
+    let bytes_of = |are: fn(&crate::boxes::SpanFx, bool) -> bool| -> Vec<std::ops::Range<u32>> {
+        let mut out: Vec<std::ops::Range<u32>> = Vec::new();
+        for p in members.iter().filter(|p| are(&p.span.fx, p.complex)) {
+            let bytes = in_text(p.range.start)..in_text(p.range.end);
+            match out.last_mut() {
+                Some(last) if last.end == bytes.start => last.end = bytes.end,
+                _ => out.push(bytes),
+            }
+        }
+        out
+    };
+    let apart = bytes_of(crate::char_fx::stands_apart);
+    let unkerned = bytes_of(crate::char_fx::unkerned);
     let context = text_pipeline::ShapeContext {
         pre: &stretch[..g_start],
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
         no_ligatures: &apart,
+        no_kerning: &unkerned,
     };
     let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     /* Source cluster of every glyph, relative to the group start. */
