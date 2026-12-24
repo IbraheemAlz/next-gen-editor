@@ -140,7 +140,7 @@ impl Twins {
 }
 
 /// Where two pages (or mirrors) differ, short enough to read.
-fn first_difference<T: std::fmt::Debug>(a: &T, b: &T) -> String {
+pub(crate) fn first_difference<T: std::fmt::Debug>(a: &T, b: &T) -> String {
     let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
     let line = a.lines().zip(b.lines()).position(|(x, y)| x != y);
     let from = line.unwrap_or(0).saturating_sub(12);
@@ -173,7 +173,7 @@ pub(crate) fn place(rng: &mut Rng, doc: &DocumentTree) -> BridgeLogicalPos {
     }
 }
 
-fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
+pub(crate) fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
     Command::SetSelection {
         range: BridgeLogicalRange {
             start: a,
@@ -183,7 +183,7 @@ fn select(a: BridgeLogicalPos, b: BridgeLogicalPos) -> Command {
     }
 }
 
-fn range_at(at: &BridgeLogicalPos) -> BridgeLogicalRange {
+pub(crate) fn range_at(at: &BridgeLogicalPos) -> BridgeLogicalRange {
     BridgeLogicalRange {
         start: at.clone(),
         end: at.clone(),
@@ -205,7 +205,7 @@ const PASTED_NOTE: &str = "<p>copied<a style=\"mso-footnote-id:ftn7\">\
     </a> a copied note</p></div></div>";
 
 /// What a user may do next.
-fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
+pub(crate) fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     let at = place(rng, doc);
     let caret = select(at.clone(), at.clone());
     let delete = |forward, by_word| Command::DeleteAtCaret { forward, by_word };

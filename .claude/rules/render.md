@@ -778,15 +778,20 @@ hard failure so CI catches a new loop instead of a silent recovery.
   stored with the entry and replayed on a hit, so a cached paint reports
   what a fresh one would. `tools/corpus-native` re-lays every document
   warm (`engine_repaint_consistent`) to prove warm == cold.
-  **Undo / redo do not clear it (issue #346).** A content key makes the
-  restored document hit exactly the entries laid out under the same
-  content (redo of a tab-kind change is a real hit) and miss the rest;
+  **No command clears it, undo and redo neither (issues #346 / #1319).** A
+  content key makes the document of a command, or the restored one, hit exactly
+  the entries laid out under the same content (redo of a tab-kind change is a
+  real hit) and miss the rest. A stale entry is a field missing from a key,
+  never a reason for a `clear`: thrown away with it was every other paragraph, 1
+  to 7 seconds in a book for a heading, a list level or a larger font.
+  `cache_after_commands_tests` holds both halves: over random documents and
+  commands warm == cold (a new formatting command joins its `formatting`), and a
+  command on one paragraph lays out that one. What does clear says why where it
+  stands: another document, other faces, another configuration or zoom.
   `paragraph_cache_key_tests::undo_and_redo_of_a_tab_kind_change_…` /
   `…_tab_leader_…` pin warm == cold through `SetTabStops` → `Undo` →
   `Redo` (they fail the moment the tab kind / leader leaves the key —
   the leader is geometry-neutral, so the test compares the glyph field).
-  A stale entry after undo is a field missing from a key, never a reason
-  for a blanket `clear` in `do_undo`.
 - **Field overlays have ONE builder (issues #126 / #782).**
   `engine-wasm/src/field_layout.rs` `layout_fields` is the only place that
   turns a paragraph's fields into the overlays the paginator evaluates;
