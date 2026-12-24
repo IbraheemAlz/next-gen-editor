@@ -11570,7 +11570,7 @@ impl Engine {
         let seq_before = self.mutation_seq;
         let revision_before = self.undo.revision();
         /* Issue #387 — classified once, in `bridge::meta`. */
-        let reveals_caret = cmd.meta().reveals_caret;
+        let reveals_caret = cmd.meta().reveals_caret && !table_commands::deletes_columns(&cmd);
         let cmd_kind = cmd.kind();
         /* Epic #555 (memo §1) — a selection move drops the line hint;
         `MoveCaret` resolves the caret's line with it and then sets it

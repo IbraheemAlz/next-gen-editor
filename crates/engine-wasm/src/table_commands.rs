@@ -231,6 +231,19 @@ fn align_cells(
     out
 }
 
+/// Issue #1104 — the view stays when columns go (measured in Word for the web
+/// and Google Docs): the caret is in the table's first row then, which may be
+/// pages away. The next key brings it into view.
+pub(crate) fn deletes_columns(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::DeleteColumn { .. }
+            | Command::DeleteTableSelection {
+                axis: TableAxis::Columns
+            }
+    )
+}
+
 impl Engine {
     /// `Command::ApplyTableStyle`.
     pub(crate) fn do_apply_table_style(
@@ -840,17 +853,13 @@ impl Engine {
                     .is_some_and(|cell| s.anchor.path.steps.starts_with(&cell.steps))
         });
         let last = |from: u32, to: u32| if in_one_cell { from } else { to };
-        let (lines, beside) = match axis {
-            TableAxis::Rows => (
-                engine::TableLines::Rows(rect.top, last(rect.top, rect.bottom)),
-                rect.left,
-            ),
-            TableAxis::Columns => (
-                engine::TableLines::Columns(rect.left, last(rect.left, rect.right)),
-                rect.top,
-            ),
+        let lines = match axis {
+            TableAxis::Rows => engine::TableLines::Rows(rect.top, last(rect.top, rect.bottom)),
+            TableAxis::Columns => {
+                engine::TableLines::Columns(rect.left, last(rect.left, rect.right))
+            }
         };
-        self.delete_table_lines("DeleteTableSelection", path, lines, beside)
+        self.delete_table_lines("DeleteTableSelection", path, lines, rect.left)
     }
 
     /// `Command::DeleteTable`, and with `line` `DeleteRow` / `DeleteColumn`:
@@ -870,31 +879,24 @@ impl Engine {
         if let Err(e) = self.validate_table_cmd(command, &table, row, col, |_| Ok(())) {
             return *e;
         }
-        let from = self.caret_region_in(&table);
-        let (left, top) = from.map_or((0, 0), |r| (r.left, r.top));
-        let (lines, beside) = match line {
-            Some(lines @ engine::TableLines::Rows(..)) => (lines, left),
-            Some(lines @ engine::TableLines::Columns(..)) => (lines, top),
-            None => {
-                let epath = bridge_to_engine_path(table.clone());
-                let rows =
-                    self.with_selection_doc(|d| d.table_at_path(&epath).map(|t| t.rows.len()));
-                let last = rows.unwrap_or(1).max(1) as u32 - 1;
-                (engine::TableLines::Rows(0, last), left)
-            }
-        };
-        self.delete_table_lines(command, table, lines, beside)
+        let col = self.caret_region_in(&table).map_or(0, |r| r.left);
+        let lines = line.unwrap_or_else(|| {
+            let epath = bridge_to_engine_path(table.clone());
+            let rows = self.with_selection_doc(|d| d.table_at_path(&epath).map(|t| t.rows.len()));
+            engine::TableLines::Rows(0, rows.unwrap_or(1).max(1) as u32 - 1)
+        });
+        self.delete_table_lines(command, table, lines, col)
     }
 
-    /// `lines` of `table` go in one step, recorded in review mode; the caret
-    /// goes to what took their place, `beside` the line it came from
+    /// `lines` of `table` go in one step, recorded in review mode; the caret,
+    /// which came from column `col`, goes to what took their place
     /// ([`DocumentTree::delete_table_lines`]).
     fn delete_table_lines(
         &mut self,
         command: &str,
         table: bridge::BlockPath,
         lines: engine::TableLines,
-        beside: u32,
+        col: u32,
     ) -> Event {
         if matches!(lines, engine::TableLines::Columns(..))
             && let Some(refused) = self.refuse_untracked(&format!("{command}: deleted columns"))
@@ -928,7 +930,7 @@ impl Engine {
                 engine::TableLines::Rows(a, b) => a == 0 && b as usize + 1 >= t.rows.len(),
                 engine::TableLines::Columns(a, b) => a == 0 && b as usize + 1 >= t.grid_width(),
             };
-            let (doc, caret) = d.delete_table_lines(&epath, lines, beside, review)?;
+            let (doc, caret) = d.delete_table_lines(&epath, lines, col, review)?;
             Some((doc, caret, whole))
         }) else {
             return self.selection_changed();

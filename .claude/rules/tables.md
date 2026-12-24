@@ -90,7 +90,8 @@ paths:
   nearest one (`DocumentTree::nearest_position`, asked by `clamp_pos`), never the
   end of the document. Every deletion (`DeleteTable`, `DeleteRow`, `DeleteColumn`
   too) runs through `Engine::delete_table_lines`; a section that held only the
-  table keeps an empty paragraph. e2e: `table-caret-place.spec.ts`.
+  table keeps an empty paragraph. Deleted columns send the caret to the first
+  row and leave the view alone (`deletes_columns`). e2e: `table-caret-place.spec.ts`.
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws

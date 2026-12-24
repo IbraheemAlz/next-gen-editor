@@ -59,29 +59,51 @@ fn delete_table() -> Command {
     Command::DeleteTable { path: table() }
 }
 
-/// What goes, where the caret was, and what it stands in front of then.
-fn deletions() -> [(Command, (u32, u32), &'static str); 7] {
+/// What goes, where the caret was, and where it stands then: Word for the
+/// web and Google Docs agree about a table and a column, the last row is
+/// Google Docs', any other row keeps the caret's column.
+fn deletions() -> [(Command, (u32, u32), (&'static str, u32)); 7] {
     [
-        (delete_table(), (0, 1), "behind"),
-        (delete_row(2), (2, 1), "r1c1"),
-        (delete_row(1), (1, 2), "r2c2"),
-        (delete_row(0), (0, 0), "r1c0"),
-        (delete_column(2), (1, 2), "r1c1"),
-        (delete_column(1), (2, 1), "r2c2"),
-        (delete_column(0), (0, 0), "r0c1"),
+        (delete_table(), (0, 1), ("behind", 0)),
+        (delete_row(2), (2, 1), ("r1c2", 4)),
+        (delete_row(1), (1, 2), ("r2c2", 0)),
+        (delete_row(0), (0, 0), ("r1c0", 0)),
+        (delete_column(2), (1, 2), ("r0c1", 0)),
+        (delete_column(1), (2, 1), ("r0c2", 0)),
+        (delete_column(0), (0, 0), ("r0c1", 0)),
     ]
 }
 
 #[test]
 fn the_caret_stays_where_the_deleted_cell_was() {
-    for (cmd, (row, col), text) in deletions() {
+    for (cmd, (row, col), (text, offset)) in deletions() {
         let mut e = doc();
         caret_in(&mut e, row, col);
         ok(&mut e, cmd.clone());
-        assert_eq!(stands(&e), (text.to_string(), 0), "{cmd:?}");
+        assert_eq!(stands(&e), (text.to_string(), offset), "{cmd:?}");
         ok(&mut e, Command::Undo);
         let back = e.selection.clone().expect("a caret").caret;
         assert_eq!(back, at(row, col, 2), "undo of {cmd:?}");
+    }
+}
+
+/// Deleted columns leave the view: the first row may be pages above it.
+#[test]
+fn only_columns_leave_the_caret_out_of_view() {
+    let selected = |axis| Command::DeleteTableSelection { axis };
+    for (cmd, reveals) in [
+        (delete_column(1), false),
+        (selected(bridge::TableAxis::Columns), false),
+        (delete_row(1), true),
+        (selected(bridge::TableAxis::Rows), true),
+        (delete_table(), true),
+    ] {
+        let mut e = doc();
+        caret_in(&mut e, 1, 1);
+        let Event::SelectionChanged { reveal_caret, .. } = apply(&mut e, cmd.clone()) else {
+            panic!("{cmd:?}");
+        };
+        assert_eq!(reveal_caret, reveals, "{cmd:?}");
     }
 }
 
@@ -112,7 +134,7 @@ fn it_is_the_same_in_every_story() {
         <tr><td>r2c0</td><td>r2c1</td><td>r2c2</td></tr></table>\
         <p>behind</p><p>the story's end</p>";
     for story in stories() {
-        for (cmd, (row, col), text) in deletions() {
+        for (cmd, (row, col), (text, offset)) in deletions() {
             let mut e = engine_with(DocumentTree::from_text("body\nand its last line"));
             ok(&mut e, story.clone());
             let html = html.to_string();
@@ -120,7 +142,8 @@ fn it_is_the_same_in_every_story() {
             caret_in(&mut e, row, col);
             ok(&mut e, cmd.clone());
             assert!(e.story_active());
-            assert_eq!(stands(&e), (text.to_string(), 0), "{story:?} {cmd:?}");
+            let there = (text.to_string(), offset);
+            assert_eq!(stands(&e), there, "{story:?} {cmd:?}");
             ok(&mut e, Command::Undo);
             assert!(e.story_active());
             let back = e.selection.clone().expect("a caret").caret;
@@ -186,11 +209,11 @@ fn a_nested_table_leaves_the_caret_in_its_cell() {
     let whole = Command::DeleteTable {
         path: nested.clone(),
     };
-    for (cmd, text) in [(row, "s0c1"), (whole, "cell end")] {
+    for (cmd, text, offset) in [(row, "s0c1", 4), (whole, "cell end", 0)] {
         let mut e = open(&fx::settings_docx(&body, A4, "", ""));
         select(&mut e, inside(1, 1), inside(1, 1));
         ok(&mut e, cmd);
-        assert_eq!(stands(&e), (text.to_string(), 0));
+        assert_eq!(stands(&e), (text.to_string(), offset));
     }
 }
 
