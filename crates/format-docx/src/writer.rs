@@ -4174,7 +4174,12 @@ fn regenerate_table(t: &Table, out: &mut String, hyperlink_rel_map: &LinkIds) {
     out.push('>');
     let source_pr = markup.and_then(|m| m.tbl_pr.as_ref());
     emit_source_element(source_pr, &t.props, out, |src, s| {
-        emit_tbl_pr(&t.props, src, s)
+        emit_tbl_pr(&t.props, src, s);
+        /* `CT_Tbl` always has one: the file's stays when it says nothing any
+        more, as after a rejection (#660). */
+        if s.is_empty() && src.is_some() {
+            s.push_str("<w:tblPr/>");
+        }
     });
     /* Issue #660 — the widths a tracked change recorded. */
     let recorded = t.props.change.as_deref().map_or(&[][..], |c| &c.grid);

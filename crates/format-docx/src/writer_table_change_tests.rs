@@ -185,7 +185,8 @@ fn one_record_is_decided_alone() {
 }
 
 /// `<w:tcPrChange/>` and `<w:trPrChange><w:trPr/></w:trPrChange>`: the element
-/// said nothing. One inside another is no record.
+/// said nothing, so it goes; a table's stays, empty (`CT_Tbl` asks for it). One
+/// inside another is no record.
 #[test]
 fn an_empty_record_and_one_in_a_record() {
     let cell = |props: &str| format!("<w:tc>{props}<w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>");
@@ -194,7 +195,9 @@ fn an_empty_record_and_one_in_a_record() {
          <w:tcPrChange w:id=\"4\" {ANN}><w:tcPr/></w:tcPrChange></w:tcPr></w:tcPrChange></w:tcPr>"
     );
     let body = format!(
-        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"900\"/><w:gridCol w:w=\"900\"/></w:tblGrid>\
+        "<w:tbl><w:tblPr><w:jc w:val=\"center\"/><w:tblPrChange w:id=\"5\" {ANN}><w:tblPr/>\
+         </w:tblPrChange></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"900\"/><w:gridCol w:w=\"900\"/></w:tblGrid>\
          <w:tr><w:trPr><w:tblHeader/><w:trPrChange w:id=\"1\" {ANN}><w:trPr/></w:trPrChange></w:trPr>\
          {}{}</w:tr></w:tbl><w:p/>",
         cell(&format!(
@@ -204,10 +207,11 @@ fn an_empty_record_and_one_in_a_record() {
     );
     let (xml, archive) = open(&body);
     let doc = &archive.document;
-    assert_eq!(slots(doc).len(), 3);
+    assert_eq!(slots(doc).len(), 4);
     assert_eq!(save(&archive, doc), xml);
     let back = doc.resolve_all_revisions(false);
     let got = save(&archive, &back);
+    assert!(got.contains("<w:tbl><w:tblPr/><w:tblGrid>"), "{got}");
     assert!(
         !got.contains("Change") && !got.contains("<w:noWrap/>"),
         "{got}"
