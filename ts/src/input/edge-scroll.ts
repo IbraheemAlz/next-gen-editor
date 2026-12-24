@@ -6,7 +6,8 @@
  * pointer is (`follow`) and when the drag is over (`stop`). Behind every step
  * another place lies under the pointer, and they ask the engine for that one.
  * The next step waits for the answer: an engine with much to do slows the view
- * down, and no questions pile up. */
+ * down, and no questions pile up. Rows picked from beside a table do not scroll
+ * yet (#1358). */
 
 /** How far inside the view its edge begins, in CSS px: less than a line. */
 export const EDGE_PX = 12;

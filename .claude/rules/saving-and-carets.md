@@ -165,6 +165,7 @@ paths:
 - `DropSelection` names a point of a page; the engine finds the place in its turn and the journal says it (`to`), for a replay without a page. What the shell asks on the way is `HitTestInPage`, whose answer says where a caret would stand (`HitResult.caret`), one question at a time.
 - **A press on the selection decides nothing** (`ts/src/input/text-drag.ts`, pure; `text-drag-pointer.ts`): whatever acts on a press in `pointer.ts` waits behind it, for the release (a click) or for the `mousedown` that says it was a double press (`giveBack`: the commands are those of an ordinary press then). While the text is on its way no key means anything to it but Escape and Ctrl / Option.
 - Native: `drop_selection_tests.rs`; e2e: `drag-text.spec.ts`.
+- **A drag held at the edge of the view scrolls it (#1448): `ts/src/input/edge-scroll.ts`**, one clock for the drag that marks text and the one that takes it along; a third one uses it too. Behind every step the place under the pointer is asked for anew (`mark` in `pointer.ts`, `show` in `text-drag-pointer.ts`), and the next step waits for the answer. Two rules a change must keep: a pointer beyond the view marks up to its edge (`seenHeight`), never lines nobody sees; Escape ends the drag that marks text, or its next move would scroll on. Unit: `edge-scroll.test.ts`; e2e: `edge-scroll.spec.ts`.
 
 # A finger on the page (issue #1137)
 
