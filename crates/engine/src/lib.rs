@@ -206,6 +206,10 @@ mod field_audit_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
 mod html_paste_tests;
+#[cfg(test)]
+mod html_sources_tests;
+#[cfg(test)]
+mod html_table_tests;
 /// Issue #803 — the ONE counting rule of list markers, and the markers
 /// (re-exported by [`numbering`]).
 mod list_count;
@@ -245,6 +249,8 @@ mod paragraph_merge_tests;
 /// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
 pub use range_delete::RowDelete;
+#[cfg(test)]
+mod plain_text_tests;
 #[cfg(test)]
 mod range_delete_tests;
 /// Issue #617 — a selection as standalone blocks, over the same targets as
@@ -373,12 +379,27 @@ pub mod horizontal_line;
 pub mod html;
 /// Issue #801 — a run's character style across the HTML clipboard.
 mod html_char_style;
+/// Issue #1042 — the class rules of a page's style sheets.
+mod html_css;
+/// Issue #1002 — a field across the HTML clipboard.
+mod html_field;
+/// Issue #716 — a pasted table on its grid.
+mod html_grid;
 mod html_hidden;
+/// The one writer of a paragraph's content.
+mod html_inline;
 /// Issues #970 / #993 — a list across the HTML clipboard.
 mod html_list;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
+mod html_para;
+/// The one reader of pasted HTML and `.html` files.
+mod html_reader;
+mod html_run;
 mod html_table;
+mod html_tags;
+/// Issue #1038 — breaks, tabs and spaces of text in HTML.
+mod html_text;
 /// Issue #858 — Office Math formulas: the bounded, flat tree an
 /// [`InlineKind::Math`] object holds, and its one-line text form.
 pub mod math;
@@ -5863,37 +5884,29 @@ impl Paragraph {
 
     /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
     /// in the range read as its Unicode character too (a clipboard's plain
-    /// text), and (issue #858) every formula as its linear text. Issue #579
-    /// — a picture's U+FFFC sentinel is left out unless `keep_pictures`
-    /// (the other objects' sentinels stay as stored). ONE pass: the edits
-    /// move bytes, so they cannot be applied one after the other over
-    /// stored offsets.
+    /// text), and (issue #858) every formula as its linear text; `objects`
+    /// says what the other objects are. ONE pass: the edits move bytes, so
+    /// they cannot be applied one after the other over stored offsets.
     pub fn displayed_slice_with_symbols(
         &self,
         lo: usize,
         hi: usize,
-        keep_pictures: bool,
+        objects: ObjectText<'_>,
     ) -> std::borrow::Cow<'_, str> {
-        const SENTINEL: char = '\u{FFFC}';
+        const SENTINEL: char = text_input::OBJECT_SENTINEL;
         let mut edits: Vec<(usize, String)> = self
             .inline_objects
             .iter()
             .filter_map(|o| {
                 let at = snap_offset(&self.text, o.at) as usize;
-                match &o.kind {
+                let shown = match &o.kind {
                     InlineKind::Symbol { font, char } => {
-                        Some((at, run_content::symbol_char(font, char).to_string()))
+                        run_content::symbol_char(font, char).to_string()
                     }
-                    InlineKind::Math { formula } => Some((at, formula.linear_text())),
-                    InlineKind::Image { .. }
-                    | InlineKind::HorizontalLine(_)
-                    | InlineKind::Watermark(_)
-                        if !keep_pictures =>
-                    {
-                        Some((at, String::new()))
-                    }
-                    _ => None,
-                }
+                    InlineKind::Math { formula } => formula.linear_text(),
+                    kind => objects.of(kind)?,
+                };
+                Some((at, shown))
             })
             .filter(|(at, _)| {
                 (lo..hi.min(self.text.len())).contains(at)
@@ -5904,7 +5917,7 @@ impl Paragraph {
             })
             .collect();
         if edits.is_empty() {
-            return self.displayed_slice(lo, hi);
+            return objects.without_orphans(self.displayed_slice(lo, hi));
         }
         edits.sort_by_key(|(at, _)| *at);
         let mut out = String::with_capacity(hi.saturating_sub(lo));
@@ -5920,7 +5933,7 @@ impl Paragraph {
         if cursor < hi {
             out.push_str(&self.displayed_slice(cursor, hi));
         }
-        std::borrow::Cow::Owned(out)
+        objects.without_orphans(std::borrow::Cow::Owned(out))
     }
 
     /// Byte range `[start, end)` of the word holding caret position
@@ -14117,15 +14130,66 @@ const DEFAULT_A4_CONTENT_TWIPS: i32 = 9026;
 
 /* ---- Sprint 9 plain-text flattening helpers ------------------------- */
 
+/// Issue #835 — what stands in a text for an object that is not one of its
+/// characters.
+#[derive(Clone, Copy)]
+pub enum ObjectText<'a> {
+    /// Its U+FFFC, as the model has it.
+    Stored,
+    /// Nothing: a sentinel without its object says nothing to anyone.
+    Left,
+    /// Nothing, but for a note's reference the number the page shows, in
+    /// brackets, as Word writes it into plain text.
+    Notes(&'a std::collections::HashMap<NoteAnchor, String>),
+}
+
+impl ObjectText<'_> {
+    /// `None`: what is stored.
+    fn of(self, kind: &InlineKind) -> Option<String> {
+        if let ObjectText::Stored = self {
+            return None;
+        }
+        let note = |kind, id| {
+            let ObjectText::Notes(markers) = self else {
+                return None;
+            };
+            let marker = markers.get(&NoteAnchor { kind, id })?;
+            /* A mark of the author's own is text behind the reference. */
+            (!marker.is_empty()).then(|| format!("[{marker}]"))
+        };
+        let shown = match kind {
+            InlineKind::FootnoteRef { id, .. } => note(NoteKind::Footnote, *id),
+            InlineKind::EndnoteRef { id, .. } => note(NoteKind::Endnote, *id),
+            InlineKind::PositionalTab { .. } => Some("\t".to_owned()),
+            _ => None,
+        };
+        Some(shown.unwrap_or_default())
+    }
+
+    /// `text` without the characters no object stands behind.
+    fn without_orphans(self, text: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+        if matches!(self, ObjectText::Stored) || !text.contains(text_input::OBJECT_SENTINEL) {
+            return text;
+        }
+        text.replace(text_input::OBJECT_SENTINEL, "").into()
+    }
+}
+
 /// Flatten one paragraph's text + inline objects into the running plain-
 /// text buffer (no trailing newline). U+FFFC anchors render as marker
 /// strings so the caller never silently drops an image / footnote ref.
+///
+/// Issue #1038 — a line break is a new line.
 fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
+    let push = |lo: usize, hi: usize, out: &mut String| {
+        let text = p.displayed_slice(lo, hi);
+        out.extend(text.chars().map(html_text::plain_char));
+    };
     let mut cursor: usize = 0;
     for obj in &p.inline_objects {
         let at = snap_offset(&p.text, obj.at) as usize;
         if at > cursor {
-            out.push_str(&p.displayed_slice(cursor, at));
+            push(cursor, at, out);
         }
         match &obj.kind {
             InlineKind::Image { .. } if obj.stories().next().is_none() => out.push_str("[image]"),
@@ -14162,14 +14226,10 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
         cursor = cursor.max(snap_offset(&p.text, (at as u32).saturating_add(3)) as usize);
     }
     if cursor < p.text.len() {
-        out.push_str(&p.displayed_slice(cursor, p.text.len()));
+        push(cursor, p.text.len(), out);
     }
 }
 
-/// Flatten a table — one tab-separated row per `TableRow`, with a
-/// leading + trailing blank line so the surrounding paragraphs do not
-/// glue against the table. `VMergeRole::Continue` cells emit an empty
-/// column so the row width matches the document grid.
 /// The number or bullet of a list item and a tab, where `markers` are asked
 /// for.
 fn push_marker_plain(p: &Paragraph, markers: bool, out: &mut String) {
@@ -14179,6 +14239,10 @@ fn push_marker_plain(p: &Paragraph, markers: bool, out: &mut String) {
     }
 }
 
+/// Flatten a table — one tab-separated row per `TableRow`, with a
+/// leading + trailing blank line so the surrounding paragraphs do not
+/// glue against the table. `VMergeRole::Continue` cells emit an empty
+/// column so the row width matches the document grid.
 fn push_table_plain(t: &Table, markers: bool, out: &mut String) {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
@@ -14194,14 +14258,12 @@ fn push_table_plain(t: &Table, markers: bool, out: &mut String) {
                 continue;
             }
             let cell_text = flatten_blocks_plain(&cell.blocks, markers);
-            /* Within a cell, newlines + tabs would break the row layout —
+            /* Within a cell, breaks + tabs would break the row layout —
             collapse them to spaces. */
-            for ch in cell_text.chars() {
-                match ch {
-                    '\n' | '\r' | '\t' => out.push(' '),
-                    other => out.push(other),
-                }
-            }
+            out.extend(cell_text.chars().map(|ch| match ch {
+                '\n' | '\r' | '\t' | text_input::PAGE_BREAK => ' ',
+                other => other,
+            }));
         }
         out.push('\n');
     }

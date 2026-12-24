@@ -40,6 +40,7 @@ struct OpenList {
     tag: &'static str,
     num_id: u32,
     ilvl: u8,
+    rtl: bool,
 }
 
 /// The list elements open while paragraphs are written in order, for the
@@ -47,39 +48,63 @@ struct OpenList {
 /// level, so the NESTING depth is the level (a level skipped on the way
 /// down opens an unmarked `<li>` holding the deeper list). Every open list
 /// holds exactly one open `<li>`.
-#[derive(Default)]
-pub struct OpenLists(Vec<OpenList>);
+pub struct OpenLists {
+    open: Vec<OpenList>,
+    /// The markup around the lists runs from the right.
+    around: bool,
+}
 
 impl OpenLists {
+    /// None yet, in markup that runs from the right or not.
+    pub fn new(around: bool) -> Self {
+        OpenLists {
+            open: Vec::new(),
+            around,
+        }
+    }
+
+    /// Whether what is written next stands in markup that runs from the
+    /// right.
+    pub fn rtl(&self) -> bool {
+        self.open.last().map_or(self.around, |top| top.rtl)
+    }
+
     /// Everything up to and with the `<li` of `item`, an item of a `tag`
-    /// ([`list_tag`]). `attributes` adds to each list element it opens,
-    /// told whether that is the item's own.
+    /// ([`list_tag`]) that runs from the right (`rtl`) or not. `attributes`
+    /// adds to each list element it opens, told whether that is the item's
+    /// own.
     pub fn next_item(
         &mut self,
         item: ListItem,
         tag: &'static str,
+        rtl: bool,
         attributes: &mut dyn FnMut(bool, &mut String),
         out: &mut String,
     ) {
         let ilvl = item.ilvl.min(8);
-        while self.0.last().is_some_and(|top| {
+        while self.open.last().is_some_and(|top| {
             top.ilvl > ilvl || (top.ilvl == ilvl && (top.num_id != item.num_id || top.tag != tag))
         }) {
             self.close_one(out);
         }
-        if self.0.last().is_some_and(|top| top.ilvl == ilvl) {
+        if self.open.last().is_some_and(|top| top.ilvl == ilvl) {
             out.push_str("</li>");
         } else {
-            let from = self.0.last().map_or(0, |top| top.ilvl + 1);
+            let from = self.open.last().map_or(0, |top| top.ilvl + 1);
             for lvl in from..=ilvl {
                 out.push('<');
                 out.push_str(tag);
+                /* The room for the markers is on the list's own start side. */
+                if rtl != self.rtl() {
+                    out.push_str(if rtl { " dir=\"rtl\"" } else { " dir=\"ltr\"" });
+                }
                 attributes(lvl == ilvl, out);
                 out.push('>');
-                self.0.push(OpenList {
+                self.open.push(OpenList {
                     tag,
                     num_id: item.num_id,
                     ilvl: lvl,
+                    rtl,
                 });
                 if lvl < ilvl {
                     out.push_str("<li style=\"list-style-type:none\">");
@@ -91,13 +116,13 @@ impl OpenLists {
 
     /// The list is over: anything but an item follows, or nothing.
     pub fn close(&mut self, out: &mut String) {
-        while !self.0.is_empty() {
+        while !self.open.is_empty() {
             self.close_one(out);
         }
     }
 
     fn close_one(&mut self, out: &mut String) {
-        if let Some(l) = self.0.pop() {
+        if let Some(l) = self.open.pop() {
             out.push_str("</li></");
             out.push_str(l.tag);
             out.push('>');

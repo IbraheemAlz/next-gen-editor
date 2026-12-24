@@ -1161,7 +1161,11 @@ fn a_copy_carries_every_link_with_its_full_address() {
     ] {
         let html = copy(&field_linked(code));
         assert_eq!(html.matches("<a ").count(), 1, "{code}: {html}");
-        assert!(html.contains(&format!("<a href=\"{href}\">")), "{html}");
+        assert!(html.contains(&format!("<a href=\"{href}\"")), "{html}");
+        /* A browser completes a relative one with the page it copies from:
+        that one rides along as it is. */
+        let own = format!("data-nge-href=\"{href}\"");
+        assert_eq!(html.contains(&own), !href.contains(':'), "{html}");
     }
     let html = copy(&field_linked(r#"HYPERLINK "javascript:alert(1)""#));
     assert!(html.contains("the site") && !html.contains("<a "), "{html}");
@@ -1169,7 +1173,7 @@ fn a_copy_carries_every_link_with_its_full_address() {
     let mut p = para(&[("the part", SpanStyle::default(), A)]);
     p.hyperlinks[0].attrs.push(attr("w:anchor", "part"));
     let html = copy(&tree(vec![p]));
-    assert!(html.contains(&format!("<a href=\"{A}#part\">")), "{html}");
+    assert!(html.contains(&format!("<a href=\"{A}#part\"")), "{html}");
 }
 
 /// Only an absolute address with a known scheme is ever opened.

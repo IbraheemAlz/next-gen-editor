@@ -22714,8 +22714,15 @@ impl Engine {
         of THIS document (its own list when it is still defined here,
         else a new one), and every paragraph is formatted through this
         document's style cascade. */
+        let at = self
+            .selection
+            .as_ref()
+            .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
         let (blocks_in, mut adopted) = {
-            let mut target = engine::html::HtmlTarget::new(self.undo.current())
+            let doc = self.undo.current();
+            let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
+            let mut target = engine::html::HtmlTarget::new(doc)
+                .with_text_width(room.width_twips())
                 .with_formula_reader(format_docx::pasted_formula);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
@@ -22728,10 +22735,6 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
-        let at = self
-            .selection
-            .as_ref()
-            .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
         let sel = self.selection.clone().unwrap_or(SelectionState {
             anchor: at.clone(),
             caret: at,
