@@ -140,8 +140,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   as a glyph. Positions run from the leading MARGIN along the reading
   direction (right-to-left mirrors). (1) The next stop is the nearest custom
   stop past the pen — a hanging indent is one more left stop at the start
-  indent, not for a list item, whose hanging indent is the marker's gutter —
-  and only when none is ahead the next multiple of `<w:defaultTabStop>`.
+  indent, for the tab behind a list number too — and only when none is
+  ahead the next multiple of `<w:defaultTabStop>`.
   (2) Automatic stops reach up to the trailing indent, custom ones up to the
   trailing margin; an aligned stop past the margin is a right stop at the
   indent. (3) With no stop in reach the tab starts the next line; already
@@ -225,10 +225,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 - **List indents are logical (issue #778).** A numbering level's `w:ind`
   start / end land in the layout START / END slots in both directions
   (`Paragraph::shown_indent`, no RTL swap): `layout_paragraph` ends an RTL
-  line `indent_start_px` from the right edge, and `place_marker` measures
-  the marker gutter from `indent_start_px` too, so an RTL item is indented
-  from the right with its marker in the right-hand hanging gutter. Never
-  re-introduce a per-direction slot swap for list indents.
+  line `indent_start_px` from the right edge, and `layout::marker` places
+  the number along the reading direction, so an RTL item is indented from
+  the right with its number right of its text. Never re-introduce a
+  per-direction slot swap for list indents.
 - **A page's margins have ONE per-page resolution (issue #354).**
   `layout::Margins::for_page(page_number, mirror)`: under
   `<w:mirrorMargins/>` (`DocumentSettings::mirror_margins`, switched by
@@ -391,7 +391,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   glyph is RESOLVED or text is READ, and never to the stored text (the
   `.docx` round trip stays byte-identical): the marker resolvers stamp
   `Paragraph::resolved_marker` already mapped (`engine::numbering::
-  marker_in_font`, both `render_marker`s, from the level's
+  marker_in_font`, in `render_marker`, from the level's
   `LvlDef::marker_font` = `<w:lvl><w:rPr><w:rFonts>`; the regenerated
   `numbering.xml` writes it back), `<w:sym>` goes through
   `engine::run_content::symbol_char`, layout shapes a run in a symbol font
@@ -405,8 +405,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
-  paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
-  markers), never nothing — the boot faces draw • ▪ ● ■ □, the Dingbats come
+  paints the visible stand-in U+25A1 (`symbol_face`; a marker is shaped like
+  text), never nothing — the boot faces draw • ▪ ● ■ □, the Dingbats come
   from the on-demand symbols face (#763). A symbol face that IS loaded shapes
   the text as stored.
 - **No character is ever blank (issues #861 / #790).** A text piece whose
@@ -768,8 +768,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
-  its first line behind the marker (`paragraph::with_marker_room`: a first-line
-  indent, so the line is broken in the width left). Where the
+  its first line with the marker (`layout::marker`, see
+  `lists-and-dates.md`), so the line is broken in the width left. Where the
   indent comes from is ONE resolution, `Paragraph::shown_indent` (layout, the
   ruler's read-back, Backspace out of a list): the paragraph's own
   `<w:ind>` part by part, then the numbering level (when the paragraph names

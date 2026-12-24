@@ -10,7 +10,7 @@
 //! `\h` (30/11/1426 for 31 December 2005, 5/12/1426 for 5 January 2006,
 //! 8/12/1428 for 17 December 2007). With the 16th year instead (the
 //! `HijriCalendar` of .NET) two of them are a day off; the two variants
-//! differ in one year of thirty: 1426, 1456.
+//! differ in one year of thirty: 1426, 1456, 1486.
 //!
 //! **Umm al-Qura** (`\u`, `umalqura`) is the civil calendar of Saudi Arabia.
 //! It cannot be calculated, it is published: [`UMM_AL_QURA`] holds the years
