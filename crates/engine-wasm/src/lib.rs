@@ -70,9 +70,13 @@ mod export_report;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
 mod field_layout;
+/// Issue #922 — line geometry of the pages a question is about.
+mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
 mod hidden_view;
+/// Issue #922 — the screen layout, made from the last one.
+mod incremental_layout;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
 /// Issue #964 — where a command that names no place acts.
@@ -83,6 +87,8 @@ mod media_registry;
 mod missing_glyphs;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
 mod open_error;
+/// Issue #922 — what is asked of every laid-out page, read off it once.
+mod page_facts;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
 /// Issue #379 — the content-keyed table layout cache that survives
@@ -151,7 +157,7 @@ pub fn boot() {
     console_error_panic_hook::set_once();
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct RenderConfig {
     font_id: String,
     base_direction: ShapingDirection,
@@ -511,7 +517,7 @@ const CARET_WIDTH: f32 = 2.0;
 /// `MoveCaret` motion (Backlog #14). `Some` only while a Up/Down walk is in
 /// progress — every horizontal move, click, selection-set, or edit drops it
 /// by constructing a new `SelectionState` with `ideal_x: None`.
-#[derive(Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
 struct SelectionState {
     anchor: BridgeLogicalPos,
     caret: BridgeLogicalPos,
@@ -1051,6 +1057,8 @@ struct LayoutSnapshot {
     story_band: Option<(u32, bool)>,
     pages: Vec<PageBox>,
     page_paths: Vec<Vec<EngineBlockPath>>,
+    /// Issue #922 — one entry per page of `pages`.
+    facts: Vec<page_facts::PageFacts>,
     info: LazyLayoutInfo,
 }
 
@@ -1126,7 +1134,7 @@ struct LastPaintDims {
 
 /// A candidate caret position on a line — an absolute x (canvas device px)
 /// paired with the source byte offset a caret there maps to.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct CaretSlot {
     x: f32,
     byte: u32,
@@ -1311,6 +1319,7 @@ type StoryImage = (Vec<(EngineBlockPath, u32)>, Option<engine::InlineObject>);
 
 /// One laid-out line flattened for pointer hit-testing and caret/selection
 /// geometry. All coordinates are absolute page points (= canvas device px).
+#[derive(Debug)]
 struct LineGeom {
     /// `BlockPath` of the paragraph this line belongs to. PR 4: cells
     /// flatten into their own paths, so a cell-paragraph's line carries
@@ -1392,6 +1401,7 @@ impl HitRect {
 /// One `VisualRun` flattened — its source byte span plus its caret slots. A
 /// run is unidirectional, so a selection clipped to its byte span is visually
 /// contiguous and yields exactly one rectangle.
+#[derive(Debug)]
 struct RunGeom {
     src_start: u32,
     src_end: u32,
@@ -1434,9 +1444,13 @@ fn run_caret_extents(run: &layout::VisualRun, faces: &FaceMap) -> Option<(f32, f
 /// pages it changed. `None` = paint on the next repaint (a fresh surface,
 /// or one whose inputs outside the display list — fonts, decoded images —
 /// changed, see [`Engine::forget_painted_pages`]).
+///
+/// Issue #922 — the record names the laid-out page too
+/// ([`page_facts::PageFacts::stamp`]): the same page has the same display
+/// list, so none is built to find that out.
 struct PageCanvas {
     ctx: OffscreenCanvasRenderingContext2d,
-    painted: Option<render::scene::DisplayList>,
+    painted: Option<(u64, render::scene::DisplayList)>,
 }
 
 impl PageCanvas {
@@ -1497,6 +1511,9 @@ pub struct Engine {
     /// [`LayoutSnapshot`]). `RefCell` because `document_geometry` and
     /// friends populate it behind `&self`.
     layout_snapshot: RefCell<Option<LayoutSnapshot>>,
+    /// Issue #922 — what the next layout is made from (the pages of the last
+    /// one are in the snapshot while that is valid).
+    layout_memory: RefCell<Option<incremental_layout::LayoutMemory>>,
     /// Phase 3 (#40) — revision-keyed memo of the derived
     /// `effective_sections()` table. Sections now derive from paragraph
     /// markers by walking the block list, and the lookup sits on the
@@ -1768,6 +1785,7 @@ fn assemble_engine(
         copied_format: None,
         layout_cache: new_layout_cache(),
         layout_snapshot: RefCell::new(None),
+        layout_memory: RefCell::new(None),
         sections_memo: RefCell::new(None),
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
@@ -5210,7 +5228,7 @@ fn page_restart_note_markers(
 /// Issue #130 — one note table: the referenced note bodies laid out at
 /// one content width, plus the continuation notice at that width.
 type NoteTable = (
-    HashMap<engine::NoteAnchor, layout::NoteBody>,
+    Arc<HashMap<engine::NoteAnchor, layout::NoteBody>>,
     Option<layout::NoteBody>,
 );
 
@@ -5230,7 +5248,9 @@ fn note_table_at<'t>(
     active_comp: Option<(engine::NoteAnchor, &CompositionState)>,
 ) -> &'t NoteTable {
     tables.entry(width.to_bits()).or_insert_with(|| {
-        build_note_bodies(doc, width, fonts, cfg, scale, sctx, cache, active_comp)
+        let (bodies, notice) =
+            build_note_bodies(doc, width, fonts, cfg, scale, sctx, cache, active_comp);
+        (Arc::new(bodies), notice)
     })
 }
 
@@ -5422,7 +5442,8 @@ impl DropCapCarry {
 /// own section, so a continuous section break mid-page switches
 /// numbering there. Tables, paragraphs with `w:suppressLineNumbers` and
 /// drop-cap frames are neither counted nor numbered (Word's rule);
-/// headers, footers and notes never are.
+/// headers, footers and notes never are. Answers the pages whose border is
+/// another one than before (issue #922: some come from the last layout).
 #[allow(clippy::too_many_arguments)]
 fn apply_page_decor(
     pages: &mut [PageBox],
@@ -5434,12 +5455,13 @@ fn apply_page_decor(
     sctx: StyleContext,
     base_px: f32,
     scale: f32,
-) {
+) -> Vec<usize> {
+    let mut changed = Vec::new();
     if !sections
         .iter()
         .any(|s| s.page_borders.is_some() || s.line_numbering.is_some())
     {
-        return;
+        return changed;
     }
     let section_of = |block: u32| {
         sections
@@ -5488,11 +5510,13 @@ fn apply_page_decor(
             page_in_section += 1;
         }
         prev_sect = page_sect;
-        if let Some(b) = page_sect
+        let borders = page_sect
             .and_then(|s| sections[s].page_borders.as_ref())
             .filter(|b| b.shows_on(page_in_section))
-        {
-            page.decor.borders = layout::decor::page_border_box(b, page.size, page.margins, scale);
+            .and_then(|b| layout::decor::page_border_box(b, page.size, page.margins, scale));
+        if page.decor.borders != borders {
+            page.decor.borders = borders;
+            changed.push(pi);
         }
         /* Line numbers, one run of same-section blocks at a time. */
         let mut page_started = false;
@@ -5546,6 +5570,7 @@ fn apply_page_decor(
             j = end;
         }
     }
+    changed
 }
 
 /// Phase 2 audit (gap D.1 follow-up) — lay out one section's header
@@ -5570,8 +5595,9 @@ fn apply_page_decor(
 /// accepted keep-last policy from the design review).
 #[allow(clippy::too_many_arguments)]
 fn reshape_resolved_fields(
-    pages: &mut [PageBox],
-    page_paths: &[Vec<EngineBlockPath>],
+    page_idx: usize,
+    page: &mut PageBox,
+    paths: &[EngineBlockPath],
     doc: &DocumentTree,
     fonts: &FontStack,
     cfg: &RenderConfig,
@@ -5580,89 +5606,84 @@ fn reshape_resolved_fields(
     cache: &mut LayoutCache,
     story_skip: Option<(u32, bool)>,
 ) {
-    for (page_idx, page) in pages.iter_mut().enumerate() {
-        /* ---- bands ---- */
-        for is_header in [true, false] {
-            if story_skip == Some((page_idx as u32, is_header)) {
-                continue;
+    /* ---- bands ---- */
+    for is_header in [true, false] {
+        if story_skip == Some((page_idx as u32, is_header)) {
+            continue;
+        }
+        let band = if is_header {
+            page.header.as_ref()
+        } else {
+            page.footer.as_ref()
+        };
+        let Some(band) = band else { continue };
+        let mut has_resolved = false;
+        band.for_each_paragraph(&mut |p| {
+            if p.fields.iter().any(|f| f.evaluated_text.is_some()) {
+                has_resolved = true;
             }
-            let band = if is_header {
-                page.header.as_ref()
+        });
+        if !has_resolved {
+            continue;
+        }
+        let Some(rid) = band.source_rid.clone() else {
+            continue;
+        };
+        let table = if is_header {
+            &doc.headers
+        } else {
+            &doc.footers
+        };
+        let Some(source) = table.get(&rid) else {
+            continue;
+        };
+        /* Pair source block j with band block j (the builder
+        preserves order) and splice each resolved field, table cells
+        included (issue #126). */
+        let mut spliced: Vec<engine::Block> = source.clone();
+        for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
+            field_layout::splice_block_fields(sb, bb);
+        }
+        let content_w = page.size.width - page.margins.left - page.margins.right;
+        if let Some(mut new_band) = build_header_footer_box(
+            &spliced,
+            content_w,
+            fonts,
+            cfg,
+            scale,
+            sctx,
+            cache,
+            Some(&rid),
+            None,
+        ) {
+            for ((fresh, placed), sb) in new_band.blocks.iter_mut().zip(&band.blocks).zip(source) {
+                field_layout::band_block_to_source(fresh, placed, sb);
+            }
+            if is_header {
+                page.header = Some(new_band);
             } else {
-                page.footer.as_ref()
-            };
-            let Some(band) = band else { continue };
-            let mut has_resolved = false;
-            band.for_each_paragraph(&mut |p| {
-                if p.fields.iter().any(|f| f.evaluated_text.is_some()) {
-                    has_resolved = true;
-                }
-            });
-            if !has_resolved {
-                continue;
-            }
-            let Some(rid) = band.source_rid.clone() else {
-                continue;
-            };
-            let table = if is_header {
-                &doc.headers
-            } else {
-                &doc.footers
-            };
-            let Some(source) = table.get(&rid) else {
-                continue;
-            };
-            /* Pair source block j with band block j (the builder
-            preserves order) and splice each resolved field, table cells
-            included (issue #126). */
-            let mut spliced: Vec<engine::Block> = source.clone();
-            for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
-                field_layout::splice_block_fields(sb, bb);
-            }
-            let content_w = page.size.width - page.margins.left - page.margins.right;
-            if let Some(mut new_band) = build_header_footer_box(
-                &spliced,
-                content_w,
-                fonts,
-                cfg,
-                scale,
-                sctx,
-                cache,
-                Some(&rid),
-                None,
-            ) {
-                for ((fresh, placed), sb) in
-                    new_band.blocks.iter_mut().zip(&band.blocks).zip(source)
-                {
-                    field_layout::band_block_to_source(fresh, placed, sb);
-                }
-                if is_header {
-                    page.header = Some(new_band);
-                } else {
-                    page.footer = Some(new_band);
-                }
+                page.footer = Some(new_band);
             }
         }
+    }
 
-        /* ---- body ---- */
-        let paths = page_paths.get(page_idx).map(Vec::as_slice).unwrap_or(&[]);
-        for (block, path) in page.blocks.iter_mut().zip(paths) {
-            match block {
-                LayoutBlock::Paragraph(pb) => {
-                    if let Some(source) = doc.paragraph_at_path(path) {
-                        field_layout::reshape_placed_paragraph(
-                            pb, source, fonts, cfg, scale, sctx, cache,
-                        );
-                    }
+    /* ---- body ---- */
+    for (block, path) in page.blocks.iter_mut().zip(paths) {
+        match block {
+            LayoutBlock::Paragraph(pb) => {
+                if let Some(source) = doc.paragraph_at_path(path) {
+                    field_layout::reshape_placed_paragraph(
+                        pb, source, fonts, cfg, scale, sctx, cache,
+                    );
                 }
-                /* Issue #126 — the cells of a body table. */
-                LayoutBlock::Table(tb) => {
-                    if let Some(engine::Block::Table(t)) = path
-                        .last_block_index()
-                        .and_then(|i| doc.blocks.get(i as usize))
-                    {
-                        field_layout::reshape_table_fields(tb, t, fonts, cfg, scale, sctx, cache);
-                    }
+            }
+            /* Issue #126 — the cells of a body table. */
+            LayoutBlock::Table(tb) => {
+                if let Some(engine::Block::Table(t)) = path
+                    .last_block_index()
+                    .and_then(|i| doc.blocks.get(i as usize))
+                {
+                    field_layout::reshape_table_fields(tb, t, fonts, cfg, scale, sctx, cache);
                 }
             }
         }
@@ -7676,8 +7697,8 @@ fn empty_paragraph_mark(
 /// Lay out one engine paragraph from scratch (no cache), cut by the
 /// issue #82 wrap `cuts` (paragraph-box space; empty ⇒ the plain
 /// composer, byte-identical to the pre-#82 path). The body build calls
-/// this directly for a paragraph the wrap plan cuts — those layouts
-/// depend on page geometry the LRU key does not see, so they never
+/// this directly for a paragraph a cutout meets ([`cuts_meet`]) — those
+/// layouts depend on page geometry the LRU key does not see, so they never
 /// enter the cache.
 fn layout_paragraph_wrapped_uncached(
     para: &engine::Paragraph,
@@ -7691,6 +7712,27 @@ fn layout_paragraph_wrapped_uncached(
     with_paragraph_config(para, fonts, cfg, scale, max_width, sctx, |para_cfg| {
         lay_out_wrapped(para_cfg, cuts)
     })
+}
+
+/// Issue #870 — whether one of `cuts` meets a line of `para`, which is
+/// `whole` without them ([`layout::cuts_meet`]).
+fn cuts_meet(
+    cuts: &[layout::WrapCutout],
+    whole: &ParagraphBox,
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+) -> bool {
+    if cuts.is_empty() {
+        return false;
+    }
+    let (start, end, first, hanging) = effective_layout_indents(para, scale);
+    let outside = (-start).max(0.0) + (-end).max(0.0) + first.abs() + hanging.abs();
+    let base_direction = resolve_base_direction(para, cfg, sctx);
+    let (line_height, ..) = paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
+    layout::cuts_meet(cuts, whole, line_height, outside)
 }
 
 /// Issue #460 — bytes `range` of one engine paragraph (a fragment that
@@ -9383,7 +9425,7 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
     line geometry already encodes the asymmetry. */
     /* Epic #555 — the caret's line through the ONE resolution: Home at a
     wrap point acts on the line the caret is drawn on. */
-    let geom = engine.document_geometry().ok()?;
+    let geom = engine.geometry_at_caret(caret).ok()?;
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
     let offset = engine.with_selection_doc(|d| {
         CaretWalk::of(d)
@@ -9412,7 +9454,7 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
 /// with no trailing separator (a break inside a long word) and the
 /// paragraph's last line end at `end_byte`.
 fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<BridgeLogicalPos> {
-    let geom = engine.document_geometry().ok()?;
+    let geom = engine.geometry_at_caret(caret).ok()?;
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
     let wrapped = || {
         geom.iter().any(|l| {
@@ -14101,7 +14143,7 @@ impl Engine {
     /// whole-stack swap (revision restarts at 0), a font-set change, or
     /// an IME composition update (preview text lives outside the doc).
     fn invalidate_layout_snapshot(&self) {
-        self.layout_snapshot.replace(None);
+        self.retire_layout_snapshot();
         /* Phase 3 (#40) — the derived-sections memo shares the layout
         snapshot's staleness model exactly: revision-keyed, plus the
         same out-of-band invalidation chokepoints (stack swap resets
@@ -14153,6 +14195,23 @@ impl Engine {
                 return Ok(());
             }
         }
+        if let Some(laid) = self.lay_out_from_last(scale, with_composition, target_y)? {
+            *self.layout_snapshot.borrow_mut() = Some(LayoutSnapshot {
+                doc_revision,
+                scale_bits,
+                target_bits,
+                viewport_h_bits,
+                composition_active,
+                code_view,
+                active_empty_part,
+                story_band,
+                facts: laid.facts,
+                pages: laid.pages,
+                page_paths: laid.paths,
+                info: laid.info,
+            });
+            return Ok(());
+        }
         let (mut pages, _fonts, mut page_paths, mut info) =
             self.build_pages(scale, with_composition, target_y)?;
         /* Issue #87 — verified fast path. A viewport-culled band is an
@@ -14200,6 +14259,7 @@ impl Engine {
             code_view,
             active_empty_part,
             story_band,
+            facts: page_facts::facts_of(&pages, &page_paths),
             pages,
             page_paths,
             info,
@@ -14302,9 +14362,26 @@ impl Engine {
         ),
         Box<Event>,
     > {
+        self.build_pages_with(doc, scale, with_composition, target_y, mode, bands, None)
+    }
+
+    /// [`Self::build_pages_of`], made from the last layout where `reuse` is
+    /// there and says so (issue #922). What comes back is nothing when that
+    /// is lost ([`incremental_layout::Reuse::is_lost`]).
+    #[allow(clippy::too_many_arguments)]
+    fn build_pages_with(
+        &self,
+        doc: DocumentTree,
+        scale: f32,
+        with_composition: bool,
+        target_y: Option<f32>,
+        mode: FieldMode,
+        bands: BandScope,
+        mut reuse: Option<&mut incremental_layout::Reuse>,
+    ) -> Result<incremental_layout::Built, Box<Event>> {
         /* One full wrap-converged layout with `markers` (None = the
         document-order note markers). */
-        let wrap_converged = |markers: Option<&HashMap<engine::NoteAnchor, String>>| {
+        let mut wrap_converged = |markers: Option<&HashMap<engine::NoteAnchor, String>>| {
             let mut plan = layout::WrapPlan::new();
             let mut built = self.build_pages_pass(
                 doc.clone(),
@@ -14315,6 +14392,7 @@ impl Engine {
                 bands,
                 &plan,
                 markers,
+                reuse.as_deref_mut(),
             )?;
             let slab = self
                 .layout_cfg
@@ -14322,10 +14400,16 @@ impl Engine {
                 .map_or(12.0, |c| c.line_height * scale);
             let mut conv = layout::WrapConvergence::new(slab);
             loop {
+                if reuse.as_ref().is_some_and(|r| r.is_lost()) {
+                    return Ok(built);
+                }
                 match conv.observe(&built.0, &plan) {
                     layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
                     layout::WrapVerdict::Continue(next) => {
                         plan = next;
+                        if let Some(r) = reuse.as_mut() {
+                            r.keep(built.0, built.2);
+                        }
                         built = self.build_pages_pass(
                             doc.clone(),
                             scale,
@@ -14335,6 +14419,7 @@ impl Engine {
                             bands,
                             &plan,
                             markers,
+                            reuse.as_deref_mut(),
                         )?;
                     }
                 }
@@ -14359,7 +14444,11 @@ impl Engine {
         default) take the single-pass path untouched. */
         let restart_rules = doc.each_page_note_numbering();
         let mut built = if restart_rules.is_empty() {
-            wrap_converged(None)?
+            let built = wrap_converged(None)?;
+            if reuse.as_ref().is_some_and(|r| r.is_lost()) {
+                return Ok(built);
+            }
+            built
         } else {
             let base = doc.note_markers();
             let mut last = None;
@@ -14400,8 +14489,11 @@ impl Engine {
         };
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
-        let nested_notes = self.attach_text_box_frames(
+        let total = built.0.len();
+        let unframed = reuse.as_ref().map_or(0..total, |r| r.unframed(total));
+        let mut nested_notes = self.attach_text_box_frames(
             &mut built.0,
+            unframed,
             &built.1,
             &built.2,
             &doc,
@@ -14409,6 +14501,9 @@ impl Engine {
             with_composition,
             &frame_markers,
         );
+        if let Some(r) = reuse {
+            nested_notes = r.frame_notes(total, nested_notes);
+        }
         built
             .3
             .degradations
@@ -14445,11 +14540,14 @@ impl Engine {
     /// wraps around it through the body's bounded `WrapConvergence`
     /// loop, and the nested story is laid out recursively (bounded by
     /// [`MAX_TEXT_BOX_LAYOUT_DEPTH`]). Returns the nested wrap loops'
-    /// degradation notes (empty on the nominal path).
+    /// degradation notes (empty on the nominal path). Issue #922 — the boxes
+    /// of the pages in `unframed`; the others have theirs from the last
+    /// layout.
     #[allow(clippy::too_many_arguments)]
     fn attach_text_box_frames(
         &self,
         pages: &mut [PageBox],
+        unframed: std::ops::Range<usize>,
         fonts: &FontStack,
         paths: &[Vec<EngineBlockPath>],
         doc: &DocumentTree,
@@ -14461,7 +14559,7 @@ impl Engine {
         let Some(cfg) = self.layout_cfg.clone() else {
             return Vec::new();
         };
-        if !pages
+        if !pages[unframed.clone()]
             .iter()
             .any(|p| p.floats.iter().any(|f| f.text_box.is_some()))
         {
@@ -14471,7 +14569,8 @@ impl Engine {
         let mut cache = self.layout_cache.borrow_mut();
         let active = self.active_text_box();
         let mut notes: Vec<layout::LayoutDegradation> = Vec::new();
-        for (pi, page) in pages.iter_mut().enumerate() {
+        for pi in unframed {
+            let page = &mut pages[pi];
             let page_paths = paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
             let page_number = page.page_number;
             for f in page.floats.iter_mut() {
@@ -14536,15 +14635,8 @@ impl Engine {
         bands: BandScope,
         plan: &layout::WrapPlan,
         markers: Option<&HashMap<engine::NoteAnchor, String>>,
-    ) -> Result<
-        (
-            Vec<PageBox>,
-            FontStack,
-            Vec<Vec<EngineBlockPath>>,
-            LazyLayoutInfo,
-        ),
-        Box<Event>,
-    > {
+        mut reuse: Option<&mut incremental_layout::Reuse>,
+    ) -> Result<incremental_layout::Built, Box<Event>> {
         /* Issues #552 / #731 — a paragraph with no direction of its own
         takes its style cascade's, else the config's base
         (`paragraph_base_direction`). */
@@ -14686,6 +14778,11 @@ impl Engine {
         } else {
             target_y.map(|y| y + runway)
         };
+        /* Issue #922 — made from the last layout: it hands over the notes it
+        has laid out, and knows where to start. */
+        if let Some(r) = reuse.as_mut() {
+            note_tables = r.begin(plan, cull_budget);
+        }
         let mut culled = false;
         /* Issue #93 — see `LazyLayoutInfo::open_from_page`. */
         let mut open_from_page: Option<usize> = None;
@@ -14726,7 +14823,37 @@ impl Engine {
             /* Issue #80 — a note previews through `build_note_bodies`. */
             StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
         };
+        /* Issue #922 — where the flow stands, for whoever starts from here
+        the next time. */
+        macro_rules! flow {
+            ($placed:expr) => {
+                &mut incremental_layout::Flow {
+                    paginator: &mut paginator,
+                    page_paths: &mut page_paths,
+                    para_paths: &mut para_paths,
+                    emitted_pages: &mut emitted_pages,
+                    emitted_paths: &mut emitted_paths,
+                    number_in_front: &mut number_in_front,
+                    blank_sheets: &mut blank_sheets,
+                    next_para_id: &mut next_para_id,
+                    note_width: &mut note_width,
+                    endnotes_placed: &mut endnotes_placed,
+                    processed_blocks: &mut processed_blocks,
+                    after_keep_next: &mut after_keep_next,
+                    placed: $placed,
+                    degradations: &mut degradations,
+                    reflow: &column_reflow,
+                }
+            };
+        }
+        let finished_height = |pages: &[PageBox], pag: &Paginator| {
+            let own = pag.emitted_pages_height() + pag.page_count_emitted() as f32 * gap;
+            height_so_far(pages, own)
+        };
         'outer: for (sect_idx, section) in sections.iter().enumerate() {
+            if reuse.as_ref().is_some_and(|r| r.skips(sect_idx)) {
+                continue;
+            }
             /* Issue #610 — the section's page as it lays out: its binding
             gutter folded into the margin it widens. */
             let geom = scaled_paginator_geometry(section, scale);
@@ -14979,7 +15106,18 @@ impl Engine {
                 |i: u32| collapsed.get((i - section.start_block) as usize) == Some(&true);
             /* The last block of this section that took part in it. */
             let mut placed: Option<u32> = None;
-            for block_idx in section.start_block..section.end_block {
+            let resumed = reuse
+                .as_mut()
+                .and_then(|r| r.restore(sect_idx, flow!(&mut placed)));
+            for block_idx in resumed.unwrap_or(section.start_block)..section.end_block {
+                if let Some(r) = reuse.as_mut() {
+                    let waits = drop_carry.is_some();
+                    let flow = flow!(&mut placed);
+                    match r.at_block(sect_idx, block_idx, waits, flow, finished_height) {
+                        incremental_layout::Step::On => {}
+                        _ => break 'outer,
+                    }
+                }
                 /* Audit gap C.H1 — viewport-cull stop. Check at the
                 top of every block (so we don't half-process a block).
                 Compare the total height already committed (finished
@@ -15203,20 +15341,10 @@ impl Engine {
                                 },
                                 cuts,
                             )
-                        } else if !cuts.is_empty() {
-                            layout_paragraph_wrapped_uncached(
-                                para,
-                                &font_stack,
-                                &cfg,
-                                scale,
-                                pag.column_width(),
-                                sctx,
-                                cuts,
-                            )
                         } else {
                             /* Issue #51/#34 — same shared LRU-backed
                             layout the table cells use. */
-                            layout_paragraph_cached(
+                            let whole = layout_paragraph_cached(
                                 para,
                                 &font_stack,
                                 &cfg,
@@ -15224,7 +15352,22 @@ impl Engine {
                                 pag.column_width(),
                                 sctx,
                                 &mut cache,
-                            )
+                            );
+                            /* Issue #870 — the plan names every float of the
+                            page; most stand beside other paragraphs. */
+                            if cuts_meet(cuts, &whole, para, &font_stack, &cfg, scale, sctx) {
+                                layout_paragraph_wrapped_uncached(
+                                    para,
+                                    &font_stack,
+                                    &cfg,
+                                    scale,
+                                    pag.column_width(),
+                                    sctx,
+                                    cuts,
+                                )
+                            } else {
+                                whole
+                            }
                         };
                         let (mut before_px, after_px) = paragraph_gap::gaps_px(
                             para,
@@ -15382,6 +15525,12 @@ impl Engine {
                 pag.push_trailing_notes(entries);
             }
         }
+        /* Issue #922 — the last layout's pages from here on. */
+        if let Some(r) = reuse.as_mut() {
+            if let Some(end) = r.join(flow!(&mut None)) {
+                (culled, open_from_page) = end;
+            }
+        }
         /* Issue #80 — document-end endnotes (the default position):
         every endnote not collected at a section end trails the body.
         A culled (viewport) build never reaches the document end, so
@@ -15419,11 +15568,28 @@ impl Engine {
             emitted_paths.append(&mut paths_taken);
         }
 
+        /* Issue #922 — what is left to do is done for the pages laid out
+        just now; the others have it behind them. */
+        let total = emitted_pages.len();
+        if reuse.as_mut().is_some_and(|r| !r.settle(total)) {
+            let info = LazyLayoutInfo {
+                is_full_layout: false,
+                remaining_blocks: total_blocks,
+                degradations: drain_layout_notes(),
+                open_from_page: None,
+            };
+            return Ok((Vec::new(), font_stack, Vec::new(), info));
+        }
+        let fresh = reuse.as_ref().map_or(0..total, |r| r.fresh(total));
+        let mut notes = incremental_layout::PassNotes {
+            flow: degradations,
+            sink: drain_layout_notes(),
+            pages: Vec::new(),
+        };
         /* Issue #876 — each section's paginator counted its own pages;
         NUMPAGES is the document's, the blank sheets included. */
         if mode != FieldMode::Codes {
-            let total = emitted_pages.len() as u32;
-            layout::stamp_page_count(&mut emitted_pages, total);
+            layout::stamp_page_count(&mut emitted_pages[fresh.clone()], total as u32);
         }
         /* Issue #43 — the paginator stamped every field's resolved
         value into `LayoutField::evaluated_text`, but painted glyphs
@@ -15438,22 +15604,27 @@ impl Engine {
         /* Issue #77 — `Codes` has nothing resolved to splice; `Probe`
         must keep the `evaluated_text` markers the restamp reads back. */
         if mode == FieldMode::Resolved {
-            reshape_resolved_fields(
-                &mut emitted_pages,
-                &emitted_paths,
-                &doc,
-                &font_stack,
-                &cfg,
-                scale,
-                sctx,
-                &mut cache,
-                story_skip,
-            );
+            for page in fresh {
+                reshape_resolved_fields(
+                    page,
+                    &mut emitted_pages[page],
+                    emitted_paths.get(page).map_or(&[], Vec::as_slice),
+                    &doc,
+                    &font_stack,
+                    &cfg,
+                    scale,
+                    sctx,
+                    &mut cache,
+                    story_skip,
+                );
+                let said = drain_layout_notes().into_iter();
+                notes.pages.extend(said.map(|note| (page, note)));
+            }
         }
         drop(cache);
         /* Issue #328 — page borders + line numbers: a pure function of
         the placed pages, never fed back into the flow. */
-        apply_page_decor(
+        let changed = apply_page_decor(
             &mut emitted_pages,
             &blank_sheets,
             &emitted_paths,
@@ -15493,12 +15664,20 @@ impl Engine {
         for page in &mut emitted_pages {
             page.decor.background = background;
         }
+        if let Some(r) = reuse {
+            let end = incremental_layout::End {
+                culled,
+                open_from_page,
+                processed: processed_blocks,
+            };
+            let total = emitted_pages.len();
+            r.end(total, end, blank_sheets, changed, &mut notes, note_tables);
+        }
         /* Audit gap C.H1 — fold the cull bookkeeping into the result. */
-        degradations.extend(drain_layout_notes());
         let info = LazyLayoutInfo {
             is_full_layout: !culled,
             remaining_blocks: total_blocks.saturating_sub(processed_blocks),
-            degradations,
+            degradations: notes.all(),
             open_from_page,
         };
         Ok((emitted_pages, font_stack, emitted_paths, info))
@@ -15570,24 +15749,11 @@ impl Engine {
         let pages = &snap.pages;
         let info = snap.info.clone();
 
-        let mut line_count: u32 = 0;
-        let mut glyph_count: u32 = 0;
-        for page in pages {
-            for p in page.blocks.iter().filter_map(LayoutBlock::as_paragraph) {
-                line_count += p.lines.len() as u32;
-                for line in &p.lines {
-                    for run in &line.runs {
-                        glyph_count += run.glyphs.len() as u32;
-                    }
-                }
-            }
-        }
+        let line_count = snap.facts.iter().map(|f| f.lines).sum();
+        let glyph_count = snap.facts.iter().map(|f| f.glyphs).sum();
 
-        /* Phase 6 — paginated scene: stack every `PageBox` with a small
-        inter-page gap so a section / overflow break is visible. */
         let scale = self.scale();
         let gap = render::scene::PAGE_GAP_PT * scale;
-        let scene = render::scene::build_document_scene(pages, gap);
         /* Stats report the first page's dimensions for back-compat; the
         `page_count` / total document height live alongside `paint_ms` in
         the `Painted` event so the TS shell can resize the canvas to fit
@@ -15671,6 +15837,9 @@ impl Engine {
             target instead of freezing it at INIT-time dimensions; a
             DPR / zoom change otherwise renders cropped forever. */
             vr.resize(page_width.round() as u32, page_height.round() as u32);
+            /* Phase 6 — paginated scene: stack every `PageBox` with a small
+            inter-page gap so a section / overflow break is visible. */
+            let scene = render::scene::build_document_scene(pages, gap);
             let fonts = &self.fonts;
             vr.render(&scene, |id| {
                 fonts
@@ -15717,10 +15886,17 @@ impl Engine {
         registration picks them up. */
         let _ = clip;
         let image_cache = &self.image_cache;
-        for (idx, page) in pages.iter().enumerate() {
+        for (idx, (page, facts)) in pages.iter().zip(&snap.facts).enumerate() {
             let Some(Some(slot)) = self.page_ctxs.get_mut(idx) else {
                 continue;
             };
+            if slot
+                .painted
+                .as_ref()
+                .is_some_and(|(s, _)| *s == facts.stamp)
+            {
+                continue;
+            }
             let page_scene = render::scene::build_single_page_scene(page);
             let canvas = slot.ctx.canvas();
             let want_w = page.size.width.max(1.0).ceil() as u32;
@@ -15734,8 +15910,10 @@ impl Engine {
             when it changes (`forget_painted_pages`). */
             if canvas.width() == want_w
                 && canvas.height() == want_h
-                && slot.painted.as_ref() == Some(&page_scene)
+                && let Some((stamp, painted)) = slot.painted.as_mut()
+                && *painted == page_scene
             {
+                *stamp = facts.stamp;
                 continue;
             }
             slot.painted = None;
@@ -15759,7 +15937,7 @@ impl Engine {
                     format!("paint page {idx}: {e:?}"),
                 )));
             }
-            slot.painted = Some(page_scene);
+            slot.painted = Some((facts.stamp, page_scene));
         }
 
         self.last_paint_ms = (now_ms() - paint_t0) as f32;
@@ -17252,40 +17430,6 @@ impl Engine {
         empty.then(|| (rid.clone(), is_header))
     }
 
-    /// Flatten the current document into per-line hit-test geometry. PR 4:
-    /// recurses into table cells so a click inside a cell maps to a
-    /// `BlockPath` ending at the cell's paragraph (`[Block(t), Cell{r,c},
-    /// Block(p)]`).
-    fn document_geometry(&self) -> Result<Vec<LineGeom>, Box<Event>> {
-        let mut geom = self.document_geometry_display()?;
-        /* Epic #555 row 2 — shaping stops become caret stops: one per
-        grapheme cluster, never inside one (display offsets, so a
-        code-view paragraph is skipped inside). */
-        let code_view = self.field_code_view;
-        self.with_selection_doc(|doc| {
-            hidden_view::give_hidden_bytes_to_lines(&mut geom, doc, code_view);
-            grapheme_slots::snap_slots_to_graphemes(&mut geom, doc, code_view)
-        });
-        Ok(self.geometry_to_source_offsets(geom))
-    }
-
-    /// Issue #77 — while the field-code view is on, the layout (hence
-    /// every `LineGeom` the display walk produces) is expressed in the
-    /// derived code text, while the selection, every command and every
-    /// event stay in SOURCE offsets. Translate the geometry ONCE, here,
-    /// so no consumer knows about the view: slots strictly inside a
-    /// `{ … }` span are dropped (the atomic-field invariant makes those
-    /// positions unreachable), the two boundary slots land on the
-    /// field's result boundaries, and line / run byte ranges map through
-    /// the same function. Field-free paragraphs — and the whole result
-    /// view — pass through untouched.
-    fn geometry_to_source_offsets(&self, geom: Vec<LineGeom>) -> Vec<LineGeom> {
-        if !self.field_code_view {
-            return geom;
-        }
-        self.with_selection_doc(|doc| geometry_to_source_offsets_in(geom, doc))
-    }
-
     /// Issue #387 — per-line highlight rectangles for every top-level
     /// comment, built from the BODY's laid-out lines exactly like
     /// selection rectangles ([`selection_rects_geom`]); `None` when the
@@ -17303,14 +17447,10 @@ impl Engine {
         if doc.comment_ranges.is_empty() {
             return None;
         }
-        let mut display = self.body_geometry_display().ok()?;
-        hidden_view::give_hidden_bytes_to_lines(&mut display, doc, self.field_code_view);
-        let geom = if self.field_code_view {
-            geometry_to_source_offsets_in(display, doc)
-        } else {
-            display
-        };
         let scale = self.scale();
+        /* Issue #922 — the lines of the pages the last comment is on: the
+        comments of a page come one after another. */
+        let mut near: Option<(std::ops::Range<usize>, Vec<LineGeom>)> = None;
         let highlights = doc
             .comment_ranges
             .iter()
@@ -17329,12 +17469,13 @@ impl Engine {
                         offset: r.end.offset,
                     },
                 );
+                let geom = self.lines_of_comment(&start.path, &end.path, &mut near)?;
                 let rects = if start == end {
-                    point_comment_rect(&geom, &start, COMMENT_POINT_MARK_W * scale)
+                    point_comment_rect(geom, &start, COMMENT_POINT_MARK_W * scale)
                         .into_iter()
                         .collect()
                 } else {
-                    selection_rects_geom(&geom, &start, &end)
+                    selection_rects_geom(geom, &start, &end)
                 };
                 Some(bridge::CommentHighlight {
                     id: r.id,
@@ -17345,109 +17486,6 @@ impl Engine {
             })
             .collect();
         Some(Event::CommentHighlights { highlights })
-    }
-
-    /// The display-offset geometry walk (see [`Self::document_geometry`]
-    /// for the source-offset view every consumer uses).
-    fn document_geometry_display(&self) -> Result<Vec<LineGeom>, Box<Event>> {
-        /* Phase 3 (#39) — in story mode every geometry consumer
-        (hit-test, caret rect, selection rects, arrow walks) sees the
-        band's lines instead of the body's; combined with
-        `with_selection_doc` this is the whole read-side adapter. */
-        match &self.active_story {
-            StoryTarget::Header { page, .. } => return self.story_geometry(*page, true),
-            StoryTarget::Footer { page, .. } => return self.story_geometry(*page, false),
-            StoryTarget::Note { kind, id, .. } => return self.note_geometry(*kind, *id),
-            StoryTarget::TextBox {
-                host, at, inner, ..
-            } => {
-                let (host, at, inner) = (host.clone(), *at, inner.clone());
-                return self.text_box_geometry(&host, at, inner.as_ref());
-            }
-            StoryTarget::Body => {}
-        }
-        self.body_geometry_display()
-    }
-
-    /// The BODY's display-offset line geometry, whatever story is active
-    /// (the body arm of [`Self::document_geometry_display`]; issue #387's
-    /// comment highlights always live in the body).
-    fn body_geometry_display(&self) -> Result<Vec<LineGeom>, Box<Event>> {
-        /* `false` — hit-test + caret geometry run on committed document
-        offsets, which `self.selection` is also expressed in. Audit gap
-        C.H1 — geometry queries that need to resolve a deep caret /
-        hit-test target must lay out far enough to cover it. `target_y`
-        is the high-water mark of any caret motion or scroll the TS
-        shell has requested; `do_hit_test_in_page` and the keyboard
-        navigation helpers bump it ahead of calling this. */
-        let target_y = Some(self.lazy_layout.min_target_y * self.scale());
-        /* Issue #34 — reuse the auto-repaint's boxes when the doc /
-        scale / band haven't changed since (`false` and `true`
-        composition modes produce identical spans while no composition
-        is live, and the snapshot key folds that in). */
-        self.ensure_layout_snapshot(self.scale(), false, target_y)?;
-        let snap_cell = self.layout_snapshot.borrow();
-        let snap = snap_cell
-            .as_ref()
-            .expect("ensure_layout_snapshot populated the memo");
-        let pages = &snap.pages;
-        let page_paths = &snap.page_paths;
-        let gap = render::scene::PAGE_GAP_PT * self.scale();
-        let mut geom: Vec<LineGeom> = Vec::new();
-        let mut page_top: f32 = 0.0;
-        for (pi, page) in pages.iter().enumerate() {
-            let content_x = page.margins.left;
-            let content_y = page_top + page.margins.top;
-            let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
-            /* Issue #572 — the spacing each block owns (memo §2). */
-            let claims = block_hit_claims(&page.blocks, None);
-            for (i, layout_block) in page.blocks.iter().enumerate() {
-                let Some(path) = paths.get(i) else {
-                    continue;
-                };
-                match layout_block {
-                    LayoutBlock::Paragraph(para_box) => {
-                        /* The hit rectangle is the paragraph's COLUMN —
-                        issue #460: THE column band the page's column
-                        regions give block `i` (`PageBox::column_band_of`,
-                        the paginator's own `ColumnLayout`), the page's
-                        text area when the section has one column. Two
-                        columns' lines share `y_top`; with a page-wide
-                        rectangle the first-emitted column took every
-                        click (memo §2: the column by x, split at the
-                        middle of the gap). */
-                        let band = page.column_band_of(i);
-                        collect_paragraph_line_geom(
-                            para_box,
-                            &LineFrame {
-                                x: content_x,
-                                y: content_y,
-                                left: content_x + band.x,
-                                width: band.width,
-                                claim: claims.get(i).copied().unwrap_or(NO_CLAIM),
-                                cells: &[],
-                            },
-                            &engine_to_bridge_path(path.clone()),
-                            &self.fonts,
-                            &mut geom,
-                        );
-                    }
-                    LayoutBlock::Table(table_box) => {
-                        let table_block_idx = path.last_block_index().unwrap_or(0);
-                        collect_table_line_geom(
-                            table_box,
-                            table_block_idx,
-                            content_x + table_box.origin.x,
-                            content_y + table_box.origin.y,
-                            &self.fonts,
-                            &mut geom,
-                        );
-                    }
-                }
-            }
-            page_top += page.size.height + gap;
-        }
-        Ok(geom)
     }
 
     /// Issue #44 — flatten the current document into absolute-device-px
@@ -17674,7 +17712,7 @@ impl Engine {
         if target_pt > self.lazy_layout.min_target_y {
             self.lazy_layout.min_target_y = target_pt;
         }
-        match self.document_geometry() {
+        match self.geometry_at_point(at) {
             Ok(geom) => Event::HitResult {
                 pos: hit_test_geom(&geom, at.x, at.y),
             },
@@ -17705,7 +17743,7 @@ impl Engine {
         at: BridgePoint,
     ) -> Result<(BridgeLogicalPos, LineHint), Box<Event>> {
         let at = self.page_point_to_document(page_idx, at)?;
-        let geom = self.document_geometry()?;
+        let geom = self.geometry_at_point(at)?;
         Ok(hit_test_geom_hinted(&geom, at.x, at.y))
     }
 
@@ -18003,7 +18041,7 @@ impl Engine {
     /// [`Self::unit_range_at`].
     fn do_select_word_at(&mut self, at: BridgePoint) -> Event {
         self.lazy_layout_bump_for_y(at.y);
-        let geom = match self.document_geometry() {
+        let geom = match self.geometry_at_point(at) {
             Ok(g) => g,
             Err(e) => return *e,
         };
@@ -18015,7 +18053,7 @@ impl Engine {
     /// document point (triple-click).
     fn do_select_paragraph_at(&mut self, at: BridgePoint) -> Event {
         self.lazy_layout_bump_for_y(at.y);
-        let geom = match self.document_geometry() {
+        let geom = match self.geometry_at_point(at) {
             Ok(g) => g,
             Err(e) => return *e,
         };
@@ -18048,12 +18086,14 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
-        let geom = match self.document_geometry() {
-            Ok(g) => g,
-            Err(e) => return *e,
+        let unit_at = |at| Ok(self.unit_range_at(&self.geometry_at_point(at)?, at, unit));
+        let ((first_lo, first_hi), (lo, hi)) = match (unit_at(from), unit_at(to)) {
+            (Ok(first), Ok(last)) => (first, last),
+            (Err(e), _) | (_, Err(e)) => {
+                let e: Box<Event> = e;
+                return *e;
+            }
         };
-        let (first_lo, first_hi) = self.unit_range_at(&geom, from, unit);
-        let (lo, hi) = self.unit_range_at(&geom, to, unit);
         let before_first = lo != first_lo && ordered(lo.clone(), first_lo.clone()).0 == lo;
         if before_first {
             self.select_unit_range(first_hi, lo, unit)
@@ -18163,7 +18203,7 @@ impl Engine {
     /// `SelectAll`.
     fn do_select_cell_at(&mut self, at: BridgePoint) -> Event {
         self.lazy_layout_bump_for_y(at.y);
-        let geom = match self.document_geometry() {
+        let geom = match self.geometry_at_point(at) {
             Ok(g) => g,
             Err(e) => return *e,
         };
@@ -18383,7 +18423,8 @@ impl Engine {
                 }
             }
             MoveDirection::Up | MoveDirection::Down => {
-                let geom = match self.document_geometry() {
+                let going_up = direction == MoveDirection::Up;
+                let geom = match self.geometry_beside_caret(&sel.caret, sel.ideal_x, going_up) {
                     Ok(g) => g,
                     Err(e) => return *e,
                 };
@@ -18398,13 +18439,11 @@ impl Engine {
                         .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset))
                 });
                 let target: Option<&LineGeom> = match cur {
-                    Some(cur_line) => {
-                        vertical_target(&geom, cur_line, ideal, direction == MoveDirection::Up)
-                    }
+                    Some(cur_line) => vertical_target(&geom, cur_line, ideal, going_up),
                     /* Fallback to first line when current isn't found
                     (defensive — caret should always sit on a geom line). */
-                    None if direction == MoveDirection::Down => geom.first(),
-                    None => geom.last(),
+                    None if going_up => geom.last(),
+                    None => geom.first(),
                 };
                 let new_caret = match target {
                     Some(line) => {
@@ -18619,7 +18658,7 @@ impl Engine {
                 "selection_changed: no active selection",
             );
         };
-        let geom = match self.document_geometry() {
+        let geom = match self.geometry_of_selection(&sel) {
             Ok(g) => g,
             Err(e) => return *e,
         };
@@ -19246,7 +19285,7 @@ impl Engine {
         } else {
             CaretAffinity::LeadingX
         };
-        if let Ok(geom) = self.document_geometry() {
+        if let Ok(geom) = self.geometry_at_caret(caret) {
             let line = geom.iter().find(|l| {
                 l.path == caret.path && caret.offset >= l.start_byte && caret.offset <= l.end_byte
             });
@@ -20205,7 +20244,7 @@ impl Engine {
     /// the note / box instead of the body.
     fn anchor_page_of(&self, caret: &BridgeLogicalPos) -> u32 {
         let _display = self.display_scope();
-        self.document_geometry()
+        self.geometry_at_caret(caret)
             .ok()
             .and_then(|geom| {
                 geom.iter()
@@ -22610,7 +22649,7 @@ impl Engine {
         rect at the anchor in the committed geometry is where the preview
         starts. */
         let caret = replaces.as_ref().and_then(|_| {
-            let geom = self.document_geometry().ok()?;
+            let geom = self.geometry_at_caret(&c.at).ok()?;
             let scale = self.scale();
             Some(caret_rect_geom(
                 &geom,
@@ -26183,6 +26222,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            layout_memory: RefCell::new(None),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -26643,7 +26683,7 @@ mod tests {
             baseline: 0.0,
             height: 20.0,
             width: 27.0,
-            runs: vec![run],
+            runs: vec![run].into(),
             alignment: Alignment::Start,
             source_start: 0,
             segments: Vec::new(),
@@ -27093,6 +27133,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            layout_memory: RefCell::new(None),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27167,6 +27208,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            layout_memory: RefCell::new(None),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27232,6 +27274,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            layout_memory: RefCell::new(None),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27379,6 +27422,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            layout_memory: RefCell::new(None),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -28101,6 +28145,7 @@ mod tests {
                 copied_format: None,
                 layout_cache: new_layout_cache(),
                 layout_snapshot: RefCell::new(None),
+                layout_memory: RefCell::new(None),
                 sections_memo: RefCell::new(None),
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
@@ -31911,6 +31956,7 @@ mod tests {
             copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
+            layout_memory: RefCell::new(None),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -34570,17 +34616,20 @@ mod tests {
         engine
             .ensure_layout_snapshot(1.0, false, Some(1200.0))
             .expect("band 1");
-        {
-            /* Corrupt the memo the way a stale cache entry would: page 0's
-            first block is 3 px lower than the real layout puts it. */
+        let wrong = {
+            /* Corrupt the memo the way a stale cache entry would: the first
+            block of the page the next band goes over again is 3 px lower
+            than the real layout puts it. */
             let mut snap = engine.layout_snapshot.borrow_mut();
             let s = snap.as_mut().expect("snapshot");
             assert!(!s.info.is_full_layout);
-            let b = &mut s.pages[0].blocks[0];
+            let wrong = s.pages.len() - 2;
+            let b = &mut s.pages[wrong].blocks[0];
             let mut o = b.origin();
             o.y += 3.0;
             b.set_origin(o);
-        }
+            wrong as u32
+        };
         engine
             .ensure_layout_snapshot(1.0, false, Some(2400.0))
             .expect("band 2");
@@ -34600,8 +34649,8 @@ mod tests {
             );
             assert_eq!(
                 s.info.degradations[0].page,
-                Some(0),
-                "the mismatch was detected on page 0"
+                Some(wrong),
+                "the mismatch was detected on that page"
             );
             assert!(full_info.degradations.is_empty());
             assert_eq!(
@@ -38710,6 +38759,10 @@ mod fuzz_finding_tests;
 #[cfg(test)]
 mod table_repaint_perf_tests;
 
+/// Issue #922 — what one keystroke costs in a long document.
+#[cfg(test)]
+mod long_document_perf_tests;
+
 /// Issue #553 — double-click word selection follows the LOGICAL offset in
 /// mixed-direction paragraphs.
 #[cfg(test)]
@@ -38836,3 +38889,16 @@ mod live_place_tests;
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]
 mod review_record_tests;
+
+/// Issue #922 — random documents for the equality tests of the shortcuts.
+#[cfg(test)]
+mod varied_documents;
+
+#[cfg(test)]
+mod geometry_window_tests;
+
+#[cfg(test)]
+mod incremental_layout_tests;
+
+#[cfg(test)]
+mod float_cache_tests;

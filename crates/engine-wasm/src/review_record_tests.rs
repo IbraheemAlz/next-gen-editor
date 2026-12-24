@@ -153,6 +153,12 @@ fn run(e: &mut Engine, edit: &dyn Fn(&mut Engine)) {
 /// The whole life of one recorded edit.
 #[track_caller]
 pub(super) fn check(source: &[u8], edit: &dyn Fn(&mut Engine)) {
+    check_rejected(source, edit, assert_same_package);
+}
+
+/// [`check`] of an edit that is `as_before` once it is rejected.
+#[track_caller]
+fn check_rejected(source: &[u8], edit: &dyn Fn(&mut Engine), as_before: fn(&Parts, &Parts, &str)) {
     let mut plain = open(source);
     let before = parts(&save(&mut plain));
     run(&mut plain, edit);
@@ -185,7 +191,7 @@ pub(super) fn check(source: &[u8], edit: &dyn Fn(&mut Engine)) {
 
     decide(&mut e, false);
     let rejected = parts(&save(&mut e));
-    assert_same_package(&before, &rejected, "rejected");
+    as_before(&before, &rejected, "rejected");
     undo(&mut e);
     assert_eq!(records(&e), made);
     decide(&mut e, true);
@@ -290,10 +296,13 @@ fn a_field_is_recorded_in_the_body_and_in_a_header() {
     });
 }
 
+/// A page break is two paragraph marks and a break (issue #1041): the run it
+/// cut stays in two halves when they go, as for an Enter taken back.
 #[test]
 fn a_page_break_is_recorded() {
-    check(&letter(), &|e| {
+    let edit = |e: &mut Engine| {
         let at = caret(e, 1, 9);
         done(apply(e, Command::InsertPageBreak { at: Some(at) }));
-    });
+    };
+    check_rejected(&letter(), &edit, assert_reads_the_same);
 }

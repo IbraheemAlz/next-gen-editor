@@ -22,7 +22,7 @@ fn paragraph(n: usize) -> LayoutBlock {
             baseline: 12.0,
             height: 16.0,
             width: 50.0,
-            runs: Vec::new(),
+            runs: Default::default(),
             alignment: text_pipeline::Alignment::Start,
             source_start: 0,
             segments: Vec::new(),

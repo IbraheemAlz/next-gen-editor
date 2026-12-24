@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use im::Vector;
+use crate::Vector;
 
 use crate::direct_borders::is_drawn;
 use crate::drawing::{Shape, ShapeFill};

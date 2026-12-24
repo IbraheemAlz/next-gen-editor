@@ -73,7 +73,7 @@ mod tests {
                     baseline: line_h * 0.8,
                     height: line_h,
                     width: 50.0,
-                    runs: Vec::new(),
+                    runs: Default::default(),
                     alignment: text_pipeline::Alignment::Start,
                     source_start: 0,
                     segments: Vec::new(),

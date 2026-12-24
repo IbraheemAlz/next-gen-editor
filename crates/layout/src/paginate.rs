@@ -37,6 +37,10 @@ use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegra
 use engine::{ColumnLayout, ColumnSpec};
 use engine::{NoteAnchor, NotePosition};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+mod flow_point;
+pub use flow_point::{FlowPoint, renumber_paragraphs};
 
 /// Per-role header / footer bands the paginator picks from for each
 /// page (Phase 2 audit — C.1 / C.2 / C.3). `default` covers pages
@@ -49,7 +53,7 @@ use std::collections::{HashMap, VecDeque};
 /// engine resolves that before bands are built), and Word observably
 /// shows an empty first-page header when titlePg is on with no first
 /// part.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HeaderBands {
     pub default: Option<HeaderFooterBox>,
     pub first: Option<HeaderFooterBox>,
@@ -135,7 +139,7 @@ pub type NoteBody = Vec<LayoutBlock>;
 pub const NOTE_BODY_RESERVE_FRACTION: f32 = 0.2;
 
 /// Issue #80 — one note committed to the page being filled.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct PendingNote {
     anchor: NoteAnchor,
     marker: String,
@@ -212,7 +216,7 @@ impl NoteRoom {
 
 /// Issue #80 — the remainder of a split note, waiting for the next
 /// page's band.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct NoteCarry {
     anchor: NoteAnchor,
     marker: String,
@@ -286,7 +290,7 @@ pub const DEFAULT_PAGE_CAP: usize = 65_536;
 
 /// Concrete geometry for one paginated page. Mirrors `engine::PageGeometry`
 /// without taking a dependency on the engine crate.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageGeometry {
     pub width: f32,
     pub height: f32,
@@ -314,20 +318,21 @@ impl PageGeometry {
 /// `'r` is the lifetime of the optional [`ColumnReflow`] (issue #460) the
 /// paginator re-lays paragraph fragments through when they move between
 /// columns of different widths.
+#[derive(Clone)]
 pub struct Paginator<'r> {
     /// The setup of the page being filled: that of the section it was opened
     /// for, whatever a continuous section brings that starts on it.
     geometry: PageGeometry,
     /// Per-role header bands the paginator picks from for each page.
-    headers: HeaderBands,
-    footers: HeaderBands,
+    headers: Arc<HeaderBands>,
+    footers: Arc<HeaderBands>,
     /// `<w:titlePg/>` — first page of current section uses `First` slot.
     title_pg: bool,
     /// Issue #1003 — the page setup of the active section while the page
     /// being filled is another section's: it holds from the next page on.
     next_geometry: Option<PageGeometry>,
     /// Issue #1003 — likewise its headers, footers and `<w:titlePg/>`.
-    next_bands: Option<(HeaderBands, HeaderBands, bool)>,
+    next_bands: Option<(Arc<HeaderBands>, Arc<HeaderBands>, bool)>,
     /// `<w:evenAndOddHeaders/>` — even-numbered pages use `Even` slot.
     even_and_odd_headers: bool,
     /// Issue #354 — `<w:mirrorMargins/>`: even-numbered pages swap the
@@ -405,14 +410,19 @@ pub struct Paginator<'r> {
     page_break_before_gap: bool,
     /// Finished pages.
     pages: Vec<PageBox>,
+    /// Their heights added up, in page order ([`Self::emitted_pages_height`]).
+    pages_height: f32,
+    /// Issue #922 — so many of them were handed to a resumed flow and are
+    /// done in every respect ([`Self::resumed`]).
+    pages_kept: usize,
     /// Issue #80 — pre-laid-out note bodies keyed by `(kind, w:id)`.
     /// The engine builds these once per paint with the same block
     /// layout pipeline the body uses; the paginator only splits and
     /// places.
-    note_bodies: HashMap<NoteAnchor, NoteBody>,
+    note_bodies: Arc<HashMap<NoteAnchor, NoteBody>>,
     /// Issue #80 — the laid-out `continuationNotice` story, appended
     /// to a note's head when it is cut. `None` ⇒ no notice.
-    continuation_notice: Option<NoteBody>,
+    continuation_notice: Option<Arc<NoteBody>>,
     /// Issue #80 — `<w:footnotePr><w:pos>`: page bottom (default) or
     /// beneath the body's last line.
     footnote_position: NotePosition,
@@ -495,8 +505,8 @@ impl<'r> Paginator<'r> {
         let content_width = geometry.width - geometry.margins.left - geometry.margins.right;
         let mut p = Self {
             geometry,
-            headers,
-            footers,
+            headers: Arc::new(headers),
+            footers: Arc::new(footers),
             title_pg,
             next_geometry: None,
             next_bands: None,
@@ -523,7 +533,9 @@ impl<'r> Paginator<'r> {
             column_broken: false,
             page_break_before_gap: true,
             pages: Vec::new(),
-            note_bodies: HashMap::new(),
+            pages_height: 0.0,
+            pages_kept: 0,
+            note_bodies: Arc::default(),
             continuation_notice: None,
             footnote_position: NotePosition::PageBottom,
             cur_notes: Vec::new(),
@@ -742,7 +754,7 @@ impl<'r> Paginator<'r> {
     /// [`Self::set_section_cursor`] started, from the next page on: a page
     /// shows those of the section at its top.
     pub fn set_section_bands(&mut self, headers: HeaderBands, footers: HeaderBands, title: bool) {
-        self.next_bands = Some((headers, footers, title));
+        self.next_bands = Some((Arc::new(headers), Arc::new(footers), title));
         if self.page_is_empty() {
             self.take_section_bands(true);
             self.open_column();
@@ -1414,8 +1426,11 @@ impl<'r> Paginator<'r> {
     /// paginator looks each reference anchor up here when it places
     /// the line carrying it and grows the footnote band before
     /// deciding whether the next line still fits.
-    pub fn with_note_bodies(mut self, bodies: HashMap<NoteAnchor, NoteBody>) -> Self {
-        self.note_bodies = bodies;
+    pub fn with_note_bodies(
+        mut self,
+        bodies: impl Into<Arc<HashMap<NoteAnchor, NoteBody>>>,
+    ) -> Self {
+        self.note_bodies = bodies.into();
         self
     }
 
@@ -1430,8 +1445,12 @@ impl<'r> Paginator<'r> {
     /// Issue #80 — install the laid-out `continuationNotice` story
     /// (appended to a note's head on the page where it is cut).
     pub fn with_continuation_notice(mut self, notice: Option<NoteBody>) -> Self {
-        self.continuation_notice = notice.filter(|n| !n.is_empty());
+        self.continuation_notice = notice.filter(|n| !n.is_empty()).map(Arc::new);
         self
+    }
+
+    fn notice(&self) -> Option<&[LayoutBlock]> {
+        self.continuation_notice.as_ref().map(|n| n.as_slice())
     }
 
     /// Issue #130 — swap the note body table (and the continuation
@@ -1441,11 +1460,11 @@ impl<'r> Paginator<'r> {
     /// carried to the next one) keep the blocks they were placed with.
     pub fn set_note_bodies(
         &mut self,
-        bodies: HashMap<NoteAnchor, NoteBody>,
+        bodies: impl Into<Arc<HashMap<NoteAnchor, NoteBody>>>,
         notice: Option<NoteBody>,
     ) {
-        self.note_bodies = bodies;
-        self.continuation_notice = notice.filter(|n| !n.is_empty());
+        self.note_bodies = bodies.into();
+        self.continuation_notice = notice.filter(|n| !n.is_empty()).map(Arc::new);
     }
 
     /// Issue #80 — `<w:footnotePr><w:pos>` for the active section.
@@ -1493,7 +1512,7 @@ impl<'r> Paginator<'r> {
     /// page break, so without this term a single-section document never
     /// trips the cull budget no matter how many pages it has flushed.
     pub fn emitted_pages_height(&self) -> f32 {
-        self.pages.iter().map(|p| p.size.height).sum()
+        self.pages_height
     }
 
     /// The pages finalised so far (the in-progress page excluded).
@@ -1578,8 +1597,8 @@ impl<'r> Paginator<'r> {
         self.next_geometry = None;
         self.next_bands = None;
         self.geometry = new_geom;
-        self.headers = new_headers;
-        self.footers = new_footers;
+        self.headers = Arc::new(new_headers);
+        self.footers = Arc::new(new_footers);
         self.title_pg = title_pg;
         /* New section ⇒ next page emitted is its first page; reset
         the flag so `page_role` picks `First` (if `title_pg`) before
@@ -1887,10 +1906,7 @@ impl<'r> Paginator<'r> {
         };
         let mut reserve = 0.0_f32;
         let mut band_open = !self.cur_notes.is_empty();
-        let notice_h = self
-            .continuation_notice
-            .as_deref()
-            .map_or(0.0, blocks_height);
+        let notice_h = self.notice().map_or(0.0, blocks_height);
         for (i, item) in items.iter().enumerate() {
             let mut bodies: Vec<(NoteAnchor, String, Vec<LayoutBlock>)> = Vec::new();
             for (anchor, marker) in &item.anchors {
@@ -2017,7 +2033,7 @@ impl<'r> Paginator<'r> {
                 }
                 let continues = !tail.is_empty();
                 if continues {
-                    if let Some(notice) = self.continuation_notice.as_deref() {
+                    if let Some(notice) = self.notice() {
                         append_stacked(&mut head, notice);
                     }
                     carry.push(NoteCarry {
@@ -2164,10 +2180,7 @@ impl<'r> Paginator<'r> {
         } else {
             (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - sep).max(0.0)
         };
-        let notice_h = self
-            .continuation_notice
-            .as_deref()
-            .map_or(0.0, blocks_height);
+        let notice_h = self.notice().map_or(0.0, blocks_height);
         let mut used = 0.0_f32;
         let mut split_done = false;
         for (anchor, marker, blocks) in fresh {
@@ -2212,7 +2225,7 @@ impl<'r> Paginator<'r> {
             }
             let continues = !tail.is_empty();
             if continues {
-                if let Some(notice) = self.continuation_notice.as_deref() {
+                if let Some(notice) = self.notice() {
                     append_stacked(&mut head, notice);
                 }
                 self.footnote_carry.push(NoteCarry {
@@ -2258,10 +2271,7 @@ impl<'r> Paginator<'r> {
         } else {
             (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - self.note_separator_height()).max(0.0)
         };
-        let notice_h = self
-            .continuation_notice
-            .as_deref()
-            .map_or(0.0, blocks_height);
+        let notice_h = self.notice().map_or(0.0, blocks_height);
         let mut used = 0.0_f32;
         let mut rest: Vec<NoteCarry> = Vec::new();
         let mut split_done = false;
@@ -2300,7 +2310,7 @@ impl<'r> Paginator<'r> {
             }
             let continues = !tail.is_empty();
             if continues {
-                if let Some(notice) = self.continuation_notice.as_deref() {
+                if let Some(notice) = self.notice() {
                     append_stacked(&mut head, notice);
                 }
                 rest.push(NoteCarry {
@@ -2348,10 +2358,7 @@ impl<'r> Paginator<'r> {
             self.cur_below = 0.0;
             self.cur_column_index = 0;
         }
-        let notice_h = self
-            .continuation_notice
-            .as_deref()
-            .map_or(0.0, blocks_height);
+        let notice_h = self.notice().map_or(0.0, blocks_height);
         let mut queue: VecDeque<NoteCarry> = notes
             .into_iter()
             .filter(|(_, _, b)| !b.is_empty())
@@ -2409,7 +2416,7 @@ impl<'r> Paginator<'r> {
             }
             let continues = !tail.is_empty();
             if continues {
-                if let Some(notice) = self.continuation_notice.as_deref() {
+                if let Some(notice) = self.notice() {
                     append_stacked(&mut head, notice);
                 }
                 queue.push_front(NoteCarry {
@@ -3644,6 +3651,7 @@ impl<'r> Paginator<'r> {
                 self.watchdog.note(DegradeReason::FloatClampedByNotes, at);
             }
         }
+        self.pages_height += page.size.height;
         self.pages.push(page);
         self.number_in_front = page_number;
         /* Clear the section-first-page flag once a page has flushed for
@@ -3734,7 +3742,7 @@ impl<'r> Paginator<'r> {
         /* Issue #77 — frozen fields (field-code view) skip the pass. */
         if !self.fields_frozen {
             let total = self.pages.len() as u32;
-            stamp_page_count(&mut self.pages, total);
+            stamp_page_count(&mut self.pages[self.pages_kept..], total);
         }
         std::mem::take(&mut self.pages)
     }
@@ -4500,7 +4508,7 @@ mod tests {
                 baseline: line_height * 0.8,
                 height: line_height,
                 width: 200.0,
-                runs: Vec::new(),
+                runs: Default::default(),
                 alignment: text_pipeline::Alignment::Start,
                 source_start: 0,
                 segments: Vec::new(),
@@ -4829,7 +4837,7 @@ mod tests {
                 baseline: line_height * 0.8,
                 height: line_height,
                 width: 200.0,
-                runs: Vec::new(),
+                runs: Default::default(),
                 alignment: text_pipeline::Alignment::Start,
                 source_start: 0,
                 segments: Vec::new(),

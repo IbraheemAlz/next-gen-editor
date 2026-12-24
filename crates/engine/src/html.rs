@@ -2571,7 +2571,7 @@ mod tests {
     /// A document holding `media` (the clipboard writer's source).
     fn doc_with_media(media: HashMap<String, ImageBlob>) -> crate::DocumentTree {
         let mut d = crate::DocumentTree::from_blocks(Vec::new());
-        d.media = media;
+        d.media = media.into();
         d
     }
 

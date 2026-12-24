@@ -14,6 +14,8 @@ pub mod check_box;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
+#[cfg(test)]
+mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
 pub mod floats;
@@ -27,6 +29,7 @@ mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
+mod line_runs;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
@@ -76,13 +79,14 @@ pub use drawing::{
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
+pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
 pub use page::{A4Page, Margins};
 pub use paginate::{
-    FOOTNOTE_SEPARATOR_HEIGHT_PT, HeaderBands, HeaderRole, NoteBody,
+    FOOTNOTE_SEPARATOR_HEIGHT_PT, FlowPoint, HeaderBands, HeaderRole, NoteBody,
     PageGeometry as PaginatePageGeometry, Paginator, collect_note_anchors, page_note_ordinals,
-    split_paragraph_at_line, stamp_page_count,
+    renumber_paragraphs, split_paragraph_at_line, stamp_page_count,
 };
 pub use para_border::{
     BorderJoin, DecorEdge, ParagraphBorders, ParagraphDecor, ParagraphFill, join_stacked,
@@ -107,6 +111,6 @@ pub use watchdog::{
     verify_prefix, verify_prefix_open,
 };
 pub use wrap::{
-    FloatKey, WrapConvergence, WrapCutout, WrapPlan, WrapVerdict, cutouts_for_float, derive_plan,
-    float_key, next_band_edge, plans_equal, segments_for_band,
+    FloatKey, WrapConvergence, WrapCutout, WrapPlan, WrapVerdict, cutouts_for_float, cuts_meet,
+    derive_plan, float_key, next_band_edge, plans_equal, segments_for_band,
 };

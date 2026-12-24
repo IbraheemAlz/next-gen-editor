@@ -116,7 +116,7 @@ fn attr(name: &str, value: &str) -> SourceAttr {
 
 fn tree(paras: Vec<Paragraph>) -> DocumentTree {
     let mut doc = DocumentTree::from_blocks(paras.into_iter().map(Block::Paragraph));
-    doc.char_styles = word_styles();
+    doc.char_styles = word_styles().into();
     doc
 }
 

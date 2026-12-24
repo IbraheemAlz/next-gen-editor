@@ -673,6 +673,14 @@ pub(crate) fn split_mark_revisions(mut frag: Vec<u8>) -> (Vec<engine::Revision>,
     }
 }
 
+/// Whether what [`split_mark_revisions`] left is a start tag and its end tag.
+/// Such an element was there for the changes and goes with them: kept, it
+/// stayed behind as an empty `<w:rPr>` once they were decided.
+fn holds_nothing(frag: &[u8]) -> bool {
+    frag.strip_suffix(b"</w:rPr>")
+        .is_some_and(|open| open.iter().position(|b| *b == b'>') == open.len().checked_sub(1))
+}
+
 /// [`split_mark_revisions`]'s step: the FIRST paragraph-mark revision of
 /// `frag` and the fragment without its bytes.
 fn split_mark_revision(frag: Vec<u8>) -> (Option<engine::Revision>, Vec<u8>) {
@@ -2394,6 +2402,7 @@ pub(crate) fn parse_document_xml_with_events(
                             all of them); the bag keeps the rest and the
                             writer re-injects them. */
                             let (mut marks, frag) = split_mark_revisions(frag);
+                            let only_changes = !marks.is_empty() && holds_nothing(&frag);
                             /* Issue #372 — a recorded unmodeled child is
                             re-emitted with the record: only one whose
                             prefixes the root binds. */
@@ -2420,7 +2429,9 @@ pub(crate) fn parse_document_xml_with_events(
                             if bound_by_root(&frag, &ns) {
                                 para_mark_style = Some(Box::new(mark_rpr_style(&frag)));
                             }
-                            stash(&mut direct_ppr.grab_bag, frag, &ns);
+                            if !only_changes {
+                                stash(&mut direct_ppr.grab_bag, frag, &ns);
+                            }
                         }
                     }
                     b"w:rPr" => {
@@ -4040,14 +4051,14 @@ pub(crate) fn parse_document_xml_with_events(
         tree.body_section =
             engine::SectionProps::from(&acc.into_section(0, 0, default_page_geometry));
     }
-    tree.comment_ranges = pair_comment_events(&comment_events);
+    tree.comment_ranges = pair_comment_events(&comment_events).into();
     /* Issue #112 — only a complete envelope (root tag, `<w:body>` tag and
     a validated tail) is worth re-emitting; anything less means the
     writer synthesizes the stock header + footer as before. */
     if envelope.is_captured() && !envelope_invalid {
         /* Issue #860 — the page colour stands before the body. */
         tree.settings.page_color = crate::page_background::read_color(&envelope.root_to_body);
-        tree.document_envelope = envelope;
+        tree.document_envelope = envelope.into();
     }
     Ok((tree, comment_events))
 }

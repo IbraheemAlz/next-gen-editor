@@ -67,7 +67,7 @@
 //! deletion has to create is minted through [`DocumentTree::new_paragraph`]
 //! (issue #560).
 
-use im::Vector;
+use crate::Vector;
 
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, GridRect, InlineKind, LogicalPos, ObjectText,

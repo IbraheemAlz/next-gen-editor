@@ -612,7 +612,7 @@ fn layout_paragraph_in(
             baseline,
             height,
             width: 0.0,
-            runs: Vec::new(),
+            runs: Default::default(),
             alignment: cfg.alignment,
             /* Empty paragraph → caret at offset 0 (issue #460: an empty
             fragment's caret sits at the fragment's start). */
@@ -779,11 +779,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     let box_x0 = leading_off;
     let box_x1 = leading_off + content_width;
     let widths = LineWidths::of(&cfg, content_width);
-    let band_h = if cfg.line_height > 0.5 {
-        cfg.line_height
-    } else {
-        12.0
-    };
+    let band_h = crate::wrap::nominal_band(cfg.line_height);
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
     let filler = LineFiller::new(&cfg);
     let soft = soft_break_segments(cfg.text);
@@ -2638,7 +2634,7 @@ pub(crate) fn build_line(
         origin: Point::default(),
         baseline: 0.0,
         height: 0.0,
-        runs,
+        runs: runs.into(),
         alignment: cfg.alignment,
         /* The line's source offset — load-bearing when the range is empty
         (a soft-break placeholder line) and `runs` carries no byte info. */
@@ -3701,7 +3697,7 @@ mod tests {
             baseline: 0.0,
             height: 0.0,
             width: 0.0,
-            runs,
+            runs: runs.into(),
             alignment: Alignment::Start,
             source_start: 0,
             segments: Vec::new(),
