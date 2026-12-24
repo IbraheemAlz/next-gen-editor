@@ -15,7 +15,7 @@ use layout::{Margins, ParagraphConfig, Size, StyleSpan, layout_paragraph};
 use std::sync::Arc;
 use text_pipeline::{Alignment, ShapingDirection};
 
-fn stack() -> FontStack {
+pub(super) fn stack() -> FontStack {
     let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
     for (id, bytes) in [
         (
@@ -63,12 +63,12 @@ fn span(text: &str, family: &str) -> StyleSpan {
 }
 
 /// One paragraph to lay out: text, face id, direction, alignment, width.
-struct Para<'a> {
-    text: &'a str,
-    face: &'a str,
-    rtl: bool,
-    justify: bool,
-    width: f32,
+pub(super) struct Para<'a> {
+    pub(super) text: &'a str,
+    pub(super) face: &'a str,
+    pub(super) rtl: bool,
+    pub(super) justify: bool,
+    pub(super) width: f32,
 }
 
 impl<'a> Para<'a> {
@@ -82,7 +82,7 @@ impl<'a> Para<'a> {
         }
     }
 
-    fn arabic(text: &'a str) -> Self {
+    pub(super) fn arabic(text: &'a str) -> Self {
         Self {
             text,
             face: "amiri",
@@ -94,7 +94,7 @@ impl<'a> Para<'a> {
 }
 
 /// One A4 page holding `paras`, stacked; paragraph `i` has source id `i`.
-fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
+pub(super) fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
     let mut blocks = Vec::new();
     let mut y = 0.0_f32;
     for (i, p) in paras.iter().enumerate() {
@@ -154,7 +154,12 @@ fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
     }
 }
 
-fn export(page: &PageBox, stack: &FontStack, paras: &[Para<'_>], profile: PdfProfile) -> Vec<u8> {
+pub(super) fn export(
+    page: &PageBox,
+    stack: &FontStack,
+    paras: &[Para<'_>],
+    profile: PdfProfile,
+) -> Vec<u8> {
     let texts: Vec<&str> = paras.iter().map(|p| p.text).collect();
     let mut out = Vec::new();
     export_pdf(std::slice::from_ref(page), stack, &texts, profile, &mut out).expect("export");
@@ -182,7 +187,7 @@ fn logical(pieces: &[String], rtl: bool) -> String {
 }
 
 /// How many `/ActualText` spans the page's content streams carry.
-fn spans(pdf: &[u8]) -> usize {
+pub(super) fn spans(pdf: &[u8]) -> usize {
     content_streams(pdf)
         .iter()
         .map(|s| String::from_utf8_lossy(s).matches("/ActualText").count())

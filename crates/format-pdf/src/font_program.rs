@@ -37,6 +37,7 @@
 //! 32000-1 allows only on `CIDFontType2`).
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use subsetter::GlyphRemapper;
 
 /// Outline flavour of an sfnt font program — decides the PDF font type.
@@ -218,6 +219,11 @@ pub(crate) fn cid_set_bytes(num_glyphs: u16) -> Vec<u8> {
 /// The table `tag` of an sfnt font (the first face of a collection) —
 /// a bounds-checked table-directory lookup, nothing more.
 pub(crate) fn sfnt_table(data: &[u8], tag: [u8; 4]) -> Option<&[u8]> {
+    data.get(sfnt_range(data, tag)?)
+}
+
+/// Where in `data` that table stands.
+pub(crate) fn sfnt_range(data: &[u8], tag: [u8; 4]) -> Option<Range<usize>> {
     let slice = |at: usize, len: usize| data.get(at..at.checked_add(len)?);
     let be32 = |at: usize| -> Option<usize> {
         slice(at, 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
@@ -231,7 +237,9 @@ pub(crate) fn sfnt_table(data: &[u8], tag: [u8; 4]) -> Option<&[u8]> {
     for i in 0..usize::from(count) {
         let rec = dir.checked_add(12 + i * 16)?;
         if slice(rec, 4)? == tag {
-            return slice(be32(rec + 8)?, be32(rec + 12)?);
+            let at = be32(rec + 8)?;
+            let end = at.checked_add(be32(rec + 12)?)?;
+            return (end <= data.len()).then_some(at..end);
         }
     }
     None

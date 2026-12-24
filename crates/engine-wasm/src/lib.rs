@@ -37447,6 +37447,9 @@ mod page_valign_tests;
 /// front of a table, a row or a cell.
 #[cfg(test)]
 mod pdf_link_tests;
+/// Issue #797 — what a reader of the PDF finds, copies and follows.
+#[cfg(test)]
+mod pdf_reading_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;

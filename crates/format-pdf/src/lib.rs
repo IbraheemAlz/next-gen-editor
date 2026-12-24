@@ -213,6 +213,9 @@ mod formula;
 mod image;
 #[cfg(test)]
 mod image_export_tests;
+mod letter_slots;
+#[cfg(test)]
+mod letter_slots_tests;
 mod objstm;
 mod semantic;
 #[cfg(test)]
@@ -518,6 +521,8 @@ struct Res<'a> {
     /// `/ToUnicode` map before the subset re-keying): `show_run` checks
     /// every cluster against it.
     to_unicode: &'a HashMap<String, text_map::UnicodeMap>,
+    /// Issue #797 — each font's glyphs that several letters share.
+    slots: &'a HashMap<String, letter_slots::FaceSlots>,
     /// The source text per `ParagraphBox::source_paragraph_id` — what a
     /// body run's clusters index.
     para_texts: &'a [&'a str],
@@ -972,7 +977,8 @@ pub fn export_pdf_document(
     glyphs this map cannot spell an `/ActualText`. Split paragraphs
     contribute clusters from both halves into the same source text — the
     union is what the CMap actually wants. */
-    let to_unicode = text_map::harvest(pages, para_texts, fonts);
+    let mut to_unicode = text_map::harvest(pages, para_texts, fonts);
+    let slots = letter_slots::cut_up(&mut to_unicode, fonts);
     let (contents, programs, collected, notes, drawings) = loop {
         /* Issue #360 — a fresh collector per round: a rebuilt round
         re-reports every placement (and, issue #681, every dropped
@@ -990,6 +996,7 @@ pub fn export_pdf_document(
             stack: fonts,
             sem: Some(&sem_ctx),
             to_unicode: &to_unicode,
+            slots: &slots,
             para_texts,
             notes: &notes,
             drawings: &drawings,
@@ -1011,9 +1018,10 @@ pub fn export_pdf_document(
             let face = fonts
                 .face(id)
                 .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
+            let data = letter_slots::embedded_data(face, slots.get(id));
             let program = match &*fo.codes.borrow() {
-                GlyphCodes::Identity => Some(font_program::full_program(face.data())),
-                GlyphCodes::Subset(r) => font_program::subset_program(id, face.data(), r).ok(),
+                GlyphCodes::Identity => Some(font_program::full_program(&data)),
+                GlyphCodes::Subset(r) => font_program::subset_program(id, &data, r).ok(),
             };
             match program {
                 Some(p) => programs.push(p),
@@ -1215,7 +1223,7 @@ pub fn export_pdf_document(
         let face = fonts
             .face(id)
             .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
-        embed_font(&mut pdf, id, face, fo, program, *cid_set);
+        embed_font(&mut pdf, id, face, fo, program, slots.get(id), *cid_set);
         /* Issue #327 — the CMap speaks the codes the content streams use. */
         let codes = fo.codes.borrow().rekey_unicode(to_unicode.get(id));
         let cmap_z = deflate(&build_unicode_cmap(codes.as_ref()));
@@ -1605,6 +1613,7 @@ fn build_content_noted(
             stack: fonts,
             sem: None,
             to_unicode: &HashMap::new(),
+            slots: &HashMap::new(),
             para_texts: &[],
             notes: &notes,
             drawings: &RefCell::new(drawing::DrawingResources::new(false)),
@@ -2693,6 +2702,7 @@ fn show_run(
         f32::from(g) / 255.0,
         f32::from(b) / 255.0,
     );
+    let mut ink = TextRenderingMode::Fill;
     if run.attrs.faux_bold {
         /* Faux bold — fill + stroke (`2 Tr`). The stroke width mirrors
         `render::synth::embolden`: its dilation radius is px_size / 22,
@@ -2703,7 +2713,8 @@ fn show_run(
             f32::from(b) / 255.0,
         );
         content.set_line_width((run.attrs.px_size / 22.0).max(0.25));
-        content.set_text_rendering_mode(TextRenderingMode::FillStroke);
+        ink = TextRenderingMode::FillStroke;
+        content.set_text_rendering_mode(ink);
     }
     let shear = if run.attrs.faux_italic {
         FAUX_ITALIC_SHEAR
@@ -2718,7 +2729,11 @@ fn show_run(
     let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
-        let actual = text_map::actual_text(run, &cluster, decodes);
+        let joined = letter_slots::of(run, &cluster, res.slots.get(&run.font));
+        let actual = match joined {
+            Some(_) => None,
+            None => text_map::actual_text(run, &cluster, decodes),
+        };
         let mut span_open = false;
         for glyph in &run.glyphs[cluster.glyphs.clone()] {
             /* Issue #69 — a floating object's sentinel glyph reserves no
@@ -2768,6 +2783,10 @@ fn show_run(
             /* Issue #327 — the subset's renumbered id, not the shaped one. */
             let code = fo.show_code(glyph.id);
             content.show(Str(&code.to_be_bytes()));
+            if let Some(joined) = joined {
+                joined.show_others(content, fo, [run.attrs.px_size, wide], [gx, gy]);
+                content.set_text_rendering_mode(ink);
+            }
         }
         if span_open {
             content.end_marked_content();
@@ -3400,6 +3419,7 @@ fn embed_font(
     face: &LoadedFont,
     fo: &FontObj,
     program: &FontProgram,
+    slots: Option<&letter_slots::FaceSlots>,
     cid_set: Option<Ref>,
 ) {
     let name = match &program.subset_tag {
@@ -3439,7 +3459,7 @@ fn embed_font(
         glyph advances. Use the font's own hmtx values in 1000-em units —
         for a subset, CID `c` is the original glyph the remapper put at
         `c` (a subset copies its advances verbatim). */
-        let widths = face.widths_em1000();
+        let widths = letter_slots::widths_em1000(face, slots);
         match &*fo.codes.borrow() {
             GlyphCodes::Identity => {
                 cid.widths().consecutive(0, widths);
