@@ -45,6 +45,9 @@
 //! typed [`DocError`] or a best-effort document, never a panic.
 
 mod anchors;
+mod art;
+#[cfg(test)]
+mod art_tests;
 mod borders;
 mod budget;
 mod cp1252;
@@ -59,6 +62,7 @@ mod fkp;
 mod le;
 mod lists;
 mod nfc;
+mod officeart;
 #[cfg(test)]
 mod paragraph_tests;
 mod piece;
@@ -210,6 +214,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
     report.add(LegacyContent::Lists, u32::from(lists_damaged));
     let styles = styles::StyleSheet::new(stsh.as_ref(), fonts, &lists);
     let anchors = Anchors::read(table, fib, &mut report);
+    let art = art::Art::read(word, table, data, fib, &mut report);
     let dop = {
         let (fc, lcb) = fib.pair(pair::DOP);
         le::slice(table, fc, lcb).unwrap_or_default()
@@ -225,6 +230,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
         styles: &styles,
         lists: &lists,
         anchors: &anchors,
+        art: &art,
     };
     let mut walk = Walk::new(source, budget, report);
     let mut paragraphs = walk.story(fib.parts.main.clone(), Part::Main)?;
@@ -267,6 +273,7 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
     (document.footnote_props, document.endnote_props) = dop::notes(dop, fib.version);
     bands.install(&mut document);
     stories::notes_and_comments(&mut walk, &mut document)?;
+    document.media = std::mem::take(&mut walk.media);
     let not_imported = walk.finish();
     *document.numbering_mut() = lists;
 

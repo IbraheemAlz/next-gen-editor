@@ -217,11 +217,14 @@ pub(super) fn bookmark_places(ranges: &[Covered], end: u32) -> (Vec<u8>, Vec<u8>
 }
 
 /// `PlcftxbxTxt` / `PlcfHdrtxbxTxt` (2.8.32): an `FTXBXS` (2.9.106) per text
-/// box, and a spare one for the mark that closes the part.
-pub(super) fn box_texts(cps: &[u32]) -> Vec<u8> {
+/// box (the one of the shape at its place in `shapes`), and a spare one for
+/// the mark that closes the part.
+pub(super) fn box_texts(cps: &[u32], shapes: &[u32]) -> Vec<u8> {
     let ftxbxs = |i: usize| {
         let used = i32::from(i + 2 < cps.len());
         let mut v = used.to_le_bytes().to_vec();
+        v.resize(14, 0);
+        v.extend(shapes.get(i).unwrap_or(&0).to_le_bytes());
         v.resize(22, 0);
         v
     };

@@ -104,11 +104,17 @@ pub(crate) fn describe(d: &DocumentTree) -> String {
     for n in nums {
         line(&mut out, 0, "list", n);
     }
-    let mut media: Vec<_> = d.media.iter().collect();
-    media.sort_by_key(|(key, _)| (*key).clone());
-    for (key, blob) in media {
-        let size = blob.data.len();
-        line(&mut out, 0, "media", &(key, &blob.content_type, size));
+    let blob = |b: &engine::ImageBlob| {
+        let sum = b
+            .data
+            .iter()
+            .fold(0u32, |s, &v| s.wrapping_mul(31).wrapping_add(u32::from(v)));
+        format!("{} of {} bytes, {sum:x}", b.content_type, b.data.len())
+    };
+    let mut media: Vec<_> = d.media.values().map(blob).collect();
+    media.sort();
+    for picture in media {
+        line(&mut out, 0, "media", &picture);
     }
     out
 }
@@ -213,10 +219,24 @@ fn paragraph(out: &mut String, depth: usize, p: &Paragraph) {
                 line(out, depth, "box", &(o.at, shape));
                 blocks(out, depth + 1, &story.body);
             }
+            InlineKind::Image {
+                width_emu,
+                height_emu,
+                framing,
+                ..
+            } => line(
+                out,
+                depth,
+                "picture",
+                &(o.at, width_emu, height_emu, framing),
+            ),
             kind => line(out, depth, "object", &(o.at, kind)),
         }
         if let Some(anchor) = &o.anchor {
-            line(out, depth + 1, "anchor", anchor);
+            /* The name and the wrap as the file spells them. */
+            let mut anchor = anchor.clone();
+            (anchor.wrap_xml, anchor.doc_pr_xml) = (None, None);
+            line(out, depth + 1, "anchor", &anchor);
         }
         if let Some(drawing) = &o.drawing {
             line(out, depth + 1, "drawing", drawing);

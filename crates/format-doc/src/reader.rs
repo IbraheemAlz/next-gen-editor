@@ -30,23 +30,26 @@
 //! What is no text of its own (a field's characters, a note's number, a
 //! bookmark's end) comes from [`crate::fields`] and [`crate::anchors`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use engine::media::mint_media_key;
 use engine::numbering::NumberingDefinitions;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
 use engine::{
-    Bookmark, InlineKind, InlineObject, NoteKind, ParaProperties, Paragraph, SourceMarker,
-    SourceMarkup, SpanStyle, StyleCascade, StyleRun,
+    Bookmark, FloatAnchor, ImageBlob, InlineKind, InlineObject, NoteKind, ParaProperties,
+    Paragraph, SourceMarker, SourceMarkup, SpanStyle, StyleCascade, StyleRun,
 };
 
 use crate::anchors::{Anchors, What};
+use crate::art::{Art, Inline, framing, text_box};
 use crate::budget::Budget;
 use crate::error::DocError;
 use crate::fields::{Closed, OpenFields, Overlays, overlays};
 use crate::fkp::{Bins, Run};
 use crate::le::{u16_at, u32_at};
+use crate::officeart::Blip;
 use crate::piece::{Piece, PieceTable, PrmRef, char_in_piece};
 use crate::props::{CharProps, ParaProps};
 use crate::report::{LegacyContent, NotImported, Report};
@@ -84,6 +87,8 @@ pub(crate) struct Source<'a> {
     pub(crate) lists: &'a NumberingDefinitions,
     /// The notes, the comments and the bookmarks.
     pub(crate) anchors: &'a Anchors,
+    /// The pictures and the text boxes.
+    pub(crate) art: &'a Art<'a>,
 }
 
 /// Which part of the document a story belongs to.
@@ -95,6 +100,7 @@ pub(crate) enum Part {
     Header,
     Note(NoteKind),
     Comment,
+    TextBox,
 }
 
 /// A paragraph and the CP just past its mark.
@@ -251,6 +257,12 @@ pub(crate) struct Walk<'a> {
     /// The notes the main text refers to, in its order: the only ones that
     /// are read.
     pub(crate) referred: Vec<usize>,
+    /// The pictures shown so far by their key, and the key of each by where
+    /// its bytes are.
+    pub(crate) media: HashMap<String, ImageBlob>,
+    media_keys: HashMap<(usize, usize), Option<String>>,
+    /// The shapes whose text is shown, by the first character of it.
+    boxes: HashSet<u32>,
 }
 
 impl<'a> Walk<'a> {
@@ -263,11 +275,16 @@ impl<'a> Walk<'a> {
             views: HashMap::new(),
             report,
             referred: Vec::new(),
+            media: HashMap::new(),
+            media_keys: HashMap::new(),
+            boxes: HashSet::new(),
         }
     }
 
     /// What was left out.
-    pub(crate) fn finish(self) -> Vec<NotImported> {
+    pub(crate) fn finish(mut self) -> Vec<NotImported> {
+        let hidden = self.src.art.texts().saturating_sub(self.boxes.len());
+        self.report.add(LegacyContent::TextBoxes, hidden as u32);
         self.report.entries()
     }
 
@@ -478,14 +495,109 @@ impl<'a> Walk<'a> {
         kind: InlineKind,
         props: &Rc<CharProps>,
     ) -> Result<(), DocError> {
+        self.placed(build, kind, None, props)
+    }
+
+    /// Add an object that stands at `anchor`, or in the line.
+    fn placed(
+        &mut self,
+        build: &mut ParaBuild,
+        kind: InlineKind,
+        anchor: Option<FloatAnchor>,
+        props: &Rc<CharProps>,
+    ) -> Result<(), DocError> {
         build.objects.push(InlineObject {
             at: build.at(),
             kind,
-            anchor: None,
+            anchor: anchor.map(Box::new),
             source_xml: None,
             drawing: None,
         });
         self.put(build, OBJECT, props)
+    }
+
+    /// The key of `blip` among the document's pictures.
+    fn media_key(&mut self, blip: &Blip<'_>) -> Result<Option<String>, DocError> {
+        let bytes = blip.bytes();
+        let place = (bytes.as_ptr() as usize, bytes.len());
+        if let Some(key) = self.media_keys.get(&place) {
+            return Ok(key.clone());
+        }
+        self.budget.picture(blip.size())?;
+        let key = blip.file().map(|data| {
+            let taken = |key: &str| self.media.contains_key(key);
+            let key = mint_media_key(self.media.len(), taken);
+            let content_type = blip.content_type.to_owned();
+            self.media
+                .insert(key.clone(), ImageBlob { content_type, data });
+            key
+        });
+        self.media_keys.insert(place, key.clone());
+        Ok(key)
+    }
+
+    /// The picture character with `props`, in the line of the text.
+    fn picture(&mut self, build: &mut ParaBuild, props: &Rc<CharProps>) -> Result<(), DocError> {
+        let at = props.special.picture.filter(|_| props.special.on);
+        match at.map_or(Inline::Unknown, |at| self.src.art.inline(at)) {
+            Inline::Picture {
+                blip,
+                size: (width_emu, height_emu),
+                framing,
+            } => {
+                if let Some(rel_id) = self.media_key(&blip)? {
+                    let kind = InlineKind::Image {
+                        rel_id,
+                        width_emu,
+                        height_emu,
+                        media_key: None,
+                        framing,
+                    };
+                    return self.object(build, kind, props);
+                }
+            }
+            Inline::Twin => return Ok(()),
+            Inline::Unknown => {}
+        }
+        self.report.add(LegacyContent::Pictures, 1);
+        Ok(())
+    }
+
+    /// The character at `cp` that anchors a shape: a picture or a text box.
+    fn shape(&mut self, story: &mut Story, cp: u32, props: &Rc<CharProps>) -> Result<(), DocError> {
+        let Some(found) = self.src.art.floating(cp, story.part) else {
+            self.report.add(LegacyContent::Pictures, 1);
+            return Ok(());
+        };
+        let (width_emu, height_emu) = found.size;
+        /* Each text is shown once. The frame of a picture may have one too,
+        which nothing shows. */
+        let text = found.text.filter(|t| self.boxes.insert(t.start));
+        let kind = if let Some(blip) = found.picture {
+            self.media_key(&blip)?.map(|rel_id| InlineKind::Image {
+                rel_id,
+                width_emu,
+                height_emu,
+                media_key: None,
+                framing: framing(found.shape),
+            })
+        } else if let Some(cps) = text {
+            let body = self.box_blocks(cps)?;
+            Some(InlineKind::TextBox {
+                width_emu,
+                height_emu,
+                story: Box::new(text_box(found.shape, body)),
+            })
+        } else {
+            None
+        };
+        match kind {
+            Some(kind) => self.placed(&mut story.build, kind, Some(found.anchor), props),
+            None => {
+                self.report.add(LegacyContent::Pictures, 1);
+                Ok(())
+            }
+        }
     }
 
     /// The paragraph that the mark `c` at `at` ends: 0x0D ends a paragraph,
@@ -575,7 +687,8 @@ impl<'a> Walk<'a> {
             /* A picture (or, with `sprmCFData`, what a field keeps there)
             and a drawn object. */
             ('\u{1}', _) if props.special.data => {}
-            ('\u{1}' | '\u{8}', _) => self.report.add(LegacyContent::Pictures, 1),
+            ('\u{1}', _) => self.picture(build, props)?,
+            ('\u{8}', _) => self.shape(story, at.cp, props)?,
             /* The ends of a structured document tag; its content stays. */
             ('<' | '>', _) => {}
             _ => {

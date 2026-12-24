@@ -84,6 +84,15 @@ pub(crate) mod pair {
     /// `fcPlcfendRef` / `fcPlcfendTxt` — the endnotes.
     pub(crate) const PLCF_END_REF: usize = 46;
     pub(crate) const PLCF_END_TXT: usize = 47;
+    /// `fcPlcSpaMom`, `fcPlcSpaHdr` — where the shapes of the text and of the
+    /// headers stand.
+    pub(crate) const PLC_SPA_MOM: usize = 40;
+    pub(crate) const PLC_SPA_HDR: usize = 41;
+    /// `fcDggInfo` — the drawings, and the pictures in them.
+    pub(crate) const DGG_INFO: usize = 50;
+    /// `fcPlcftxbxTxt`, `fcPlcfHdrtxbxTxt` — whose text a text box's is.
+    pub(crate) const PLCF_TXBX_TXT: usize = 56;
+    pub(crate) const PLCF_HDR_TXBX_TXT: usize = 58;
     /// `fcPlfLst`, `fcPlfLfo` — the lists, and what paragraphs name them by.
     pub(crate) const PLF_LST: usize = 73;
     pub(crate) const PLF_LFO: usize = 74;

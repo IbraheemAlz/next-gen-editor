@@ -41,6 +41,19 @@ impl Walk<'_> {
         blocks
     }
 
+    /// The blocks of a text box. The mark that closes the text of a box is
+    /// a paragraph of its own only when nothing else ends the text.
+    pub(crate) fn box_blocks(&mut self, cps: Range<u32>) -> Result<Vec<Block>, DocError> {
+        let mut paragraphs = self.story(cps, Part::TextBox)?;
+        if let [.., before, last] = &paragraphs[..]
+            && last.paragraph.text.is_empty()
+            && before.mark.depth == 0
+        {
+            paragraphs.pop();
+        }
+        Ok(self.blocks(paragraphs))
+    }
+
     /// The blocks of the story `cps`.
     fn story_blocks(&mut self, cps: Range<u32>, part: Part) -> Result<Vec<Block>, DocError> {
         let paragraphs = self.story(cps, part)?;

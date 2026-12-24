@@ -42,6 +42,7 @@
 //! later Word the FIB has 0x88 pairs and an `nFibNew`, and the text starts at
 //! byte 2048.
 
+pub mod art;
 pub mod lists;
 pub mod stories;
 
@@ -212,6 +213,13 @@ pub struct DocSpec {
     /// The document properties (2.7.1 `Dop`), raw; empty writes none.
     pub dop: Vec<u8>,
     pub lists: lists::ListsSpec,
+    /// The shapes beside the text; those named like a text box
+    /// ([`Self::box_shapes`]) hold its text.
+    pub drawings: art::DrawingsSpec,
+    /// The shape of each of [`Self::text_boxes`] and of
+    /// [`Self::header_text_boxes`].
+    pub box_shapes: Vec<u32>,
+    pub header_box_shapes: Vec<u32>,
 }
 
 impl DocSpec {
@@ -239,6 +247,9 @@ impl DocSpec {
             bookmarks: Vec::new(),
             dop: Vec::new(),
             lists: lists::ListsSpec::default(),
+            drawings: art::DrawingsSpec::default(),
+            box_shapes: Vec::new(),
+            header_box_shapes: Vec::new(),
         }
     }
 
@@ -644,6 +655,13 @@ pub mod sprm {
     /// `sprmCFSpec`: the character stands for something else.
     pub fn special(on: bool) -> Vec<u8> {
         prl(0x0855, &[u8::from(on)])
+    }
+    /// `sprmCFSpec` and `sprmCPicLocation`: the picture at `at` in the Data
+    /// stream.
+    pub fn picture(at: u32) -> Vec<u8> {
+        let mut v = special(true);
+        v.extend(prl(0x6A03, &at.to_le_bytes()));
+        v
     }
     /// `sprmCSymbol`: character `xchar` of font `ftc`.
     pub fn symbol(ftc: u16, xchar: u16) -> Vec<u8> {
@@ -1336,8 +1354,15 @@ pub fn streams(spec: &DocSpec) -> (Vec<u8>, Vec<u8>) {
         put(47, stories::plc(&laid.endnotes, []));
     }
     put(11, stories::plc(&laid.headers, []));
-    put(56, stories::box_texts(&laid.text_boxes));
-    put(58, stories::box_texts(&laid.header_text_boxes));
+    put(56, stories::box_texts(&laid.text_boxes, &spec.box_shapes));
+    let of_headers = &spec.header_box_shapes;
+    put(58, stories::box_texts(&laid.header_text_boxes, of_headers));
+    let shapes = &spec.drawings;
+    put(40, art::DrawingsSpec::places(&shapes.shapes, end));
+    let end_of_headers = laid.headers.last().copied().unwrap_or(0);
+    let places = art::DrawingsSpec::places(&shapes.header_shapes, end_of_headers);
+    put(41, places);
+    put(50, shapes.content());
     if !spec.comments.is_empty() {
         put(4, stories::comment_refs(&spec.comments, end));
         put(5, stories::plc(&laid.comments, []));

@@ -13,7 +13,8 @@ pub enum LegacyContent {
     Tables,
     /// The lists are damaged: some paragraphs came in without their markers.
     Lists,
-    /// Pictures and drawn objects (`0x01` / `0x08` anchors).
+    /// Drawn shapes and groups of them, and pictures the file does not hold
+    /// or holds damaged.
     Pictures,
     /// The header and footer stories.
     HeadersFooters,
@@ -21,7 +22,7 @@ pub enum LegacyContent {
     Notes,
     /// Comments, or the text they are about.
     Comments,
-    /// Text boxes.
+    /// Text boxes inside a group of shapes, or whose place is damaged.
     TextBoxes,
     /// Bookmarks.
     Bookmarks,
@@ -42,13 +43,17 @@ impl LegacyContent {
                 "lists, which are damaged: some paragraphs were imported without their number or \
                  bullet"
             }
-            LegacyContent::Pictures => "pictures and drawn objects",
+            LegacyContent::Pictures => {
+                "drawn shapes, and pictures that are damaged or not in the file"
+            }
             LegacyContent::HeadersFooters => "headers and footers, which are damaged",
             LegacyContent::Notes => "footnotes or endnotes, which are damaged",
             LegacyContent::Comments => {
                 "comments, which are damaged: some are missing, or mark no text"
             }
-            LegacyContent::TextBoxes => "text boxes",
+            LegacyContent::TextBoxes => {
+                "text boxes that belong to a group of shapes or are damaged"
+            }
             LegacyContent::Bookmarks => "bookmarks, which are damaged",
             LegacyContent::Styles => {
                 "the style sheet or font table, which is damaged: what could not be read was \

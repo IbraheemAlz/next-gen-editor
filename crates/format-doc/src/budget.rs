@@ -17,6 +17,9 @@ pub const MAX_PARAGRAPHS: usize = 200_000;
 /// model keeps a run's whole formatting, several hundred bytes of it.
 const MAX_RUNS: u64 = 1_000_000;
 
+/// The bytes of all pictures together.
+const MAX_PICTURE_BYTES: u64 = 128 << 20;
+
 /// What finding a property list costs beside its bytes.
 const LOOKUP: u64 = 32;
 /// The bytes of property lists decoded per byte of the streams that hold
@@ -59,6 +62,7 @@ pub(crate) struct Budget {
     paragraphs: Allowance,
     runs: Allowance,
     work: Allowance,
+    pictures: Allowance,
 }
 
 impl Budget {
@@ -79,6 +83,7 @@ impl Budget {
             paragraphs: Allowance::new(MAX_PARAGRAPHS as u64, "the number of paragraphs"),
             runs: Allowance::new(MAX_RUNS, "the number of differently formatted runs of text"),
             work: Allowance::new(work, "the formatting to read (bytes of property modifiers)"),
+            pictures: Allowance::new(MAX_PICTURE_BYTES, "the pictures (bytes)"),
         }
     }
 
@@ -92,6 +97,10 @@ impl Budget {
 
     pub(crate) fn run(&mut self) -> Result<(), DocError> {
         self.runs.spend(1)
+    }
+
+    pub(crate) fn picture(&mut self, bytes: usize) -> Result<(), DocError> {
+        self.pictures.spend(bytes as u64)
     }
 
     /// The property list `grpprl` was looked up and is read once.
