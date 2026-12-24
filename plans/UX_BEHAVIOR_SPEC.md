@@ -542,3 +542,24 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 - Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
 - An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed. The exported PDF makes no such address clickable either.
 - Remove keeps the text and takes the link's look off.
+
+---
+
+## XII. References (issue #866)
+
+The References menu inserts Word's own fields, so Word updates them too. Every
+action is one undo step; an action that changes nothing leaves none.
+
+| Action | Rule |
+|---|---|
+| Bookmark: name | Starts with a letter (any script), then letters, digits, `_`; at most 40 characters; names that start with `_` are hidden ones and listed on request |
+| Bookmark: add | Over the selection, or a point at the caret; a name that exists moves here |
+| Bookmark: edit around it | Typed at its start or inside it: part of it. Typed at its end: not. All its text deleted: gone |
+| Bookmark: go to | Selects what it covers, in any story |
+| Caption: subject | The selected picture, else the innermost table of the caret, else the caret's paragraph (an empty one becomes the caption). Suggested above a table, below everything else. Body only |
+| Caption: label | Figure, Table, Equation, the document's own labels; in right-to-left text شكل, جدول, معادلة come first |
+| Dialogs | A choice made before the engine has answered is kept; Enter pressed twice inserts once |
+| Caption: number | Every `SEQ` of the document counts again with the insertion, and with F9 |
+| Cross-reference | Over the selection, in any story: a numbered item, heading, bookmark, note or caption, by its text, number, page or "above" / "below". What is typed behind it is not part of it. F9 brings it up to date; a target that is gone shows Word's error text |
+| Table of figures | At the caret, outside tables; one label, with or without "label and number"; F9 updates it after the numbers |
+| Review mode | Captions, references and both kinds of table are recorded; a bookmark is no text change and is not |

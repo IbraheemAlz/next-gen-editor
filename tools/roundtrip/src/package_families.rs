@@ -201,6 +201,6 @@ pub(crate) fn run_package_families_roundtrip() -> Result<()> {
     Ok(())
 }
 
-fn extract_part(docx: &[u8], name: &str) -> Result<Vec<u8>> {
+pub(super) fn extract_part(docx: &[u8], name: &str) -> Result<Vec<u8>> {
     Ok(get(&zip_entries(docx)?, name)?.to_vec())
 }

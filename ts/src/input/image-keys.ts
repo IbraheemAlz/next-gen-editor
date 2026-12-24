@@ -476,6 +476,10 @@ export function leavesPicture(
         case 'GO_TO_MATCH':
         case 'GO_TO_PAGE':
         case 'GO_TO_PLACE':
+        /* Issue #866 - what these put in stands at the caret they leave. */
+        case 'INSERT_CAPTION':
+        case 'INSERT_TABLE_OF_FIGURES':
+        case 'INSERT_REFERENCE':
             return true;
         case 'SET_SELECTION': {
             const { start, end } = cmd.range;
