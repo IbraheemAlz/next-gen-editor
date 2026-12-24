@@ -242,6 +242,10 @@ pub fn build_marked_scene<'a>(
             paint_layer(&page.floats, layer, (0.0, top), units, cmds);
         };
 
+        /* Issue #935 — what the document has over its page colour. */
+        if let Some(fill) = page.decor.fill.as_deref() {
+            paint_drawing(fill, 0.0, top, units, &mut cmds);
+        }
         /* Issue #1009 — the header and the footer whole, then the body:
         `FloatLayer`. */
         paint_floats(FloatLayer::BandBehind, &mut cmds);

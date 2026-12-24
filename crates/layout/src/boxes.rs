@@ -1761,6 +1761,9 @@ pub struct PageDecor {
     /// Issue #860 — the page's colour, over the whole page and under
     /// everything on it. `None`: white paper.
     pub background: Option<[u8; 3]>,
+    /// Issue #935 — what lies over that colour, as large as the page and under
+    /// everything on it: a gradient, a picture, a texture.
+    pub fill: Option<std::sync::Arc<crate::DrawingBox>>,
     pub borders: Option<PageBorderBox>,
     /// One shaped number per numbered line, page-relative.
     pub line_numbers: Vec<MarkerBox>,

@@ -1255,6 +1255,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   print goes without it: `Engine::export_pdf_on_white` lays the document out as
   if it had none (#937), `PdfExportOptions::with_page_background` only skips the
   fill.
+- **What lies over it (#935)** is `PageDecor::fill`, one drawing for each size of
+  page (`engine-wasm/src/page_fill.rs`), painted right behind the colour. The
+  pictures of a texture stand on whole pixels, or the page shines through between
+  them. A `frame` picture is stretched over the page, as the standard says; how
+  Word fits one is not measured.
 - **A watermark is ONE path** in a behind-text header float
   (`engine-wasm/src/page_marks.rs` `watermark_drawing`): the shaped line's
   advance fills the shape's width and its faces' `em_extents` the height, each

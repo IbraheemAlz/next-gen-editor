@@ -144,6 +144,8 @@ mod open_error;
 mod own_fonts_tests;
 /// Issue #922 — what is asked of every laid-out page, read off it once.
 mod page_facts;
+/// Issue #935 — a gradient, picture or texture over the page colour.
+mod page_fill;
 /// Issue #860 — the drawings of a text watermark and a horizontal line.
 mod page_marks;
 /// Issue #1179 — the bitmaps pictures are painted from.
@@ -15848,6 +15850,14 @@ impl Engine {
         for page in &mut emitted_pages {
             page.decor.background = background;
         }
+        let shapes = shape_layout::ShapeContext {
+            fonts: &font_stack,
+            cfg: &cfg,
+            scale,
+            sctx,
+            fields: None,
+        };
+        page_fill::lay_under(&mut emitted_pages, &doc, &shapes);
         if let Some(r) = reuse {
             let end = incremental_layout::End {
                 culled,
@@ -37582,6 +37592,10 @@ mod print_background_tests;
 /// to end.
 #[cfg(test)]
 mod uneven_columns_tests;
+
+/// Issue #935 — what lies over the page colour, end to end.
+#[cfg(test)]
+mod page_fill_tests;
 
 #[cfg(test)]
 mod a11y_note_tests;

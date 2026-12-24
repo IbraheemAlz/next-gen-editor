@@ -174,6 +174,9 @@ pub use columns::{
     ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
     NOTE_COLUMN_SPACE_PT, clamp_column_count, column_count_in_bound,
 };
+/// Issue #935 — what lies over the page colour.
+mod page_fill;
+pub use page_fill::PageFill;
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
 /// Issues #1094 / #309 — plain text of several lines, pasted.
@@ -2016,6 +2019,12 @@ pub struct DocumentSettings {
     /// element). Absent from snapshots while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_color_theme: Option<ThemeColorRef>,
+    /// Issue #935 — the gradient or picture of the same element, over the
+    /// colour. Read-only ingest, but a colour chosen for the page takes it
+    /// away. What the pages show is [`Self::shown_page_fill`]. Absent from
+    /// snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_fill: Option<Box<PageFill>>,
     /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
     /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
     /// for (15 = Word 2013 and later). `None` = the element is absent. Read
@@ -2075,6 +2084,13 @@ impl DocumentSettings {
         self.page_color.filter(|_| self.display_background)
     }
 
+    /// Issue #935 — what lies over that colour, under the same condition.
+    pub fn shown_page_fill(&self) -> Option<&PageFill> {
+        self.page_fill
+            .as_deref()
+            .filter(|_| self.display_background)
+    }
+
     /// Issue #326 — the effective hyphenation zone, in twips.
     pub fn hyphenation_zone_twips(&self) -> u32 {
         self.hyphenation_zone
@@ -2122,6 +2138,7 @@ impl Default for DocumentSettings {
             display_background: false,
             page_color: None,
             page_color_theme: None,
+            page_fill: None,
             compatibility_mode: None,
             bound: Shared::default(),
         }
@@ -10795,13 +10812,15 @@ impl DocumentTree {
     /// Issue #860 — set (or clear) the page colour. Word turns
     /// `<w:displayBackgroundShape/>` on with the colour, and white paper
     /// needs neither. Issue #938 — `theme` is the theme colour it is the
-    /// value of. `None` when the pages already look like that.
+    /// value of. Issue #935 — a gradient or picture goes with it. `None` when
+    /// the pages already look like that.
     pub fn try_set_page_color(
         &self,
         color: Option<[u8; 3]>,
         theme: Option<ThemeColorRef>,
     ) -> Option<Self> {
-        if self.settings.shown_page_color() == color
+        if self.settings.page_fill.is_none()
+            && self.settings.shown_page_color() == color
             && (color.is_some() || self.settings.page_color.is_none())
             && (theme.is_none() || self.settings.page_color_theme == theme)
         {
@@ -10810,6 +10829,7 @@ impl DocumentTree {
         let mut next = self.clone();
         next.settings.page_color = color;
         next.settings.page_color_theme = theme.filter(|_| color.is_some());
+        next.settings.page_fill = None;
         next.settings.display_background = color.is_some();
         next.settings_dirty = true;
         Some(next)

@@ -942,7 +942,7 @@ pub fn snapshot_seeds() -> Vec<(&'static str, Vec<u8>)> {
         bad_magic[0] = b'X';
         seeds.push(("seed_bad_magic", seed_bytes(&bad_magic, None)));
         let mut bad_version = bytes.clone();
-        bad_version[4] = 9;
+        bad_version[4] = u8::MAX;
         seeds.push(("seed_unsupported_version", seed_bytes(&bad_version, None)));
     }
     if let Some((bytes, _, _)) = capture(&mut e, false) {
