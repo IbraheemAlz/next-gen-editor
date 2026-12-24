@@ -297,12 +297,9 @@ impl ParagraphBox {
     }
 
     /// The extra space under the last line that may hang over the end of a
-    /// page ([`crate::boxes::LineBox::spare`]). A border below it holds it in
-    /// the box.
+    /// page ([`crate::boxes::LineBox::spare`]): a border below it goes along.
     pub(crate) fn hangs(&self) -> f32 {
-        let closes = self.borders.is_some() && self.closing_room() > 0.0;
-        let last = self.lines.last().filter(|_| !closes);
-        last.map_or(0.0, |line| line.spare)
+        self.lines.last().map_or(0.0, |line| line.spare)
     }
 
     /// Issue #823 — cut this box off at its top (`side` 0) or bottom (1):

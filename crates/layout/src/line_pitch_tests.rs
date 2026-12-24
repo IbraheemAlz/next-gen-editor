@@ -9,7 +9,7 @@ use std::sync::Arc;
 use text_pipeline::{Alignment, FontStack, LoadedFont, ShapingDirection};
 
 use crate::InlinePicture;
-use crate::boxes::{LayoutBlock, LineBox, ParagraphBox, SpanFx, StyleSpan};
+use crate::boxes::{LayoutBlock, ParagraphBox, SpanFx, StyleSpan};
 use crate::marker::ListMarker;
 use crate::paginate::PageGeometry;
 use crate::paragraph::{
@@ -281,15 +281,38 @@ fn a_bullet_counts_above_the_baseline_only() {
 }
 
 /// How many of eight one-line paragraphs stay on a page that has room for five
-/// of them and `part` of a single line, and where the last one's baseline is.
-fn on_the_first_page(multiple: f32, after: f32, part: f32) -> (usize, f32) {
+/// of them and `part` of a single line, and where the last one's baseline and
+/// its end are. `boxed`: each has a border of its own (half a point, 1 pt from
+/// the text), in two colours in turn, so that they do not join.
+fn on_the_first_page(multiple: f32, after: f32, part: f32, boxed: bool) -> (usize, f32, f32) {
     let line = Para {
         multiple,
         ..para(&[("1 of 480 0 0.95", 12.0)])
     }
     .lay_out();
+    let in_a_box = |n: usize| {
+        let edge = Some(engine::BorderStroke {
+            style: engine::BorderStyle::Single,
+            size_eighth_pt: 4,
+            color: Some([0, 0, [0, 255][n % 2], 255]),
+            space_pt: Some(1),
+            shadow: false,
+            frame: false,
+        });
+        let strokes = engine::CellBorders {
+            top: edge.clone(),
+            left: edge.clone(),
+            bottom: edge.clone(),
+            right: edge,
+            ..Default::default()
+        };
+        let mut line = line.clone();
+        line.set_borders(crate::ParagraphBorders::new(&strokes, [0.0; 2], 1.0));
+        line
+    };
     let single = 12.0 * 2355.0 / 2048.0;
-    let room = 5.0 * (single * multiple + after) + part * single;
+    let edges = if boxed { 2.0 * 1.5 } else { 0.0 };
+    let room = 5.0 * (single * multiple + after + edges) + part * single;
     let geometry = PageGeometry {
         width: 595.0,
         height: 72.0 + room + 72.0,
@@ -305,14 +328,17 @@ fn on_the_first_page(multiple: f32, after: f32, part: f32) -> (usize, f32) {
         false,
         false,
     );
-    for _ in 0..8 {
-        pages.push_block(LayoutBlock::Paragraph(line.clone()), 0.0, after);
+    for n in 0..8 {
+        let line = if boxed { in_a_box(n) } else { line.clone() };
+        pages.push_block(LayoutBlock::Paragraph(line), 0.0, after);
     }
     let first = pages.finish().swap_remove(0);
     let last = first.blocks.last().expect("a line").as_paragraph();
     let last = last.expect("a paragraph");
-    let baseline = |l: &LineBox| 72.0 + last.origin.y + l.origin.y + l.baseline;
-    (first.blocks.len(), baseline(&last.lines[0]))
+    let top = 72.0 + last.origin.y;
+    let line = &last.lines[0];
+    let baseline = top + line.origin.y + line.baseline;
+    (first.blocks.len(), baseline, top + last.size.height)
 }
 
 /// Word keeps a line on the page as long as its text has room there: the extra
@@ -331,8 +357,25 @@ fn a_page_may_end_in_the_space_below_its_last_line() {
         (2.0, 10.0, 0.95, 5, 233.73),
         (2.0, 10.0, 1.05, 6, 271.22),
     ] {
-        let (n, at) = on_the_first_page(multiple, after, part);
+        let (n, at, _) = on_the_first_page(multiple, after, part, false);
         assert_eq!(n, lines, "x {multiple}, {after} after, {part} of a line");
         assert!((at - baseline).abs() < 2.0 * GRID, "{at}, Word {baseline}");
+    }
+}
+
+/// A border below the last line hangs along with the extra space: Word draws
+/// it 10 pt under the end of the text area.
+#[test]
+fn a_border_hangs_with_the_space_above_it() {
+    for (part, lines, baseline, border) in [
+        (0.95, 5, 207.3, 225.08),
+        (1.05, 5, 207.3, 225.08),
+        (1.45, 6, 237.8, 255.58),
+        (1.95, 6, 237.8, 255.58),
+    ] {
+        let (n, at, end) = on_the_first_page(2.0, 0.0, part, true);
+        assert_eq!(n, lines, "{part} of a line");
+        assert!((at - baseline).abs() < 2.0 * GRID, "{at}, Word {baseline}");
+        assert!((end - border).abs() < 3.0 * GRID, "{end}, Word {border}");
     }
 }

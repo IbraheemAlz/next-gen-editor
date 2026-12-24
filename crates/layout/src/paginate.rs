@@ -242,8 +242,12 @@ struct NoteCarry {
 /// Issue #80 — one flow item the fitter walks (a body line or a table
 /// row) with the note references anchored on it.
 struct FlowItem {
-    /// Bottom edge of the item, block-relative.
+    /// Bottom edge of the item, block-relative, without its `spare`.
     bottom: f32,
+    /// The extra space of the line spacing below that
+    /// ([`LineBox::spare`]): it hangs over the end of the page, but not
+    /// into the notes.
+    spare: f32,
     anchors: Vec<(NoteAnchor, String)>,
 }
 
@@ -1575,7 +1579,11 @@ impl<'r> Paginator<'r> {
         }
 
         let remaining = self.body_budget();
-        let block_height = block.needs();
+        let block_height = if self.cur_notes.is_empty() {
+            block.needs()
+        } else {
+            block.size().height
+        };
 
         /* Paragraphs always run through the line-fitter: issue #80
         reserves note-band space PER LINE (the reference line must fit
@@ -1626,6 +1634,7 @@ impl<'r> Paginator<'r> {
                     let plan = self.fit_items(
                         &[FlowItem {
                             bottom: block_height,
+                            spare: 0.0,
                             anchors,
                         }],
                         remaining,
@@ -1705,6 +1714,10 @@ impl<'r> Paginator<'r> {
                 }
                 bodies.push((*anchor, marker.clone(), body.clone()));
             }
+            /* The extra space of a line spacing hangs over the end of the
+            page, never into the notes (measured in Word). */
+            let noted = band_open || !bodies.is_empty();
+            let bottom = item.bottom + if noted { item.spare } else { 0.0 };
             let sep = if !band_open && !bodies.is_empty() {
                 self.footnote_gap(false)
             } else {
@@ -1712,7 +1725,7 @@ impl<'r> Paginator<'r> {
             };
             if self.columns.is_multi() && !bodies.is_empty() {
                 let waiver = fresh && i == 0 && plan.notes.is_empty();
-                let left = remaining - reserve - item.bottom;
+                let left = remaining - reserve - bottom;
                 if !(left >= 0.0 || waiver) {
                     break;
                 }
@@ -1745,7 +1758,7 @@ impl<'r> Paginator<'r> {
                 })
                 .collect();
             let need: f32 = sep + rooms.iter().map(|r| r.whole).sum::<f32>();
-            if item.bottom + reserve + need <= remaining {
+            if bottom + reserve + need <= remaining {
                 reserve += need;
                 if !bodies.is_empty() {
                     band_open = true;
@@ -1772,11 +1785,11 @@ impl<'r> Paginator<'r> {
                 break;
             }
             let waiver = fresh && i == 0 && plan.notes.is_empty();
-            let item_fits = item.bottom + reserve <= remaining;
+            let item_fits = bottom + reserve <= remaining;
             if !item_fits && !waiver {
                 break;
             }
-            let avail = ((remaining - reserve - item.bottom).max(0.0) - sep).max(0.0);
+            let avail = ((remaining - reserve - bottom).max(0.0) - sep).max(0.0);
             let mut used = 0.0_f32;
             let mut placed: Vec<PendingNote> = Vec::new();
             let mut carry: Vec<NoteCarry> = Vec::new();
@@ -2679,7 +2692,7 @@ impl<'r> Paginator<'r> {
         if items.len() == n_items
             && let Some(last) = items.last_mut()
         {
-            last.bottom += closing_below_last(&para);
+            last.bottom += para.closing_room();
         }
         let fresh = self.cur_blocks.is_empty();
         let mut plan = self.fit_items(&items, remaining, fresh);
@@ -2848,6 +2861,7 @@ impl<'r> Paginator<'r> {
             let closed = bottom + table.rows[e - 1].closing_room();
             items.push(FlowItem {
                 bottom: closed,
+                spare: 0.0,
                 anchors: rows.iter().flat_map(anchors_in_row).collect(),
             });
             if !at_most(closed, budget) {
@@ -2972,11 +2986,13 @@ impl<'r> Paginator<'r> {
                 .iter()
                 .map(|it| FlowItem {
                     bottom: it.bottom,
+                    spare: 0.0,
                     anchors: it.anchors.clone(),
                 })
                 .collect();
             fit.push(FlowItem {
                 bottom: used + head_h,
+                spare: 0.0,
                 anchors: anchors_in_row(&split.head),
             });
             let cut_plan = self.fit_items(&fit, budget, waive);
@@ -3066,6 +3082,7 @@ impl<'r> Paginator<'r> {
         } else {
             let item = FlowItem {
                 bottom: 0.0,
+                spare: 0.0,
                 anchors,
             };
             self.reserved_by(&self.fit_items(&[item], f32::MAX, false))
@@ -3131,6 +3148,7 @@ impl<'r> Paginator<'r> {
         let plan = self.fit_items(
             &[FlowItem {
                 bottom: height.min(budget),
+                spare: 0.0,
                 anchors,
             }],
             budget,
@@ -4003,7 +4021,9 @@ fn band_flow_items(lines: &[LineBox], limit: f32) -> FlowItems {
         if !starts_item(i)
             && let (Some(item), Some(end)) = (items.last_mut(), ends.last_mut())
         {
+            let bottom = (item.bottom + item.spare).max(l.origin.y + l.height);
             item.bottom = item.bottom.max(l.origin.y + l.needs());
+            item.spare = bottom - item.bottom;
             item.anchors.extend(anchors_on_line(l));
             *end = i + 1;
             i += 1;
@@ -4016,6 +4036,7 @@ fn band_flow_items(lines: &[LineBox], limit: f32) -> FlowItems {
         }
         items.push(FlowItem {
             bottom: l.origin.y + l.needs(),
+            spare: l.spare,
             anchors: anchors_on_line(l),
         });
         ends.push(i + 1);
@@ -4156,7 +4177,7 @@ pub fn split_paragraph_at_line(
     the room that closes the box; a cut before it leaves the box open. */
     let last = para.lines.len() - 1;
     let closing = |i: usize| match i == last {
-        true => closing_below_last(para),
+        true => para.closing_room(),
         false => 0.0,
     };
     /* Find the split index — the first line whose bottom edge exceeds
@@ -4171,13 +4192,6 @@ pub fn split_paragraph_at_line(
         .position(|(i, line)| line.origin.y + line.needs() + closing(i) > budget)
         .unwrap_or(para.lines.len());
     split_paragraph_owned(para.clone(), split_idx)
-}
-
-/// What a paragraph takes below what its last line needs before its box is
-/// closed: the closing border, and the space of the line spacing above it.
-fn closing_below_last(para: &ParagraphBox) -> f32 {
-    let spare = para.lines.last().map_or(0.0, |line| line.spare);
-    spare - para.hangs() + para.closing_room()
 }
 
 /// Issue #94 — the `before` gap stored on a block (tables carry none:
@@ -6100,6 +6114,48 @@ mod tests {
             math: None,
         });
         p
+    }
+
+    /// Issue #1231 — the extra space of a line spacing hangs over the end of
+    /// a page, but not into the notes: above a footnote the last line needs
+    /// its whole height (Word's page, spacing 2.0).
+    #[test]
+    fn the_space_below_a_line_stays_out_of_the_notes() {
+        let line = |noted: bool| {
+            let mut p = match noted {
+                true => fake_paragraph_with_footnote_ref(1, 1, 28.0),
+                false => fake_paragraph(1, 28.0),
+            };
+            p.lines[0].spare = 14.0;
+            LayoutBlock::Paragraph(p)
+        };
+        for height in 400..428 {
+            for noted in [true, false] {
+                let geometry = PageGeometry {
+                    height: height as f32,
+                    ..a4_geometry()
+                };
+                let mut pag = Paginator::with_default_bands(geometry, None, None)
+                    .with_note_bodies(fake_note_bodies(&[(1, 1, 14.0)]));
+                let separator = pag.footnote_gap(false);
+                for i in 0..20 {
+                    pag.push_block(line(noted && i == 1), 0.0, 0.0);
+                }
+                let page = pag.finish().swap_remove(0);
+                let last = page.blocks.last().expect("a line");
+                let bottom = page.margins.top + last.origin().y + 28.0;
+                let end = match noted {
+                    true => page.footnotes.y - separator,
+                    false => page.size.height - page.margins.bottom,
+                };
+                let hangs = bottom - end;
+                let most = if noted { 0.0 } else { 14.0 };
+                assert!(
+                    (most - 28.01..=most + 0.01).contains(&hangs),
+                    "{height}, note {noted}: {hangs} over the end"
+                );
+            }
+        }
     }
 
     /// Every nominal paginator shape the crate exercises, laid out and
