@@ -184,6 +184,11 @@ const SAMPLES: &[(At, &str)] = &[
         At::Cell,
         r#""AUTO_FIT_TABLE","table_path":@,"mode":"Contents","measured":[2000,3000,4000]"#,
     ),
+    (
+        At::Cell,
+        r#""MOVE_TABLE_LINE","table_path":@,"line":{"kind":"BEHIND_COLUMN","col":0},"by":300,
+           "measured":[2000,3000,4000]"#,
+    ),
 ];
 
 fn samples() -> Vec<(At, Command)> {
