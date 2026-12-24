@@ -20,7 +20,8 @@ paths:
 - **How large a letter is, its font says, not its size (issue #1394):** `rasterize_glyph` measures the outline before it
   allocates a mask; `SizeOutOfRange` means "fill the outline" to every painter. A colour face with a picture larger than
   `MAX_PICTURE_PX` is not taken (`pictures_fit`, asked when the font is parsed, so that the user hears of it). A check of a
-  whole font looks at each letter once: ttf-parser searches the index of `CBDT` from the front for every letter.
+  whole font looks at each letter once: ttf-parser searches the index of `CBDT` from the front for every letter. So does
+  `composite::letters_end` (issue #1435): a letter made of letters is counted with all of them, or it is read 2^33 times.
 - **A variable font is drawn in the style it opens with;** bold is thickened (the axis would have to reach shaping, outlines, PDF).
 - **The user's files** (`ownFonts.ts`) are in a database of the browser, never in the event log, and load with the first fonts
   (16 MB; larger ones when a text names them or no other font has a letter). `LOAD_FONT` without bytes takes a font away.

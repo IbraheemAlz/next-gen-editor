@@ -1,6 +1,7 @@
 //! Font loading + glyph metrics + glyph rasterization via `swash`.
 
 use crate::color_glyph::pictures_fit;
+use crate::composite::letters_end;
 use crate::coverage::needs_glyph;
 use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
@@ -313,7 +314,7 @@ impl LoadedFont {
         if !has(b"cmap") || !(outlines || color) {
             return Err(FontError::Parse);
         }
-        if color && !pictures_fit(rb_face) {
+        if !letters_end(rb_face) || color && !pictures_fit(rb_face) {
             return Err(FontError::Parse);
         }
         let family_names = name_table_families(rb_face);
