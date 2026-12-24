@@ -143,4 +143,5 @@ paths:
 
 - **A touch means nothing yet when it comes down:** the browser may take it for scrolling (`pointercancel`, never a `pointerup`). `pointer.ts` acts on the browser's `click` (a tap, the code of a mouse press) and `input/finger.ts` on a finger that rests half a second: it takes the word and sends the `contextmenu` event itself, because iOS and Linux have none and Windows sends it on release. A pen is a mouse.
 - **A drag belongs to one pointer** and ends with its `pointerup`, `pointercancel` or `lostpointercapture`, or at a move without the button. The mouse events behind a tap are the browser's imitation: `mousedown` there is prevented, or it takes the keys from the text.
+- **A place is counted from the page it is on (#1178).** Pages are centred over each other, a landscape one begins further left. The page a drag began on holds the pointer, so `dragPlace` looks up the page under it and names that one; inside a header, a note or a text box it stays on the page of the press.
 - Specs: `fingerOf(page)` (`ts/e2e/helpers/finger.ts`) sends real touches; the spec needs `test.use({ hasTouch: true })`.
