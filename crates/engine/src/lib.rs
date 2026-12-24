@@ -502,8 +502,15 @@ mod html_text;
 /// Issue #858 — Office Math formulas: the bounded, flat tree an
 /// [`InlineKind::Math`] object holds, and its one-line text form.
 pub mod math;
+/// Issue #898 — a line of text built up into a formula (UnicodeMath).
+mod math_build;
+/// Issue #898 — changing a formula: what each key does in one.
+pub mod math_edit;
 pub mod math_letters;
 mod math_linear;
+mod math_names;
+/// Issue #898 — a formula opened for changing, and the places in one.
+pub mod math_tree;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
