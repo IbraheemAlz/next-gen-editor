@@ -528,8 +528,12 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   external leading, typo metrics when `USE_TYPO_METRICS`), × the `auto`
   multiple / floored by `atLeast`, the extra space ABOVE the text; a
   runless line takes the paragraph mark's face. A substituted run whose
-  row names `metrics_from` measures that face
-  (`VisualRun::metrics_font`). Only `exact` is absolute. The configured
+  row names `metrics_from` is as high as in the font the document names
+  (`VisualRun::metrics_font`): that font's clone, or its own published
+  numbers where no shipped face measures like it (Cambria, Georgia, Tahoma,
+  three Arabic families: `substitution::PUBLISHED`, #474, two sources each,
+  none measured in Word). Ask `FontStack::line_metrics(id)`, never the face
+  behind the id. Only `exact` is absolute. The configured
   `RenderConfig::line_height` sets no line's pitch any more (it is the
   nominal fallback when no face can be measured), so a document typed
   here lays out identically after `SaveDocx` + reopen (pinned by the

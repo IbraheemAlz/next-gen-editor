@@ -2,7 +2,9 @@
 
 use crate::coverage::needs_glyph;
 use crate::script::{Script, script_of};
-use crate::substitution::{ScriptClass, Substitution, family_key, substitution_for};
+use crate::substitution::{
+    ScriptClass, Substitution, family_key, published_line_metrics, substitution_for,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use swash::FontRef;
@@ -588,10 +590,21 @@ pub struct FamilyResolution<'a> {
     pub id: &'a FontId,
     pub face: &'a LoadedFont,
     pub matched: FamilyMatch,
-    /// The face whose line metrics stand in for the requested family's
-    /// (a substitution row's [`Substitution::metrics_from`], when that
-    /// face is loaded); `None` uses [`Self::face`]'s own.
-    pub metrics_id: Option<&'a FontId>,
+    /// Whose line metrics stand in for the requested family's, for
+    /// [`FontStack::line_metrics`] (a substitution row's
+    /// [`Substitution::metrics_from`]: a loaded face's id, else the family
+    /// itself when its metrics are published); `None` uses [`Self::face`]'s
+    /// own.
+    pub metrics_id: Option<&'a str>,
+}
+
+/// Issue #474 — the line metrics a [`Resolved::metrics_id`] stands for: a
+/// loaded face's, else a replaced family's own, as published.
+pub fn line_metrics_of(faces: &HashMap<FontId, Arc<LoadedFont>>, id: &str) -> Option<LineMetrics> {
+    match faces.get(id) {
+        Some(face) => Some(face.line_metrics()),
+        None => published_line_metrics(id),
+    }
 }
 
 /// Issue #329 — [`FontStack::resolve_detailed`]: a face for one shaped
@@ -604,7 +617,7 @@ pub struct Resolved<'a> {
     pub synthesis: Synthesis,
     pub matched: Option<FamilyMatch>,
     /// See [`FamilyResolution::metrics_id`].
-    pub metrics_id: Option<&'a FontId>,
+    pub metrics_id: Option<&'a str>,
 }
 
 /// Which synthetic styles the renderer must apply because no real font face
@@ -910,10 +923,11 @@ impl FontStack {
         metric clone's at the RUN's weight / slant, the clone's files
         ranked by the Latin declared order (it stands in for a Latin face
         such as Arial whatever script the run is). */
-        let metrics_id = row
-            .metrics_from
-            .and_then(|m| self.pick_family(&family_key(m), None, bold, italic, Some(Script::Latin)))
-            .map(|(id, _)| id);
+        let metrics_id = row.metrics_from.and_then(|m| {
+            self.pick_family(&family_key(m), None, bold, italic, Some(Script::Latin))
+                .map(|(id, _)| id.as_str())
+                .or_else(|| published_line_metrics(m).map(|_| m))
+        });
         Some(FamilyResolution {
             id,
             face,
@@ -1162,6 +1176,11 @@ impl FontStack {
     /// The loaded face for an exact font id, if the stack holds it.
     pub fn face(&self, id: &str) -> Option<&LoadedFont> {
         self.faces.get(id).map(|f| f.as_ref())
+    }
+
+    /// [`line_metrics_of`] this stack's faces.
+    pub fn line_metrics(&self, id: &str) -> Option<LineMetrics> {
+        line_metrics_of(&self.faces, id)
     }
 
     /// Issues #472 / #490 — the ONE order in which the stack walks its
@@ -1430,7 +1449,7 @@ mod tests {
         let r = |fam: &str, script| {
             stack
                 .resolve_family(fam, script, false, false)
-                .map(|r| (r.id.as_str(), r.matched, r.metrics_id.map(String::as_str)))
+                .map(|r| (r.id.as_str(), r.matched, r.metrics_id))
         };
         /* A loaded id, and a face's own name in any spelling. */
         assert_eq!(
@@ -1488,7 +1507,7 @@ mod tests {
             .resolve_detailed(Script::Arabic, Some("arial"), false, false)
             .expect("resolve");
         assert_eq!(r.id, "amiri");
-        assert_eq!(r.metrics_id.map(String::as_str), Some("liberation"));
+        assert_eq!(r.metrics_id, Some("liberation"));
         /* `resolve` keeps faux styling on a substitute. */
         let (_, _, synth) = stack
             .resolve(Script::Latin, Some("Times New Roman"), true, false)
@@ -2076,7 +2095,7 @@ mod tests {
                 .resolve_detailed(Script::Arabic, Some("Arial"), b, false)
                 .expect("a face")
                 .metrics_id
-                .cloned()
+                .map(str::to_string)
         };
         assert_eq!(metrics(true).as_deref(), Some("liberation-bold"));
         assert_eq!(metrics(false).as_deref(), Some("liberation"));
@@ -2098,7 +2117,7 @@ mod tests {
             .resolve_detailed(Script::Arabic, Some("Arial"), false, false)
             .expect("a face");
         assert_eq!(r.id, "noto-naskh");
-        assert_eq!(r.metrics_id.map(String::as_str), Some("b-lib"));
+        assert_eq!(r.metrics_id, Some("b-lib"));
     }
 
     /* Issue #709 (1) — a named family that does not cover the run's

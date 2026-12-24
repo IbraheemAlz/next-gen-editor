@@ -250,8 +250,8 @@ fn mark_line_extents(
         italic.unwrap_or(false),
     ) {
         Some(r) => {
-            let face = r.metrics_id.and_then(|id| fonts.face(id)).unwrap_or(r.face);
-            face.line_metrics().scaled(px)
+            let measured = r.metrics_id.and_then(|id| fonts.line_metrics(id));
+            measured.unwrap_or(r.face.line_metrics()).scaled(px)
         }
         None => (DEFAULT_LINE_HEIGHT_PT * 0.82, DEFAULT_LINE_HEIGHT_PT * 0.18),
     }

@@ -1474,12 +1474,12 @@ type FaceMap = HashMap<String, Arc<LoadedFont>>;
 /// the run's size, raised by its sub / superscript shift. `None` when that
 /// face is not in `faces`.
 fn run_caret_extents(run: &layout::VisualRun, faces: &FaceMap) -> Option<(f32, f32)> {
-    let face = run
+    let metrics = run
         .metrics_font
         .as_deref()
-        .and_then(|id| faces.get(id))
-        .or_else(|| faces.get(&run.font))?;
-    let (ascent, descent) = face.line_metrics().caret_extents(run.attrs.px_size);
+        .and_then(|id| text_pipeline::line_metrics_of(faces, id))
+        .or_else(|| text_pipeline::line_metrics_of(faces, &run.font))?;
+    let (ascent, descent) = metrics.caret_extents(run.attrs.px_size);
     let shift = run.attrs.baseline_shift_px;
     (ascent.is_finite() && descent.is_finite() && shift.is_finite())
         .then_some((ascent + shift, descent - shift))
@@ -4968,9 +4968,9 @@ fn mark_line_metrics(
         face.bold,
         face.italic,
     )?;
-    let measured = r.metrics_id.and_then(|id| fonts.face(id)).unwrap_or(r.face);
+    let measured = r.metrics_id.and_then(|id| fonts.line_metrics(id));
     Some((
-        measured.line_metrics(),
+        measured.unwrap_or(r.face.line_metrics()),
         face.size.unwrap_or(cfg.px_size) * scale,
     ))
 }

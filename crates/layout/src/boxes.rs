@@ -688,12 +688,13 @@ pub struct VisualRun {
     /// Byte range in the source paragraph text this run was shaped from.
     pub source_range: Range<u32>,
     pub attrs: TextAttrs,
-    /// Issue #329 — the face whose line metrics stand in for [`Self::font`]'s
-    /// in a font-derived line pitch ([`crate::FontLinePitch`]): set when the
-    /// run's family was substituted and the substitution names the
-    /// original's metric clone (Arabic text in a run named Arial shapes with
-    /// a Naskh face but takes Arial's — Liberation Sans's — line height, as
-    /// Word lays it out with Arial). `None` uses `font`'s own metrics.
+    /// Issue #329 — whose line metrics (`FontStack::line_metrics`: a face's
+    /// id, or a replaced family of published metrics, #474) stand in for
+    /// [`Self::font`]'s in a font-derived line pitch
+    /// ([`crate::FontLinePitch`]): set when the run's family was substituted
+    /// by a face of another line height (Arabic text in a run named Arial
+    /// shapes with a Naskh face but takes Arial's — Liberation Sans's — line
+    /// height, as Word lays it out with Arial). `None` uses `font`'s own.
     pub metrics_font: Option<FontId>,
     /// Issues #764 / #784 — what the run's glyphs STAND FOR when it is not
     /// the source text at [`Self::source_range`], `None` for every other
