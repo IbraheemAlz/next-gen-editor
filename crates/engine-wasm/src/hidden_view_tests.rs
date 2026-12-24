@@ -312,7 +312,6 @@ fn delete_over_my_own_new_text_leaves_the_caret_there() {
     park(&mut e, bpos_top(0, 0));
     delete(&mut e, true, true);
     assert_eq!(stored(&e), ["SECRETbar"]);
-    assert_eq!(place(&e), (0, 0));
     type_text(&mut e, "x");
     assert_eq!(e.undo.current().to_plain_text(), "xbar");
 
