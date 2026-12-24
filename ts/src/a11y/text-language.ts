@@ -19,8 +19,8 @@ export interface LanguageRun {
     readonly rtl?: boolean;
 }
 
-/** The letters of Chinese, Japanese and Korean stand in one text. */
-const EAST_ASIAN = 'Hani Hira Kana Hang';
+/** The letters of Chinese, Japanese and Korean, which stand in one text. */
+const EAST_ASIAN = 'Hani';
 /** Kinds of letters, by the names of their scripts (ISO 15924). */
 const KINDS: readonly string[] = [
     ...'Latn Arab Hebr Grek Cyrl Armn Geor Deva Beng Guru Gujr Orya Taml Telu'.split(' '),
@@ -41,9 +41,10 @@ function remembered<K, T>(make: (key: K) => T): (key: K) => T {
     };
 }
 
-const lettersOf = remembered(
-    (kind: string) =>
-        new RegExp(`[${kind.split(' ').map((name) => `\\p{Script=${name}}`).join('')}]`, 'u'),
+const lettersOf = remembered((kind: string) =>
+    kind === EAST_ASIAN
+        ? /[\p{Script=Hani}\p{Script=Hira}\p{Script=Kana}\p{Script=Hang}]/u
+        : new RegExp(`\\p{Script=${kind}}`, 'u'),
 );
 
 /** What each character was found to be: 0 is not known yet, 1 no letter, or
