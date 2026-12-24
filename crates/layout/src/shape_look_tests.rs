@@ -26,6 +26,11 @@ fn picture() -> ShapeFill {
     }
 }
 
+/// To a hundredth of a px: an arc ends where its angle says, not on a whole one.
+fn hundredths(v: f32) -> f32 {
+    (v * 100.0).round() / 100.0
+}
+
 /// Where each line runs, in the drawing's space, and how wide it is.
 fn lines(shape: &Shape) -> Vec<([f32; 4], f32)> {
     let items = paint_shape(shape, PX).items;
@@ -33,7 +38,7 @@ fn lines(shape: &Shape) -> Vec<([f32; 4], f32)> {
         DrawingItem::Path(p) => {
             let width = p.visible_stroke()?.width;
             let at = p.transform.map_rect(p.path.bounds()?);
-            Some((at.map(|v| (v * 100.0).round() / 100.0), width))
+            Some((at.map(hundredths), width))
         }
         _ => None,
     };
@@ -92,7 +97,8 @@ fn a_picture_is_cut_to_the_shape() {
         panic!("{ellipse:?}");
     };
     assert_eq!(im.rect, [0.0, 0.0, 100.0, 50.0]);
-    assert_eq!(cut.path.bounds(), Some([0.0, 0.0, 100.0, 50.0]));
+    let bounds = cut.path.bounds().map(|b| b.map(hundredths));
+    assert_eq!(bounds, Some([0.0, 0.0, 100.0, 50.0]));
     assert!(cut.even_odd && cut.bounds().is_none(), "it paints nothing");
     /* A lid over a body: together they are the inside. */
     let can = items("can");
