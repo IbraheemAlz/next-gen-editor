@@ -415,12 +415,20 @@ fn names_word_has_or_cannot_have_are_refused() {
         "Heading 1",
         "heading 7",
         "Emphasis",
+        "Table Grid",
+        "Comment Text",
+        "No List",
+        "Hyperlink",
+        "List Bullet",
+        "list number 5",
+        "Body Text 2",
+        "HTML Code",
     ];
-    for name in taken
-        .into_iter()
-        .chain(["Table Grid", "Comment Text", "No List"])
-    {
+    for name in taken {
         assert_eq!(refused(name), StyleRefusal::NameTaken, "{name:?}");
+    }
+    for name in ["List 6", "Date 2", "Heading 10", "My list 2"] {
+        assert!(d.styles.len() < make(&d, &[part(0, 0, 0)], name).styles.len());
     }
     let new = NewStyle {
         based_on: Some("Nowhere"),

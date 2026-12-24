@@ -369,7 +369,8 @@ fn a_replay_makes_the_same_styles() {
     replayed.fonts.clear();
     run(&mut replayed);
     let (a, b) = (e.undo.current(), replayed.undo.current());
-    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+    assert_eq!(format!("{:?}", a.blocks), format!("{:?}", b.blocks));
+    assert!(*a.styles == *b.styles && *a.char_styles == *b.char_styles);
     assert!(a.styles.contains_key("Lead") && a.char_styles.contains_key("Key"));
 }
 

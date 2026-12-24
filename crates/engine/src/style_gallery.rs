@@ -253,21 +253,74 @@ fn builtin_ui_name(name: &str) -> Option<String> {
     Some(shown.to_owned())
 }
 
-/// Issue #1298 — whether Word has a style of its own by the name `name`, as a
-/// file or as a menu spells it. The ones neither table lists are of no
-/// consequence: a style of one's own is then what Word shows under the name.
+/// Word's names of paragraph, character and list styles beside the ones above
+/// (`<w:latentStyles>` of its templates, and what its menu calls some), in lower
+/// case, with the highest number one of them ends in: `List Bullet 5`.
+const OTHER_NAMES: &[(&str, u8)] = &[
+    ("balloon text", 1),
+    ("block text", 1),
+    ("body text", 3),
+    ("body text first indent", 2),
+    ("body text indent", 3),
+    ("closing", 1),
+    ("comment reference", 1),
+    ("comment subject", 1),
+    ("comment text", 1),
+    ("date", 1),
+    ("document map", 1),
+    ("e-mail signature", 1),
+    ("followedhyperlink", 1),
+    ("hashtag", 1),
+    ("html acronym", 1),
+    ("html address", 1),
+    ("html bottom of form", 1),
+    ("html cite", 1),
+    ("html code", 1),
+    ("html definition", 1),
+    ("html keyboard", 1),
+    ("html preformatted", 1),
+    ("html sample", 1),
+    ("html top of form", 1),
+    ("html typewriter", 1),
+    ("html variable", 1),
+    ("hyperlink", 1),
+    ("list", 5),
+    ("list bullet", 5),
+    ("list continue", 5),
+    ("list number", 5),
+    ("macro text", 1),
+    ("mention", 1),
+    ("message header", 1),
+    ("no list", 1),
+    ("normal (web)", 1),
+    ("note heading", 1),
+    ("outline list 1", 1),
+    ("outline list", 3),
+    ("placeholder text", 1),
+    ("plain text", 1),
+    ("revision", 1),
+    ("salutation", 1),
+    ("signature", 1),
+    ("smart hyperlink", 1),
+    ("smart link", 1),
+    ("unresolved mention", 1),
+];
+
+/// Issue #1298 — whether Word has a paragraph, character or list style of its
+/// own by the name `name`, as a file or as a menu spells it.
 pub fn is_builtin_name(name: &str) -> bool {
-    let shown = [
-        "no list",
-        "comment text",
-        "comment subject",
-        "comment reference",
-        "macro text",
-    ];
-    builtin_entry(name.trim()).is_some()
-        || builtin_character_entry(name.trim()).is_some()
+    let name = name.trim();
+    let lower = name.to_ascii_lowercase();
+    let numbered = lower
+        .rsplit_once(' ')
+        .and_then(|(stem, n)| Some((stem, n.parse::<u8>().ok()?)));
+    let is = |&(word, last): &(&str, u8)| {
+        word == lower || numbered.is_some_and(|(stem, n)| stem == word && (2..=last).contains(&n))
+    };
+    builtin_entry(name).is_some()
+        || builtin_character_entry(name).is_some()
         || builtin_ui_name(name).is_some()
-        || shown.contains(&name.trim().to_ascii_lowercase().as_str())
+        || OTHER_NAMES.iter().any(is)
 }
 
 /// The name a style menu shows for the style `id` whose `<w:name>` is
