@@ -23,6 +23,8 @@ export type RecoveryNoticeKind =
     | 'checkpoint-failing'
     | 'journal-failing'
     | 'journal-gap'
+    /* Issue #98 - the change the engine crashed in. */
+    | 'change-lost'
     /* Issue #503 - restore / replay held to Word's size and point limits. */
     | 'commands-refused'
     /* Issue #708 - replayed edits that needed the page layout. */
@@ -135,6 +137,17 @@ export function recoveryNotices(
                 'before it crashed (browser storage was failing), so the recovered document ' +
                 'is missing them.',
             action: 'Review the document and redo your most recent edits before saving.',
+        });
+    }
+    if (report.lostCommands !== undefined && report.lostCommands > 0) {
+        const n = report.lostCommands;
+        notices.push({
+            kind: 'change-lost',
+            title: n === 1 ? 'Your last change was lost' : `Your last ${n} changes were lost`,
+            detail:
+                `The editor crashed before it had made ${n === 1 ? 'it' : 'them'}, so the ` +
+                `recovered document is missing ${n === 1 ? 'it' : 'them'}.`,
+            action: 'Look at the place where you were working and repeat what is missing.',
         });
     }
     if (report.refusedCommands !== undefined && report.refusedCommands > 0) {

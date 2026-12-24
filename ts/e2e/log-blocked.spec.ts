@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { endTrouble, troubleLog } from './helpers/blocked-log';
+import { documentXml, storedDocx } from './helpers/docx';
 import { boot, documentText } from './helpers/editor';
 import { crash, eventLog, hurryWorker } from './helpers/event-log';
+import { openDocx } from './helpers/tables';
 
 const BAR = '.nge-recovery-banner';
 
@@ -42,7 +44,10 @@ test('the editor starts without its log, and says that edits are not recorded', 
     expect(await documentText(page)).toBe('Written all the same. And more.');
 });
 
-test('a crash without a log never brings the document of an earlier session back', async ({ page }) => {
+/* The page has what the browser does not store (#98). */
+test('a crash without a log brings this document back, never that of an earlier session', async ({
+    page,
+}) => {
     page.on('dialog', (d) => void d.accept());
     await boot(page);
     await write(page, 'Of last week.');
@@ -51,10 +56,18 @@ test('a crash without a log never brings the document of an earlier session back
     await troubleLog(page, 'write');
     await reload(page);
     await write(page, 'Of today.');
-    const recovery = await crash(page);
-    expect(recovery, 'and that is said').toMatchObject({ logTruncated: true });
-    expect(await documentText(page)).not.toContain('Of last week.');
-    await expect(page.locator(BAR)).toContainText('Your document could not be recovered');
+    const whole = { logTruncated: false, lostCommands: 0 };
+    expect(await crash(page)).toMatchObject(whole);
+    expect(await documentText(page)).toBe('Of today.');
+
+    /* A file too, and what was typed in it. */
+    const plan = storedDocx(documentXml('<w:p><w:r><w:t>The plan</w:t></w:r></w:p>'));
+    await openDocx(page, 'plan.docx', plan);
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type(' of today');
+    await expect.poll(() => documentText(page)).toBe('The plan of today');
+    expect(await crash(page)).toMatchObject(whole);
+    expect(await documentText(page)).toBe('The plan of today');
 });
 
 test('unsaved edits the start could not look at are offered when the log is back', async ({

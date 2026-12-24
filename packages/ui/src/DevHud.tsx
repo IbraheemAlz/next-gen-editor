@@ -107,6 +107,9 @@ function recoveryLosses(r: RecoveryReport): string[] {
     if (r.journalGap !== undefined && r.journalGap > 0) {
         losses.push(`journal gap (${r.journalGap} cmds)`);
     }
+    if (r.lostCommands !== undefined && r.lostCommands > 0) {
+        losses.push(`changes lost (${r.lostCommands})`);
+    }
     if (r.refusedCommands !== undefined && r.refusedCommands > 0) {
         losses.push(`edits refused (${r.refusedCommands})`);
     }
@@ -245,6 +248,10 @@ export const DevHud: Component<DevHudProps> = (props) => {
                                 <dt>Replay</dt>
                                 <dd class="nge-hud__recovery-replay">
                                     {r().appliedCommands} applied · {r().skippedCommands ?? 0} skipped
+                                    {/* Issue #98 - not stored when it crashed. */}
+                                    {(r().rescuedCommands ?? 0) > 0
+                                        ? ` · ${r().rescuedCommands} from this page`
+                                        : ''}
                                 </dd>
                                 <dt>Losses</dt>
                                 <dd

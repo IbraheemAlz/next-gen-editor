@@ -303,6 +303,7 @@ export async function openEventLog(documentId: string, session: string = newId()
     tx.objectStore('meta').delete(PINNED_ID);
     tx.objectStore('meta').delete(JOURNAL_GAP_ID);
     tx.objectStore('meta').delete(FIRST_WORDS_ID);
+    tx.objectStore('meta').delete(RESTORED_ID);
     /* Issue #388 - a freshly opened log describes a document that equals
        what is on screen (nothing to lose yet). */
     tx.objectStore('meta').put({ id: CLEAN_ID, clean: true, at: Date.now() } satisfies CleanRow);
@@ -365,6 +366,18 @@ const ARCHIVED_META_IDS = [
     JOURNAL_GAP_ID,
     FIRST_WORDS_ID,
 ];
+
+/** Issue #443 - in a log brought back from the archive: the entry it came from,
+ *  which this log therefore stands for. The two may lie in two databases, so no
+ *  transaction takes both. */
+interface RestoredRow {
+    id: 'restored-from';
+    entry: string;
+}
+const RESTORED_ID = 'restored-from';
+
+/** The stores of the live session. */
+const ACTIVE_STORES = ['commands', 'snapshots', 'packages', 'meta'] as const;
 
 /** Issue #426 - whether the user has seen the offer and moved on:
  *  `undecided` = never offered, or offered and still open; `seen` = the
@@ -437,6 +450,13 @@ export async function writeFirstWords(text: string): Promise<void> {
     await txDone(tx);
 }
 
+/** Issue #1128 - the session whose log this is. */
+export async function loadLogSession(): Promise<string | undefined> {
+    const db = await getDb();
+    const req = db.transaction('meta', 'readonly').objectStore('meta').get('document');
+    return ((await reqToPromise(req)) as { session?: string } | undefined)?.session;
+}
+
 /** The persisted clean marker (`undefined` = none). */
 export async function loadCleanMarker(): Promise<boolean | undefined> {
     const db = await getDb();
@@ -473,6 +493,9 @@ export interface ArchiveLogOptions {
      *  one took its place. The ring holds ONE such entry, the latest, and
      *  gives it up before any session with unsaved edits. */
     replaced?: boolean;
+    /** Issue #443 - nobody writes `source` any more, and it is the primary
+     *  database, which cannot be deleted: empty it in the same transaction. */
+    empty?: boolean;
 }
 
 /** A short id no other row, and no other session, has. */
@@ -508,6 +531,7 @@ export async function archiveLog(
     const snapReq = read.objectStore('snapshots').getAll();
     const pkgReq = read.objectStore('packages').getAll();
     const metaReqs = ARCHIVED_META_IDS.map((id) => read.objectStore('meta').get(id));
+    const restoredReq = read.objectStore('meta').get(RESTORED_ID);
     await txDone(read);
     const commands = cmdReq.result as CommandRow[];
     const now = Date.now();
@@ -525,16 +549,29 @@ export async function archiveLog(
             .filter((r): r is Record<string, unknown> => r !== undefined),
     };
     const primary = await getDb(PRIMARY_DB);
-    const write = primary.transaction(ARCHIVE_STORE, 'readwrite');
+    const write = primary.transaction(
+        opts.empty ? [ARCHIVE_STORE, ...ACTIVE_STORES] : ARCHIVE_STORE,
+        'readwrite',
+    );
+    if (opts.empty) {
+        for (const name of ACTIVE_STORES) if (name !== 'meta') write.objectStore(name).clear();
+        const meta = write.objectStore('meta');
+        for (const id of [...ARCHIVED_META_IDS, RESTORED_ID]) meta.delete(id);
+        meta.put({ id: CLEAN_ID, clean: true, at: now } satisfies CleanRow);
+    }
     const store = write.objectStore(ARCHIVE_STORE);
     store.put(row);
+    /* The entry this session was brought back from, and what was given up. */
+    const settled = new Set([(restoredReq.result as RestoredRow | undefined)?.entry, ...givenUp()]);
     /* Ring eviction, in the same transaction as the new entry. */
     const all = store.getAll();
     all.onsuccess = () => {
         const stale = (r: ArchiveRow): boolean =>
             r.id !== row.id &&
             r.id !== opts.leaving &&
-            ((opts.replaced === true && r.replaced === true) || sameSession(r, row));
+            ((opts.replaced === true && r.replaced === true) ||
+                settled.has(r.id) ||
+                sameSession(r, row));
         const found = all.result as ArchiveRow[];
         for (const r of found.filter(stale)) store.delete(r.id);
         const rows = found.filter((r) => !stale(r));
@@ -572,7 +609,9 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
     const tx = db.transaction(ARCHIVE_STORE, 'readonly');
     const req = tx.objectStore(ARCHIVE_STORE).getAll();
     await txDone(tx);
+    const gone = givenUp();
     return (req.result as ArchiveRow[])
+        .filter((row) => !gone.includes(row.id))
         .map((row) => ({
             id: row.id,
             archivedAt: row.archivedAt,
@@ -604,12 +643,13 @@ export async function markArchiveSeen(ids: string[]): Promise<void> {
 }
 
 /** Make archive entry `id` (default: the newest) the ACTIVE log of this
- *  context. The active stores are replaced in one transaction; the entry is
- *  removed afterwards - a crash in between leaves a duplicate offer, never a
- *  lost session. Resolves `false` when there is no such entry. */
+ *  context. The active stores are replaced in one transaction, and the entry goes
+ *  in the same one, or, from the database of another tab, right behind it: the
+ *  log then says where it came from (issue #443), so a page that dies in between
+ *  does not offer the session twice. Resolves `false` when there is no such
+ *  entry; rejects when nothing was replaced. */
 export async function restoreArchive(id?: string): Promise<boolean> {
-    const entries = await listArchive();
-    const target = id === undefined ? entries[0]?.id : id;
+    const target = id ?? (await listArchive())[0]?.id;
     if (target === undefined) return false;
     const primary = await getDb(PRIMARY_DB);
     const read = primary.transaction(ARCHIVE_STORE, 'readonly');
@@ -618,7 +658,11 @@ export async function restoreArchive(id?: string): Promise<boolean> {
     const row = req.result as ArchiveRow | undefined;
     if (!row) return false;
     const db = await getDb();
-    const tx = db.transaction(['commands', 'snapshots', 'meta', 'packages'], 'readwrite');
+    const here = db === primary;
+    const tx = db.transaction(
+        here ? [...ACTIVE_STORES, ARCHIVE_STORE] : [...ACTIVE_STORES],
+        'readwrite',
+    );
     tx.objectStore('commands').clear();
     tx.objectStore('snapshots').clear();
     tx.objectStore('packages').clear();
@@ -631,20 +675,72 @@ export async function restoreArchive(id?: string): Promise<boolean> {
     /* A session restored from the archive is, by construction, one that
        had unsaved edits (or one that may be in no file, issue #1022). */
     meta.put({ id: CLEAN_ID, clean: false, at: Date.now() } satisfies CleanRow);
+    if (here) tx.objectStore(ARCHIVE_STORE).delete(target);
+    else meta.put({ id: RESTORED_ID, entry: target } satisfies RestoredRow);
     await txDone(tx);
-    await discardArchive(target);
+    if (!here) {
+        /* The session is back, whatever becomes of its entry. */
+        noteGivenUp([...givenUp(), target]);
+        await deleteGivenUp().catch((e: unknown) =>
+            console.warn('[event-log] a restored session is still in the archive', e),
+        );
+    }
     return true;
 }
 
+/* What the user gave up (Discard) is noted in `localStorage`, which has it when
+   the call returns: the browser deletes in its own time, a minute on a busy disk,
+   and a page that is closed or reloaded meanwhile takes the deletion with it. The
+   offer would be back at the next start, which now finishes the job
+   (`deleteGivenUp`). A worker has no such storage and decides nothing. */
+const GIVEN_UP_KEY = 'nge.archive-given-up';
+
+function givenUp(): string[] {
+    try {
+        const ids: unknown = JSON.parse(globalThis.localStorage?.getItem(GIVEN_UP_KEY) ?? '[]');
+        return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
+    } catch {
+        return [];
+    }
+}
+
+function noteGivenUp(ids: readonly string[]): void {
+    try {
+        if (ids.length > 0) globalThis.localStorage?.setItem(GIVEN_UP_KEY, JSON.stringify(ids));
+        else globalThis.localStorage?.removeItem(GIVEN_UP_KEY);
+    } catch {
+        /* storage blocked: the deletion alone has to do */
+    }
+}
+
+/** Delete the entries that were given up. */
+export async function deleteGivenUp(): Promise<void> {
+    const ids = givenUp();
+    if (ids.length === 0) return;
+    await deleteEntries(ids);
+    noteGivenUp(givenUp().filter((id) => !ids.includes(id)));
+}
+
+async function deleteEntries(ids: readonly string[]): Promise<void> {
+    const db = await getDb(PRIMARY_DB);
+    const tx = db.transaction(ARCHIVE_STORE, 'readwrite');
+    for (const id of ids) tx.objectStore(ARCHIVE_STORE).delete(id);
+    await txDone(tx);
+}
+
 /** Throw archive entry `id` away (the user chose Discard); without an id,
- *  the newest entry. */
+ *  the newest entry. With an id it is decided when the call returns; when the
+ *  browser then refuses to delete it, the entry is back and the promise says
+ *  why. */
 export async function discardArchive(id?: string): Promise<void> {
     const target = id ?? (await listArchive())[0]?.id;
     if (target === undefined) return;
-    const db = await getDb(PRIMARY_DB);
-    const tx = db.transaction(ARCHIVE_STORE, 'readwrite');
-    tx.objectStore(ARCHIVE_STORE).delete(target);
-    await txDone(tx);
+    noteGivenUp([...givenUp(), target]);
+    try {
+        await deleteEntries([target]);
+    } finally {
+        noteGivenUp(givenUp().filter((other) => other !== target));
+    }
 }
 
 /** Issue #426 - delete a (secondary) tab database whose tab is gone. */
@@ -677,6 +773,9 @@ export async function appendCommand(seq: number, cmd: Command): Promise<void> {
     const tx = db.transaction('commands', 'readwrite');
     const row: CommandRow = { seq, cmd, at: Date.now() };
     tx.objectStore('commands').put(row);
+    /* Issue #98 - it needs nothing more from this thread, which may be dead (or
+       busy) before the browser would have asked. */
+    tx.commit();
     await txDone(tx);
 }
 

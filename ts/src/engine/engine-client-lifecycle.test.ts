@@ -789,13 +789,56 @@ describe('a log that is not this session’s (#1128)', () => {
         return posted('RECOVER');
     }
 
-    it('a crash never brings another session’s document back in the place of this one', async () => {
+    /** Something is typed, and the worker says that it is the log's row `row`. */
+    async function typed(text: string, row: number): Promise<void> {
+        const answered = client.dispatch(insertText(text));
+        const reply = { type: 'SELECTION_CHANGED' } as unknown as Event;
+        worker().reply(worker().sent.at(-1)!.id, { row, documentChanged: true }, reply);
+        await answered;
+    }
+
+    it('a crash brings back what this page has, never another session’s document', async () => {
         await eventLog.appendCommand(1, insertText('saved last week'));
         const log = await started(false);
         expect(log).toMatchObject({ unread: false });
+        await typed('only here', 1);
         const recover = await crashed();
-        expect(recover).toMatchObject({ commands: [], lastSeq: 0, logComplete: false });
+        expect(recover).toMatchObject({
+            commands: [{ seq: 1, cmd: insertText('only here') }],
+            unstored: [1],
+            lastSeq: 1,
+            logComplete: true,
+            unsaved: true,
+        });
         expect(recover.log, 'the worker still has to open it').toMatchObject({ unread: false });
+    });
+
+    it('a copy the browser is still writing down does not hide the key the engine hangs in', async () => {
+        await started(false);
+        client.keepPictures('copy', '<p>small</p>');
+        for (const text of ['x', 'y']) client.dispatch(insertText(text)).catch(() => undefined);
+        client.forceTrap();
+        void client.recover(canvas());
+        const recover = await posted('RECOVER');
+        expect(recover.commands).toEqual([{ seq: 1, cmd: insertText('y') }]);
+    });
+
+    it('a document that is opened while nothing can be stored is copied, not handed over', async () => {
+        await started(false);
+        const open = async (more: { password?: string } = {}): Promise<unknown[]> => {
+            const bytes = new Uint8Array(4);
+            void client.dispatch({ type: 'OPEN_DOCUMENT', format: 'docx', bytes, ...more } as Command, [
+                bytes.buffer,
+            ]);
+            return worker().transfers.at(-1)!;
+        };
+        expect(await open()).toHaveLength(1);
+        const evt = { type: 'CHECKPOINT_STATE', ok: true, failures: 1, journal_failing: false };
+        worker().onmessage?.({ data: { evt } });
+        expect(await open()).toHaveLength(0);
+        expect(await open({ password: 'geheim' }), 'the page keeps no password').toHaveLength(1);
+        worker().onmessage?.({ data: { evt: { ...evt, failures: 0 } } });
+        expect(await open()).toHaveLength(1);
     });
 
     it('the log this session has opened is the one a crash goes on with', async () => {
@@ -844,11 +887,13 @@ describe('a log that is not this session’s (#1128)', () => {
     });
 
     it('a reload that carries the document does not take up another session', async () => {
+        await eventLog.appendCommand(1, insertText('of another session'));
         await started(false);
+        await typed('of this one', 1);
         const prepared = client.prepareCarryOver();
         worker().reply((await posted('RETIRE')).id);
         await prepared;
-        await eventLog.appendCommand(1, insertText('of another session'));
+        expect(await activeTexts(), 'row 1 is still its own').toEqual(['of another session']);
         FakeWorker.instances = [];
         client = new EngineClient('doc', onCrash);
         void client.init(canvas());
