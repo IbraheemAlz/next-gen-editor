@@ -11061,18 +11061,18 @@ fn push_run(
     text_end: &mut u32,
     text: &str,
     (s, e): (u32, u32),
-    style: &SpanStyle,
+    (style, theme): (&SpanStyle, Option<&engine::DocumentTheme>),
     facts: &a11y_review::RunFacts,
 ) {
     if s >= e {
         return;
     }
+    let piece = &text[s as usize..e as usize];
     let run = A11yRun {
         /* Issue #730 — a run in a symbol font reads as the characters
         its codes stand for (U+F0B7 in Symbol: `•`); the stored text
         is untouched. */
-        text: engine::run_content::displayed_run_text(Some(style), &text[s as usize..e as usize])
-            .into_owned(),
+        text: engine::run_content::displayed_run_text(Some(style), piece).into_owned(),
         bold: style.bold.unwrap_or(false),
         italic: style.italic.unwrap_or(false),
         underline: style
@@ -11084,9 +11084,12 @@ fn push_run(
         link: facts.link.clone(),
         change: facts.change.clone(),
         comments: facts.comments.clone(),
+        languages: text_language::beyond_letters(style, theme, piece),
     };
     let reads_like = |r: &A11yRun| {
-        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline) && facts.of(r)
+        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline)
+            && facts.of(r)
+            && text_language::same_voice(&r.languages, &run.languages, piece)
     };
     match runs.last_mut() {
         Some(last) if *text_end == s && reads_like(last) => last.text.push_str(&run.text),
@@ -11114,7 +11117,8 @@ fn push_run(
 /// Heading 1. Without one, direct formatting.
 ///
 /// Issue #1323 — `comments` are the threads on the text; a run ends where they
-/// do, and where a tracked change does.
+/// do, and where a tracked change does. Issue #1362 — and where the language
+/// changes.
 fn a11y_runs(
     para: &engine::Paragraph,
     subs: &[A11ySentinelMark],
@@ -11126,6 +11130,7 @@ fn a11y_runs(
         (Some(s), Some(b)) => s.text_style(b, own),
         _ => own.cloned().unwrap_or_default(),
     };
+    let theme = sctx.and_then(|s| s.theme);
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
     let links = para.followed_links();
@@ -11151,9 +11156,10 @@ fn a11y_runs(
                     &mut text_end,
                     &para.text,
                     (cursor, m.at),
-                    style,
+                    (style, theme),
                     &facts,
                 );
+                let read = m.object.as_ref().and_then(|o| o.alt.as_ref());
                 runs.push(A11yRun {
                     text: m.text.clone(),
                     bold: style.bold.unwrap_or(false),
@@ -11167,6 +11173,7 @@ fn a11y_runs(
                     link: facts.link.clone(),
                     change: facts.change.clone(),
                     comments: facts.comments.clone(),
+                    languages: text_language::beyond_letters(style, theme, read.unwrap_or(&m.text)),
                 });
                 let stood_for = para.text[m.at as usize..].chars().next();
                 cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
@@ -11176,7 +11183,7 @@ fn a11y_runs(
                 &mut text_end,
                 &para.text,
                 (cursor, e),
-                style,
+                (style, theme),
                 &facts,
             );
         }
@@ -20340,7 +20347,9 @@ impl Engine {
             .or(speaks)
             .unwrap_or(engine::LangSlot::Latin);
         CaretStyle {
-            language: full.language(slot, doc.theme.as_deref().map(|t| &t.font_lang)),
+            language: full
+                .language(slot, doc.theme.as_deref().map(|t| &t.font_lang))
+                .to_owned(),
             full,
             direct,
             char_style,
@@ -27334,6 +27343,7 @@ mod tests {
                 link: None,
                 change: None,
                 comments: Vec::new(),
+                languages: Vec::new(),
             }],
         })
     }
@@ -39851,6 +39861,8 @@ mod a11y_nested_table_tests;
 mod a11y_review_tests;
 #[cfg(test)]
 mod caret_reading_tests;
+#[cfg(test)]
+mod voice_language_tests;
 
 /// Epic #555 — the navigation rows of the cursor matrix: selection
 /// collapse, the wrap-point line hint, the column-true vertical probe,

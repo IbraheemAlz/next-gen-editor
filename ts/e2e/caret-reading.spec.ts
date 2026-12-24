@@ -2,6 +2,7 @@
  * are the engine's, every case of them is in `caret_reading_tests.rs`; here the
  * keys go through the page and the live region is read. */
 import { expect, test, type Page } from '@playwright/test';
+import { para, run } from './helpers/combo';
 import { answered, boot, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import { crash } from './helpers/event-log';
@@ -123,6 +124,31 @@ test('letters, words, lines, a selection, a heading and a table are said', async
     for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp');
     await answered(page);
     await expect(region(page)).toHaveText('Hello مرحبا');
+});
+
+/* Issue #1362 */
+test('a line in two languages is said in two voices, without a pause', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('nge.screen-reader', 'on'));
+    await boot(page);
+    const said = (text: string, tag: string): string => run(text, `<w:lang w:val="${tag}"/>`);
+    const body =
+        para('First') + para(said('Il dit ', 'fr-FR') + said('hello', 'en-GB') + said(' à Paris', 'fr-FR'));
+    await openDocx(page, 'french.docx', storedDocx(documentXml(body)));
+    await expect(page.locator('.a11y-mirror')).toContainText('Paris');
+    await page.locator('textarea[data-nge-hidden-input]').focus();
+    await page.keyboard.press('Control+Home');
+    expect(await says(page, 'ArrowDown')).toBe('Il dit hello à Paris');
+    const voices = () =>
+        region(page)
+            .locator('span')
+            .evaluateAll((all) => all.map((el) => [el.getAttribute('lang'), el.textContent]));
+    expect(await voices()).toEqual([
+        ['fr', 'Il dit '],
+        ['en', 'hello'],
+        ['fr', ' à Paris'],
+    ]);
+    expect(await says(page, 'Control+ArrowRight')).toBe('dit');
+    expect(await voices()).toEqual([['fr', 'dit']]);
 });
 
 test('an Arabic interface says it in Arabic, the text stays as it is', async ({ page }) => {
