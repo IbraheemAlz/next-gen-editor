@@ -93,6 +93,9 @@ pub struct CommentPlan {
     /// Issue #282 — the source `<w:document>` root attributes: a patched
     /// paragraph is re-read under them to verify the splice.
     root_attrs: Vec<(String, String)>,
+    /// The `<w:rPr>` of a reference run made here: the document's own style
+    /// for Word's `CommentReference`; empty when it has none.
+    mark_look: String,
 }
 
 fn para_key(p: &Paragraph) -> usize {
@@ -221,6 +224,7 @@ impl CommentPlan {
         let mut plan = Self {
             live: doc.comment_defs.keys().copied().collect(),
             root_attrs: root_attrs.to_vec(),
+            mark_look: mark_look(doc),
             ..Self::default()
         };
         /* Issue #282 — endpoints inside a clean table, keyed by that
@@ -553,20 +557,35 @@ pub fn after_range_end(id: u32, synthesized: bool, out: &mut String) {
         AnchorMode::Patch if !synthesized => return,
         _ => {}
     }
-    let emit = WRITE_COMMENT_PLAN.with(|c| {
+    WRITE_COMMENT_PLAN.with(|c| {
         let mut plan = c.borrow_mut();
         let Some(plan) = plan.as_mut() else {
-            return false;
+            return;
         };
-        plan.live.contains(&id)
+        if plan.live.contains(&id)
             && !plan.present.contains(&(CommentAnchorKind::Reference, id))
             && plan.synthesized_refs.insert(id)
+        {
+            let look = &plan.mark_look;
+            out.push_str(&format!(
+                "<w:r>{look}<w:commentReference w:id=\"{id}\"/></w:r>"
+            ));
+        }
     });
-    if emit {
-        out.push_str(&format!(
-            "<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"{id}\"/></w:r>"
-        ));
-    }
+}
+
+/// [`CommentPlan::mark_look`] of `doc`.
+fn mark_look(doc: &DocumentTree) -> String {
+    let own = doc.char_style_answering_to(engine::COMMENT_MARK_STYLE);
+    /* A `styles.xml` made of the model defines Word's. */
+    let words = (!crate::writer::source_bytes_trusted()).then(|| engine::COMMENT_MARK_STYLE.into());
+    let Some(id) = own.or(words) else {
+        return String::new();
+    };
+    let mut out = String::from("<w:rPr><w:rStyle w:val=\"");
+    crate::writer::push_escaped_attr(&id, &mut out);
+    out.push_str("\"/></w:rPr>");
+    out
 }
 
 /// Issue #282 — remove every anchor of a tombstoned comment from the

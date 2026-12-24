@@ -52,6 +52,9 @@ mod style_tabs_tests;
 mod symbol_marker_tests;
 /* Issues #639 / #808 - the document's tab grid and bar stops, read and
 written back. */
+/// What a reviewer leaves in a saved file.
+#[cfg(test)]
+mod review_mark_tests;
 /// Issue #1197 - digitally signed files.
 #[cfg(test)]
 mod signature_tests;

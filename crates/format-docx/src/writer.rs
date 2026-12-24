@@ -35,6 +35,7 @@ use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_ran
 use crate::schema::drawing::scan_drawing;
 use crate::schema::drawing_patch::{patch_drawing, source_rect, transform_attrs};
 use crate::schema::grab_bag::fragment_qname;
+use crate::schema::personal_info::{self, signature_of};
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve, unread_twin,
 };
@@ -43,10 +44,10 @@ use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_chara
 use engine::tab_stops;
 use engine::text_ground::highlight_name;
 use engine::{
-    Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
-    Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
-    RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle, TabStop, Table,
-    TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
+    Alignment, Block, BorderStroke, COMMENT_MARK_STYLE, CellBorders, CellWidth, DocumentTree,
+    Field, FontFamily, Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph,
+    PathStep, Revision, RevisionKind, RowHeight, SourceMarkup, SourcePPr, SourceRun, SpanStyle,
+    TabStop, Table, TableCell, TableRow, TextDirection, UnderlineStyle, VMergeRole,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -761,8 +762,8 @@ fn character_styles_to_write(doc: &DocumentTree) -> BTreeMap<String, Cow<'_, Cha
         .map(|(id, style)| (id.clone(), Cow::Borrowed(style)))
         .collect();
     let mut named = doc.named_character_styles();
-    if !doc.comment_defs.is_empty() {
-        named.insert("CommentReference");
+    if !doc.comment_defs.is_empty() && doc.char_style_answering_to(COMMENT_MARK_STYLE).is_none() {
+        named.insert(COMMENT_MARK_STYLE);
     }
     let default = doc.default_char_style_id();
     let parent = default.as_deref().unwrap_or(DEFAULT_CHARACTER_STYLE);
@@ -1535,7 +1536,7 @@ impl Drop for AgainstSourceScope {
 
 /// `true` inside [`write_docx`] (see [`WRITE_AGAINST_SOURCE`]); `false` in
 /// [`build_minimal_docx`].
-fn source_bytes_trusted() -> bool {
+pub(crate) fn source_bytes_trusted() -> bool {
     WRITE_AGAINST_SOURCE.with(|c| c.get())
 }
 
@@ -4440,14 +4441,15 @@ fn empty_track_change(rev: &Revision, tag: &[u8]) -> String {
     s.push_str(" w:id=\"");
     s.push_str(&revision_ids::token(rev.id));
     s.push('"');
-    if !rev.author.is_empty() {
+    let (author, date) = signature_of(rev);
+    if !author.is_empty() {
         s.push_str(" w:author=\"");
-        push_escaped_attr(&rev.author, &mut s);
+        push_escaped_attr(author, &mut s);
         s.push('"');
     }
-    if !rev.date.is_empty() {
+    if !date.is_empty() {
         s.push_str(" w:date=\"");
-        push_escaped_attr(&rev.date, &mut s);
+        push_escaped_attr(date, &mut s);
         s.push('"');
     }
     s.push_str("/>");
@@ -4934,8 +4936,7 @@ fn same_section_change(
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => {
-            a.revision.author == b.revision.author
-                && a.revision.date == b.revision.date
+            signature_of(&a.revision) == signature_of(&b.revision)
                 && same_section_props(&a.before, &b.before)
         }
         _ => false,
@@ -5325,6 +5326,13 @@ fn write_docx_raw(
     cut_from: Option<&engine::SourcePackage>,
 ) -> Result<Vec<u8>, DocxError> {
     let names = &archive.part_names;
+    let settings_part = archive
+        .other_entries
+        .iter()
+        .find(|(n, _)| n == names.settings.as_str())
+        .and_then(|(_, xml)| crate::parts::settings::parse_settings_xml(xml).ok())
+        .unwrap_or_default();
+    let _names_kept = personal_info::publish(&settings_part);
     let main_dir_prefix = match names.main.rsplit_once('/') {
         Some((dir, _)) => format!("{dir}/"),
         None => String::new(),
@@ -12131,7 +12139,7 @@ mod tests {
         assert!(
             out.contains(concat!(
                 r#"<w:commentRangeStart w:id="0"/><w:r><w:t xml:space="preserve">comment </w:t></w:r>"#,
-                r#"<w:commentRangeEnd w:id="0"/><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="0"/></w:r>"#
+                r#"<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>"#
             )),
             "{out}"
         );

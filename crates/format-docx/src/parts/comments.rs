@@ -324,13 +324,7 @@ pub fn build_comments_xml(
     let mut counter: u32 = 1;
 
     for (id, def) in entries {
-        out.push_str("<w:comment w:id=\"");
-        out.push_str(&id.to_string());
-        out.push_str("\" w:author=\"");
-        escape_attr(&mut out, &def.author);
-        out.push_str("\" w:date=\"");
-        escape_attr(&mut out, &def.date);
-        out.push_str("\">");
+        push_comment_tag(&mut out, *id, def);
 
         /* Carry an existing first_para_id through if the def already
         has one (defensive — the writer's gate already excludes this
@@ -369,6 +363,18 @@ pub fn build_comments_xml(
     }
     out.push_str("</w:comments>");
     (out.into_bytes(), minted)
+}
+
+/// The start tag of comment `id`, made here.
+fn push_comment_tag(out: &mut String, id: u32, def: &CommentDef) {
+    let (author, date) = crate::schema::personal_info::signature(&def.author, &def.date);
+    out.push_str(&format!("<w:comment w:id=\"{id}\" w:author=\""));
+    escape_attr(out, author);
+    if !date.is_empty() {
+        out.push_str("\" w:date=\"");
+        escape_attr(out, date);
+    }
+    out.push_str("\">");
 }
 
 /// One paragraph of a comment written here. The model keeps a comment as
@@ -581,15 +587,7 @@ pub fn patch_comments_xml(
     let mut minted = HashMap::new();
     let mut appended = String::new();
     for (id, def) in &added {
-        appended.push_str("<w:comment w:id=\"");
-        appended.push_str(&id.to_string());
-        appended.push_str("\" w:author=\"");
-        escape_attr(&mut appended, &def.author);
-        if !def.date.is_empty() {
-            appended.push_str("\" w:date=\"");
-            escape_attr(&mut appended, &def.date);
-        }
-        appended.push_str("\">");
+        push_comment_tag(&mut appended, **id, def);
         for (pi, body) in def
             .paragraphs
             .iter()

@@ -194,6 +194,9 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         endnote_props: _,
         theme_font_lang: _,
         clr_scheme_mapping: _,
+        /* A save reads these in the file's own part. */
+        remove_personal_information: _,
+        remove_date_and_time: _,
     } = part;
     let s = settings;
     s.default_tab_stop = s.default_tab_stop.or(*default_tab_stop_twips);
