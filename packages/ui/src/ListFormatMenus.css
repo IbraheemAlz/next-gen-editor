@@ -1,0 +1,14 @@
+/* The signs and numbers as they will stand on the page, in the faces the
+ * document is drawn with. */
+.nge-list-format__sign {
+    display: inline-flex;
+    flex: none;
+    justify-content: center;
+    width: 24px;
+    font: 400 18px/1 var(--nge-font-symbols, var(--nge-font-ui));
+}
+
+.nge-list-format__numbers {
+    font: 400 15px/1.3 var(--nge-font-symbols, var(--nge-font-ui));
+    white-space: pre;
+}

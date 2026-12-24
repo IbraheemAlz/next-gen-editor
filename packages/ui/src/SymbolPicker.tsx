@@ -12,6 +12,9 @@
  * The page may not have a face for a rare character (the Saudi riyal sign is
  * from 2025), so the host names the faces the document is drawn with in
  * `--nge-font-symbols` and `--nge-font-emoji` (see SymbolPicker.css).
+ *
+ * `SymbolBox` is the box alone, for whoever asks for a symbol: the bullet of a
+ * list (`BulletOptions`, issue #1221).
  */
 import {
     createEffect,
@@ -19,11 +22,12 @@ import {
     createSignal,
     createUniqueId,
     For,
+    onMount,
     Show,
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
-import { createPopover } from './createPopover';
+import { createPopover, type PopoverController } from './createPopover';
 import { Chevron, Icon, type IconName } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
@@ -48,39 +52,37 @@ interface Section {
     readonly first: number;
 }
 
-interface PickerProps {
+export interface SymbolBoxProps {
+    popover: PopoverController;
     table: SymbolTable;
-    /** Name of the button and of its box. */
+    /** Name of the box. */
     label: string;
-    word: string;
-    title: string;
-    icon: IconName;
     /** What a search could be. */
     example: string;
+    /** A symbol was chosen; the answer is said by the open box. */
+    onPick: (entry: SymbolEntry) => Promise<string | undefined>;
 }
 
-const Picker: Component<PickerProps> = (props) => {
-    const cmd = createEditorCommands();
-    const state = createEditorState();
-    const gate = protectionGate(state, 'insertText');
-    const ready = createMemo(() => state.selection() !== undefined);
-
+/** The symbols of a table to choose from; mounted while its popover is open. */
+export const SymbolBox: Component<SymbolBoxProps> = (props) => {
     const [query, setQuery] = createSignal('');
-    /* The row as it was when the picker opened: a symbol just used must not
+    /* The row as it was when the box opened: a symbol just used must not
      * move the others away from under the pointer. */
-    const [recent, setRecent] = createSignal<readonly SymbolEntry[]>([]);
+    const recent = recentSymbols(props.table);
     const [active, setActive] = createSignal(0);
     const [pointed, setPointed] = createSignal<SymbolEntry | undefined>(undefined);
-    const [inserted, setInserted] = createSignal('');
+    const [said, setSaid] = createSignal('');
     const listId = createUniqueId();
     let search: HTMLInputElement | undefined;
     let list: HTMLDivElement | undefined;
+
+    onMount(() => search?.focus({ preventScroll: true }));
 
     const sections = createMemo<readonly Section[]>(() => {
         const groups =
             query().trim() !== ''
                 ? [{ id: 'found', name: 'Search results', symbols: props.table.find(query()) }]
-                : [{ id: 'recent', name: 'Recently used', symbols: recent() }, ...props.table.groups];
+                : [{ id: 'recent', name: 'Recently used', symbols: recent }, ...props.table.groups];
         let first = 0;
         return groups
             .filter((group) => group.symbols.length > 0)
@@ -91,30 +93,13 @@ const Picker: Component<PickerProps> = (props) => {
             });
     });
 
-    const popover = createPopover({
-        onOpen: () => {
-            setQuery('');
-            setActive(0);
-            setPointed(undefined);
-            setInserted('');
-            setRecent(recentSymbols(props.table));
-            search?.focus({ preventScroll: true });
-        },
-    });
-
-    /* The document was closed, or became protected, under the open picker. */
-    createEffect(() => {
-        if (!ready() || gate.locked()) popover.close('leave');
-    });
-
-    const insert = async (entry: SymbolEntry) => {
-        const evt = await cmd.insertText(entry.char);
+    const pick = async (entry: SymbolEntry) => {
+        const done = await props.onPick(entry);
         /* A refusal is the error toast's to explain. */
-        if (evt.type === 'ERROR') return;
+        if (done === undefined) return;
         rememberSymbol(props.table, entry);
         /* Two in a row are two announcements. */
-        const said = t('{symbol} inserted', { symbol: symbolName(entry) });
-        setInserted((last) => (last.endsWith('.') ? said : `${said}.`));
+        setSaid((last) => (last.endsWith('.') ? done : `${done}.`));
     };
 
     const focusSymbol = (index: number) => {
@@ -145,8 +130,132 @@ const Picker: Component<PickerProps> = (props) => {
             focusSymbol(0);
         } else if (e.key === 'Enter' && query().trim() !== '' && first) {
             e.preventDefault();
-            void insert(first);
+            void pick(first);
         }
+    };
+
+    return (
+        <div
+            class="nge-popover nge-symbols__box"
+            aria-label={props.label}
+            data-table={props.table.id}
+            {...props.popover.box}
+        >
+            <input
+                ref={search}
+                class="nge-symbols__search"
+                type="search"
+                dir="auto"
+                autocomplete="off"
+                spellcheck={false}
+                placeholder={t('Search by name, for example {name}', {
+                    name: t(props.example),
+                })}
+                aria-label={t('Search symbols by name')}
+                aria-controls={listId}
+                onInput={(e) => {
+                    setQuery(e.currentTarget.value);
+                    setActive(0);
+                }}
+                onKeyDown={onSearchKey}
+            />
+            <div
+                class="nge-symbols__list"
+                id={listId}
+                ref={list}
+                onKeyDown={onListKey}
+                onPointerLeave={() => setPointed(undefined)}
+            >
+                <For each={sections()}>
+                    {(section) => (
+                        <section
+                            class="nge-symbols__group"
+                            role="group"
+                            aria-label={t(section.name)}
+                            data-group={section.id}
+                        >
+                            <h3 class="nge-symbols__heading" aria-hidden="true">
+                                {t(section.name)}
+                            </h3>
+                            <div class="nge-symbols__grid">
+                                <For each={section.symbols}>
+                                    {(entry, i) => {
+                                        const index = () => section.first + i();
+                                        return (
+                                            <button
+                                                class="nge-symbols__symbol"
+                                                type="button"
+                                                data-index={index()}
+                                                data-code={entry.code}
+                                                data-labelled={entry.label !== undefined}
+                                                aria-label={symbolName(entry)}
+                                                title={`${symbolName(entry)} (${symbolCode(entry)})`}
+                                                tabindex={index() === active() ? 0 : -1}
+                                                /* The search box keeps the focus under
+                                                 * a click, so the search can go on. */
+                                                onMouseDown={(e) => e.preventDefault()}
+                                                onPointerEnter={() => setPointed(entry)}
+                                                onFocus={() => {
+                                                    setActive(index());
+                                                    setPointed(entry);
+                                                }}
+                                                onClick={() => void pick(entry)}
+                                            >
+                                                <span aria-hidden="true">
+                                                    {symbolFace(entry)}
+                                                </span>
+                                            </button>
+                                        );
+                                    }}
+                                </For>
+                            </div>
+                        </section>
+                    )}
+                </For>
+                <Show when={sections().length === 0}>
+                    <p class="nge-symbols__none" role="status">
+                        {t('No symbol is called “{name}”.', { name: query().trim() })}
+                    </p>
+                </Show>
+            </div>
+            <p class="nge-symbols__name" aria-hidden="true">
+                <Show when={pointed()}>
+                    {(entry) => `${symbolName(entry())} (${symbolCode(entry())})`}
+                </Show>
+            </p>
+            <p class="nge-symbols__status" role="status">
+                {said()}
+            </p>
+        </div>
+    );
+};
+
+interface PickerProps {
+    table: SymbolTable;
+    /** Name of the button and of its box. */
+    label: string;
+    word: string;
+    title: string;
+    icon: IconName;
+    example: string;
+}
+
+const Picker: Component<PickerProps> = (props) => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'insertText');
+    const ready = createMemo(() => state.selection() !== undefined);
+    const popover = createPopover();
+
+    /* The document was closed, or became protected, under the open picker. */
+    createEffect(() => {
+        if (!ready() || gate.locked()) popover.close('leave');
+    });
+
+    const insert = async (entry: SymbolEntry) => {
+        const evt = await cmd.insertText(entry.char);
+        if (evt.type === 'ERROR') return undefined;
+        return t('{symbol} inserted', { symbol: symbolName(entry) });
     };
 
     return (
@@ -164,98 +273,13 @@ const Picker: Component<PickerProps> = (props) => {
                 <Chevron />
             </button>
             <Show when={popover.open()}>
-                <div
-                    class="nge-popover nge-symbols__box"
-                    aria-label={props.label}
-                    data-table={props.table.id}
-                    {...popover.box}
-                >
-                    <input
-                        ref={search}
-                        class="nge-symbols__search"
-                        type="search"
-                        dir="auto"
-                        autocomplete="off"
-                        spellcheck={false}
-                        placeholder={t('Search by name, for example {name}', {
-                            name: t(props.example),
-                        })}
-                        aria-label={t('Search symbols by name')}
-                        aria-controls={listId}
-                        onInput={(e) => {
-                            setQuery(e.currentTarget.value);
-                            setActive(0);
-                        }}
-                        onKeyDown={onSearchKey}
-                    />
-                    <div
-                        class="nge-symbols__list"
-                        id={listId}
-                        ref={list}
-                        onKeyDown={onListKey}
-                        onPointerLeave={() => setPointed(undefined)}
-                    >
-                        <For each={sections()}>
-                            {(section) => (
-                                <section
-                                    class="nge-symbols__group"
-                                    role="group"
-                                    aria-label={t(section.name)}
-                                    data-group={section.id}
-                                >
-                                    <h3 class="nge-symbols__heading" aria-hidden="true">
-                                        {t(section.name)}
-                                    </h3>
-                                    <div class="nge-symbols__grid">
-                                        <For each={section.symbols}>
-                                            {(entry, i) => {
-                                                const index = () => section.first + i();
-                                                return (
-                                                    <button
-                                                        class="nge-symbols__symbol"
-                                                        type="button"
-                                                        data-index={index()}
-                                                        data-code={entry.code}
-                                                        data-labelled={entry.label !== undefined}
-                                                        aria-label={symbolName(entry)}
-                                                        title={`${symbolName(entry)} (${symbolCode(entry)})`}
-                                                        tabindex={index() === active() ? 0 : -1}
-                                                        /* The search box keeps the focus under
-                                                         * a click, so the search can go on. */
-                                                        onMouseDown={(e) => e.preventDefault()}
-                                                        onPointerEnter={() => setPointed(entry)}
-                                                        onFocus={() => {
-                                                            setActive(index());
-                                                            setPointed(entry);
-                                                        }}
-                                                        onClick={() => void insert(entry)}
-                                                    >
-                                                        <span aria-hidden="true">
-                                                            {symbolFace(entry)}
-                                                        </span>
-                                                    </button>
-                                                );
-                                            }}
-                                        </For>
-                                    </div>
-                                </section>
-                            )}
-                        </For>
-                        <Show when={sections().length === 0}>
-                            <p class="nge-symbols__none" role="status">
-                                {t('No symbol is called “{name}”.', { name: query().trim() })}
-                            </p>
-                        </Show>
-                    </div>
-                    <p class="nge-symbols__name" aria-hidden="true">
-                        <Show when={pointed()}>
-                            {(entry) => `${symbolName(entry())} (${symbolCode(entry())})`}
-                        </Show>
-                    </p>
-                    <p class="nge-symbols__status" role="status">
-                        {inserted()}
-                    </p>
-                </div>
+                <SymbolBox
+                    popover={popover}
+                    table={props.table}
+                    label={props.label}
+                    example={props.example}
+                    onPick={insert}
+                />
             </Show>
         </div>
     );

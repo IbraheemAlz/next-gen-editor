@@ -49,9 +49,11 @@ function readLevels(xml: string): Levels {
     const levels: Levels = new Map();
     for (const lvl of elements(xml, 'lvl')) {
         const legal = /<w:isLgl(?:\s+w:val="([^"]*)")?\s*\/>/.exec(lvl);
+        const format = attr(lvl, 'numFmt') ?? 'decimal';
         levels.set(Number(attr(lvl, 'lvl', 'ilvl')), {
             start: num(attr(lvl, 'start')) ?? 0,
-            format: attr(lvl, 'numFmt') ?? 'decimal',
+            /* In an `mc:AlternateContent` the first one is Word's. */
+            format: format === 'custom' ? (attr(lvl, 'numFmt', 'format') ?? '') : format,
             text: attr(lvl, 'lvlText') ?? '',
             legal: legal !== null && !['0', 'false', 'off'].includes(legal[1] ?? '1'),
             restart: num(attr(lvl, 'lvlRestart')),
@@ -93,6 +95,17 @@ function spell(n: number, format: string): string {
             const letters = letter.repeat(Math.ceil(n / 26));
             return format === 'upperLetter' ? letters.toUpperCase() : letters;
         }
+        case 'arabicAlpha':
+        case 'arabicAbjad': {
+            const letters =
+                format === 'arabicAlpha'
+                    ? 'أبتثجحخدذرزسشصضطظعغفقكلمنهوي'
+                    : 'أبجدهوزحطيكلمنسعفصقرشتثخذضظغ';
+            return n < 1 ? '' : letters[(n - 1) % 28]!.repeat(Math.ceil(n / 28));
+        }
+        /* A `w:format` of Arabic digits. */
+        case '١, ٢, ٣, ...':
+            return String(n).replace(/\d/g, (d) => String.fromCharCode(0x660 + Number(d)));
         case 'none':
             return '';
         default:

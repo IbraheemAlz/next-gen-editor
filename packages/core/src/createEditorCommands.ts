@@ -77,6 +77,7 @@ import type {
     FieldKind,
     TocSwitches,
     ListKind,
+    ListFormat,
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,

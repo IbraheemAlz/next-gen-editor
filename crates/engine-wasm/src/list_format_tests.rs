@@ -186,8 +186,11 @@ fn a_list_in_cells_a_header_and_a_note() {
     done(apply(&mut e, Command::ExitHeaderFooter));
     assert_eq!(markers(&e), "| | |", "the body has none");
     let mut again = open(&save(&mut e));
-    let note = again.undo.current().footnote_stories.values().next();
-    let marker = note.and_then(|n| n.body[0].as_paragraph()?.resolved_marker.clone());
+    /* The part has the separators too. */
+    let marker = {
+        let mut notes = again.undo.current().footnote_stories.values();
+        notes.find_map(|n| n.body[0].as_paragraph()?.resolved_marker.clone())
+    };
     assert_eq!(marker.as_deref(), Some("a)"));
     assert_eq!(chosen(&mut again), (None, None));
 }
