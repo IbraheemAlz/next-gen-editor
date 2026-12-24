@@ -67,18 +67,13 @@ import {
 } from '@nge/core';
 import { choiceList } from './choiceList';
 import { createMenu } from './createMenu';
-import { clampZoom, fitZoomFor, FitRequestLedger } from './fitWidth';
+import { fitZoomFor, FitRequestLedger } from './fitWidth';
 import { Chevron, Icon, Tick } from './icons';
 import { t } from './language';
+import { ZoomAsks } from './zoomAsks';
 import './ZoomControls.css';
 
 const PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
-
-/** Two-decimal step arithmetic, so `1.0 + 0.1` lands on `1.1`, not
- *  `1.1000000000000001`. */
-function step(s: number, delta: number): number {
-    return Math.round((s + delta) * 100) / 100;
-}
 
 /**
  * Issue #280 — the width the page may fill: the editor viewport's content
@@ -171,27 +166,34 @@ function fitStateFor(
     return state;
 }
 
+/** What the controls of one engine have asked for (issue #1366). */
+const asksOf = new WeakMap<EngineHandle, ZoomAsks>();
+
 /** What every zoom control does. */
 function createZoom() {
     const cmd = createEditorCommands();
     const state = createEditorState();
+    const engine = useEngine();
     const scale = state.zoom;
-    const fitMode = fitStateFor(useEngine(), scale, state.pageWidthAt100, (z) => cmd.setZoom(z));
+    const fitMode = fitStateFor(engine, scale, state.pageWidthAt100, (z) => cmd.setZoom(z));
+    const asks = asksOf.get(engine) ?? new ZoomAsks((z) => cmd.setZoom(z));
+    asksOf.set(engine, asks);
+    /** Any explicit zoom leaves the Fit-width mode. The reply's
+     *  SELECTION_CHANGED.zoom updates `scale` for every control. */
+    const apply = (next: number): Promise<void> => {
+        fitMode.setFit(false);
+        return asks.ask(next);
+    };
     return {
         scale,
         fits: fitMode.fit,
-        toggleFit: () => fitMode.setFit(!fitMode.fit()),
-        /** Any explicit zoom leaves the Fit-width mode. */
-        apply: async (next: number) => {
-            fitMode.setFit(false);
-            try {
-                /* The reply's SELECTION_CHANGED.zoom updates `scale` for every
-                   control; nothing to set locally. */
-                await cmd.setZoom(clampZoom(next));
-            } catch {
-                /* Worker trapped mid-dispatch — recovery re-syncs the zoom. */
-            }
+        toggleFit: () => {
+            asks.drop();
+            fitMode.setFit(!fitMode.fit());
         },
+        apply,
+        /** "+" and "-": every click is a step. */
+        by: (delta: number) => apply(asks.step(scale(), delta)),
     };
 }
 
@@ -224,7 +226,7 @@ export const ZoomControls: Component = () => {
                 type="button"
                 aria-label={t('Zoom out')}
                 title={t('Zoom out')}
-                onClick={() => void apply(step(scale(), -0.1))}
+                onClick={() => void zoom.by(-0.1)}
             >
                 <Icon name="minus" size={16} />
             </button>
@@ -249,7 +251,7 @@ export const ZoomControls: Component = () => {
                 type="button"
                 aria-label={t('Zoom in')}
                 title={t('Zoom in')}
-                onClick={() => void apply(step(scale(), 0.1))}
+                onClick={() => void zoom.by(0.1)}
             >
                 <Icon name="plus" size={16} />
             </button>

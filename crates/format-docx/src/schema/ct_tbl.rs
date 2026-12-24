@@ -8,6 +8,7 @@
 //! the modeled children in a schema-valid order).
 
 use crate::schema::ct_rpr::{attr_val, schema_rank};
+use crate::schema::measure::{SIGNED_TWIPS, TWIPS, attr_measure_twips};
 use quick_xml::events::BytesStart;
 
 /// `true` for the `<w:tblPr>` children `parts::table` consumes.
@@ -184,8 +185,66 @@ pub fn read_tbl_pr_view(name: &[u8], e: &BytesStart, props: &mut engine::TablePr
         b"w:tblLook" => props.look = Some(parse_tbl_look(e)),
         b"w:tblStyleRowBandSize" => props.row_band_size = parse_band_size(e),
         b"w:tblStyleColBandSize" => props.col_band_size = parse_band_size(e),
+        b"w:tblpPr" => props.position = parse_position(e),
+        b"w:tblOverlap" => {
+            if let Some(position) = &mut props.position {
+                position.apart = attr_val(e, b"w:val").is_some_and(|v| v.trim() == "never");
+            }
+        }
         _ => {}
     }
+}
+
+/// Issue #185 — `<w:tblpPr>` (§17.4.57). `w:tblpYSpec="inline"` is a table in
+/// the flow: `None`. An alignment down the page counts from the page or its
+/// margin alone, from the text only the distance does.
+fn parse_position(e: &BytesStart) -> Option<engine::TablePosition> {
+    use engine::{FloatAlign, TableAnchor, TableOffset, TablePosition, TextDistance};
+    let said = |name: &[u8]| attr_val(e, name).map(|v| v.trim().to_owned());
+    let anchor = |name: &[u8]| match said(name)?.as_str() {
+        "text" => Some(TableAnchor::Text),
+        "margin" => Some(TableAnchor::Margin),
+        "page" => Some(TableAnchor::Page),
+        _ => None,
+    };
+    let distance = |name: &[u8]| attr_measure_twips(e, name, TWIPS).unwrap_or(0) as u32;
+    let default = TablePosition::default();
+    let v_anchor = anchor(b"w:vertAnchor").unwrap_or(default.v_anchor);
+    let across = match said(b"w:tblpXSpec").as_deref() {
+        Some("left") => Some(FloatAlign::Left),
+        Some("center") => Some(FloatAlign::Center),
+        Some("right") => Some(FloatAlign::Right),
+        Some("inside") => Some(FloatAlign::Inside),
+        Some("outside") => Some(FloatAlign::Outside),
+        _ => None,
+    };
+    let down = match said(b"w:tblpYSpec").as_deref() {
+        Some("inline") => return None,
+        _ if v_anchor == TableAnchor::Text => None,
+        Some("top") => Some(FloatAlign::Top),
+        Some("center") => Some(FloatAlign::Center),
+        Some("bottom") => Some(FloatAlign::Bottom),
+        Some("inside") => Some(FloatAlign::Inside),
+        Some("outside") => Some(FloatAlign::Outside),
+        _ => None,
+    };
+    let offset = |keyword: Option<FloatAlign>, name: &[u8]| match keyword {
+        Some(align) => TableOffset::Align(align),
+        None => TableOffset::Twips(attr_measure_twips(e, name, SIGNED_TWIPS).unwrap_or(0)),
+    };
+    Some(TablePosition {
+        h_anchor: anchor(b"w:horzAnchor").unwrap_or(default.h_anchor),
+        h: offset(across, b"w:tblpX"),
+        v_anchor,
+        v: offset(down, b"w:tblpY"),
+        from_text: TextDistance {
+            left: distance(b"w:leftFromText"),
+            right: distance(b"w:rightFromText"),
+            top: distance(b"w:topFromText"),
+            bottom: distance(b"w:bottomFromText"),
+        },
+        apart: false,
+    })
 }
 
 /// Dispatch by container: `(is_modeled, rank)` for a child of `parent`

@@ -43,3 +43,8 @@
     grid-column: 1 / -1;
     gap: var(--nge-space-2);
 }
+
+/* A button of the footer that is no answer to the dialog, away from OK. */
+.nge-options__aside {
+    margin-inline-end: auto;
+}

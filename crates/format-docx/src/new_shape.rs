@@ -101,6 +101,7 @@ impl NewShape {
             anchor: Some(Box::new(anchor)),
             source_xml: Some(xml.into_bytes()),
             drawing: Some(Arc::new(drawing)),
+            look: None,
         })
     }
 
@@ -207,6 +208,7 @@ pub fn with_text(io: &InlineObject, text: Paragraph) -> Option<InlineObject> {
         },
         source_xml: None,
         drawing: Some(Arc::new(drawing)),
+        look: None,
         ..io.clone()
     })
 }

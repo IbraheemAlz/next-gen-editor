@@ -1,7 +1,8 @@
 //! Issue #1117 — what leaves the package with a deleted note. Its text goes
 //! when the notes part is written anew; its picture, its chart with the
 //! workbook behind it and the addresses of its links are rows of that part's
-//! relationships and parts of their own.
+//! relationships and parts of their own. So is the file of a picture that
+//! another one took the place of (issue #1237).
 //!
 //! A row goes when the part named it and names it no more. A part goes when
 //! only such rows led to it, and with it its own relationships and its
@@ -9,7 +10,7 @@
 //! when the file was read are not this note's.
 
 use crate::error::DocxError;
-use crate::media_plan::{MediaPlan, Package};
+use crate::media_plan::Package;
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::parse_relationships;
 use crate::opc::rows::{CONTENT_TYPES_PART, cut_content_types, cut_relationships};
@@ -18,11 +19,19 @@ use quick_xml::reader::Reader;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// A notes part of the package that this save writes anew.
+/// A part of the package that this save writes anew.
 pub(crate) struct Rewritten<'a> {
     pub part: &'a str,
-    pub source: &'a [u8],
+    pub before: Before<'a>,
     pub written: &'a [u8],
+}
+
+/// The relationships such a part named and may name no more.
+pub(crate) enum Before<'a> {
+    /// All that its source names.
+    In(&'a [u8]),
+    /// These alone.
+    Only(&'a HashSet<String>),
 }
 
 #[derive(Default)]
@@ -34,13 +43,13 @@ pub(crate) struct GoneParts {
 }
 
 impl GoneParts {
-    /// `replaced`: the relationships parts this save changes, by their names;
-    /// the rows go from them. `gains`: whether one of them gets rows later.
+    /// `shown`: the parts new rows of this save lead to. `replaced`: the
+    /// relationships parts it changes, by their names; the rows go from them. `gains`: whether one of them gets rows later.
     pub(crate) fn plan(
         entries: &[(String, Vec<u8>)],
         names: &PartNames,
         rewritten: &[Rewritten<'_>],
-        media: &MediaPlan,
+        shown: Vec<String>,
         replaced: &mut HashMap<String, Vec<u8>>,
         gains: &dyn Fn(&str) -> bool,
     ) -> Result<Self, DocxError> {
@@ -52,8 +61,11 @@ impl GoneParts {
             if ids.is_empty() {
                 continue;
             }
-            let named = [change.source, change.written].map(|xml| named_in(xml, &ids));
-            let [Some(before), Some(now)] = named else {
+            let before = match change.before {
+                Before::In(source) => named_in(source, &ids),
+                Before::Only(these) => Some(ids.intersection(these).cloned().collect()),
+            };
+            let (Some(before), Some(now)) = (before, named_in(change.written, &ids)) else {
                 continue;
             };
             let gone: HashSet<String> = before.difference(&now).cloned().collect();
@@ -67,7 +79,7 @@ impl GoneParts {
         }
 
         let before = reached(&package, names, &BTreeMap::new(), Vec::new());
-        let now = reached(&package, names, &cut, media.entries().collect());
+        let now = reached(&package, names, &cut, shown);
         /* What holds the package together goes with nothing, whatever a row
         of the file leads to. */
         let is_part = |p: &&String| !p.ends_with(".rels") && p.as_str() != CONTENT_TYPES_PART;

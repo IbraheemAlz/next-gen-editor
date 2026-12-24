@@ -139,7 +139,7 @@ impl ParagraphPatch {
     /// The own properties of a paragraph after this change. It has `own` now
     /// and shows `shown`; `beneath` is what it would show without them, and
     /// `auto` the automatic gaps of that.
-    fn over(
+    pub(crate) fn over(
         &self,
         own: &ParaProperties,
         shown: &ParagraphSettings,
@@ -386,7 +386,7 @@ impl DocumentTree {
     }
 
     /// ... and without values of its own, with the automatic gaps of that.
-    fn settings_beneath(
+    pub(crate) fn settings_beneath(
         &self,
         here: StyleCascade<'_>,
         para: &Paragraph,

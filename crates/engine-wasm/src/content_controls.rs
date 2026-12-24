@@ -731,6 +731,7 @@ impl Engine {
         let selected = || selection.map(|s| ordered(s.anchor.clone(), s.caret.clone()));
         let at = match cmd {
             Command::InsertHorizontalLine
+            | Command::InsertChart { .. }
             | Command::InsertReference { .. }
             | Command::InsertColumnBreak
             | Command::InsertTextWrappingBreak
@@ -1037,6 +1038,24 @@ impl Engine {
             }
         }
         (new, None)
+    }
+
+    /// `new` is `old` with several paragraphs put in at `at`, the caret behind
+    /// them: a control there that is left with nothing shows its prompt again
+    /// (issue #1296), as one at the caret does ([`Self::settle_controls`]).
+    pub(crate) fn with_prompt_at(
+        &self,
+        old: &DocumentTree,
+        new: DocumentTree,
+        at: &EnginePos,
+    ) -> DocumentTree {
+        let mut here = new.content_controls_at(at, at).into_iter();
+        let emptied = here.find(|c| {
+            let empty = c.is_empty() && !c.control.placeholder && c.control.has_placeholder();
+            empty && earlier_form(old, &new, c).is_some_and(|before| !before.is_empty())
+        });
+        let shown = emptied.and_then(|c| self.with_placeholder(&new, &c));
+        shown.map_or(new, |(out, ..)| out)
     }
 
     /// Issue #448 — tick an old check box or choose an entry of an old list.

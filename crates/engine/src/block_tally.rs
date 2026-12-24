@@ -3,11 +3,10 @@
 //! state of it to the next: only what the two do not share is read, blocks and
 //! the rows of a table ([`Vector::changed_since`]).
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::revisions::{block_has_revisions, changes_in};
-use crate::{Block, DocumentTree, NoteStory, Shared, Table, Vector, framed_objects_in};
+use crate::{Block, DocumentTree, NoteStory, Parts, Shared, Table, Vector, framed_objects_in};
 
 /// A number summed over the blocks of a body, that of a table over its rows.
 pub struct BlockTally {
@@ -75,8 +74,8 @@ pub struct ChangeTally {
 
 /// The parts beside the body: headers, footers, footnotes, endnotes.
 type Beside = (
-    [Shared<HashMap<String, Vec<Block>>>; 2],
-    [Shared<HashMap<i32, NoteStory>>; 2],
+    [Shared<Parts<String, Vec<Block>>>; 2],
+    [Shared<Parts<i32, NoteStory>>; 2],
 );
 
 impl Default for ChangeTally {

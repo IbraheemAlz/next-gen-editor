@@ -6,7 +6,9 @@
  *   - "Update <style> to match selection" (issue #1299): the style takes the
  *     look of the selected text, and all text in it follows;
  *   - "Edit style…" (issue #21): `StyleEditDialog`. A latent built-in has no
- *     definition to edit until it is used (#785).
+ *     definition to edit until it is used (#785);
+ *   - "Delete <style>" (issue #1300), for a style of the user's own: its text
+ *     goes to the style it is based on, and Undo brings all of it back.
  *
  * The list opens under its row: beside it the scrolling menu would cut it off.
  */
@@ -39,6 +41,7 @@ export const StyleRow: ParentComponent<StyleRowProps> = (props) => {
     const more = createMenu({ parent: props.menu });
     const updateGate = protectionGate(state, 'updateStyle');
     const editGate = protectionGate(state, 'modifyStyle');
+    const deleteGate = protectionGate(state, 'deleteStyle');
     const name = () => tEngine(props.entry.name);
     const label = () => t('More for {name}', { name: name() });
     const changeable = () => props.character !== true || !props.entry.is_default;
@@ -56,6 +59,10 @@ export const StyleRow: ParentComponent<StyleRowProps> = (props) => {
     const edit = () => {
         props.menu.close();
         props.onEdit();
+    };
+    const remove = () => {
+        props.menu.close();
+        void cmd.deleteStyle(props.entry.id);
     };
 
     return (
@@ -117,6 +124,23 @@ export const StyleRow: ParentComponent<StyleRowProps> = (props) => {
                                 onClick={edit}
                             >
                                 {t('Edit style…')}
+                            </button>
+                        </li>
+                    </Show>
+                    <Show when={props.entry.own}>
+                        <li role="none">
+                            <button
+                                class="nge-menu__item"
+                                type="button"
+                                role="menuitem"
+                                data-nge-command="DELETE_STYLE"
+                                disabled={deleteGate.locked()}
+                                title={deleteGate.title(
+                                    t('Its text goes to the style it is based on'),
+                                )}
+                                onClick={remove}
+                            >
+                                {t('Delete {name}', { name: name() })}
                             </button>
                         </li>
                     </Show>

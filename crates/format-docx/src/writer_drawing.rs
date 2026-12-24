@@ -15,7 +15,7 @@ use crate::parts::textbox::{EmitBlocks, body_pr_xml, color_xml, story_element};
 use crate::schema::drawing_patch::{source_rect, transform_attrs};
 use engine::drawing::{
     ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, Shape, ShapeFill,
-    ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin,
+    ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin, ShapeShadow,
 };
 use engine::{FloatAnchor, TextBoxStory};
 
@@ -122,6 +122,7 @@ impl Shapes<'_> {
             place_xml(frame, self.out);
             geometry_xml(&shape.geometry, self.out);
             line_xml(shape.line.as_ref(), self.out);
+            shadow_xml(shape.shadow.as_deref(), self.out);
             self.out.push_str("</pic:spPr></pic:pic>");
             return;
         }
@@ -142,6 +143,7 @@ impl Shapes<'_> {
         geometry_xml(&shape.geometry, self.out);
         fill_xml(&shape.fill, "a:blipFill", self.out);
         line_xml(shape.line.as_ref(), self.out);
+        shadow_xml(shape.shadow.as_deref(), self.out);
         self.out.push_str("</wps:spPr>");
         if let Some(c) = shape.text_color {
             /* A style names all four; what the shape says itself wins. */
@@ -171,6 +173,23 @@ impl Shapes<'_> {
         }
         self.out.push_str("</wps:wsp>");
     }
+}
+
+/// Issue #869 — what the `<pic:spPr>` of a picture made anew says behind its
+/// place: the outline it is cut to, what lies behind it, its border and its
+/// shadow. A picture behind the picture is not said again.
+pub(crate) fn look_xml(look: Option<&Shape>) -> String {
+    let Some(look) = look else {
+        return "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>".to_owned();
+    };
+    let mut out = String::new();
+    geometry_xml(&look.geometry, &mut out);
+    if !matches!(look.fill, ShapeFill::Picture { .. }) {
+        fill_xml(&look.fill, "", &mut out);
+    }
+    line_xml(look.line.as_ref(), &mut out);
+    shadow_xml(look.shadow.as_deref(), &mut out);
+    out
 }
 
 /// `true` for the shapes that join two points.
@@ -317,6 +336,31 @@ fn gradient_xml(ShapeGradient { stops, run }: &ShapeGradient, out: &mut String) 
     out.push_str("</a:gradFill>");
 }
 
+/// Issue #942 — `<a:effectLst>` with the shadow; nothing without one.
+fn shadow_xml(shadow: Option<&ShapeShadow>, out: &mut String) {
+    let Some(s) = shadow else { return };
+    let side = |at: i64, near: &'static str, far: &'static str| match at {
+        0 => near,
+        FULL_SCALE => far,
+        _ => "",
+    };
+    let align = [side(s.align[1], "t", "b"), side(s.align[0], "l", "r")].concat();
+    let align = if align.is_empty() { "ctr" } else { &align };
+    out.push_str(&format!(
+        "<a:effectLst><a:outerShdw blurRad=\"{}\" dist=\"{}\" dir=\"{}\" sx=\"{}\" sy=\"{}\" \
+         kx=\"{}\" ky=\"{}\" algn=\"{align}\" rotWithShape=\"{}\">{}</a:outerShdw></a:effectLst>",
+        s.blur_emu,
+        s.distance_emu,
+        s.direction,
+        s.scale[0],
+        s.scale[1],
+        s.skew[0],
+        s.skew[1],
+        u8::from(s.turns),
+        color_xml(s.color)
+    ));
+}
+
 fn line_xml(line: Option<&ShapeLine>, out: &mut String) {
     let Some(ShapeLine {
         width_emu,
@@ -326,6 +370,7 @@ fn line_xml(line: Option<&ShapeLine>, out: &mut String) {
         join,
         head,
         tail,
+        stripes,
     }) = line
     else {
         out.push_str("<a:ln><a:noFill/></a:ln>");
@@ -336,7 +381,11 @@ fn line_xml(line: Option<&ShapeLine>, out: &mut String) {
         ShapeLineCap::Round => "rnd",
         ShapeLineCap::Square => "sq",
     };
-    out.push_str(&format!("<a:ln w=\"{width_emu}\" cap=\"{name}\">"));
+    out.push_str(&format!("<a:ln w=\"{width_emu}\" cap=\"{name}\""));
+    if !stripes.is_one() {
+        out.push_str(&format!(" cmpd=\"{}\"", stripes.token()));
+    }
+    out.push('>');
     fill_xml(paint, "a:blipFill", out);
     if let Some(name) = preset_dash_name(dash, *cap) {
         out.push_str(&format!("<a:prstDash val=\"{name}\"/>"));

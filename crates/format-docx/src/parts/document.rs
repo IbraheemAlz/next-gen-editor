@@ -1070,6 +1070,7 @@ fn push_form_field(
         anchor: None,
         source_xml: Some(source),
         drawing: None,
+        look: None,
     });
     revisions.extend(change.map(|change| engine::Revision {
         start,
@@ -1462,12 +1463,23 @@ impl SectPrAccum {
                     None => true,
                 };
             }
-            /* Audit gap A.M11 — `<w:pgNumType w:start w:fmt/>`. */
+            /* Audit gap A.M11 — `<w:pgNumType w:start w:fmt/>`; issue #1194 —
+            `w:chapStyle` / `w:chapSep`, the chapter in front of the number. */
             b"w:pgNumType" => {
                 let start = attr_val(e, b"w:start").and_then(|v| v.trim().parse::<u32>().ok());
                 let token = attr_val(e, b"w:fmt").unwrap_or_default();
                 let format = engine::PageNumFormat::from_token(&token);
-                self.page_num = Some(engine::PageNumType { start, format });
+                let level = attr_val(e, b"w:chapStyle").and_then(|v| v.trim().parse::<u8>().ok());
+                let level = level.filter(|n| (1..=9).contains(n));
+                let sign = attr_val(e, b"w:chapSep").unwrap_or_default();
+                self.page_num = Some(engine::PageNumType {
+                    start,
+                    format,
+                    chapter: level.map(|level| engine::InChapter {
+                        level,
+                        separator: engine::ChapterSeparator::from_token(&sign),
+                    }),
+                });
             }
             /* Issue #328 — `<w:lnNumType w:countBy w:start w:distance
             w:restart/>`. Word numbers nothing while `w:countBy` is
@@ -2527,6 +2539,7 @@ fn walk_document_xml(
                                     anchor,
                                     source_xml: keep_source.then_some(frag),
                                     drawing: None,
+                                    look: None,
                                 });
                             } else if let Some((width_emu, height_emu, anchor, mut story)) =
                                 text_box
@@ -2551,6 +2564,7 @@ fn walk_document_xml(
                                     anchor,
                                     source_xml: None,
                                     drawing: None,
+                                    look: None,
                                 });
                             } else {
                                 let (rel_id, width_emu, height_emu) = scan.image_fields();
@@ -2575,6 +2589,7 @@ fn walk_document_xml(
                                         anchor: scan.anchor,
                                         source_xml: Some(frag),
                                         drawing: None,
+                                        look: None,
                                     };
                                     /* Issue #894 — the link it has itself. */
                                     para_hyperlinks.extend(object.own_link());
@@ -3378,6 +3393,7 @@ fn walk_document_xml(
                             anchor: None,
                             source_xml: None,
                             drawing: None,
+                            look: None,
                         });
                     }
                     /* Issue #335 — `<w:softHyphen/>` (ECMA-376 §17.3.3.29,
@@ -3470,6 +3486,7 @@ fn walk_document_xml(
                                 anchor: None,
                                 source_xml: None,
                                 drawing: None,
+                                look: None,
                             });
                         }
                     }
@@ -3492,6 +3509,7 @@ fn walk_document_xml(
                             anchor: None,
                             source_xml: None,
                             drawing: None,
+                            look: None,
                         });
                     }
                     b"w:bookmarkStart" if in_tbl == 0 && p_start_byte.is_some() => {

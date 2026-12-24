@@ -167,6 +167,16 @@ impl Engine {
             Event::TableProperties { table: Some(table) } => {
                 self.table_out(&way, table);
             }
+            Event::TableFrames { tables, .. } => {
+                for table in tables {
+                    let shown = table.table_path.clone();
+                    for row in &mut table.rows {
+                        let (mut path, mut last) = (shown.clone(), row.row);
+                        way.rows(&mut path, &mut row.row, &mut last);
+                        table.table_path = path;
+                    }
+                }
+            }
             Event::ClipboardPayload { range: None, .. }
             | Event::TableProperties { table: None }
             /* In the handler. */
@@ -206,6 +216,7 @@ impl Engine {
             | Event::TextFields { .. }
             | Event::ThemeColors { .. }
             | Event::ParagraphProperties { .. }
+            | Event::StyleProperties { .. }
             | Event::Numbering { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }

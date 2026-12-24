@@ -159,7 +159,7 @@ impl DocumentTree {
     /// the part (or the text box) dirty; `None` when the story is gone.
     /// [`Self::with_story_blocks`] copies the document, every note included:
     /// not for a change to many stories.
-    fn edit_story<R>(
+    pub(crate) fn edit_story<R>(
         &mut self,
         at: &StoryRef,
         edit: impl FnOnce(&mut Vector<Block>) -> R,

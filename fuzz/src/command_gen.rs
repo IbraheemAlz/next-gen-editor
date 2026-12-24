@@ -1695,7 +1695,7 @@ fn cell_margins(u: &mut Unstructured) -> bridge::CellMarginSides {
 fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
     use bridge::{
         Alignment, CellFill, CellMarginsPatch, CellVerticalAlignment, ParagraphSortKey,
-        TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch,
+        TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableLine,
         TableRowHeight, TableRowsPatch, TableSortKey, TableSortKind, TableStyleOptions, TableWidth,
     };
     let table_path = BlockPath::top(small(u, 3));
@@ -1719,7 +1719,25 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 10) {
+    Some(match small(u, 14) {
+        10 => Command::GetTableFrames { page: small(u, 3) },
+        12 => Command::SelectTableLines {
+            table_path,
+            axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
+            from,
+            to: if some(u) { to } else { u32::MAX },
+        },
+        11 => Command::MoveTableLine {
+            table_path,
+            line: match some(u) {
+                true => TableLine::BehindColumn { col: from },
+                false => TableLine::UnderRow { row: from },
+            },
+            by: *u
+                .choose(&[0, 40, -40, 2_000, -2_000, i32::MAX, i32::MIN])
+                .ok()?,
+            measured: measured(u),
+        },
         6 => Command::DeleteTableSelection {
             axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
         },
@@ -1800,6 +1818,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
         9 => Command::ConvertTableToText {
             separator: u.arbitrary().unwrap_or_default(),
         },
+        13 => Command::MoveParagraphs { up: some(u) },
         _ => Command::SetTableProperties {
             table_path,
             patch: TablePropertiesPatch {
@@ -1907,9 +1926,9 @@ fn gen_selection_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
-/// Issues #1298 / #1299 - styles of the user's own: names that are fine, that
-/// are taken (by the command before, or by Word) and that nothing can have, over
-/// parents that are there, latent or unknown.
+/// Issues #1298 / #1299 / #1300 - styles of the user's own: names that are fine,
+/// that are taken (by the command before, or by Word) and that nothing can have,
+/// over parents that are there, latent or unknown; a style that goes again.
 fn gen_style_command(u: &mut Unstructured) -> Option<Command> {
     const NAMES: [&str; 9] = [
         "Own",
@@ -1931,8 +1950,20 @@ fn gen_style_command(u: &mut Unstructured) -> Option<Command> {
     fn maybe_id(u: &mut Unstructured) -> Option<String> {
         u.ratio(1, 2).unwrap_or(false).then(|| id(u)).flatten()
     }
-    Some(match small(u, 2) {
+    Some(match small(u, 5) {
         0 => Command::UpdateStyle { style_id: id(u)? },
+        1 => Command::DeleteStyle { style_id: id(u)? },
+        /* Issue #1300 - circles, names that are taken, parents that go. */
+        2 => Command::ModifyStyle {
+            style_id: id(u)?,
+            properties: BridgeStyleProperties {
+                based_on: maybe_id(u),
+                clear_based_on: u.ratio(1, 5).ok(),
+                next: maybe_id(u),
+                display_name: u.ratio(1, 3).ok()?.then(|| NAMES[2].to_owned()),
+                ..Default::default()
+            },
+        },
         _ => Command::NewStyle {
             name: (*u.choose(&NAMES).ok()?).to_owned(),
             kind: match u.ratio(1, 3).unwrap_or(false) {
@@ -2017,6 +2048,7 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
                 .ok()?)
             .to_string(),
             start_at: u.arbitrary().ok()?,
+            chapter: u.arbitrary().ok()?,
         },
         8 => Command::InsertReference {
             bookmark: Some(name(u)?),
@@ -2067,13 +2099,24 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
 /// the story-aware selection / edit paths see real note stories, not just
 /// the blind half's rarely-well-formed positions.
 fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
-    use bridge::{LineNumberRestart, NoteNumbering};
+    use bridge::{LineNumberRestart, NoteNumbering, NotesToConvert};
     Some(match small(u, 5) {
         0 => Command::InsertFootnote { at: Some(pos(u)) },
         1 => Command::InsertEndnote { at: Some(pos(u)) },
         2 => Command::GoToNote,
+        /* Issue #1340 */
+        4 => Command::ConvertNotes {
+            notes: *u
+                .choose(&[
+                    NotesToConvert::This,
+                    NotesToConvert::Footnotes,
+                    NotesToConvert::Endnotes,
+                    NotesToConvert::All,
+                ])
+                .ok()?,
+        },
         /* Issue #1339 */
-        3 | 4 => {
+        3 => {
             let format = u.choose(&["decimal", "upperRoman", "custom", "none"]);
             let format = (*format.ok()?).to_owned();
             let pattern = *u
@@ -2181,6 +2224,29 @@ fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// What a chart is to say, one in a while no chart at all.
+fn chart_data(u: &mut Unstructured) -> Option<ChartData> {
+    let rows = small(u, 6) as usize;
+    let series = (0..small(u, 4))
+        .map(|i| {
+            let values = (0..rows).map(|_| u.arbitrary().unwrap_or(None)).collect();
+            ChartSeriesData {
+                name: text(u),
+                values,
+                source: u.ratio(3, 4).unwrap_or(true).then_some(i),
+            }
+        })
+        .collect();
+    Some(ChartData {
+        kind: u.arbitrary().ok()?,
+        title: u.ratio(1, 2).unwrap_or(false).then(|| text(u)),
+        legend: u.arbitrary().ok()?,
+        labels: u.arbitrary().ok()?,
+        categories: (0..rows).map(|_| text(u)).collect(),
+        series,
+    })
+}
+
 /// Inline images + issue #82 text wrap. `InsertImage` lands a real
 /// image (tiny placeholder bytes — the native harness never decodes
 /// them; dimensions from tiny to `u32`-scale to stress the EMU math and
@@ -2188,7 +2254,7 @@ fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 9) {
+    Some(match small(u, 11) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2274,6 +2340,23 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             decorative: u.ratio(1, 2).unwrap_or(false),
             story: story_chain(u),
         },
+        /* Issue #1237 - another file in the place of a picture, of a size
+        that may be hostile. */
+        11 => Command::ReplacePicture {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            image: ImageBlob {
+                bytes: vec![0x89, b'P', b'N', b'G'],
+                mime: "image/png".to_string(),
+                width: small(u, 2000),
+                height: u32::arbitrary(u).ok()?,
+            },
+            story: story_chain(u),
+        },
         /* Issue #1304 - a shape made here or read from a file, painted again
         and again: its markup is written anew each time. */
         7 => Command::SetShapeLook {
@@ -2307,12 +2390,13 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
         },
         /* Issue #934 - in every header, often in place of the last one. */
         6 => Command::SetPictureWatermark {
-            image: ImageBlob {
+            /* Issue #1347 - without one, the picture that is there. */
+            image: u.ratio(3, 4).unwrap_or(true).then(|| ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G'],
                 mime: "image/png".to_string(),
                 width: small(u, 2000),
-                height: u32::arbitrary(u).ok()?,
-            },
+                height: u32::arbitrary(u).unwrap_or(1),
+            }),
             scale: match small(u, 3) {
                 0 => None,
                 1 => f32::arbitrary(u).ok(),
@@ -2322,36 +2406,19 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
         },
         /* Issue #947 - other numbers for the chart there, often of another
         size than it had. */
-        9 => {
-            let rows = small(u, 6) as usize;
-            let series = (0..small(u, 4))
-                .map(|i| {
-                    let values = (0..rows).map(|_| u.arbitrary().unwrap_or(None)).collect();
-                    ChartSeriesData {
-                        name: text(u),
-                        values,
-                        source: u.ratio(3, 4).unwrap_or(true).then_some(i),
-                    }
-                })
-                .collect();
-            Command::SetChart {
-                path: BlockPath::top(small(u, 3)),
-                at: if u.ratio(3, 4).unwrap_or(true) {
-                    0
-                } else {
-                    small(u, 40)
-                },
-                data: ChartData {
-                    kind: u.arbitrary().ok()?,
-                    title: u.ratio(1, 2).unwrap_or(false).then(|| text(u)),
-                    legend: u.arbitrary().ok()?,
-                    labels: u.arbitrary().ok()?,
-                    categories: (0..rows).map(|_| text(u)).collect(),
-                    series,
-                },
-                story: story_chain(u),
-            }
-        }
+        9 => Command::SetChart {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(3, 4).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            data: chart_data(u)?,
+            story: story_chain(u),
+        },
+        10 => Command::InsertChart {
+            data: chart_data(u)?,
+        },
         _ => {
             let at = pos(u);
             Command::SetImageWrap {
@@ -2929,6 +2996,16 @@ classify_variants! {
     SetChart { .. } => true, // gen_image_command (#947)
     SetNoteNumbering { .. } => true, // gen_note_command (#1339)
     SetCaretReading { .. } => false, // #1322 - the blind draw reaches it
+    InsertChart { .. } => true, // gen_image_command (#947)
+    GetTableFrames { .. } => true, // gen_table_command (#1175)
+    MoveTableLine { .. } => true, // gen_table_command (#1175)
+    SelectTableLines { .. } => true, // gen_table_command (#1175)
+    ApplyFormattingPatches { .. } => false, // #1345 - the blind draw reaches it
+    ConvertNotes { .. } => true, // gen_note_command (#1340)
+    MoveParagraphs { .. } => true, // gen_table_command (#1240)
+    ReplacePicture { .. } => true, // gen_image_command (#1237)
+    GetStyleProperties { .. } => false,
+    DeleteStyle { .. } => true, // gen_style_command (#1300)
 }
 
 thread_local! {
@@ -3731,7 +3808,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 203;
+        const EXPECTED_VARIANT_COUNT: usize = 213;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

@@ -21,6 +21,7 @@ fn holding(kind: InlineKind) -> Block {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     Block::Paragraph(Paragraph {
         text: "\u{FFFC}".into(),

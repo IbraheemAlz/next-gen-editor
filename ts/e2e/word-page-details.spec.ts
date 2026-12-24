@@ -96,7 +96,9 @@ test('#841: a letter typed after a style edit is all the saved paragraph gains',
     /* Heading 1: 42.5 pt before, centred. */
     await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Spacing before (pt)').click();
+    const above = dialog.getByLabel('Before', { exact: true });
+    await expect(above).toHaveValue('12');
+    await above.click({ clickCount: 3 });
     await page.keyboard.type('42.5');
     await dialog.getByLabel('Alignment').selectOption('Center');
     await dialog.getByRole('button', { name: 'Apply' }).click();

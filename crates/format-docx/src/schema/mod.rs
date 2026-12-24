@@ -23,11 +23,14 @@ pub(crate) mod drawing_patch;
 mod drawing_patch_tests;
 pub(crate) mod drawing_places;
 pub mod family;
+#[cfg(test)]
+mod fill_rect_tests;
 pub mod grab_bag;
 pub(crate) mod mce;
 pub(crate) mod measure;
 pub mod ns_normalize;
 pub mod personal_info;
+pub(crate) mod picture_swap;
 pub mod ruby;
 #[cfg(test)]
 mod shape_turn_tests;

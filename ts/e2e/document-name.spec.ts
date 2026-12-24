@@ -10,6 +10,7 @@ import {
     written,
 } from './helpers/disk';
 import { documentXml, storedDocx } from './helpers/docx';
+import { eventLog } from './helpers/event-log';
 import { downloaded, newDocument, openFile } from './helpers/files';
 import { Walk } from './helpers/interface-walk';
 import { replyTo } from './helpers/replies';
@@ -228,6 +229,62 @@ test('another document takes the name away, after the question about the first',
     await page.getByRole('button', { name: 'Don’t save' }).click();
     await expect(name(page)).toHaveText('Untitled document');
     await expect(word(page)).toHaveCount(0);
+});
+
+/** Leave without a save, once the log has the name; back in the next page. */
+async function reload(page: Page, noted: string): Promise<void> {
+    const told = async () => {
+        const { documentName, clean } = await eventLog(page);
+        return { documentName, clean };
+    };
+    await expect.poll(told).toEqual({ documentName: noted, clean: false });
+    await page.reload();
+    await page.waitForFunction(() => (window as any).__paintIdle === true);
+}
+
+/* Issue #1258 - only the page knew it, and the next one is another. */
+test('a document that comes back has its name, of several the right one', async ({ page }) => {
+    page.on('dialog', (d) => void d.accept());
+    await boot(page);
+    await openFile(page, file('Report.docx'));
+    await typeAtStart(page, 'New. ');
+    await reload(page, 'Report.docx');
+    await expect(name(page), 'the next page has a document of its own').toHaveText(
+        'Untitled document',
+    );
+    await openFile(page, file('old.docx', 'Minutes'));
+    await rename(page, 'خطة العمل');
+    await typeAtStart(page, 'x');
+    await reload(page, 'خطة العمل.docx');
+
+    const kept = page.locator('.nge-recovery-banner__choices');
+    const names = kept.locator('.nge-kept-document__name');
+    await expect(names).toHaveText(['خطة العمل.docx', 'Report.docx']);
+    await expect(names.nth(0)).toHaveCSS('direction', 'rtl');
+    await kept.nth(1).getByRole('button', { name: 'Recover' }).click();
+    await expect(name(page)).toHaveText('Report.docx', { timeout: 30_000 });
+    await expect(word(page)).toHaveText('Not saved');
+    await expect(page).toHaveTitle(`*Report.docx – ${APP}`);
+    await settle(page);
+    expect(await documentText(page)).toBe('New. The report');
+    const { name: as } = await downloaded(page, () => save(page));
+    expect(as).toBe('Report.docx');
+    await expect(word(page)).toHaveText('Saved');
+
+    await kept.getByRole('button', { name: 'Recover' }).first().click();
+    await expect(name(page)).toHaveText('خطة العمل.docx', { timeout: 30_000 });
+    await expect(word(page)).toHaveText('Not saved');
+});
+
+test('a page loaded anew with its document shows the name again', async ({ page }) => {
+    await boot(page);
+    await openFile(page, file('Report.docx'));
+    await typeAtStart(page, 'New. ');
+    await page.evaluate(() => (window as any).__engineClient.prepareCarryOver());
+    await page.reload();
+    await expect(name(page)).toHaveText('Report.docx', { timeout: 30_000 });
+    await expect(word(page)).toHaveText('Not saved');
+    await expect(page).toHaveTitle(`*Report.docx – ${APP}`);
 });
 
 test('an Arabic name keeps its own direction, in the line, the box and the tab', async ({

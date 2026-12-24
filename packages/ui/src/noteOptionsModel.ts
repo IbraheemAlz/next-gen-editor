@@ -2,7 +2,13 @@
  * noteOptionsModel — the draft behind "Footnote and Endnote Options" (issue
  * #1339). Pure and DOM-free.
  */
-import type { BridgeSectionGeometry, LineNumberRestart, NoteNumbering } from '@nge/core';
+import type {
+    BridgeSectionGeometry,
+    LineNumberRestart,
+    NoteNumbering,
+    NotesToConvert,
+    ReferenceTarget,
+} from '@nge/core';
 import { t } from './language';
 import { LINE_NUMBER_RESTARTS, readCount } from './lineNumbersModel';
 import { ARABIC_DIGITS } from './listFormats';
@@ -95,3 +101,38 @@ export function noteNumbering(
         : { format: d.format };
     return { numbering: { ...format, start_at, restart: d.restart } };
 }
+
+/** How many notes of each kind the document has. */
+export type NoteCounts = Readonly<Record<NoteSort, number>>;
+export const NO_NOTES: NoteCounts = { Footnotes: 0, Endnotes: 0 };
+
+export const noteCounts = (targets: readonly Pick<ReferenceTarget, 'kind'>[]): NoteCounts => {
+    const of = (kind: ReferenceTarget['kind']) => targets.filter((t) => t.kind === kind).length;
+    return { Footnotes: of('Footnote'), Endnotes: of('Endnote') };
+};
+
+export interface NoteConversion {
+    id: Exclude<NotesToConvert, 'This'>;
+    label: string;
+    /** There are notes to do it with. */
+    possible: boolean;
+}
+
+/** Word's three ways to convert all notes (issue #1340). */
+export const noteConversions = (has: NoteCounts): NoteConversion[] => [
+    {
+        id: 'Footnotes',
+        label: 'Convert all footnotes to endnotes',
+        possible: has.Footnotes > 0,
+    },
+    {
+        id: 'Endnotes',
+        label: 'Convert all endnotes to footnotes',
+        possible: has.Endnotes > 0,
+    },
+    {
+        id: 'All',
+        label: 'Swap footnotes and endnotes',
+        possible: has.Footnotes > 0 && has.Endnotes > 0,
+    },
+];

@@ -25,6 +25,7 @@ const asToolPicture = (im: ImageRectCss): ToolPicture => {
         story: im.story,
         hasFile: im.mediaKey !== '',
         canTurn: im.canTurn,
+        canReplace: im.canReplace,
         textBox: im.textBox,
         look: im.look,
         chart: im.chart,

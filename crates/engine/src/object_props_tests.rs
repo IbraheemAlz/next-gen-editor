@@ -24,6 +24,7 @@ fn object(source: Option<&str>, anchor: Option<Option<&str>>) -> InlineObject {
         }),
         source_xml: source.map(|s| s.as_bytes().to_vec()),
         drawing: None,
+        look: None,
     }
 }
 

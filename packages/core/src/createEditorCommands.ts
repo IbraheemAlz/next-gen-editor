@@ -97,6 +97,7 @@ import type {
     PageBorderPages,
     LineNumberingPatch,
     NoteNumbering,
+    NotesToConvert,
     BridgeDropCap,
     CaptionChapter,
     CaptionNumber,
@@ -384,6 +385,10 @@ export interface EditorCommands {
      * formatting helper.
      */
     setSlotFormat(slot: FontSlot, format: SlotFormatPatch, range?: LogicalRange): Promise<Event>;
+    /** Issue #1345 — `setSlotFormat` for several slots at once, on the
+     *  engine's LIVE selection: ONE change, one undo step. The Font dialog
+     *  gives Latin text and complex scripts values of their own with it. */
+    setSlotFormats(formats: readonly (readonly [FontSlot, SlotFormatPatch])[]): Promise<Event>;
     setColor(r: number, g: number, b: number, a?: number, range?: LogicalRange): Promise<Event>;
     /** Issue #938 — a colour of the document's theme for the selected text (or
      *  for what is typed next): the file refers to the theme. */
@@ -496,6 +501,12 @@ export interface EditorCommands {
      *  screen reader then passes it over. One undo step, none when it says
      *  so already. */
     setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
+    /** Issue #1237 — another file in the place of a picture, or of the frame
+     *  of one that is only linked (`REPLACE_PICTURE`; `ImageRect.can_replace`
+     *  says whose place can be taken). Place, wrap, turn, link, title, border
+     *  and width stay, the height follows the new file; its crop and its
+     *  description go. One undo step. The bytes of `image` are handed over. */
+    replacePicture(picture: PictureAddress, image: ImageBlob): Promise<Event>;
     /** Issue #1304 — paint a shape or a text box (`SET_SHAPE_LOOK`): its area,
      *  its outline, the space around its text, and (#1254) whether it is as
      *  high as its text. What `look` leaves out stays as the file has it;
@@ -520,6 +531,11 @@ export interface EditorCommands {
     /** Issue #947 — that chart shows `data` now (`SET_CHART`), and so does the
      *  workbook in the document. One undo step, none when it does already. */
     setChart(chart: PictureAddress, data: ChartData): Promise<Event>;
+    /** Issue #947 — Insert > Chart (`INSERT_CHART`): a new chart that shows
+     *  `data` (a column chart without a `kind`), as large as Word's or as the
+     *  place at the caret allows, with a workbook in the document that says the
+     *  same. Selected then: {@link setChart} changes it. */
+    insertChart(data: ChartData): Promise<Event>;
     /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
      *  form of mathematics, `⬚` an empty place) says built up in it; without
      *  it an empty one, or one of the selected words. With the caret in an
@@ -608,9 +624,10 @@ export interface EditorCommands {
     setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
     /** Issue #934 — a picture behind every page, in place of the watermark
      *  there is. `scale`: 1 is its own size; absent, it is as large as the
-     *  page's margins allow. */
+     *  page's margins allow. Issue #1347 — without `image` it is the picture
+     *  that is there. */
     setPictureWatermark(
-        image: ImageBlob,
+        image: ImageBlob | undefined,
         look: { scale?: number | undefined; washout: boolean },
     ): Promise<Event>;
     /** Issue #860 — Word's horizontal line at the caret, in place of the
@@ -628,8 +645,9 @@ export interface EditorCommands {
     removePageNumbers(): Promise<Event>;
     /** Issue #1050 — how the caret's section counts its pages: a `w:fmt`
      *  value and the first number; without one the count goes on from the
-     *  section in front. */
-    setPageNumbering(format: string, startAt?: number): Promise<Event>;
+     *  section in front. Issue #1194 — with `chapter` the number of the page's
+     *  chapter stands in front: "2-14". */
+    setPageNumbering(format: string, startAt?: number, chapter?: CaptionChapter): Promise<Event>;
     /** Issue #1339 — how the footnotes (or the endnotes) are numbered: in the
      *  sections of the selection, or in the whole document. */
     setNoteNumbering(
@@ -713,6 +731,9 @@ export interface EditorCommands {
         separator: TextSeparator,
         header: boolean,
     ): Promise<Event>;
+    /** Issue #1240 — the selected paragraphs, or the rows of the table they
+     *  are in, go past what stands above (`up`) or below them. */
+    moveParagraphs(up: boolean): Promise<Event>;
     /** Issue #921 — how many paragraphs the selection reaches and how many
      *  fields they have; answers `TEXT_FIELDS`. */
     getTextFields(other?: string): Promise<Event>;
@@ -775,6 +796,10 @@ export interface EditorCommands {
     /** Issue #133 — from the note reference at the caret into its note, and
      *  from a note back behind its reference. */
     goToNote(): Promise<Event>;
+    /** Issue #1340 — footnotes become endnotes and endnotes footnotes, where
+     *  their references stand: the open note or the one at the caret
+     *  (`This`), all of one kind, or `All` of both. */
+    convertNotes(notes: NotesToConvert): Promise<Event>;
     /** Issue #70 — Word's "Link to Previous" for the ACTIVE story's
      *  slot: `false` forks a private copy owned by the story's
      *  section; `true` clears the slot so it inherits again
@@ -1036,8 +1061,18 @@ export interface EditorCommands {
     /** Issue #21 — mutate an existing style DEFINITION (assignment is
      *  `applyStyle`); the engine re-cascades every dependent paragraph
      *  and regenerates styles.xml on the next save. Issue #801 — a
-     *  character style's too (it has no paragraph properties). */
+     *  character style's too (it has no paragraph properties). Issue #1300 —
+     *  a base that is based on the style itself is refused, and so is a name
+     *  that is taken (`StyleNameTaken`). */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
+    /** Issue #1300 — deletes a style of the user's own (`own` in its row of the
+     *  gallery): its text and the styles based on it go to the one it was based
+     *  on. */
+    deleteStyle(styleId: string): Promise<Event>;
+    /** Issue #1348 — what a paragraph or character style says, what it has from
+     *  the styles it is based on included (`STYLE_PROPERTIES`): what the dialog
+     *  that edits it opens with. Read-only. */
+    getStyleProperties(styleId: string): Promise<Event>;
     /** Issue #1298 — a style made from the formatting of the selection (a bare
      *  caret: its paragraph, for a character style its word), which is put into
      *  it. `basedOn` omitted = the style the text is in, `next` omitted = the
@@ -1269,6 +1304,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
      * patch they always did. */
     const slotted = (patch: Partial<TextAttrsPatch>, slot?: FontSlot): Partial<TextAttrsPatch> =>
         slot === undefined ? patch : { ...patch, font_slot: slot };
+    const slotPatch = (slot: FontSlot, format: SlotFormatPatch): Partial<TextAttrsPatch> => {
+        const patch: Partial<TextAttrsPatch> = { font_slot: slot };
+        if (format.fontFamily !== undefined) patch.font_family = format.fontFamily;
+        if (format.fontSize !== undefined) patch.font_size = format.fontSize;
+        if (format.bold !== undefined) patch.bold = format.bold;
+        if (format.italic !== undefined) patch.italic = format.italic;
+        if (format.effects !== undefined) patch.effects = format.effects;
+        return patch;
+    };
 
     return {
         requestStats: () => dispatch({ type: 'REQUEST_STATS' }),
@@ -1327,15 +1371,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         setVerticalScript: (script, range) => fmt({ script }, range),
         setFontFamily: (font_family, range, slot) => fmt(slotted({ font_family }, slot), range),
         setFontSize: (font_size, range, slot) => fmt(slotted({ font_size }, slot), range),
-        setSlotFormat: (slot, format, range) => {
-            const patch: Partial<TextAttrsPatch> = { font_slot: slot };
-            if (format.fontFamily !== undefined) patch.font_family = format.fontFamily;
-            if (format.fontSize !== undefined) patch.font_size = format.fontSize;
-            if (format.bold !== undefined) patch.bold = format.bold;
-            if (format.italic !== undefined) patch.italic = format.italic;
-            if (format.effects !== undefined) patch.effects = format.effects;
-            return fmt(patch, range);
-        },
+        setSlotFormat: (slot, format, range) => fmt(slotPatch(slot, format), range),
+        setSlotFormats: (formats) =>
+            dispatch({
+                type: 'APPLY_FORMATTING_PATCHES',
+                patches: formats.map(([slot, format]) => ({
+                    ...emptyPatch(),
+                    ...slotPatch(slot, format),
+                })),
+            }),
         setColor: (r, g, b, a = 255, range) => fmt({ color: { r, g, b, a } }, range),
         setTextThemeColor: (color) => dispatch({ type: 'SET_TEXT_THEME_COLOR', color }),
         setHighlight: (r, g, b, a = 255, range) =>
@@ -1424,6 +1468,17 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 decorative,
                 story: picture.story ?? [],
             }),
+        replacePicture: (picture, image) =>
+            dispatch(
+                {
+                    type: 'REPLACE_PICTURE',
+                    path: picture.path,
+                    at: picture.at,
+                    image,
+                    story: picture.story ?? [],
+                },
+                [image.bytes.buffer as ArrayBuffer],
+            ),
         setShapeLook: (shape, look) =>
             dispatch({
                 type: 'SET_SHAPE_LOOK',
@@ -1455,6 +1510,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 data,
                 story: chart.story ?? [],
             }),
+        insertChart: (data) => dispatch({ type: 'INSERT_CHART', data }),
         insertEquation: (linear = '', replace = false) =>
             dispatch({ type: 'INSERT_EQUATION', linear, replace }),
         setEquationLayout: (display, align = 'CenterGroup') =>
@@ -1497,18 +1553,23 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch(
                 {
                     type: 'SET_PICTURE_WATERMARK',
-                    image,
                     washout,
+                    ...(image && { image }),
                     ...(scale === undefined ? {} : { scale }),
                 },
-                [image.bytes.buffer as ArrayBuffer],
+                image && [image.bytes.buffer as ArrayBuffer],
             ),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
         insertPageNumbers: (area, place, with_count) =>
             dispatch({ type: 'INSERT_PAGE_NUMBERS', area, place, with_count }),
         removePageNumbers: () => dispatch({ type: 'REMOVE_PAGE_NUMBERS' }),
-        setPageNumbering: (format, start_at) =>
-            dispatch({ type: 'SET_PAGE_NUMBERING', format, start_at }),
+        setPageNumbering: (format, start_at, chapter) =>
+            dispatch({
+                type: 'SET_PAGE_NUMBERING',
+                format,
+                start_at,
+                ...(chapter && { chapter }),
+            }),
         setNoteNumbering: (notes, numbering, whole_document) =>
             dispatch({
                 type: 'SET_NOTE_NUMBERING',
@@ -1581,6 +1642,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         deleteTableSelection: (axis) => dispatch({ type: 'DELETE_TABLE_SELECTION', axis }),
         sortParagraphs: (keys, separator, header) =>
             dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
+        moveParagraphs: (up) => dispatch({ type: 'MOVE_PARAGRAPHS', up }),
         getTextFields: (other) =>
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
         convertTextToTable: (separator, columns) =>
@@ -1611,6 +1673,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'ENTER_HEADER_FOOTER', page, area }),
         exitHeaderFooter: () => dispatch({ type: 'EXIT_HEADER_FOOTER' }),
         goToNote: () => dispatch({ type: 'GO_TO_NOTE' }),
+        convertNotes: (notes) => dispatch({ type: 'CONVERT_NOTES', notes }),
         setHeaderFooterLink: (linked) =>
             dispatch({ type: 'SET_HEADER_FOOTER_LINK', linked }),
         setTitlePage: (enabled) => dispatch({ type: 'SET_TITLE_PAGE', enabled }),
@@ -1816,6 +1879,9 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'APPLY_CHARACTER_STYLE', range, style_id: styleId }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
+        deleteStyle: (styleId) => dispatch({ type: 'DELETE_STYLE', style_id: styleId }),
+        getStyleProperties: (styleId) =>
+            dispatch({ type: 'GET_STYLE_PROPERTIES', style_id: styleId }),
         newStyle: ({ name, kind, basedOn, next }) =>
             dispatch({
                 type: 'NEW_STYLE',

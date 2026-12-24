@@ -780,6 +780,7 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
             | C::SetTableProperties { .. }
             | C::DistributeTable { .. }
             | C::AutoFitTable { .. }
+            | C::MoveTableLine { .. }
             | C::SetParagraphBorders { .. }
             | C::ModifyStyle { .. }
             | C::InsertSectionBreak { .. }
@@ -809,6 +810,7 @@ fn touches_font_sizes(cmd: &bridge::Command) -> bool {
     matches!(
         cmd,
         C::ApplyFormatting { .. }
+            | C::ApplyFormattingPatches { .. }
             | C::ApplyCharacterStyle { .. }
             | C::ModifyStyle { .. }
             | C::PasteHtml { .. }
@@ -829,9 +831,11 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::SetImageWrap { .. }
             | C::SetImageFraming { .. }
             | C::SetImageAltText { .. }
+            | C::ReplacePicture { .. }
             | C::SetShapeLook { .. }
             | C::InsertShape { .. }
             | C::SetChart { .. }
+            | C::InsertChart { .. }
             | C::PasteHtml { .. }
     )
 }
@@ -872,6 +876,7 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
             | C::ApplyTableStyle { .. }
             | C::DistributeTable { .. }
             | C::AutoFitTable { .. }
+            | C::MoveTableLine { .. }
             | C::SortTable { .. }
     )
 }

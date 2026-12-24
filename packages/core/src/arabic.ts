@@ -66,6 +66,9 @@ export const ARABIC: Words = {
     'The numbers of the chart, its type, title and legend':
         'أرقام المخطط ونوعه وعنوانه ووسيلة الإيضاح',
     'Edit Chart Data': 'تحرير بيانات المخطط',
+    'Insert Chart': 'إدراج مخطط',
+    'Insert a chart at the caret': 'إدراج مخطط عند المؤشر',
+    'Chart Title': 'عنوان المخطط',
     'Chart type': 'نوع المخطط',
     'Column chart': 'مخطط عمودي',
     'Bar chart': 'مخطط شريطي',
@@ -236,12 +239,22 @@ export const ARABIC: Words = {
     'Footnote and Endnote Options': 'خيارات الحواشي السفلية والتعليقات الختامية',
     'Note Options': 'خيارات الحواشي',
     'How footnotes and endnotes are numbered': 'طريقة ترقيم الحواشي السفلية والتعليقات الختامية',
+    'Convert…': 'تحويل…',
+    'Make endnotes of footnotes, or footnotes of endnotes':
+        'تحويل الحواشي السفلية إلى تعليقات ختامية أو العكس',
+    'There are no notes in this document': 'لا توجد حواشٍ في هذا المستند',
+    'Convert Notes': 'تحويل الحواشي',
+    'Convert all footnotes to endnotes': 'تحويل كل الحواشي السفلية إلى تعليقات ختامية',
+    'Convert all endnotes to footnotes': 'تحويل كل التعليقات الختامية إلى حواشٍ سفلية',
+    'Swap footnotes and endnotes': 'تبديل الحواشي السفلية والتعليقات الختامية',
     Footnotes: 'الحواشي السفلية',
     'Page Number Settings': 'إعدادات رقم الصفحة',
     'Number format': 'تنسيق الأرقام',
     'Page numbering': 'ترقيم الصفحات',
     'Continue from previous section': 'متابعة من المقطع السابق',
     'First page number': 'رقم الصفحة الأولى',
+    'The number of the last Heading {n} goes in front. Where that heading has none, the page number stands alone.':
+        'يوضع رقم آخر «عنوان {n}» قبل رقم الصفحة. وإذا لم يكن للعنوان رقم، يظهر رقم الصفحة وحده.',
     'i, ii, iii, …': 'i, ii, iii, …',
     'I, II, III, …': 'I, II, III, …',
     'As in this document ({current})': 'كما في هذا المستند ({current})',
@@ -437,6 +450,8 @@ export const ARABIC: Words = {
     'Moved to': 'تم النقل إلى',
     'Section formatted': 'تم تنسيق مقطع',
     'Table formatted': 'تم تنسيق جدول',
+    'Page {page}': 'الصفحة {page}',
+    'Page {page}, table row {row}': 'الصفحة {page}، الصف {row} من الجدول',
     'Paragraph formatted': 'تم تنسيق فقرة',
     'Paragraph split': 'تم تقسيم فقرة',
     'Paragraph mark formatted': 'تم تنسيق علامة فقرة',
@@ -1903,6 +1918,9 @@ export const ARABIC: Words = {
     'The whole picture again, upright and in its own size':
         'الصورة كاملة من جديد، مستقيمة وبحجمها الأصلي',
     'Reset Picture': 'إعادة تعيين الصورة',
+    'Change Picture': 'تغيير الصورة',
+    'Change picture…': 'تغيير الصورة…',
+    'Put another picture file in its place': 'وضع ملف صورة آخر في مكانها',
     'What somebody who cannot see it is told about it': 'الوصف الذي يُقدَّم لمن لا يستطيع رؤيتها',
 
     /* The groups of symbols.json and emoji.json */
@@ -2099,6 +2117,14 @@ export const ARABIC: Words = {
     'Close endnote editing': 'إغلاق تحرير التعليق الختامي',
     'Close Footnote': 'إغلاق الحاشية',
     'Close Endnote': 'إغلاق التعليق الختامي',
+    'Convert to Footnote': 'تحويل إلى حاشية سفلية',
+    'Convert to Endnote': 'تحويل إلى تعليق ختامي',
+    'Convert to footnote': 'تحويل إلى حاشية سفلية',
+    'Convert to endnote': 'تحويل إلى تعليق ختامي',
+    'Make this endnote a footnote, with all that is in it':
+        'جعل هذا التعليق الختامي حاشية سفلية بكل ما فيه',
+    'Make this footnote an endnote, with all that is in it':
+        'جعل هذه الحاشية السفلية تعليقًا ختاميًا بكل ما فيها',
     'Return to the reference in the text (Esc)': 'العودة إلى المرجع في النص (Esc)',
     'Highlight colour': 'لون التمييز',
     'Text colour': 'لون الخط',
@@ -2112,6 +2138,9 @@ export const ARABIC: Words = {
     'The style takes the look of the selected text, and all text in it follows':
         'يأخذ النمط شكل النص المحدد، ويتبعه كل نص منسّق به',
     'Edit style…': 'تعديل النمط…',
+    'Delete {name}': 'حذف {name}',
+    'Its text goes to the style it is based on': 'ينتقل نصه إلى النمط الذي يستند إليه',
+    '(no style)': '(بلا نمط)',
     'Create a style…': 'إنشاء نمط…',
     'Create a style': 'إنشاء نمط',
     'A new style with the look of the selected text': 'نمط جديد بشكل النص المحدد',
@@ -2285,28 +2314,17 @@ export const ARABIC: Words = {
     'Position must be between 0 and {max} pt.': 'يجب أن يكون الموضع بين 0 و{max} نقطة.',
 
     /* The style dialog */
-    'Leave unchanged': 'ترك دون تغيير',
-    'Leave unchanged (on)': 'ترك دون تغيير (مفعّل)',
-    'Leave unchanged (off)': 'ترك دون تغيير (غير مفعّل)',
     On: 'مفعّل',
     Off: 'غير مفعّل',
-    'Reset {field} to "Leave unchanged"': 'إعادة {field} إلى «ترك دون تغيير»',
-    'Reset to "Leave unchanged"': 'إعادة إلى «ترك دون تغيير»',
-    'spacing before': 'التباعد قبل الفقرة',
-    'spacing after': 'التباعد بعد الفقرة',
-    bold: 'الغامق',
-    italic: 'المائل',
-    hidden: 'المخفي',
-    'font size': 'حجم الخط',
-    'text colour': 'لون الخط',
-    'Font size must be between {min} and {max} pt.': 'يجب أن يكون حجم الخط بين {min} و{max} نقطة.',
     'Edit style — {name}': 'تعديل النمط: {name}',
-    'Blank fields are left unchanged. Applied changes show wherever the document uses this style.':
-        'تُترك الحقول الفارغة دون تغيير. وتظهر التغييرات المطبّقة حيثما استُخدم هذا النمط في المستند.',
+    'Changes show wherever the document uses this style.':
+        'تظهر التغييرات حيثما استُخدم هذا النمط في المستند.',
+    'Changes show wherever the document uses this style. An empty box means that the text has it from its paragraph.':
+        'تظهر التغييرات حيثما استُخدم هذا النمط في المستند. ويعني المربع الفارغ أن النص يأخذ هذه القيمة من فقرته.',
+    'As in the paragraph': 'كما في الفقرة',
+    'Type a name for the style.': 'اكتب اسمًا للنمط.',
     'Modify the "{name}" definition': 'تعديل تعريف «{name}»',
     'Display name': 'الاسم المعروض',
-    'Single (1.0)': 'مفرد (1.0)',
-    'Double (2.0)': 'مزدوج (2.0)',
     '{keys}+click to follow': 'اضغط {keys} وانقر لفتح الارتباط',
     'Notes inside table cells aren’t supported yet': 'لا يمكن بعد إدراج الحواشي داخل خلايا الجدول',
 
@@ -2408,13 +2426,6 @@ export const ARABIC: Words = {
     'Text direction: place the cursor in a table first': 'اتجاه النص: ضع المؤشر في جدول أولًا',
     'Text Direction': 'اتجاه النص',
 
-    /* Scripts of a style */
-    'For text in': 'للنص بالكتابة',
-    'Bold, italic and the size are kept apart for Latin text and for the complex scripts':
-        'يُحفظ الغامق والمائل والحجم للنص اللاتيني على حدة، وللكتابات المعقدة على حدة',
-    'All scripts': 'كل الكتابات',
-    'Latin script': 'الكتابة اللاتينية',
-    'Complex scripts (Arabic, Hebrew, …)': 'الكتابات المعقدة (العربية والعبرية وغيرهما)',
     'Not available: this table is in a control whose content is locked':
         'غير متوفر: هذا الجدول داخل عنصر تحكم محتواه مقفل',
 
@@ -2568,6 +2579,8 @@ export const ARABIC: Words = {
     },
     'The editor keeps asking for the font. Check your internet connection.':
         'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
+    'The font “{name}” could not be loaded. Check your internet connection, or choose another font.':
+        'تعذّر تحميل الخط «{name}». تحقق من اتصالك بالإنترنت، أو اختر خطًا آخر.',
     'The editor keeps asking for the fonts. Check your internet connection.': {
         one: 'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
         two: 'يواصل المحرر طلب الخطين. تحقق من اتصالك بالإنترنت.',
@@ -2696,6 +2709,7 @@ export const ARABIC: Words = {
     Kind: 'النوع',
     'Text watermark': 'علامة مائية نصية',
     'Picture watermark': 'علامة مائية من صورة',
+    'Current picture': 'الصورة الحالية',
     'Select Picture…': 'تحديد صورة…',
     'No picture chosen': 'لم تُحدَّد صورة',
     'Picture file': 'ملف الصورة',
@@ -2844,9 +2858,18 @@ export const ENGINE_ARABIC: Words = {
     'Speech bubble inserted': 'تم إدراج فقاعة كلام',
     'Table sorted': 'تم فرز الجدول',
     'Paragraphs sorted': 'تم فرز الفقرات',
+    'Moved up': 'تم النقل إلى الأعلى',
+    'Moved down': 'تم النقل إلى الأسفل',
     'Text converted to a table, {rows} rows by {columns} columns':
         'تم تحويل النص إلى جدول، عدد الصفوف {rows} وعدد الأعمدة {columns}',
     'Table converted to text': 'تم تحويل الجدول إلى نص',
+    'Footnote converted to an endnote': 'تم تحويل الحاشية السفلية إلى تعليق ختامي',
+    'Endnote converted to a footnote': 'تم تحويل التعليق الختامي إلى حاشية سفلية',
+    '{n} notes converted': {
+        two: 'تم تحويل حاشيتين',
+        few: 'تم تحويل {n} حواشٍ',
+        other: 'تم تحويل {n} حاشية',
+    },
     'Cells merged': 'تم دمج الخلايا',
     'Cell split': 'تم تقسيم الخلية',
     'Cells aligned': 'تمت محاذاة الخلايا',
@@ -2855,6 +2878,8 @@ export const ENGINE_ARABIC: Words = {
     'Cell borders updated': 'تم تحديث حدود الخلية',
     'Rows distributed evenly': 'تم توزيع الصفوف بالتساوي',
     'Columns distributed evenly': 'تم توزيع الأعمدة بالتساوي',
+    'Column width changed': 'تم تغيير عرض العمود',
+    'Row height changed': 'تم تغيير ارتفاع الصف',
     'Table fitted to its contents': 'تمت ملاءمة الجدول لمحتوياته',
     'Table fitted to the page width': 'تمت ملاءمة الجدول لعرض الصفحة',
     'Column widths fixed': 'تم تثبيت عرض الأعمدة',
@@ -2885,6 +2910,7 @@ export const ENGINE_ARABIC: Words = {
     'Applied style {style}': 'تم تطبيق النمط {style}',
     'Style {style} updated': 'تم تحديث النمط {style}',
     'Style {style} created': 'تم إنشاء النمط {style}',
+    'Style {style} deleted': 'تم حذف النمط {style}',
     'Style updated to match the selection': 'تم تحديث النمط لمطابقة التحديد',
     'Drop cap added': 'تمت إضافة الحرف الاستهلالي',
     'Drop cap removed': 'تمت إزالة الحرف الاستهلالي',
@@ -2960,6 +2986,8 @@ export const ENGINE_ARABIC: Words = {
     'No markup shown': 'لا تظهر الآن أي علامات',
     'Original shown': 'يظهر الآن الأصل',
     'Picture inserted': 'تم إدراج الصورة',
+    'Picture changed': 'تم تغيير الصورة',
+    'Chart inserted': 'تم إدراج المخطط',
     '{n} pictures inserted': {
         two: 'تم إدراج صورتين',
         few: 'تم إدراج {n} صور',

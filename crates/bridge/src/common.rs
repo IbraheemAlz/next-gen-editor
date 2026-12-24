@@ -372,6 +372,11 @@ pub struct ImageRect {
     /// Issue #947 — a chart: `Command::GetChart` tells its numbers.
     #[serde(default)]
     pub chart: bool,
+    /// Issue #1237 — another file can take its place
+    /// (`Command::ReplacePicture`): a picture, or the frame of a linked one.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub can_replace: bool,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot
@@ -641,6 +646,18 @@ pub struct FormattingMarkNames {
     pub section_odd_page: String,
 }
 
+/// Issue #1347 — how the picture behind every page stands: what
+/// `Command::SetPictureWatermark` was told, or a file says.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq)]
+pub struct BridgePictureWatermark {
+    /// 1 is the picture's own size; absent for one as large as the page's
+    /// margins allow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub scale: Option<f32>,
+    pub washout: bool,
+}
+
 /// Issue #860 — what decorates every page (`SelectionChanged.page_marks`).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
 pub struct BridgePageMarks {
@@ -656,6 +673,10 @@ pub struct BridgePageMarks {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[tsify(optional)]
     pub picture_watermark: bool,
+    /// Issue #1347 — that picture's size and colour, for the dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub picture: Option<BridgePictureWatermark>,
     /// Issue #1050 — a header or footer shows the number of its page: there
     /// is one to remove.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

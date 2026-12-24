@@ -91,6 +91,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   with alef). A FILE that says nothing means neither
   (`Typography::OF_SILENCE`, laid under its styles by
   `word_defaults::complete_run_defaults`); text no file speaks for has both.
+  The number of a note follows its text (`shape_mark`), the numbers of lines in
+  the margin (`decor.rs`) do not yet.
   Word's Arial, Times New Roman and Cambria have no ligatures: a face that
   stands in for them must have none in `liga` either (tested).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**
@@ -157,7 +159,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   are SQUEEZED when that takes one more word on the line (#1241, measured on
   2,800 line ends; compatibility mode 15): each by at most a quarter, and by
   less than half of what it would gain without the word
-  (`break_rules::takes_by_squeezing`, the last line too). A soft break
+  (`break_rules::takes_by_squeezing`, the last line too). Spaces of different
+  widths share the room of a line by their widths up to half of them, the rest
+  alike (`break_rules::SpaceShares`, #1363, measured). `word_line_ends_tests`
+  holds Word's own line ends. A soft break
   (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
   spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character
@@ -778,15 +783,20 @@ hard failure so CI catches a new loop instead of a silent recovery.
   stored with the entry and replayed on a hit, so a cached paint reports
   what a fresh one would. `tools/corpus-native` re-lays every document
   warm (`engine_repaint_consistent`) to prove warm == cold.
-  **Undo / redo do not clear it (issue #346).** A content key makes the
-  restored document hit exactly the entries laid out under the same
-  content (redo of a tab-kind change is a real hit) and miss the rest;
+  **No command clears it, undo and redo neither (issues #346 / #1319).** A
+  content key makes the document of a command, or the restored one, hit exactly
+  the entries laid out under the same content (redo of a tab-kind change is a
+  real hit) and miss the rest. A stale entry is a field missing from a key,
+  never a reason for a `clear`: thrown away with it was every other paragraph, 1
+  to 7 seconds in a book for a heading, a list level or a larger font.
+  `cache_after_commands_tests` holds both halves: over random documents and
+  commands warm == cold (a new formatting command joins its `formatting`), and a
+  command on one paragraph lays out that one. What does clear says why where it
+  stands: another document, other faces, another configuration or zoom.
   `paragraph_cache_key_tests::undo_and_redo_of_a_tab_kind_change_…` /
   `…_tab_leader_…` pin warm == cold through `SetTabStops` → `Undo` →
   `Redo` (they fail the moment the tab kind / leader leaves the key —
   the leader is geometry-neutral, so the test compares the glyph field).
-  A stale entry after undo is a field missing from a key, never a reason
-  for a blanket `clear` in `do_undo`.
 - **Field overlays have ONE builder (issues #126 / #782).**
   `engine-wasm/src/field_layout.rs` `layout_fields` is the only place that
   turns a paragraph's fields into the overlays the paginator evaluates;
@@ -1137,7 +1147,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   clip. Padding is never painted, and a crop that leaves nothing paints
   nothing. A picture enters the display list only through
   `render::scene::push_picture` (`DrawImage { crop }` inside a
-  `PushTransform`), a PDF only through `emit_image` (clip + `cm` inside the
+  `PushTransform`; one with a border, a shape or a shadow as a drawing:
+  `pictures.md`), a PDF only through `emit_image` (clip + `cm` inside the
   picture's own `q` / `Q`, so inside its `/Figure`), HTML (export and
   clipboard) only through `engine::FramedImg` (a clipping, turned `<span>`
   around an `<img>` that keeps the whole picture's proportions).
@@ -1255,6 +1266,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   print goes without it: `Engine::export_pdf_on_white` lays the document out as
   if it had none (#937), `PdfExportOptions::with_page_background` only skips the
   fill.
+- **What lies over it (#935)** is `PageDecor::fill`, one drawing for each size of
+  page (`engine-wasm/src/page_fill.rs`), painted right behind the colour. The
+  pictures of a texture stand on whole pixels, or the page shines through between
+  them. A `frame` picture is stretched over the page, as the standard says; how
+  Word fits one is not measured.
 - **A watermark is ONE path** in a behind-text header float
   (`engine-wasm/src/page_marks.rs` `watermark_drawing`): the shaped line's
   advance fills the shape's width and its faces' `em_extents` the height, each
@@ -1267,6 +1283,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `render/src/washout.rs`), a PDF an image object of its own (`image_key`) with
   those samples, a JPEG with them in its `/Decode`. A picture watermark is one,
   floating in the headers and known by its name (`engine/src/watermark.rs`).
+  Its size and colour are read back off that object (`picture_watermark_in`);
+  `SetPictureWatermark` without a picture changes the one that is there (#1347).
 - **A horizontal line is an in-line object as wide as its text line; what is
   painted, selected and resized is its BAR** (`engine::HorizontalLine::bar`, the
   one place that knows Word's width and alignment rule). `ImageRect` reports the
@@ -1279,7 +1297,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `Shape`s in the object's own EMU space: frame + turn + flips, geometry,
   fill, line, text) → `layout::paint_shape` (preset formulas or a path →
   `PathItem`s and the text rectangle) → `layout::DrawingBox { size, items,
-  key }`, whose `DrawingItem::{Path, Image, Text}` are all a painter sees:
+  key }`, whose `DrawingItem`s (path, picture, text; what follows cut to a
+  rectangle or an outline; a shadow) are all a painter sees:
   `render::scene` lowers them to `DrawPath` / `DrawImage` / glyph runs for
   Canvas2D and Vello, `format-pdf/src/drawing.rs` to operators. A new kind of
   drawing (charts, #859) BUILDS a `DrawingBox`; it never adds a display
@@ -1299,11 +1318,19 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **A drawing is painted at the size of `<wp:extent>`** (`layout::fitted`
   scales the shapes, never their line widths), THEN turned about its centre;
   the line is as high as the extent, and a turned shape may lie over its
-  neighbours. Outlines are centred on the edge. How a drawing is turned as a
+  neighbours. A shape's line is centred on its edge (a compound one in the
+  shares of `shape::stripes`, not measured), the border of a picture that
+  stands by itself lies around it. How a drawing is turned as a
   whole is `Drawing::turn` (#1099: its one shape's turn, a group's own;
   `ImageRect::{framing, rotation_deg}`); a turned group is stretched in its own
   space. A text box WITH text is drawn upright, shape and text, until its story
   can turn (#166): `shape_layout::shown`, the one place.
+- **An outer shadow is a pile of fills** (#942, `layout::shape_shadow`): the
+  silhouette, each fill smaller than the one below it, whose transparencies add
+  up to the blur, so no painter needs a filter. A picture throws the shadow of
+  its frame, a shape without a fill that of its line. Where a PDF may not be
+  transparent, each fill has the colour of all below it on the paper and what
+  is under 5 % stays out. How wide Word's blur is was not measured (`RADIUS`).
 - **A PDF shading pattern stands on the page, not under the current `cm`.**
   Whoever turns a drawing's surroundings (the text of a turned shape) also
   sets `DrawingResources::outer`, or its gradients stay unturned.

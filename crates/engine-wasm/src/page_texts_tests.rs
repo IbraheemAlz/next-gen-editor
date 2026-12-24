@@ -7,7 +7,7 @@ use crate::varied_documents::Rng;
 use engine::Block;
 
 /// Paragraphs, each in a style or in none; a field at every `{CODE|stored}`.
-fn doc_of(texts: &[(&str, String)]) -> DocumentTree {
+pub(super) fn doc_of(texts: &[(&str, String)]) -> DocumentTree {
     let blocks = texts.iter().map(|(_, t)| Block::Paragraph(with_fields(t)));
     let mut doc = DocumentTree::from_text("");
     doc.blocks = blocks.collect();
@@ -19,7 +19,7 @@ fn doc_of(texts: &[(&str, String)]) -> DocumentTree {
 }
 
 /// `doc` with `line` as the header of all its pages.
-fn under(doc: &DocumentTree, line: engine::Paragraph) -> DocumentTree {
+pub(super) fn under(doc: &DocumentTree, line: engine::Paragraph) -> DocumentTree {
     doc.with_updated_header_part("ngeHdr1317", vec![Block::Paragraph(line)])
         .set_section_hf_ref_at(
             engine::LogicalPos::new(EngineBlockPath::top(0), 0),
@@ -30,7 +30,7 @@ fn under(doc: &DocumentTree, line: engine::Paragraph) -> DocumentTree {
 }
 
 /// What the header of every page paints.
-fn heads(doc: &DocumentTree, pages: &[PageBox]) -> Vec<String> {
+pub(super) fn heads(doc: &DocumentTree, pages: &[PageBox]) -> Vec<String> {
     let of = |page: &PageBox| {
         let band = page.header.as_ref().expect("a header");
         let rid = band.source_rid.as_deref().expect("its part");
@@ -45,12 +45,12 @@ fn heads(doc: &DocumentTree, pages: &[PageBox]) -> Vec<String> {
     pages.iter().map(of).collect()
 }
 
-fn shown(doc: DocumentTree) -> Vec<String> {
+pub(super) fn shown(doc: DocumentTree) -> Vec<String> {
     let e = test_engine_with_doc(doc);
     heads(e.undo.current(), &screen(&e))
 }
 
-const BREAK: &str = "\u{000C}";
+pub(super) const BREAK: &str = "\u{000C}";
 
 /// Five pages: a preface, two chapters on one page, a page without a heading,
 /// a third chapter and another page of it.
@@ -234,6 +234,46 @@ fn a_page_knows_its_section_and_how_long_that_is() {
     }
     let said: String = said.split_whitespace().collect();
     assert_eq!(said, "a1IIb1IIc2IIId2IIIe2III");
+}
+
+/// Issue #1337 — a header that begins to ask is answered on all of its pages,
+/// though none of them is laid out for a letter in it.
+#[test]
+fn a_header_that_asks_anew_is_answered_on_every_page() {
+    let mut e = test_engine_with_doc(under(&report(), with_fields("in: ")));
+    e.lazy_layout.min_target_y = 1.0e9;
+    let layout = |e: &Engine| {
+        e.ensure_layout_snapshot(e.scale(), true, e.band_target())
+            .expect("a layout");
+        let snapshot = e.layout_snapshot.borrow();
+        let pages = &snapshot.as_ref().expect("a snapshot").pages;
+        let asked = pages.iter().filter(|p| !p.decor.texts.is_empty()).count();
+        (heads(e.undo.current(), pages), asked)
+    };
+    let before = layout(&e);
+    assert_eq!(before.1, 0);
+    apply(
+        &mut e,
+        Command::EnterHeaderFooter {
+            page: 0,
+            area: bridge::HeaderFooterArea::Header,
+            slot: None,
+        },
+    );
+    let chapter = Command::InsertField {
+        at: None,
+        kind: bridge::FieldKind::ChapterTitle,
+    };
+    let bands = incremental_layout::tally().bands;
+    apply(&mut e, chapter);
+    let (now, asked) = layout(&e);
+    assert_eq!(asked, 5);
+    assert_eq!(now, shown(e.undo.current().clone()), "as laid out in full");
+    let chapters: Vec<_> = now.iter().map(|head| head.replace("in: ", "")).collect();
+    assert_eq!(chapters, ["One", "One", "Two", "Three", "Three"]);
+    apply(&mut e, Command::Undo);
+    assert_eq!(layout(&e), before);
+    assert!(incremental_layout::tally().bands >= bands + 2);
 }
 
 /// 300 headings, a header that names them: a letter costs its page, a letter in

@@ -5,8 +5,8 @@
 
 use crate::content_control::find;
 use crate::{
-    Block, BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, mutate_cell_blocks_in_top,
-    order_positions,
+    Block, BlockPath, DocumentTree, FieldSpan, LogicalPos, Paragraph, PathStep,
+    mutate_cell_blocks_in_top, order_positions,
 };
 
 /// What stands between the fields of a line of text.
@@ -99,8 +99,9 @@ pub(crate) fn live_text(p: &Paragraph, lo: u32, hi: u32) -> String {
         .collect()
 }
 
-/// A field begins or ends in `p` that does not do both there.
-fn has_open_field(p: &Paragraph) -> bool {
+/// How many fields that begin in front of `p` end in it, and how many begin
+/// in it that end behind it.
+pub(crate) fn fields_across(p: &Paragraph) -> (usize, usize) {
     let count = |xml: &[u8], what: &[u8]| {
         let mut at = 0;
         std::iter::from_fn(|| {
@@ -110,14 +111,26 @@ fn has_open_field(p: &Paragraph) -> bool {
         })
         .count()
     };
-    let marks = p.source_markup.iter().flat_map(|m| &m.markers);
-    let (begins, ends) = marks.fold((0, 0), |(b, e), m| {
-        (
-            b + count(&m.xml, b"fldCharType=\"begin\""),
-            e + count(&m.xml, b"fldCharType=\"end\""),
-        )
-    });
-    begins != ends || p.fields.iter().any(|f| !f.is_local())
+    let (mut ended, mut open) = (0, 0);
+    let mut meet = |begins: usize, ends: usize| {
+        open += begins;
+        ended += ends.saturating_sub(open);
+        open = open.saturating_sub(ends);
+    };
+    for m in p.source_markup.iter().flat_map(|m| &m.markers) {
+        meet(
+            count(&m.xml, b"fldCharType=\"begin\""),
+            count(&m.xml, b"fldCharType=\"end\""),
+        );
+    }
+    for f in &p.fields {
+        match f.span {
+            Some(FieldSpan::Head) => meet(1, 0),
+            Some(FieldSpan::Tail) => meet(0, 1),
+            None => {}
+        }
+    }
+    (ended, open)
 }
 
 impl DocumentTree {
@@ -156,7 +169,7 @@ impl DocumentTree {
         if paragraphs.iter().any(|p| p.section_end.is_some()) {
             return Err(RunRefusal::SectionBreak);
         }
-        if paragraphs.iter().any(|p| has_open_field(p)) {
+        if paragraphs.iter().any(|p| fields_across(p) != (0, 0)) {
             return Err(RunRefusal::Field);
         }
         Ok(paragraphs)

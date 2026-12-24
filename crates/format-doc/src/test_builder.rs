@@ -895,6 +895,15 @@ pub mod sprm {
         }
         v
     }
+    /// `sprmSiHeadingPgn`, the heading the chapters begin with, and
+    /// `sprmScnsPgn` (a CNS: 0 hyphen, 1 period, 2 colon, 3 em, 4 en dash).
+    pub fn page_chapters(level: u8, sign: Option<u8>) -> Vec<u8> {
+        let mut v = prl(0x3001, &[level]);
+        if let Some(sign) = sign {
+            v.extend(prl(0x3000, &[sign]));
+        }
+        v
+    }
     /// `sprmSNLnnMod` (a number every so many lines), `sprmSLnc` (0 each
     /// page, 1 each section, 2 continuous), `sprmSDxaLnn` (twips) and
     /// `sprmSLnnMin` (ONE LESS than the first number).

@@ -46,8 +46,12 @@ const FONTS = [
     'Scheherazade New',
 ];
 
+interface Scale {
+    label: string;
+    scale: number | undefined;
+}
 /** Word's sizes of a picture watermark; the first one fills the margins. */
-const SCALES: readonly { label: string; scale: number | undefined }[] = [
+const SCALES: readonly Scale[] = [
     { label: 'Auto', scale: undefined },
     { label: '500%', scale: 5 },
     { label: '200%', scale: 2 },
@@ -56,6 +60,12 @@ const SCALES: readonly { label: string; scale: number | undefined }[] = [
     { label: '50%', scale: 0.5 },
 ];
 
+/** The sizes of a file are rounded. */
+const isScale = ({ scale }: Scale, size: number | undefined) =>
+    scale === undefined || size === undefined
+        ? scale === size
+        : Math.abs(scale - size) <= scale / 200;
+
 export const WatermarkMenu: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
@@ -63,6 +73,8 @@ export const WatermarkMenu: Component = () => {
     const gate = protectionGate(state, 'setWatermark', 'setPictureWatermark');
     const ready = () => state.selection() !== undefined && !gate.locked();
     const current = () => state.pageMarks()?.watermark;
+    /** Issue #1347 — how the picture stands that is there. */
+    const picture = () => state.pageMarks()?.picture;
     /** A text or a picture (Word's "Picture watermark"). */
     const hasWatermark = () =>
         current() !== undefined || state.pageMarks()?.picture_watermark === true;
@@ -82,8 +94,12 @@ export const WatermarkMenu: Component = () => {
     const [file, setFile] = createSignal<File>();
     /** Why the chosen file is no picture. */
     const [refusal, setRefusal] = createSignal('');
+    /** A size of the document's own stays choosable, like its font. */
+    const [scales, setScales] = createSignal(SCALES);
     const [scale, setScale] = createSignal(0);
     const [washout, setWashout] = createSignal(true);
+    /** What the dialog opened with: OK over it changes nothing. */
+    let opened = { scale: 0, washout: true };
     let fileEl: HTMLInputElement | undefined;
 
     const apply = async (watermark: BridgeWatermark | undefined) => {
@@ -105,8 +121,14 @@ export const WatermarkMenu: Component = () => {
         setOfPicture(state.pageMarks()?.picture_watermark === true);
         setFile(undefined);
         setRefusal('');
-        setScale(0);
-        setWashout(true);
+        const size = picture()?.scale;
+        const pale = picture()?.washout ?? true;
+        const listed = SCALES.findIndex((s) => isScale(s, size));
+        const other = { label: `${Math.round((size ?? 1) * 100)}%`, scale: size };
+        setScales(listed < 0 ? [...SCALES, other] : SCALES);
+        setScale(listed < 0 ? SCALES.length : listed);
+        setWashout(pale);
+        opened = { scale: scale(), washout: pale };
         menu.close({ restoreFocus: false });
         setDialog(true);
     };
@@ -123,17 +145,20 @@ export const WatermarkMenu: Component = () => {
 
     const applyPicture = async () => {
         const chosen = file();
-        const picture = chosen && (await readChosen(chosen));
-        if (!picture) return;
+        const image = chosen && (await readChosen(chosen));
+        if (chosen && !image) return;
         setDialog(false);
-        await cmd.setPictureWatermark(picture, {
-            scale: SCALES[scale()]?.scale,
+        const same = scale() === opened.scale && washout() === opened.washout;
+        if (!image && same) return focusEditorInput();
+        await cmd.setPictureWatermark(image, {
+            scale: scales()[scale()]?.scale,
             washout: washout(),
         });
         focusEditorInput();
     };
 
-    const canApply = () => (ofPicture() ? file() !== undefined : text().trim() !== '');
+    const canApply = () =>
+        ofPicture() ? (file() ?? picture()) !== undefined : text().trim() !== '';
     const applyDialog = () => {
         if (!canApply()) return;
         if (ofPicture()) {
@@ -345,7 +370,8 @@ export const WatermarkMenu: Component = () => {
                                 {t('Select Picture…')}
                             </button>
                             <span class="nge-page-marks__file-name" dir="auto">
-                                {file()?.name ?? t('No picture chosen')}
+                                {file()?.name ??
+                                    t(picture() ? 'Current picture' : 'No picture chosen')}
                             </span>
                             <input
                                 ref={(el) => (fileEl = el)}
@@ -369,11 +395,14 @@ export const WatermarkMenu: Component = () => {
                             <span>{t('Scale')}</span>
                             <select
                                 class="nge-page-marks__input"
-                                value={scale()}
                                 onChange={(e) => setScale(Number(e.currentTarget.value))}
                             >
-                                <For each={SCALES}>
-                                    {(s, i) => <option value={i()}>{t(s.label)}</option>}
+                                <For each={scales()}>
+                                    {(s, i) => (
+                                        <option value={i()} selected={i() === scale()}>
+                                            {t(s.label)}
+                                        </option>
+                                    )}
                                 </For>
                             </select>
                         </label>
