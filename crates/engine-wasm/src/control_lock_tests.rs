@@ -412,6 +412,7 @@ fn put_in(at: Place) -> Vec<Value> {
     let link = json!({"type": "URL", "url": "https://example.com"});
     let mut out = vec![
         json!({"type": "INSERT_HORIZONTAL_LINE"}),
+        json!({"type": "INSERT_TEXT_WRAPPING_BREAK"}),
         json!({"type": "INSERT_EQUATION", "linear": "x", "replace": false}),
         json!({"type": "INSERT_FIELD", "kind": "Page"}),
         json!({"type": "INSERT_TABLE_AT_CARET", "rows": 2, "cols": 2}),
