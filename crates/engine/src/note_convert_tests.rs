@@ -52,7 +52,7 @@ fn with(doc: DocumentTree, pos: LogicalPos, kind: NoteKind, words: &str) -> Docu
 /// "one", "two" and "three", a footnote behind the first two and an endnote
 /// behind the third.
 fn three() -> DocumentTree {
-    let doc = DocumentTree::from_text("one\ntwo\nthree");
+    let doc = DocumentTree::from_paragraphs(["one", "two", "three"].map(str::to_owned));
     let doc = with(doc, at(0, 3), FOOT, "first");
     let doc = with(doc, at(1, 3), FOOT, "second");
     with(doc, at(2, 5), END, "third")
