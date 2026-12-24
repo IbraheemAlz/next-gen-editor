@@ -1,4 +1,5 @@
 import type { RevisionSnapshot, RevisionStory } from '@nge/core';
+import { t } from './language';
 
 /** Issue #440 — where a review-pane row's change sits: the top-level
  *  block, the table nesting depth when it is inside a table cell (or is a
@@ -28,7 +29,7 @@ const STORY_LABELS: Readonly<Record<RevisionStory['area'], string>> = {
  *  body. */
 export function storyLabel(rev: { story?: RevisionStory }): string | undefined {
     if (rev.story === undefined) return undefined;
-    const name = STORY_LABELS[rev.story.area];
+    const name = t(STORY_LABELS[rev.story.area]);
     return rev.story.marker === undefined ? name : `${name} ${rev.story.marker}`;
 }
 
@@ -39,37 +40,37 @@ export function storyLabel(rev: { story?: RevisionStory }): string | undefined {
  *  paragraph-property change as a formatted paragraph; issue #967: a
  *  section-property change as a formatted section). */
 export function kindLabel(rev: RevisionSnapshot): string {
-    if (rev.formatted === 'section') return 'Section formatted';
+    if (rev.formatted === 'section') return t('Section formatted');
     if (rev.para_props) {
-        return 'Paragraph formatted';
+        return t('Paragraph formatted');
     }
     if (rev.row !== undefined) {
         return rev.kind === 'delete' || rev.kind === 'move-from'
-            ? 'Table row deleted'
-            : 'Table row inserted';
+            ? t('Table row deleted')
+            : t('Table row inserted');
     }
     if (rev.mark) {
         switch (rev.kind) {
             case 'insert':
             case 'move-to':
-                return 'Paragraph split';
+                return t('Paragraph split');
             /* Issue #372 — the mark's own formatting change. */
             case 'format':
-                return 'Paragraph mark formatted';
+                return t('Paragraph mark formatted');
             default:
-                return 'Paragraphs merged';
+                return t('Paragraphs merged');
         }
     }
     switch (rev.kind) {
         case 'insert':
-            return 'Inserted';
+            return t('Inserted');
         case 'delete':
-            return 'Deleted';
+            return t('Deleted');
         case 'format':
-            return 'Formatted';
+            return t('Formatted');
         case 'move-from':
-            return 'Moved from';
+            return t('Moved from');
         case 'move-to':
-            return 'Moved to';
+            return t('Moved to');
     }
 }

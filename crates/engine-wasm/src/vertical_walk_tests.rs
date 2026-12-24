@@ -1,5 +1,5 @@
 //! Issue #1072 — Up, Down and clicks in a table that goes over pages: under
-//! the copies of its heading row, past the columns beside, along mirrored
+//! the copies of its heading row, through the columns of a page, along mirrored
 //! margins, through a cut row and beside a merged cell.
 //!
 //! Every test sends real `Command`s to a laid-out document and reads the caret
@@ -284,41 +284,58 @@ fn a_selected_heading_row_is_highlighted_where_it_is_edited() {
     assert!(rects.iter().all(|r| r.y < first), "{rects:?}");
 }
 
-/// Word's way: from the foot of a column Down goes below all the columns of the
-/// page, from its top Up above them, and never into the one beside.
+/// Epic #555 row 40 — the columns of a page come one after the other and
+/// before the next page, each in the same column of cells.
 #[test]
-fn up_and_down_pass_the_columns_beside() {
+fn up_and_down_take_the_columns_of_a_page_in_order() {
     for heading in [false, true] {
         let mut doc = doc(heading);
         doc.body_section.columns = engine::ColumnSpec::equal(2, 36.0);
         let mut e = tests::test_engine_with_doc(doc);
-        /* The first and the last row of each part of the table, by page. */
-        let parts: Vec<Vec<(u32, u32)>> = pages(&e, |pages| {
-            let ends = |t: &TableBox| {
-                let mut rows = t.own_rows().map(|r| r.source_row);
-                let first = rows.next().expect("a row");
-                (first, rows.next_back().unwrap_or(first))
-            };
-            let blocks = pages.iter().map(|p| p.blocks.iter());
-            let tables = blocks.map(|b| b.filter_map(LayoutBlock::as_table));
-            tables.map(|parts| parts.map(ends).collect()).collect()
+        let parts: Vec<usize> = pages(&e, |pages| {
+            let tables = |p: &PageBox| p.blocks.iter().filter_map(LayoutBlock::as_table).count();
+            pages.iter().map(tables).collect()
         });
-        assert_eq!(parts[0].len(), 2, "both columns of page 1: {parts:?}");
-        assert!(!parts[1].is_empty(), "and page 2: {parts:?}");
-        let (foot, below) = (parts[0][0].1, parts[1][0].0);
-        for col in 0..COLS {
-            park(&mut e, cell(foot - 1, col, 1));
-            let there = [foot, below, below + 1].map(|r| Some((r, col)));
-            assert_eq!(walk(&mut e, MoveDirection::Down, 3), there, "{parts:?}");
-            let back = [below, foot, foot - 1].map(|r| Some((r, col)));
-            assert_eq!(walk(&mut e, MoveDirection::Up, 3), back, "{parts:?}");
-        }
-        /* Nothing is above the second column of page 1. */
-        let top = parts[0][1].0;
-        park(&mut e, cell(top + 1, 1, 1));
-        let there = [Some((top, 1)); 2];
-        assert_eq!(walk(&mut e, MoveDirection::Up, 2), there, "{parts:?}");
+        assert_eq!(parts[0], 2, "both columns of page 1: {parts:?}");
+        assert!(parts[1] > 0, "and page 2: {parts:?}");
+        goes_through(&mut e, "two columns");
     }
+}
+
+/// So does the text of a merged cell, whose rows go on in the next column.
+#[test]
+fn a_merged_cell_goes_on_in_the_next_column() {
+    const LINES: u32 = 70;
+    const LAST: u32 = 80;
+    let mut doc = doc(false);
+    doc.body_section.columns = engine::ColumnSpec::equal(2, 36.0);
+    let t = table_of(&mut doc);
+    for r in 2..=LAST {
+        let merged = &mut t.rows.get_mut(r as usize).expect("a row").cells[0];
+        merged.props.v_merge = engine::VMergeRole::Continue;
+    }
+    let lines: Vec<String> = (0..LINES).map(|n| format!("line {n}")).collect();
+    let first = &mut t.rows.get_mut(2).expect("a row").cells[0];
+    first.props.v_merge = engine::VMergeRole::Restart;
+    first.blocks = text_cell(lines.join("\u{2028}")).blocks;
+    let mut e = tests::test_engine_with_doc(doc);
+    let cut = pages(&e, |pages| {
+        let tables = pages[0].blocks.iter().filter_map(LayoutBlock::as_table);
+        let first: Vec<u32> = tables.map(|t| t.rows[0].source_row).collect();
+        first
+    });
+    assert!(cut.len() == 2 && (3..LAST).contains(&cut[1]), "{cut:?}");
+    park(&mut e, cell(1, 0, 1));
+    let mut there = vec![Some((2, 0)); LINES as usize];
+    there.push(Some((LAST + 1, 0)));
+    assert_eq!(walk(&mut e, MoveDirection::Down, LINES + 1), there);
+    let mut back = vec![Some((2, 0)); LINES as usize];
+    back.push(Some((1, 0)));
+    assert_eq!(walk(&mut e, MoveDirection::Up, LINES + 1), back);
+    /* The cells beside it go row by row. */
+    park(&mut e, cell(1, 1, 1));
+    let rows: Vec<_> = (2..=LAST + 1).map(|r| Some((r, 1))).collect();
+    assert_eq!(walk(&mut e, MoveDirection::Down, LAST), rows);
 }
 
 /// The same columns of cells stand further left on every other page.

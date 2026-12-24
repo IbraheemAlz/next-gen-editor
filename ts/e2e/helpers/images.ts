@@ -23,6 +23,8 @@ export interface Img {
     /** The picture's display extent (`<wp:extent>`), EMU. */
     width_emu: number;
     height_emu: number;
+    /** The text runs round it: it stands in no line. */
+    floating?: boolean;
     /** A text box is listed with the pictures (issue #167). */
     text_box?: boolean;
 }

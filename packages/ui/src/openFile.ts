@@ -7,6 +7,7 @@
  * editor can restart under the open.
  */
 import type { Event } from '@nge/core';
+import { t } from './language';
 
 /** The engine's reply, or the sentence for the user when there is none. */
 export async function openPickedFile(
@@ -17,14 +18,16 @@ export async function openPickedFile(
     try {
         bytes = new Uint8Array(await file.arrayBuffer());
     } catch {
-        return (
-            `“${file.name}” could not be read. It may have been moved or changed ` +
-            'since you chose it, or it is a folder.'
+        return t(
+            '“{name}” could not be read. It may have been moved or changed since you chose it, or it is a folder.',
+            { name: file.name },
         );
     }
     try {
         return await open(bytes);
     } catch {
-        return `“${file.name}” could not be opened because the editor restarted. Try again.`;
+        return t('“{name}” could not be opened because the editor restarted. Try again.', {
+            name: file.name,
+        });
     }
 }

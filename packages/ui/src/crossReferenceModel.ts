@@ -5,6 +5,7 @@
  */
 import type { OutlineBookmark, LogicalPos, ReferenceContent, ReferenceTarget } from '@nge/core';
 import { sameLabel } from './captionModel';
+import { t } from './language';
 
 /** A kind of target; a caption's is its label. */
 export interface ReferenceType {
@@ -27,6 +28,10 @@ const TYPES: readonly ReferenceType[] = [
     { id: 'Endnote', shown: 'Endnote' },
     ...['Figure', 'Table', 'Equation'].map((l) => ({ id: CAPTION + l, shown: l })),
 ];
+
+/** What the list calls a type; a caption's label is a word of the document. */
+export const typeName = ({ id, shown }: ReferenceType): string =>
+    id.startsWith(CAPTION) ? shown : t(shown);
 
 /** Word's types, then the labels only this document uses. */
 export function referenceTypes(targets: readonly ReferenceTarget[]): ReferenceType[] {
@@ -68,25 +73,23 @@ type Offer = readonly { readonly content: ReferenceContent; readonly shown: stri
 
 const page = { content: 'Page', shown: 'Page number' } as const;
 const position = { content: 'Position', shown: 'Above/below' } as const;
-const numbers = (of: string) =>
-    [
-        { content: 'Number', shown: `${of} number` },
-        { content: 'NumberAlone', shown: `${of} number (no context)` },
-        { content: 'FullNumber', shown: `${of} number (full context)` },
-    ] as const;
-const note = (of: string): Offer => [
-    { content: 'NoteNumber', shown: `${of} number` },
-    page,
-    position,
-    { content: 'NoteMark', shown: `${of} number (formatted)` },
-];
+const paragraphNumbers = [
+    { content: 'Number', shown: 'Paragraph number' },
+    { content: 'NumberAlone', shown: 'Paragraph number (no context)' },
+    { content: 'FullNumber', shown: 'Paragraph number (full context)' },
+] as const;
+const headingNumbers = [
+    { content: 'Number', shown: 'Heading number' },
+    { content: 'NumberAlone', shown: 'Heading number (no context)' },
+    { content: 'FullNumber', shown: 'Heading number (full context)' },
+] as const;
 
 /** What a reference to a type can repeat, in Word's words. */
 export function contents(type: string): Offer {
     switch (type) {
         case 'NumberedItem':
             return [
-                ...numbers('Paragraph'),
+                ...paragraphNumbers,
                 { content: 'Text', shown: 'Paragraph text' },
                 page,
                 position,
@@ -95,19 +98,30 @@ export function contents(type: string): Offer {
             return [
                 { content: 'Text', shown: 'Heading text' },
                 page,
-                ...numbers('Heading'),
+                ...headingNumbers,
                 position,
             ];
         case 'Bookmark':
             return [
                 { content: 'Text', shown: 'Bookmark text' },
                 page,
-                ...numbers('Paragraph'),
+                ...paragraphNumbers,
                 position,
             ];
         case 'Footnote':
+            return [
+                { content: 'NoteNumber', shown: 'Footnote number' },
+                page,
+                position,
+                { content: 'NoteMark', shown: 'Footnote number (formatted)' },
+            ];
         case 'Endnote':
-            return note(type);
+            return [
+                { content: 'NoteNumber', shown: 'Endnote number' },
+                page,
+                position,
+                { content: 'NoteMark', shown: 'Endnote number (formatted)' },
+            ];
         default:
             return [
                 { content: 'Text', shown: 'Entire caption' },

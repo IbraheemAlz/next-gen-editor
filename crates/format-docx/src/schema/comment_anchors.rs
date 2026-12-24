@@ -95,6 +95,9 @@ pub struct CommentPlan {
     /// Issue #282 — the source `<w:document>` root attributes: a patched
     /// paragraph is re-read under them to verify the splice.
     root_attrs: Vec<(String, String)>,
+    /// The style of a reference run made here: the document's own for Word's
+    /// `CommentReference`, when it has one.
+    mark_style: Option<String>,
 }
 
 fn para_key(p: &Paragraph) -> usize {
@@ -202,6 +205,7 @@ impl CommentPlan {
         let mut plan = Self {
             live: doc.comment_defs.keys().copied().collect(),
             root_attrs: root_attrs.to_vec(),
+            mark_style: mark_style(doc),
             ..Self::default()
         };
         for r in &doc.comment_ranges {
@@ -502,7 +506,7 @@ pub fn keep_marker(p: &Paragraph, mk: &SourceMarker) -> bool {
 /// Write a synthesized range marker.
 pub fn push_range_marker(kind: CommentAnchorKind, id: u32, out: &mut String) {
     if kind != CommentAnchorKind::Reference {
-        out.push_str(&CommentAnchor { kind, id }.element());
+        out.push_str(&CommentAnchor { kind, id }.element(None));
     }
 }
 
@@ -519,19 +523,28 @@ pub fn after_range_end(id: u32, synthesized: bool, out: &mut String) {
         AnchorMode::Patch if !synthesized => return,
         _ => {}
     }
-    let emit = WRITE_COMMENT_PLAN.with(|c| {
+    WRITE_COMMENT_PLAN.with(|c| {
         let mut plan = c.borrow_mut();
         let Some(plan) = plan.as_mut() else {
-            return false;
+            return;
         };
-        plan.ranged.contains(&id)
+        if plan.ranged.contains(&id)
             && !plan.present.contains(&(CommentAnchorKind::Reference, id))
             && plan.synthesized_refs.insert(id)
+        {
+            let kind = CommentAnchorKind::Reference;
+            out.push_str(&CommentAnchor { kind, id }.element(plan.mark_style.as_deref()));
+        }
     });
-    if emit {
-        let kind = CommentAnchorKind::Reference;
-        out.push_str(&CommentAnchor { kind, id }.element());
-    }
+}
+
+/// [`CommentPlan::mark_style`] of `doc`.
+fn mark_style(doc: &DocumentTree) -> Option<String> {
+    let own = doc.char_style_answering_to(engine::COMMENT_MARK_STYLE);
+    /* A `styles.xml` made of the model defines Word's. */
+    let words =
+        || (!crate::writer::source_bytes_trusted()).then(|| engine::COMMENT_MARK_STYLE.into());
+    own.or_else(words)
 }
 
 /// The tombstoned comments of `doc` that are not live again: the ones whose

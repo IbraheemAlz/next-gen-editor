@@ -959,7 +959,6 @@ fn block_lines(
             LayoutBlock::Paragraph(p) => collect_paragraph_line_geom(
                 p,
                 &LineFrame {
-                    part: FlowPart::default(),
                     x,
                     y,
                     left: x,
@@ -981,7 +980,7 @@ fn block_lines(
                     (x + t.origin.x, y + t.origin.y),
                     TableLines {
                         copies: true,
-                        ..TableLines::of(FlowPart::default(), faces)
+                        ..TableLines::of(faces)
                     },
                     &mut out,
                 );

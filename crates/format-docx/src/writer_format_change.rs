@@ -41,7 +41,9 @@ use engine::{
 };
 
 use super::change_tags::ChangeTags;
-use super::{fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children};
+use super::{
+    fragment_qname, ppr_children, push_escaped_attr, revision_ids, rpr_children, signature_of,
+};
 
 /// `style` (the formatting of the run segment at byte `off`) with the
 /// `<w:rPrChange>` of the first `FormatChange` covering `off`, unless the
@@ -71,13 +73,14 @@ pub(super) fn with_format_change(mut style: SpanStyle, para: &Paragraph, off: us
 /// token, FRESH for one made here.
 fn open_record(name: &str, rev: &Revision) -> String {
     let mut xml = format!("<{name} w:id=\"{}", revision_ids::token(rev.id));
+    let (author, date) = signature_of(rev);
     /* `w:author` is required by CT_TrackChange; `w:date` is optional. */
     xml.push_str("\" w:author=\"");
-    push_escaped_attr(&rev.author, &mut xml);
+    push_escaped_attr(author, &mut xml);
     xml.push('"');
-    if !rev.date.is_empty() {
+    if !date.is_empty() {
         xml.push_str(" w:date=\"");
-        push_escaped_attr(&rev.date, &mut xml);
+        push_escaped_attr(date, &mut xml);
         xml.push('"');
     }
     xml.push('>');

@@ -496,16 +496,15 @@ fn linked(text: &str) -> Block {
             start: 0,
             end: text.len() as u32,
             target: "https://example.com/a".into(),
-            attrs: Vec::new(),
+            ..Default::default()
         }],
         ..Paragraph::default()
     })
 }
 
-/// A header, a footer and a note are parts of their own: they bind their own
-/// prefixes and name their own pictures.
-#[test]
-fn a_header_a_footer_and_a_note_hold_boxes_drawings_and_pictures() {
+/// A document made here with a text box, a group and a picture each in its
+/// header, its footer and a note.
+pub(in crate::writer) fn drawings_everywhere() -> DocumentTree {
     let mut linked_group = group();
     if let Some(t) = linked_group[2].text.as_mut() {
         t.story.body = vec![linked("a link in a shape")];
@@ -553,7 +552,14 @@ fn a_header_a_footer_and_a_note_hold_boxes_drawings_and_pictures() {
             ..NoteStory::default()
         },
     );
-    let back = saved(&doc);
+    doc
+}
+
+/// A header, a footer and a note are parts of their own: they bind their own
+/// prefixes and name their own pictures.
+#[test]
+fn a_header_a_footer_and_a_note_hold_boxes_drawings_and_pictures() {
+    let back = saved(&drawings_everywhere());
     let header = back.headers.values().next().expect("a header");
     let footer = back.footers.values().next().expect("a footer");
     let note = &back.footnote_stories[&1].body[1..];

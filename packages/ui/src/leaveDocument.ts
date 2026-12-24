@@ -15,6 +15,7 @@
  */
 import type { EngineClientLike } from '@nge/core';
 import type { PickedFile } from './fileAccess';
+import { t } from './language';
 import type { SaveOutcome } from './saveFlow';
 
 /** What is about to replace the document. */
@@ -167,13 +168,24 @@ export function leaveQuestion(
     documentName: string | undefined,
     known = true,
 ): string {
-    const subject = documentName ? `“${documentName}”` : 'This document';
-    const state = known ? 'has changes that are not saved.' : 'may have changes that are not saved.';
-    const next =
+    const state = documentName
+        ? t(
+              known
+                  ? '“{name}” has changes that are not saved.'
+                  : '“{name}” may have changes that are not saved.',
+              { name: documentName },
+          )
+        : t(
+              known
+                  ? 'This document has changes that are not saved.'
+                  : 'This document may have changes that are not saved.',
+          );
+    const next = t(
         reason === 'new'
             ? 'The new document takes its place in this window.'
             : reason === 'open'
               ? 'The file you open takes its place in this window.'
-              : 'Closing it leaves an empty document in this window.';
-    return `${subject} ${state} ${next} If you don’t save, the changes are lost.`;
+              : 'Closing it leaves an empty document in this window.',
+    );
+    return `${state} ${next} ${t('If you don’t save, the changes are lost.')}`;
 }
