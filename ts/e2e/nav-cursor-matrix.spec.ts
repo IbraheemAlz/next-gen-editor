@@ -587,6 +587,14 @@ test('row 21: PageDown / PageUp move by the viewport height and keep the sticky 
     page,
 }) => {
     await openText(page, lines(150));
+    /* Each step lands on the top of a line, so two down and two up meet again
+     * for some heights of the view only (#1032): this one, however many rows
+     * the toolbar has. */
+    const view = page.locator('.editor-viewport');
+    const { width, height } = page.viewportSize()!;
+    const now = await view.evaluate((v) => v.clientHeight);
+    await page.setViewportSize({ width, height: height + 400 - now });
+    await expect.poll(() => view.evaluate((v) => v.clientHeight)).toBe(400);
     await park(page, top(0), 9);
     const s0 = await sel(page);
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
