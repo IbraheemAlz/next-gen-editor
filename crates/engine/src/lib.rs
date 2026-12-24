@@ -575,6 +575,10 @@ mod table_props;
 pub use table_props::{
     AutoFit, CellPropsEdit, ColumnPropsEdit, RowPropsEdit, SharedTableProps, TablePropsEdit,
 };
+/// Issue #1175 — a line of a table that is dragged.
+mod table_lines;
+#[cfg(test)]
+mod table_lines_tests;
 #[cfg(test)]
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
@@ -4353,8 +4357,8 @@ pub struct InlineObject {
     )]
     pub drawing: Option<std::sync::Arc<drawing::Drawing>>,
     /// Issue #1338 — how a PICTURE is shown, read from its `<pic:spPr>`: the
-    /// outline it is cut to, what lies behind it and its border. Its frame
-    /// says nothing: size, crop and turn are the picture's own
+    /// outline it is cut to, what lies behind it, its border and its shadow. Its
+    /// frame says nothing: size, crop and turn are the picture's own
     /// ([`InlineKind::Image`]). `None` for a plain picture and for every other
     /// object. A read-only view like [`Self::drawing`]: a save writes
     /// [`Self::source_xml`].
@@ -13099,7 +13103,7 @@ impl DocumentTree {
             let parts = self.pasted_into(&one, at, &pasted, above, None).blocks;
             Some((parts, stamp))
         });
-        let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
+        let Pasted { blocks, caret, cut } = self.pasted_into(into, offset, &pasted, above, review);
         let like = like.filter(|(parts, _)| parts.len() == blocks.len());
         let (container, idx) = split_block_path(target);
         let last = idx + blocks.len() as u32 - 1;
@@ -13129,7 +13133,7 @@ impl DocumentTree {
         if above {
             out.remap_block_splice(&container, idx, 0, last - idx);
         } else {
-            out.remap_paragraph_split(target, offset);
+            out.remap_paragraph_split(target, cut);
             out.remap_block_splice(&container, idx + 1, 0, last - idx - 1);
         }
         if pasted.len() >= 2 {

@@ -1230,6 +1230,13 @@ pub enum Event {
         /// Those with a file that is not used.
         refused: Vec<RefusedFont>,
     },
+    /// Issue #1175 — reply to [`crate::Command::GetTableFrames`]: the tables
+    /// on `page` of the text that is being edited. A table in a cell comes
+    /// behind the one it stands in.
+    TableFrames {
+        page: u32,
+        tables: Vec<crate::TableFrame>,
+    },
 }
 
 /// Defines [`ErrorKind`], `ErrorKind::ALL` and `ErrorKind::name()` from ONE

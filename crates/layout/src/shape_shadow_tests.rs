@@ -179,6 +179,28 @@ fn a_shape_without_a_fill_throws_the_shadow_of_its_line() {
     assert!(close(at, [-2.0, -2.0, 102.0, 52.0], 0.01), "{at:?}");
 }
 
+/// A line has no inside, whatever its style fills shapes with; an outline of
+/// very many pieces has fewer fills.
+#[test]
+fn a_line_and_a_long_outline_throw_one_too() {
+    let mut s = shape("line", offset());
+    assert!(fills(&s).is_empty(), "nothing is there");
+    s.line = Some(ShapeLine {
+        width_emu: 4_000,
+        paint: ShapeFill::Solid([0, 0, 255, 255]),
+        ..Default::default()
+    });
+    assert!(fills(&s).iter().all(|f| f.stroke.is_some()));
+    assert!(!fills(&s).is_empty());
+
+    s = shape("rect", offset());
+    let points = (1..5_000).map(|i| format!("L {} {}\n", i % 100, i / 100));
+    let points: String = points.collect();
+    s.geometry = ShapeGeometry::Custom(format!("p w=100 h=50\nM 0 0\n{points}Z\n"));
+    let count = fills(&s).len();
+    assert!((1..=4).contains(&count), "{count}");
+}
+
 /// Sizes at the model's bounds, no numbers: finite paths, no panic.
 #[test]
 fn hostile_shadows_end() {

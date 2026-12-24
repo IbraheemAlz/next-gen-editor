@@ -191,13 +191,13 @@ pub(crate) fn row_states_widths(row: &TableRow) -> bool {
 
 /// Issue #986 — the widths `row` states for the columns it skips follow the
 /// grid ([`TableRow::restate_gap_widths`]); `true` when one of them moved.
-fn restate_gaps(grid: &[i32], row: &mut TableRow) -> bool {
+pub(crate) fn restate_gaps(grid: &[i32], row: &mut TableRow) -> bool {
     let was = (row.props.width_before, row.props.width_after);
     row.restate_gap_widths(grid);
     was != (row.props.width_before, row.props.width_after)
 }
 
-fn set<T: PartialEq>(slot: &mut T, value: T, changed: &mut bool) {
+pub(crate) fn set<T: PartialEq>(slot: &mut T, value: T, changed: &mut bool) {
     if *slot != value {
         *slot = value;
         *changed = true;
@@ -631,7 +631,7 @@ impl Table {
     /// Take `measured` — the widths the columns are laid out with, in twips
     /// — for the grid; a list that does not fit the grid is ignored (the
     /// grid is then the best there is).
-    fn adopt_measured(&mut self, measured: &[i32], room: i32, changed: &mut bool) {
+    pub(crate) fn adopt_measured(&mut self, measured: &[i32], room: i32, changed: &mut bool) {
         self.ensure_grid(room, changed);
         if measured.len() == self.grid.len() && measured.iter().all(|&w| w > 0) {
             self.grid = measured

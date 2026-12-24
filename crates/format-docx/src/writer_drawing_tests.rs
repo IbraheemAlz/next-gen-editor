@@ -3,8 +3,9 @@
 use crate::reader::read_docx;
 use crate::writer::save_docx;
 use engine::drawing::{
-    ArrowHead, ArrowKind, ArrowSize, Drawing, GradientRun, Shape, ShapeFill, ShapeFrame,
-    ShapeGeometry, ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin, ShapeText,
+    ArrowHead, ArrowKind, ArrowSize, Drawing, GradientRun, LineStripes, Shape, ShapeFill,
+    ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin, ShapeShadow,
+    ShapeText,
 };
 use engine::{
     Block, DocumentTree, FloatAnchor, FloatOffset, Hyperlink, ImageBlob, ImageCrop, InlineKind,
@@ -260,6 +261,47 @@ fn a_flat_line_with_two_arrows_survives() {
     let doc = DocumentTree::from_blocks([holding(vec![object.clone()])]);
     let back = saved(&doc);
     assert_eq!(objects(&back, 0)[0].drawing, object.drawing);
+}
+
+/// Issues #1338 / #942 — a copied shape keeps them.
+#[test]
+fn a_shadow_and_a_compound_line_survive() {
+    let stripes = [
+        LineStripes::Double,
+        LineStripes::ThickThin,
+        LineStripes::ThinThick,
+        LineStripes::Triple,
+    ];
+    let aligns = [
+        [0, 0],
+        [50_000, 100_000],
+        [100_000, 50_000],
+        [50_000, 50_000],
+    ];
+    let shapes = stripes
+        .into_iter()
+        .zip(aligns)
+        .map(|(stripes, align)| Shape {
+            frame: whole(),
+            line: Some(ShapeLine {
+                width_emu: 57_150,
+                paint: ShapeFill::Solid([0, 112, 192, 255]),
+                stripes,
+                ..Default::default()
+            }),
+            shadow: Some(Box::new(ShapeShadow {
+                color: [0, 0, 0, 102],
+                blur_emu: 50_800,
+                distance_emu: 38_100,
+                direction: 2_700_000,
+                scale: [90_000, -19_000],
+                skew: [0, 1_200_000],
+                align,
+                turns: align[0] == 0,
+            })),
+            ..Default::default()
+        });
+    survives(shapes.collect());
 }
 
 fn png() -> Vec<u8> {

@@ -1,17 +1,26 @@
-//! Issue #947 — "Edit data": what a chart shows, told and changed.
+//! Issue #947 — "Edit data": what a chart shows, told and changed; and
+//! Insert > Chart.
 //!
 //! A chart is addressed like a picture (`Engine::resolve_story_image`). Its
 //! part belongs to the document, not to the story it stands in, so the edit
 //! is one of the whole document: one undo step, none when the chart says it
 //! already. `format_docx::chart_edit` holds the rules and keeps the workbook
-//! in step.
+//! in step. A new chart goes where a picture does (`picture_insert`).
 
-use crate::{BridgeBlockPath, Engine, bridge_to_engine_path, full_page_rect};
+use crate::cell_paste::adopt_fragment;
+use crate::picture_insert::landing_place;
+use crate::{BridgeBlockPath, Engine};
+use crate::{bridge_to_engine_path, full_page_rect, ordered, to_bridge_pos};
 use bridge::{ChartKind, ChartLegendPlace, ErrorKind, Event};
 use engine::chart::LegendPosition;
+use engine::html::HtmlAdoption;
 use format_docx::chart_edit::{
-    ChartChoice, ChartData, ChartEditError, MAX_ROWS, MAX_SERIES, SeriesData, chart_of, with_chart,
+    ChartChoice, ChartData, ChartEditError, MAX_ROWS, MAX_SERIES, SeriesData, chart_of, new_chart,
+    with_chart,
 };
+
+/// A new chart is as large as Word's: 6 x 3.5 inches, 15.2 x 8.9 cm.
+const NEW_CHART_EMU: (i64, i64) = (5_486_400, 3_200_400);
 
 const KINDS: [(ChartKind, ChartChoice); 6] = [
     (ChartKind::Column, ChartChoice::Column),
@@ -92,6 +101,25 @@ fn from_wire(data: bridge::ChartData) -> ChartData {
     }
 }
 
+/// Why the command `name` cannot make a chart say what it was given.
+fn refusal(name: &str, why: ChartEditError) -> Event {
+    let (kind, why) = match why {
+        ChartEditError::Unknown => (
+            ErrorKind::UnsupportedHere,
+            "the numbers of this kind of chart cannot be changed here".to_owned(),
+        ),
+        ChartEditError::Locked => (
+            ErrorKind::UnsupportedHere,
+            "the numbers of this chart come from cells that cannot be changed here".to_owned(),
+        ),
+        ChartEditError::Size => (
+            ErrorKind::OutOfRange,
+            format!("a chart has 1 to {MAX_ROWS} rows and 1 to {MAX_SERIES} series"),
+        ),
+    };
+    Event::error_kind(kind, format!("{name}: {why}"))
+}
+
 impl Engine {
     /// The part of the chart anchored at `(path, at)` of `story`.
     fn chart_at(
@@ -141,22 +169,10 @@ impl Engine {
             Ok(part) => part,
             Err(e) => return *e,
         };
-        let refused = |kind, why: &str| Event::error_kind(kind, format!("{NAME}: {why}"));
         let doc = match with_chart(self.undo.current(), &part, &from_wire(data)) {
             Ok(Some(doc)) => doc,
             Ok(None) => return self.selection_changed(),
-            Err(ChartEditError::Unknown) => {
-                let why = "the numbers of this kind of chart cannot be changed here";
-                return refused(ErrorKind::UnsupportedHere, why);
-            }
-            Err(ChartEditError::Locked) => {
-                let why = "the numbers of this chart come from cells that cannot be changed here";
-                return refused(ErrorKind::UnsupportedHere, why);
-            }
-            Err(ChartEditError::Size) => {
-                let why = format!("a chart has 1 to {MAX_ROWS} rows and 1 to {MAX_SERIES} series");
-                return refused(ErrorKind::OutOfRange, &why);
-            }
+            Err(why) => return refusal(NAME, why),
         };
         self.push_edit(doc);
         self.invalidate_layout_snapshot();
@@ -165,5 +181,44 @@ impl Engine {
             return *e;
         }
         self.selection_changed()
+    }
+
+    /// `Command::InsertChart`.
+    pub(crate) fn do_insert_chart(&mut self, data: bridge::ChartData) -> Event {
+        const NAME: &str = "InsertChart";
+        let refused = |kind, why: &str| Event::error_kind(kind, format!("{NAME}: {why}"));
+        let Some(sel) = self.settled_selection() else {
+            return refused(ErrorKind::NoSelection, "no caret (set a selection first)");
+        };
+        let (start, end) = ordered(sel.anchor, sel.caret);
+        /* A story's tree on its page: a chart is made to fit there. */
+        let doc = self.with_selection_page(engine::DocumentTree::clone);
+        let (mut base, at) = match self.replace_base(NAME, &doc, &start, end) {
+            Ok(base) => base,
+            Err(e) => return *e,
+        };
+        let pos = landing_place(&mut base, at);
+        let room = base.text_area_at(&pos.path);
+        let (w, h) = NEW_CHART_EMU;
+        let size = engine::shrink_to_fit(w, h, room.width_emu, room.page_height_emu);
+        /* The names of its files are free in the whole document: a story's
+        tree does not know the package. */
+        let whole = self.undo.current();
+        let new = new_chart(whole, &from_wire(data), size, whole.next_drawing_id());
+        let new = match new {
+            Ok(new) => new,
+            Err(why) => return refusal(NAME, why),
+        };
+        let files = HtmlAdoption {
+            media: new.parts,
+            charts: new.charts,
+            ..HtmlAdoption::default()
+        };
+        let _no_notes = adopt_fragment(&mut base, files);
+        let Some((tree, _)) = base.insert_object_at(&pos, new.object) else {
+            let why = "the caret does not address a paragraph";
+            return refused(ErrorKind::NotInParagraph, why);
+        };
+        self.commit_new_object(tree, &base, to_bridge_pos(pos), "Chart inserted")
     }
 }

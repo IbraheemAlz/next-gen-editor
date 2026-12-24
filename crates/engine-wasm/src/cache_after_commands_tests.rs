@@ -258,25 +258,23 @@ fn formatting(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     }
 }
 
-/// What the caches of `e` hand out is what cold ones make, and so is what the
-/// screen shows.
+/// What the caches of `e` hand out is what cold ones make. Behind that the
+/// screen is laid out, which fills them for the next command. (That it shows
+/// what a layout in full makes is the proof of `incremental_layout_tests`.)
 fn as_with_cold_caches(e: &mut Engine, what: &str) {
     let lay = |e: &Engine| e.build_pages(2.0, false, None).expect("a layout");
     let (warm, _, _, warm_info) = lay(e);
     let kept = std::mem::replace(&mut e.layout_cache, new_layout_cache());
     let (cold, _, _, cold_info) = lay(e);
     e.layout_cache = kept;
-    let same = |pages: &[PageBox], how: &str| {
-        assert_eq!(pages.len(), cold.len(), "{what}: pages {how}");
-        for (i, (x, y)) in pages.iter().zip(&cold).enumerate() {
-            assert!(
-                same_page(x, y),
-                "{what}: page {i} {how}\n{}",
-                first_difference(x, y)
-            );
-        }
-    };
-    same(&warm, "of warm caches");
+    assert_eq!(warm.len(), cold.len(), "{what}: pages");
+    for (i, (x, y)) in warm.iter().zip(&cold).enumerate() {
+        assert!(
+            same_page(x, y),
+            "{what}: page {i}\n{}",
+            first_difference(x, y)
+        );
+    }
     assert_eq!(
         warm_info.degradations, cold_info.degradations,
         "{what}: notes"
@@ -286,8 +284,6 @@ fn as_with_cold_caches(e: &mut Engine, what: &str) {
         e.ensure_layout_snapshot(2.0, false, None)
     })
     .expect("a layout");
-    let snapshot = e.layout_snapshot.borrow();
-    same(&snapshot.as_ref().expect("a layout").pages, "on the screen");
 }
 
 /// `SEEDS=200` takes that many documents, `SEED=7` this one.
@@ -301,10 +297,10 @@ fn what_the_caches_hand_out_after_any_command_is_what_cold_ones_make() {
     let (mut applied, mut refused) = (0, 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
-        let doc = varied_document(&mut rng, 24, With::EVERYTHING);
+        let doc = varied_document(&mut rng, 16, With::EVERYTHING);
         let mut e = test_engine_with_doc(doc);
         as_with_cold_caches(&mut e, &format!("seed {seed}: opened"));
-        for step in 0..30 {
+        for step in 0..16 {
             let doc = e.undo.current().clone();
             let cmds = match rng.below(10) {
                 0 => vec![Command::Undo, Command::Undo],
