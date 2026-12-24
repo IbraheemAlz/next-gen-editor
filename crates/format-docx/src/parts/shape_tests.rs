@@ -542,7 +542,10 @@ fn a_vml_group_with_text_has_its_own_size_and_place() {
     let InlineKind::TextBox { story, .. } = &all[0].kind else {
         panic!("one text can be typed into")
     };
-    assert_eq!((story.inset_left_emu, story.inset_top_emu), (25_400, 12_700));
+    assert_eq!(
+        (story.inset_left_emu, story.inset_top_emu),
+        (25_400, 12_700)
+    );
     assert_eq!(story.v_align, engine::TextBoxVAlign::Center);
 }
 
@@ -651,7 +654,10 @@ fn a_line_takes_its_corners_and_dashes_from_the_first_that_names_them() {
         <v:stroke dashstyle=\"dash\"/></v:shape>";
     let all = objects_of(&pict(vml));
     let line = drawing_of(&all[0]).shapes[0].line.clone().expect("a line");
-    assert_eq!((line.join, line.dash), (ShapeLineJoin::Miter, vec![4_000, 3_000]));
+    assert_eq!(
+        (line.join, line.dash),
+        (ShapeLineJoin::Miter, vec![4_000, 3_000])
+    );
 }
 
 /// In a drawing's text left and right are sides of the box; the model's start
@@ -775,12 +781,8 @@ fn what_is_written_once_is_not_read_without_end() {
         "<a:spPr><a:gradFill><a:gsLst>{}</a:gsLst></a:gradFill></a:spPr>",
         stop.repeat(1_000)
     );
-    let fill = ShapeTheme::read(None, None).fill(
-        &parse(props.as_bytes())[0],
-        None,
-        &HashMap::new(),
-        None,
-    );
+    let fill =
+        ShapeTheme::read(None, None).fill(&parse(props.as_bytes())[0], None, &HashMap::new(), None);
     let Some(ShapeFill::Gradient(g)) = fill else {
         panic!("{fill:?}")
     };

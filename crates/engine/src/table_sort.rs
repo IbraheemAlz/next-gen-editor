@@ -18,7 +18,7 @@
 //! rule fall back to their exact spelling. Empty cells come first, last in
 //! a descending sort.
 
-use crate::{BlockPath, BodyFragment, BodyPassthrough, CellMove, DocumentTree};
+use crate::{BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, PathStep};
 use crate::{Table, TableRow, VMergeRole};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -367,8 +367,11 @@ fn closes(f: &BodyFragment) -> Option<u32> {
 /// `row`, which moved to where `was` stood, gets the ends of the `shared`
 /// envelopes that `was` had, instead of its own.
 fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
-    let is_shared =
-        |f: &BodyFragment| opens(f).or(closes(f)).is_some_and(|id| shared.contains(&id));
+    let is_shared = |f: &BodyFragment| {
+        opens(f)
+            .or(closes(f))
+            .is_some_and(|id| shared.contains(&id))
+    };
     let part = |list: &[BodyFragment], wanted: bool| -> Vec<BodyFragment> {
         let kept = list.iter().filter(|f| is_shared(f) == wanted);
         kept.cloned().collect()
@@ -455,12 +458,52 @@ impl DocumentTree {
         }) else {
             return Ok(None);
         };
-        /* Comment anchors go with their rows; list items renumber in the
-        new order. */
-        out.remap_table_cells(table_path, |row, col| match moved.get(row as usize) {
-            Some(&to) if to != row => CellMove::To { row: to, col },
-            _ => CellMove::Keep,
-        });
+        out.move_comments_with_rows(table_path, &moved);
+        /* List items renumber in the new order. */
         Ok(Some(out.with_list_markers_refreshed()))
+    }
+
+    /// Comments follow the rows of the table at `table`, whose row `r` is
+    /// row `moved[r]` now. One over several rows covers them wherever they
+    /// went, from the first to the last.
+    fn move_comments_with_rows(&mut self, table: &BlockPath, moved: &[u32]) {
+        let d = table.steps.len();
+        let row_of = |p: &LogicalPos| match p.path.steps.get(d) {
+            Some(PathStep::Cell { row, .. }) if p.path.steps[..d] == table.steps[..] => {
+                Some(*row as usize).filter(|r| *r < moved.len())
+            }
+            _ => None,
+        };
+        let mut ranges = std::mem::take(&mut self.comment_ranges);
+        for range in &mut ranges {
+            let (from, to) = (row_of(&range.start), row_of(&range.end));
+            let ends = [
+                (&mut range.start, from, false),
+                (&mut range.end, to, true),
+            ];
+            /* An end outside the table: every row on its side is covered. */
+            let covered = from.unwrap_or(0)..=to.unwrap_or(moved.len() - 1);
+            for (pos, row, at_end) in ends {
+                let Some(row) = row else { continue };
+                let rows = moved.get(covered.clone()).unwrap_or(&moved[row..=row]);
+                let goal = if at_end { rows.iter().max() } else { rows.iter().min() };
+                let goal = goal.copied().unwrap_or(moved[row]);
+                if goal != moved[row]
+                    && let Some(edge) = self.row_edge(table, goal, at_end)
+                {
+                    *pos = edge;
+                } else if let PathStep::Cell { row: at, .. } = &mut pos.path.steps[d] {
+                    *at = moved[row];
+                }
+            }
+        }
+        self.comment_ranges = ranges;
+    }
+
+    /// Where the text of row `row` begins or ends.
+    fn row_edge(&self, table: &BlockPath, row: u32, at_end: bool) -> Option<LogicalPos> {
+        let cells = self.table_at_path(table)?.rows.get(row as usize)?.cells.len();
+        let col = if at_end { cells.saturating_sub(1) } else { 0 };
+        self.cell_edge(table, row, col as u32, at_end)
     }
 }

@@ -340,13 +340,15 @@ fn the_pdf_draws_the_shapes() {
 }
 
 /// The texts of a group with several text boxes cannot be typed into yet
-/// (#940), but they are text: a screen reader and the exports have them all.
+/// (#940), but they are text: a screen reader and the exports have them all,
+/// without what is hidden in them (#857).
 #[test]
 fn the_texts_of_a_group_are_read_and_exported() {
     let shape = |t: &str| {
         format!(
             "<wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"/></wps:spPr><wps:txbx><w:txbxContent>\
-             <w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+             <w:p><w:r><w:t>{t}</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>secret</w:t></w:r></w:p>\
+             </w:txbxContent></wps:txbx></wps:wsp>"
         )
     };
     let body = format!(
@@ -380,10 +382,14 @@ fn the_texts_of_a_group_are_read_and_exported() {
         ]
     );
     let doc = e.undo.current();
-    assert!(doc.to_plain_text().contains("Director\nSales"));
+    assert_eq!(doc.to_plain_text(), "Director\nSales");
+    assert_eq!(doc.word_count(), 2);
     let html = format_html::to_html(doc);
-    assert!(html.contains("Director") && html.contains("Sales"), "{html}");
-    assert!(!html.contains("cid:"), "{html}");
+    assert!(
+        html.contains("Director") && html.contains("Sales"),
+        "{html}"
+    );
+    assert!(!html.contains("secret") && !html.contains("cid:"), "{html}");
 }
 
 /// One red shape of `cx` x `cy` EMU turned by `rot`, in line with the text;

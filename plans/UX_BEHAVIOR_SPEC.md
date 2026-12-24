@@ -354,7 +354,7 @@ A match lies in one paragraph, across its formatting runs. Body first (a text bo
 | `ا أ إ آ`, `ي ى`, `ة ه` | different letters | Treat … as the same |
 | No-break and other spaces, curly quotes, hyphens | equal to the plain one | |
 
-A line break inside a paragraph equals a space. A picture, a page break and a live field (a page number) are never inside a match; text deleted under Track Changes is not there. A match never holds half a letter (a letter without its marks, one letter of a lam-alef).
+A line break inside a paragraph equals a space. A picture, a page break and a live field (a page number) are never inside a match; text deleted under Track Changes is not there, and neither is hidden text: a search never shows what the page does not (a match may span it: `AB`, hidden words, `CD` is found as `ABCD`). A match never holds half a letter (a letter without its marks, one letter of a lam-alef).
 
 *Our decision where the two differ:* Word for the web lets harakat count and offers no Arabic option. Our users write Arabic, desktop Word has these options, and Google Docs ignores harakat too.
 
@@ -368,6 +368,7 @@ A line break inside a paragraph equals a space. A picture, a page break and a li
 4. In review mode each replacement is recorded as a typed one is: a deletion and an insertion.
 5. A read-only or comments-only document can be searched; the buttons are off and say why. In a protected form only the form's own controls are replaced in, and the pane says how many places stayed as before.
 6. Arabic text that is all a paragraph holds after the replacement makes it right-to-left, as when it is typed there.
+7. Hidden text is never replaced. Hidden words inside a match stay in the document, behind the new text.
 
 A match in a text box inside a header, a footer, a note or a nested table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #162.
 

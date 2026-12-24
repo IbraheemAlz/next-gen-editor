@@ -507,9 +507,18 @@ fn braced(p: &Paragraph) -> String {
 #[test]
 fn hidden_text_stays_when_what_is_around_it_is_replaced() {
     let around = || doc_of(para("x ABsecretCD y").apply_style(4, 10, hidden()));
-    assert_eq!(braced(first(&replaced(&around(), "abcd", "Z"))), "x Z{secret} y");
-    assert_eq!(braced(first(&replaced(&around(), "abcd", ""))), "x {secret} y");
-    assert_eq!(braced(first(&replaced(&around(), "bc", "-"))), "x A-{secret}D y");
+    assert_eq!(
+        braced(first(&replaced(&around(), "abcd", "Z"))),
+        "x Z{secret} y"
+    );
+    assert_eq!(
+        braced(first(&replaced(&around(), "abcd", ""))),
+        "x {secret} y"
+    );
+    assert_eq!(
+        braced(first(&replaced(&around(), "bc", "-"))),
+        "x A-{secret}D y"
+    );
     assert_eq!(
         braced(first(&reviewed(&around(), "abcd", "Z"))),
         "x [+Z][-AB]{secret}[-CD] y"
@@ -613,7 +622,10 @@ fn one_by_one(p: &Paragraph, matches: &[(u32, u32)], text: &str) -> Paragraph {
         p.fields.retain(|f| {
             !f.is_local() || f.end <= start || end <= f.start || (f.start <= start && end <= f.end)
         });
-        let first = p.text[start as usize..].chars().next().expect("a character");
+        let first = p.text[start as usize..]
+            .chars()
+            .next()
+            .expect("a character");
         let first = start + first.len_utf8() as u32;
         if text.is_empty() {
             p = p.delete_text(start, end);
@@ -712,7 +724,12 @@ fn one_pass_comes_to_what_one_replacement_at_a_time_does() {
     for round in 0..400 {
         let p = overlaid(3 + round % 25, &mut next);
         let doc = doc_of(p.clone());
-        for (query, text) in [("cat", "x"), ("ca", "longer"), ("t", ""), ("قطة", "cat cat")] {
+        for (query, text) in [
+            ("cat", "x"),
+            ("ca", "longer"),
+            ("t", ""),
+            ("قطة", "cat cat"),
+        ] {
             let r = find(&doc, query);
             let at: Vec<(u32, u32)> = r.matches.iter().map(|m| (m.start, m.end)).collect();
             made += at.len();

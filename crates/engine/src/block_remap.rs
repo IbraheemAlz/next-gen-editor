@@ -252,7 +252,13 @@ impl DocumentTree {
     }
 
     /// The first / last paragraph edge directly inside cell `(row, col)`.
-    fn cell_edge(&self, table: &BlockPath, row: u32, col: u32, at_end: bool) -> Option<LogicalPos> {
+    pub(crate) fn cell_edge(
+        &self,
+        table: &BlockPath,
+        row: u32,
+        col: u32,
+        at_end: bool,
+    ) -> Option<LogicalPos> {
         let t = self.table_at_path(table)?;
         let cell = t.rows.get(row as usize)?.cells.get(col as usize)?;
         let mut paras = cell

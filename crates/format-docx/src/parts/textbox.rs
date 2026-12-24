@@ -667,9 +667,9 @@ fn splice_story(
 
 /// `true` when some text box of `para` needs its container rewritten.
 pub(crate) fn has_dirty_text_box(para: &Paragraph) -> bool {
-    para.inline_objects
-        .iter()
-        .any(|io| matches!(&io.kind, InlineKind::TextBox { story, .. } if text_box_rewritten(story)))
+    para.inline_objects.iter().any(
+        |io| matches!(&io.kind, InlineKind::TextBox { story, .. } if text_box_rewritten(story)),
+    )
 }
 
 /// Splice every dirty text box's regenerated container into the CLEAN

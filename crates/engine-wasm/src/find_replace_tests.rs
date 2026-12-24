@@ -1009,7 +1009,10 @@ fn hidden_text_is_neither_listed_nor_replaced() {
         p("100"),
     ]));
     let found = find(&mut e, "100");
-    assert_eq!((found.count, found.rows[0].before.as_str()), (2, ", price: "));
+    assert_eq!(
+        (found.count, found.rows[0].before.as_str()),
+        (2, ", price: ")
+    );
     assert_eq!(find(&mut e, "cost").count, 0);
     assert_eq!(highlights(&mut e, q("cost"), (0, 0)), []);
     assert_eq!(highlights(&mut e, q("100"), (0, 0))[0].1.len(), 2);
@@ -1023,7 +1026,11 @@ fn hidden_text_is_neither_listed_nor_replaced() {
 
 #[test]
 fn a_match_around_hidden_text_is_one_and_leaves_it_there() {
-    let mut e = engine_with(DocumentTree::from_blocks(vec![hides("ABsecretCD cat", 2, 8)]));
+    let mut e = engine_with(DocumentTree::from_blocks(vec![hides(
+        "ABsecretCD cat",
+        2,
+        8,
+    )]));
     for beside in ["ab", "cd"] {
         go(&mut e, beside, MatchTarget::FromSelection);
         assert_eq!(find(&mut e, beside).current, Some(0), "{beside}");

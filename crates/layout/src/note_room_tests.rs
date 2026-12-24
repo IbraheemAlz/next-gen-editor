@@ -132,7 +132,11 @@ fn a_note_that_fits_but_for_its_space_stays_on_the_page() {
 /// keeps the space under its last line on the next page.
 #[test]
 fn a_cut_note_keeps_its_space_for_its_end() {
-    let pages = page(&[note(70, 0.0, 30.0), note(1, 0.0, 0.0)], GapRule::Larger, 2);
+    let pages = page(
+        &[note(70, 0.0, 30.0), note(1, 0.0, 0.0)],
+        GapRule::Larger,
+        2,
+    );
     let first = &pages[0].footnotes;
     assert!(first.entries[0].continues_on_next);
     assert!(texts(first)[0].1 <= foot() + 0.01);

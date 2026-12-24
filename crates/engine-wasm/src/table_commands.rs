@@ -654,10 +654,9 @@ impl Engine {
         let measured = if !measured.is_empty() {
             measured
         } else if mode == bridge::TableAutoFit::Contents
-            && let Some(fitted) =
-                self.with_selection_page(|d| {
-                    d.try_autofit_table(&epath, engine::AutoFit::Contents, &[])
-                })
+            && let Some(fitted) = self.with_selection_page(|d| {
+                d.try_autofit_table(&epath, engine::AutoFit::Contents, &[])
+            })
         {
             self.measure_table(&fitted, &epath)
                 .map(|(_, columns)| columns)

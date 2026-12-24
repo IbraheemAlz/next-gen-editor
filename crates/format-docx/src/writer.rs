@@ -506,9 +506,9 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     }
     if style.bg_color.is_some() {
         /* "No highlight" is `auto`: a file has no transparent black. */
-        let fill = style
-            .shading()
-            .map_or("auto".to_owned(), |[r, g, b, _]| format!("{r:02X}{g:02X}{b:02X}"));
+        let fill = style.shading().map_or("auto".to_owned(), |[r, g, b, _]| {
+            format!("{r:02X}{g:02X}{b:02X}")
+        });
         ch.push(
             rank(b"w:shd"),
             format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>"),
@@ -5463,8 +5463,7 @@ fn write_docx_raw(
                             Some(part) => &part[..part.rfind('/').map_or(0, |i| i + 1)],
                             None => main_dir_prefix.as_str(),
                         };
-                        let name =
-                            next_hf_part_name(prefix, &archive.other_entries, planned, dir);
+                        let name = next_hf_part_name(prefix, &archive.other_entries, planned, dir);
                         if let Some(original) = &original {
                             part_rels.copy(original, &name, &archive.other_entries);
                         }

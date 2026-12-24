@@ -310,9 +310,7 @@ impl DocumentTree {
             StoryRoot::Body => StoryBlocks::Body(&self.blocks),
             StoryRoot::Header(rid) => StoryBlocks::Part(self.headers.get(rid)?),
             StoryRoot::Footer(rid) => StoryBlocks::Part(self.footers.get(rid)?),
-            StoryRoot::Note(kind, id) => {
-                StoryBlocks::Part(&self.note_stories(*kind).get(id)?.body)
-            }
+            StoryRoot::Note(kind, id) => StoryBlocks::Part(&self.note_stories(*kind).get(id)?.body),
         };
         at.boxes.iter().try_fold(root, |blocks, (host, at)| {
             let (host, _) = blocks.paragraph(&host.steps)?;

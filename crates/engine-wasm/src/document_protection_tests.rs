@@ -875,7 +875,10 @@ fn forms_protection_lets_form_content_change_case() {
     };
     assert!(!upper(&mut e, (0, 0), (0, 6)), "the form's own text");
     assert!(!upper(&mut e, (0, 3), (0, 3)), "the word at a caret there");
-    assert!(!upper(&mut e, (1, 0), (1, 10)), "across the control's start");
+    assert!(
+        !upper(&mut e, (1, 0), (1, 10)),
+        "across the control's start"
+    );
     assert!(!upper(&mut e, (1, 6), (2, 11)), "two controls and a label");
     assert!(upper(&mut e, (1, 6), (1, 20)), "a content control");
     assert!(upper(&mut e, (2, 6), (2, 11)), "a text form field");

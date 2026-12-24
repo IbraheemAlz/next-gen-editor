@@ -259,10 +259,7 @@ fn a_document_without_headers_gets_one_for_its_watermark() {
     later has its watermark too. */
     assert_eq!(back.headers.len(), 3);
     for blocks in back.headers.values() {
-        assert_eq!(
-            watermark_of(blocks).map(|w| w.text.as_str()),
-            Some("DRAFT")
-        );
+        assert_eq!(watermark_of(blocks).map(|w| w.text.as_str()), Some("DRAFT"));
     }
     let mut first = back.clone();
     first.body_section.title_pg = true;
@@ -420,7 +417,9 @@ string=\"ACME GmbH\"/></v:shape></w:pict>";
         text: "DRAFT".into(),
         ..Watermark::default()
     };
-    let marked = open(&saved(&doc.try_set_watermark(Some(&mark)).expect("a change")));
+    let marked = open(&saved(
+        &doc.try_set_watermark(Some(&mark)).expect("a change"),
+    ));
     assert_eq!(marked.watermark().map(|w| w.text.as_str()), Some("DRAFT"));
     let with = part(&saved(&marked), "word/header1.xml");
     assert!(
@@ -449,7 +448,9 @@ w:gutter=\"0\"/><w:vAlign w:val=\"center\"/><w:docGrid w:linePitch=\"360\"/></w:
         text: "DRAFT".into(),
         ..Watermark::default()
     };
-    let doc = open(&docx).try_set_watermark(Some(&mark)).expect("a change");
+    let doc = open(&docx)
+        .try_set_watermark(Some(&mark))
+        .expect("a change");
     let xml = part(&saved(&doc), "word/document.xml");
     let section = &xml[xml.find("<w:sectPr").expect("a section")..];
     assert!(

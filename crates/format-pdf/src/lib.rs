@@ -849,8 +849,8 @@ pub fn export_pdf_document(
             AlphaMode::Flatten(paper) if washed => AlphaMode::Flatten(paper.map(before_washout)),
             mode => mode,
         };
-        let prepared = image::prepare(&blob.data, &blob.content_type, alpha, !conformant)
-            .and_then(|img| {
+        let prepared =
+            image::prepare(&blob.data, &blob.content_type, alpha, !conformant).and_then(|img| {
                 if img.encoding == ImageEncoding::Raw {
                     decoded_pixels += u64::from(img.width) * u64::from(img.height);
                     if decoded_pixels > max_pixels {

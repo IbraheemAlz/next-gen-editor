@@ -55,8 +55,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 mod a11y_delta;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
-mod column_breaks;
 mod chart;
+mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
@@ -1186,11 +1186,7 @@ impl StoryTarget {
 /// the styles and list definitions the edit made. The ONE way back for every
 /// story edit ([`DocumentTree::with_story_edit`]). `real` unchanged when the
 /// story is gone — every caller has just read it.
-fn write_story(
-    real: &DocumentTree,
-    at: &engine::StoryRef,
-    edited: &DocumentTree,
-) -> DocumentTree {
+fn write_story(real: &DocumentTree, at: &engine::StoryRef, edited: &DocumentTree) -> DocumentTree {
     real.with_story_edit(at, edited)
         .unwrap_or_else(|| real.clone())
 }
@@ -5587,14 +5583,8 @@ fn lay_out_header_footer_box(
                 object) ride the body's inline-object path; their media
                 keys were resolved against the part's own rels at read
                 time. A composition preview shifts the anchors after it. */
-                let mut inline_infos = build_inline_object_infos(
-                    shown,
-                    fonts,
-                    cfg,
-                    scale,
-                    content_width,
-                    sctx,
-                );
+                let mut inline_infos =
+                    build_inline_object_infos(shown, fonts, cfg, scale, content_width, sctx);
                 if let Some(c) = comp {
                     for info in &mut inline_infos {
                         if info.at >= c.at.offset {
@@ -14409,10 +14399,15 @@ impl Engine {
                             )
                         });
                         if balance_pending || notes_pending || border_pending {
-                            open_from_page = Some(
-                                emitted_pages.len()
-                                    + paginator.as_ref().map_or(0, |p| p.page_count_emitted()),
-                            );
+                            /* Issue #823 — right behind a page break that
+                            box ends the page before: its follower opens it
+                            there. */
+                            let finished = |p: &Paginator| {
+                                let back = border_pending && p.current_blocks().is_empty();
+                                p.page_count_emitted().saturating_sub(back.into())
+                            };
+                            open_from_page =
+                                Some(emitted_pages.len() + paginator.as_ref().map_or(0, finished));
                         }
                         break 'outer;
                     }

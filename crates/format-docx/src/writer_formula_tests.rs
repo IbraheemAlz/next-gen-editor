@@ -349,9 +349,11 @@ fn a_formula_under_another_prefix_survives_an_edit() {
             .replace("<m:", &format!("<{prefix}"))
             .replace("</m:", &format!("</{prefix}"))
     };
-    let own = respelled("x:")
-        .replace(" m:val", " x:val")
-        .replacen('>', &format!(" xmlns:x=\"{math}\">"), 1);
+    let own = respelled("x:").replace(" m:val", " x:val").replacen(
+        '>',
+        &format!(" xmlns:x=\"{math}\">"),
+        1,
+    );
     let unnamed = respelled("").replacen('>', &format!(" xmlns=\"{math}\">"), 1);
     let source = docx_with_formulas(&format!(
         "<w:p>{}{own}</w:p><w:p>{}{unnamed}</w:p>",
@@ -365,9 +367,7 @@ fn a_formula_under_another_prefix_survives_an_edit() {
         formulas(doc.nth_paragraph(0).expect("p")),
         [(2, "x/2".to_owned())]
     );
-    let doc = doc
-        .insert_text(at(0, 1), "X")
-        .insert_text(at(1, 1), "X");
+    let doc = doc.insert_text(at(0, 1), "X").insert_text(at(1, 1), "X");
     let xml = saved(&archive, &doc);
     assert!(xml.contains(&unnamed), "{xml}");
     let back = read_docx(&write_docx(&archive, &doc).expect("write")).expect("reread");

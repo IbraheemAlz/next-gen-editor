@@ -21,9 +21,9 @@
 
 mod atoms;
 mod glyphs;
-mod setter;
 #[cfg(test)]
 mod line_tests;
+mod setter;
 #[cfg(test)]
 mod tests;
 

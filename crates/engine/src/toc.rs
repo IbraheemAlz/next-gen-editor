@@ -1237,7 +1237,9 @@ mod tests {
     fn an_entry_starts_with_the_number_of_its_heading() {
         use crate::numbering::{ListSynthesisKind, NumFmt};
         let mut doc = five_heading_doc();
-        let num_id = doc.numbering_mut().start_new_list(ListSynthesisKind::Number);
+        let num_id = doc
+            .numbering_mut()
+            .start_new_list(ListSynthesisKind::Number);
         let abs = doc.numbering.num_instances[&num_id].abstract_num_id;
         let levels = |doc: &mut DocumentTree, f: &dyn Fn(&mut crate::numbering::LvlDef)| {
             for l in doc.numbering_mut().levels_mut() {
@@ -1251,7 +1253,10 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(".");
         });
-        assert_eq!(doc.numbering.abstract_nums[&abs].levels[1].lvl_text, "%1.%2");
+        assert_eq!(
+            doc.numbering.abstract_nums[&abs].levels[1].lvl_text,
+            "%1.%2"
+        );
         doc.blocks = doc
             .blocks
             .iter()
@@ -1274,7 +1279,8 @@ mod tests {
         let doc = doc.with_list_markers_refreshed();
         let (out, changed) = doc.regenerate_tocs(&|_| Some("7".into()));
         assert!(changed);
-        let entry = |d: &DocumentTree, i: u32| d.paragraph_at_path(&BlockPath::top(i)).unwrap().clone();
+        let entry =
+            |d: &DocumentTree, i: u32| d.paragraph_at_path(&BlockPath::top(i)).unwrap().clone();
         assert_eq!(entry(&out, 0).text, "1\tIntroduction\t7");
         let second = entry(&out, 1);
         assert_eq!(second.text, "1.1\tBackground\t7");

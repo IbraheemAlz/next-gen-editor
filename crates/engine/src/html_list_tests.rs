@@ -25,7 +25,12 @@ fn paras(blocks: &[Block]) -> Vec<&Paragraph> {
 }
 
 fn blocks(d: &DocumentTree, from: usize, to: usize) -> Vec<Block> {
-    d.blocks.iter().skip(from).take(to - from).cloned().collect()
+    d.blocks
+        .iter()
+        .skip(from)
+        .take(to - from)
+        .cloned()
+        .collect()
 }
 
 /// The numIds of the pasted paragraphs, and whether a list was added.
@@ -51,7 +56,11 @@ fn num(d: &DocumentTree, i: usize) -> u32 {
 #[test]
 fn a_list_of_another_document_is_a_new_list_here() {
     let (a, b) = (numbered(&["a", "b"]), numbered(&["x", "y", "z"]));
-    assert_eq!(num(&a, 0), num(&b, 0), "setup: both documents count from one");
+    assert_eq!(
+        num(&a, 0),
+        num(&b, 0),
+        "setup: both documents count from one"
+    );
     let html = to_clipboard_html(&blocks(&a, 0, 2), &a).html;
     let (nums, added) = paste(&html, &b);
     assert!(added, "a list of its own");
@@ -108,7 +117,13 @@ fn a_numbered_heading_joins_the_headings_of_the_document_it_is_pasted_into() {
     let parsed = from_html_blocks_into(&html, &mut adopt);
     assert!(adopt.finish().numbering.is_none(), "no list is added");
     let p = paras(&parsed)[0].clone();
-    assert_eq!(p.list_item, Some(ListItem { num_id: num(&b, 0), ilvl: 0 }));
+    assert_eq!(
+        p.list_item,
+        Some(ListItem {
+            num_id: num(&b, 0),
+            ilvl: 0
+        })
+    );
     assert_eq!(p.direct_overrides.list_item, None, "through its style");
 }
 
@@ -116,22 +131,39 @@ fn a_numbered_heading_joins_the_headings_of_the_document_it_is_pasted_into() {
 fn other_applications_read_where_a_list_starts_and_its_format() {
     let mut d = numbered(&["a", "b", "c", "d"]);
     let html = |d: &DocumentTree, from, to| to_clipboard_html(&blocks(d, from, to), d).html;
-    assert!(html(&d, 2, 4).contains(" start=\"3\">"), "{}", html(&d, 2, 4));
-    assert!(!html(&d, 0, 4).contains("start="), "one is what a browser starts at");
+    assert!(
+        html(&d, 2, 4).contains(" start=\"3\">"),
+        "{}",
+        html(&d, 2, 4)
+    );
+    assert!(
+        !html(&d, 0, 4).contains("start="),
+        "one is what a browser starts at"
+    );
     let num_id = num(&d, 0);
     let abs = d.numbering.num_instances[&num_id].abstract_num_id;
     for (fmt, text, kind, marker) in [
         (NumFmt::LowerLetter, "%1)", "a", "c)"),
         (NumFmt::UpperRoman, "Part %1", "I", "Part III"),
     ] {
-        let level = &mut d.numbering_mut().abstract_nums.get_mut(&abs).expect("abstract").levels[0];
+        let level = &mut d
+            .numbering_mut()
+            .abstract_nums
+            .get_mut(&abs)
+            .expect("abstract")
+            .levels[0];
         level.num_fmt = fmt;
         level.lvl_text = text.into();
         d = d.with_list_markers_refreshed();
-        let shown = d.blocks[2].as_paragraph().and_then(|p| p.resolved_marker.clone());
+        let shown = d.blocks[2]
+            .as_paragraph()
+            .and_then(|p| p.resolved_marker.clone());
         assert_eq!(shown.as_deref(), Some(marker));
         let written = html(&d, 2, 4);
-        assert!(written.contains(&format!(" start=\"3\" type=\"{kind}\">")), "{written}");
+        assert!(
+            written.contains(&format!(" start=\"3\" type=\"{kind}\">")),
+            "{written}"
+        );
     }
 }
 
@@ -140,10 +172,18 @@ fn a_nested_number_starts_at_its_own_level() {
     let mut d = numbered(&["a", "b", "c"]);
     let num_id = num(&d, 0);
     let abs = d.numbering.num_instances[&num_id].abstract_num_id;
-    d.numbering_mut().abstract_nums.get_mut(&abs).expect("abstract").levels[1].lvl_text =
-        "%1.%2".into();
+    d.numbering_mut()
+        .abstract_nums
+        .get_mut(&abs)
+        .expect("abstract")
+        .levels[1]
+        .lvl_text = "%1.%2".into();
     let d = d.change_list_level_on_range(at(1), at(2), 1);
-    let shown = |i: usize| d.blocks[i].as_paragraph().and_then(|p| p.resolved_marker.clone());
+    let shown = |i: usize| {
+        d.blocks[i]
+            .as_paragraph()
+            .and_then(|p| p.resolved_marker.clone())
+    };
     let marker = shown(2).expect("a marker");
     assert!(marker.starts_with("1."), "{marker}");
     let html = to_clipboard_html(&blocks(&d, 2, 3), &d).html;

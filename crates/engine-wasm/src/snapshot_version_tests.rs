@@ -70,7 +70,9 @@ fn a_damaged_copied_format_is_repaired() {
     let bytes = live.snapshot_bytes().expect("snapshot");
 
     let mut e = test_engine_with_doc(DocumentTree::from_text(""));
-    let (_, report) = e.restore_from_bytes_reporting(&bytes, None).expect("restore");
+    let (_, report) = e
+        .restore_from_bytes_reporting(&bytes, None)
+        .expect("restore");
     assert!(report.bounds_repaired > 0);
     let mut restored = e.copied_format.expect("kept");
     assert_eq!(restored.repair_bounds(), 0);

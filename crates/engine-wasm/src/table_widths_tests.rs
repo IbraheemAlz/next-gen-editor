@@ -126,10 +126,18 @@ fn a_bordered_column_has_room_for_its_longest_word() {
         }
     }
     /* A bordered table inside a content-sized cell. */
-    let inner = table(&borders, &[(Width::Auto, &[&word]), (Width::Auto, &[&word])]);
+    let inner = table(
+        &borders,
+        &[(Width::Auto, &[&word]), (Width::Auto, &[&word])],
+    );
     let inner = inner.trim_end_matches("<w:p/>");
-    let outer = lay_out(&table("", &[(Width::Auto, &[inner]), (Width::Auto, &[&word])]));
-    let nested = outer.rows[0].cells[0].content[0].as_table().expect("a table");
+    let outer = lay_out(&table(
+        "",
+        &[(Width::Auto, &[inner]), (Width::Auto, &[&word])],
+    ));
+    let nested = outer.rows[0].cells[0].content[0]
+        .as_table()
+        .expect("a table");
     for cell in &nested.rows[0].cells {
         assert_eq!(lines(cell), 1, "{:?}", nested.columns);
     }

@@ -547,7 +547,10 @@ fn a_marker_has_a_longest_length() {
         };
         let item = ListItem { num_id: 1, ilvl: 0 };
         let defs = defs(vec![level], &[(1, &[])]);
-        compute_markers(&[Some(item)], &defs)[0].0.clone().expect("a marker")
+        compute_markers(&[Some(item)], &defs)[0]
+            .0
+            .clone()
+            .expect("a marker")
     };
     let teh = "\u{062A}";
     assert_eq!(

@@ -11,8 +11,7 @@ use quick_xml::reader::Reader;
 pub(crate) fn with_references(src: &str, references: &str) -> Option<String> {
     let mut reader = Reader::from_str(src);
     reader.config_mut().trim_text(false);
-    let is_reference =
-        |name: &[u8]| matches!(name, b"w:headerReference" | b"w:footerReference");
+    let is_reference = |name: &[u8]| matches!(name, b"w:headerReference" | b"w:footerReference");
     let mut out = String::with_capacity(src.len() + references.len());
     /* What of `src` is in `out`, or left out of it, up to here. */
     let mut done = None;

@@ -792,7 +792,10 @@ fn hidden_text_is_not_found_and_a_match_may_span_it() {
     let (story, path, m) = r.place(0).expect("a match");
     let p = Reader::new(&doc).paragraph(story, path).expect("its text");
     let line = p.context(m.start, m.end);
-    assert_eq!((line.before.as_str(), line.found.as_str()), ("ABCD, ", "secret"));
+    assert_eq!(
+        (line.before.as_str(), line.found.as_str()),
+        ("ABCD, ", "secret")
+    );
     assert_eq!(p.text(0, 10), "ABCD");
     assert_eq!(p.text(12, 18), "secret");
     let seed = |s, e| p.seed(&doc, s, e, &FindView::default());
@@ -823,7 +826,11 @@ fn text_a_style_hides_is_not_found() {
         },
     );
     assert_eq!(find(&doc, &q("cat")).matches.len(), 1);
-    assert_eq!(find(&doc, &q("a")).matches.len(), 3, "a run shows itself again");
+    assert_eq!(
+        find(&doc, &q("a")).matches.len(),
+        3,
+        "a run shows itself again"
+    );
 }
 
 #[test]
@@ -842,7 +849,8 @@ fn text_a_table_style_hides_is_not_found() {
     };
     hides_first.props.table_style_id = Some("T".into());
     let mut doc = DocumentTree::from_blocks(vec![Block::Table(hides_first.clone())]);
-    doc.headers.insert("h1".into(), vec![Block::Table(hides_first)]);
+    doc.headers
+        .insert("h1".into(), vec![Block::Table(hides_first)]);
     doc.body_section.header_refs.default = Some("h1".into());
     let mut style = TableStyle {
         id: "T".into(),

@@ -328,7 +328,10 @@ fn a_save_without_the_package_declares_every_link_it_writes() {
             .collect();
         assert_eq!(ids.len(), links, "{part}: {xml}");
         for id in ids {
-            assert!(rels.contains(&format!("Id=\"{id}\"")), "{part} {id}: {rels}");
+            assert!(
+                rels.contains(&format!("Id=\"{id}\"")),
+                "{part} {id}: {rels}"
+            );
         }
     }
     let back = read_docx(&saved).expect("reopen").document;

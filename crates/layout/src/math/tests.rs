@@ -356,7 +356,9 @@ fn a_huge_formula_is_set_quickly_on_a_small_stack() {
 }
 
 fn glyphs(b: &MathBox) -> impl Iterator<Item = (&MathGlyphRun, &MathGlyph)> {
-    b.runs.iter().flat_map(|r| r.glyphs.iter().map(move |g| (r, g)))
+    b.runs
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(move |g| (r, g)))
 }
 
 /// The face `c` is drawn with.
@@ -392,7 +394,10 @@ fn no_character_of_words_vanishes() {
         symbols,
     ]);
     let b = words(&FontStack::from_faces(faces, "liberation"), "✓ valid");
-    assert_eq!([face_of(&b, '✓'), face_of(&b, 'v')], ["symbols", "liberation"]);
+    assert_eq!(
+        [face_of(&b, '✓'), face_of(&b, 'v')],
+        ["symbols", "liberation"]
+    );
     assert!(glyphs(&b).all(|(_, g)| g.id != 0), "{b:?}");
 }
 

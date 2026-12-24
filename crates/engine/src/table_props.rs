@@ -21,8 +21,8 @@
 //! edit on, so the columns nobody touched stay where they are.
 
 use crate::{
-    Alignment, BlockPath, CellWidth, DocumentTree, GrabBag, GridRect, MAX_POINT_FIELD_TWIPS, RowHeight,
-    Table, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellWidth, DocumentTree, GrabBag, GridRect, MAX_POINT_FIELD_TWIPS,
+    RowHeight, Table, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.

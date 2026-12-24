@@ -231,10 +231,9 @@ impl<'f> GapContext<'f, '_> {
     /// Another face with all of `cluster`.
     fn resolve(&self, cluster: &str) -> Option<Resolved<'f>> {
         let has = |f: &Resolved| cluster.chars().all(|c| !needs_glyph(c) || f.face.covers(c));
-        self.formula.filter(has).or_else(|| {
-            self.fonts
-                .resolve_cluster(cluster, self.bold, self.italic)
-        })
+        self.formula
+            .filter(has)
+            .or_else(|| self.fonts.resolve_cluster(cluster, self.bold, self.italic))
     }
 
     /// Shape paragraph bytes `range` in `face` as one buffer, the stretch
@@ -439,9 +438,7 @@ fn plan<'f>(
         more to the cluster than that. */
         let mut visible = whole.char_indices().filter(|&(_, c)| needs_glyph(c));
         let base = match (visible.next(), visible.next()) {
-            (Some((at, c)), Some(_)) => {
-                ctx.resolve(&whole[at..at + c.len_utf8()])
-            }
+            (Some((at, c)), Some(_)) => ctx.resolve(&whole[at..at + c.len_utf8()]),
             _ => None,
         };
         cut(

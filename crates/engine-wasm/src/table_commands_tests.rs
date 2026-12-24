@@ -263,8 +263,7 @@ fn a_table_inserted_in_a_header_has_lines_and_is_saved_with_them() {
     let mut e = plain_engine("body");
     enter_header(&mut e);
     run(&mut e, Command::InsertTableAtCaret { rows: 2, cols: 2 });
-    let of_header =
-        |doc: &DocumentTree| lined(doc, &first_table(doc.headers.values().flatten()));
+    let of_header = |doc: &DocumentTree| lined(doc, &first_table(doc.headers.values().flatten()));
     assert!(of_header(e.undo.current()));
     assert!(of_header(&saved(&e)));
 }

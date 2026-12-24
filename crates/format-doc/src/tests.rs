@@ -452,8 +452,7 @@ fn special_characters_map_onto_the_model() {
     assert!(
         p.text
             .chars()
-            .all(|c| [PAGE_BREAK, COLUMN_BREAK].contains(&c)
-                || engine::text_input::is_xml_char(c)),
+            .all(|c| [PAGE_BREAK, COLUMN_BREAK].contains(&c) || engine::text_input::is_xml_char(c)),
         "{:?}",
         p.text
     );

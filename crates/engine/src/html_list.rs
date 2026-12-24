@@ -222,9 +222,10 @@ fn shown_number(level: &LvlDef, marker: &str) -> Option<i32> {
             head.rsplit_once(between)?.1
         }
     };
-    number.parse().ok().or_else(|| {
-        (1..=MAX_SPELLED).find(|n| level.num_fmt.spell(*n) == number)
-    })
+    number
+        .parse()
+        .ok()
+        .or_else(|| (1..=MAX_SPELLED).find(|n| level.num_fmt.spell(*n) == number))
 }
 
 #[cfg(test)]

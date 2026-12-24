@@ -607,7 +607,10 @@ fn repeated_header_rows_are_tagged_once() {
     let content = content_streams(&export(&engine_with(doc), format_pdf::PdfProfile::Ua1));
     let count = |what: &str| content.matches(what).count();
     let repeats = count("/Type /Pagination");
-    assert!(repeats > 0 && repeats % 4 == 0, "{repeats}: more than one page");
+    assert!(
+        repeats > 0 && repeats % 4 == 0,
+        "{repeats}: more than one page"
+    );
     let tagged = ["/P <<", "/Link <<", "/Figure <<"].map(count);
     assert_eq!(tagged, [body_rows + 3, 1, 1]);
 }

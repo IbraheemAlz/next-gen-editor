@@ -312,7 +312,11 @@ fn a_toggle_beside_a_numbered_heading_starts_a_list_of_its_own() {
         let t = toggle(&d, at, at, ListSynthesisKind::Number);
         assert_ne!(num_of(&t, at as usize), num_of(&t, 0), "paragraph {at}");
         let shown = markers(&t);
-        assert_eq!((&*shown[at as usize], &*shown[3]), ("1.", "2."), "{shown:?}");
+        assert_eq!(
+            (&*shown[at as usize], &*shown[3]),
+            ("1.", "2."),
+            "{shown:?}"
+        );
     }
     /* A heading outside the headings' list still joins it. */
     let d = report(&["Intro", "Methods"], &[0, 1]).clear_list_item_on_range(top(1), top(1));
@@ -329,7 +333,9 @@ fn continue_numbering_skips_the_headings() {
     let d = toggle(&d, 1, 2, ListSynthesisKind::Number);
     let d = toggle(&d, 4, 4, ListSynthesisKind::Number);
     assert_eq!(markers(&d), ["1.", "1.", "2.", "2.", "1."]);
-    let d = d.continue_numbering_at(&top(4).path).expect("a list to continue");
+    let d = d
+        .continue_numbering_at(&top(4).path)
+        .expect("a list to continue");
     assert_eq!(markers(&d), ["1.", "1.", "2.", "2.", "3."]);
     assert_eq!(num_of(&d, 4), num_of(&d, 1));
 }
@@ -353,7 +359,10 @@ fn a_nested_list_keeps_its_levels_when_its_kind_changes() {
     /* Number again on the nested item: nothing to do. */
     let (same, _) = n.toggle_list_on_range_joining(top(1), top(1), ListSynthesisKind::Number, None);
     assert!(same.is_none());
-    assert_eq!(levels(&toggle(&n, 0, 3, ListSynthesisKind::Bullet)), [0, 1, 2, 0]);
+    assert_eq!(
+        levels(&toggle(&n, 0, 3, ListSynthesisKind::Bullet)),
+        [0, 1, 2, 0]
+    );
 }
 
 /// Issue #982 — the last item of the only list gives its number back when a
@@ -365,5 +374,8 @@ fn the_last_item_shows_no_number_after_a_style_change() {
     let d = d.set_paragraph_style(top(0), top(0), Some("Normal".into()));
     assert_eq!(markers(&d), ["", ""]);
     let p = d.blocks[0].as_paragraph().expect("a paragraph");
-    assert_eq!((p.resolved_marker.clone(), p.resolved_list_indent), (None, None));
+    assert_eq!(
+        (p.resolved_marker.clone(), p.resolved_list_indent),
+        (None, None)
+    );
 }

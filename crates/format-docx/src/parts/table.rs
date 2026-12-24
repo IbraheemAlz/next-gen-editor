@@ -1745,9 +1745,8 @@ mod tests {
             &NamespaceScope::default(),
         )
         .expect("parse");
-        let spans = |r: usize| -> Vec<u8> {
-            rows[r].cells.iter().map(|c| c.props.grid_span).collect()
-        };
+        let spans =
+            |r: usize| -> Vec<u8> { rows[r].cells.iter().map(|c| c.props.grid_span).collect() };
         assert_eq!(spans(0)[..3], [63, 1, 1]);
         assert_eq!(spans(0).len(), 40, "every cell stays");
         assert_eq!(spans(1), [60, 1, 2, 1, 1]);
