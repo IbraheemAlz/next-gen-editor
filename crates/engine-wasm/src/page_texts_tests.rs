@@ -236,7 +236,8 @@ fn a_page_knows_its_section_and_how_long_that_is() {
     assert_eq!(said, "a1IIb1IIc2IIId2IIIe2III");
 }
 
-/// Issue #1337 — a header that begins to ask is answered on all of its pages.
+/// Issue #1337 — a header that begins to ask is answered on all of its pages,
+/// though none of them is laid out for a letter in it.
 #[test]
 fn a_header_that_asks_anew_is_answered_on_every_page() {
     let mut e = test_engine_with_doc(under(&report(), with_fields("in: ")));
@@ -263,6 +264,7 @@ fn a_header_that_asks_anew_is_answered_on_every_page() {
         at: None,
         kind: bridge::FieldKind::ChapterTitle,
     };
+    let bands = incremental_layout::tally().bands;
     apply(&mut e, chapter);
     let (now, asked) = layout(&e);
     assert_eq!(asked, 5);
@@ -271,6 +273,7 @@ fn a_header_that_asks_anew_is_answered_on_every_page() {
     assert_eq!(chapters, ["One", "One", "Two", "Three", "Three"]);
     apply(&mut e, Command::Undo);
     assert_eq!(layout(&e), before);
+    assert!(incremental_layout::tally().bands >= bands + 2);
 }
 
 /// 300 headings, a header that names them: a letter costs its page, a letter in
