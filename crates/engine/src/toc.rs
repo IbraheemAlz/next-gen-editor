@@ -159,6 +159,8 @@ pub struct TocHeading {
     pub rtl: bool,
     /// A `TC` field may say so (`\n`).
     pub without_page: bool,
+    /// The number the sequence of `\s` has there.
+    pub sequence: Option<String>,
 }
 
 /// One synthesized entry.
@@ -172,6 +174,9 @@ pub struct TocEntry {
     pub shows_page: bool,
     /// `None` when no layout was available to resolve one.
     pub page: Option<String>,
+    /// What stands in front of the page number: the chapter's and the sign
+    /// between them (`\s`, `\d`).
+    pub chapter: Option<String>,
     /// The `_Toc*` bookmark its page number, and its link (`\h`), refer to.
     pub anchor: Option<String>,
     pub rtl: bool,
@@ -653,6 +658,19 @@ impl DocumentTree {
         };
         let hidden = self.hidden_text();
         let levels = TocLevels::of(self, switches);
+        let numbers = match &switches.sequence {
+            Some(name) => self.sequence_numbers(name),
+            None => Vec::new(),
+        };
+        /* The last one in front of the byte `to`. */
+        let number_at = |path: &BlockPath, to: u32| {
+            let before = |(at, _): &(LogicalPos, String)| {
+                let order = at.path.cmp_doc_order(path);
+                order.then(at.offset.cmp(&to)).is_lt()
+            };
+            let passed = numbers.partition_point(before).checked_sub(1)?;
+            Some(numbers[passed].1.clone())
+        };
         let mut out = Vec::new();
         for (paragraph, (path, start, p)) in self.toc_content().into_iter().enumerate() {
             let entry = |at: u32, level: u8, text: String| TocHeading {
@@ -671,6 +689,7 @@ impl DocumentTree {
                     .map(|b| b.name.clone()),
                 rtl: self.reads_rtl(p),
                 without_page: false,
+                sequence: number_at(&path, at),
             };
             let listed = match &switches.captions {
                 Some(c) => caption_field(p, &c.label)
@@ -687,6 +706,8 @@ impl DocumentTree {
                 if !text.is_empty() {
                     out.push(TocHeading {
                         number: self.heading_number(p, &hidden),
+                        /* A heading counts its own chapter. */
+                        sequence: number_at(&path, u32::MAX),
                         ..entry(start, level, text)
                     });
                 }
@@ -923,10 +944,12 @@ impl DocumentTree {
             .into_iter()
             .map(|h| {
                 let shows_page = !h.without_page && sw.shows_page_number(h.level);
+                let sign = sw.sequence_separator.as_deref().unwrap_or("-");
                 TocEntry {
                     level: h.level,
                     shows_page,
                     page: shows_page.then(|| page_of(h.place)).flatten(),
+                    chapter: h.sequence.map(|number| format!("{number}{sign}")),
                     anchor: h.bookmark,
                     text: h.text,
                     number: h.number,
@@ -1226,6 +1249,7 @@ impl DocumentTree {
                 }
             }
             if let Some(pg) = &e.page {
+                text.push_str(e.chapter.as_deref().unwrap_or_default());
                 let s = text.len() as u32;
                 text.push_str(pg);
                 page_range = Some((s, text.len() as u32));
@@ -1564,6 +1588,10 @@ mod shared_tests;
 #[cfg(test)]
 #[path = "toc_home_tests.rs"]
 mod home_tests;
+
+#[cfg(test)]
+#[path = "toc_sequence_tests.rs"]
+mod sequence_tests;
 
 #[cfg(test)]
 mod tests {

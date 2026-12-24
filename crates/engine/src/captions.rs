@@ -448,6 +448,32 @@ impl DocumentTree {
         })
     }
 
+    /// The number the sequence `name` has from each of its `SEQ` fields on, as
+    /// it is spelled there, with the place of the field in the body, in document
+    /// order. A field that hides its number counts too.
+    pub(crate) fn sequence_numbers(&self, name: &str) -> Vec<(LogicalPos, String)> {
+        let (name, language) = (sequence_name(name).to_lowercase(), self.text_language());
+        let mut counted = self.counted_sequences();
+        counted.retain(|c| c.sequence.name == name);
+        let numbered = |c: Counted| {
+            let p = self.story_paragraph(&c.story, &c.path)?;
+            let f = p.fields.get(c.index)?;
+            let number = match c.sequence.look {
+                Some(look) => look.write(c.number, language),
+                None => p.text.get(f.start as usize..f.end as usize)?.to_owned(),
+            };
+            let (path, offset) =
+                self.place_in_body(&c.story, &LogicalPos::new(c.path, f.start))?;
+            Some((LogicalPos::new(path, offset), number))
+        };
+        let mut out: Vec<_> = counted.into_iter().filter_map(numbered).collect();
+        /* What a text box counts comes before the text it is anchored in. */
+        crate::sort::by(&mut out, |(a, _), (b, _)| {
+            a.path.cmp_doc_order(&b.path).then(a.offset.cmp(&b.offset))
+        });
+        out
+    }
+
     /// The labels the captions of the body use, in document order, each with
     /// the numbers a caption beside the block `beside` takes: counted in its
     /// chapter, one behind a heading of level `chapter`.

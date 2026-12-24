@@ -344,6 +344,11 @@ pub struct TocSwitches {
     /// `\p "x"` — stands between an entry and its page number instead of
     /// the tab.
     pub separator: Option<String>,
+    /// `\s Name` — the number this sequence has at an entry stands in front
+    /// of its page number: a chapter's, "2-14" (issue #1147).
+    pub sequence: Option<String>,
+    /// `\d "x"` — between those two; a hyphen without it.
+    pub sequence_separator: Option<String>,
     /// `\w` / `\x` — tabs, and line breaks, stay in the entries.
     pub keep_tabs: bool,
     pub keep_breaks: bool,
@@ -363,13 +368,15 @@ impl Default for TocSwitches {
             marked: None,
             bookmark: None,
             separator: None,
+            sequence: None,
+            sequence_separator: None,
             keep_tabs: false,
             keep_breaks: false,
         }
     }
 }
 
-/// The longest text `\p` puts in front of a page number, in characters.
+/// The longest text `\p` and `\d` put in front of a page number, in characters.
 const MAX_TOC_SEPARATOR_CHARS: usize = 5;
 
 fn parse_level_range(arg: Option<&str>) -> Option<(u8, u8)> {
@@ -431,6 +438,10 @@ impl TocSwitches {
                 with_number: switch == "c",
             })
         };
+        let separator = |switch: &str| {
+            let sign = ins.switch_arg(switch)?.chars();
+            Some(sign.take(MAX_TOC_SEPARATOR_CHARS).collect())
+        };
         let marked = (ins.has_switch("f") || ins.has_switch("l")).then(|| TocMarked {
             list: ins.switch_arg("f").unwrap_or(CONTENTS_LIST).to_owned(),
             levels: parse_level_range(ins.switch_arg("l")).unwrap_or((1, 9)),
@@ -445,9 +456,9 @@ impl TocSwitches {
             custom_styles,
             marked,
             bookmark: ins.switch_arg("b").map(str::to_owned),
-            separator: ins
-                .switch_arg("p")
-                .map(|p| p.chars().take(MAX_TOC_SEPARATOR_CHARS).collect()),
+            separator: separator("p"),
+            sequence: ins.switch_arg("s").map(str::to_owned),
+            sequence_separator: separator("d"),
             keep_tabs: ins.has_switch("w"),
             keep_breaks: ins.has_switch("x"),
         }
@@ -492,6 +503,12 @@ impl TocSwitches {
         }
         if let Some(separator) = &self.separator {
             out.push_str(&format!(" \\p \"{separator}\""));
+        }
+        if let Some(name) = &self.sequence {
+            out.push_str(&format!(" \\s {}", sequence_name(name)));
+        }
+        if let Some(sign) = &self.sequence_separator {
+            out.push_str(&format!(" \\d \"{sign}\""));
         }
         for (on, switch) in [(self.keep_tabs, 'w'), (self.keep_breaks, 'x')] {
             if on {
