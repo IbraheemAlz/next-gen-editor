@@ -25,10 +25,10 @@
 //! new column, sorted rows, the text of merged cells, a copied header. A
 //! paragraph the changed part of the old tree held ([`Held`]) stays as it is,
 //! wherever it stands now; the rest is compared place by place. A number put
-//! in the place of another takes over what its author said about that one (a
-//! page number filled in anew): alone in its paragraph it has no other text to
-//! go by. The text of a footnote that became an endnote was there in that
-//! kind's style (issue #1340, [`Edit::held_in_style`]).
+//! in the place of another takes over what its author said about that one, not
+//! what the letters beside it say (a page number filled in anew). The text of a
+//! footnote that became an endnote was there in that kind's style (issue
+//! #1340, [`Edit::held_in_style`]).
 //!
 //! **In review mode** a changed mark of text that was there is a tracked
 //! formatting change (`<w:rPrChange>`), so rejecting everything gives back
@@ -1000,7 +1000,9 @@ fn origins(was: &[(char, Option<Was>)], now: &[char]) -> Vec<Option<Was>> {
 /// The mark of every character: the one it has for good, else the rule's. But
 /// where somebody marked the text around it in another way, a character goes
 /// with the nearest one of its kind that the rule marks alike, the one in
-/// front of it first; a number without any with the `numbers` that stood there.
+/// front of it first. A number asks the other numbers, then the `numbers` that
+/// stood there (a page number filled in anew stays on its side of the word,
+/// issue #1289), and the letters last.
 fn values(text: &[Char], numbers: [Option<bool>; 2]) -> Vec<bool> {
     let settled = text.iter().map(|c| c.settled().unwrap_or(c.rule.rtl));
     let mut out: Vec<bool> = settled.collect();
@@ -1024,22 +1026,19 @@ fn values(text: &[Char], numbers: [Option<bool>; 2]) -> Vec<bool> {
     for ((c, after), out) in text.iter().zip(&after).zip(&mut out) {
         if c.settled().is_none() {
             use TypedKind::{Letter, Neutral, Number};
-            let kinds: &[TypedKind] = match c.rule.kind {
-                Letter => &[Letter],
-                Number => &[Number, Letter],
-                Neutral => &[Letter, Neutral, Number],
-            };
             let side = usize::from(c.rule.rtl);
-            let nearest = |kind: &TypedKind| {
-                let kind = *kind as usize;
+            let nearest = |kind: TypedKind| {
+                let kind = kind as usize;
                 before[kind][side].or(after[kind][side])
             };
-            let stood = || numbers[side].filter(|_| c.rule.kind == Number);
-            *out = kinds
-                .iter()
-                .find_map(nearest)
-                .or_else(stood)
-                .unwrap_or(*out);
+            let like = match c.rule.kind {
+                Letter => nearest(Letter),
+                Number => nearest(Number)
+                    .or(numbers[side])
+                    .or_else(|| nearest(Letter)),
+                Neutral => [Letter, Neutral, Number].into_iter().find_map(nearest),
+            };
+            *out = like.unwrap_or(*out);
         }
         see(&mut before, c);
     }

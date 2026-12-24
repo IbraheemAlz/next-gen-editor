@@ -70,7 +70,7 @@ fn place(e: &mut Engine) -> Place {
 }
 
 /// What is wrong with a walk, in a sentence.
-type Walked<T> = Result<T, String>;
+pub(super) type Walked<T> = Result<T, String>;
 
 /// All that is wrong, at once.
 fn all_well(complaints: impl IntoIterator<Item = Walked<()>>) {
@@ -140,7 +140,7 @@ fn met(e: &Engine, places: &[Place]) -> Vec<(usize, u32)> {
 
 /// How sure the text is to have one place on the page for each of its own.
 #[derive(Clone, Copy, PartialEq)]
-enum Runs {
+pub(super) enum Runs {
     /// Marked by this editor: as the rules of Unicode order the text.
     AsTyped,
     /// Marked by whoever wrote the file.
@@ -165,7 +165,7 @@ fn to_the_end(e: &Engine, last: &Place, on: MoveDirection) -> Walked<()> {
 
 /// The whole story, there and back, plainly and with Shift. `rtl`: the way its
 /// paragraphs are read.
-fn there_and_back(e: &mut Engine, rtl: bool, runs: Runs, what: &str) -> Walked<()> {
+pub(super) fn there_and_back(e: &mut Engine, rtl: bool, runs: Runs, what: &str) -> Walked<()> {
     go_through(e, rtl, runs).map_err(|why| format!("{what}: {why}"))
 }
 
