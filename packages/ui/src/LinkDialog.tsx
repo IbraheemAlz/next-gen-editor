@@ -131,10 +131,10 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
             const to = props.open ? target() : 'refused';
             if (to === 'refused') return false;
             let shown = textShown() && textTouched() && text() !== '' ? text() : undefined;
-            /* A new link nobody named shows the address as it was typed. */
+            /* A new link nobody named, and one whose text was emptied, show
+               the address as it was typed. */
             if (
-                shown === undefined &&
-                link() === undefined &&
+                (link() === undefined || textTouched()) &&
                 tab() === 'address' &&
                 text() === ''
             ) {
