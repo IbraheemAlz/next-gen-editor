@@ -184,3 +184,65 @@ fn a_formula_too_wide_for_the_column_goes_over_lines() {
         assert!(e.in_equation() && caret(&mut e).y < y);
     }
 }
+
+/// Local probe (a look at the page): wide and tracked formulas into
+/// `$FORMULA_PDF_OUT/changes.pdf`.
+#[test]
+#[ignore]
+fn write_a_page_of_wide_and_tracked_formulas() {
+    let Ok(out) = std::env::var("FORMULA_PDF_OUT") else {
+        eprintln!("FORMULA_PDF_OUT unset — nothing written");
+        return;
+    };
+    let text = |t: &str| format!("<w:r><w:t xml:space=\"preserve\">{t}</w:t></w:r>");
+    let run = |tag: Option<&str>, t: &str| match tag {
+        Some(tag) => format!(
+            "<{tag} w:id=\"7\" w:author=\"Mona\" w:date=\"2026-05-04T10:00:00Z\">{}</{tag}>",
+            omml::run(t)
+        ),
+        None => omml::run(t),
+    };
+    let quadratic = |tag: Option<&str>| {
+        let under = run(tag, "b") + &omml::sup(&run(tag, "c"), &run(tag, "2")) + &run(tag, "-4ac");
+        let over = run(tag, "-b±") + &omml::root("", &under);
+        run(tag, "x=") + &omml::fraction("bar", &over, &run(tag, "2a"))
+    };
+    let long = |n: usize| {
+        let term = |i: usize| omml::fraction("bar", &omml::run(&format!("a+{i}")), &omml::run("b"));
+        let terms: Vec<String> = (0..n).map(term).collect();
+        omml::run("y=") + &terms.join(&omml::run("+")) + &omml::run("=0")
+    };
+    let mut body = Vec::new();
+    for tag in [None, Some("w:ins"), Some("w:del")] {
+        let formula = quadratic(tag);
+        body.push(text("in the text ") + &omml::inline(&formula) + &text(" and on."));
+        body.push(omml::display("", &formula));
+    }
+    let underlined = "<w:r><w:rPr><w:u w:val=\"single\"/></w:rPr><w:t>under all of it </w:t></w:r>";
+    body.push(underlined.to_owned() + &omml::inline(&quadratic(None)));
+    body.push(text("wide ") + &omml::inline(&long(24)) + &text(" goes on"));
+    body.push(omml::display("", &long(24)));
+    body.push(omml::display("right", &long(24)));
+    let rtl = "<w:pPr><w:bidi/></w:pPr>".to_owned();
+    body.push(rtl + &text("نص ") + &omml::inline(&long(24)));
+    let body: String = body.iter().map(|p| format!("<w:p>{p}</w:p>")).collect();
+    let mut e = open(&body);
+    let at = bpos_top(6, 0);
+    let end = bpos_top(6, 19);
+    let range = BridgeLogicalRange {
+        start: at,
+        end: end.clone(),
+    };
+    apply(&mut e, Command::SetSelection { range, caret: end });
+    let underline = Some(bridge::UnderlineStyle::Single);
+    let attrs = TextAttrsPatch {
+        underline,
+        ..Default::default()
+    };
+    apply(&mut e, Command::ApplyFormatting { range: None, attrs });
+    let Event::PdfExported { bytes, .. } = e.do_export_pdf(format_pdf::PdfProfile::Plain) else {
+        panic!("exported");
+    };
+    let path = std::path::Path::new(&out).join("changes.pdf");
+    std::fs::write(path, &bytes).expect("written");
+}

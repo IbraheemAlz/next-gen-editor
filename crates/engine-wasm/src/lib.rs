@@ -12072,11 +12072,11 @@ impl Engine {
             Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
-            /* Issue #462 — a move past the lazy band grows it first. */
             Command::MoveCaret {
                 direction: MoveDirection::OutOfEquation,
                 ..
             } => self.selection_changed(),
+            /* Issue #462 — a move past the lazy band grows it first. */
             Command::MoveCaret { direction, extend } => {
                 let before = self.selection.clone();
                 let evt = self.do_move_caret_reaching(direction, extend);

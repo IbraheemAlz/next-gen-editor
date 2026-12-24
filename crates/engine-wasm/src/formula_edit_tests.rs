@@ -551,30 +551,30 @@ fn review_mode_records_a_formula_as_one_change() {
 
 #[test]
 fn a_formula_can_be_made_wherever_text_can() {
-    for (area, story) in [
-        (Some(HeaderFooterArea::Header), "header"),
-        (Some(HeaderFooterArea::Footer), "footer"),
-        (None, "cell"),
+    let band = |area| Command::EnterHeaderFooter {
+        page: 0,
+        area,
+        slot: None,
+    };
+    let text_box = Command::InsertTextBox {
+        at: None,
+        width_emu: 1_828_800,
+        height_emu: 914_400,
+    };
+    for (story, enter) in [
+        ("header", band(HeaderFooterArea::Header)),
+        ("footer", band(HeaderFooterArea::Footer)),
+        ("cell", Command::InsertTableAtCaret { rows: 1, cols: 1 }),
+        ("footnote", Command::InsertFootnote { at: None }),
+        ("text box", text_box),
     ] {
         let mut e = blank("");
-        match area {
-            Some(area) => {
-                let enter = Command::EnterHeaderFooter {
-                    page: 0,
-                    area,
-                    slot: None,
-                };
-                ok(&mut e, enter);
-            }
-            None => {
-                ok(&mut e, Command::InsertTableAtCaret { rows: 1, cols: 1 });
-            }
-        }
+        ok(&mut e, enter);
         ok(&mut e, equation(""));
         type_keys(&mut e, "x_1 ");
         caret_is_inside(&mut e);
         assert!(
-            says(&e).contains(&"[x_1]".to_string()),
+            says(&e).iter().any(|p| p.ends_with("[x_1]")),
             "{story}: {:?}",
             says(&e)
         );
