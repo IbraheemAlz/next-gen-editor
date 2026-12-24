@@ -105,7 +105,7 @@ paths:
   boxes or tracked deletions. A word ends at white space (NBSP included) and at
   an en / em dash, never at a hyphen, apostrophe, slash, comma or full stop;
   every CJK ideograph is one; a sign standing alone is one. The total
-  (`EngineStats`, polled every 1.5 s) and the selection
+  (`EngineStats`, asked once the typing rests, `afterChanges`) and the selection
   (`SELECTION_CHANGED.selection_words`, over `Engine::format_targets_in`; absent
   for a caret, so typing costs no count) use the same counter; `StatusBar` shows
   `3 of 104 words`. e2e: `word-count.spec.ts`.
