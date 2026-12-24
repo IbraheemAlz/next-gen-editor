@@ -153,20 +153,6 @@
         "document_xml_drift_bytes": 0
       }
     },
-    "default_tab_stop.docx": {
-      "generator": "handcrafted",
-      "phase_introduced": 12,
-      "asserts": {
-        "paragraph_count": 2,
-        "paragraph_texts": [
-          "\tone\ttwo\t\tthree",
-          "1.\tHanging"
-        ]
-      },
-      "roundtrip": {
-        "document_xml_drift_bytes": 0
-      }
-    },
     "drawing_objects_preserved.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -252,21 +238,6 @@
         "paragraph_texts": [
           "exotic run",
           "after"
-        ]
-      },
-      "roundtrip": {
-        "document_xml_drift_bytes": 0
-      }
-    },
-    "gutter_mirrored.docx": {
-      "generator": "handcrafted",
-      "phase_introduced": 12,
-      "asserts": {
-        "paragraph_count": 3,
-        "paragraph_texts": [
-          "One: a sheet bound along one edge needs room for the binding there, so the text of a page is set in from that edge by the margin and by the gutter, and only by the margin from the other one.",
-          "Two: turn the sheet and the bound edge is on the other side of the text, so the page on the back is set in from the right by the margin and by the gutter, and only by the margin from the left.",
-          "Three: the next sheet starts over with its bound edge on the left."
         ]
       },
       "roundtrip": {
@@ -500,24 +471,20 @@
         "document_xml_drift_bytes": 0
       }
     },
-    "paragraph_spacing.docx": {
+    "rich_numbering.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
       "asserts": {
-        "paragraph_count": 12,
+        "paragraph_count": 8,
         "paragraph_texts": [
-          "Body text",
-          "Heading",
-          "Item one",
-          "Item two",
-          "Nested item",
-          "Item apart",
-          "Web one",
-          "Web two",
-          "Web three",
-          "Indented",
-          "Flush",
-          "No first line"
+          "Definitions",
+          "Scope",
+          "Clause",
+          "Plain body text",
+          "Bullet",
+          "Second part",
+          "Plain text again",
+          "Plain end"
         ]
       },
       "roundtrip": {
@@ -549,6 +516,43 @@
           "The first section ends here",
           "The second section",
           "and its last paragraph"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "shared_abstract_numbering.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 25,
+        "paragraph_texts": [
+          "item 1",
+          "item 2",
+          "item 3",
+          "item 4",
+          "item 5",
+          "item 6",
+          "item 7",
+          "item 8",
+          "item 9",
+          "item 10",
+          "item 11",
+          "item 12",
+          "item 13",
+          "item 14",
+          "item 15",
+          "item 16",
+          "item 17",
+          "item 18",
+          "item 19",
+          "item 20",
+          "item 21",
+          "item 22",
+          "item 23",
+          "item 24",
+          "Plain end"
         ]
       },
       "roundtrip": {
@@ -978,6 +982,26 @@
         "document_xml_drift_bytes": 141
       }
     },
+    "web_numbering.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 8,
+        "paragraph_texts": [
+          "Definitions",
+          "Scope",
+          "Clause",
+          "Plain body text",
+          "Bullet",
+          "Second part",
+          "Plain text again",
+          "Plain end"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "word_package_parts.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,
@@ -989,6 +1013,74 @@
           "commented text",
           "pictures ￼￼",
           "last paragraph"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "wrap_polygon_vertices.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 11,
+      "asserts": {
+        "paragraph_count": 3,
+        "paragraph_texts": [
+          "valid ￼text",
+          "nan ￼text",
+          "huge ￼text"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "default_tab_stop.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 2,
+        "paragraph_texts": [
+          "\tone\ttwo\t\tthree",
+          "1.\tHanging"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "gutter_mirrored.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 3,
+        "paragraph_texts": [
+          "One: a sheet bound along one edge needs room for the binding there, so the text of a page is set in from that edge by the margin and by the gutter, and only by the margin from the other one.",
+          "Two: turn the sheet and the bound edge is on the other side of the text, so the page on the back is set in from the right by the margin and by the gutter, and only by the margin from the left.",
+          "Three: the next sheet starts over with its bound edge on the left."
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
+    "paragraph_spacing.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 12,
+        "paragraph_texts": [
+          "Body text",
+          "Heading",
+          "Item one",
+          "Item two",
+          "Nested item",
+          "Item apart",
+          "Web one",
+          "Web two",
+          "Web three",
+          "Indented",
+          "Flush",
+          "No first line"
         ]
       },
       "roundtrip": {
@@ -1022,21 +1114,6 @@
           "محطة يمين\tعند 9000",
           "الوسط\tعند 4500",
           "أ\tمعلقة 700 عند 1400 نص طويل يلتف إلى سطر ثان حتى نرى أين يبدأ السطر الثاني من هذه الفقرة في الصفحة الآن"
-        ]
-      },
-      "roundtrip": {
-        "document_xml_drift_bytes": 0
-      }
-    },
-    "wrap_polygon_vertices.docx": {
-      "generator": "handcrafted",
-      "phase_introduced": 11,
-      "asserts": {
-        "paragraph_count": 3,
-        "paragraph_texts": [
-          "valid ￼text",
-          "nan ￼text",
-          "huge ￼text"
         ]
       },
       "roundtrip": {

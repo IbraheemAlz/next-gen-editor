@@ -66,6 +66,30 @@ fn an_indent_change_rewrites_only_the_ind_child() {
     assert_eq!(out, expected);
 }
 
+/// An explicit zero holds an inherited indent off: it stays while another
+/// side of the indent changes. The same zero given a value is that value.
+#[test]
+fn an_explicit_zero_indent_survives_a_change_beside_it() {
+    let body = r#"<w:p><w:pPr><w:ind w:left="0" w:right="283" w:firstLine="0"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#;
+    let archive = read_docx(&crate::test_fixtures::docx_with_body(body)).expect("read");
+    let indented = |left: f32, right: f32, first: f32| {
+        let doc = archive
+            .document
+            .set_paragraph_indent(at(0, 0), at(0, 0), left, right, first);
+        let out = save(&archive, &doc);
+        let (_, rest) = out.split_once("<w:ind ").expect("an indent");
+        rest.split_once("/>").expect("its end").0.to_owned()
+    };
+    assert_eq!(
+        indented(0.0, 36.0, 0.0),
+        r#"w:right="720" w:left="0" w:firstLine="0""#
+    );
+    assert_eq!(
+        indented(36.0, 0.0, 18.0),
+        r#"w:left="720" w:firstLine="360""#
+    );
+}
+
 /// A changed fill keeps the modeled pattern; a changed edge keeps its
 /// `w:space` and drops the stale theme colour; the other edges stay.
 #[test]
