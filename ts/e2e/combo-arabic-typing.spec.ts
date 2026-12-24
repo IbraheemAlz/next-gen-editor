@@ -59,7 +59,7 @@ test('the first Arabic letter sends every empty place to the right', async ({ pa
     await goesRight('a text box', 'ص');
 });
 
-test.fixme('#1245: a line that begins with a bracket, a quotation mark or a number goes to the right with its first Arabic letter', async ({
+test('#1245: a line that begins with a bracket, a quotation mark or a number goes to the right with its first Arabic letter', async ({
     page,
 }) => {
     for (const line of ['(ملاحظة) نص', '«اقتباس» نص', '1. بند', '24/12/2026 تاريخ', '٢٥ ريالا']) {
