@@ -28,6 +28,25 @@ fn to_pt(twips: i32) -> f32 {
     twips as f32 / 20.0
 }
 
+/// `left` in the file is the start side (`<w:bidiVisual/>`: the right one).
+fn cell_margins(m: bridge::CellMarginSides) -> engine::CellMargins {
+    engine::CellMargins {
+        top_twips: m.top.map(to_twips),
+        left_twips: m.start.map(to_twips),
+        bottom_twips: m.bottom.map(to_twips),
+        right_twips: m.end.map(to_twips),
+    }
+}
+
+fn wire_margins(m: engine::CellMargins) -> bridge::CellMarginSides {
+    bridge::CellMarginSides {
+        top: m.top_twips.map(to_pt),
+        start: m.left_twips.map(to_pt),
+        bottom: m.bottom_twips.map(to_pt),
+        end: m.right_twips.map(to_pt),
+    }
+}
+
 fn cell_width(w: bridge::TableWidth) -> engine::CellWidth {
     match w {
         bridge::TableWidth::Auto => engine::CellWidth::Auto,
@@ -524,6 +543,7 @@ impl Engine {
                 .flat_map(|r| &r.cells)
                 .any(|c| c.props.v_merge != engine::VMergeRole::None),
             width_shown_pt: columns.map(|c| to_pt(c.iter().sum())),
+            default_margins: wire_margins(format.props.cell_margins.resolved().into()),
             header: props.header,
             header_rows: format.header_rows() as u32,
             allow_break: props.cant_split.map(|c| !c),
@@ -542,6 +562,8 @@ impl Engine {
                 engine::Alignment::End => BridgeAlignment::End,
                 engine::Alignment::Justify => BridgeAlignment::Justify,
             }),
+            margins: wire_margins(props.margins),
+            own_margins: props.own_margins,
             table_path,
         })
     }
@@ -563,6 +585,7 @@ impl Engine {
             rows,
             columns,
             cells,
+            cell_margins: default_margins,
         } = patch;
         /* Issue #116 — the same validated boundary as every table
         command (typed error for a path that is no table). */
@@ -576,7 +599,9 @@ impl Engine {
             (None, None, Some(_), None, None) => "Table style options changed",
             (None, None, None, Some(r), None) if r.header == Some(true) => "Header rows set",
             (None, None, None, Some(r), None) if r.header == Some(false) => "Header rows removed",
-            (None, None, None, None, Some(c)) if c.fill.is_none() && c.borders.is_none() => {
+            (None, None, None, None, Some(c))
+                if c.fill.is_none() && c.borders.is_none() && c.margins.is_none() =>
+            {
                 "Cells aligned"
             }
             _ => "Table properties changed",
@@ -622,7 +647,12 @@ impl Engine {
                     bridge::CellFill::Color { color } => Some([color.r, color.g, color.b, color.a]),
                 }),
                 borders: c.borders.map(bridge_to_engine_borders),
+                margins: c.margins.map(|m| match m {
+                    bridge::CellMarginsPatch::Table => None,
+                    bridge::CellMarginsPatch::Own { margins } => Some(cell_margins(margins)),
+                }),
             }),
+            cell_margins: default_margins.map(cell_margins),
         };
         let epath = bridge_to_engine_path(path);
         let date = self.tracking_changes.then(|| self.current_review_date());

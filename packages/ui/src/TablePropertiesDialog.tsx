@@ -1,8 +1,9 @@
 /**
  * TablePropertiesDialog — issue #864: Word's Table Properties for the table
- * the selection is in: Table (alignment, indent, preferred width), Row
- * (height, page break, header row), Column (preferred width), Cell (vertical
- * alignment). The rules live in the pure `tablePropertiesForm.ts`.
+ * the selection is in: Table (alignment, indent, preferred width, margins of
+ * its cells), Row (height, page break, header row), Column (preferred width),
+ * Cell (vertical alignment, own margins). The rules live in the pure
+ * `tablePropertiesForm.ts`.
  *
  * Its openers name the gated command (`protectionGate`).
  */
@@ -10,6 +11,7 @@ import {
     createComputed,
     createEffect,
     createSignal,
+    For,
     Show,
     type Component,
     type JSX,
@@ -24,10 +26,15 @@ import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import {
     canRepeat,
+    marginSides,
     openForm,
     patchFrom,
     suggestedMeasure,
+    withSameMargins,
+    withTableMargin,
+    type CellSide,
     type HeightKind,
+    type Margins,
     type Mixed,
     type TablePropertiesForm,
     type WidthKind,
@@ -100,6 +107,31 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
             />
             <span class="nge-form__hint">{p.unit}</span>
         </span>
+    );
+    /** The four margins, named by the sides they are on on the page. */
+    const MarginBoxes = (p: {
+        label: string;
+        rtl: boolean;
+        values: Margins;
+        disabled?: boolean;
+        onInput: (side: CellSide, typed: string) => void;
+    }): JSX.Element => (
+        <div class="nge-tprops__margins" role="group" aria-label={p.label}>
+            <For each={marginSides(p.rtl)}>
+                {([side, name]) => (
+                    <span class="nge-tprops__margin">
+                        <span aria-hidden="true">{name}</span>
+                        <NumberBox
+                            label={name}
+                            unit="pt"
+                            value={p.values[side]}
+                            disabled={p.disabled ?? false}
+                            onInput={(typed) => p.onInput(side, typed)}
+                        />
+                    </span>
+                )}
+            </For>
+        </div>
     );
     /** A flag the selected rows may not share: a third, empty state. */
     const Flag = (p: {
@@ -209,6 +241,15 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                     />
                                 </span>
                             </div>
+                            <div>Default cell margins</div>
+                            <MarginBoxes
+                                label="Default cell margins"
+                                rtl={open().t.bidi_visual}
+                                values={open().f.margins}
+                                onInput={(side, typed) =>
+                                    set(withTableMargin(open().f, side, typed))
+                                }
+                            />
                         </fieldset>
                         <fieldset class="nge-tprops__section">
                             <legend class="nge-form__label">
@@ -326,6 +367,22 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                     <option value="Bottom">Bottom</option>
                                 </select>
                             </div>
+                            <Flag
+                                label="Same margins as the whole table"
+                                value={open().f.sameMargins}
+                                onChange={(same) => set(withSameMargins(open().f, same))}
+                            />
+                            <MarginBoxes
+                                label="Cell margins"
+                                rtl={open().t.bidi_visual}
+                                values={open().f.cellMargins}
+                                disabled={open().f.sameMargins === 'yes'}
+                                onInput={(side, typed) =>
+                                    set({
+                                        cellMargins: { ...open().f.cellMargins, [side]: typed },
+                                    })
+                                }
+                            />
                         </fieldset>
                         <Show when={error()}>
                             <div class="nge-tprops__error" role="alert">

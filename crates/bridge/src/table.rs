@@ -85,6 +85,39 @@ pub enum CellFill {
     },
 }
 
+/// Issue #919 — the room between a cell's lines and its text. `start` and
+/// `end` follow the table's direction: `start` is the right side of a
+/// right-to-left table.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct CellMarginSides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub top: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub start: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub bottom: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub end: Option<f32>,
+}
+
+/// Issue #919 — where cells take their margins from.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CellMarginsPatch {
+    /// "Same as the whole table": the cells lose their `<w:tcMar>`.
+    #[default]
+    Table,
+    /// The sides given become the cells' own.
+    Own { margins: CellMarginSides },
+}
+
 /// `<w:tblLook>` — the six "Table Style Options" of Word: which parts of
 /// its style a table shows.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -249,6 +282,9 @@ pub struct TableCellsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub borders: Option<BridgeCellBorders>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub margins: Option<CellMarginsPatch>,
 }
 
 /// Issue #864 — the table the selection is in, as the Table Properties
@@ -288,6 +324,9 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub width_shown_pt: Option<f32>,
+    /// The table's margins for its cells, all four.
+    #[serde(default)]
+    pub default_margins: CellMarginSides,
 
     /// The selected rows repeat at the top of each page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,4 +359,11 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub horizontal: Option<Alignment>,
+    /// The margins the selected cells have, whoever gives them.
+    #[serde(default)]
+    pub margins: CellMarginSides,
+    /// The selected cells have margins of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub own_margins: Option<bool>,
 }

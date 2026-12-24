@@ -1621,15 +1621,25 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+fn cell_margins(u: &mut Unstructured) -> bridge::CellMarginSides {
+    let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
+    bridge::CellMarginSides {
+        top: some(u).then(|| unsigned_points_or_hostile(u, 40)),
+        start: some(u).then(|| unsigned_points_or_hostile(u, 40)),
+        bottom: None,
+        end: some(u).then(|| unsigned_points_or_hostile(u, 400)),
+    }
+}
+
 /// Issue #864 - the table tools (style and options, sizes, distribute,
 /// AutoFit, sort) over small, usually existing grids: built-in, undefined
 /// and no styles, measures at Word's bounds and past them, journalled
 /// `measured` lists of the wrong length and with hostile entries.
 fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
     use bridge::{
-        Alignment, CellFill, CellVerticalAlignment, TableAlignment, TableAutoFit, TableAxis,
-        TableCellsPatch, TableColumnsPatch, TableRowHeight, TableRowsPatch, TableSortKey,
-        TableSortKind, TableStyleOptions, TableWidth,
+        Alignment, CellFill, CellMarginsPatch, CellVerticalAlignment, TableAlignment, TableAutoFit,
+        TableAxis, TableCellsPatch, TableColumnsPatch, TableRowHeight, TableRowsPatch,
+        TableSortKey, TableSortKind, TableStyleOptions, TableWidth,
     };
     let table_path = BlockPath::top(small(u, 3));
     let (from, to) = (small(u, 4), small(u, 4));
@@ -1758,7 +1768,14 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                         false => CellFill::None,
                     }),
                     borders: some(u).then(|| hostile_borders(u)),
+                    margins: some(u).then(|| match some(u) {
+                        true => CellMarginsPatch::Own {
+                            margins: cell_margins(u),
+                        },
+                        false => CellMarginsPatch::Table,
+                    }),
                 }),
+                cell_margins: some(u).then(|| cell_margins(u)),
             },
         },
     })

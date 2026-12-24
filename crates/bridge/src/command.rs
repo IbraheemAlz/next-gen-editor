@@ -10,8 +10,8 @@ use crate::common::{
 };
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
-    TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableRowsPatch,
-    TableSortKey, TableStyleOptions, TableWidth,
+    CellMarginSides, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch,
+    TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -2100,6 +2100,11 @@ pub struct TablePropertiesPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub cells: Option<TableCellsPatch>,
+    /// `<w:tblCellMar>` — the margins of every cell without its own (issue
+    /// #919).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub cell_margins: Option<CellMarginSides>,
 }
 
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one

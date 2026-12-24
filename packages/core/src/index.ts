@@ -252,6 +252,7 @@ export type {
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
+    CellMarginSides,
     TableCellsPatch,
     TablePropertiesPatch,
     InsertSide,

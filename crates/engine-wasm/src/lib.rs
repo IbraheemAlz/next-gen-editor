@@ -37356,6 +37356,9 @@ mod insert_table_at_caret_tests;
 #[cfg(test)]
 mod link_tests;
 
+/// Issue #919 — cell margins.
+#[cfg(test)]
+mod cell_margin_tests;
 /// Issue #833 — cells pasted over a table's cells.
 #[cfg(test)]
 mod cell_paste_tests;
