@@ -1,6 +1,7 @@
 /**
  * Arabic words of the shell around the text (issue #454), a part of the table
- * in `arabic.ts`: the menu of the page (#1185), the document's name (#1186).
+ * in `arabic.ts`: the menu of the page (#1185), the document's name (#1186),
+ * the list of the keys (#1187).
  */
 import type { ArabicPlural } from './arabic';
 
@@ -36,4 +37,54 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'The next Save uses this name.': 'سيُستخدم هذا الاسم عند الحفظ التالي.',
     'A file name cannot contain any of these: {signs}':
         'لا يمكن أن يحتوي اسم الملف على أي من هذه الرموز: {signs}',
+
+    /* The list of the keys */
+    'Keyboard shortcuts': 'اختصارات لوحة المفاتيح',
+    Edit: 'تحرير',
+    'Move the caret': 'تحريك المؤشر',
+    'With Shift the same keys select.': 'مع Shift تُحدِّد المفاتيح نفسها.',
+    'Lists and tables': 'القوائم والجداول',
+    'A selected picture or shape': 'صورة محددة أو شكل محدد',
+    Window: 'النافذة',
+    'Select all': 'تحديد الكل',
+    'Delete the word before the caret': 'حذف الكلمة قبل المؤشر',
+    'Delete the word after the caret': 'حذف الكلمة بعد المؤشر',
+    'Open the link at the caret': 'فتح الارتباط عند المؤشر',
+    'Menu of the page': 'قائمة الصفحة',
+    'By a letter': 'بمقدار حرف',
+    'By a line': 'بمقدار سطر',
+    'By a word': 'بمقدار كلمة',
+    'By a paragraph': 'بمقدار فقرة',
+    'By a screen': 'بمقدار شاشة',
+    'To the ends of the line': 'إلى طرفي السطر',
+    'To the ends of the document': 'إلى طرفي المستند',
+    'One point larger': 'أكبر بنقطة واحدة',
+    'One point smaller': 'أصغر بنقطة واحدة',
+    'Single spacing': 'تباعد مفرد',
+    '1.5 line spacing': 'تباعد سطر ونصف',
+    'Double spacing': 'تباعد مزدوج',
+    'Heading 1': 'عنوان 1',
+    'Heading 2': 'عنوان 2',
+    'Heading 3': 'عنوان 3',
+    'Clear the formatting of the text': 'مسح تنسيق النص',
+    'Clear the formatting of the paragraph': 'مسح تنسيق الفقرة',
+    'Copy the formatting': 'نسخ التنسيق',
+    'Paste the formatting': 'لصق التنسيق',
+    'Non-breaking space': 'مسافة غير فاصلة',
+    'Non-breaking hyphen': 'واصلة غير فاصلة',
+    'Optional hyphen': 'واصلة اختيارية',
+    'List item one level down, from its start': 'خفض عنصر القائمة مستوى واحدًا، من بدايته',
+    'List item one level up, from its start': 'رفع عنصر القائمة مستوى واحدًا، من بدايته',
+    'Next cell of the table': 'الخلية التالية في الجدول',
+    'Previous cell of the table': 'الخلية السابقة في الجدول',
+    'Move it, when text flows around it': 'نقلها، إذا كان النص يلتف حولها',
+    'Move it by one pixel': 'نقلها بمقدار بكسل واحد',
+    'Next and previous picture': 'الصورة التالية والسابقة',
+    'Update the fields': 'تحديث الحقول',
+    'Show or hide the field codes': 'إظهار رموز الحقول أو إخفاؤها',
+    'Open the list of a content control': 'فتح قائمة عنصر تحكم بالمحتوى',
+    'This list': 'هذه القائمة',
+    'To the ribbon and back': 'إلى الشريط والعودة منه',
+    'Close a box, or leave a header, note or text box':
+        'إغلاق مربع، أو مغادرة رأس الصفحة أو الحاشية أو مربع النص',
 };

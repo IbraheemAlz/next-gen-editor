@@ -46,6 +46,8 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Noto Naskh Arabic',
         'Scheherazade New',
     ],
+    /* What stands on the keys. */
+    'packages/core/src/formatShortcuts.ts': ['Page Up', 'Page Down'],
     /* Mistakes and faults for the console. */
     'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],

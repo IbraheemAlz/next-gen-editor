@@ -55,12 +55,19 @@ export type { StyleKeyEvent } from './styleShortcuts';
 /* Issue #848 - the formatting shortcuts, and the keys that open a dialog. */
 export {
     FORMAT_SHORTCUT_IDS,
+    chordLabel,
     formatShortcut,
+    formatShortcutKeys,
     formatShortcutLabel,
     onApple,
     withShortcut,
 } from './formatShortcuts';
-export type { FormatKeyEvent, FormatShortcutAction, FormatShortcutId } from './formatShortcuts';
+export type {
+    FormatKeyEvent,
+    FormatShortcutAction,
+    FormatShortcutId,
+    KeyChord,
+} from './formatShortcuts';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
 /* Issue #1186 - whether something is in no file yet, as a signal. */
