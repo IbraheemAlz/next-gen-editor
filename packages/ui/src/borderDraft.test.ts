@@ -123,6 +123,7 @@ describe('the settings None, Box and Shadow (#1170)', () => {
     it('gives a new side what the others have, and leaves the rest alone', () => {
         const three = { ...box(true), left: undefined };
         expect(shadowOn(three, 'left', false)).toBe(true);
+        expect(shadowOn({ ...three, top: line({ shadow: false }) }, 'left', false)).toBe(false);
         expect(shadowOn(borders(), 'left', false)).toBe(false);
         expect(shadowOn({ ...three, left: line({ shadow: false }) }, 'left', false)).toBe(false);
         expect(shadowOn(box(), 'left', false), '3-D stays').toBeUndefined();
