@@ -963,8 +963,10 @@ impl Engine {
         let armed = self.pending_format.clone();
         let doc = char_style::with_typing_format(doc, &start, FORMULA_LEN as usize, armed);
         /* All of it for the paragraph mark: text goes on with it. */
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
         let doc = match p.text.is_empty() {
-            true => doc.mark_follows_text(&behind.path),
+            true => doc.mark_follows_text(&behind.path, review),
             false => doc,
         };
         let style = doc
